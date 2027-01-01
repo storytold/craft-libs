@@ -16,7 +16,7 @@ use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::measure;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, check_host_reset, trial};
 use egui::{Key, Modifiers, Vec2};
 
 /// A fixture that runs `host` every pass.
@@ -200,47 +200,18 @@ fn a_seed_moves_the_reset_baseline() {
     assert_eq!(value(&host), Some(seeded), "Reset returns to the seed");
 }
 
-/// Opens `make()` on a host and sets each field of `edits` in turn, to a value the dialog does not open with, before the
-/// first pass and after ten. The host then has something to reset. Its Reset restores every listed field before the next
-/// pass, and nothing is left to reset, then and after more passes. A second Reset runs and changes nothing.
-fn resets<D: StackDialog>(make: impl Fn() -> D, edits: &[(&str, serde_json::Value)]) {
-    for passes in [0, 10] {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let mut fixture = fixture(&host);
-        let ctx = fixture.ctx().clone();
-        let id = host.borrow_mut().open(make());
-        fixture.idle(passes);
-        let listed = || host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
-        let opened = listed();
-        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the dialog opens with nothing to reset");
-        for (field, value) in edits {
-            let case = format!("{field} set after {passes} passes");
-            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value.clone()), Ok(()), "{case}: the field takes {value}");
-            assert_ne!(listed(), opened, "{case}: the dialog opened with another value");
-            for edited in [true, false] {
-                assert_eq!(host.borrow().can_reset_by_id(id), edited, "{case}: there is something to reset until the first Reset");
-                assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the dialog has a Reset");
-                assert_eq!(listed(), opened, "{case}: every field is as it was before the next pass");
-            }
-        }
-        fixture.idle(4);
-        assert_eq!(listed(), opened, "after {passes} passes: the next ones keep every field");
-        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the next ones leave nothing to reset");
-    }
-}
-
 /// Layer Style's page is a part of what it resets: a page that adds an effect goes, and its effect with it.
 #[trial]
 fn the_host_resets_each_dialog_to_the_values_it_opened_with() {
-    resets(
-        brightness_contrast,
+    check_host_reset(
+        |_| brightness_contrast(),
         &[("contrast", serde_json::json!(35.0)), ("brightness", serde_json::json!(5.0)), ("legacy", serde_json::json!(true))],
     );
-    resets(
-        || HostedColorRange::new("Color Range", ColorRangeValue::default(), [200, 100]),
+    check_host_reset(
+        |_| HostedColorRange::new("Color Range", ColorRangeValue::default(), [200, 100]),
         &[("invert", serde_json::json!(true)), ("fuzziness", serde_json::json!(90.0))],
     );
-    resets(layer_style, &[("page", serde_json::json!("blendingOptions")), ("page", serde_json::json!("innerShadow"))]);
+    check_host_reset(|_| layer_style(), &[("page", serde_json::json!("blendingOptions")), ("page", serde_json::json!("innerShadow"))]);
 }
 
 /// An adjustment whose Reset sets its own values (`reset_with`) gets those from the host's Reset too, from the opening value

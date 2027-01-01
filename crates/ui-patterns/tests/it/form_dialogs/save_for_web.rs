@@ -11,7 +11,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, check_host_reset, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::RefCell;
@@ -572,7 +572,7 @@ fn a_preset_set_by_automation_is_named_in_the_table_events() {
 /// colors it restores the generated table, once, whether the host resets the dialog or its button does.
 #[trial]
 fn a_reset_restores_the_settings_and_the_generated_table_once() {
-    super::hosted_reset::resets(|_| HostedSaveForWeb::new("poster.psd", IMAGE, texture()), &[("quality", 40.into()), ("format", "gif".into())]);
+    check_host_reset(|_| HostedSaveForWeb::new("poster.psd", IMAGE, texture()), &[("quality", 40.into()), ("format", "gif".into())]);
 
     let kept: [(&str, serde_json::Value); 4] =
         [("view", "original".into()), ("frame", 2.into()), ("kbps", 256.0.into()), ("path", "/tmp/poster.gif".into())];

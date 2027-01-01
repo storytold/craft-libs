@@ -11,7 +11,7 @@ use craft_ui::patterns::dock::{
     HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions, SwitcherKind, WorkspaceDialogWords, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, check_host_reset, trial};
 use egui::{Event, ImeEvent, Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
@@ -63,10 +63,7 @@ fn new_workspace_refuses_a_built_in_name_and_answers_a_new_one_with_its_captures
 /// The host's Reset restores the name and the boxes that New Workspace opened with.
 #[trial]
 fn the_host_resets_new_workspace_to_the_values_it_opened_with() {
-    crate::form_dialogs::hosted_reset::resets(
-        |_| HostedNewWorkspace::<u32>::new(&workspaces()),
-        &[("name", json!("Mine 2")), ("toolbar", json!(true))],
-    );
+    check_host_reset(|_| HostedNewWorkspace::<u32>::new(&workspaces()), &[("name", json!("Mine 2")), ("toolbar", json!(true))]);
 }
 
 #[trial]

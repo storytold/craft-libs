@@ -1,7 +1,7 @@
 //! The Reset that a `DialogHost` runs on an open form (`reset_by_id`): it restores what the form's own Reset button
 //! restores, at once, and the dialog stays open. `can_reset_by_id` answers whether there is anything to restore.
 
-use super::hosted::{PICTURE, canvas_size, fixture, guide_layout, guide_units, image_size, listed, measured_fixture, new_guide};
+use super::hosted::{PICTURE, canvas_size, fixture, guide_layout, guide_units, image_size, listed, measured_fixture, new_guide, painted};
 use craft_behavior::Axis;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Remember as _, SaveKey, Show as _, clicked};
@@ -13,7 +13,7 @@ use craft_ui::patterns::form_dialogs::{
     NewGuideDialog, NewGuideValues, Param, ParamDialog, Resample,
 };
 use craft_ui::runtime::env::RootEnv;
-use craft_ui::testing::{Fixture, input, trial};
+use craft_ui::testing::{Fixture, check_host_reset, input, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Context, Event, Key, Modifiers, Pos2, Rect, Ui, ViewportId, ViewportInfo, vec2};
 use serde_json::{Value, json};
@@ -24,46 +24,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// Opens `make()` on a host and sets a field of `edits` to its value, which the dialog does not open with. It does so for
-/// each field, before the first pass and after ten. The host then has something to reset. Its Reset restores every listed
-/// field before the next pass and keeps the dialog open, and nothing is left to reset, then and after the next passes. A
-/// second Reset runs and changes nothing.
-pub(crate) fn resets<D: StackDialog>(make: impl Fn(&Context) -> D, edits: &[(&str, Value)]) {
-    for (field, value) in edits {
-        for passes in [0, 10] {
-            let case = format!("{}: {field} set after {passes} passes", std::any::type_name::<D>());
-            let host = Rc::new(RefCell::new(DialogHost::new()));
-            let mut fixture = fixture(&host);
-            let ctx = fixture.ctx().clone();
-            let id = host.borrow_mut().open(make(&ctx));
-            fixture.idle(passes);
-            let opened = listed(&host, id);
-            assert!(!host.borrow().can_reset_by_id(id), "{case}: the dialog opens with nothing to reset");
-
-            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value.clone()), Ok(()), "{case}: the field takes {value}");
-            assert_ne!(listed(&host, id), opened, "{case}: the dialog opened with another value");
-            for edited in [true, false] {
-                assert_eq!(host.borrow().can_reset_by_id(id), edited, "{case}: there is something to reset until the first Reset");
-                assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the dialog has a Reset");
-                assert_eq!(listed(&host, id), opened, "{case}: every field is as it was before the next pass");
-            }
-
-            fixture.idle(4);
-            assert!(!host.borrow().can_reset_by_id(id), "{case}: the next passes leave nothing to reset");
-            // The first pass can fill in a field, so only a dialog that has shown lists the same ones after it.
-            if passes > 0 {
-                assert_eq!(listed(&host, id), opened, "{case}: the next passes keep every field");
-            }
-        }
-    }
-}
-
 /// Image Size opens with a method of its list, also where the app gave one that the list leaves out.
 #[trial]
 fn the_host_resets_each_form_to_the_values_it_opened_with() {
-    resets(|_| canvas_size(), &[("width", json!(2000.0)), ("relative", json!(true))]);
-    resets(|_| image_size(), &[("width", json!(800.0)), ("resolution", json!(150.0)), ("constrain", json!(false))]);
-    resets(
+    check_host_reset(|_| canvas_size(), &[("width", json!(2000.0)), ("relative", json!(true))]);
+    check_host_reset(|_| image_size(), &[("width", json!(800.0)), ("resolution", json!(150.0)), ("constrain", json!(false))]);
+    check_host_reset(
         |_| {
             HostedImageSize::new(ImageSizeValues::new(PICTURE).method(Resample::Lanczos), |values| {
                 ImageSize::new(values).methods(vec![Resample::Bicubic, Resample::NearestNeighbor])
@@ -71,17 +37,20 @@ fn the_host_resets_each_form_to_the_values_it_opened_with() {
         },
         &[("width", json!(800.0)), ("resample", json!("nearestNeighbor"))],
     );
-    resets(|_| guide_layout(), &[("preset", json!("twelveColumns")), ("centerColumns", json!(true))]);
-    resets(|_| new_guide(), &[("position", json!(250.0)), ("orientation", json!("vertical"))]);
-    resets(
+    check_host_reset(|_| guide_layout(), &[("preset", json!("twelveColumns")), ("centerColumns", json!(true))]);
+    check_host_reset(|_| new_guide(), &[("position", json!(250.0)), ("orientation", json!("vertical"))]);
+    check_host_reset(
         |ctx| HostedFormatOptions::new(ctx, ExportOptionsKind::Jpeg).initial(FormatOptions::Jpeg(JpegOptions::new(10))),
         &[("quality", json!(3)), ("format", json!("progressive"))],
     );
-    resets(
+    check_host_reset(
         |ctx| HostedNewDocument::new(ctx, DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options))),
         &[("size", json!({ "width": 800, "height": 600 })), ("name", json!("Poster"))],
     );
-    resets(|_| HostedExportAs::new("Poster", PICTURE, ExportOptions::default()), &[("format", json!("jpg")), ("transparency", json!(false))]);
+    check_host_reset(
+        |_| HostedExportAs::new("Poster", PICTURE, ExportOptions::default()),
+        &[("format", json!("jpg")), ("transparency", json!(false))],
+    );
 }
 
 /// The Preview box of New Guide Layout is no part of the layout: it is nothing to reset, and a Reset leaves it off.
@@ -355,10 +324,6 @@ impl StackDialog for Counting {
     }
 }
 
-fn shows(fixture: &Fixture, text: &str) -> bool {
-    fixture.texts().iter().any(|painted| painted.text == text)
-}
-
 /// The host sees the cleared count in the same pass as a footer Reset.
 #[trial]
 fn the_footer_reset_updates_the_host_in_the_same_pass() {
@@ -414,12 +379,12 @@ fn the_pass_after_a_reset_of_the_host_restores_what_the_body_keeps() {
 
         let add = fixture.by_label("Add one").expect("the body's button");
         fixture.click(&add).settle();
-        assert!(shows(&fixture, "Count 1"), "{case}: the body keeps the press");
+        assert!(painted(&fixture, "Count 1"), "{case}: the body keeps the press");
         assert_eq!(host.borrow().can_reset_by_id(id), tells, "{case}: only the reported count enables Reset");
         assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: Reset takes it back");
         assert!(!host.borrow().can_reset_by_id(id), "{case}: nothing is left to reset before the next pass");
         fixture.settle();
-        assert!(shows(&fixture, "Count 0"), "{case}: the next pass restored the count");
+        assert!(painted(&fixture, "Count 0"), "{case}: the next pass restored the count");
         assert!(!host.borrow().can_reset_by_id(id), "{case}: and nothing is left to reset after it");
         assert_eq!(host.borrow().get_by_id::<Counting>(id).map(|dialog| dialog.text.as_str()), Some("Filled in"));
     }

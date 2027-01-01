@@ -8,7 +8,7 @@ use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{ExportAsAsset, ExportAsResult, ExportOptions, ExportSize, HostedExportAs, SizeEstimate};
 use craft_ui::testing::pointer;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, check_host_reset, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
@@ -455,10 +455,7 @@ fn alt_leaves_cancel_while_export_as_asks_for_a_file_name() {
 /// other rows keep theirs, edited or not.
 #[trial]
 fn a_reset_of_the_host_restores_the_selected_row_alone() {
-    super::hosted_reset::resets(
-        |_| HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(opening_assets()),
-        &[("format", "tif".into())],
-    );
+    check_host_reset(|_| HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(opening_assets()), &[("format", "tif".into())]);
 
     for passes in [0, 4] {
         let (host, mut fixture) = over(opening_assets(), Vec2::new(1500.0, 1000.0));

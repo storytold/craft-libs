@@ -53,6 +53,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `HostedPropertiesDialog::refuse` keeps OK off for the refused values alone. When a Reset of the host or automation
   sets other values between two passes, `confirm_by_id` answers at once and the next pass draws OK enabled. Before,
   `confirm_by_id` answered nothing until the next pass, and that pass still drew OK disabled.
+- `craft_ui::testing::check_host_reset` is new. A test gives it a hosted dialog and values for its fields, and it checks
+  that a Reset of the host restores every listed field and keeps the dialog open.
 
 ### craft-table, craft-ui-contract: a sheet builds only the rows it shows
 

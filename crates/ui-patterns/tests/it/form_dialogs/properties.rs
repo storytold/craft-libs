@@ -10,7 +10,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::sampler;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, check_host_reset, trial};
 use egui::{Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -369,7 +369,7 @@ fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
 /// form whose rows are read-only has no Reset.
 #[trial]
 fn a_reset_of_the_host_restores_every_tab_and_the_mixed_marks() {
-    super::hosted_reset::resets(
+    check_host_reset(
         |_| {
             HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values))
         },

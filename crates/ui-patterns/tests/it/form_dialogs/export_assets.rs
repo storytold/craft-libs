@@ -7,7 +7,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::patterns::form_dialogs::{ExportAsDialog, ExportAsResult, ExportAsset, ExportOptions, ExportSize, HostedExportAs};
 use craft_ui::runtime::requests::{HostAnswer, PathKind, PathRequest};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, check_host_reset, trial};
 use egui::{Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -324,7 +324,7 @@ fn reset_keeps_the_ticks_while_the_save_dialog_is_open() {
 #[trial]
 fn a_reset_of_the_host_leaves_the_ticks_to_the_save_request() {
     let poster = |_: &egui::Context| HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(artboards());
-    super::hosted_reset::resets(poster, &[("assets", json!(["a1"]))]);
+    check_host_reset(poster, &[("assets", json!(["a1"]))]);
 
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);

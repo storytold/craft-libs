@@ -1355,7 +1355,7 @@ fn rectangle_nodes(fixture: &Fixture) -> Vec<(u64, Option<Role>, Option<String>)
 }
 
 /// Whether the latest frame painted the text `text`.
-fn painted(fixture: &Fixture, text: &str) -> bool {
+pub(crate) fn painted(fixture: &Fixture, text: &str) -> bool {
     fixture.texts().iter().any(|painted| painted.text == text)
 }
 
