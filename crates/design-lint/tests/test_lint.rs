@@ -290,6 +290,11 @@ fn a_silent_skip_goes_by_the_last_value_of_a_local() {
         (format!("let mut tool = {asked}; for _ in turns() {{ tool = made(); }}"), true),
         (format!("let mut tool = {asked}; let mut set = || tool = made(); set();"), true),
         (format!("let mut tool = {asked}; let Some(_) = name() else {{ tool = made(); panic!(\"no name\") }};"), true),
+        (format!("let mut tool = {asked}; let _ = slow() && {{ tool = made(); true }};"), true),
+        (format!("let mut tool = {asked}; let _ = slow() || {{ tool = made(); true }};"), true),
+        // The left side always runs, and so do both sides of any other operator.
+        (format!("let mut tool = {asked}; let _ = {{ tool = made(); true }} && slow();"), false),
+        (format!("let mut tool = {asked}; let _ = slow() == {{ tool = made(); true }};"), false),
     ] {
         let src = format!("#[test]\nfn t() {{\n    {code}\n    let Some(tool) = tool else {{ return }};\n    assert_eq!(version(tool), 3);\n}}\n");
         assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{code}");
@@ -405,6 +410,14 @@ fn a_silent_skip_can_have_a_check_or_a_line_that_does_not_always_run() {
         ("for a in made() { if a > 3 { same(a); } else { same(4); } }", false),
         ("for a in made() { if a > 3 { return Err(a); } else { same(a); } }", false),
         ("for a in made() { if a > 3 { continue; } else { same(a); } }", true),
+        // A `return` in a loop or behind a `break` need not run, and nothing comes after a `loop` that no `break` leaves.
+        ("if slow() { for a in made() { return Err(a); } } else { same(3); }", true),
+        ("if slow() { while made() { return Err(3); } } else { same(3); }", true),
+        ("if slow() { loop { if made() { break; } return Err(3); } } else { same(3); }", true),
+        ("if slow() { 'a: { if made() { break 'a; } return Err(3); } } else { same(3); }", true),
+        ("'a: { if slow() { break 'a; } else { same(3); } }", true),
+        ("if slow() { loop { if made() { return Err(3); } } } else { same(3); }", false),
+        ("if slow() { loop { if made() { break; } } } else { same(3); }", true),
         ("made().iter().for_each(|a| same(a));", false),
         ("made().iter().for_each(|a| if a > 3 { same(a); });", true),
         ("made().iter().for_each(|a| { if a > 3 { return; } else { same(a); } });", true),

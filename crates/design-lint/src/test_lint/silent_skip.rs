@@ -8,9 +8,9 @@ use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprBreak, ExprCall, ExprClosure, ExprContinue, ExprForLoop, ExprIf, ExprLet,
-    ExprLoop, ExprMatch, ExprMethodCall, ExprReturn, ExprTry, ExprWhile, FieldValue, Ident, Item, Label, Lifetime, Lit, LitStr, Local, Macro, Member,
-    Pat, Stmt, UnOp,
+    Arm, Attribute, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprBinary, ExprBreak, ExprCall, ExprClosure, ExprContinue, ExprForLoop, ExprIf,
+    ExprLet, ExprLoop, ExprMatch, ExprMethodCall, ExprReturn, ExprTry, ExprWhile, FieldValue, Ident, Item, Label, Lifetime, Lit, LitStr, Local,
+    Macro, Member, Pat, Stmt, UnOp,
 };
 
 use super::outcomes::operands;
@@ -210,6 +210,11 @@ fn is_a_loop(expr: &Expr) -> bool {
     matches!(expr, Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_))
 }
 
+/// Whether an expression is a block that a `break` with its label can leave.
+fn is_labeled_block(expr: &Expr) -> bool {
+    matches!(expr, Expr::Block(e) if e.label.is_some())
+}
+
 /// The functions among the names in [`Body::calls`], which also holds methods and variables. A method's name says little
 /// about whose method it is.
 fn functions(names: HashSet<String>, variables: &HashSet<String>) -> HashSet<String> {
@@ -376,8 +381,12 @@ struct Spoken {
     choices: Vec<Choice>,
     /// Whether it leaves the code around it with a `return`, a `break` or a `continue`.
     leaves: bool,
-    /// Whether the code being read is in a loop, where a `break` or a `continue` does not leave the code around the loop.
+    /// Whether the code being read is in a loop or a block with a label. A `break` or a `continue` there need not leave the
+    /// code around it.
     in_loop: bool,
+    /// Whether that loop or block is in this branch. A loop can run no time, and a `break` can leave a block before the
+    /// `return` in it, so such a `return` need not run.
+    in_own_loop: bool,
     /// Whether the code being read is in a closure, which a `return` ends and nothing else.
     in_closure: bool,
 }
@@ -443,17 +452,21 @@ impl<'ast> Visit<'ast> for Spoken {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        let around = (self.in_loop, self.in_closure);
-        self.in_loop |= is_a_loop(expr);
-        self.in_closure |= matches!(expr, Expr::Closure(_) | Expr::Async(_));
+        let around = (self.in_loop, self.in_own_loop, self.in_closure);
         self.leaves |= !self.in_closure
             && match expr {
-                Expr::Return(_) => true,
+                Expr::Return(_) => !self.in_own_loop,
                 Expr::Break(_) | Expr::Continue(_) => !self.in_loop,
+                // The code after this loop does not run.
+                Expr::Loop(e) => !self.in_loop && !has_a_break(e),
                 _ => false,
             };
+        let can_end_early = is_a_loop(expr) || is_labeled_block(expr);
+        self.in_loop |= can_end_early;
+        self.in_own_loop |= can_end_early;
+        self.in_closure |= matches!(expr, Expr::Closure(_) | Expr::Async(_));
         visit::visit_expr(self, expr);
-        (self.in_loop, self.in_closure) = around;
+        (self.in_loop, self.in_own_loop, self.in_closure) = around;
     }
 
     fn visit_expr_if(&mut self, e: &'ast ExprIf) {
@@ -841,6 +854,15 @@ impl<'ast> Visit<'ast> for Locals<'ast> {
         self.branches -= branches;
     }
 
+    fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
+        self.visit_expr(&e.left);
+        // The value of the left side can leave out the right side of `&&` and of `||`.
+        let branches = usize::from(matches!(e.op, BinOp::And(_) | BinOp::Or(_)));
+        self.branches += branches;
+        self.visit_expr(&e.right);
+        self.branches -= branches;
+    }
+
     fn visit_local(&mut self, local: &'ast Local) {
         if let Some(init) = &local.init {
             self.visit_expr(&init.expr);
@@ -882,9 +904,7 @@ impl<'ast> Visit<'ast> for Locals<'ast> {
 fn can_leave_out(expr: &Expr) -> bool {
     match expr {
         Expr::If(_) | Expr::Match(_) | Expr::Closure(_) | Expr::Async(_) => true,
-        // A `break` leaves a block with a label.
-        Expr::Block(e) if e.label.is_some() => true,
-        _ => is_a_loop(expr) || has_cfg(expr_attrs(expr)),
+        _ => is_a_loop(expr) || is_labeled_block(expr) || has_cfg(expr_attrs(expr)),
     }
 }
 

@@ -285,7 +285,8 @@
 //!   gets through an argument of a helper counts as missing. What a method, a macro or a function outside test code asks is
 //!   not seen, and neither are a name that a `for` binds, a `match` arm that does nothing, a `break`, a `continue` before a
 //!   check in a loop, the locals around a closure in `proptest!`, and a module of a test kit under another name. Any text
-//!   with the word counts as a printed line, also one that a function prints in some cases only;
+//!   with the word counts as a printed line, also one that a function prints in some cases only and one behind `&&` or
+//!   `||`;
 //! - `test/built-path`: `env!("CARGO_BIN_EXE_name")` or `option_env!` of it in test code, the path of a binary on the
 //!   computer that built the test. CI runs the tests from an archive on other computers, where that path does not exist.
 //!   `craft_testkit::bin_path!("name")` looks the path up when the test runs. The built path passes as an argument of
