@@ -295,6 +295,18 @@ fn css_font_inheritance_uses_the_parent_not_earlier_declarations_or_tags() {
 }
 
 #[test]
+fn css_font_revert_restores_emphasis_before_author_css() {
+    assert_eq!(font_flags("<span style='font-weight:bold;font-weight:revert'>plain</span>"), [("plain".into(), false, false)]);
+    assert_eq!(font_flags("<b style='font-weight:normal;font-weight:revert'>bold</b>"), [("bold".into(), true, false)]);
+    assert_eq!(font_flags("<span style='font-style:italic;font-style:revert'>plain</span>"), [("plain".into(), false, false)]);
+    assert_eq!(font_flags("<i style='font-style:normal;font-style:revert'>italic</i>"), [("italic".into(), false, true)]);
+    assert_eq!(
+        font_flags("<b><i><span style='font-weight:normal;font-weight:revert;font-style:normal;font-style:revert'>inherited</span></i></b>"),
+        [("inherited".into(), true, true)]
+    );
+}
+
+#[test]
 fn supported_css_font_values_keep_their_existing_binary_formatting() {
     for value in ["bold", "bolder", "600", "700", "1000", "700.5", "7e2", "+700", ".7e3", "7E+2", "600.0", "0700"] {
         let html = format!("<span style='font-weight:{value};font-style:oblique'>styled</span>");

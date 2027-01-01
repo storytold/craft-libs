@@ -510,9 +510,10 @@ pub(super) struct ParentStyle {
     pub(super) background: Option<Rgb>,
 }
 
-fn parse_font_weight(lv: &str, parent_bold: bool) -> Option<bool> {
+fn parse_font_weight(lv: &str, parent_bold: bool, revert_bold: bool) -> Option<bool> {
     match lv {
         "inherit" | "unset" => Some(parent_bold),
+        "revert" => Some(revert_bold),
         "normal" | "initial" | "lighter" => Some(false),
         "bold" | "bolder" => Some(true),
         // Rust accepts `700.` and `7.e2`; CSS requires a digit after the dot.
@@ -521,9 +522,10 @@ fn parse_font_weight(lv: &str, parent_bold: bool) -> Option<bool> {
     }
 }
 
-fn parse_font_style(lv: &str, parent_italic: bool) -> Option<bool> {
+fn parse_font_style(lv: &str, parent_italic: bool, revert_italic: bool) -> Option<bool> {
     match lv {
         "inherit" | "unset" => Some(parent_italic),
+        "revert" => Some(revert_italic),
         "normal" | "initial" => Some(false),
         "italic" | "oblique" => Some(true),
         _ => None,
@@ -541,11 +543,13 @@ pub(super) fn apply_style(
     parent: ParentStyle,
 ) -> OwnBackground {
     let mut own = OwnBackground::Inherited;
+    let revert_bold = f.bold;
+    let revert_italic = f.italic;
     for (k, v) in decls(css) {
         let lv = v.to_ascii_lowercase();
         match k.as_str() {
-            "font-weight" => f.bold = parse_font_weight(&lv, parent.bold).unwrap_or(f.bold),
-            "font-style" => f.italic = parse_font_style(&lv, parent.italic).unwrap_or(f.italic),
+            "font-weight" => f.bold = parse_font_weight(&lv, parent.bold, revert_bold).unwrap_or(f.bold),
+            "font-style" => f.italic = parse_font_style(&lv, parent.italic, revert_italic).unwrap_or(f.italic),
             "text-decoration" | "text-decoration-line" => {
                 if lv.contains("none") {
                     f.underline = false;
