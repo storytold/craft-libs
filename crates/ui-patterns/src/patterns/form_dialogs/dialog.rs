@@ -1416,7 +1416,10 @@ pub(crate) fn apply_answers(params: &[Param], values: &mut DialogFields, answers
 /// What the footer of an installed Reset footer reads from the body.
 #[derive(Clone, Copy, Default)]
 struct Footing {
+    /// Whether the values differ from the opening ones.
     changed: bool,
+    /// Whether the Alt replacement for Cancel would change something.
+    resets: bool,
     ok: Option<bool>,
 }
 
@@ -1720,7 +1723,7 @@ impl ResetFooter {
             .buttons(self.buttons(accept, false).into_iter().chain(extra).chain(reset))
             .settle_buttons(move |cx, buttons| {
                 let footing = *cx.memory::<Footing>();
-                settle.settle(buttons, footing.changed);
+                settle.settle(buttons, footing.resets);
                 if let (Some(ok), Some(accept)) = (footing.ok, buttons.first_mut()) {
                     accept.set_enabled(ok);
                 }
@@ -1767,7 +1770,13 @@ impl ResetFooter {
     /// Reports the body's edit state and OK availability to the [installed](ResetFooter::install) footer in the
     /// same pass. The `changed` flag enables the Alt replacement for Cancel. The explicit Reset stays enabled.
     pub fn report(cx: &mut BodyCx<'_>, changed: bool, ok: bool) {
-        *cx.memory::<Footing>() = Footing { changed, ok: Some(ok) };
+        Self::report_reset(cx, changed, changed, ok);
+    }
+
+    /// [`report`](ResetFooter::report) for a Reset that does not set the opening values: `resets`, whether it would
+    /// change something, enables the Alt replacement for Cancel, and `changed` compares with the opening values.
+    pub(super) fn report_reset(cx: &mut BodyCx<'_>, changed: bool, resets: bool, ok: bool) {
+        *cx.memory::<Footing>() = Footing { changed, resets, ok: Some(ok) };
         Dialog::report_changed(cx, changed);
     }
 

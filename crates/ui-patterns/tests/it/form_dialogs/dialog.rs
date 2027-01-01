@@ -1870,6 +1870,34 @@ fn alt_reset_restores_the_opening_values_with_the_reset_to_values_over_them() {
     assert!(fixture.by_label("Blur").is_some(), "Reset keeps the dialog open");
 }
 
+/// Alt's Reset is enabled while the values differ from the ones it sets, which need not be the opening values: when the
+/// dialog opens off them, after an edit back to the opening values, and no more once Reset ran or an edit set them.
+#[trial]
+fn alts_reset_is_enabled_while_it_would_change_the_values() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::bound(&mut *shown.borrow_mut()))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .show(ui);
+    });
+    fixture.settle().hold(Modifiers::ALT).idle(2);
+    let enabled = |fixture: &Fixture| {
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        !fixture.tree().is_disabled_key(reset.node)
+    };
+    assert_eq!((values.borrow().number("radius"), enabled(&fixture)), (Some(10.0), true), "opened off the reset value");
+    for (radius, expected) in [(50.0, false), (20.0, true), (10.0, true)] {
+        values.borrow_mut().set("radius", radius);
+        fixture.idle(2);
+        assert_eq!(enabled(&fixture), expected, "{radius}");
+    }
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    assert_eq!((values.borrow().number("radius"), enabled(&fixture)), (Some(50.0), false), "once Reset ran");
+}
+
 /// Editable parameter dialogs can opt into Reset and apply its reported values. Read-only and Close-only dialogs
 /// keep their closing buttons when Reset is requested.
 #[trial]
@@ -2113,6 +2141,68 @@ fn a_reset_reports_the_value_the_check_accepts() {
             assert_eq!(reports.borrow().as_slice(), expected, "alt {alt}, given {given}: the report of a reset to {target}");
             assert_eq!(value.get(), left, "alt {alt}, given {given}: the value after a reset to {target}");
         }
+    }
+}
+
+/// Alt's Reset requires an accepted target and a change to the bound value or the body's own state.
+#[trial]
+fn alts_reset_is_disabled_while_the_check_keeps_the_value() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (value, target, kept, enabled) in [
+        (1_i32, 20, false, true),
+        (20, 20, false, false),
+        (1, 50, false, true),
+        (40, 50, false, false),
+        (1, 7, false, false),
+        (20, 20, true, true),
+        (40, 50, true, true),
+        (1, 7, true, false),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut number = value;
+            let bind = Bind::bound(&mut number).check(|value| match *value {
+                7 => Validity::Refuse(Message::new("Not seven")),
+                over if over > 40 => Validity::Fix(40),
+                _ => Validity::Ok,
+            });
+            FormDialog::new("Checked", bind).kept_edited(|_| kept).reset_with(|_, _, _| target).show(ui, |_, _, _| true);
+        });
+        fixture.settle().hold(Modifiers::ALT).idle(2);
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        assert_eq!(!fixture.tree().is_disabled_key(reset.node), enabled, "{value} with a Reset to {target}, kept edits: {kept}");
+    }
+}
+
+/// The explicit Reset runs the body's hook once for each accepted or replaced target.
+#[trial]
+fn explicit_reset_runs_the_hook_only_for_an_accepted_target() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (target, expected) in [(20_i32, 1), (50, 1), (7, 0)] {
+        let calls = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&calls);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut number = 1;
+            let bind = Bind::bound(&mut number).check(|value| match *value {
+                7 => Validity::Refuse(Message::new("Not seven")),
+                over if over > 40 => Validity::Fix(40),
+                _ => Validity::Ok,
+            });
+            FormDialog::new("Checked", bind)
+                .reset_button(true)
+                .reset_with(|_, _, _| target)
+                .on_reset(|_| counted.set(counted.get() + 1))
+                .show(ui, |_, _, _| true);
+        });
+        fixture.settle();
+        let reset = fixture.by_label("Reset").expect("the explicit Reset button");
+        assert!(!fixture.tree().is_disabled_key(reset.node));
+        assert_eq!(calls.get(), 0, "the hook waits for a press");
+        fixture.click(&reset).settle();
+        assert_eq!(calls.get(), expected, "the hook count for a Reset to {target}");
     }
 }
 
