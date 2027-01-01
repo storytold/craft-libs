@@ -2000,6 +2000,15 @@ pub(crate) fn request_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.pending.is_some())
 }
 
+/// Whether a `request` made outside a pass in `viewport` waits to move focus to another component at the next pass's
+/// begin hook. A request for the component that already has the focus moves nothing, so the presses read before it keep
+/// the focus they are routed by. A part or a document key may name another stop, so they count as a move.
+pub(crate) fn request_moves_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| {
+        state.pending.as_ref().is_some_and(|(target, _, _)| !matches!(target, FocusTarget::Id(id) if state.focus_now == Some(*id)))
+    })
+}
+
 /// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
