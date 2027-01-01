@@ -93,7 +93,7 @@ jobs:
       dev-strip: true
       timeout-minutes: 120
       tools: cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libasound2-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
