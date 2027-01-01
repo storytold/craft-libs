@@ -525,8 +525,14 @@ fn writes(app: &mut App, done: &mut impl FnMut(&Frames, &str, &str)) {
     for text in &NEW[2..] {
         let key = app.shown.get(app.shown.len() / 2).map_or(app.rows.last(), |row| row.0);
         app.rows.write(key, text.repeat(6));
-        app.frame(Vec::new(), Moves::Of(key), &mut frames);
-        app.still(60, &mut frames);
+        // It changes once: when its font is there.
+        let mut moves = Moves::Of(key);
+        for _ in 0..61 {
+            app.frame(Vec::new(), moves, &mut frames);
+            if !app.state.shows_earlier(&key) {
+                moves = Moves::None;
+            }
+        }
     }
     done(&frames, "messages in view are written in new scripts", &format!("{} fonts came", app.fonts() - had));
 
