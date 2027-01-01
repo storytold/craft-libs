@@ -1093,7 +1093,8 @@ impl FilePanels {
     /// `picked_type`). Then `"Photo"` becomes `"Photo.png"` with a
     /// suggested `png` (when `add_suggested`); `"Photo.PNG"` becomes `"Photo.png"` (when
     /// `lowercase`) unless a file named `"Photo.PNG"` already exists; a path with another known
-    /// extension is kept.
+    /// extension is kept. The lowercase step takes only ASCII capitals, except for a Windows Save
+    /// panel's answer, where it takes accented capitals too (`RÉS` becomes `rés`).
     ///
     /// An existing file keeps the spelling the panel answered: the panel has just asked whether to
     /// replace that entry, and `"PHOTO.png"` next to `"PHOTO.PNG"` on a file system that tells
@@ -1117,10 +1118,13 @@ impl FilePanels {
             answered.to_path_buf()
         };
         let suggested = request.suggested_extension.as_deref();
+        // Windows Save panels match extensions without regard to non-ASCII case, so `RÉS` is lowercased to `rés` there.
+        let lowered = |ext: &str| match case {
+            ExtensionCase::Ascii => ext.to_ascii_lowercase(),
+            ExtensionCase::Unicode => ext.to_lowercase(),
+        };
         match typed.extension().and_then(|e| e.to_str()) {
-            Some(ext) if policy.lowercase && ext.bytes().any(|b| b.is_ascii_uppercase()) && !typed.exists() => {
-                typed.with_extension(ext.to_ascii_lowercase())
-            }
+            Some(ext) if policy.lowercase && lowered(ext) != ext && !typed.exists() => typed.with_extension(lowered(ext)),
             Some(_) => typed,
             None => match suggested {
                 Some(ext) if policy.add_suggested => typed.with_extension(ext),
@@ -2573,6 +2577,26 @@ pub(crate) mod service_tests {
         assert_eq!(FilePanels::settled_save_path_with(policy, Path::new(name), &shown, initial, case), Path::new(name));
         assert_eq!(FilePanels::settled_save_path_with(policy, Path::new(name), &shown, Some(0), case), Path::new("draft.png"));
         assert_eq!(FilePanels::settled_save_path_with(policy, Path::new("other.K"), &shown, Some(0), case), Path::new("other.K"));
+    }
+
+    #[trial]
+    fn windows_save_lowercases_non_ascii_extension_of_new_files_only() {
+        let scratch = scratch_dir("craft-dialogs-win-lowercase");
+        let dir = scratch.path();
+        let request = PickRequest::save("export").file_name("draft.v1.RÉS").filter("Archive", &["rés"]);
+        let policy = ExtensionPolicy::default();
+        assert!(policy.lowercase, "the default policy lowercases");
+        let case = ExtensionCase::Unicode;
+
+        let created = dir.join("new.v1.RÉS");
+        assert_eq!(FilePanels::settled_save_path_with(policy, &created, &request, Some(0), case), dir.join("new.v1.rés"));
+
+        let existing = dir.join("old.v1.RÉS");
+        std::fs::write(&existing, b"old").expect("existing target");
+        assert_eq!(FilePanels::settled_save_path_with(policy, &existing, &request, Some(0), case), existing);
+
+        let keep = ExtensionPolicy { lowercase: false, ..policy };
+        assert_eq!(FilePanels::settled_save_path_with(keep, &created, &request, Some(0), case), created);
     }
 
     // On Windows, a Save panel starts on the suggested name's type and compares the answer against
