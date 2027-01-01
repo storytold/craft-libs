@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-zip: `verify` refuses an entry with bytes after the end of its DEFLATE stream
+
+- `SeekableArchive::verify` and `verify_into` refuse an archive when the DEFLATE stream of an entry ends before the
+  compressed size that the entry declares. The bytes between the two passed without notice before. Reading the entry
+  still ignores them.
+- craft-zip needs flate2 1.1.10 or later. With it, `verify` and every read refuse a DEFLATE stream that is cut off before
+  its last block, also when all the declared bytes are there.
+- `Archive`, `SeekableArchive` and `lenient::read_entry` read an empty entry that is marked as deflated and has no
+  compressed data at all. They refused it as a damaged stream before, and `verify` accepted it.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
