@@ -55,7 +55,7 @@ for p in enc.flush() { /* ... */ }
 | Intra | 16x16 (4 modes, SATD), 4x4 (9 modes, SATD + mode-cost, sequential reconstruction), 8x8 (9 modes with reference filtering, High), chroma (4 modes) |
 | Inter P | hexagon integer search from predictors, half- then quarter-sample refinement (SATD) on precomputed 6-tap half-sample planes; 16x16/16x8/8x16/8x8 partitions (Balanced/Quality); P_Skip detection with the normative skip MV |
 | Inter B | 1–3 non-reference B-frames, spatial direct / B_Skip, L0/L1/Bi 16x16 and (Balanced/Quality) 16x8/8x16 with a per-partition direction; all B-frames of a mini-GOP are encoded concurrently |
-| Residual | 4x4 / 8x8 integer transforms, Intra16x16 and chroma DC Hadamards, deadzone quantisation (intra 1/3, inter 1/6), adaptive 4x4/8x8 inter transform choice, coefficient decimation for inter blocks |
+| Residual | 4x4 / 8x8 integer transforms, Intra16x16 and chroma DC Hadamards; rate-distortion optimised quantisation of luma with CABAC in Balanced/Quality (each level rounded to nearest, one less or zero, and the last coefficient kept, by squared error + λ·bits at the slice's context states), deadzone quantisation otherwise and for chroma (intra 1/3, inter 1/6); adaptive 4x4/8x8 inter transform choice (8x8 when its Hadamard cost is no higher), coefficient decimation for inter blocks |
 | Entropy | CABAC (all I and cabac_init_idc 0 context tables, verified against the spec text) and CAVLC (all coeff_token/total_zeros/run_before tables, level escapes) |
 | Loop filter | normative deblocking (bS 0–4 incl. bi-predicted rules, 8x8-transform edges, chroma QP mapping) in the reconstruction loop |
 | Mode decision | SATD + λ·bits for Speed/Balanced; Quality adds RD-lite (SSD + λ·CABAC-estimated bits) between the best intra/inter/skip candidates |
@@ -99,5 +99,6 @@ Results on the synthetic content (moving gradient, grain noise, text-like edges,
   no bit depths above 10, no lossless (transform bypass), no custom scaling matrices, no sub-8x8 partitions, no
   B_8x8 (#1221 plans High 4:2:2, High 4:4:4 Predictive and lossless).
 - CAVLC is used only for Baseline (High/Main always use CABAC); 8x8 transform is therefore CABAC-only.
-- No trellis quantisation, no psy-RD; no HRD/buffering-period SEI (VBV is enforced internally only).
+- Quantisation is optimised one coefficient at a time (no full trellis over the CABAC states), chroma by deadzone; no
+  psy-RD; no HRD/buffering-period SEI (VBV is enforced internally only).
 - Threading is slice-based only (no frame-level pipelining); with many slices, slice edges are not deblocked.

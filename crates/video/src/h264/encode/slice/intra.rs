@@ -1,7 +1,7 @@
 use super::{
     Avail, BLK4_XY, Cand, Deadzone, Edge4, Edge8, MbCtx, MbEdges, MbKind, Pixel, RASTER_TO_BLK4, SliceEnc, Src, ZIGZAG4, ZIGZAG8, cavlc,
     dequant_luma_dc, dequant4, dequant8, fdct4, fdct8, filter8, idct4, idct8, mode_available, pred_chroma, pred4x4, pred8x8, pred16x16,
-    quant_luma_dc, quant4, quant8, satd,
+    quant_luma_dc, satd,
 };
 
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
@@ -48,7 +48,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut t = fdct4(&d);
             dc[by * 4 + bx] = t[0];
-            quant4(&mut t, qt, qp, Deadzone::INTRA, true);
+            self.quant_luma_ac4(&mut t, qp, Deadzone::INTRA);
             if self.f.p.cavlc_clamp {
                 for v in t.iter_mut() {
                     *v = (*v).clamp(-cavlc::MAX_LEVEL, cavlc::MAX_LEVEL);
@@ -260,7 +260,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 d[i] = srcb[i].get() - p[i].get();
             }
             let mut t = fdct4(&d);
-            let nz = quant4(&mut t, qt, qp, Deadzone::INTRA, false);
+            let nz = self.quant_luma4(&mut t, qp, Deadzone::INTRA);
             if self.f.p.cavlc_clamp {
                 for v in t.iter_mut() {
                     *v = (*v).clamp(-cavlc::MAX_LEVEL, cavlc::MAX_LEVEL);
@@ -350,7 +350,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 d[i] = srcb[i].get() - p[i].get();
             }
             let mut t = fdct8(&d);
-            let nz = quant8(&mut t, qt, qp, Deadzone::INTRA);
+            let nz = self.quant_luma8(&mut t, qp, Deadzone::INTRA);
             let mut scan = [0i16; 64];
             for k in 0..64 {
                 scan[k] = t[ZIGZAG8[k]] as i16;
