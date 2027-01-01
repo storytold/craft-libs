@@ -146,7 +146,7 @@ pub enum MetafileError {
     BadSize(f64, f64),
 }
 
-/// Convert a metafile (EMF, or a plain or placeable WMF) into PDF vector content.
+/// Convert a metafile (EMF, a plain or placeable WMF, or a QuickDraw PICT) into PDF vector content.
 ///
 /// Anything not carried exactly is counted in [`MetafilePdf::notes`], not an error.
 ///

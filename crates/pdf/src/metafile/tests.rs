@@ -603,6 +603,17 @@ fn a_long_string_is_refused_before_it_is_laid_out() {
 }
 
 #[test]
+fn adjusted_glyphs_stop_at_the_output_budget() {
+    let Item::Text(t) = text(&"a".repeat(100), face("Arial", 400, false), vec![5.5; 100]) else { panic!("a text item") };
+    let Some((lay, 0)) = text::Layout::new(&t, 600).expect("fits the least it can write") else { panic!("laid out") };
+    let mut canvas = objects::Canvas::default();
+    canvas.charged = MAX_CONTENT_BYTES - 300;
+    assert_eq!(lay.write_adjusted(&mut canvas), Err(MetafileError::TooComplex { limit: MAX_CONTENT_BYTES }));
+    assert!(canvas.out.len() < 340, "stopped within one glyph of the budget: {}", canvas.out.len());
+    assert!(lay.write_adjusted(&mut objects::Canvas::default()).is_ok());
+}
+
+#[test]
 fn the_output_budget_refuses_past_its_limit() {
     let mut table = objects::ObjectTable::default();
     assert!(table.charge(MAX_CONTENT_BYTES).is_ok());

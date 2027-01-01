@@ -8,7 +8,7 @@ use craft_metafile::{Font, HAlign, Item, PlacedItem, SYMBOL_CHARSET, VAlign};
 
 use super::MetafileError;
 use super::emit::Emitter;
-use super::objects::{Res, name, too_complex, write_number};
+use super::objects::{Canvas, Res, name, too_complex, write_number};
 
 /// The em size, in text units, of a font that asks for the default height (`lfHeight` 0).
 const DEFAULT_EM: f64 = 12.0;
@@ -130,6 +130,22 @@ impl Layout {
         Ok(Some((Self { face, em, asc, cell_asc, cell_desc, codes, advances, explicit: !t.dx.is_empty() }, replaced)))
     }
 
+    /// The glyphs as one `TJ` with the file's advances, refused once the output budget is spent.
+    pub(crate) fn write_adjusted(&self, canvas: &mut Canvas) -> Result<(), MetafileError> {
+        canvas.out.push(b'[');
+        for (code, advance) in self.codes.iter().zip(&self.advances) {
+            if canvas.room() == 0 {
+                return Err(too_complex());
+            }
+            let natural = self.face.width(*code) * self.em / 1000.0;
+            canvas.out.extend_from_slice(format!("<{code:02X}>").as_bytes());
+            // A TJ number moves the next glyph left by that many thousandths of the size.
+            canvas.num((natural - advance) * 1000.0 / self.em);
+        }
+        canvas.out.extend_from_slice(b"] TJ\n");
+        Ok(())
+    }
+
     fn width(&self) -> f64 {
         self.advances.iter().sum()
     }
@@ -190,7 +206,7 @@ impl Emitter<'_> {
         }
         self.alpha(t.color[3])?;
         self.canvas.colour(t.color, false);
-        self.show(&fname, &lay, m, (x0, baseline));
+        self.show(&fname, &lay, m, (x0, baseline))?;
         self.end();
         Ok(())
     }
@@ -211,7 +227,7 @@ impl Emitter<'_> {
     }
 
     /// `BT ... ET` for the glyphs, with the file's advances as `TJ` adjustments.
-    fn show(&mut self, font: &[u8], lay: &Layout, m: [f64; 6], (x0, y0): (f64, f64)) {
+    fn show(&mut self, font: &[u8], lay: &Layout, m: [f64; 6], (x0, y0): (f64, f64)) -> Result<(), MetafileError> {
         let [a, b, c, d, e, f] = m;
         self.canvas.op("BT");
         self.canvas.name_op(font, &format!("{} Tf", fmt(lay.em)));
@@ -224,19 +240,13 @@ impl Emitter<'_> {
         }
         self.canvas.op("Tm");
         if lay.explicit {
-            self.canvas.out.push(b'[');
-            for (code, advance) in lay.codes.iter().zip(&lay.advances) {
-                let natural = lay.face.width(*code) * lay.em / 1000.0;
-                self.canvas.out.extend_from_slice(format!("<{code:02X}>").as_bytes());
-                // A TJ number moves the next glyph left by that many thousandths of the size.
-                self.canvas.num((natural - advance) * 1000.0 / lay.em);
-            }
-            self.canvas.out.extend_from_slice(b"] TJ\n");
+            lay.write_adjusted(&mut self.canvas)?;
         } else {
             let hex: String = lay.codes.iter().map(|c| format!("{c:02X}")).collect();
             self.canvas.out.extend_from_slice(format!("<{hex}> Tj\n").as_bytes());
         }
         self.canvas.op("ET");
+        Ok(())
     }
 
     /// The Type 1 font dictionary of a standard-14 face, shared by every string in it.
