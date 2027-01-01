@@ -496,3 +496,31 @@ fn an_annotation_appearance_that_cannot_be_decoded_is_reported() {
     // Off the page, the same appearance leaves nothing out.
     assert_silent(&page("100 100 104 102"), 0);
 }
+
+#[test]
+fn an_undecodable_appearance_off_the_page_does_not_make_a_later_empty_one_paint() {
+    // The first appearance fails to decode and is not seen; the second, on the page, has no box and
+    // holds nothing. Neither leaves anything out.
+    let bad = stream(12, "/Type /XObject /Subtype /Form /BBox [0 0 4 2] /Filter /ASCII85Decode", "}}}}}~>");
+    let empty = stream(14, "/Type /XObject /Subtype /Form", "");
+    let annots = |first: &str, second: &str| {
+        let a = format!("11 0 obj << /Type /Annot /Subtype /Square /Rect [{first}] /AP << /N 12 0 R >> >> endobj\n");
+        let b = format!("13 0 obj << /Type /Annot /Subtype /Square /Rect [{second}] /AP << /N 14 0 R >> >> endobj\n");
+        file("", "", "/Annots [11 0 R 13 0 R]", &format!("{a}{b}{bad}{empty}"))
+    };
+    assert_silent(&annots("100 100 104 102", "0 0 4 2"), 0);
+    // A visible one that cannot be decoded is still reported.
+    assert_reported(&annots("0 0 4 2", "0 0 4 2"), TRUNCATED, 0);
+}
+
+#[test]
+fn a_cut_the_page_reported_still_counts_for_later_forms() {
+    // The page names nothing readable, which is reported as a cut; the form with no box that holds a
+    // long comment is then not read again to be judged.
+    let form = stream(10, "/Type /XObject /Subtype /Form", &format!("%{}", "x".repeat(1 << 20)));
+    let bytes = file("/XObject << /Im0 10 0 R >>", &format!("/Gone Do {}", "/Im0 Do ".repeat(12)), "", &form);
+    for (i, run) in draw(&bytes, 2).iter().enumerate() {
+        let cuts = run.warnings.iter().filter(|w| std::mem::discriminant(*w) == std::mem::discriminant(&TRUNCATED)).count();
+        assert_eq!(cuts, 13, "draw {i}: {:?}", run.warnings);
+    }
+}

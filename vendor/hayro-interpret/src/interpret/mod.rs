@@ -1304,6 +1304,7 @@ pub fn interpret<'a>(
     context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if crate::context::content_was_truncated() {
+        crate::context::note_cut_reported();
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
     // PdfCraft patch (55): and that a colour was painted in a fallback colour.
@@ -1372,6 +1373,7 @@ fn interpret_content<'a>(
     context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if cut || content.truncated() || crate::context::content_was_truncated() {
+        crate::context::note_cut_reported();
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
     // PdfCraft patch (55): and that a colour was painted in a fallback colour.
