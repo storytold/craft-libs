@@ -5,7 +5,8 @@
 //! an extension block number (`0xFF` = last block of the subtitle), in / out timecodes (hours,
 //! minutes, seconds, frames as binary bytes), vertical position, justification, a comment flag
 //! and a 112-byte text field (`0x8A` = new line, `0x8F` = unused; `0x80`/`0x81` italics on/off,
-//! `0x82`/`0x83` underline on/off; `0x00`–`0x1F` teletext control codes are skipped on read).
+//! `0x82`/`0x83` underline on/off; `0x00`–`0x1F` teletext control codes each take a character
+//! cell shown as a space, so on read they set nothing but keep the words around them apart).
 //!
 //! - **Frame rates:** `STL25.01` is 25 fps; `STL30.01` is read and written as 29.97 fps with
 //!   non-drop-frame timecode labels (how it is used in practice). Timecodes are made relative to
@@ -161,9 +162,15 @@ pub fn encode_6937(c: char) -> Option<Vec<u8>> {
 /// Decode a text field (up to the first unused byte) into caption text with `<i>` / `<u>` tags.
 fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut bool) {
     let mut i = 0;
+    // teletext control codes since the last character: one space, unless there is one already
+    let mut gap = false;
     while i < tf.len() {
         let b = tf[i];
         i += 1;
+        if gap && matches!(b, 0x21..=0x7e | 0xa1..=0xff) {
+            keep_apart(out);
+            gap = false;
+        }
         match b {
             0x8f => {}
             0x8a => {
@@ -188,7 +195,8 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
                 out.push_str("</u>");
                 *underline = false;
             }
-            0x00..=0x1f | 0x7f..=0x9f => {}
+            0x00..=0x1f => gap = true,
+            0x7f..=0x9f => {}
             // literal text, kept apart from the style tags this reader makes
             b'<' => out.push_str("&lt;"),
             b'&' => out.push_str("&amp;"),
@@ -207,6 +215,23 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
                 }
             }
         }
+    }
+    // a field full to its last byte goes on in the next block
+    if gap && tf.last().is_some_and(|b| *b < 0x20) {
+        keep_apart(out);
+    }
+}
+
+/// End `out` with a space when its last line has text that does not end with one.
+fn keep_apart(out: &mut String) {
+    let mut shown = out.as_str();
+    // bounded: a file of style codes alone must not be scanned again for every block
+    for _ in 0..8 {
+        let Some(rest) = ["<i>", "</i>", "<u>", "</u>"].iter().find_map(|tag| shown.strip_suffix(tag)) else { break };
+        shown = rest;
+    }
+    if shown.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        out.push(' ');
     }
 }
 
@@ -506,6 +531,28 @@ mod tests {
             assert_eq!(s, c.to_string());
         }
         assert_eq!(encode_6937('€'), None);
+    }
+
+    /// A teletext control code is shown as a space (EBU Tech 3360, 1.4): a colour change between two
+    /// speakers must not join their words, and codes before, after or beside a space add nothing.
+    #[test]
+    fn teletext_control_codes_keep_words_apart() {
+        let cases: [(&[u8], &str); 5] = [
+            (b"\x0d\x07\x0b\x0bReady?\x03Yes.\x0a\x0a\x8a\x8a\x0d\x06\x0b\x0bGo \x02now\x0a\x0a", "Ready? Yes.\nGo now"),
+            (b"\x07\x80Ready?\x81\x03Yes.", "<i>Ready?</i> Yes."),
+            (b"Ready?\x03\x80Yes.\x81", "Ready?<i> Yes.</i>"),
+            (b"1\x07<\x072\x07\xc2e", "1 &lt; 2 \u{e9}"),
+            // the field splits after the code: the text goes on in an extension block
+            (&[&[b'x'; TF - 1][..], b"\x07y"].concat(), &format!("{} y", "x".repeat(TF - 1))),
+        ];
+        for (field, text) in cases {
+            let cue = Cue { end: FrameRate::FPS_25.tick_of(25), text: "x".repeat(field.len()), ..Default::default() };
+            let mut file = write(&Document { cues: vec![cue], ..Default::default() }, None, "test");
+            for (block, part) in file[GSI..].as_chunks_mut::<TTI>().0.iter_mut().zip(field.chunks(TF)) {
+                block[16..16 + part.len()].copy_from_slice(part);
+            }
+            assert_eq!(parse(&file).unwrap().cues[0].text, text, "{field:x?}");
+        }
     }
 
     #[test]
