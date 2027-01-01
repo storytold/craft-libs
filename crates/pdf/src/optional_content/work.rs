@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn everything_opened_is_held_to_one_total() {
         let work = Work::with_limits(25, 0);
-        assert!(work.charge(&nulls(10)).is_ok());
-        assert!(work.charge(&nulls(10)).is_ok());
+        assert_eq!(work.charge(&nulls(10)), Ok(()));
+        assert_eq!(work.charge(&nulls(10)), Ok(()));
         assert_eq!(work.charge(&nulls(10)), Err(LayerError::TooMuchWork));
     }
 

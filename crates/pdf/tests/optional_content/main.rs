@@ -974,7 +974,7 @@ fn a_list_a_membership_dictionary_also_names_is_copied_before_it_changes() {
     membership_over(&mut doc, registry);
     let new = add_layer(&mut doc, "Doors", &edit()).unwrap();
     assert_eq!(*doc.get(registry), refs(&l), "the registry the membership dictionary names is untouched");
-    assert!(properties(&doc, new).is_ok(), "and the new layer is registered");
+    assert_eq!(properties(&doc, new).unwrap().name, "Doors", "the new layer is registered");
 
     // Held by one entry only, an array is still written where it is.
     let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
@@ -1110,7 +1110,7 @@ fn a_run_that_fails_on_a_later_layer_leaves_the_document_as_it_was() {
     assert!(set_properties_all(&mut doc, &[l[0], missing], &hide).is_err());
     assert!(properties(&doc, l[0]).unwrap().visible, "the first layer's edit was not kept");
     assert_eq!(doc.get(doc.root().unwrap()), before.get(before.root().unwrap()));
-    assert!(set_properties_all(&mut doc, &[], &hide).is_ok(), "no layers is no work");
+    assert_eq!(set_properties_all(&mut doc, &[], &hide), Ok(()), "no layers is no work");
 }
 
 #[test]

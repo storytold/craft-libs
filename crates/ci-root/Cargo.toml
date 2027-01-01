@@ -222,7 +222,7 @@ x-craft-pbr = { package = "craft-pbr", path = "../pbr", features = ["default", "
 x-craft-pcap = { package = "craft-pcap", path = "../pcap", optional = true }
 x-craft-pcraft-bundle = { package = "craft-pcraft-bundle", path = "../pcraft-bundle", optional = true }
 x-craft-pcraft-format = { package = "craft-pcraft-format", path = "../pcraft-format", optional = true }
-x-craft-pdf = { package = "craft-pdf", path = "../pdf", features = ["content", "cos", "crypt", "default", "filters", "fonts", "interpret", "paths", "raster", "read", "test-support", "write", "write-pdf", "write-raster", "write-simple-text", "write-svg"], optional = true }
+x-craft-pdf = { package = "craft-pdf", path = "../pdf", features = ["content", "cos", "crypt", "default", "filters", "fonts", "interpret", "optional-content", "paths", "raster", "read", "test-support", "write", "write-pdf", "write-raster", "write-simple-text", "write-svg"], optional = true }
 x-craft-pdn = { package = "craft-pdn", path = "../pdn", optional = true }
 x-craft-pe = { package = "craft-pe", path = "../pe", features = ["serde"], optional = true }
 x-craft-penpot = { package = "craft-penpot", path = "../penpot", optional = true }
