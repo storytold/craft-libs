@@ -52,11 +52,11 @@ pub mod warp;
 pub mod wide_angle;
 
 pub use adjust::{
-    AdjustContext, AdjustDialogCx, AdjustField, AdjustSession, AdjustSliders, AdjustTrack, AdjustWords, AdjustmentKind, AdjustmentsPanel,
-    AdjustmentsPanelOutput, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
-    ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, EditedMarkStyle, HostedAdjustDialog, HueSaturation,
-    HueSaturationEditor, Levels, LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsEditorStyle, LevelsFields, LevelsOutputs, LevelsPanel,
-    LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor,
+    AdjustContext, AdjustDialogCx, AdjustField, AdjustSession, AdjustSliders, AdjustSlidersOutput, AdjustTrack, AdjustWords, AdjustmentKind,
+    AdjustmentsPanel, AdjustmentsPanelOutput, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer,
+    ChannelMixerEditor, ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, EditedMarkStyle, HostedAdjustDialog,
+    HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsEditorStyle, LevelsFields, LevelsOutputs,
+    LevelsPanel, LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor,
     ToneAutoCommands, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
 };
 

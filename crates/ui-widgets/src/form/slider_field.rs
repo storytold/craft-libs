@@ -222,6 +222,10 @@ pub struct SliderField<'a> {
     /// is 17, not 10. Off by default. The slider's own keys are unchanged.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// A percent field with a `number_codec` still lays its number out against its sign
+    /// ([`NumberField::percent_layout`]), as one without a codec does. Off by default.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
@@ -431,6 +435,7 @@ impl<'a> SliderField<'a> {
             commit_typed: false,
             whole_steps: false,
             step_keeps_decimals: false,
+            percent_layout: false,
             round_trip_f32: false,
             wraps: false,
             field_decimals: FieldDecimals::Look,
@@ -555,6 +560,7 @@ impl<'a> SliderField<'a> {
             commit_typed: self.commit_typed,
             whole_steps: self.whole_steps,
             step_keeps_decimals: self.step_keeps_decimals,
+            percent_layout: self.percent_layout,
             round_trip_f32: self.round_trip_f32,
             wraps: self.wraps,
             field_decimals: self.field_decimals,
@@ -613,6 +619,7 @@ struct Look {
     commit_typed: bool,
     whole_steps: bool,
     step_keeps_decimals: bool,
+    percent_layout: bool,
     round_trip_f32: bool,
     wraps: bool,
     field_decimals: FieldDecimals,
@@ -843,6 +850,7 @@ impl Look {
         let field = if let OffsetPrecision::Stored(places) = self.offset_precision { field.stored_offsets(places) } else { field };
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.step_keeps_decimals { field.step_keeps_decimals() } else { field };
+        let field = if self.percent_layout { field.percent_layout() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.whole_only { field.whole_only(true) } else { field };
