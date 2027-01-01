@@ -524,3 +524,33 @@ fn a_cut_the_page_reported_still_counts_for_later_forms() {
         assert_eq!(cuts, 13, "draw {i}: {:?}", run.warnings);
     }
 }
+
+#[test]
+fn a_lost_image_with_no_area_is_silent() {
+    // The renderer draws nothing of a readable image placed like this. A point, a line along either
+    // axis, and a line at an angle.
+    let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    for cm in ["0 0 0 0 1 1", "4 0 0 0 0 0", "0 0 0 2 1 1", "2 2 1 1 0 0"] {
+        let content = format!("q {cm} cm /Im0 Do Q");
+        assert_silent(&file(IMAGE_RES, &content, "", &image), 0);
+    }
+}
+
+#[test]
+fn a_lost_image_with_an_area_is_still_reported() {
+    let image = stream(10, "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8", "AAAA");
+    for cm in ["4 0 0 2 0 0", "0 2 4 0 0 0", "1 1 -1 1 2 0", "0.01 0 0 0.01 1 1", "0.0001 0 0 0.0001 1 1"] {
+        let content = format!("q {cm} cm /Im0 Do Q");
+        assert_reported(&file(IMAGE_RES, &content, "", &image), FAILURE, 0);
+    }
+}
+
+#[test]
+fn a_lost_inline_image_with_no_area_is_silent() {
+    for cm in ["0 0 0 0 1 1", "4 0 0 0 0 0"] {
+        let content = format!("q {cm} cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q");
+        assert_silent(&file(IMAGE_RES, &content, "", ""), 0);
+    }
+    let content = "q 4 0 0 2 0 0 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q";
+    assert_reported(&file(IMAGE_RES, content, "", ""), FAILURE, 0);
+}
