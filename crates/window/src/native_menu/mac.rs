@@ -594,12 +594,12 @@ mod routing_tests {
             if id != "tray.show" {
                 return false;
             }
-            lock(&aux_calls).push((id.to_owned(), chosen.key_down));
+            lock(&aux_calls).push(("auxiliary", id.to_owned(), chosen.key_down));
             true
         });
         let main_calls = calls.clone();
         let primary: Handler = Arc::new(move |id, chosen| {
-            lock(&main_calls).push((id.to_owned(), chosen.key_down));
+            lock(&main_calls).push(("primary", id.to_owned(), chosen.key_down));
         });
         dispatch("tray.show", Chosen::default(), Some(&auxiliary), Some(&primary));
         dispatch("file.open", Chosen { key_down: true, ..Chosen::default() }, Some(&auxiliary), Some(&primary));
@@ -608,7 +608,12 @@ mod routing_tests {
         dispatch("file.open", Chosen::default(), None, Some(&primary));
         assert_eq!(
             *lock(&calls),
-            [("tray.show".to_owned(), false), ("file.open".to_owned(), true), ("tray.show".to_owned(), false), ("file.open".to_owned(), false)]
+            [
+                ("auxiliary", "tray.show".to_owned(), false),
+                ("primary", "file.open".to_owned(), true),
+                ("auxiliary", "tray.show".to_owned(), false),
+                ("primary", "file.open".to_owned(), false)
+            ]
         );
     }
 }
