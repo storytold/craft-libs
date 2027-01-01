@@ -13,15 +13,18 @@ use egui::{Id, Pos2, Rect, Ui, Vec2};
 use std::sync::Arc;
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
-    /// The item the collection was asked to reveal (`Collection::reveal`, a one-shot request of the pass): the lead
-    /// moves to it and it scrolls into view.
+    /// Moves the lead to the item requested by `Collection::reveal` and scrolls it into view. The collection keeps
+    /// its own lead and scroll when a key or press moves the selection after the component does in the same pass.
     pub(super) fn requested_reveal(&mut self, comp: &C, layout: &C::ItemLayout) {
+        if self.own_selection.as_ref().is_some_and(|own| own != &self.selection) {
+            return;
+        }
         if let Some(at) = comp.reveal().and_then(|key| self.index_of(key)).filter(|&at| !self.source.section_stop(at)) {
             let key = self.source.key(at);
             if self.lead.key.as_ref() != Some(&key) {
                 self.lead.rested = None;
             }
-            self.lead.put(key, at);
+            self.lead.move_to(key, at);
             let queued = (self.page_reveal.take(), self.reveal_around.take());
             self.reveal_with(layout, at);
             // The app asks as it shows the collection, not with the pass's input. A row that is not shown leaves the
