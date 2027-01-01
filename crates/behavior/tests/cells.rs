@@ -263,7 +263,7 @@ fn cmd_click_keeps_the_rest_of_the_selection() {
     for (what, before, rule, stay, added, toggled) in cases {
         let mut sel = before.clone();
         assert!(rule(&mut sel, &narrow), "{what}");
-        assert_eq!(sel.ranges(), [stay, &[added.clone()]].concat(), "{what}");
+        assert_eq!(sel.ranges(), [stay, std::slice::from_ref(&added)].concat(), "{what}");
         assert_eq!((sel.current(), sel.toggled()), (Some(&added), toggled.as_slice()), "{what}");
     }
     // The cell selected in place of a lost one also stays when Cmd+click takes out another cell.
