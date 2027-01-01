@@ -13,6 +13,16 @@ mod vertical_forms;
 #[path = "interpretation/unmapped_codes.rs"]
 mod unmapped_codes;
 
+// A CMap uses the one that its stream dictionary names or holds.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/used_cmaps.rs"]
+mod used_cmaps;
+
+// A glyph that two codes share has the width of each.
+#[cfg(feature = "raster")]
+#[path = "interpretation/outline_widths.rs"]
+mod outline_widths;
+
 #[cfg(feature = "interpret")]
 #[test]
 fn stitching_functions_use_the_declared_bounds_for_encoding() {
