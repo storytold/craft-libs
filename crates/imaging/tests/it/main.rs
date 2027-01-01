@@ -69,6 +69,7 @@ pub(crate) mod select;
 pub(crate) mod select_mask;
 pub(crate) mod selection;
 pub(crate) mod threshold;
+pub(crate) mod threshold_level_dialog;
 pub(crate) mod threshold_level_input;
 pub(crate) mod transform_preview;
 pub(crate) mod vanishing_point;
