@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: `Document::try_get_reference` looks an object up by its exact generation
+
+- `Document::try_get_reference(ObjRef)` is public. It returns the object a reference names, as `Document::get` does, but
+  tells a reference that names nothing (`Ok` of null: another generation, a freed or an unknown object, or a member of an
+  object stream at a generation other than 0) from an object that is in the file and would not load (`Err`). Before, only
+  `Document::try_get`, which takes no generation, reported a load failure.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose

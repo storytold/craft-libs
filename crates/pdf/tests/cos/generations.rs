@@ -261,6 +261,75 @@ fn compressed_objects_only_accept_generation_zero() {
     assert_eq!(*back.get(ObjRef::new(current.num, 1)), Object::Null);
 }
 
+/// `try_get_reference` reads a reference as `get` does, and tells an unloadable object from a reference that names nothing.
+#[test]
+fn a_reference_is_looked_up_at_its_exact_generation() {
+    let doc = Document::open(reused_object()).unwrap();
+    for warm in [false, true] {
+        if warm {
+            assert_eq!(*doc.try_get(3).unwrap(), Object::Int(42));
+        }
+        assert_eq!(*doc.try_get_reference(ObjRef::new(3, 1)).unwrap(), Object::Int(42));
+        assert_eq!(*doc.try_get_reference(ObjRef::new(3, 0)).unwrap(), Object::Null);
+        assert_eq!(*doc.try_get_reference(ObjRef::new(3, 2)).unwrap(), Object::Null);
+        assert_eq!(*doc.try_get_reference(ObjRef::new(40, 0)).unwrap(), Object::Null, "an unknown slot names nothing");
+    }
+}
+
+#[test]
+fn a_repaired_slot_is_reached_at_both_of_its_generations_and_no_other() {
+    let doc = Document::open(contradictory_entry(false)).unwrap();
+    assert_eq!(doc.accepted_generations(3), [0, 1]);
+    for generation in [0, 1] {
+        assert_eq!(*doc.try_get_reference(ObjRef::new(3, generation)).unwrap(), Object::Int(42), "{generation}");
+    }
+    assert_eq!(*doc.try_get_reference(ObjRef::new(3, 2)).unwrap(), Object::Null);
+}
+
+#[test]
+fn a_freed_object_names_nothing_at_any_generation() {
+    let doc = Document::open(contradictory_entry(true)).unwrap();
+    for generation in 0..3 {
+        assert_eq!(*doc.try_get_reference(ObjRef::new(3, generation)).unwrap(), Object::Null, "{generation}");
+    }
+}
+
+#[test]
+fn an_object_in_an_object_stream_is_reached_at_generation_zero_only() {
+    let doc = Document::open(reused_object()).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert!(matches!(saved.xref_entry(3), Some(XrefEntry::InStream { .. })));
+    assert_eq!(*saved.try_get_reference(ObjRef::new(3, 0)).unwrap(), Object::Int(42));
+    for generation in [1, 2] {
+        assert_eq!(*saved.try_get_reference(ObjRef::new(3, generation)).unwrap(), Object::Null, "{generation}");
+    }
+}
+
+#[test]
+fn an_object_that_would_not_load_is_an_error_only_at_a_generation_that_names_it() {
+    let bytes =
+        object_file(&[(1, 0, "<< /Type /Catalog /Pages 2 0 R >>"), (2, 0, "<< /Type /Pages /Kids [] /Count 0 >>"), (3, 1, "<< /Broken [ >> >> ]")]);
+    let doc = Document::open(bytes).unwrap();
+    assert!(doc.try_get_reference(ObjRef::new(3, 1)).is_err());
+    assert_eq!(*doc.get(ObjRef::new(3, 1)), Object::Null, "`get` reads it as null");
+    assert_eq!(*doc.try_get_reference(ObjRef::new(3, 0)).unwrap(), Object::Null);
+}
+
+#[test]
+fn a_rebuilt_file_gives_up_its_choice_of_generation_at_the_reference_limit_without_an_error() {
+    let bytes = rebuilt_objects(&[
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, 0, "<< /Type /Pages /Kids [] /Count 0 /Value 4 1 R >>"),
+        (4, 0, "40"),
+        (4, 1, "41"),
+    ]);
+    for (followed_references, value) in [(3, Object::Int(41)), (2, Object::Null)] {
+        let limits = OpenLimits { followed_references, ..OpenLimits::default() };
+        let doc = Document::open_with_limits(bytes.clone(), None, &limits).unwrap();
+        assert_eq!(*doc.try_get_reference(ObjRef::new(4, 1)).unwrap(), value, "{followed_references}");
+    }
+}
+
 #[test]
 fn indirect_stream_lengths_require_the_referenced_generation() {
     for generation in [0, 1] {
