@@ -14,6 +14,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 |---|---|
 | ZIP packages: `content/riffData.cdr` (versions 14 and 15), `content/root.dat` with the data streams `content/dataFileList.dat` names (16 on) | the RIFF chunk tree; a data stream is inflated only when a chunk the reader reads, or a list it splits, points into it |
 | Pages, the page size in `mcfg` or a page's own size | pages, laid out by the engine as artboards side by side |
+| The document setting that shows the fills of open curves (`pref`; the sample files hold it from version 15) | `Drawing::open_curves_filled`, `None` for a file without the setting. An open curve keeps its fill whatever the setting is, and the application decides whether to draw it |
 | Layers (drawing, desktop, guides and grid layers), the master page's among them | layers by name and kind |
 | The hidden and locked flags of layers, groups and objects | flags |
 | Guidelines (object type 0x16, and the version 7 `guid` chunk) | guidelines at their point and angle |
@@ -61,7 +62,8 @@ centered, aligned right or justified, and for fields that hold values no sample 
 
 The scale of a paragraph text's transform sizes its frame without stretching the letters. A scale
 that flattens a side stays in the matrix. Paragraph text of versions 7 to 15 in several columns reads
-as one column from the top of its frame, with the unsupported-objects warning.
+as one column from the top of its frame, with the unsupported-objects warning. A paragraph that
+flows inside a shape reads as editable text in a rectangular frame and gives the same warning.
 
 In text of version 16 and later, spacing between characters and words, indents, bullets, drop caps,
 hyphenation, tab characters, dashed text outlines, underlines, shifted or turned characters and colors
@@ -242,7 +244,8 @@ size, and a chunk past its 32-bit size. Otherwise the returned `Written` reports
 rounded to whole outline widths, nonzero fills that may fill differently, names that open
 shortened, spot colors at a tint too low to keep their look, with no name or with no known look
 (written black), uses of one ink with different looks, and what was left out or written opaque,
-unclipped or unlocked.
+unclipped or unlocked. A `.cmx` file has no setting for the fills of open curves, so a filled open
+curve of a drawing that does not show them is written with its fill and reported.
 
 The file holds an index, so that a reader that finds the tables and pages through it, rather than
 by their chunk ids, opens it: the header gives where the master index starts, the index list
@@ -265,6 +268,7 @@ table.
 | In the drawing | Written as |
 |---|---|
 | Pages and their sizes; the drawing's page size | pages with a page size argument; `mcfg` |
+| The setting that shows the fills of open curves | `pref`, with that setting alone |
 | The master page's layers and the drawing's guidelines | the master page, with a guides, a desktop and a grid layer |
 | Layers: name, kind, hidden and locked | layers with their flags and their kind as the object type |
 | Guidelines of a layer | guideline objects in that layer |
@@ -286,7 +290,7 @@ left out, a clipping container whose objects hold none is written as a plain sha
 without segments is left out, as the reader leaves it out, and a drawing without pages gets one
 empty page. A closed subpath whose last segment ends away from its start gets a closing line to
 its start, as the file closes subpaths with an explicit point. A drawing without a page size of
-its own is written without `mcfg`. Guidelines on the master page's layers read back as the
+its own is written without `mcfg`, and one without the setting for open curves without `pref`. Guidelines on the master page's layers read back as the
 drawing's guidelines. An empty layer of a page other than a drawing layer, and an empty layer of
 the master page, are written and read back left out, as the reader leaves out such layers in any
 file. A guideline on a hidden layer reads back hidden, and a guideline angle past the field's
@@ -319,6 +323,33 @@ Code cites the rows by id (`R1` ...), and `tests/it/provenance.rs` fails when a 
 The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cmx.rs` (the
 `synth` feature); no third-party file is committed.
 
+## Files that stay on disk
+
+`read_from`, `read_with_blends_from`, `read_with_effects_from` and `read_cmx_from` take a `ReadAt`,
+which gives the length of a file and the bytes at an offset. They return the drawing that `read`,
+`read_with_blends`, `read_with_effects` and `read_cmx` return for the same bytes in memory. The first
+error of the `ReadAt` ends the read and is returned as `ReadError::Source`.
+
+The reader calls `ReadAt::check_memory` before it allocates a range of the file, what a compressed
+list or package member inflates to, or a decoded picture. An error from it ends the read the same way.
+By default it lets every allocation go ahead. The tables of chunks and objects, which `Limits` bounds,
+and the decoders' working buffers of a fixed size are not announced.
+
+| File | Bytes read |
+|---|---|
+| RIFF files | chunk headers and record IDs used for lookups, and the chunks that the drawing needs, in blocks of 16 KiB or, for a longer chunk, its own range |
+| ZIP packages | the last 64 KiB, the directory, the header of each member, and the whole of each member that the drawing needs |
+| `.cmx` files | chunk headers, the selected header and tables, and whole pages including their images, in the same blocks and ranges as RIFF files |
+| Version 1 and 2 (`WL`) files | the whole file |
+
+The blocks and ranges of RIFF and `.cmx` files and the bytes of stored package members stay in
+memory until the read ends. The raw package directory and headers are temporary. For compressed
+lists and deflated package members, the inflated bytes stay. A damaged RIFF or `.cmx` file with
+overlapping chunks may be read whole, with up to three times its size held. `is_cdr_from` recognizes
+a drawing, zipped ones included, from the same source. `is_cdr_within` and `is_cdr_from_within` take
+`Limits`, so that a package with more members than the default is recognized too. `is_cmx` needs the
+first 12 bytes only.
+
 ## Limits
 
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the
@@ -335,5 +366,10 @@ of a version 1 or 2 file counts toward the chunk count, and the transform entrie
 object are held to the arguments one record may have. A package's
 data stream is read once however many lines of `content/dataFileList.dat` name it. A redirected
 list whose bytes overlap those of an earlier redirected list is left out with the damage warning.
-Other records may share bytes, and the bytes read again may add up to the member limit; past it
-the records are left out with the limit warning.
+Each other redirected record is compared with earlier records that took their bytes from the same
+package member without sharing them. If it shares any byte with those records, its full length
+counts toward `Limits::shared_bytes`.
+Records past the limit are left out with a warning. Bytes inflated from package members needed only
+for blends and live drop shadows count separately toward `Limits::blend_bytes`. Stored members
+count nothing toward this limit. A lower `Limits::inflated` applies to those inflated bytes too.
+`Limits::input` holds for the file, and the RIFF stream inside a package is held to the member limit.

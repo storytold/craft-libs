@@ -1,12 +1,12 @@
 //! `BodyLayout` under direction: the physical layouts, measured `Row` placement and the `Grid` cursor; a content-sized
 //! column's held children, a spread row's room and the end region's line.
 
-use craft_behavior::{ColumnWidth, Insets, Metrics, Proposal, Sense};
+use craft_behavior::{ColumnKey, ColumnWidth, Insets, Metrics, Proposal, Sense};
 use craft_ui::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, MeasureCx, MemoProps, MemoView, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, LeastWidth, MeasureCx, MemoProps, MemoView, Props as _,
+    Role, Show as _, ShowContainer as _, Sizing,
 };
-use craft_ui::layout::{BodyLayout, RowAlign};
+use craft_ui::layout::{BodyLayout, RowAlign, ambient_width};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::layout::{Block, body};
@@ -198,11 +198,16 @@ struct Wrap<'a> {
     common: Common,
     seen: &'a RefCell<Seen>,
     measures: &'a Measures,
+    marks: Option<f32>,
 }
+
+/// The column a `Wrap` with `marks` reports that width in where it breaks its text. It takes one more line where the
+/// column has a width.
+const MARKS: ColumnKey = ColumnKey::new("marks");
 
 impl<'a> Wrap<'a> {
     fn new(seen: &'a RefCell<Seen>, measures: &'a Measures) -> Self {
-        Wrap { common: Common::new(), seen, measures }
+        Wrap { common: Common::new(), seen, measures, marks: None }
     }
 }
 
@@ -226,7 +231,9 @@ impl Component for Wrap<'_> {
         match cx.room {
             Some(room) => {
                 let width = room.clamp(WORD, TEXT);
-                Vec2::new(width, LINE * (TEXT / width).ceil())
+                let column = self.marks.filter(|_| width < TEXT).and_then(|marks| ambient_width(cx.ui.ctx(), &MARKS, marks));
+                let marked = if column.is_some_and(|column| column > 0.0) { 1.0 } else { 0.0 };
+                Vec2::new(width, LINE * ((TEXT / width).ceil() + marked))
             }
             None => Vec2::new(TEXT / 2.0, 2.0 * LINE),
         }
@@ -277,6 +284,183 @@ fn a_held_fill_width_child_measures_again_only_when_a_sibling_widens_the_column(
     assert!(narrow.height() > wrap.height() + SLACK, "the held child's height follows the column's width: {dump} against {wrap:?}");
     assert!((column.bottom() - sibling.bottom()).abs() < SLACK, "a blank band under the held child: {dump}");
     assert!(unbounded >= 1 && bounded == 0, "the narrower sibling: the held child measured again: {unbounded} and {bounded}");
+}
+
+/// The rows of a content-sized grid of two equal fill columns take their heights at the width the grid shows at: the
+/// first column's `Wrap` breaks its text at its share of the two columns' widths, and stays on one line where a block
+/// outside the cells, the container's least width, a caption, or a header makes room for it. With an end region that
+/// follows the body, spare header width lies past the end region and the text still wraps. The next row starts one gap
+/// under the text.
+#[trial]
+fn the_rows_of_a_content_sized_grid_are_measured_at_the_width_it_shows_at() {
+    use craft_ui::contract::{FieldLayout, SideLabel};
+
+    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    // Wide enough for each half to hold the text on one line.
+    const WIDE: u16 = 600;
+    let wide = Vec2::new(f32::from(WIDE), LINE);
+    for (what, block, least, header, caption, end_region, lines) in [
+        ("the cells", false, 0, false, false, None, 2.0),
+        ("a block outside the cells", true, 0, false, false, None, 1.0),
+        ("a least width", false, WIDE, false, false, None, 1.0),
+        ("a wide header", false, 0, true, false, None, 1.0),
+        ("a wide caption", false, 0, false, true, None, 1.0),
+        ("a wide header across an end region", false, 0, true, false, Some(EndRegion::new().after_body(true)), 2.0),
+    ] {
+        let wrap = Rc::new(RefCell::new(Seen::default()));
+        let rest: Rc<[RefCell<Seen>; 5]> = Rc::new(Default::default());
+        let (shown_wrap, shown_rest) = (Rc::clone(&wrap), Rc::clone(&rest));
+        let mut fixture = Fixture::new(move |ui| {
+            let (measures, end) = (Measures::default(), RefCell::new(Seen::default()));
+            let props = ContainerProps::new().layout(BodyLayout::grid(&HALVES)).least_width(LeastWidth::Points(least));
+            let props = if header { props.header(HeaderRegion::new()) } else { props };
+            let props = if let Some(end) = end_region { props.end(end) } else { props };
+            let props = if caption { props.label(SideLabel::new().layout(FieldLayout::Above)) } else { props };
+            let grid = Ended { common: Common::new(), props, end: &end, header: wide }.id_salt("grid");
+            let grid = if caption { grid.label("Wide caption ".repeat(12)) } else { grid };
+            grid.show(ui, |ui, _| {
+                Wrap::new(&shown_wrap, &measures).id_salt("wrap").show(ui);
+                for (at, seen) in shown_rest.iter().enumerate() {
+                    Probe::new(seen).size(Vec2::new(20.0, LINE)).id_salt(("cell", at)).show(ui);
+                }
+                if block {
+                    ui.allocate_space(wide);
+                }
+            });
+        });
+        fixture.room(Vec2::new(800.0, 400.0)).settle();
+        let wrap = wrap.borrow().rect;
+        // The probes after the wrap: one beside it, then two in each of the next two rows.
+        let [_, second, _, third, _] = [0, 1, 2, 3, 4].map(|at| rest[at].borrow().rect);
+        let dump = format!("{what}: wrap {wrap:?}, rows {second:?} and {third:?}");
+        assert!((wrap.height() - lines * LINE).abs() < SLACK, "the text takes {lines} lines: {dump}");
+        assert!((second.top() - wrap.bottom() - (third.top() - second.bottom())).abs() < SLACK, "one gap under each row: {dump}");
+    }
+}
+
+/// A cell discovers a wider shared column only at the final grid width. The preceding cell takes its height from
+/// that column too, so the next row starts below it.
+#[trial]
+fn the_narrow_grid_sweep_settles_its_column_groups() {
+    // The second column's texts take more than the quarter of the width the column shows at, and break there.
+    static QUARTER: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(1.0)];
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (wide, measures) = ([0, 1].map(|_| RefCell::new(Seen::default())), Measures::default());
+        Panel::new().layout(BodyLayout::grid(&QUARTER)).id_salt("grid").show(ui, |ui, _| {
+            for (row, marks) in [0.0, 20.0].into_iter().enumerate() {
+                Wrap::new(&wide[row], &measures).id_salt(("wide", row)).show(ui);
+                Wrap { marks: Some(marks), ..Wrap::new(&shown[row], &measures) }.id_salt(("narrow", row)).show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(800.0, 400.0)).settle();
+    let [first, second] = seen.each_ref().map(|seen| seen.borrow().rect);
+    assert!((first.height() - second.height()).abs() < SLACK, "the first cell reads the wider column: {first:?}, {second:?}");
+    assert!(first.height() > 2.0 * LINE + SLACK, "both cells break their text and take the column's line: {first:?}");
+    assert!(second.top() >= first.bottom() - SLACK, "the next row starts below the taller cell: {first:?}, {second:?}");
+}
+
+/// A column narrower than its text holds both lines the text breaks into. The column is less than half a point short
+/// when two equal fill columns share a grid sized from its content, or when a content column leaves its neighbor just
+/// under the text width in a grid given its width. The neighbor can be a fill or content column. A content-sized grid
+/// with one column of no weight keeps that column at its declared least. It probes for least widths when the declared
+/// least is half the text's width and skips the probe when it is less than half a point short.
+#[trial]
+fn a_column_a_little_narrower_than_its_text_holds_every_line() {
+    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    static FILL_AND_CONTENT: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+    static CONTENTS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::Content];
+    static LEAST: [ColumnWidth; 1] = [ColumnWidth::fill_at_least(0.0, TEXT / 2.0).giving_way()];
+    static NEAR_LEAST: [ColumnWidth; 1] = [ColumnWidth::fill_at_least(0.0, TEXT - SHORT).giving_way()];
+    // The width shortfall in points on the 1/32-point UI grid.
+    const SHORT: f32 = 0.3125;
+    const BESIDE: f32 = 100.0;
+    let cases = [
+        ("equal fill columns sized from their content", &HALVES[..], TEXT - 2.0 * SHORT, None, false),
+        ("fill and content columns given their width", &FILL_AND_CONTENT[..], BESIDE, Some(TEXT - SHORT + BESIDE), false),
+        ("two content columns given their width", &CONTENTS[..], BESIDE, Some(TEXT - SHORT + BESIDE), false),
+        ("one column of no weight at half the text width", &LEAST[..], WORD, None, true),
+        ("one column of no weight just under the text width", &NEAR_LEAST[..], WORD, None, false),
+    ];
+    for (what, columns, beside, given, expected_probed) in cases {
+        let grid_id = egui::Id::unique("grid");
+        let seen: Rc<[RefCell<Seen>; 3]> = Rc::new(Default::default());
+        let shown = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let (measures, end) = (Measures::default(), RefCell::new(Seen::default()));
+            let props = ContainerProps::new().layout(BodyLayout::grid(columns)).body_gap(Gap::None);
+            let grid = Ended { common: Common::new(), props, end: &end, header: Vec2::ZERO }.id(grid_id);
+            let cells = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                Wrap::new(&shown[0], &measures).show(ui);
+                if columns.len() > 1 {
+                    Probe::new(&shown[1]).size(Vec2::new(beside, LINE)).show(ui);
+                }
+                Probe::new(&shown[2]).size(Vec2::new(WORD, LINE)).show(ui);
+            };
+            match given {
+                Some(width) => {
+                    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(width, 300.0));
+                    grid.sizing(Sizing::FillWidth).show_at(ui, room, cells);
+                }
+                None => {
+                    grid.show(ui, cells);
+                }
+            }
+        });
+        fixture.room(Vec2::new(800.0, 400.0)).settle();
+        let layout = craft_ui::runtime::memory::sub(grid_id, "layout");
+        let probed = craft_ui::testing::shrink_least_runs(fixture.ctx()).iter().any(|(id, _)| *id == layout);
+        assert_eq!(probed, expected_probed, "{what}: least-width probe");
+        let [wrap, _, under] = seen.each_ref().map(|seen| seen.borrow().rect);
+        let dump = format!("{what}: wrap {wrap:?}, under {under:?}");
+        assert!((wrap.height() - 2.0 * LINE).abs() < SLACK, "the text takes two lines: {dump}");
+        assert!((under.top() - wrap.bottom()).abs() < SLACK, "the next row starts under the second line: {dump}");
+    }
+}
+
+/// Two rows of a grid of `columns` in a room `room` wide: a block `beside` wide, then in the first row a panel that is
+/// four lines high where `MARKS` has a width, and in the second a text that reports a width there only where it breaks.
+/// Returns the rects of the panel's content and of the text.
+fn marked_rows(columns: &'static [ColumnWidth], room: f32, beside: f32) -> [Rect; 2] {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let measures = Measures::default();
+        Panel::new().layout(BodyLayout::grid(columns)).id_salt("grid").show(ui, |ui, _| {
+            Block::new(Vec2::new(beside, LINE)).id_salt("first").show(ui);
+            Panel::new().id_salt("marked").show(ui, |ui, _| {
+                let marked = ambient_width(ui.ctx(), &MARKS, 0.0).is_some_and(|width| width > 0.0);
+                Probe::new(&shown[0]).size(Vec2::new(20.0, if marked { 4.0 * LINE } else { LINE })).id_salt("lines").show(ui);
+            });
+            Block::new(Vec2::new(beside, LINE)).id_salt("second").show(ui);
+            Wrap { marks: Some(20.0), ..Wrap::new(&shown[1], &measures) }.id_salt("text").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(room, 400.0)).settle();
+    seen.each_ref().map(|seen| seen.borrow().rect)
+}
+
+/// A row is as tall as a cell shows at the final width of the column it shares, when a later cell widens that column
+/// only in a sweep after the first: the sweep at the shares of a content-sized grid of fill columns, where a record of
+/// the first sweep would serve the cell, or the sweep that keeps two content columns at their least. In the stacked
+/// case the text already breaks in the first sweep, and the sweep of the stacked cells settles its own column.
+#[trial]
+fn a_grid_row_holds_a_cell_that_reads_a_column_a_later_sweep_widens() {
+    static QUARTER: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(1.0)];
+    static CONTENTS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::Content];
+    for (what, columns, room, beside) in [
+        ("fill columns at their shares", &QUARTER, 800.0, TEXT),
+        ("content columns at their least", &CONTENTS, 400.0, 300.0),
+        ("stacked content columns", &CONTENTS, 200.0, 180.0),
+    ] {
+        let [marked, text] = marked_rows(columns, room, beside);
+        let dump = format!("{what}: marked {marked:?}, text {text:?}");
+        assert!(text.height() > 2.0 * LINE + SLACK, "the text breaks and widens the column: {dump}");
+        assert!((marked.height() - 4.0 * LINE).abs() < SLACK, "the cell above reads the wider column: {dump}");
+        assert!(text.top() >= marked.bottom() - SLACK, "the text starts below the cell above: {dump}");
+    }
 }
 
 /// A picture from `least` up to `MOST_PICTURE` wide: square (`picture_size`), or a band of its own height
@@ -588,7 +772,8 @@ fn a_wrapping_row_sets_its_children_on_the_middle_of_their_line() {
     assert_eq!(rects(), settled, "the frames that reuse the measurement set the children on the same lines");
 }
 
-/// A container whose body is the caller's closure and whose end region holds a probe that records into `end`.
+/// A container whose body is the caller's closure, with a fixed-size header and an end region that records into `end`
+/// when those regions are enabled.
 #[derive(Component)]
 #[component(container)]
 struct Ended<'a> {
@@ -597,6 +782,7 @@ struct Ended<'a> {
     #[container]
     props: ContainerProps,
     end: &'a RefCell<Seen>,
+    header: Vec2,
 }
 
 impl Component for Ended<'_> {
@@ -618,6 +804,10 @@ impl Component for Ended<'_> {
 }
 
 impl Container for Ended<'_> {
+    fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        ui.allocate_space(self.header);
+    }
+
     fn end(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         Probe::new(self.end).id_salt("end").show(ui);
     }
@@ -630,7 +820,7 @@ fn the_end_region_shares_the_members_line() {
     let mut fixture = Fixture::new(move |ui| {
         let (first, second) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
         let props = ContainerProps::new().layout(BodyLayout::row()).end(EndRegion::new());
-        Ended { common: Common::new(), props, end: &shown_end }.id_salt("ended").show(ui, |ui, _| {
+        Ended { common: Common::new(), props, end: &shown_end, header: Vec2::ZERO }.id_salt("ended").show(ui, |ui, _| {
             Probe::new(&shown_member).id_salt("member").show(ui);
             // A member of two lines: the row's line is its first line, above the middle of the row.
             Panel::new().id_salt("lines").show(ui, |ui, _| {

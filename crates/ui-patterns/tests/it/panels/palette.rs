@@ -595,6 +595,53 @@ fn painted(fixture: &Fixture, text: &str) -> usize {
     fixture.texts().iter().filter(|painted| painted.text == text).count()
 }
 
+/// A result shows every shortcut of its command, the first at the end of the row.
+#[trial]
+fn a_result_shows_every_shortcut_of_its_command() {
+    let keys = ["Cmd+Shift+F1", "F2"];
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(CommandRef::from(TrialCommand::Rotate).key(), keys.iter().map(|key| (*key).to_owned()).collect()));
+    let (mut fixture, ..) = palette(vec![HelpEntry::new(TrialCommand::Rotate, "Rotate")], false);
+    fixture.overrides(Arc::new(overrides)).settle();
+    fixture.type_text("rot").settle();
+    let platform = craft_keymap::egui::platform(fixture.ctx());
+    let chords = keys.map(|key| craft_keymap::Chord::parse(key).expect("a chord"));
+    let drawn = chords.map(|chord| chord.display(platform));
+    let left = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.left());
+    let first = left(&fixture, &drawn[0]).expect("the first shortcut");
+    let second = left(&fixture, &drawn[1]).expect("the second shortcut");
+    assert!(second < first, "the first shortcut ends the row");
+    let row = fixture.by_role(Role::LIST_BOX_OPTION)[0].node;
+    let spoken = chords.map(|chord| chord.spoken(platform));
+    assert_eq!(fixture.tree().shortcut_of(row), Some(spoken.join(", ").as_str()), "a screen reader hears every shortcut");
+}
+
+/// A long name shows whole beside the first shortcut: the further shortcuts drop out before the name is cut.
+#[trial]
+fn a_long_result_name_shows_whole_before_its_further_shortcuts() {
+    let long = "Rotate the selected objects around their centers";
+    let keys = ["Cmd+Shift+F1", "Cmd+Shift+F2", "Cmd+Shift+F3", "Cmd+Shift+F4", "Cmd+Shift+F5", "Cmd+Shift+F6"];
+    let platform = |fixture: &Fixture| craft_keymap::egui::platform(fixture.ctx());
+    // The shortcuts a result with `keys` shows, and the width of its name.
+    let shown_with = |keys: &[&str]| {
+        let mut overrides = craft_keymap::Overrides::new();
+        assert!(overrides.insert(CommandRef::from(TrialCommand::Rotate).key(), keys.iter().map(|key| (*key).to_owned()).collect()));
+        let (mut fixture, ..) = palette(vec![HelpEntry::new(TrialCommand::Rotate, long)], false);
+        fixture.overrides(Arc::new(overrides)).settle();
+        fixture.type_text("rot").settle();
+        let shown = keys.iter().filter(|key| painted(&fixture, &craft_keymap::Chord::parse(key).expect("a chord").display(platform(&fixture))) == 1);
+        let shown = shown.count();
+        let name = fixture.texts().iter().find(|run| run.text == long).expect("the whole name");
+        assert!(!name.elided && name.clip.expand(0.5).contains_rect(name.rect), "the name is cut: {name:?}");
+        (shown, name.rect.width())
+    };
+    let (one, whole) = shown_with(&keys[..1]);
+    assert_eq!(one, 1);
+    let (shown, name) = shown_with(&keys);
+    assert!((name - whole).abs() < 0.5, "the name is {name} wide of {whole}");
+    assert!((1..keys.len()).contains(&shown), "{shown} shortcuts show");
+}
+
 #[trial]
 fn a_result_list_is_capped_at_the_limit_and_keeps_the_active_result_in_the_last_row() {
     let entries: Vec<HelpEntry> = (0..60).map(|n| entry(&format!("cap{n}"), &format!("Alpha {n:02}"))).collect();
@@ -1126,7 +1173,10 @@ fn see_all_rig(place: SeeAll) -> (Fixture, Shared<PaletteState>, Shared<Option<C
     let state = Rc::new(RefCell::new(PaletteState::default()));
     let picked = Rc::new(RefCell::new(None));
     let (shown_state, shown_picked) = (state.clone(), picked.clone());
-    let entries: Vec<HelpEntry> = (1..=5).map(|n| entry(&format!("level{n}"), &format!("Level {n}")).with_path(["Image", "Adjustments"])).collect();
+    let entries: Vec<HelpEntry> = std::iter::once(HelpEntry::new(TrialCommand::Rotate, "Level 1"))
+        .chain((2..=5).map(|n| entry(&format!("level{n}"), &format!("Level {n}"))))
+        .map(|entry| entry.with_path(["Image", "Adjustments"]))
+        .collect();
     let fixture = Fixture::new(move |ui| {
         let mut state = shown_state.borrow().clone();
         let env = craft_ui::runtime::env::Env::of(ui);
@@ -1147,7 +1197,10 @@ fn see_all_rig(place: SeeAll) -> (Fixture, Shared<PaletteState>, Shared<Option<C
 #[trial]
 fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
     let (mut fixture, state, picked) = see_all_rig(SeeAll::First);
-    fixture.settle();
+    let keys = ["Cmd+Shift+F1", "F2"];
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(CommandRef::from(TrialCommand::Rotate).key(), keys.iter().map(|key| (*key).to_owned()).collect()));
+    fixture.overrides(Arc::new(overrides)).settle();
     let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
     fixture.click_at(field).settle();
     fixture.type_text("level").settle();
@@ -1159,6 +1212,16 @@ fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
     assert_eq!(state.borrow().view, PaletteView::Results);
     let cards = |fixture: &Fixture| fixture.by_role(Role::LIST_ITEM).len();
     assert_eq!(cards(&fixture), 3);
+    let tree = fixture.tree();
+    let row = fixture
+        .by_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|row| tree.name_of(row.node).is_some_and(|name| name.starts_with("Level 1")))
+        .expect("the Level 1 card")
+        .node;
+    let platform = craft_keymap::egui::platform(fixture.ctx());
+    let spoken = keys.map(|key| craft_keymap::Chord::parse(key).expect("a chord").spoken(platform));
+    assert_eq!(tree.shortcut_of(row), Some(spoken.join(", ").as_str()), "the card lists every shortcut");
 
     let press = |fixture: &mut Fixture, role: Role, name: &str| {
         let tree = fixture.tree();

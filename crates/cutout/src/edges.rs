@@ -20,8 +20,9 @@ enum Dir {
 
 /// Links the cracks between regions into chains. Each chain is its points (the junctions it runs
 /// between, if any, and one sub-pixel point per crack) and whether it is closed; its sides are
-/// the regions on its left and right (y down).
-pub(super) fn follow_edges(reg: &[u32], colours: &[Px], c: &[Px], w: usize, h: usize) -> (Vec<Chain>, Vec<(u32, u32)>) {
+/// the regions on its left and right (y down). A pixel that is false in `covered` counts as having
+/// its region's colour, so its own moves no edge.
+pub(super) fn follow_edges(reg: &[u32], colours: &[Px], (c, covered): (&[Px], Option<&[bool]>), w: usize, h: usize) -> (Vec<Chain>, Vec<(u32, u32)>) {
     let (wi, hi) = (w as i64, h as i64);
     let at = |x: i64, y: i64| -> u32 { if x < 0 || y < 0 || x >= wi || y >= hi { OUT } else { reg[y as usize * w + x as usize] } };
     let hcount = w * (h + 1);
@@ -77,12 +78,17 @@ pub(super) fn follow_edges(reg: &[u32], colours: &[Px], c: &[Px], w: usize, h: u
         if dd < 1e-4 {
             return mid;
         }
-        // How far each pixel's colour is from its own region's towards the other's (0–1).
-        let frac = |p: (i64, i64)| {
-            let q = c[p.1 as usize * w + p.0 as usize];
+        // How far each pixel's colour is from the left region's towards the right one's (0–1);
+        // `own` is where the pixel's region is, for one that is not covered.
+        let frac = |p: (i64, i64), own: f32| {
+            let i = p.1 as usize * w + p.0 as usize;
+            if covered.is_some_and(|v| !v[i]) {
+                return own;
+            }
+            let q = c[i];
             ((q[0] - ca[0]) * d[0] + (q[1] - ca[1]) * d[1] + (q[2] - ca[2]) * d[2]) / dd
         };
-        let (fl, fr) = (frac(l).clamp(0.0, 1.0), frac(r).clamp(0.0, 1.0));
+        let (fl, fr) = (frac(l, 0.0).clamp(0.0, 1.0), frac(r, 1.0).clamp(0.0, 1.0));
         let off = ((1.0 - fr) - fl).clamp(-0.5, 0.5);
         [mid[0] + n0 * off, mid[1] + n1 * off]
     };
@@ -171,7 +177,7 @@ mod tests {
     fn the_edge_between_two_regions_is_one_chain_between_junctions() {
         let (reg, colours, w, h) = regions(&["000111", "000111", "000111", "000111"]);
         let c: Vec<Px> = reg.iter().map(|&r| colours[r as usize]).collect();
-        let (chains, sides) = follow_edges(&reg, &colours, &c, w, h);
+        let (chains, sides) = follow_edges(&reg, &colours, (&c, None), w, h);
         let inner = between(&chains, &sides, 0, 1);
         assert_eq!(inner.len(), 1, "{chains:?}");
         let (pts, closed) = &inner[0];
@@ -190,7 +196,7 @@ mod tests {
     fn an_island_is_one_closed_chain() {
         let (reg, colours, w, h) = regions(&["00000", "01100", "01100", "00000"]);
         let c: Vec<Px> = reg.iter().map(|&r| colours[r as usize]).collect();
-        let (chains, sides) = follow_edges(&reg, &colours, &c, w, h);
+        let (chains, sides) = follow_edges(&reg, &colours, (&c, None), w, h);
         let island = between(&chains, &sides, 0, 1);
         assert_eq!(island.len(), 1);
         assert!(island[0].1, "closed");
@@ -204,9 +210,32 @@ mod tests {
         let (reg, _, w, h) = regions(&["000111", "000111", "000111"]);
         let colours = vec![[0.0; 3], [1.0; 3]];
         let c: Vec<Px> = reg.iter().enumerate().map(|(i, &r)| if i % w == 2 { [0.5; 3] } else { colours[r as usize] }).collect();
-        let (chains, sides) = follow_edges(&reg, &colours, &c, w, h);
+        let (chains, sides) = follow_edges(&reg, &colours, (&c, None), w, h);
         let inner = between(&chains, &sides, 0, 1);
         let pts = &inner[0].0;
         assert!(pts[1..pts.len() - 1].iter().all(|p| (p[0] - 2.5).abs() < 1e-5), "{pts:?}");
+    }
+
+    #[test]
+    fn only_the_covered_side_of_an_edge_places_it() {
+        // The edge is between columns 2 and 3. One of the two is covered and may be half white, which
+        // puts the edge down its middle; the other is not covered, whatever its colour.
+        let (reg, _, w, h) = regions(&["000111", "000111", "000111"]);
+        let colours = vec![[0.0; 3], [1.0; 3]];
+        for (open, seen, shade, edge) in [(3, 2, 0.0, 3.0), (3, 2, 0.5, 2.5), (2, 3, 1.0, 3.0), (2, 3, 0.5, 3.5)] {
+            let covered: Vec<bool> = (0..w * h).map(|i| i % w != open).collect();
+            for hidden in [0.0, 0.5, 1.0] {
+                let mut c: Vec<Px> = reg.iter().map(|&r| colours[r as usize]).collect();
+                for row in c.chunks_mut(w) {
+                    row[open] = [hidden; 3];
+                    row[seen] = [shade; 3];
+                }
+                let (chains, sides) = follow_edges(&reg, &colours, (&c, Some(&covered)), w, h);
+                let inner = between(&chains, &sides, 0, 1);
+                let pts = &inner[0].0;
+                assert_eq!(pts.len(), 2 + h);
+                assert!(pts[1..=h].iter().all(|p| (p[0] - edge).abs() < 1e-5), "{hidden} beside {shade}: {pts:?}");
+            }
+        }
     }
 }

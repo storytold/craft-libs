@@ -133,7 +133,7 @@ fn snap_upright(segs: &mut [Cubic], closed: bool, fixed_ends: bool) {
 /// leaves in the shape around it are one curve.
 pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     let n = pts.len();
-    let area2: f64 = (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum();
+    let area2: f64 = (0..n).map(|i| (pts[i] - pts[0]).cross(pts[(i + 1) % n] - pts[0])).sum();
     let flip = area2 < 0.0;
     let mut canonical = Cow::Borrowed(pts);
     if flip {

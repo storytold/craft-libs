@@ -240,6 +240,36 @@ impl<S: Simd> FineKernel<S> for F32Kernel {
         }
     }
 
+    fn knock_out(
+        simd: S,
+        group: &mut [Self::Numeric],
+        element: &[Self::Numeric],
+        shape: &[Self::Numeric],
+        backdrop: Option<&[Self::Numeric]>,
+    ) {
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                let sources = element.chunks_exact(16).zip(shape.chunks_exact(16));
+                for (i, (dest, (element, shape))) in
+                    group.chunks_exact_mut(16).zip(sources).enumerate()
+                {
+                    // No fused operations: every SIMD level rounds alike.
+                    let kept = 1.0 - f32x16::from_slice(simd, shape).splat_4th();
+                    let mut sum =
+                        f32x16::from_slice(simd, element) + f32x16::from_slice(simd, dest) * kept;
+                    if let Some(backdrop) = backdrop {
+                        sum = sum - f32x16::from_slice(simd, &backdrop[i * 16..][..16]) * kept;
+                    }
+                    let res = sum
+                        .max(f32x16::splat(simd, 0.0))
+                        .min(f32x16::splat(simd, 1.0));
+                    res.min(res.splat_4th()).store_slice(dest);
+                }
+            },
+        );
+    }
+
     /// Applies a blend mode to composite source pixels onto destination.
     ///
     /// Dispatches to either the masked or unmasked blend implementation.

@@ -179,3 +179,18 @@ fn a_held_folder_is_read_also_when_a_link_takes_its_place() {
     assert_eq!(held.find(&folder.join("B.ttf")).unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(!held.same_file(&folder.join("B.ttf"), &folder.join("B.ttf")));
 }
+
+/// The folder above a store with a relative path of one name is the empty path.
+#[test]
+fn the_empty_path_is_the_current_folder() {
+    let root = Root::new();
+    let (here, stage) = (Dir::open(Path::new(".")).unwrap(), Dir::open(&root.0).unwrap());
+    assert!(here.holds(Path::new("")).unwrap() && !stage.holds(Path::new("")).unwrap());
+    assert!(Dir::open(Path::new("")).unwrap().in_place());
+    make_again(Path::new(""), &stage).unwrap();
+
+    // The nearest folder that is there counts, which is the current one here, and nothing is made in it.
+    let missing = Path::new("a-folder-that-is-gone/family");
+    assert_eq!(make_again(missing, &here).unwrap_err().kind(), io::ErrorKind::Other);
+    assert!(!missing.parent().unwrap().exists());
+}

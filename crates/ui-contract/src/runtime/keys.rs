@@ -45,6 +45,8 @@ pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 pub use input::held_in;
 #[doc(hidden)]
 pub use input::keyed;
+#[doc(hidden)]
+pub use input::press_in;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
@@ -71,8 +73,8 @@ pub(crate) use nodes::{
     mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
 };
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
-    take_shortcuts,
+    activated_member, begin, claim_dropdown_keys, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text,
+    queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -302,10 +304,12 @@ struct Batch {
     texts: Vec<Typed>,
     /// Each release of a key that was down, in order, for the focused component's `Intent::Release`.
     releases: Vec<Released>,
+    /// Keys down before the batch, and the place of the first event that ended each hold.
+    previous_holds: Vec<(Key, Option<usize>)>,
     /// How many text events the strip left in egui's input.
     egui_texts: usize,
-    /// Each clipboard command of the pass, with its place among the frame's events.
-    clips: Vec<(EditCommand, usize)>,
+    /// Each clipboard or edit command, its place among the frame's events and its chord when known.
+    clips: Vec<(EditCommand, usize, Option<Chord>)>,
     /// The clipboard events the strip took from egui's input for a shortcut press that no component lists the command
     /// of (`Strip::event`), so a host reading what no component took gets them back.
     left_clips: Vec<LeftClip>,
@@ -369,6 +373,12 @@ struct Released {
     place: usize,
 }
 
+#[derive(Clone, Copy)]
+enum HeldAcross {
+    Modal,
+    Popup,
+}
+
 /// A key press a following text event may belong to.
 struct LastPress {
     input: KeyInput,
@@ -417,8 +427,8 @@ struct Item {
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
     reported: Option<Arc<crate::runtime::access::text::Report>>,
-    /// A hold binding fired this edit command (`Fired::from_hold`); `false` for every other intent.
-    from_hold: bool,
+    /// The keyboard shortcut that fired this edit command, if known.
+    edit_origin: crate::runtime::commands::EditOrigin,
 }
 
 /// The press or text an intent came from.
@@ -476,6 +486,9 @@ struct Node {
     /// The node sat behind a modal layer as its pass ended (`access::hide_behind_modal`): it is inert, and a request
     /// that names it reaches no one, as a press on it does.
     inert: bool,
+    /// The node was drawn in a layer that fades out (`overlay::drawing_exiting`): a request that names it reaches no
+    /// one, and egui never sees it, so a delayed request cannot act on a row the user dismissed or move the focus.
+    exiting: bool,
 }
 
 #[derive(Default)]
@@ -512,6 +525,9 @@ pub(crate) struct Stage {
     routed: HashMap<Option<Id>, Routed>,
     /// The text field whose focused stop the key router saw this pass.
     routed_text_field: Option<Id>,
+    /// Each Enter of this pass that stays in egui's input repeats a closed popup's Enter as a command's chord
+    /// ([`enter_is_commands`]).
+    command_enter: bool,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
@@ -542,6 +558,8 @@ pub(crate) struct Stage {
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
     down: Vec<(Key, KeyInput)>,
+    /// How many times each key went down ([`press_in`]): a key let go and pressed again is another press.
+    presses: HashMap<Key, u64>,
     /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
     /// without one) and its typed key: only their releases are routed.
     pressed: Vec<(Key, Option<Key>)>,
@@ -583,8 +601,8 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it.
-    queued_edits: Vec<(EditCommand, bool)>,
+    /// Edit commands fired from the queue for the focused component and their shortcut origins.
+    queued_edits: Vec<(EditCommand, crate::runtime::commands::EditOrigin)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,
@@ -595,9 +613,10 @@ pub(crate) struct Stage {
     last_open_edits: Vec<Id>,
     /// A modal layer was open at the previous pass.
     modal_open: bool,
-    /// The keys that were down when a modal layer opened or closed: their repeats reach neither layer until a fresh
-    /// press or the release.
-    held_over: Vec<Key>,
+    /// The popup that held or redirected the keyboard focus in the previous pass.
+    keyboard_popup: Option<Id>,
+    /// Keys held across a modal or popup transition, until their hold ends.
+    held_over: Vec<(Key, HeldAcross)>,
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
     /// are the canvas's too, whether or not its press fired a command that holds the key.
     canvas_space_down: bool,
@@ -626,6 +645,13 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
 
 pub(crate) fn routed_to_text_field(ctx: &Context, id: Id) -> bool {
     current(ctx, |stage| stage.routed_text_field == Some(id))
+}
+
+/// Whether the Enter in egui's input this pass is only a command's: the repeat of an Enter held since a popup opened or
+/// closed, with the modifiers of a chord an enabled command owns. It stays there for an app that runs the command itself,
+/// so a text widget neither submits nor breaks its line on it.
+pub(crate) fn enter_is_commands(ctx: &Context) -> bool {
+    current(ctx, |stage| stage.command_enter)
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]

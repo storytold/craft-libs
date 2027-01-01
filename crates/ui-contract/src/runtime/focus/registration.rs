@@ -1,11 +1,13 @@
 //! The registrations of the focus service: a stop and a roving group. The types are `pub` so the testing kit can
 //! name them; the module is crate-private, so no other path reaches them.
 
-use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
+use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, State, StopKey, with};
 use crate::runtime::egui::memory as store;
+use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::sub;
 use craft_behavior::{KeyRole, PartRef};
-use egui::{Context, Id};
+use egui::{Context, Id, Pos2, Rect};
+use smallvec::SmallVec;
 
 /// A stop as registered at step 7 of the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,21 +219,54 @@ impl Group {
 
 /// The innermost open `KeepAnchor` layer opened from the stop `opener`, the collection the layer names for its
 /// opener's list keys (`FocusPolicy::list`) and the layer's policy. `None` while no such layer is open, or it names no
-/// collection or one that registered no stop in the last pass (a list not shown leaves the keys with the opener). A
+/// collection or one that registered no stop (a list not shown leaves the keys with the opener). Routing reads the
+/// preceding pass's scopes, and the end hook reads the scopes just drawn to prepare the next pass's claims. A
 /// layer playing its exit fade is closed: the opener keeps its keys, so an Enter right after Escape opens the list
-/// again instead of activating the row of the list that is leaving.
+/// again instead of activating the row of the list that is leaving. A layer in a popup window has its scope in the
+/// opener's window too, and the stops of its collection in its own.
 pub(crate) fn dropdown_target(ctx: &Context, opener: StopKey) -> Option<(Id, Id, FocusPolicy)> {
-    with(ctx, |state| {
-        let layer = *state.last_scope_order.iter().rev().find(|id| {
-            state
-                .last_scopes
-                .get(*id)
-                .is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener == Some(opener))
+    let (layer, policy) = with(ctx, |state| {
+        let (order, scopes) = if state.in_pass { (&state.last_scope_order, &state.last_scopes) } else { (&state.scope_order, &state.scopes) };
+        let layer = *order.iter().rev().find(|id| {
+            scopes.get(*id).is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener == Some(opener))
         })?;
-        let policy = state.last_scopes.get(&layer)?.policy;
-        let shown = |list: &Id| state.last_stops.iter().any(|rec| rec.stop.id == *list);
-        policy.list.filter(shown).map(|list| (layer, list, policy))
+        Some((layer, scopes.get(&layer)?.policy))
+    })?;
+    let list = policy.list?;
+    let popup = crate::runtime::egui::viewports::viewport_id(layer);
+    let shown = with(ctx, |state| lists(state, list)) || PerViewport::<State>::with_existing(ctx, popup, |state| lists(state, list)).unwrap_or(false);
+    shown.then_some((layer, list, policy))
+}
+
+/// The collection the `KeepAnchor` layer `layer` names for its opener's list keys, while the running viewport, the
+/// layer's popup window, shows it: a text field inside the layer hands its list keys to it.
+pub(crate) fn list_in_popup(ctx: &Context, layer: Id) -> Option<Id> {
+    with(ctx, |state| {
+        let scopes = if state.in_pass { &state.last_scopes } else { &state.scopes };
+        let list = scopes.get(&layer).filter(|scope| !scope.closing)?.policy.list?;
+        lists(state, list).then_some(list)
     })
+}
+
+/// Whether the running viewport, a popup window, showed its own `KeepAnchor` layer in the preceding pass. The scope of
+/// such a layer has no opener there; a dropdown opened from inside the window has one.
+pub(crate) fn shows_dropdown(ctx: &Context) -> bool {
+    with(ctx, |state| state.last_scopes.values().any(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener.is_none()))
+}
+
+/// The collections the `KeepAnchor` layers shown in the running viewport in the preceding pass name for their openers'
+/// list keys.
+pub(crate) fn dropdown_lists(ctx: &Context) -> SmallVec<[Id; 2]> {
+    with(ctx, |state| {
+        let anchored = state.last_scopes.values().filter(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing);
+        anchored.filter_map(|scope| scope.policy.list).collect()
+    })
+}
+
+/// Whether the viewport registered a stop of the collection `list` in the pass routing reads.
+fn lists(state: &State, list: Id) -> bool {
+    let stops = if state.in_pass { &state.last_stops } else { &state.stops };
+    stops.iter().any(|rec| rec.stop.id == list)
 }
 
 /// What a text stop hands to the collection it drives: set by the field each pass it is shown.
@@ -315,4 +350,30 @@ pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
 pub(crate) fn lacks_lead(ctx: &Context, collection: Id) -> bool {
     store::peek_clone::<LeadFact>(ctx, lead_slot(collection))
         .is_some_and(|fact| !fact.lead && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
+/// Where a focused collection showed its lead row, from the collection's top left corner; `None` for a lead row its
+/// rows scrolled out.
+#[derive(Clone, Copy)]
+struct ShownLead(Option<Rect>);
+
+fn shown_lead_slot(collection: Id) -> Id {
+    sub(collection, "shown_lead")
+}
+
+/// Records what the focused collection `collection`, whose rect starts at `at`, shows of its lead row. The place is
+/// kept relative to the collection, so it holds while a memoized view replays the collection elsewhere.
+pub(crate) fn record_shown_lead(ctx: &Context, collection: Id, at: Pos2, shown: Option<Rect>) {
+    let slot = shown_lead_slot(collection);
+    store::put(ctx, slot, ShownLead(shown.map(|rect| rect.translate(-at.to_vec2()))));
+    crate::runtime::memory::adopt::<ShownLead>(ctx, collection, slot);
+}
+
+/// What the focused component `id`, shown at `rect`, last showed of the row its focus is on (`record_shown_lead`):
+/// `rect` for a component that is no collection, `None` for a lead row scrolled out in the collection.
+pub(crate) fn shown_lead(ctx: &Context, id: Id, rect: Rect) -> Option<Rect> {
+    match store::peek_copy::<ShownLead>(ctx, shown_lead_slot(id)) {
+        Some(ShownLead(shown)) => shown.map(|shown| shown.translate(rect.min.to_vec2())),
+        None => Some(rect),
+    }
 }

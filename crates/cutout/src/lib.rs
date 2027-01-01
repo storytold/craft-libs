@@ -185,11 +185,37 @@ struct Region {
     edges: Vec<(u32, bool)>,
 }
 
+/// How many pixels wide and high [`Traced::scaled`] makes a picture at most: up to it, an `f32` holds
+/// the place of an outline to a sixteenth of a pixel.
+const WIDEST: f64 = 1_048_576.0;
+
+/// The bounding box of no point.
+const NOWHERE: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+
+/// The bounding box of the chains `edges` names, whose own are `boxes`.
+fn around(boxes: &[[f32; 4]], edges: &[(u32, bool)]) -> [f32; 4] {
+    edges.iter().filter_map(|(k, _)| boxes.get(*k as usize)).fold(NOWHERE, |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+}
+
 /// Traces `c`, the sRGB colour (each channel 0–1) of every pixel of `r`, row by row. A sample that
 /// is not finite counts as 0. An empty `r`, or a `c` of another length, traces to nothing.
 pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
+    trace_pixels(c, None, r, s)
+}
+
+/// [`trace`] for a picture with transparent pixels: those that are false in `covered`, row by row like
+/// `c`. Shapes start from covered pixels and extend to nearby transparent pixels. Transparent pixels
+/// count for no shape's colour, area, or shared borders. If no pixel is covered, the result is one black
+/// region. A `covered` of another length than `c` traces to nothing.
+pub fn trace_covered(c: &[[f32; 3]], covered: &[bool], r: Rect, s: &Settings) -> Traced {
+    trace_pixels(c, Some(covered), r, s)
+}
+
+/// [`trace`], or [`trace_covered`] with the pixels that are covered.
+fn trace_pixels(c: &[[f32; 3]], covered: Option<&[bool]>, r: Rect, s: &Settings) -> Traced {
     let empty = Traced { x0: r.x0, y0: r.y0, chains: Vec::new(), chain_boxes: Vec::new(), regions: Vec::new() };
-    let Some((w, h, _)) = r.size().filter(|(_, _, n)| *n == c.len()) else { return empty };
+    let fits = |n: usize| n == c.len() && covered.is_none_or(|v| v.len() == n);
+    let Some((w, h, _)) = r.size().filter(|(_, _, n)| fits(*n)) else { return empty };
     // A non-finite sample (32-bit documents can hold them) would make its region's mean colour,
     // and so its edges and fill, non-finite: count it as 0 from here on.
     let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
@@ -207,26 +233,64 @@ pub fn trace(c: &[[f32; 3]], r: Rect, s: &Settings) -> Traced {
             *o = band(*p, levels);
         }
     });
-    let (comp, n) = components(&labels, w, h);
-    let (reg, colours) = merge_regions(&comp, n, c, w, h, s);
-    let (chains, sides) = follow_edges(&reg, &colours, c, w, h);
+    let (comp, n) = components(&labels, covered, w, h);
+    let (reg, colours) = merge_regions(&comp, n, (c, covered), w, h, s);
+    let (chains, sides) = follow_edges(&reg, &colours, (c, covered), w, h);
     let chains: Vec<Vec<Pt>> = par::map(chains.len(), |i| fit(&chains[i].0, chains[i].1, s));
     let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|ch| bounds(ch)).collect();
-    let mut regions: Vec<Region> =
-        colours.into_iter().map(|colour| Region { colour, bbox: [f32::MAX, f32::MAX, f32::MIN, f32::MIN], edges: Vec::new() }).collect();
+    let mut regions: Vec<Region> = colours.into_iter().map(|colour| Region { colour, bbox: NOWHERE, edges: Vec::new() }).collect();
     for (k, &(left, right)) in sides.iter().enumerate() {
         for (side, rev) in [(left, false), (right, true)] {
             if let Some(g) = regions.get_mut(side as usize) {
                 g.edges.push((k as u32, rev));
-                let b = chain_boxes[k];
-                g.bbox = [g.bbox[0].min(b[0]), g.bbox[1].min(b[1]), g.bbox[2].max(b[2]), g.bbox[3].max(b[3])];
             }
         }
+    }
+    for g in &mut regions {
+        g.bbox = around(&chain_boxes, &g.edges);
     }
     Traced { x0: r.x0, y0: r.y0, chains, chain_boxes, regions }
 }
 
 impl Traced {
+    /// The same shapes at another size: the point `p` of an outline, in the coordinates it was traced
+    /// in, lies at `p * scale + offset`. What is traced on a small copy of a picture fills the full-size
+    /// picture with sharp edges, and its sizes are those of the copy. A pixel partly outside the traced
+    /// area takes the full colour of the shapes in it, unless they cover less than a millionth of it.
+    /// `None` when `scale` is not above zero, when an outline or the origin of the traced area would leave
+    /// the range of an `i32`, or when the result would be more than 1,048,576 whole pixels wide or high.
+    pub fn scaled(&self, scale: f64, offset: [f64; 2]) -> Option<Traced> {
+        if !(scale > 0.0 && scale.is_finite()) {
+            return None;
+        }
+        let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+        let from = [f64::from(self.x0) * scale + offset[0], f64::from(self.y0) * scale + offset[1]];
+        // The box around all outlines, or the origin where there are none.
+        let all = self.chain_boxes.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        let [x0, y0, x1, y1] = all.unwrap_or([0.0; 4]).map(f64::from);
+        let place = |v: f64, axis: usize| v * scale + from[axis];
+        let low = [place(x0, 0), place(y0, 1)];
+        if ![low[0], low[1], place(x1, 0), place(y1, 1)].iter().all(|v| range.contains(v)) {
+            return None;
+        }
+        // Outlines stay relative to the whole pixel at the start of their box, so they keep their
+        // precision far out, and however often they are scaled.
+        let origin = low.map(f64::floor);
+        let stored = |v: f64, axis: usize| (place(v, axis) - origin[axis]) as f32;
+        // The size as it is stored, in whole pixels: rounding to an `f32` can make the widest picture a
+        // part of a pixel wider, and one just below the next whole pixel that pixel wider.
+        let span = |lo: f64, hi: f64, axis: usize| f64::from(stored(hi, axis)) - f64::from(stored(lo, axis));
+        if span(x0, x1, 0).max(span(y0, y1, 1)).floor() > WIDEST {
+            return None;
+        }
+        let point = |p: &Pt| [0, 1].map(|axis| stored(f64::from(p[axis]), axis));
+        let chains: Vec<Vec<Pt>> = self.chains.iter().map(|chain| chain.iter().map(point).collect()).collect();
+        let chain_boxes: Vec<[f32; 4]> = chains.iter().map(|chain| bounds(chain)).collect();
+        let regions =
+            self.regions.iter().map(|g| Region { colour: g.colour, bbox: around(&chain_boxes, &g.edges), edges: g.edges.clone() }).collect();
+        Some(Traced { x0: origin[0] as i32, y0: origin[1] as i32, chains, chain_boxes, regions })
+    }
+
     /// The cut paper over `r`, in the coordinates it was traced in: the sRGB colour of every pixel,
     /// row by row. Pixels outside the traced area are black. It holds about 20 bytes per pixel of `r`,
     /// so the caller limits the size of `r`.
@@ -406,6 +470,162 @@ mod tests {
                     assert!(dist2(a, b) < 1e-8, "({x}, {y}): {a:?} vs {b:?}");
                 }
             }
+        }
+    }
+
+    /// A slanted edge traced at one size stays one sharp edge at eight times the size: a pixel is
+    /// mixed only where the edge runs through it, however large the pixels of the copy are.
+    #[test]
+    fn scaled_shapes_have_sharp_edges_in_the_same_place() {
+        let (w, h) = (40usize, 30usize);
+        let c: Vec<Px> = (0..w * h).map(|i| if i % w < 10 + (i / w) / 2 { [0.1, 0.2, 0.1] } else { [0.9, 0.8, 0.9] }).collect();
+        let r = Rect::new(5, 7, 5 + w as i32, 7 + h as i32);
+        let t = trace(&c, r, &settings(4, 2.0, 2.0));
+        let small = t.render(r);
+        let (scale, offset) = (8, [3.0, -2.0]);
+        let large = t.scaled(f64::from(scale), offset).unwrap();
+        // The traced area in the new coordinates.
+        let to = Rect::new(r.x0 * scale + 3, r.y0 * scale - 2, r.x1 * scale + 3, r.y1 * scale - 2);
+        let out = large.render(to);
+        let n = scale as usize;
+        let mixed = |p: &Px| p[0] > 0.11 && p[0] < 0.89;
+        for (y, row) in out.chunks_exact(w * n).enumerate() {
+            let blends = row.iter().filter(|p| mixed(p)).count();
+            assert!(blends <= 2, "row {y}: {blends} mixed pixels");
+        }
+        // Each pixel of the copy is the mean of those it became.
+        for (i, p) in small.iter().enumerate() {
+            let (x, y) = (i % w * n, i / w * n);
+            let sum: f32 = (0..n * n).map(|k| out[(y + k / n) * w * n + x + k % n][0]).sum();
+            assert!((sum / (n * n) as f32 - p[0]).abs() < 1e-3, "pixel {i}");
+        }
+    }
+
+    /// Two hues of one tone, each beside transparent pixels given its colour, and a light corner that is
+    /// mostly transparent.
+    #[test]
+    fn transparent_pixels_count_for_no_colour_or_area() {
+        let (w, h) = (20usize, 20usize);
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let (red, blue, light) = ([0.5, 0.1, 0.1], [0.1, 0.1, 0.5], [0.9; 3]);
+        let c: Vec<Px> = (0..w * h)
+            .map(|i| match (i % w, i / w) {
+                (x, y) if x >= 12 && y >= 12 => light,
+                (x, _) if x < 10 => red,
+                _ => blue,
+            })
+            .collect();
+        let covered: Vec<bool> = (0..w * h).map(|i| if i % w < 10 { i / w < 5 } else { i / w < 15 && (i / w < 13 || i % w < 16) }).collect();
+        let out = trace_covered(&c, &covered, r, &settings(4, 0.0, 2.0)).render(r);
+        // Too few light pixels are covered for a shape, so all make up one in the mean of those covered.
+        let count = |of: Px| c.iter().zip(&covered).filter(|(p, v)| **v && **p == of).count() as f32;
+        let all = [red, blue, light].map(count);
+        let mean = [0, 1, 2].map(|k| (red[k] * all[0] + blue[k] * all[1] + light[k] * all[2]) / all.iter().sum::<f32>());
+        assert!(out.iter().all(|p| dist2(*p, mean) < 1e-6), "{:?}, expected {mean:?}", out[0]);
+        // With every pixel covered the light corner is a shape.
+        assert_eq!(trace_covered(&c, &vec![true; w * h], r, &settings(4, 0.0, 2.0)).render(r), trace(&c, r, &settings(4, 0.0, 2.0)).render(r));
+        assert_eq!(trace(&c, r, &settings(4, 0.0, 2.0)).regions.len(), 2);
+        assert!(trace_covered(&c, &covered[1..], r, &settings(4, 0.0, 2.0)).regions.is_empty());
+    }
+
+    /// Dark and light side by side, with the lower part of the dark side transparent: the shapes meet
+    /// between two transparent pixels and between a transparent and a covered one.
+    #[test]
+    fn the_colour_of_transparent_pixels_moves_no_outline() {
+        let (w, h) = (24usize, 24usize);
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let covered: Vec<bool> = (0..w * h).map(|i| i % w >= 12 || i / w < 8).collect();
+        let outlines = |hidden: f32| {
+            let shade = |i: usize| if i % w < 12 { 0.1 } else { 0.9 };
+            let c: Vec<Px> = (0..w * h).map(|i| [if covered[i] { shade(i) } else { hidden }; 3]).collect();
+            let t = trace_covered(&c, &covered, r, &settings(4, 0.0, 3.0));
+            assert_eq!(t.regions.len(), 2);
+            t.chains
+        };
+        let dark = outlines(0.1);
+        for hidden in [0.0, 0.3, 0.9] {
+            assert_eq!(outlines(hidden), dark, "{hidden}");
+        }
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_join_the_arms_of_a_u() {
+        let (w, h) = (32, 32);
+        let (red, blue, light) = ([0.5, 0.1, 0.1], [0.1, 0.1, 0.5], [0.9; 3]);
+        let c: Vec<Px> = (0..w * h)
+            .map(|i| {
+                if i / w >= 24 {
+                    light
+                } else if i % w < w / 2 {
+                    red
+                } else {
+                    blue
+                }
+            })
+            .collect();
+        let covered: Vec<bool> = (0..w * h).map(|i| i / w >= 24 || !(8..24).contains(&(i % w))).collect();
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let out = trace_covered(&c, &covered, r, &Settings::default()).render(r);
+        for (i, colour) in [(12 * w + 4, red), (12 * w + 28, blue), (28 * w + 16, light)] {
+            assert!(dist2(out[i], colour) < 1e-6, "{:?}", out[i]);
+        }
+    }
+
+    #[test]
+    fn a_scale_or_place_that_cannot_be_drawn_is_refused() {
+        let t = trace(&[[0.5; 3]; 4], Rect::new(0, 0, 2, 2), &Settings::default());
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, WIDEST] {
+            assert!(t.scaled(scale, [0.0; 2]).is_none(), "{scale}");
+        }
+        assert!(t.scaled(1.0, [f64::NAN, 0.0]).is_none());
+        assert!(t.scaled(1.0, [f64::from(i32::MAX), 0.0]).is_none());
+        // The first and the last place in range keep the picture whole.
+        for x in [i32::MIN, i32::MAX - 2] {
+            let far = t.scaled(1.0, [f64::from(x), 0.0]).unwrap();
+            assert_eq!(far.render(Rect::new(x, 0, x + 2, 2)), t.render(Rect::new(0, 0, 2, 2)), "{x}");
+        }
+        let empty = trace(&[], Rect::new(0, 0, 0, 0), &Settings::default());
+        assert_eq!(empty.scaled(2.0, [0.0; 2]).unwrap().render(Rect::new(0, 0, 1, 1)), [[0.0; 3]]);
+    }
+
+    /// Shapes far from the origin of a first scaling are as wide as they are, not as far as they lie.
+    #[test]
+    fn scaling_twice_draws_what_scaling_once_does() {
+        let t = trace(&[[0.5; 3]; 4], Rect::new(0, 0, 2, 2), &Settings::default());
+        let once = t.scaled(262_144.0, [1_572_864.0; 2]).unwrap();
+        let twice = t.scaled(0.125, [0.75; 2]).unwrap().scaled(2_097_152.0, [0.0; 2]).unwrap();
+        // Two pixels on either side of the first and the last corner.
+        for (at, inside) in [(1_572_864, 3), (2_097_152, 0)] {
+            let r = Rect::new(at - 1, at - 1, at + 1, at + 1);
+            let out = twice.render(r);
+            assert_eq!(out, once.render(r), "{at}");
+            let filled: Vec<bool> = out.iter().map(|p| p[0] > 0.0).collect();
+            assert_eq!(filled, [0, 1, 2, 3].map(|i| i == inside), "{at}");
+        }
+    }
+
+    #[test]
+    fn the_widest_picture_is_drawn_from_any_part_of_a_pixel() {
+        let t = trace(&[[0.5; 3]; 4], Rect::new(0, 0, 2, 2), &Settings::default());
+        // The far edge of the last one is rounded up when it is stored, and it can still be scaled again.
+        for offset in [0.0, 0.5, -0.25, 0.09375] {
+            let widest = t.scaled(WIDEST / 2.0, [offset; 2]).unwrap();
+            assert!(widest.scaled(1.0, [0.0; 2]).is_some(), "{offset}");
+            assert!(t.scaled(WIDEST / 2.0 + 1.0, [offset; 2]).is_none(), "{offset}");
+        }
+    }
+
+    /// Half a pixel over the widest is stored as it is. A fiftieth of a pixel below the next whole one is
+    /// stored as that one, which is too wide.
+    #[test]
+    fn a_picture_that_is_stored_too_wide_is_refused() {
+        let half = WIDEST / 2.0;
+        // As wide as high, then only wide, then only high.
+        for (w, h) in [(2, 2), (2, 1), (1, 2)] {
+            let t = trace(&vec![[0.5; 3]; w * h], Rect::new(0, 0, w as i32, h as i32), &Settings::default());
+            let fits = t.scaled(half + 0.25, [0.0; 2]).unwrap();
+            assert!(fits.scaled(1.0, [0.0; 2]).is_some(), "{w}x{h}");
+            assert!(t.scaled(half + 0.49, [0.0; 2]).is_none(), "{w}x{h}");
         }
     }
 

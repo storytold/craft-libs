@@ -50,10 +50,13 @@ fn served_checkout(root: &Path, out: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Writes `bytes` to `path` unless it already holds them. The embedding prints
-/// `cargo::rerun-if-changed` for the checkout's files, and a rewritten file runs this script again.
+/// `cargo::rerun-if-changed` for the checkout's files, and a file newer than the start of this script runs it again in the
+/// next build. So the file gets an old time.
 fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
-    std::fs::write(path, bytes)
+    std::fs::write(path, bytes)?;
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options().write(true).open(path)?.set_modified(old)
 }

@@ -17,7 +17,7 @@ pub(crate) use art::Art;
 #[doc(hidden)]
 pub use art::raster_builds;
 use art::{Mark, Outline};
-use craft_behavior::{CountMark, CursorBadge, CursorIcon, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
+use craft_behavior::{CountMark, CursorBadge, CursorIcon, CursorRing, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_i18n::Direction;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use fit::Fit;
@@ -52,8 +52,11 @@ pub(crate) fn is_compact(env: &Env, cursor: &PaintedCursor) -> bool {
 }
 
 /// The art of `cursor` at the size `env` chooses, `factor` times its size in points, for `scale` device pixels per point:
-/// the compact art is fitted to those pixels.
+/// the compact art is fitted to those pixels. The rings round a tool's pointer keep their size; the pointer takes the rest.
 pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor: f32, scale: f32) -> Art {
+    if let PaintedCursor::Ringed { pointer, .. } = cursor {
+        return pointer_art(env, cursor, closed, false).under(sized_art(env, pointer, closed, factor, scale));
+    }
     let fit = if is_compact(env, cursor) { Fit::of(cursor, scale * factor, env.tokens.stroke.thin) } else { None };
     match fit {
         Some(fit) => art_of(env, cursor, closed, false, Some(fit), None).moved(fit.shift()).scaled(fit.factor(scale)),
@@ -65,7 +68,8 @@ pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor:
 }
 
 /// The art of `cursor` at its own size: the hand as a fist while `closed`; with `marks_only`, a brush tip's centre cross
-/// and badge without its ring. The ghost paints it and the window's cursor image is rasterised from it, so both look the
+/// and badge without its ring. Of a tool's pointer with rings round it, the art is the rings alone; [`sized_art`] adds the
+/// pointer at its own size. The ghost paints it and the window's cursor image is rasterised from it, so both look the
 /// same.
 pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool) -> Art {
     art_of(env, cursor, closed, marks_only, None, None)
@@ -103,7 +107,10 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
                 | PaintedCursor::PathText { .. }
         );
     let tone = match cursor {
-        PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } | PaintedCursor::SmallTip { tone, .. } => *tone,
+        PaintedCursor::Circle { tone, .. }
+        | PaintedCursor::Outline { tone, .. }
+        | PaintedCursor::SmallTip { tone, .. }
+        | PaintedCursor::Ringed { tone, .. } => *tone,
         _ => RingTone::Themed,
     };
     let themed = (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo));
@@ -142,6 +149,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
             tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
             themed_badge(&mut pen, themed, *badge);
         }
+        PaintedCursor::Ringed { rings, .. } => pointer_rings(&pen, rings),
         PaintedCursor::Strokes { strokes, .. } => outline(&pen, strokes, OutlineWeight::ExtraBold),
         PaintedCursor::Circle { radius, weight, centre, badge, .. } => {
             if !marks_only {
@@ -299,6 +307,10 @@ const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
 /// across. The distances are for a hairline of a point or less; a thicker hairline scales them with it.
 const PRECISE_ARM: [f32; 2] = [3.5, 8.5];
 const PRECISE_DOT: f32 = 0.5;
+/// A dashed ring round a tool's pointer: about how long a dash and the gap after it are, and the least and the most
+/// dashes. A ring too short for the least is solid; one long enough for more than the most has longer ones.
+const RING_DASH: f32 = 4.0;
+const RING_DASHES: [usize; 2] = [3, 360];
 /// The top-left corner of the tool icon beside a crosshair.
 const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// The top-left corner of the tool icon beside an arrow: below right of the arrow, clear of its body, so the two read as
@@ -695,6 +707,68 @@ pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
         pen.push(Mark::Path(points.clone(), closed, Stroke::new(halo, pen.halo)));
         pen.push(Mark::Path(points, closed, Stroke::new(line, pen.fill)));
     }
+}
+
+/// The rings round a tool's pointer, at [`OutlineWeight::ExtraBold`], every line over every halo: rings close together
+/// both stay whole. A ring with fewer than three points or with one that is not finite is left out.
+fn pointer_rings(pen: &Pen, rings: &[CursorRing]) {
+    let [halo, line] = ring_widths(pen, OutlineWeight::ExtraBold);
+    let mut paths: Vec<(Vec<Vec2>, bool)> = Vec::new();
+    for ring in rings.iter().filter(|ring| ring.points.len() > 2 && ring.points.iter().all(|p| p.is_finite())) {
+        let points: Vec<Vec2> = ring.points.iter().map(|p| p.to_vec2()).collect();
+        match ring.dashed.then(|| ring_dashes(&points)).flatten() {
+            Some(dashes) => paths.extend(dashes.into_iter().map(|dash| (dash, false))),
+            None => paths.push((points, true)),
+        }
+    }
+    for (width, color) in [(halo, pen.halo), (line, pen.fill)] {
+        for (points, closed) in &paths {
+            pen.push(Mark::Path(points.clone(), *closed, Stroke::new(width, color)));
+        }
+    }
+}
+
+/// The dashes of the closed ring through `points`, each as long as the gap after it: a whole number of them, so no seam
+/// shows where the ring closes. `None` for a ring too short for [`RING_DASHES`]' least number.
+fn ring_dashes(points: &[Vec2]) -> Option<Vec<Vec<Vec2>>> {
+    let edges = || points.iter().copied().zip(points.iter().copied().cycle().skip(1));
+    let around: f32 = edges().map(|(a, b)| (b - a).length()).sum();
+    let count = (around / (2.0 * RING_DASH)).round();
+    let [least, most] = RING_DASHES;
+    if !count.is_finite() || count < least as f32 {
+        return None;
+    }
+    let count = (count as usize).min(most);
+    // The ring in `2 * count` equal steps: a dash runs from each even step to the odd one after it.
+    let step = around / (2 * count) as f32;
+    // A repeated point would be an edge with no direction.
+    let extend = |dash: &mut Vec<Vec2>, at: Vec2| {
+        if dash.last() != Some(&at) {
+            dash.push(at);
+        }
+    };
+    let mut dashes = vec![vec![points[0]]];
+    let (mut walked, mut next) = (0.0, 1);
+    for (a, b) in edges() {
+        let length = (b - a).length();
+        while next < 2 * count && step * next as f32 <= walked + length {
+            let at = a + (b - a) * ((step * next as f32 - walked) / length.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+            match dashes.last_mut() {
+                Some(dash) if next % 2 == 1 => extend(dash, at),
+                _ => dashes.push(vec![at]),
+            }
+            next += 1;
+        }
+        // An odd step comes next while a dash is open.
+        if next < 2 * count
+            && next % 2 == 1
+            && let Some(dash) = dashes.last_mut()
+        {
+            extend(dash, b);
+        }
+        walked += length;
+    }
+    Some(dashes)
 }
 
 /// The hand: open, or the fist while `closed`. Its silhouette is in the mark colour over the same grown by a hairline in

@@ -11,7 +11,7 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -50,8 +50,8 @@ pub use hosted::HostedSaveForWeb;
 use model::reduction_drops_edits;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPixel, WebPixels,
+    WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -116,8 +116,12 @@ const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 /// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
 const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
 
-/// The least size the user can resize the dialog to, in points: two panes beside the settings column.
+/// The least size the user can resize the dialog to, in points; a smaller window makes the dialog smaller.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
+
+/// The least width of the dialog's body with the settings column beside the panes, in widths of a medium field
+/// (`size.length.field.md`), which most settings rows are made of. In a narrower body the settings go below the panes.
+const BESIDE_LEAST: f32 = 3.75;
 
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
@@ -338,6 +342,8 @@ enum WebInput {
     OptimizeGo,
     /// A hosted setter moved the palette's reduction since the last pass, wherever the settings stand now.
     ReductionMoved,
+    /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
+    Preset(Option<String>),
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -367,6 +373,11 @@ struct Live {
     speed: f64,
     /// The Preset row's picker.
     preset: PresetState<String>,
+    /// The preset picked last, which the Preset row names while the settings are its own: another preset can have the
+    /// same settings and another color table. `None` once a `Restore` event drops its table.
+    picked_preset: Option<String>,
+    /// The new name of the picked preset after a Rename, until the host lists the preset under it.
+    renamed_preset: Option<String>,
     optimize: OptimizeRows,
 }
 
@@ -424,6 +435,8 @@ impl Default for Live {
             editing: None,
             speed: OPENING_SPEED,
             preset: PresetState::new(),
+            picked_preset: None,
+            renamed_preset: None,
             optimize: OptimizeRows::default(),
         }
     }
@@ -488,7 +501,41 @@ impl Live {
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
                 // Read where the pass looks at the colour request that is out.
                 WebInput::ReductionMoved => {}
+                WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
+        }
+    }
+
+    /// Reports a reduction change and a preset pick at the point where they replace the current table.
+    fn apply_table_pick(&mut self, asked: &mut options::Asked, restore: bool, mut at: usize) {
+        if restore {
+            asked.table.insert(at, ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
+            at += 1;
+        }
+        if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+            self.picked_preset = None;
+        }
+        if let Some(name) = asked.picked_preset.take() {
+            self.pick_preset(Some(name.clone()));
+            asked.table.insert(at, ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+        }
+    }
+
+    /// Tracks the pick and clears any pending variant selection. A pick requests new encodes for its table.
+    fn pick_preset(&mut self, name: Option<String>) {
+        if name.is_some() {
+            self.revision += 1;
+        }
+        self.picked_preset = name;
+        self.renamed_preset = None;
+        self.pending_variant = None;
+    }
+
+    /// Keeps the pick on a listed preset: a renamed one goes on under its new name once `names` lists it in place of the
+    /// old one, and a pick that is not listed is dropped.
+    fn follow_pick(&mut self, names: &[String]) {
+        if self.picked_preset.as_ref().is_some_and(|name| !names.contains(name)) {
+            self.picked_preset = self.renamed_preset.take().filter(|name| names.contains(name));
         }
     }
 
@@ -591,7 +638,8 @@ impl WebPictures {
 }
 
 /// The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the
-/// animation row, and the settings column. It is a [`FormDialog`] over [`SaveForWebOptions`].
+/// animation row, and the settings. The settings sit below the previews in a narrow body and beside them in a wide
+/// body. It is a [`FormDialog`] over [`SaveForWebOptions`].
 ///
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
 ///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
@@ -602,7 +650,8 @@ impl WebPictures {
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A host answer
+///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
+///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
@@ -669,6 +718,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file.
+    #[prop(flag)]
+    profile_unavailable: bool,
     /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
     /// host opens its own settings.
     #[prop(flag)]
@@ -716,6 +769,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
@@ -753,6 +807,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            profile_unavailable,
             output_settings,
             browser_preview,
             optimize_start,
@@ -776,7 +831,8 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
-            // The previews and the settings each scroll on their own, so the body does not.
+            // The content supplies scrolling: the shared body scrolls in a narrow layout, and the previews and
+            // settings scroll separately in a wide layout.
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
@@ -877,10 +933,15 @@ impl<'a> SaveForWebDialog<'a> {
             let mut slice_click = None;
             let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
-            // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest.
-            Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
+            let below = ui.available_width() < BESIDE_LEAST * Env::of(ui).tokens.size.length.field.md;
+            // Beside each other the panes and the settings each fill the height and scroll on their own. One below the
+            // other they take their own heights and the body around them scrolls. Both arrangements have the same
+            // containers, so a control keeps its id, and with it the focus, when the dialog's width changes.
+            let (preview_sizing, settings_sizing) = if below { (Sizing::FillWidth, Sizing::FillWidth) } else { (Sizing::Fill, Sizing::FillHeight) };
+            let height = ui.available_height();
+            let mut columns = |ui: &mut Ui| {
                 let mut variant_click = None;
-                Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
+                Stack::new().sizing(preview_sizing).gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
                         units: &units,
@@ -894,6 +955,7 @@ impl<'a> SaveForWebDialog<'a> {
                         chosen: options.slices.selected(),
                         browser: &browser_preview,
                         speed: live.speed,
+                        sizing: preview_sizing,
                     };
                     variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
@@ -943,7 +1005,7 @@ impl<'a> SaveForWebDialog<'a> {
                         live.editing_sees(options);
                     }
                 }
-                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
+                Stack::new().sizing(settings_sizing).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,
@@ -957,11 +1019,19 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        profile_unavailable,
                         output_settings,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });
+            };
+            Stack::new().fill().scroll(Scroll::vertical()).id_salt("body").show(ui, |ui, _| {
+                // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest. In a row
+                // that wraps, each is a line of its own.
+                let row = Row::new().fill_width().gap(Gap::Section);
+                let row = if below { row.wrap(true).wrap_width(WrapWidth::Room) } else { row.room_height(height) };
+                row.id_salt("columns").show(ui, |ui, _| columns(ui));
             });
             if let Some(panes::SliceClick { number, add }) = slice_click {
                 options.slices.select(number, add);
@@ -980,8 +1050,8 @@ impl<'a> SaveForWebDialog<'a> {
                 && live.preview_options.as_ref().is_some_and(|requested| reduction_drops_edits(requested.reduction(), picked));
             let dropped = adopted_variant || picked_in_pass || bound_reduction_changed;
             // Changing the table's colours by hand makes it the Custom table, where the host lists one. An edit made in
-            // this pass is an edit of the table as picked; a colour answered before the pick is not, so the pick stays,
-            // and an answer to a colour request the settings have superseded is not such a change either.
+            // this pass is an edit of the table as picked. A reduction change or preset pick takes precedence over
+            // an earlier colour answer in this pass, and superseded answers leave the pick in place.
             // Unshift All changes nothing in a table the host reports no web-shifted colour of; a host that does not
             // report that state may have some.
             let none_shifted = marks
@@ -993,12 +1063,11 @@ impl<'a> SaveForWebDialog<'a> {
                 .iter()
                 .skip(answered)
                 .any(|event| edits_colors(&event.edit) && !(none_shifted && event.edit == ColorTableEdit::UnshiftAll));
-            let customized = color_tables.contains(&ColorTable::Custom) && (edited || (answered_edit && !picked_in_pass));
-            if dropped {
-                // The edit that makes the new table Custom comes after the drop of the old table's edits.
-                let at = if customized && edited { answered } else { asked.table.len() };
-                asked.table.insert(at, ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
-            }
+            let answered_current = answered_edit && !picked_in_pass && asked.picked_preset.is_none();
+            let customized = color_tables.contains(&ColorTable::Custom) && (edited || answered_current);
+            // Install the picked table before applying a hand edit that makes it Custom.
+            let at = if customized && edited { answered } else { asked.table.len() };
+            live.apply_table_pick(&mut asked, dropped, at);
             if customized {
                 options.color_table = ColorTable::Custom;
             }
@@ -1114,6 +1183,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         path,
         width: size.width,
         height: size.height,
+        table_events: Vec::new(),
         remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
     }
 }

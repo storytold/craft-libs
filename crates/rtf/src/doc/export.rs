@@ -1117,11 +1117,12 @@ const MAX_PNG_DECODE_BYTES: u64 = 512 << 20;
 
 /// `data` (a GIF, BMP, TIFF, WebP… picture) as PNG. The decode is bounded, so a tiny file
 /// declaring huge dimensions cannot exhaust memory; `None` when it does not decode.
-fn to_png(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn to_png(data: &[u8]) -> Option<Vec<u8>> {
     let (w, h) = model::image_px(data)?;
     if u64::from(w).saturating_mul(u64::from(h)) > MAX_PNG_PIXELS {
         return None;
     }
+    craft_png::check_palette(data).ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w);
     limits.max_image_height = Some(h);

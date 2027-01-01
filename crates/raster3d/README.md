@@ -130,7 +130,8 @@ app.
   its sign, multiplies by alpha again and leaves alpha linear. `srgb_to_linear` decodes a negative
   value the same way. Pixels with alpha of 1e-6 or less are left as they are. `try_render_cpu` renders and
   resolves by `Scene::ssaa`, and rejects a factor that does not divide the raster size before it
-  renders.
+  renders. At a factor of 1 the renderer's color and depth buffers become the result, so the resolve
+  allocates nothing.
 - **Auxiliary outputs.** `try_render_with_aux`, `try_resolve_aux` and `try_render_cpu_with_aux`
   return the same color as `try_render`, `try_resolve` and `try_render_cpu`, bit for bit, and
   `AuxPlanes`: three planes at the color's size, row-major from the top row, that describe one
@@ -218,14 +219,16 @@ app.
   pixel that is not finite, an alpha below 0 or above 1 (beyond 1e-4 of rounding), or a color whose
   division by alpha overflows, and changes no pixel then; the error names the first such pixel. The renderer holds 40 bytes per raster
   pixel (color, depth and visibility) and up to seven clipped triangles of about 140 bytes per
-  scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 29 bytes per pixel
-  (a discard flag and a candidate fragment) while its opaque pixels are shaded. With auxiliary
+  scene triangle. That is the baseline: while its opaque pixels are shaded, each active band of 16
+  rows also holds a discard flag of 1 byte per pixel, and a band that has a discarded pixel holds a
+  candidate fragment of 28 bytes per pixel. With auxiliary
   outputs, each active band holds `size_of::<Option<AuxSurface>>()` bytes per pixel for depth
   comparisons (currently 56) and another 16 bytes per pixel during fallback shading for triangle
   indices and weights. The auxiliary planes hold
-  20 bytes more per raster pixel, and `try_render_cpu_with_aux` also holds 36 bytes per output pixel
-  for the resolve. The byte check reserves the 72 band bytes for every raster pixel, for a total
-  of 136 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
+  20 bytes more per raster pixel, and at a factor above 1 `try_render_cpu_with_aux` also holds 36
+  bytes per output pixel for the resolve. The byte check is the same at every
+  factor: it reserves the 72 band bytes for every raster pixel, for a total of 136 bytes per raster
+  pixel plus 36 bytes per resolved output pixel. This sum must fit
   `isize::MAX` bytes, or the call returns `TooLarge` before it allocates. `try_render_with_aux`
   returns `BadPartIdCount`, `ReservedPartId` or `BadTransform` for the part IDs and view above, and
   `BadPixel` when an auxiliary depth overflows `f32`; `try_resolve_aux` returns `BadDataLength` for
@@ -289,6 +292,7 @@ and the tests allow 2e-6. Each test prints the
 FNV-1a hashes of both sides' outputs. Other valid scenes can differ
 through the changes listed below, for example where triangles leave the guard band or reach the
 far plane, where depth-range crossings lie within 1/4096 of an edge from its inside corner, where
+a corner's `1/w` overflows `f32`, where
 texture coordinates times the texture's width or height reach 2^23 in magnitude, where normals'
 squared lengths, squared distances from fragments to point and spot lights, or casters'
 light-space coordinates times a map's focal length overflow `f32`, where shadow-casting spot

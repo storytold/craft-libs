@@ -151,7 +151,7 @@ impl Generator {
             }
             Once::NotSent(error) => {
                 disk.delete(&id);
-                return Err(NotSent::Unreachable(error));
+                return Err(before_sending(error, NotSent::Unreachable));
             }
             Once::Unsure => unsure(),
         })

@@ -54,7 +54,15 @@ pub(crate) fn format_time(ms: i64) -> String {
     format!("{hours}:{mins:02}:{secs:02}.{centis:02}")
 }
 
-/// Check if a line is a JACOsub timed caption line: `H:MM:SS.FF H:MM:SS.FF ...` or `@units @units ...`.
+/// Whether a line is timed ([`is_timed_line`]) and its first two words are whole JACOsub times, not
+/// only like times: `00:00:01.00=At 12:30.` is a VPlayer line.
+pub(crate) fn starts_with_times(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let mut time = || words.next().is_some_and(|w| parse_time(w, 0).is_some());
+    is_timed_line(line) && time() && time()
+}
+
+/// Check if a line is a JACOsub timed caption line:`H:MM:SS.FF H:MM:SS.FF ...` or `@units @units ...`.
 pub(crate) fn is_timed_line(line: &str) -> bool {
     let line = line.trim();
     if line.starts_with('#') {

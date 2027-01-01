@@ -86,6 +86,14 @@ impl<'a> Pattern<'a> {
         self
     }
 
+    /// The fill or stroke opacity that the pattern is painted with.
+    pub(crate) fn opacity(&self) -> f32 {
+        match self {
+            Self::Shading(p) => p.opacity,
+            Self::Tiling(p) => p.opacity,
+        }
+    }
+
     /// PdfCraft patch (#3246): set the alpha of the graphics state in effect when the pattern is
     /// painted. A `gs` can come after `scn`/`SCN`, so the alpha must not be captured when the
     /// pattern is selected.
@@ -436,11 +444,12 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         g: &Glyph<'a>,
         transform: Affine,
         glyph_transform: Affine,
-        p: &Paint<'a>,
+        _: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        // Craft patch (uncolored cells): text takes the paint of the pattern too (§8.7.3.3).
         self.inner
-            .draw_glyph(g, transform, glyph_transform, p, draw_mode);
+            .draw_glyph(g, transform, glyph_transform, &self.paint, draw_mode);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {

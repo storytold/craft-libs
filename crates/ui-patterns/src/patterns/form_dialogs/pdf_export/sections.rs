@@ -93,6 +93,8 @@ pub(super) struct Sections<'a> {
     pub draft: Option<&'a mut PresetDraft>,
     /// The artboards are the art bounds: General has no Artboards group.
     pub art_bounds: bool,
+    /// The app writes tagged PDFs: General has the row that asks for one.
+    pub tagging: bool,
 }
 
 impl Sections<'_> {
@@ -114,6 +116,8 @@ impl Sections<'_> {
         let plain = enabled(self.work, "preserveEditing");
         let layers = enabled(self.work, "createLayers");
         let long_pages = enabled(self.work, "longPagesInPoints");
+        let tagged = enabled(self.work, "tagged");
+        let tagging = self.tagging;
         let work = &mut *self.work;
         group(ui, "options", &words.options, |ui| {
             flag(ui, "preserve", &words.preserve_editing, &mut work.preserve_editing, plain);
@@ -123,6 +127,9 @@ impl Sections<'_> {
             flag(ui, "layers", &words.create_layers, &mut work.create_layers, layers);
             flag(ui, "nonprinting", &words.include_non_printing, &mut work.include_non_printing, true);
             flag(ui, "longPages", &words.long_pages, &mut work.long_pages_in_points, long_pages);
+            if tagging {
+                flag(ui, "tagged", &words.tagged, &mut work.tagged, tagged);
+            }
         });
         if let Some(draft) = self.draft.as_deref_mut() {
             group(ui, "description", &words.description, |ui| {
@@ -434,6 +441,8 @@ pub(super) fn enabled(settings: &PdfSettings, path: &str) -> bool {
         "createLayers" => standard.allows_layers() && settings.compatibility.has_layers(),
         // Only a file without a standard and above PDF 1.4 can carry a page over the limit at all.
         "longPagesInPoints" => plain && !matches!(settings.compatibility, Compatibility::Pdf13 | Compatibility::Pdf14),
+        // PDF 1.3 files (PDF/X-1a and PDF/X-3 ones too) have no tags.
+        "tagged" => !settings.pdf13(),
         // PDF/X-1a converts to CMYK even without a conversion.
         "output.destination" => settings.output.conversion != ColorConversion::None || standard.cmyk_only(),
         // A standard decides whether colours are tagged.

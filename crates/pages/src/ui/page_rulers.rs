@@ -20,7 +20,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, TextLook, TypeRole, held};
 use egui::{AsIdSalt, CornerRadius, IdSalt, Pos2, Rangef, Rect, Response, Ui, Vec2, pos2, vec2};
 
 use super::margins::{MarginHandles, MarginHandlesOutput, MarginRules, PageEdges};
@@ -76,39 +76,43 @@ impl Outcome for VerticalRulerOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct VerticalRulerStyle {
+    /// The least size. The ruler draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// The strip round the centred face's bar.
-    strip: StyleColor,
+    pub strip: StyleColor,
     /// The text range.
-    fill: StyleColor,
-    /// The margins above and below it.
-    margin: StyleColor,
-    /// The ticks.
-    tick: StyleColor,
-    /// The grips' lines.
-    marker: StyleColor,
-    /// The tick numbers.
+    pub fill: StyleColor,
+    /// The margins above and below it, and the fill of the grips.
+    pub margin: StyleColor,
+    /// The grips' outlines and lines.
+    pub marker: StyleColor,
+    /// The tick numbers, a line of which widens the strip where it needs more. A number wider than the strip is left out.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The strip's width.
+    #[style(closed = "`PageRulers` shows the ruler in a strip as thick as the canvas rulers', from the same tokens; a `TokenAdjust` changes both")]
     thickness: f32,
-    /// The gap between a tick and its number.
-    pad: f32,
+    /// The gap between a tick and its number, at the centred face the least between a number and the ticks beside it.
+    pub pad: f32,
     /// The height of a row grip.
-    grip: f32,
+    pub grip: f32,
     /// The least height of a row grip's press area, centred on the grip.
-    grab: f32,
+    pub grab: f32,
     /// The gap between the grip lines.
-    grip_gap: f32,
-    /// How far a grip line reaches to each side of the grip's middle.
-    grip_reach: f32,
-    /// The least length of the ruler.
-    length: f32,
+    pub grip_gap: f32,
+    /// How far a grip line reaches to each side of the grip's middle, at most to the strip's edges.
+    pub grip_reach: f32,
+    /// `grip_reach` by the tokens.
+    #[style(closed = "it is what `grip_reach` starts from, which tells a reach an adjustment enlarged")]
+    own_reach: f32,
+    /// The length the ruler takes in a flow that offers none.
+    pub length: f32,
 }
 
 /// The press that began a row grip drag: the grip and the border's position then.
@@ -170,7 +174,12 @@ impl<'a> VerticalRuler<'a> {
         self.page.rect.height() / self.scale()
     }
 
-    /// The grip of the border at `d`: the strip's width and one grip tall, centred on the border.
+    /// The preceding border's position within the page, or the top of the page.
+    fn row_min(&self, index: usize) -> f32 {
+        index.checked_sub(1).map_or(0.0, |before| self.rows[before]).min(self.page_height()).max(0.0)
+    }
+
+    /// The grip of the border at `d`: the strip's width and one grip tall, centered on the border.
     fn grip_rect(&self, rect: Rect, style: &VerticalRulerStyle, d: f32) -> Rect {
         Rect::from_center_size(pos2(rect.center().x, self.y(d)), vec2(rect.width(), style.grip))
     }
@@ -194,7 +203,6 @@ impl Component for VerticalRuler<'_> {
             // As `TextRuler`'s: the text range is the light well, the margins are shaded as the desk round the page.
             fill: cx.color(colors.surface.sunken),
             margin: cx.color(colors.surface.canvas),
-            tick: cx.color(colors.text.muted),
             marker: cx.color(colors.text.normal),
             label: TextLook::new(TypeRole::Caption, craft_ui::style::Stateful::new(cx.color(colors.text.muted))),
             thickness: tokens.typography.get(TypeRole::Body).line_height,
@@ -203,6 +211,7 @@ impl Component for VerticalRuler<'_> {
             grab: tokens.size.hit.grab,
             grip_gap: tokens.space.gap.tight,
             grip_reach: tokens.size.handle.sm * MARKER_SCALE,
+            own_reach: tokens.size.handle.sm * MARKER_SCALE,
             length: tokens.size.length.track,
         }
     }
@@ -212,7 +221,9 @@ impl Component for VerticalRuler<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.thickness, cx.style.length)
+        // As wide as a line of numbers an app made larger.
+        let line = cx.style.label.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.style.thickness.max(line), cx.style.length)
     }
 
     fn sense(&self) -> Sense {
@@ -270,6 +281,7 @@ impl Component for VerticalRuler<'_> {
                 _ => {}
             }
         }
+        let idle = held.0.is_none() && self.report.is_none();
         if held.0.is_none()
             && let Some(part) = cx.active_part()
             && part.key == GRIP
@@ -298,6 +310,20 @@ impl Component for VerticalRuler<'_> {
                 self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position, mods });
             }
         }
+        // An assistive technology `SetValue` request moves its border at once. One during a drag is dropped.
+        let asked = (0..self.rows.len()).find_map(|index| {
+            let part = GRIP.at(index as u64);
+            cx.part_if_declared(part)?;
+            Some((index, cx.intents().take_set_value_at(part)?))
+        });
+        if let Some((index, value)) = asked.filter(|_| idle && cx.resolved.enabled && !cx.resolved.read_only) {
+            let lo = self.row_min(index);
+            let shown = self.rows[index].min(height).max(lo);
+            let position = (value as f32).min(height).max(lo);
+            if position != shown {
+                self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position, mods: Mods::NONE });
+            }
+        }
         *cx.memory::<Held>() = held;
     }
 
@@ -306,12 +332,18 @@ impl Component for VerticalRuler<'_> {
         let numbers = cx.env.units();
         let text = ruler_text(self.unit, &numbers);
         let step = f64::from(snap_step(&text, self.unit));
-        let range = 0.0..=f64::from(self.page_height());
+        let height = self.page_height();
         for (index, row) in self.rows.iter().enumerate() {
-            let at = f64::from(*row);
+            let lo = self.row_min(index);
+            let range = f64::from(lo)..=f64::from(height);
+            let at = f64::from(row.min(height).max(lo));
             let node = access.node(GRIP.at(index as u64), Role::SPLITTER);
             node.name = Name::Text(words.row_border.as_str().to_owned());
-            node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0)));
+            let numeric = Numeric::new(at, range).step(step).text(text.format_value(&numbers, at, 0.0));
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
+            node.numeric = Some(numeric);
         }
     }
 
@@ -354,7 +386,7 @@ impl Component for VerticalRuler<'_> {
         let mut runs = Vec::new();
         for tick in ticks.iter().filter(|tick| matches!(tick.rank, TickRank::Major)) {
             let y = self.y((tick.value / per_doc) as f32);
-            let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).role(style.label.role).color(color);
+            let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).look(&style.label).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match face {
                 RulerFace::Edge => Rect::from_min_size(pos2(rect.min.x, y + style.pad), vec2(rect.width(), size.y)),
@@ -378,17 +410,14 @@ impl Component for VerticalRuler<'_> {
         for (boxed, run) in &runs {
             draw.text(*boxed, run);
         }
+        let reach = vec2(held(style.grip_reach, style.own_reach, rect.width() / 2.0), 0.0);
         for grip in &grips {
             draw.fill(&shape(*grip), style.margin);
             draw.stroke(&shape(*grip), StrokeWidth::Thin, style.marker);
             let middle = grip.center();
             for step in GRIP_LINES {
                 let at: Pos2 = pos2(middle.x, middle.y + step * style.grip_gap);
-                draw.stroke(
-                    &PaintShape::Path(vec![at - vec2(style.grip_reach, 0.0), at + vec2(style.grip_reach, 0.0)]),
-                    StrokeWidth::Thin,
-                    style.marker,
-                );
+                draw.stroke(&PaintShape::Path(vec![at - reach, at + reach]), StrokeWidth::Thin, style.marker);
             }
         }
     }

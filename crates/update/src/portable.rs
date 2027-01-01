@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+use crate::install::{Checked, windows::open_held};
 use crate::manifest::Record;
 use crate::paths::Paths;
 use crate::{App, PackageKind};
@@ -119,8 +120,8 @@ impl Drop for Staging {
     }
 }
 
-fn extract(file: &Path, destination: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
-    let file = std::fs::File::open(file).map_err(|e| e.to_string())?;
+/// Unpacks the open ZIP `file` into `destination`, and returns its files and all its entries.
+fn extract(file: std::fs::File, destination: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("couldn't read the portable ZIP ({e})"))?;
     if archive.len() > MAX_FILES {
         return Err("The portable ZIP contains too many files.".into());
@@ -191,12 +192,13 @@ fn recorded_files<'a>(app: &App, record: &'a Record) -> Result<(&'a Path, Vec<Pa
     Ok((root, files))
 }
 
-/// Keeps existing portable installations at their location and preserves unrecorded user files,
-/// unless `replace` allows writing over them.
+/// Installs the portable ZIP `download`. Keeps existing portable installations at their location and
+/// preserves unrecorded user files, unless `replace` allows writing over them. A file that is no
+/// longer the checked one isn't unpacked, and it can't be changed while it is.
 #[allow(clippy::too_many_arguments)]
 pub fn install(
     app: &App,
-    file: &Path,
+    download: &Checked,
     version: &str,
     previous: Option<&Record>,
     paths: &Paths,
@@ -225,7 +227,7 @@ pub fn install(
     let staging = Staging(staging);
     let unpacked = staging.0.join("unpacked");
     std::fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
-    let (files, entries) = extract(file, &unpacked)?;
+    let (files, entries) = extract(open_held(&download.file, &download.sha256)?, &unpacked)?;
     // Accept both a flat layout (files at the ZIP root) and a single wrapper-folder layout,
     // but never arbitrary nesting.
     let (unpacked, files) = flatten_zip_layout(app, &unpacked, files, &entries)?;
@@ -350,8 +352,9 @@ pub fn remove(app: &App, record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-/// Unpacks the launcher's own portable zip into `staging`, with the same checks as an app's, and
-/// copies it over `folder` for a self-update. `check` must accept every unpacked file before
+/// Unpacks the launcher's own portable zip into `staging`, with the same checks of its paths and sizes as an app's, and
+/// copies it over `folder` for a self-update. A zip whose SHA-256 isn't `sha256` isn't unpacked,
+/// and it can't be changed while it is. `check` must accept every unpacked file before
 /// any is copied, and again before the backup is removed. The archive must include `executable`.
 /// When every file sits in one top-level folder, that folder's contents are the program. A copy
 /// that fails puts the previous files back. When one of them can't be put back,
@@ -359,6 +362,7 @@ pub fn remove(app: &App, record: &Record) -> Result<(), String> {
 /// later update removes, and the error names it. `staging` is removed afterwards.
 pub fn unpack_over(
     zip: &Path,
+    sha256: &str,
     staging: &Path,
     folder: &Path,
     executable: &std::ffi::OsStr,
@@ -371,7 +375,7 @@ pub fn unpack_over(
     }
     let _ = std::fs::remove_dir_all(staging);
     let mut keep = false;
-    let result = replace_with(zip, staging, folder, executable, check, &mut keep);
+    let result = open_held(zip, sha256).and_then(|zip| replace_with(zip, staging, folder, executable, check, &mut keep));
     if !keep {
         let _ = std::fs::remove_dir_all(staging);
     }
@@ -379,7 +383,7 @@ pub fn unpack_over(
 }
 
 fn replace_with(
-    zip: &Path,
+    zip: std::fs::File,
     staging: &Path,
     folder: &Path,
     executable: &std::ffi::OsStr,

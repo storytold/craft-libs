@@ -5,17 +5,13 @@
 //! handshake, which never sends the token, or with the one-frame
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
 //! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
-//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
-//! idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
+//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`]
+//! authenticated clients at once; a connection idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
 //! kept lower-cased, and compared with hex letters folded; an app may serve any other token it accepts, which is
 //! compared exactly as given ([`token_matches`]). Every comparison runs in constant time. None of this depends on the
 //! transport: the TCP server and a test channel share it.
 
-#[cfg(not(windows))]
-use std::fs::OpenOptions;
 use std::io::BufRead;
-#[cfg(not(windows))]
-use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -32,7 +28,7 @@ pub const CHALLENGE_METHOD: &str = "auth.challenge";
 /// Default `ServerLimits::max_request` and the fixed pre-authentication cap, in bytes including the newline.
 /// A longer line gets an error reply and the connection closes.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
-/// Connections served at once; the next one gets `connection limit reached` and is closed.
+/// Authenticated clients served at once; the next connection gets `connection limit reached` and is closed.
 pub const MAX_CONNECTIONS: usize = 16;
 /// Steps a `batch` request may carry.
 pub const MAX_BATCH_STEPS: usize = 256;
@@ -294,26 +290,38 @@ const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 pub(crate) struct TokenFileError {
     pub(crate) error: AutomationError,
     pub(crate) kind: Option<std::io::ErrorKind>,
+    /// Whether the file was missing and could not be made. A file at the path afterwards can be one that another process
+    /// is still writing. When it made the file first and its contents are refused, `kind` is `AlreadyExists`.
+    pub(crate) creating: bool,
+    /// Whether the create failed because the name was taken, whatever `kind` a read of the file there then gave.
+    pub(crate) lost_create: bool,
 }
 
 impl From<AutomationError> for TokenFileError {
     fn from(error: AutomationError) -> Self {
-        Self { error, kind: None }
+        Self { error, kind: None, creating: false, lost_create: false }
     }
 }
 
 impl TokenFileError {
+    /// The error for callers outside this crate. Without the agent link nothing reads the other fields.
+    fn into_public(self) -> AutomationError {
+        let Self { error, kind: _kind, creating: _creating, lost_create: _lost_create } = self;
+        error
+    }
+
     fn io(error: std::io::Error, text: String) -> Self {
-        Self { error: AutomationError::Io(text), kind: Some(error.kind()) }
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()), creating: false, lost_create: false }
     }
 }
 
 /// Validates what was opened, not just the name: the file must be a regular file of at most
 /// 4096 bytes that no other local principal can read, so a group- or world-readable token is
 /// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
-/// would block the open).
+/// would block the open). On macOS the access control list of a file that holds a valid token is
+/// removed, and the token is refused when that fails.
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind }| error)
+    read_token_file_classified(path).map_err(TokenFileError::into_public)
 }
 
 fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
@@ -375,11 +383,20 @@ fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
     };
     let token = token.trim().to_owned();
     validate_token(&token)?;
+    // An earlier version could leave the file with the access control list of its folder.
+    #[cfg(target_os = "macos")]
+    craft_platform::owner_only::remove_access_list_opened_at(path, &file).map_err(|e| {
+        let text = format!("{}: the control token file's access control list can't be removed ({e}); remove it with chmod -N", path.display());
+        TokenFileError::io(e, text)
+    })?;
     Ok(token)
 }
 
 /// Create the token file `path` holding `token` and a newline. An error keeps the kind of the one
 /// that caused it, with the path in its message.
+/// With the atomic writer, the finished token takes the name at once when the volume supports hard links.
+/// Without hard links, an empty file can be at the path first. If the volume also refuses the rename,
+/// the file can hold part of the token while it is copied.
 fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     let at = |p: &Path, e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", p.display()));
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -395,15 +412,11 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(|e| at(path, e))?;
-        writeln!(file, "{token}").map_err(|e| at(path, e))
+        // On macOS the file does not keep the access control list that its folder gives new files.
+        craft_atomic::WriteOptions::default()
+            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
+            .write_new_no_follow(path, format!("{token}\n").as_bytes())
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(at(path, e)) })
     }
 }
 
@@ -421,9 +434,12 @@ pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> 
 /// others (mode {mode & 0o777:o}); restrict it to its owner (e.g. chmod 600)`), on Windows be
 /// owned by the user with an access list of the user and SYSTEM only (`I/O: <path>: control token
 /// file can be reached by others: <why>; restrict it to its owner`), and its trimmed content is
-/// validated. A missing one is created with a generated token (parent directories created,
-/// `create_new`, mode 0600 on Unix, the user and SYSTEM only on Windows, the token and a
-/// newline); losing that create race to another process reads the winner's file instead. On
+/// validated. On macOS the access control list of a valid one is then removed (`I/O: <path>: the
+/// control token file's access control list can't be removed (<why>); remove it with chmod -N`). The
+/// token stays the same, so an account that the list let read the file can still have it; delete the
+/// file to get a new token. A missing one is created with a generated token (parent directories created,
+/// mode 0600 on Unix and no access control list on macOS, the user and SYSTEM only on Windows, the
+/// token and a newline); losing that create race to another process reads the winner's file instead. On
 /// Windows a create that the system ends with a timeout (a network drive that gave up) fails
 /// (`I/O: <path>: cannot create the control token file for its owner only: <why>`), and a file it
 /// left at the path is not read as a winner's. The file operations have no time limit of their own.
@@ -437,7 +453,7 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
-    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind }| error)
+    server_token_classified_with(supplied, token_file, create).map_err(TokenFileError::into_public)
 }
 
 /// The server token with its original I/O failure kind, for the link's retry policy.
@@ -464,15 +480,20 @@ fn server_token_classified_with(
     };
     match read_token_file_classified(path) {
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(TokenFileError { error: AutomationError::Io(_), .. }) if !path.exists() => match create(path, &token) {
-            Ok(()) => Ok(token),
-            // Another process won the create-new race. A file left by a create that ran out of time is this one's.
-            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file_classified(path).map(|v| v.to_ascii_lowercase()),
-            Err(e) => {
-                let text = e.to_string();
-                Err(TokenFileError::io(e, text))
+        Err(TokenFileError { error: AutomationError::Io(_), kind, .. }) if kind == Some(std::io::ErrorKind::NotFound) || !path.exists() => {
+            match create(path, &token) {
+                Ok(()) => Ok(token),
+                // Another process created the file first. It can still be empty.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => read_token_file_classified(path)
+                    .map(|v| v.to_ascii_lowercase())
+                    .map_err(|read| TokenFileError { creating: true, lost_create: true, kind: read.kind.or(Some(e.kind())), error: read.error }),
+                Err(e) => {
+                    let text = e.to_string();
+                    let lost_create = e.kind() == std::io::ErrorKind::AlreadyExists;
+                    Err(TokenFileError { creating: true, lost_create, ..TokenFileError::io(e, text) })
+                }
             }
-        },
+        }
         Err(e) => Err(e),
     }
 }
@@ -505,8 +526,8 @@ fn given_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<Opti
     }
 }
 
-/// Counts live connections against [`MAX_CONNECTIONS`]; a [`ConnectionPermit`] releases one when
-/// released or dropped.
+/// Counts live connections against a limit; a [`ConnectionPermit`] releases one when released or
+/// dropped. The server bounds the drains of refused connections with it.
 #[derive(Debug, Default)]
 pub struct ConnectionLimiter {
     live: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -517,11 +538,6 @@ impl ConnectionLimiter {
     /// A limiter that allows at most `max` live permits.
     pub fn new(max: usize) -> Self {
         Self { live: std::sync::Arc::new(AtomicUsize::new(0)), max }
-    }
-
-    /// Whether every permit is taken now.
-    pub(crate) fn is_full(&self) -> bool {
-        self.live.load(Ordering::Acquire) >= self.max
     }
 
     /// A permit, or `None` at the limit.
@@ -551,8 +567,7 @@ pub struct ConnectionPermit {
 impl ConnectionPermit {
     /// Frees the slot once, atomically, without `Drop` freeing it again; answers whether this was
     /// the last live connection. One atomic decrement decides it, so of two connections ending
-    /// together exactly one sees itself as the last. A connection admitted between the decrement and
-    /// `end_injection` may lose input it sends before authenticating; it sends none.
+    /// together exactly one sees itself as the last.
     pub fn release(mut self) -> bool {
         self.released = true;
         self.live.fetch_sub(1, Ordering::AcqRel) == 1
@@ -586,7 +601,7 @@ pub fn real_clock() -> DeadlineClock {
 /// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
 /// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
-    inner: std::net::TcpStream,
+    inner: std::sync::Arc<std::net::TcpStream>,
     deadline: Option<std::time::Instant>,
     clock: DeadlineClock,
 }
@@ -598,16 +613,22 @@ impl std::fmt::Debug for AuthDeadlineStream {
 }
 
 impl AuthDeadlineStream {
-    /// Wraps `inner`; reads fail once `auth_deadline` has passed unauthenticated.
-    pub fn new(inner: std::net::TcpStream, auth_deadline: Duration) -> Self {
+    /// Wraps `inner`, a socket or an `Arc` of one; reads fail once `auth_deadline` has passed unauthenticated.
+    pub fn new(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration) -> Self {
         Self::with_clock(inner, auth_deadline, real_clock())
     }
 
     /// [`Self::new`] with the deadline read against `clock` instead of the real clock.
-    pub fn with_clock(inner: std::net::TcpStream, auth_deadline: Duration, clock: DeadlineClock) -> Self {
+    pub fn with_clock(inner: impl Into<std::sync::Arc<std::net::TcpStream>>, auth_deadline: Duration, clock: DeadlineClock) -> Self {
         // A limit too large to represent expires at once rather than never.
         let now = clock();
-        Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+        Self { inner: inner.into(), deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
+    }
+
+    /// The socket this reads, for writing replies through the same handle. A `try_clone` of it would be inheritable on
+    /// Windows (rust-lang/rust#70719), so child processes could hold the connection open.
+    pub fn get_ref(&self) -> &std::net::TcpStream {
+        &self.inner
     }
 
     /// The handshake succeeded: lift the deadline and restore the idle timeout.
@@ -627,7 +648,7 @@ impl std::io::Read for AuthDeadlineStream {
             // Wait no longer than what is left, so a silent client is dropped at the deadline too.
             self.inner.set_read_timeout(Some(left.min(IO_TIMEOUT)))?;
         }
-        self.inner.read(buf)
+        (&*self.inner).read(buf)
     }
 }
 

@@ -24,7 +24,8 @@ pub struct ShortcutsAnswer {
 /// outcomes that keep the dialog open with [`take_outcomes`](Self::take_outcomes): the file steps (`Import`, `Export`,
 /// `ExportAs`), `Summary`, `Remembered` and `Changed`. A file the app read after `Import` goes in with
 /// [`import_text`](Self::import_text). OK answers [`ShortcutsAnswer`]; Cancel answers `Cancel`, and the app keeps the
-/// keymap it had, as the dialog had put everything back.
+/// keymap it had, as the dialog had put everything back. After the user saved a set with Save, Cancel, and the app
+/// closing the dialog, answer `Ok` with the keymap and the sets as that Save left them.
 pub struct HostedShortcuts {
     keymap: Keymap,
     sets: Option<(Profiles, Vec<(&'static str, Overrides)>)>,
@@ -91,8 +92,9 @@ impl HostedShortcuts {
     }
 
     /// Reads a craft-keymap JSON set the app loaded after [`Outcome::Import`], as
-    /// [`ShortcutsDialog::import_json`]: into the dialog's own keymap and sets. A text it refuses shows its message in
-    /// the dialog and changes nothing. Returns the set's name.
+    /// [`ShortcutsDialog::import_json`], into the dialog's own keymap and sets. Returns the set's name on success.
+    /// Refused text adds no set or shortcuts and shows an error. If there are too many sets, a user set that shares
+    /// its name with a new built-in can still get another name, which [`Outcome::Changed`] reports.
     pub fn import_text(&mut self, ctx: &Context, text: &str) -> Result<String, ProfileError> {
         let (dialog, state) = self.dialog();
         dialog.import_json_in(&Say::of_ctx(ctx), state, text)
@@ -149,6 +151,14 @@ impl StackDialog for HostedShortcuts {
         let (dialog, state) = self.dialog();
         dialog.ok_in(&say, state);
         (!self.state.is_showing()).then(|| self.answer())
+    }
+
+    /// The keymap and the sets as the last Save left them, as the dialog's own Cancel answers; `None` without a Save.
+    fn answer_on_cancel(&self) -> Option<ShortcutsAnswer> {
+        let saved = self.state.saved()?;
+        let mut keymap = self.keymap.clone();
+        keymap.set_overrides(saved.overrides.clone());
+        Some(ShortcutsAnswer { keymap, profiles: saved.profiles.clone() })
     }
 
     /// `search`, `area`, `command`, `pressed`, `assign` and `remove`, as [`ShortcutsDialog::set_json_field`] takes them.

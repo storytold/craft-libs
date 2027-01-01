@@ -1,14 +1,14 @@
 //! `Pages`: pages that take turns in one place, which keeps the size of the largest so a switch neither moves nor
 //! resizes what is around them.
 
-use crate::layout::flow_region;
+use crate::layout::{corner_of, flow_region};
 use crate::runtime::egui::alloc;
 use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::lazy;
 use crate::runtime::memory::sub;
 use crate::runtime::{measure, reads, replay};
-use egui::{Rect, Ui, UiBuilder, Vec2};
+use egui::{Ui, UiBuilder, Vec2};
 use std::hash::Hash;
 
 /// Pages that take turns in one place, such as the paint kinds of a paint chip's popover: one shows, and the place
@@ -60,7 +60,7 @@ impl<'a, K: Hash + PartialEq> Pages<'a, K> {
                     // What the hidden page measures joins no transcript around it: the run that shows the pages does
                     // not show it, so nothing there checks it.
                     layout_memory::boundary(&ctx, true, || {
-                        let room = Rect::from_min_size(region.min, Vec2::new(region.width(), f32::INFINITY));
+                        let room = corner_of(region, Vec2::new(region.width(), f32::INFINITY));
                         let mut child = alloc::child(ui, UiBuilder::new().max_rect(room).layout(layout).scope_id(id).sizing_pass().invisible());
                         Env::run_in(&mut child, env.clone(), |child| page(child, key));
                         child.min_rect().size()
