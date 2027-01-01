@@ -68,11 +68,12 @@ STOPPED = (
 UNFINISHED = "Not finished in 50 minutes: 3,904 of 19,541 tests passed, none failed; the full CI tests it"
 BUILDING = "\x1b[1m\x1b[92m   Compiling\x1b[0m craft-geom v0.1.0\n"
 BUILD_UNFINISHED = "Not finished in 50 minutes: the build of the tests takes longer; the full CI tests it"
-# A report of nextest with one test, and the commands with which a program in place of cargo writes $REPORT.
+# A report of nextest with one test, and the commands with which a program in place of cargo writes $REPORT when
+# early-tests.py started it.
 SKIPPING = ('<testsuites><testsuite><testcase name="faces::all" classname="craft-a::it">'
             "<system-err>SKIPPED: craft-fonts faces unavailable</system-err></testcase></testsuite></testsuites>")
 WRITE_REPORT = """for word; do case "$word" in craft-early-tests:*) settings=${word#*:} ;; esac; done
-printf "%s" "$REPORT" > "${settings%nextest.toml}junit.xml"
+[[ -z "$settings" ]] || printf "%s" "$REPORT" > "${settings%nextest.toml}junit.xml"
 """
 MISSED = "1 test misses the craft-fonts faces, which this job provides (CRAFT_FONTS_DIR): craft-a::it faces::all"
 
@@ -549,7 +550,7 @@ class Steps(unittest.TestCase):
     def test_the_tests_run_for_the_selected_crates_and_give_the_text(self):
         # In place of `timeout`: it only runs the command after its options and the seconds.
         self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
-        cargo = 'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi; printf "%s\\n" "$LOG" >&2; exit "$STATUS"'
+        cargo = f'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi\nprintf "%s\\n" "$LOG" >&2\n{WRITE_REPORT}exit "$STATUS"'
         nextest = ("cargo nextest run -p craft-a -p craft-b --tests --all-features --locked --profile ci "
                    "--config .config/cargo-dev.toml --config .config/cargo-ci.toml")
         build, run = f"{nextest} --no-run", f"{nextest} --no-fail-fast --no-tests=warn"
@@ -566,7 +567,7 @@ class Steps(unittest.TestCase):
         first, second = (int(limit[2]) for limit in limits)
         self.assertTrue(1 < second <= first <= 50 * 60, (first, second))
         passed = "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped"
-        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0")
+        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0", REPORT="<testsuites/>")
         self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates\n"))
         # Without a build no test runs. `timeout` would take 0 seconds as no limit.
         code, calls, outputs = self.run_tests(cargo, minutes="0", LOG=passed, BUILT="101", STATUS="0")
