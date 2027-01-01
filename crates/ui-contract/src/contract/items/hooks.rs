@@ -411,6 +411,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         register_wheel(cx.core, sense, &taker);
     }
 
+    fn scrolls(&self, _comp: &C) -> (bool, bool) {
+        self.reach
+    }
+
     #[inline(never)]
     fn updated(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
         let rect = self.rows_rect(cx);
@@ -428,6 +432,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (offset, unpaged, ended) =
             scroll_rows(cx.core, (rect, self.xf), (self.scrolls, moved), self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
+        let ended = self.scroll_by_access(cx.core, rect.size()).or(ended);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         if self.offset != offset {
             focus::note_body_scroll(&cx.core.ctx, cx.core.id);
@@ -1068,7 +1073,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.take_column_events();
         }
         self.paint_marquee(ui, env, &layout, (rect, offset, rtl));
-        focus::register_row_groups(&ctx, id, rtl, row_groups);
+        // The rows of a window are as high as what they say, as in a document.
+        focus::register_row_groups(&ctx, id, (rtl, self.window.is_some()), row_groups);
         self.shown = shown_rows;
         cx.core.grid = crate::contract::GridPlace::grid(len, columns.len());
         cx.core.body_document = comp.body_is_document();

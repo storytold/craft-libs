@@ -351,7 +351,7 @@ impl<C: Component> Cx<'_, C> {
     /// children show; a pass without the call has no such group.
     pub fn host_row_children(&mut self) {
         let group = self.row_children_group();
-        focus::register_row_groups(&self.core.ctx, self.core.id, self.core.flow.is_rtl(), vec![group]);
+        focus::register_row_groups(&self.core.ctx, self.core.id, (self.core.flow.is_rtl(), false), vec![group]);
         self.core.paint.borrow_mut().row_group = Some(group);
     }
 

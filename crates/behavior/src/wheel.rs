@@ -108,7 +108,7 @@ pub struct Wheel {
     pub rotation: f32,
     /// Rotation of a two-finger touch, in radians.
     pub touch_rotation: f32,
-    /// Two fingers' movement this pass, in points.
+    /// Two fingers' movement this pass, in points, for a view that zooms. Over a scroll region it comes as `scroll`.
     pub touch_pan: Vec2,
     /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
     pub touch_fingers: u8,
@@ -919,6 +919,17 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
     }
 }
 
+/// `wheel` with the movement of two fingers as a scroll, where they are on a scroll region and no view that zooms is there to
+/// read them as its pan.
+fn dragged<O: Copy + PartialEq>(takers: &[WheelTaker<O>], at: Pos2, wheel: Wheel) -> Option<Wheel> {
+    if wheel.touch_pan == Vec2::ZERO || !wheel.touch_pan.is_finite() || wheel.scroll != Vec2::ZERO {
+        return None;
+    }
+    let under = under_pointer(takers, at, None);
+    let scrolls = under.iter().any(|taker| taker.scrolls) && !under.iter().any(|taker| taker.zoom && !taker.scrolls);
+    scrolls.then_some(Wheel { scroll: wheel.touch_pan, touch_pan: Vec2::ZERO, source: WheelSource::Trackpad, ..wheel })
+}
+
 /// The split rule. A taker whose primary press is captured (`WheelFocus::captured`) takes the whole wheel wherever the
 /// pointer is, by the axes it takes, and no one else gets a share; a `WheelTaker::held_only` taker gets a share in no
 /// other way, and its gesture ends with its press. Otherwise, a focused field (a `WheelTaker::field` taker that holds
@@ -940,7 +951,8 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 /// set; without one the zone is passed over. A vertical wheel goes to the innermost open sideways zone under `at` that
 /// takes it (`WheelTaker::sideways`: plain, or with Cmd or Ctrl; with Alt either) ahead of the scroll regions inside it, as its vertical
 /// share. The pinch, touch zoom and rotations travel only in the zoom share, which
-/// goes by position. Shares of one owner merge.
+/// goes by position. Two fingers that move over a scroll region scroll it as a trackpad does, by position whatever field has
+/// the focus; with a view that zooms under them their movement is that view's `Wheel::touch_pan`. Shares of one owner merge.
 ///
 /// The gesture takes the first owner of its shares and the time `now`; a device `End` or `Cancel` ends it, and
 /// reaches its owner even when it moves nothing. The caller ends a gesture ([`WheelGesture::end`]) before each split.
@@ -965,6 +977,10 @@ pub fn split<O: Copy + PartialEq>(
     }
     let open_takers: Vec<WheelTaker<O>> = takers.iter().copied().filter(|taker| !taker.held_only || is_captured(taker.owner)).collect();
     let takers: &[WheelTaker<O>] = &open_takers;
+    let (wheel, focus) = match dragged(takers, at, wheel).filter(|_| captured.is_none()) {
+        Some(scroll) => (scroll, focus.by_position(true)),
+        None => (wheel, focus),
+    };
     let focused_field =
         focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.field && !taker.directional && taker.owner == focused));
     // A focused field with a `field_area` takes the field's share only with the pointer inside it; outside, the share
@@ -1251,6 +1267,21 @@ mod tests {
             |y| split(&[outer, inner], at, wheel(0.0, y), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0).first().map(|(o, _)| *o);
         assert_eq!(owner(7.0), Some(1), "no room toward positive: the outer takes it");
         assert_eq!(owner(-7.0), Some(2), "room toward negative: the inner keeps it");
+    }
+
+    /// Two fingers scroll a list, also while a field elsewhere has the focus, and pan a canvas, also over a list on it.
+    #[test]
+    fn two_fingers_scroll_a_region_or_pan_the_view_that_zooms() {
+        let list = WheelTaker::new(1u8, rect(100.0)).vertical(true).scrolls(true).room(WheelRoom::new(Vec2::splat(50.0), Vec2::splat(50.0)));
+        let field = WheelTaker::new(2u8, Rect::from_min_size(pos2(400.0, 0.0), Vec2::splat(20.0))).vertical(true).gated(true).field(true);
+        let canvas = WheelTaker::new(3u8, rect(200.0)).horizontal(true).vertical(true).zoom(true);
+        let fingers = wheel(0.0, 0.0).touch_pan(Vec2::new(0.0, 9.0)).touch_fingers(2);
+        let share = |takers: &[WheelTaker<u8>]| {
+            let shares = split(takers, pos2(10.0, 10.0), fingers, WheelFocus::new(Some(2)), None, &mut WheelGesture::default(), 0.0);
+            shares.iter().map(|(owner, share)| (*owner, share.scroll.y, share.touch_pan.y)).collect::<Vec<_>>()
+        };
+        assert_eq!(share(&[list, field]), [(1, 9.0, 0.0)]);
+        assert_eq!(share(&[canvas, list, field]), [(3, 0.0, 9.0)]);
     }
 
     /// Alt zooms the view a sideways zone stands for, so the zone takes that wheel whichever it names, ahead of a pane

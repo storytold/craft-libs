@@ -162,6 +162,9 @@ pub struct Group {
     pub lead: Option<StopKey>,
     /// The group is a collection row's children: Tab leaves the collection and Forward enters the row.
     pub row: bool,
+    /// Page Up and Page Down on a member of a row's group page the view of the collection, as they do in a document, and the
+    /// focus stays on the member.
+    pub pages: bool,
     /// The component whose body or rows the group is: the container of a body group, or the collection of a row group,
     /// to which Escape, Up and Down and Back from the first child return focus.
     pub owner: Option<Id>,
@@ -175,7 +178,7 @@ pub struct Group {
 impl Group {
     /// A group of `roving` rules.
     pub fn new(id: Id, roving: Roving) -> Group {
-        Group { id, roving, selected: None, lead: None, row: false, owner: None, rtl: false, parent: None }
+        Group { id, roving, selected: None, lead: None, row: false, pages: false, owner: None, rtl: false, parent: None }
     }
 
     /// Makes this group a member of the roving group `parent`.

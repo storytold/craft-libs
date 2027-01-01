@@ -9,7 +9,7 @@ use craft_behavior::{
 use craft_host::{AppInfo, Host, Jobs, ManualJobs, ThreadJobs, Wake};
 use craft_i18n::{Han, I18n};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, SelectMode};
+use craft_ui::contract::{Bind, ContainerProps, Scroll, SelectMode, Show as _};
 use craft_ui::fonts::{
     CjkRows, FontCandidates, FontRef, I18nScripts, OnDemandFaces, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions,
 };
@@ -17,10 +17,12 @@ use craft_ui::list::{PlanRow, RichList, RichListState, RichRows};
 use craft_ui::primitives::{ExtentBytes, ExtentStore, FontsMeasure, PlanRecipe, set_measure_lanes};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
-use craft_ui::testing::layout::in_region;
+use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, input, pointer, trial};
-use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2, vec2};
+use craft_ui_test_kit::body::Slab;
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Shape, TouchPhase, Ui, Vec2, vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -198,8 +200,12 @@ struct Rig {
     width: Rc<Cell<f32>>,
     /// The buttons in the messages, where they have some.
     buttons: Option<Rc<Buttons>>,
+    /// The boxes in the messages, where they have some.
+    boxes: Option<Rc<Boxes>>,
     /// Whether a message that was opened may have more room than it fills.
     leaves_room: bool,
+    /// The list.
+    list: Option<Id>,
 }
 
 /// A button in each message: where it is and its id, and the message whose button was last activated.
@@ -207,6 +213,12 @@ struct Rig {
 struct Buttons {
     at: RefCell<HashMap<u64, (Rect, Id)>>,
     opened: Cell<Option<u64>>,
+}
+
+/// A box in each message that scrolls what is in it: where the box is and how far it is scrolled.
+#[derive(Default)]
+struct Boxes {
+    at: RefCell<HashMap<u64, (Rect, f64)>>,
 }
 
 impl Rig {
@@ -227,13 +239,14 @@ impl Rig {
         frames.record_paint();
         let (seen, looks) = (Vec::new(), HashMap::new());
         let (faces, width) = (FacesNow::default(), Rc::default());
-        Rig { frames, rows, state, selection: None, view: VIEW, fonts, shelf, seen, looks, faces, width, buttons: None, leaves_room: false }
+        let (selection, buttons, boxes, list, leaves_room) = (None, None, None, None, false);
+        Rig { frames, rows, state, selection, view: VIEW, fonts, shelf, seen, looks, faces, width, buttons, boxes, leaves_room, list }
     }
 
     /// Shows a frame, in which every message on screen stands right under the one before. One that was seen in the frame
     /// before, and shows the same as wide as then, is as high as then; every other is as high as the window's fonts make it.
     fn frame(&mut self, events: Vec<Event>) {
-        let Rig { frames, rows, state, selection, view, faces, width, looks, buttons, .. } = self;
+        let Rig { frames, rows, state, selection, view, faces, width, looks, buttons, boxes, list: id, .. } = self;
         let mut heights = HashMap::new();
         // For a few frames those of the last one may stay, wherever the list went.
         let stay: Vec<u64> = looks.keys().copied().filter(|key| rows.keys.contains(key)).collect();
@@ -244,10 +257,17 @@ impl Rig {
                     Some(selection) => list.select(SelectMode::Single).selection(Bind::bound(selection)),
                     None => list,
                 };
-                let _ = list.show_rows(ui, &*rows, |key, row: PlanRow<'_>| {
-                    let (key, width, buttons) = (*key, Rc::clone(width), buttons.clone());
+                let shown = list.show_rows(ui, &*rows, |key, row: PlanRow<'_>| {
+                    let (key, width, buttons, boxes) = (*key, Rc::clone(width), buttons.clone(), boxes.clone());
                     row.slots(move |ui, slot| {
                         width.set(slot.rect.width());
+                        if let Some(boxes) = &boxes {
+                            let scrolls = Slab::new(ContainerProps::new().scroll(Scroll::vertical()));
+                            let _ = ui.container("box", slot.rect, scrolls, |ui, cx| {
+                                boxes.at.borrow_mut().insert(key, (slot.rect, cx.scroll_position().y));
+                                Block::new(vec2(100.0, slot.rect.height() * 3.0)).show(ui);
+                            });
+                        }
                         if let Some(buttons) = &buttons {
                             let rect = Rect::from_min_size(slot.rect.min, vec2(60.0, 24.0));
                             let shown = ui.child("open", rect, Button::new("Open"));
@@ -258,6 +278,7 @@ impl Rig {
                         }
                     })
                 });
+                *id = Some(shown.response.id);
                 let mut fonts = FontsMeasure::of(ui);
                 *faces = fonts.faces();
                 heights = near(rows, state)
@@ -339,6 +360,28 @@ impl Rig {
 
     fn wheel(&mut self, dy: f32) {
         self.frame(vec![pointer::moved(ORIGIN + self.view / 2.0), pointer::wheel(dy)]);
+    }
+
+    /// Two fingers go down in the middle of the view, move by `dy` in each of twelve frames, and lift. As a system does, the
+    /// first one is the pointer too.
+    fn drag(&mut self, dy: f32) {
+        let at = |finger: u64, moved: f32| ORIGIN + self.view / 2.0 + vec2(60.0 * finger as f32, moved);
+        let (first, second) = (at(0, 0.0), at(1, 0.0));
+        let touch = |phase, id, pos| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None };
+        self.frame(vec![touch(TouchPhase::Start, 0, first), pointer::moved(first), pointer::press(first)]);
+        self.frame(vec![touch(TouchPhase::Start, 1, second)]);
+        for step in 1..=12 {
+            let by = vec2(0.0, dy * step as f32);
+            let moved = [(0, first + by), (1, second + by)].map(|(id, pos)| touch(TouchPhase::Move, id, pos));
+            self.frame(moved.into_iter().chain([pointer::moved(first + by)]).collect());
+        }
+        let by = vec2(0.0, dy * 12.0);
+        self.frame(vec![
+            touch(TouchPhase::End, 0, first + by),
+            touch(TouchPhase::End, 1, second + by),
+            pointer::release(first + by),
+            Event::PointerGone,
+        ]);
     }
 
     /// Frames until nothing in view waits and nothing moves. `work` runs between them.
@@ -824,6 +867,92 @@ fn going_on_toward_the_end_follows_it_again() {
         let place = (rig.seen.last().map(|row| row.0), rig.below_view());
         assert!(place.0 == Some(301) && place.1.abs() < 0.1, "{way}: {place:?}, follows {}", rig.state.follows_end());
     }
+}
+
+/// Two fingers, assistive technology and the page keys on a control in a message scroll the list both ways. At the end, going
+/// on toward it lets the list follow it again.
+#[trial]
+fn fingers_assistive_technology_and_the_keys_of_a_control_scroll_the_list() {
+    for way in ["page keys", "two fingers", "assistive technology"] {
+        let jobs = jobs();
+        let mut rig = Rig::new(Messages { line: 32.0, ..Messages::plain(300) }, RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        let keys = rig.rows.keys.clone();
+        keys.iter().for_each(|key| rig.rows.write(*key, 0));
+        let buttons = Rc::new(Buttons::default());
+        rig.buttons = Some(Rc::clone(&buttons));
+        rig.finish(&jobs);
+        rig.frame(Vec::new());
+        let go = |rig: &mut Rig, toward_end: bool| {
+            let list = rig.list.expect("it was shown");
+            let before = rig.state.list().offset();
+            match way {
+                "two fingers" => rig.drag(if toward_end { -12.0 } else { 12.0 }),
+                "assistive technology" => {
+                    let (offered, kind) = match toward_end {
+                        true => (Declared::ScrollDown, AccessActionKind::ScrollDown),
+                        false => (Declared::ScrollUp, AccessActionKind::ScrollUp),
+                    };
+                    assert!(rig.frames.tree().declares(list, offered), "the list says that it can");
+                    rig.frame(vec![access_request(kind, list)]);
+                }
+                _ => {
+                    let in_view = rig.seen.iter().find(|row| row.1 > 0.0).expect("one starts in view").0;
+                    let (_, button) = buttons.at.borrow()[&in_view];
+                    request(&rig.frames.ctx, FocusTarget::Id(button));
+                    (0..3).for_each(|_| rig.frame(Vec::new()));
+                    rig.frame(vec![input::key_press(if toward_end { Key::PageDown } else { Key::PageUp }, Modifiers::NONE)]);
+                }
+            }
+            // What a control leaves comes to the list a frame later.
+            (0..3).for_each(|_| rig.frame(Vec::new()));
+            rig.settle(|| ());
+            rig.state.list().offset() - before
+        };
+        let view = f64::from(VIEW.y);
+        for _ in 0..2 {
+            let by = go(&mut rig, false);
+            assert!((-view * 1.01..-view * 0.2).contains(&by), "{way}: {by}");
+        }
+        assert!(!rig.state.follows_end(), "{way}");
+        let by = go(&mut rig, true);
+        assert!((view * 0.2..view * 1.01).contains(&by), "{way}: {by}");
+        for _ in 0..3 {
+            go(&mut rig, true);
+        }
+        assert!(rig.state.follows_end(), "{way}");
+        let last = rig.rows.len() as u64 - 1;
+        assert!(rig.state.hold(&last) && !rig.state.follows_end(), "{way}");
+        go(&mut rig, true);
+        assert!(rig.state.follows_end(), "{way}");
+    }
+}
+
+/// The wheel over a box in a message that scrolls itself is the box's for as long as the person turns it, also at the end of the
+/// box. The next turn goes to the list.
+#[trial]
+fn a_box_in_a_message_leaves_the_wheel_to_the_list_at_its_end() {
+    let jobs = jobs();
+    let mut rows = Messages { is_plain: true, line: 80.0, ..Messages::new(0) };
+    rows.insert(0, 0..300);
+    let mut rig = Rig::new(rows, RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+    let boxes = Rc::new(Boxes::default());
+    rig.boxes = Some(Rc::clone(&boxes));
+    rig.state.reveal(100, RevealAlign::Start);
+    rig.finish(&jobs);
+    let key = rig.seen.iter().find(|row| row.1 > 0.0 && row.1 < 200.0).expect("one starts in view").0;
+    let over = boxes.at.borrow()[&key].0.center();
+    let turn = |rig: &mut Rig, dy: f32| {
+        rig.frame(vec![pointer::moved(over), pointer::wheel(dy)]);
+        (rig.state.list().offset(), boxes.at.borrow()[&key].1)
+    };
+    let (start, _) = turn(&mut rig, 0.0);
+    let turned: Vec<_> = (0..40).map(|_| turn(&mut rig, -10.0)).collect();
+    let (_, end) = turned[39];
+    assert!(end > 100.0 && turned[30].1 == end, "the box came to its end: {turned:?}");
+    assert!(turned.iter().all(|(list, _)| *list == start), "the list stays: {turned:?}");
+    (0..60).for_each(|_| rig.frame(Vec::new()));
+    let next: Vec<_> = (0..4).map(|_| turn(&mut rig, -10.0)).collect();
+    assert!(next[3].0 > start + 20.0 && next.iter().all(|(_, inner)| *inner == end), "the list goes on: {next:?}");
 }
 
 /// How much of the ink of message `key` there is, by its first words.

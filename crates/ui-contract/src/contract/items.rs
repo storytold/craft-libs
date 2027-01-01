@@ -439,6 +439,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     lead_room: f32,
     /// The ends of the scroll bar's thumb zoom the rows, so the bar always shows (`CollectionProps::bar_zooms`).
     bar_zooms: bool,
+    /// Whether the rows have more than the view shows, down and across.
+    reach: (bool, bool),
     /// Lane included in the measured height before the parent assigns a width.
     measured_bar: f32,
     /// Height reserved below the rows when table columns overflow.
@@ -573,6 +575,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x_at_read: 0.0,
             lead_room: 0.0,
             bar_zooms: false,
+            reach: (false, false),
             measured_bar: 0.0,
             horizontal_bar: 0.0,
             scroll_look: None,

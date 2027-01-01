@@ -289,6 +289,7 @@ pub(crate) struct BeginIn {
 pub(crate) struct RowGroups {
     owner: Id,
     rtl: bool,
+    pages: bool,
     /// Sorted.
     ids: Vec<Id>,
 }
@@ -1158,10 +1159,11 @@ pub(crate) fn name_group_arrival(ctx: &Context, group: Id, member: StopKey) {
     });
 }
 
-/// Registers the row groups `ids` of the collection `owner` for the running pass.
-pub(crate) fn register_row_groups(ctx: &Context, owner: Id, rtl: bool, mut ids: Vec<Id>) {
+/// Registers the row groups `ids` of the collection `owner` for the running pass. With `pages` the page keys of a control in a
+/// row page the view (`Group::pages`).
+pub(crate) fn register_row_groups(ctx: &Context, owner: Id, (rtl, pages): (bool, bool), mut ids: Vec<Id>) {
     ids.sort_unstable_by_key(|id| id.value());
-    with(ctx, |state| state.row_sets.push(RowGroups { owner, rtl, ids }));
+    with(ctx, |state| state.row_sets.push(RowGroups { owner, rtl, pages, ids }));
 }
 
 /// Marks the component `id`'s own stop of this pass in the roving group `group` as taking its place in the set from
@@ -1714,6 +1716,11 @@ pub(crate) fn in_row_child(ctx: &Context) -> bool {
 /// Whether the stop `stop` is a child or part of a collection row's roving group: it activates itself.
 pub(crate) fn is_row_child(ctx: &Context, stop: &Stop) -> bool {
     with(ctx, |state| stop.group.and_then(|group| state.group(group)).is_some_and(|group| group.row))
+}
+
+/// Whether the page keys on the stop `stop`, a child or part of a collection row, page the view around it (`Group::pages`).
+pub(crate) fn pages_view(ctx: &Context, stop: &Stop) -> bool {
+    with(ctx, |state| stop.group.and_then(|group| state.group(group)).is_some_and(|group| group.row && group.pages))
 }
 
 /// The collection whose row's roving group holds the stop `stop`; `None` when `stop` is no child or part of a

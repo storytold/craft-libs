@@ -4735,6 +4735,11 @@ fn page_down_on_a_control_in_a_row_pages_the_capped_list() {
     assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), segment.node, "the first row's segment took the focus");
     fixture.key(Key::PageDown, Modifiers::NONE).settle();
     assert!(!in_view(&fixture, "Layer 0") && in_view(&fixture, "Layer 8"), "PageDown on the row's control paged the rows");
+    for (page, shown) in [(AccessActionKind::ScrollUp, "Layer 0"), (AccessActionKind::ScrollDown, "Layer 8")] {
+        let list = fixture.node_of(list_id).expect("the list's node");
+        fixture.access(page, &list).settle();
+        assert!(in_view(&fixture, shown), "{page:?} of assistive technology pages the rows too");
+    }
 }
 
 /// The height of a thumbnail row and how far a nested row's label starts after a top-level one's, under `rows`.

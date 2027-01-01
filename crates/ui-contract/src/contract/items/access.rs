@@ -1,14 +1,15 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
+use super::geometry::OVERFLOW_TOLERANCE;
 use super::lead::PickBy;
 use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, ContextMenuRequest, LeadSource, OpenChange};
-use crate::contract::cx::Pointer as _;
+use crate::contract::cx::{CxCore, Pointer as _};
 use crate::contract::{Collection, Cx};
 use crate::runtime::access::{self, OutlineLevel, Role};
 use crate::runtime::focus;
-use craft_behavior::{ColumnKey, PartRef};
-use egui::{Context, Id, Rect};
+use craft_behavior::{ColumnKey, NavMove, PartRef};
+use egui::{Context, Id, Rect, Vec2};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The access sub-node of each toggle cell of row `(at, key)`, named by its cell, else by its column's header, and carrying its state,
@@ -208,6 +209,39 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None, crate::runtime::keys::ContextSource::KeyOrAccess);
         let spot = self.on_screen(rect.left_bottom());
         self.ask_menu(ContextMenuRequest { key, at: spot, column, part, pointer: None, click: false });
+    }
+
+    /// AccessKit's scrolling of the collection in a view of the size `view`: by a page, or to an offset from the start of the
+    /// rows. Returns the end that a page past it goes to.
+    pub(super) fn scroll_by_access(&mut self, core: &mut CxCore<'_>, view: Vec2) -> Option<NavMove> {
+        use craft_behavior::{AccessAction, AccessData};
+        if !self.scrolls || self.in_view || core.memory.is_peek() || crate::runtime::measure::active(&core.ctx) {
+            self.reach = (false, false);
+            return None;
+        }
+        let (least, most) = (self.min_offset(view.y), self.max_offset(view.y));
+        let most_x = self.max_offset_x(view.x);
+        self.reach = (most - least > OVERFLOW_TOLERANCE, most_x > OVERFLOW_TOLERANCE);
+        let rtl = core.flow.is_rtl();
+        let mut ended = None;
+        while let Some(request) = core.intents.take_scroll_access(false) {
+            let page = match request.action {
+                AccessAction::ScrollUp => Vec2::new(0.0, -view.y),
+                AccessAction::ScrollDown => Vec2::new(0.0, view.y),
+                AccessAction::ScrollLeft => Vec2::new(if rtl { view.x } else { -view.x }, 0.0),
+                AccessAction::ScrollRight => Vec2::new(if rtl { -view.x } else { view.x }, 0.0),
+                _ => Vec2::ZERO,
+            };
+            let (x, y) = match request.data {
+                Some(AccessData::SetScrollOffset(to)) if page == Vec2::ZERO => (to.x, least + to.y),
+                _ => (self.offset_x + f64::from(page.x), self.offset + f64::from(page.y)),
+            };
+            ended = (page.y > 0.0 && self.offset >= most).then_some(NavMove::End);
+            if x.is_finite() && y.is_finite() {
+                (self.offset_x, self.offset) = (x.clamp(0.0, most_x), y.clamp(least, most));
+            }
+        }
+        ended
     }
 
     /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does; its context-menu action

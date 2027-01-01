@@ -124,6 +124,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
   without an outline. None of these changes a height or the `content_hash` of a plan.
+- Two fingers that move over a list or a scrolling body scroll it; over a canvas they pan that, as before.
+- A list says to assistive technology that it scrolls, and scrolls by a page or to an offset when it is asked to.
+- Page Up and Page Down on a control in a row of a list with rows of any height (`RichList`) scroll by a page, and the focus
+  stays on the control. Before, the focus went to the list and mostly nothing moved.
 - `CardPaint::outline` gives a card a wider outline, inside its frame, so that its row keeps its height. A `RowBackdrop` can
   stay off the gap under the row (`inset`), have round corners (`rounded`) and fade in and out (`eased`).
 - New blocks of a `RowPlan`: `Lead` puts something beside wrapped text, and `Code` shows lines that do not wrap, which

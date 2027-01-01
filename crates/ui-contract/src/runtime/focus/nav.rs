@@ -125,7 +125,8 @@ impl Lists<'_> {
     fn group(&self, id: Id) -> Option<super::Group> {
         self.groups.get(&id).copied().or_else(|| {
             let set = self.row_sets.iter().find(|set| set.ids.binary_search_by_key(&id.value(), |row| row.value()).is_ok())?;
-            Some(super::Group::new(id, craft_behavior::Roving::new(craft_behavior::NavShape::Flat)).row(set.owner).rtl(set.rtl))
+            let group = super::Group::new(id, craft_behavior::Roving::new(craft_behavior::NavShape::Flat)).row(set.owner).rtl(set.rtl);
+            Some(super::Group { pages: set.pages, ..group })
         })
     }
 

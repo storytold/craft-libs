@@ -1433,9 +1433,10 @@ fn apply_press(
             let horizontal = matches!(press.key, Key::Left | Key::Right);
             let caret = caret_move(mv, stop.keys.owner);
             let kept = caret || (stop.part.is_none() && stop.keys.keep.keeps_arrow(mv));
-            if let Some(owner) = (!caret && is_vertical(mv)).then(|| focus::leave_row(ctx, stop.key())).flatten() {
+            let pages = matches!(mv, NavMove::PageUp | NavMove::PageDown) && mods == MoveMods::PLAIN && focus::pages_view(ctx, stop);
+            if let Some(owner) = (!caret && !pages && is_vertical(mv)).then(|| focus::leave_row(ctx, stop.key())).flatten() {
                 push(routed, Some(owner), Intent::Move(mv, mods), horizontal);
-            } else if kept || focus::roving_move(ctx, stop.key(), mv, mods, horizontal).is_none() {
+            } else if kept || pages || focus::roving_move(ctx, stop.key(), mv, mods, horizontal).is_none() {
                 // Page, Home and End go to the scroll owner around the stop.
                 push(routed, id, Intent::Move(mv, mods), horizontal);
             }
