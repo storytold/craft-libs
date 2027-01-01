@@ -108,7 +108,9 @@ fn check_with(config: &Config, root: &Path, scope: Option<&dyn RuleScope>, parse
         let mut files = Vec::new();
         collect_rust_files(&base, &mut files)?;
         for file in files {
-            if !config.include_tests && is_test_path(file.strip_prefix(root).unwrap_or(&file)) {
+            let relative = file.strip_prefix(root).unwrap_or(&file);
+            let test_file = is_test_path(relative) || is_testing_module(relative);
+            if !config.include_tests && test_file {
                 continue;
             }
             let known = if parsed.is_empty() { None } else { std::fs::canonicalize(&file).ok().and_then(|c| parsed.get(&c)) };
@@ -142,10 +144,7 @@ fn check_with(config: &Config, root: &Path, scope: Option<&dyn RuleScope>, parse
             let place = scope.map_or_else(FilePlace::default, |s| FilePlace {
                 style_writer: s.allows(rules::STYLE_MUTATION, &shown),
                 tests_scoped: true,
-                test_file: {
-                    let relative = file.strip_prefix(root).unwrap_or(&file);
-                    is_test_path(relative) || is_testing_module(relative)
-                },
+                test_file,
             });
             let marked = markers::analyze_with_extra(src, tree, config.include_tests, config.deny_unused, &exempt, &extra, place);
             report.markers += marked.markers;
@@ -178,12 +177,15 @@ fn check_with(config: &Config, root: &Path, scope: Option<&dyn RuleScope>, parse
     Ok(report)
 }
 
-/// Test files: `*_test.rs`, `*_tests.rs`, `tests.rs`, and anything under `tests/` or `benches/`. `relative` is the
-/// path from the workspace root, so a configured entry inside `tests/` (such as `crates/x/tests/it`) is still found.
+/// Test files: `*_test.rs`, `*_tests.rs`, `tests.rs`, `tests_*` files and folders, and anything under
+/// `tests/` or `benches/`. `relative` is the path from the workspace root, so a configured entry inside
+/// `tests/` (such as `crates/x/tests/it`) is still found.
 fn is_test_path(relative: &Path) -> bool {
-    let in_test_dir = relative.parent().is_some_and(|p| p.components().any(|c| matches!(c.as_os_str().to_str(), Some("tests" | "benches"))));
+    let in_test_dir = relative.parent().is_some_and(|p| {
+        p.components().any(|c| c.as_os_str().to_str().is_some_and(|s| matches!(s, "tests" | "benches") || s.starts_with("tests_")))
+    });
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    in_test_dir || name == "tests.rs" || name.ends_with("_test.rs") || name.ends_with("_tests.rs")
+    in_test_dir || name == "tests.rs" || name.starts_with("tests_") || name.ends_with("_test.rs") || name.ends_with("_tests.rs")
 }
 
 /// A file of a `testing` module directory below `src/` (`src/testing/`, `src/canvas/testing/`): the test kit behind

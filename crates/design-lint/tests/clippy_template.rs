@@ -30,7 +30,7 @@ fn check_clippy_detects_drift() {
     assert!(drift[0].to_string().contains("`egui::Ui::button`"));
 
     // A reworded reason is drift too.
-    let reworded = CLIPPY_TEMPLATE.replace("use craft_ui::primitives::Divider", "use something else");
+    let reworded = CLIPPY_TEMPLATE.replace("use craft_ui::display::Divider", "use something else");
     let kinds: Vec<_> = clippy_drift(origin(), &reworded).unwrap().iter().map(|d| d.kind).collect();
     assert_eq!(kinds, [DriftKind::Differs, DriftKind::Differs]);
 

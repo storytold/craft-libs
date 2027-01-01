@@ -52,3 +52,25 @@ fn baseline_round_trips_and_fails_only_when_a_count_rises() {
     assert_eq!(more.new_findings.len(), 3);
     assert!(more.render().contains("src/a.rs: [literal-size/add-space] 3 findings, baseline 2"), "{}", more.render());
 }
+
+#[test]
+fn check_skips_named_test_modules_unless_included() {
+    let src = "fn f(ui: &mut Ui) { ui.add_space(4.0); }\n";
+    let files = [
+        ("src/product.rs", src),
+        ("src/testing_helpers.rs", src),
+        ("src/tests_asset_export.rs", src),
+        ("src/tests_asset_export/cases.rs", src),
+        ("src/canvas/testing/kit.rs", src),
+        ("src/testing/mod.rs", src),
+    ];
+    let root = tree("named-test-modules", &files);
+    let mut config = Config::new(["src"]);
+    let paths = |config: &Config| check(config, &root).unwrap().findings.into_iter().map(|f| f.path).collect::<Vec<_>>();
+    assert_eq!(paths(&config), [Path::new("src/product.rs").to_owned(), Path::new("src/testing_helpers.rs").to_owned()]);
+
+    config.include_tests = true;
+    let mut expected: Vec<_> = files.iter().map(|(p, _)| Path::new(p).to_owned()).collect();
+    expected.sort();
+    assert_eq!(paths(&config), expected);
+}
