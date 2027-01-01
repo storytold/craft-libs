@@ -482,6 +482,27 @@ fn a_moved_slice_keeps_an_edge_on_its_target_and_snaps_by_its_far_edge() {
     assert_eq!(moved.x1, 160.0, "the right edge snaps to its target: {moved:?}");
 }
 
+/// A click on a slice snaps it onto the targets in reach, as far as they pull it and no further: a click slipping a
+/// pixel or two still counts as a click. With targets at 38 and 142 the nearer edge wins, the left one; a target in
+/// reach of the right edge only pulls by it.
+#[trial]
+fn a_click_snaps_a_slice_onto_the_targets_in_reach() {
+    let cases = [("both edges", vec![38.0, 142.0], 38.0), ("the far edge only", vec![142.0], 42.0)];
+    for (name, xs, left) in cases {
+        for slip in [0.0, 1.0] {
+            let mut board = snapped_board(Some(1), Snap::new(vertical_targets(&xs), SnapOptions::default()));
+            let from = at(&mut board.fixture, 90.0, 80.0);
+            board.fixture.press_at(from).release_at(from + Vec2::new(slip, 0.0));
+            let moved = board.events.borrow().iter().rev().find_map(|event| match event {
+                SliceEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+                _ => None,
+            });
+            let moved = moved.unwrap_or_else(|| panic!("{name}, slip {slip}: the click snaps the slice"));
+            assert_eq!((moved.x0, moved.y0, moved.size()), (left, 40.0, Rect::new(40.0, 40.0, 140.0, 120.0).size()), "{name}, slip {slip}");
+        }
+    }
+}
+
 #[trial]
 fn a_stationary_hold_near_a_target_does_not_move_the_slice() {
     let snap = Snap::new(vertical_targets(&[142.0]), SnapOptions::default());
@@ -495,17 +516,14 @@ fn a_stationary_hold_near_a_target_does_not_move_the_slice() {
     assert!(!events.iter().any(|event| matches!(event, SliceEvent::Move { .. })), "the hold moves nothing: {events:?}");
 }
 
-/// A click changes no slice: not one with half-pixel edges on a whole-pixel canvas with no targets, not one with a
-/// target in reach of an edge, and not by a press beside a handle's own point. A drag with no target in reach keeps the
-/// axis it did not move on.
+/// A click changes no slice with no target in reach: not one with half-pixel edges on a whole-pixel canvas, and not by a
+/// press beside a handle's own point. A drag with no target in reach keeps the axis it did not move on.
 #[trial]
 fn a_click_changes_no_slice_and_a_drag_with_no_target_keeps_the_axis_it_did_not_move_on() {
     let half = || vec![SliceItem::new(1, Some(1), Rect::new(40.5, 40.5, 140.5, 120.5), SliceOrigin::User)];
     let no_targets = || Snap::new(vertical_targets(&[]), SnapOptions::default()).whole_pixels(true);
-    let near_right_edge = Snap::new(vertical_targets(&[142.0]), SnapOptions::default());
     let cases = [
         ("half-pixel edges, no targets", snapped_board_of(half(), Some(1), no_targets()), (90.0, 80.0)),
-        ("a target in reach of one edge", snapped_board(Some(1), near_right_edge), (90.0, 80.0)),
         ("beside the right handle", board(Some(1)), (142.0, 80.0)),
     ];
     for (name, mut board, (x, y)) in cases {

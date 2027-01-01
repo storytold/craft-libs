@@ -174,8 +174,8 @@ enum Held {
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
 ///   piece of it, snapped by the canvas's snapping; auto and layer slices only select. A double click opens the
-///   slice's options. The selected user slice has eight handles that resize it. A click on a slice moves nothing and a
-///   click on a handle resizes nothing.
+///   slice's options. The selected user slice has eight handles that resize it. A click on a slice snaps it onto the
+///   targets in reach and moves it no further; a click on a handle resizes nothing.
 /// - While a move or a resize runs, a readout beside the pointer shows the offset of a move (across and down) or the
 ///   size an edge handle changes (the width for a left or right handle, the height for a top or bottom one; a corner
 ///   shows none), in the rulers' unit, under the canvas's Show Transformation Values gate. The lines the moved or
@@ -318,10 +318,11 @@ impl<'a> SliceOverlay<'a> {
                 }
                 PressPhase::Release { pos, click, .. } => match held.take() {
                     Some(Held::Move { number, rect, run, start }) => {
-                        let raw = space.view.to_doc(pos) - start;
+                        // A click snaps the slice where it stands, whatever the pointer slipped by, and moves it no further.
+                        let raw = if click && !run.began() { DocVec::ZERO } else { space.view.to_doc(pos) - start };
                         let by = whole(snapped_move(rect, raw, &snapping(press.mods)));
-                        // A click moves nothing, also where the slice has a target in reach.
-                        if run.began() || (!click && raw != DocVec::ZERO && by != DocVec::ZERO) {
+                        // A stationary hold moves nothing: only a click, or a release that travelled, takes the snap.
+                        if run.began() || (by != DocVec::ZERO && (click || raw != DocVec::ZERO)) {
                             self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event }));
                         }
                     }
