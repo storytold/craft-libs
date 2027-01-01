@@ -2130,14 +2130,15 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         behind_modal,
     };
     let focused = input.focused;
-    let (acts, announcements, host_focus) = with(ctx, |state| {
+    let (acts, announcements, moves_in_egui) = with(ctx, |state| {
         state.revealed_again = None;
         state.scrolled_bodies.clear();
         state.own_arrival = None;
         state.awaited = None;
         state.awaited_child = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
-        let host_focus = state.record.host_focus;
+        // With nothing focused the record is `foreign` for an egui popup only: one the mouse opened.
+        let moves_in_egui = state.record.host_focus || (state.record.foreign && focused.is_none());
         let (acts, announcements) = nav::begin(state, input);
         state.in_pass = true;
         // After the press classification, which sets `commit_now` for a press only: a requested commit adds to it.
@@ -2146,11 +2147,11 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         }
         let release = std::mem::take(&mut state.release_requested);
         state.release_at_end = focused.filter(|_| release);
-        (acts, announcements, host_focus)
+        (acts, announcements, moves_in_egui)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
-    // an app's own; never in a pass whose focus the framework moves.
-    if !host_focus || !acts.is_empty() {
+    // an app's own, and into an app's open popup from nothing focused; never in a pass whose focus the framework moves.
+    if !moves_in_egui || !acts.is_empty() {
         egui_focus::clear_directional_focus(ctx);
     }
     hold_canvas_focus(ctx, focused);

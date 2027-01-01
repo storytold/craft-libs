@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a menu of the app that the mouse opened takes the keys
+
+- With nothing focused, the arrows and Tab go into an open egui menu or popup of the app again. Before, they did nothing
+  until something had the focus.
+
 ### craft-behavior: row heights of a long list that change, come and go one at a time
 
 - `ExtentIndex` keeps the heights of a sequence of rows with their sums. Finding a row or a position, changing a height,

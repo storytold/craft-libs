@@ -812,6 +812,39 @@ fn arrows_in_an_app_popup_list_skip_the_widget_it_covers() {
     assert_eq!(egui_focused(&frames.ctx), Some(first), "ArrowUp comes back to the first entry");
 }
 
+/// A menu of the app's own that the mouse opens while nothing has the focus can be used from the keyboard from then on:
+/// the arrows and Shift+Tab go into it, and Tab moves on inside it.
+#[trial]
+fn a_menu_of_the_app_opened_by_the_mouse_takes_the_keys() {
+    let (button, first, second) = (named_id("host opener"), named_id("host entry 1"), named_id("host entry 2"));
+    let rect = Rect::from_min_size(Pos2::new(300.0, 100.0), egui::vec2(80.0, 30.0));
+    let is_open = Rc::new(Cell::new(false));
+    for (key, mods, expected) in
+        [(Key::ArrowDown, Modifiers::NONE, first), (Key::ArrowUp, Modifiers::NONE, second), (Key::Tab, Modifiers::SHIFT, second)]
+    {
+        let shown = Rc::clone(&is_open);
+        let (_host, mut base) = host_window();
+        let mut show = move |ui: &mut Ui| {
+            base(ui);
+            shown.set(areas::host_menu(ui, button, rect, &[first, second]));
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        pointer::click(&mut frames, rect.center(), &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!((is_open.get(), egui_focused(&frames.ctx)), (true, None), "the click opens the menu and focuses nothing");
+        frames.frame(vec![key_press(key, mods)], &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(egui_focused(&frames.ctx), Some(expected), "{key:?} goes into the menu");
+        if expected == first {
+            press_key(&mut frames, &mut show, Key::Tab);
+            frames.idle(2, &mut show);
+            assert_eq!(egui_focused(&frames.ctx), Some(second), "Tab goes on to the next entry");
+        }
+        assert!(is_open.get(), "the menu stays open");
+    }
+}
+
 /// What the window shows before the app's own egui buttons.
 #[derive(Clone, Copy)]
 enum Before {

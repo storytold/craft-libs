@@ -1022,6 +1022,20 @@ pub(crate) fn host_popup(ui: &Ui, id: egui::Id, at: Pos2) {
     egui::Popup::new(id, ui.ctx().clone(), at, ui.layer_id()).open_memory(None).show(|ui| ui.allocate_space(ui.spacing().interact_size));
 }
 
+/// A host's own egui button `id` at `rect` that a click opens a menu of `entries` with, as an app's drop-down. Returns
+/// whether the menu shows.
+#[cfg(feature = "suite")]
+pub(crate) fn host_menu(ui: &Ui, id: Id, rect: Rect, entries: &[Id]) -> bool {
+    let button = ui.interact(rect, id, Sense::click());
+    let menu = egui::Popup::menu(&button).show(|ui| {
+        for &entry in entries {
+            let (_, rect) = ui.allocate_space(HOST_LIST_ENTRY);
+            let _ = ui.interact(rect, entry, Sense::click());
+        }
+    });
+    menu.is_some()
+}
+
 /// A host's own egui window `id` around `body`: its first pass is a sizing pass, in an invisible `Ui`.
 #[cfg(feature = "suite")]
 pub(crate) fn host_egui_window(ctx: &Context, id: Id, body: impl FnOnce(&mut Ui)) {
