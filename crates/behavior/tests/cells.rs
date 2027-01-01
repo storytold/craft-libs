@@ -13,6 +13,9 @@ fn r(a: (u32, u32), b: (u32, u32)) -> CellRange<u32> {
 /// A rule that changes a selection with a `T`: a cell, a range or nothing.
 type Rule<T> = fn(&mut CellSelection<u32>, T, &CellSpace<'_, u32>) -> bool;
 
+/// A rule with its cell or range already chosen.
+type Step = fn(&mut CellSelection<u32>, &CellSpace<'_, u32>) -> bool;
+
 /// A named rule, the stored selection it runs on, and the active cell and the only range after it.
 type Move<'a> = (&'a str, &'a CellSelection<u32>, Rule<()>, CellAt<u32>, CellRange<u32>);
 
@@ -229,7 +232,7 @@ fn a_cell_stays_out_until_a_range_goes_over_it() {
     let space = CellSpace::new(&rows, 6);
     let mut out = CellSelection::range(r((0, 0), (1, 1)));
     assert!(out.toggle(c(1, 1), &space));
-    let after = |rules: &[fn(&mut CellSelection<u32>, &CellSpace<'_, u32>) -> bool]| {
+    let after = |rules: &[Step]| {
         let mut sel = out.clone();
         for rule in rules {
             assert!(rule(&mut sel, &space));
