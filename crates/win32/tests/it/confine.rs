@@ -18,11 +18,25 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 
+/// Removes a scratch tree when dropped, so a failed assertion cannot leave it behind. A junction under `root/sub`
+/// is removed without being followed, before the rest of the tree.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    /// Removes the junction without following it, then the scratch tree.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(self.0.join("root").join("sub"));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A folder opened with `ChildAccess::Directory` can't be renamed until the handle is released.
 #[test]
 fn a_held_directory_cannot_be_renamed_while_open() {
     let base = std::env::temp_dir().join(format!("craft-win32-held-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
+    // Declared before the handles, so it is dropped after them.
+    let _scratch = Scratch(base.clone());
     fs::create_dir_all(base.join("held")).expect("folder");
     // A folder opens with backup semantics; the parent is held with the same rights the walk uses.
     let parent = OpenOptions::new()
@@ -38,7 +52,6 @@ fn a_held_directory_cannot_be_renamed_while_open() {
     drop(held);
     fs::rename(base.join("held"), &moved).expect("rename after the handle is released");
     drop(parent);
-    let _ = fs::remove_dir_all(&base);
 }
 
 /// What one probe run observed, printed so the CI log records where the file landed.
@@ -113,6 +126,8 @@ const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 fn probe(label: &str, access: Option<u32>) -> Probe {
     let base = std::env::temp_dir().join(format!("craft-win32-junction-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
+    // Declared before the handles, so it is dropped after them.
+    let _scratch = Scratch(base.clone());
     let root = base.join("root");
     let outside = base.join("outside");
     fs::create_dir_all(root.join("sub")).expect("held folder");
@@ -149,9 +164,6 @@ fn probe(label: &str, access: Option<u32>) -> Probe {
     drop(created);
     drop(held);
     drop(parent);
-    // Removes a junction link without following it; then the rest of the scratch tree.
-    let _ = fs::remove_dir(root.join("sub"));
-    let _ = fs::remove_dir_all(&base);
     outcome
 }
 
