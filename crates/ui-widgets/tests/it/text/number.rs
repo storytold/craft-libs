@@ -6832,6 +6832,7 @@ fn a_whole_f32_field_preserves_the_fraction_of_a_recovered_leading_number() {
     ];
     for (codec, typed, committed, invalid) in cases {
         for outside_waits in [false, true] {
+            let codec = codec.clone();
             let value = Rc::new(Cell::new(Some(25.0)));
             let alerts = Rc::new(RefCell::new(Vec::new()));
             let (held, seen) = (Rc::clone(&value), Rc::clone(&alerts));
