@@ -294,7 +294,7 @@ class Repository(unittest.TestCase):
         exported = re.findall(r"^printf '(\w+)=", setup, re.M)
         self.assertEqual(VARIABLES, ["CRAFT_FONTS_DIR", "CRAFT_I18N_DIR", *exported])
         words = {variable: words for variable, _, words in early.PROVIDED}
-        corpora = re.search(r"cargo xtask corpus ((?:--[\w-]+ ?)+)\)", setup)[1].split()
+        corpora = re.search(r"cargo xtask corpus (--[\w-]+(?: --[\w-]+)*)\)", setup)[1].split()
         for corpus in corpora:
             self.assertRegex(f"skipped: corpus/{corpus[2:]} is empty", words["CRAFT_PSD_CORPUS"])
         fonts = re.search(r'"\$RUNNER_TEMP/([\w-]+)" >> "\$GITHUB_ENV"', setup)[1]
