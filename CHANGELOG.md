@@ -4,13 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-scraft-format: an insert can hold several samples
+### craft-draw: artboard Size preset groups and the stored preset
 
-- New field `Insert::samples`, a map from a key that the instrument names to a session audio source, for an instrument that
-  plays one file per drum pad. A session that uses it declares format version 7, which older builds refuse to open. Every other
-  session keeps its version.
-- Breaking for code that builds an `Insert` with every field named. In SoundCraft that is `window_view` in
-  `crates/ui-egui/src/panels/plugins.rs`.
+- `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
+  `ArtboardProperties` draws a separator line before it.
+- `ArtboardBar::preset` and `ArtboardProperties::preset` take the target's stored preset name. When two presets share
+  a size, Size shows the stored one; it showed the first preset of that size.
+- `ArtboardBarOutput::preset` reports the index of the preset picked from Size, as `ArtboardPropertiesOutput::preset`
+  does, so the app can store its name on the board. Both report a committed pick only (a click, Enter, Tab, or
+  the end of a wheel run over the closed field):
+  `ArtboardPropertiesOutput::preset` also reported a preset the keys or the wheel previewed, which Escape may still
+  cancel. The previewed size still arrives in `size` and `rect`.
+- While a Size pick runs, Size shows the previewed entry (a preset, or Custom) as long as the shown size is the one the
+  pick began at or the previewed preset's. An app that resizes on the preview no longer ends a Tab or wheel pick of the
+  second preset of a size before it is reported, and an app that resizes only on a commit no longer has a pick of a
+  preset of another size (or Custom) cancelled under it. A preview made before the app changed the target's stored
+  preset is dropped, so a pick begun on one board does not name another.
+- Escape on a previewed preset now reaches `ArtboardBarOutput::size` and `ArtboardPropertiesOutput::rect` as a
+  `Cancel`, and the `before` of every event of the pick is the size (the rect) the pick began at, so an app that
+  applied the preview gets its old size back. A commit of Custom, which has no size, ends the pick with a `Cancel`
+  (`Unchanged`); it reported no event before.
 
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
@@ -9064,6 +9077,14 @@ Breaking (migrate as shown):
   inspector to count their pages, returns its PDFs with a `warning` that the scan could not be confirmed complete.
 - A Linux scanner driver that a signal ends while it scans, with no stop asked for or by another signal than the
   interrupt a stop sent, leaves the device waiting for its check (`check_before_retry`), as a driver killed here does.
+
+### craft-scraft-format: an insert can hold several samples
+
+- New field `Insert::samples`, a map from a key that the instrument names to a session audio source, for an instrument that
+  plays one file per drum pad. A session that uses it declares format version 7, which older builds refuse to open. Every other
+  session keeps its version.
+- Breaking for code that builds an `Insert` with every field named. In SoundCraft that is `window_view` in
+  `crates/ui-egui/src/panels/plugins.rs`.
 
 ### craft-scraft-format: a plugin's own values of driven parameters
 
