@@ -357,22 +357,25 @@ fn both_scalers_draw_nothing_for_a_glyph_without_points() {
         let face = synthetic_empty_record_ttf("Blank", bytes);
         let font = skrifa::FontRef::new(&face).expect("the font");
         let outlines = font.outline_glyphs();
-        let space = outlines.get(font.charmap().map(' ').expect("the space")).expect("the outline of the space");
+        let [space, letter] = [' ', 'A'].map(|c| outlines.get(font.charmap().map(c).expect("the glyph")).expect("the outline"));
         let size = Size::new(16.0);
         let hinted = [Engine::Interpreter, Engine::Auto(None)]
             .map(|engine| HintingInstance::new(&outlines, size, LocationRef::default(), engine).expect("a hinter"));
-        let settings = [PathStyle::FreeType, PathStyle::HarfBuzz]
-            .map(|style| DrawSettings::unhinted(size, LocationRef::default()).with_path_style(style))
-            .into_iter()
-            .chain(hinted.iter().map(|hinter| DrawSettings::hinted(hinter, true)));
-        // An advance of 0.6 em, which the hinters round to a whole pixel.
-        for (at, (settings, advance)) in settings.zip([9.6, 9.6, 10.0, 10.0]).enumerate() {
-            let mut path = Vec::<PathElement>::new();
-            let metrics = space.draw(settings, &mut path).unwrap_or_else(|err| panic!("a record with {rest}, settings {at}: {err}"));
+        let every_settings = || {
+            [PathStyle::FreeType, PathStyle::HarfBuzz]
+                .map(|style| DrawSettings::unhinted(size, LocationRef::default()).with_path_style(style))
+                .into_iter()
+                .chain(hinted.iter().map(|hinter| DrawSettings::hinted(hinter, true)))
+        };
+        for (at, (for_space, for_letter)) in every_settings().zip(every_settings()).enumerate() {
+            let (mut path, mut letter_path) = (Vec::<PathElement>::new(), Vec::<PathElement>::new());
+            let metrics = space.draw(for_space, &mut path).unwrap_or_else(|err| panic!("a record with {rest}, settings {at}: {err}"));
             assert_eq!(path, [], "a record with {rest}, settings {at}");
             assert!(!metrics.has_overlaps, "a record with {rest}, settings {at}");
-            let drawn = metrics.advance_width.expect("the advance");
-            assert!((drawn - advance).abs() < 0.02, "a record with {rest}, settings {at}: {drawn}");
+            // The font gives the letter the advance of the space.
+            let expected = letter.draw(for_letter, &mut letter_path).expect("the letter").advance_width;
+            assert!(!letter_path.is_empty() && expected.is_some_and(|advance| advance > 0.0), "settings {at}: {expected:?}");
+            assert_eq!(metrics.advance_width, expected, "a record with {rest}, settings {at}");
         }
     }
 }
