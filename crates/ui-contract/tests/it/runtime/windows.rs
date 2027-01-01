@@ -3347,6 +3347,49 @@ fn a_menu_in_a_palettes_popover_closes_alone_when_the_app_loses_the_focus() {
     assert_eq!(*bed.closed.borrow(), [], "the popover stays open");
 }
 
+/// The window of a layer that leaves the focus on its opener opens without the system's focus on every system, so the
+/// palette types on. A menu's window takes it.
+#[trial]
+fn a_list_of_choices_opens_without_taking_the_palettes_focus() {
+    for os in EVERY_OS {
+        for (overlay, takes) in [(Overlay::dropdown().dismiss(Dismiss::new()), false), (Overlay::menu(), true)] {
+            let keys = overlay.keys;
+            let bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+            bed.open.set(true);
+            let mut commands = Vec::new();
+            let mut opened = None;
+            for _ in 0..PAST_THE_WAIT {
+                let out = bed.frame(vec![]);
+                if let Some(popup) = popup_window(&out, bed.palette) {
+                    let active = out.builders.iter().find(|(id, _)| *id == popup).and_then(|(_, builder)| builder.active);
+                    opened.get_or_insert((popup, active));
+                }
+                commands.extend(out.commands);
+            }
+            let (popup, active) = opened.expect("the layer opened in the palette shows in a popup window");
+            // A window whose builder names no choice opens active, and macOS makes one active that a command shows.
+            let shown = os == Os::Mac && commands.contains(&(popup, ViewportCommand::Visible(true)));
+            assert_eq!(active.unwrap_or(true) || shown, takes, "{os:?} {keys:?}: whether its window takes the focus");
+        }
+    }
+}
+
+/// A press in the window of a list of choices moves the system's focus from the palette to it, by way of frames in which
+/// no window of the app has it. The list stays open, and the palette asks for the focus once.
+#[trial]
+fn a_list_of_choices_stays_open_while_a_press_brings_its_window_the_focus() {
+    for os in EVERY_OS {
+        let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), Overlay::dropdown().dismiss(Dismiss::new()));
+        bed.open.set(true);
+        bed.popup = popup_window(&bed.frames(PAST_THE_WAIT), bed.palette).expect("the layer opened in the palette shows in a popup window");
+        bed.leave_the_app();
+        bed.frames(2);
+        bed.focus(bed.popup);
+        let asked: usize = (0..PAST_THE_WAIT).map(|_| focus_requests(&bed.frame(vec![]), bed.palette)).sum();
+        assert_eq!((asked, bed.closed.borrow().as_slice()), (1, [].as_slice()), "{os:?}: the focus requests of the palette and the closes");
+    }
+}
+
 /// On Windows the palette owns the window of a layer that stays open while the app is inactive, and the window stands as
 /// an ordinary one throughout: Windows keeps it above the palette, behind the other app's windows. A menu closes then
 /// and has no owner.
