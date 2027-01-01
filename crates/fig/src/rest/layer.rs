@@ -4,6 +4,7 @@ use super::component::{Entry, Inst, OverrideRow, prop_ref};
 use super::connector::{ConnectorShape, connector_has_saved_label};
 use super::layout::{layout_grid, tracks};
 use super::paint::{effect, export_setting, has_bound_variables, paint, paint_bound, stroke};
+use super::parts::Siblings;
 use super::{
     Affine, BTreeMap, BTreeSet, Kv, MAX_DEPTH, Mapper, Obj, Value, View, copy_len, copy_num, copy_str, generated_record, guid, json, matrix, network,
     num, rows, scaled, size,
@@ -128,11 +129,15 @@ impl<'a> Mapper<'a> {
         let mut head = self.layer_head(id, inst, space, parent, fit, depth, included)?;
         if let Some(plan) = head.plan.take() {
             let view = plan.view.as_ref().unwrap_or(&head.view);
+            let start = self.mark();
+            let mut kids = Siblings::after(std::mem::take(&mut head.kids), head.own == "TABLE");
             for c in &plan.ids {
                 let filter = if plan.filtered { included } else { None };
+                let before = self.mark();
                 let kid = self.layer_filtered(c, plan.inst.as_deref(), plan.space, Some(view), plan.fit, depth + 1, filter);
-                head.kids.extend(kid);
+                kids.push(self, kid, before);
             }
+            head.kids = kids.end(self, start);
         }
         Some(self.layer_tail(head, depth))
     }

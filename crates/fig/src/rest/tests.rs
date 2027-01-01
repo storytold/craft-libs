@@ -162,7 +162,7 @@ const HASH: [u8; 20] = [0xab; 20];
 /// one with a variable-bound fill, and an instance of a component with a boolean property
 /// (property off, child renamed); a flow and an explicit variable mode; an unsupported sticky
 /// note; styles and variables on the internal page.
-fn message() -> Kv<'static> {
+pub(super) fn message() -> Kv<'static> {
     let modes = arr(vec![
         o(vec![("id", g(90)), ("name", s("Light")), ("sortPosition", s("!"))]),
         o(vec![("id", g(91)), ("name", s("Dark")), ("sortPosition", s("\""))]),
@@ -744,7 +744,7 @@ fn points_without_a_radius_of_their_own_take_the_layers() {
 
 /// 270 frames inside one another, or 270 mains each holding an instance of the next: past the
 /// nesting limit either way.
-fn nested(instances: bool) -> Kv<'static> {
+pub(super) fn nested(instances: bool) -> Kv<'static> {
     let mut nodes = vec![node(0, None, "DOCUMENT", "D", vec![]), node(1, Some((0, "!")), "CANVAS", "P", vec![])];
     let levels = 270;
     if instances {

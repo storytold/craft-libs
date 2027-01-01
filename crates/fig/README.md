@@ -46,6 +46,10 @@ let network = craft_fig::network::decode(blob_bytes);        // Option<Network>
 let outline = craft_fig::path::decode(blob_bytes);           // Option<Vec<Command>>
 ```
 
+`decode_without_unread_fields` leaves out the fields nothing in this crate reads (`UNREAD_FIELDS`:
+each text's laid-out glyphs above all, half the values of a large design file). A caller that wants
+them uses `Schema::decode_message_within`.
+
 ## Writing
 
 ```rust
@@ -67,7 +71,7 @@ Input is hostile. Nothing panics; every limit has a test.
 | The decompressed schema chunk (`MAX_SCHEMA`) | 16 MiB |
 | Chunks read (`MAX_CHUNKS`) | 16 |
 | `meta.json` | 1 MiB |
-| Values decoded from the message (`value_budget`) | 4 per compressed canvas byte, at least 20 million, at most 128 million (32 million on 32-bit targets) |
+| Values kept of the message (`value_budget`) | 4 per compressed canvas byte, at least 20 million, at most 128 million (32 million on 32-bit targets) |
 | An image (`Limits::max_image`) | 256 MiB |
 | Image bytes read in all, failed reads included (`Limits::max_image_total`) | 4 GiB (1 GiB on 32-bit targets) |
 | An image hash (`MAX_IMAGE_HASH`) | 64 bytes |
@@ -76,7 +80,8 @@ Input is hostile. Nothing panics; every limit has a test.
 | A written file (canvas and images) | 2 GiB |
 
 The value budget follows the compressed size, which the file itself bounds, not what it unpacks
-to: a small file can't claim a large tree however far its chunks inflate.
+to: a small file can't claim a large tree however far its chunks inflate. A file past one of these
+two limits is refused as `Error::Oversized`, not as a damaged one.
 
 ## ZIP
 
@@ -103,6 +108,11 @@ let file = craft_figma_rest::File::from_value(mapped.json, usize::MAX)?;  // or 
 // mapped.warnings: what was skipped or approximated
 ```
 
+- **Large files.** Mapped layers take several kilobytes each as JSON, far more than the message
+  they come from. `rest::to_rest_in_parts` hands finished layers to a `rest::LayerSink`, siblings
+  together, instead of keeping them: an importer packs each part (`rest::pack`, a tenth of the
+  size or less), drops the message, then reads one part at a time. The layers above the parts,
+  the warnings and the networks are those of `to_rest`.
 - **Geometry the caller owns.** A connector's route between its ends, and whether a text path can
   be measured, come from `Options::geometry` (the `rest::Geometry` trait): an editor routes
   imported connectors as it routes its own. `rest::Straight` draws straight lines and accepts

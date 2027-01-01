@@ -31,7 +31,9 @@ mod document;
 mod geometry;
 mod layer;
 mod layout;
+pub mod pack;
 mod paint;
+mod parts;
 mod proto;
 mod swap;
 mod text;
@@ -39,6 +41,7 @@ mod text_path;
 mod variables;
 
 pub use geometry::{Geometry, MAX_RUNS, RouteEnd, Routing, SavedRuns, Side, Straight};
+pub use parts::LayerSink;
 
 use component::OverrideScope;
 #[cfg(test)]
@@ -125,9 +128,24 @@ pub struct Mapped {
 
 /// The REST API file JSON for message `msg` (decoded with its file's schema), named `name`.
 pub fn to_rest<'a>(msg: &'a Kv<'a>, name: &str, options: &Options<'a>) -> Mapped {
+    map(Mapper::new(msg, options), name)
+}
+
+/// [`to_rest`], handing the layers of the pages and of the library contexts to `sink` as they are
+/// done instead of keeping them. The layers above those handed over stay in the JSON, with what
+/// `sink` returned among their `children`; a table's rows and cells are never parted from it. The
+/// layers, warnings and networks are those of [`to_rest`].
+pub fn to_rest_in_parts<'a>(msg: &'a Kv<'a>, name: &str, options: &Options<'a>, sink: &'a dyn LayerSink) -> Mapped {
     let mut m = Mapper::new(msg, options);
+    m.sink = Some(sink);
+    map(m, name)
+}
+
+fn map(mut m: Mapper, name: &str) -> Mapped {
     let _canon = VarCanon::install(&m);
     let doc = m.document();
+    // What follows maps layers too, the styles' samples, which are not in the tree.
+    m.sink = None;
     // Large values are moved in, never passed through `json!`, which serialises its arguments:
     // a deep copy of the whole tree, briefly holding it twice.
     let mut out = json!({"name": name});
@@ -180,6 +198,8 @@ fn clip_str(s: &str) -> &str {
 mod image_filter_tests;
 #[cfg(test)]
 mod library_variant_tests;
+#[cfg(test)]
+mod parts_tests;
 #[cfg(test)]
 mod swap_tests;
 #[cfg(test)]
@@ -436,6 +456,12 @@ struct Mapper<'a> {
     geometry: &'a dyn Geometry,
     outlined_stroke: Option<(&'a str, &'a str)>,
     board: bool,
+    /// Where finished layers go; `None` keeps them in the tree.
+    sink: Option<&'a dyn LayerSink>,
+    /// Parts handed to `sink`.
+    parts: usize,
+    /// The layers being mapped are in a library context.
+    in_library: bool,
     count: usize,
     /// The mains in the file that instances or instance swap defaults name, and the mains mapped
     /// as layers: the difference is what the layer cap kept out.
@@ -532,6 +558,9 @@ impl<'a> Mapper<'a> {
             geometry: options.geometry,
             outlined_stroke: options.outlined_stroke,
             board: options.board,
+            sink: None,
+            parts: 0,
+            in_library: false,
             count: 0,
             referenced_mains: BTreeSet::new(),
             mapped_mains: BTreeSet::new(),
