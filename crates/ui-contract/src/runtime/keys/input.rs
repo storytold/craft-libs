@@ -736,20 +736,20 @@ impl Strip<'_> {
             && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
     }
 
-    /// Whether a press of `key` with `mods` at `place` takes the focus off a text field, so that the pass ends between it
-    /// and the input around it. Not during a composition: the commit that ends one can follow the press, and the field
-    /// takes it in the pass of the press.
-    fn leaves_text_field(&self, ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, place: usize) -> bool {
+    /// Whether the input behind a press of `key` with `mods` at `place` waits for the next frame, as the press takes the
+    /// focus off a text field (`leaves_field`). Not during a composition: the commit that ends one can follow the press,
+    /// and the field takes it in the pass of the press.
+    fn splits_behind(&self, ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, place: usize) -> bool {
         leaves_field(ctx, viewport, self.os, key, mods) && !crate::runtime::ime::composing_at(ctx, viewport, place)
     }
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
-    /// request after key input, or a Tab, a pane key or a key that leaves a text field (`leaves_text_field`) after key
-    /// input or a text-editing request. AccessKit requests to another node after a text edit wait unless they only scroll.
-    /// A press with AltGr held on Windows (`alt_gr`, see `alt_gr_press`) waits for a Tab or pane key before it, or for a
-    /// focus request made between passes. Key input waits for a request that may move focus, a key that leaves a text
-    /// field or a text field replacement that must commit before the next draft. Editors apply replacements in input
-    /// order.
+    /// request after key input, or a Tab, a pane key or a key that leaves a text field (`leaves_field`) after key input or
+    /// a text-editing request. AccessKit requests to another node after a text edit wait unless they only scroll. A press
+    /// with AltGr held on Windows (`alt_gr`, see `alt_gr_press`) waits for a Tab or pane key before it, or for a focus
+    /// request made between passes. Key input waits for a request that may move focus, a key that leaves a text field
+    /// (`splits_behind`) or a text field replacement that must commit before the next draft. Editors apply replacements in
+    /// input order.
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
     /// press of it for the first one's step (`repeats_step`). The auto-repeats of a held key do not wait for one another:
     /// they run in one pass, so the key does not go on after its release when frames are slow.
@@ -772,7 +772,7 @@ impl Strip<'_> {
         };
         // Every press of a pass is routed from the stop that has the focus as the pass begins.
         let waits_for_leave =
-            || batch.presses.iter().any(|press| !press.repeat && self.leaves_text_field(ctx, viewport, press.key, press.mods, press.place));
+            || batch.presses.iter().any(|press| !press.repeat && self.splits_behind(ctx, viewport, press.key, press.mods, press.place));
         match event {
             KeyEvent::Press { key, input, repeat, .. } => {
                 let repeats = Self::repeats_key(input, *repeat, down);
@@ -782,9 +782,7 @@ impl Strip<'_> {
                 let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
                 let held = match self.use_of(*key, input) {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
-                    PressUse::Press => {
-                        (typed || edited || selected) && !repeats && self.leaves_text_field(ctx, viewport, *key, input.mods, batch.place)
-                    }
+                    PressUse::Press => (typed || edited || selected) && !repeats && leaves_field(ctx, viewport, self.os, *key, input.mods),
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
                         edited
                             || Self::history_moves(batch, command)
@@ -818,7 +816,7 @@ impl Strip<'_> {
 
     /// Whether `event` waits for the next frame: `ends` says that it ends the pass (`ends_pass`), or an event before it
     /// split the pass. An accessibility request that may move focus, or a press that leaves a text field
-    /// (`leaves_text_field`), splits the pass behind itself when IME edits arrived after it.
+    /// (`splits_behind`), splits the pass behind itself when IME edits arrived after it.
     fn hold_later(
         &self,
         ctx: &Context,
@@ -842,7 +840,7 @@ impl Strip<'_> {
         let moves_focus = match event {
             KeyEvent::Access(request) => Self::access_may_move_focus(ctx, viewport, request),
             KeyEvent::Press { key, input, .. } => {
-                matches!(self.use_of(*key, input), PressUse::Press) && self.leaves_text_field(ctx, viewport, *key, input.mods, place)
+                matches!(self.use_of(*key, input), PressUse::Press) && self.splits_behind(ctx, viewport, *key, input.mods, place)
             }
             _ => false,
         };

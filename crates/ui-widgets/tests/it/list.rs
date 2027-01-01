@@ -4929,6 +4929,20 @@ fn text_composed_after_down_stays_out_of_a_rename() {
     }
 }
 
+/// A host can end a composition with an empty update and send its text as typed text. When Down follows in the same frame,
+/// the name that Down commits has that text.
+#[trial]
+fn a_composition_that_ends_as_typed_text_before_down_is_in_the_name() {
+    use craft_ui::testing::input::{key_press, text};
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let composing = |marked: &str| Event::Ime(ImeEvent::Preedit { text: marked.to_owned(), active_range_chars: None });
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").frame(vec![composing("e")]);
+    fixture.frame(vec![composing(""), text("é"), key_press(Key::ArrowDown, Modifiers::NONE)]).settle();
+    assert_eq!(renamed(&seen), ["Firsté"], "the name that Down commits");
+}
+
 /// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.
 #[trial]
 fn shift_enter_in_a_file_rename_keeps_the_extension() {
