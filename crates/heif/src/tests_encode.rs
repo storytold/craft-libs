@@ -91,7 +91,8 @@ fn quality_trades_size_for_precision() {
 }
 
 /// Colour stays where it was: chroma is sited as HEVC's default says, so the decoder that reads it there (`Chroma::Apple`)
-/// puts a colour ramp back without a shift to either side, inside a tile and across the edge of one.
+/// puts a colour ramp back without a shift to either side, inside a tile and across the edge of one. The decoder that
+/// gives a chroma sample to both of its columns (`Chroma::Libheif`) is off by the half pixel that takes, and no more.
 #[test]
 fn colour_is_not_shifted_sideways() {
     for (w, start) in [(128u32, 0), (TILE * 2, TILE - 16)] {
@@ -107,19 +108,22 @@ fn colour_is_not_shifted_sideways() {
             .collect();
         let source = row.repeat(h as usize);
         let file = encode(w, h, Pixels::Rgb16(&source), &options(100, Depth::Ten)).unwrap();
-        let d = decode(&file, &Options { chroma: crate::Chroma::Apple, ..Options::default() }).unwrap();
-        let red = |x: u32| {
-            let i = ((16 * w + x) * 3) as usize;
-            (f64::from(d.data[i]) - f64::from(source[i])) / 65535.0
-        };
-        // the middle of a rising and of a falling slope; half a pixel is 0.0097 there
-        let slope = |from: u32| (from + 8..from + 24).map(red).sum::<f64>() / 16.0;
-        let shift = (slope(start) - slope(start + 32)).abs() / 2.0;
-        assert!(shift < 0.003, "{w} wide, from {start}: off by {shift}");
-        // and no jump where a tile begins
-        if start > 0 {
-            let seam = (red(TILE - 1) - red(TILE)).abs();
-            assert!(seam < 0.01, "the tiles' edge jumps by {seam}");
+        // half a pixel is 0.0097 in the middle of a slope
+        for (chroma, most) in [(crate::Chroma::Apple, 0.003), (crate::Chroma::Libheif, 0.0107)] {
+            let d = decode(&file, &Options { chroma, ..Options::default() }).unwrap();
+            let red = |x: u32| {
+                let i = ((16 * w + x) * 3) as usize;
+                (f64::from(d.data[i]) - f64::from(source[i])) / 65535.0
+            };
+            // the middle of a rising and of a falling slope
+            let slope = |from: u32| (from + 8..from + 24).map(red).sum::<f64>() / 16.0;
+            let shift = (slope(start) - slope(start + 32)).abs() / 2.0;
+            assert!(shift < most, "{chroma:?}, {w} wide, from {start}: off by {shift}");
+            // and no jump where a tile begins
+            if start > 0 && chroma == crate::Chroma::Apple {
+                let seam = (red(TILE - 1) - red(TILE)).abs();
+                assert!(seam < 0.01, "the tiles' edge jumps by {seam}");
+            }
         }
     }
 }
@@ -165,6 +169,15 @@ fn a_thumbnail_is_the_picture_scaled_down() {
     assert!(decode_thumbnail(&file, 1, &Default::default()).unwrap().is_none());
 }
 
+/// A thumbnail pixel is the mean of all the pixels it covers, however many: white stays white past the 2^24 samples an
+/// `f32` can count.
+#[test]
+fn a_thumbnail_pixel_averages_any_number_of_pixels() {
+    let width = (1u32 << 24) + 1000;
+    let white = vec![u8::MAX; width as usize * 3];
+    assert_eq!(crate::encode::shrink(&Pixels::Rgb8(&white), (width, 1), (1, 1)), [[1.0; 3]]);
+}
+
 /// A gain map leaves the picture and its metadata as they were, and its codes and ISO 21496-1 parameters are in the
 /// file as the tone map item says.
 #[test]
@@ -184,9 +197,15 @@ fn a_gain_map_is_written_beside_the_picture() {
         #[cfg(feature = "metadata")]
         assert_eq!(crate::items::read(&file).unwrap().0.as_deref(), Some(&exif[..]));
 
+        // what a reader finds the HDR rendition by: a `tmap` item derived from the picture and then the gain map, which
+        // the `altr` group puts before the picture
         let ctx = heic_rs::context::Context::open(&file).unwrap();
         let primary = ctx.meta.primary;
-        let tone_map = ctx.meta.refs.iter().find(|r| r.to.len() == 2 && r.to[0] == primary).unwrap();
+        let tmap = ctx.meta.items.iter().find(|item| &item.item_type == b"tmap").unwrap().id;
+        let tone_map = ctx.meta.refs.iter().find(|r| r.from == tmap && r.kind == heic_rs::meta::iref::RefKind::Dimg).unwrap();
+        assert_eq!((tone_map.to.len(), tone_map.to[0]), (2, primary));
+        assert_ne!(tone_map.to[1], primary);
+        assert_eq!(alternatives(&file), [tmap, primary]);
         let metadata = ctx.item_data(tone_map.from).unwrap();
         assert_eq!(metadata[0], 0);
         assert_eq!(GainMapMeta::from_iso(&metadata[1..]), Some(meta));
@@ -209,6 +228,13 @@ fn item_as_primary(file: &[u8], id: u32) -> Vec<u8> {
     out
 }
 
+/// The items of the file's `altr` group, the preferred one first.
+fn alternatives(file: &[u8]) -> Vec<u32> {
+    let at = file.windows(4).position(|w| w == b"altr").unwrap() + 8;
+    let word = |i: usize| u32::from_be_bytes(file[at + i * 4..][..4].try_into().unwrap());
+    (0..word(1) as usize).map(|i| word(2 + i)).collect()
+}
+
 /// A gain map that does not fit its metadata or its size is an error.
 #[test]
 fn a_gain_map_that_cannot_be_written_is_an_error() {
@@ -224,6 +250,9 @@ fn a_gain_map_that_cannot_be_written_is_an_error() {
     assert!(write(&image, &GainMapMeta { multichannel: true, ..meta }).is_err());
     // finite, but 0 in the file's millionths: no reader takes a gamma of 0
     assert!(write(&image, &GainMapMeta { gamma: [1e-7; 3], ..meta }).is_err());
+    // the file's headrooms have no sign and its values end at 2^31 millionths: these would be read back as others
+    assert!(write(&image, &GainMapMeta { base_headroom: -1.0, ..meta }).is_err());
+    assert!(write(&image, &GainMapMeta { max: [5000.0; 3], ..meta }).is_err());
 }
 
 /// The tiles of a grid say the picture's colours too, and the tone map shares them: the profile is in the file once.

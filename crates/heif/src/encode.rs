@@ -175,8 +175,9 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
         if !meta.is_valid() || meta.multichannel != (image.channels == 3) {
             return Err(invalid("the gain map's metadata does not fit it"));
         }
-        // (a gamma that rounds to 0, or headrooms that round to the same, can't be read back)
-        if GainMapMeta::from_iso(&iso_metadata(meta)).is_none() {
+        // (a gamma that rounds to 0 or headrooms that round to the same can't be read back, and a negative headroom or a
+        // value past the file's range would be read back as another)
+        if !GainMapMeta::from_iso(&iso_metadata(meta)).is_some_and(|read| reads_as(&read, meta)) {
             return Err(invalid("the gain map's metadata is out of the range a file can hold"));
         }
     }
@@ -223,6 +224,20 @@ fn iso_metadata(meta: &GainMapMeta) -> Vec<u8> {
     meta.to_iso().get(craft_gainmap::ISO_URN.len()..).unwrap_or_default().to_vec()
 }
 
+/// Whether `read`, parsed from what the file holds, is `meta` to the file's millionths.
+fn reads_as(read: &GainMapMeta, meta: &GainMapMeta) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-6 + b.abs() * f32::EPSILON;
+    let channels = if meta.multichannel { 3 } else { 1 };
+    let all = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).take(channels).all(|(a, b)| near(*a, *b));
+    near(read.base_headroom, meta.base_headroom)
+        && near(read.alternate_headroom, meta.alternate_headroom)
+        && all(&read.min, &meta.min)
+        && all(&read.max, &meta.max)
+        && all(&read.gamma, &meta.gamma)
+        && all(&read.base_offset, &meta.base_offset)
+        && all(&read.alternate_offset, &meta.alternate_offset)
+}
+
 /// The thumbnail's size: `edge` on the long side, the shape kept. None when the picture is that small already.
 fn thumbnail_size((width, height): (u32, u32), edge: u32) -> Option<(u32, u32)> {
     let (edge, long) = (edge.min(TILE), width.max(height));
@@ -231,7 +246,7 @@ fn thumbnail_size((width, height): (u32, u32), edge: u32) -> Option<(u32, u32)> 
 }
 
 /// The picture scaled down to `to`, each pixel the mean of those it covers.
-fn shrink(pixels: &Pixels<'_>, (width, height): (u32, u32), to: (u32, u32)) -> Vec<[f32; 3]> {
+pub(crate) fn shrink(pixels: &Pixels<'_>, (width, height): (u32, u32), to: (u32, u32)) -> Vec<[f32; 3]> {
     let span = |i: u32, from: u32, to: u32| {
         let at = |i: u32| (u64::from(i) * u64::from(from) / u64::from(to)) as usize;
         at(i)..at(i + 1).max(at(i) + 1)
@@ -239,12 +254,13 @@ fn shrink(pixels: &Pixels<'_>, (width, height): (u32, u32), to: (u32, u32)) -> V
     let row = |y: u32| {
         (0..to.0).map(move |x| {
             let (xs, ys) = (span(x, width, to.0), span(y, height, to.1));
-            let count = (xs.len() * ys.len()) as f32;
-            let sum = ys.flat_map(|sy| xs.clone().map(move |sx| (sy * width as usize + sx) * 3)).fold([0f32; 3], |mut sum, i| {
-                sum.iter_mut().zip(pixels.rgb(i)).for_each(|(s, v)| *s += v);
+            let count = (xs.len() * ys.len()) as f64;
+            // (in f64: an f32 sum of ones stops growing at 2^24)
+            let sum = ys.flat_map(|sy| xs.clone().map(move |sx| (sy * width as usize + sx) * 3)).fold([0f64; 3], |mut sum, i| {
+                sum.iter_mut().zip(pixels.rgb(i)).for_each(|(s, v)| *s += f64::from(v));
                 sum
             });
-            sum.map(|s| s / count)
+            sum.map(|s| (s / count) as f32)
         })
     };
     (0..to.1).flat_map(row).collect()

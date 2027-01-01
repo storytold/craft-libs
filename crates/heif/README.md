@@ -54,7 +54,8 @@ let heic = encode(width, height, Pixels::Rgb16(&rgb), &options)?;
 BT.601 matrix. An odd size is written a pixel larger with a `clap` crop. `options.thumbnail = 320` adds a thumbnail item. An HDR gain map (ISO 21496-1), as
 `craft_gainmap::compute` measures it, goes in `options.gain_map = Some(GainMap::new(&map, &meta))`: the picture stays
 the primary image, and a tone map item (`tmap`) joins it with the map for readers that know gain maps. This crate's
-decoder shows the picture alone. No alpha yet.
+decoder shows the picture alone, and its limits on a file's tables (4,096 tiles, 64 KiB of item locations) refuse one
+of about a gigapixel. No alpha yet.
 
 Features: `encode` adds the writer. `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
 the `Exif` and XMP items from the box structure alone (`pitm`, `iinf`, `iref`, `iloc`, `idat`),
