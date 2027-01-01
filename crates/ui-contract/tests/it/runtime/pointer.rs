@@ -1394,6 +1394,25 @@ fn a_move_that_changes_the_nearest_part_needs_a_pass() {
     assert!(needs(Pos2::new(60.0, 50.0), Pos2::new(80.0, 50.0)), "the right part's centre is nearer at the end");
 }
 
+/// A component can read every part under the pointer, including one behind the same winning part.
+#[trial]
+fn crossing_a_covered_part_needs_a_pass_in_both_directions() {
+    use craft_ui::runtime::pointer::move_needs_pass;
+    let bounds = rect(100.0, 100.0, 200.0, 50.0);
+    let root = ProbeRoot::new("row", bounds, Sense::CLICK)
+        .part(ProbePart::new(PartKey::new("under"), rect(100.0, 100.0, 100.0, 50.0), Sense::CLICK))
+        .part(ProbePart::new(PartKey::new("over"), bounds, Sense::CLICK).over());
+    let (mut show, _) = scene(vec![root]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let inside = Pos2::new(150.0, 125.0);
+    let outside = Pos2::new(250.0, 125.0);
+    let needs = |from, to| move_needs_pass(&frames.ctx, egui::ViewportId::ROOT, Some(from), to);
+    assert!(!needs(inside, inside + Vec2::new(1.0, 0.0)));
+    assert!(needs(inside, outside));
+    assert!(needs(outside, inside));
+}
+
 /// A button held in a child window shows in the root's pass, joined with the root's own; a release clears it.
 #[trial]
 fn held_buttons_in_any_window_are_the_union_of_the_open_windows() {

@@ -1231,54 +1231,56 @@ fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
 /// part under the pointer changes, so the frame would look the same; the move stays in egui's input for the next pass.
 pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, to: Pos2) -> bool {
     let Some(from) = from else { return true };
-    if drag::running(ctx) {
+    // The gate normally runs between passes. Borrow the parked state once for all its checks.
+    crate::runtime::pass_state::in_tree(ctx, || {
+        if drag::running(ctx) {
+            return true;
+        }
+        let follows =
+            PerViewport::<Shapes>::with(ctx, viewport, |record| record.this_follows.iter().any(|rect| rect.contains(from) || rect.contains(to)));
+        if follows || from == to {
+            return follows;
+        }
+        ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
+    })
+}
+
+/// Check both points against each root together. A single changed hit is enough, even if that shape
+/// wins neither hover nor press: a component can read all the parts under the pointer.
+fn shapes_changed(ctx: &Context, viewport: ViewportId, from: Pos2, to: Pos2) -> bool {
+    let layer = layer_at_in(ctx, viewport, from);
+    if layer != layer_at_in(ctx, viewport, to) {
         return true;
     }
-
-    let follows =
-        PerViewport::<Shapes>::with(ctx, viewport, |record| record.this_follows.iter().any(|rect| rect.contains(from) || rect.contains(to)));
-
-    // Raw mouse motion asks about the same point twice. Only a drag or a region following the pointer needs that pass
-    if follows || from == to {
-        return follows;
-    }
-
-    ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_under(ctx, viewport, from) != shapes_under(ctx, viewport, to)
-}
-
-/// The layer under `at` and, for each root with component shapes there that hit it as the last finished pass of
-/// `viewport` recorded them, the root, the indices of those shapes in the root's record and the ones that win its hover
-/// and its press: overlapping shapes can hit both points while the nearest centre picks another winner.
-fn shapes_under(ctx: &Context, viewport: ViewportId, at: Pos2) -> (Option<Layer>, Vec<UnderRoot>) {
-    let Some(layer) = layer_at_in(ctx, viewport, at) else { return (None, Vec::new()) };
-    let point = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
-    let hit = PerViewport::<Shapes>::with(ctx, viewport, |record| {
-        record.this.get(&layer).map_or_else(Vec::new, |roots| {
-            let mut hit: Vec<UnderRoot> = roots
-                .iter()
-                .filter_map(|(root, entry)| {
-                    let indices: Vec<usize> = (0..entry.shapes.len().min(entry.placed.len()))
-                        .filter(|&index| entry.placed[index].clip.contains(point) && entry.shapes[index].hits(point))
-                        .collect();
-                    if indices.is_empty() {
-                        return None;
+    let Some(layer) = layer else { return false };
+    let (from, to) = areas::layer_map(ctx, layer).map_or((from, to), |map| (map.to_layer(from), map.to_layer(to)));
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let Some(roots) = record.this.get(&layer) else { return false };
+        let mut hits = SmallVec::<[Shape<Id>; 3]>::new();
+        for entry in roots.values() {
+            hits.clear();
+            for (shape, placed) in entry.shapes.iter().zip(&entry.placed) {
+                let hit = |point| placed.clip.contains(point) && shape.hits(point);
+                let before = hit(from);
+                if before != hit(to) {
+                    return true;
+                }
+                if before {
+                    hits.push(shape.clone());
+                }
+            }
+            // With the same overlapping shapes at both points, the nearer centre can still change the winner.
+            if hits.len() > 1 {
+                for kind in [ResolveFor::Hover, ResolveFor::Press] {
+                    if resolve(&hits, from, kind) != resolve(&hits, to, kind) {
+                        return true;
                     }
-                    let shapes: Vec<Shape<Id>> = indices.iter().map(|&index| entry.shapes[index].clone()).collect();
-                    let winner = |kind| resolve(&shapes, point, kind).and_then(|winner| indices.get(winner.index).copied());
-                    let (hover, press) = (winner(ResolveFor::Hover), winner(ResolveFor::Press));
-                    Some((*root, indices, hover, press))
-                })
-                .collect();
-            hit.sort_unstable_by_key(|(root, ..)| root.value());
-            hit
-        })
-    });
-    (Some(layer), hit)
+                }
+            }
+        }
+        false
+    })
 }
-
-/// A root with shapes under a point ([`shapes_under`]): the root, the indices of its shapes that hit the point, and
-/// the indices of the ones that win its hover and its press there.
-type UnderRoot = (Id, Vec<usize>, Option<usize>, Option<usize>);
 
 /// Records that `layer` shows the transformed body of the root `root`, which is itself shown on `parent`: a press on
 /// the body layer reaches the root's own shapes beneath the body's.
