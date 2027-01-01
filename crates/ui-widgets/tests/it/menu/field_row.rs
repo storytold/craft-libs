@@ -134,7 +134,9 @@ fn down_leaves_a_menus_field_with_the_text_typed_in_its_frame() {
         row
     };
     for in_row in [true, false] {
+        let down = play(in_row, steps[..2].to_vec(), "without the repeat");
         let apart = play(in_row, steps.to_vec(), "a frame each");
+        assert_eq!(apart, down.map(|row| row + 1), "value row {in_row}: the repeat goes on to the next row");
         let together = play(in_row, vec![steps.concat()], "one frame");
         assert_eq!(together, apart, "value row {in_row}: the place of the row that has the focus");
     }
