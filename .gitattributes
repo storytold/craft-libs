@@ -15,6 +15,10 @@ crates/fonts-build/tests/fixture/** -text
 crates/font-store/index/sources.json -text
 crates/font-store/index/indexes/*.gz binary
 
+# The SOURCE.json of a vendored copy records the hash of each file as committed (craft-design-lint rule
+# vendor/stale-hash): a checkout must not convert the line endings.
+vendor/** -text
+
 # Copies of the vendored krilla source diff, one per patch (see vendor/krilla/README.craft.md).
 vendor/krilla/patches/*.patch linguist-generated=true
 

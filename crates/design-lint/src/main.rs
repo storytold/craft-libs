@@ -20,7 +20,9 @@ const USAGE: &str = "usage:
                                                               without options it also runs test-lint
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
                                                               tests under crates/ that pass on one system or by luck of
-                                                              timing, or check nothing, against design/test-lint.toml";
+                                                              timing, or check nothing, against design/test-lint.toml;
+                                                              also compares the files of the copies in vendor/ with the
+                                                              hashes in SOURCE.json and the names in README.craft.md";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

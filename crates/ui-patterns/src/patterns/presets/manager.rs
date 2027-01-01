@@ -633,9 +633,10 @@ struct KindViews<G> {
 /// Why automation's `selected` is refused from a kind change until the app lists the picked kind's names.
 const SELECTED_AWAITING_NAMES: &str = "`selected` takes no rows now: the list waits for the rows of the kind just picked";
 
-/// One preset row per name, keyed by its index.
+/// One preset row per name, keyed by its index. The name is the row's tooltip, so a rest on a row shows it whether or not
+/// the list cut it.
 fn name_rows(names: &&Vec<String>, _: &Env) -> Vec<PresetRow<usize>> {
-    names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0)).collect()
+    names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0).tooltip(name.clone())).collect()
 }
 
 impl<G: Value> HostedPresetManager<G> {

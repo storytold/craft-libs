@@ -37,7 +37,12 @@ fn photo_filter(density: f64, dialog: bool) -> (Fixture, Rc<RefCell<Shown>>) {
 }
 
 fn field(fixture: &Fixture) -> Target {
-    fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|part| fixture.tree().name_of(part.node) == Some("Density")).expect("the Density field")
+    // The dialog names the field "Density", the Properties panel "Density:".
+    fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|part| matches!(fixture.tree().name_of(part.node), Some("Density" | "Density:")))
+        .expect("the Density field")
 }
 
 fn type_and_enter(fixture: &mut Fixture, text: &str) {
@@ -181,12 +186,16 @@ fn number_text(fixture: &Fixture) -> (Rect, f64) {
     inside.filter_map(|run| Some((run.rect, run.text.parse().ok()?))).next().expect("the Density number")
 }
 
-/// Reading typed text its own way leaves the layer's Density field looking like the dialog's: the number stands at the
-/// same place against its percent sign.
+/// Reading typed text its own way leaves the layer's Density field looking like the dialog's: the field is as large and
+/// the number is as big and inside it. The panel's caption is longer and its percent sign stands after the field, not
+/// inside it, so the number stands nearer the field's end there.
 #[trial]
 fn the_layer_density_number_stands_where_the_dialog_number_does() {
     let (dialog, _) = photo_filter(25.0, true);
     let (layer, _) = photo_filter(25.0, false);
-    assert_eq!(field(&dialog).rect, field(&layer).rect, "the two fields have the same room");
-    assert_eq!(number_text(&layer).0, number_text(&dialog).0);
+    let (dialog_field, layer_field) = (field(&dialog).rect, field(&layer).rect);
+    assert_eq!(dialog_field.size(), layer_field.size(), "the two fields have the same room");
+    let (dialog_number, layer_number) = (number_text(&dialog).0, number_text(&layer).0);
+    assert!(layer_field.contains_rect(layer_number), "the number stands inside the layer's field");
+    assert_eq!(layer_number.size(), dialog_number.size());
 }

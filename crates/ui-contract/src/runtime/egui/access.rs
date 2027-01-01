@@ -17,10 +17,11 @@ use egui::{Context, FullOutput, Id, IdMap, IdSet, ViewportId};
 use std::collections::{HashMap, HashSet};
 
 use super::{memory, pass};
+use crate::runtime::access::scope::LabelPatch;
 
 pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
-pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status};
+pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status, written_name};
 pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
@@ -391,6 +392,9 @@ struct Emitted {
     context_parts: IdMap<Vec<Id>>,
     /// The nodes with a tooltip or a command hint this pass ([`note_hinted`]).
     hinted: HashSet<accesskit::NodeId>,
+    /// The tooltips shown this pass on a node, each as (node, the tooltip's own node, its text): [`order_children`]
+    /// relates them once every label and merge scope has closed and the node's name is final.
+    tips: Vec<(Id, Id, String)>,
 }
 
 impl Emitted {
@@ -470,6 +474,18 @@ fn note_folded(ctx: &Context, widget: Id, owner: Id) {
     crate::runtime::replay::journal(ctx, || (widget, owner), |ctx, &(widget, owner)| note_folded(ctx, widget, owner));
 }
 
+/// Notes that the tooltip whose own node is `label` and whose text is `text` shows for the node `node`. The relation
+/// that `node` is described by it is written at the end of the pass, unless the node's final name reads as `text`. A
+/// replay of the run that showed the tooltip notes it again: the relation is written after the run's record has closed.
+pub(crate) fn note_tip(ctx: &Context, node: Id, label: Id, text: &str) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (node, label, std::sync::Arc::<str>::from(text)),
+        |ctx, (node, label, text)| note_tip(ctx, *node, *label, text),
+    );
+    with_emitted(ctx, |emitted| emitted.tips.push((node, label, text.to_owned())));
+}
+
 /// Notes that the runtime wrote the node of `id`.
 pub(crate) fn note_written(ctx: &Context, id: Id) {
     with_emitted(ctx, |emitted| {
@@ -500,6 +516,12 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
             settled.layout_bodies.insert(viewport, emitted.layout_bodies);
         }
     });
+    // A label or merge scope may have renamed a node since its tooltip showed: the name to compare with is the final one.
+    for (node, label, text) in &emitted.tips {
+        if !crate::runtime::access::named_as(ctx, *node, text) {
+            write_label_patch(ctx, &LabelPatch::DescribedBy { node: *node, label: *label });
+        }
+    }
     let widget = ctx.memory(|memory| memory.focused());
     let folded = widget.and_then(|widget| emitted.folded.get(&widget).copied());
     if emitted.focus.is_none()
