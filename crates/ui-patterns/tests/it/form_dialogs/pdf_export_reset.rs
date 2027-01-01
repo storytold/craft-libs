@@ -2,10 +2,10 @@
 //! the password check boxes, the bleed link and custom flattener options.
 
 use super::pdf_export::{dialog, listed, mine, write_field};
-use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings};
+use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard};
 use craft_ui::contract::{Bind, Role, Validity};
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportDialog, PdfExportMode, PdfExportWords, PdfSection};
+use craft_ui::patterns::form_dialogs::{HostedPdfExport, PasswordSwitches, PdfExportDialog, PdfExportMode, PdfExportWords, PdfSection};
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
@@ -306,6 +306,69 @@ fn a_refused_preset_keeps_the_custom_flattener_options() {
         }
         let (settings, replaced) = &*state.borrow();
         assert_eq!((settings.marks.trim, *replaced), (trim, taken), "{what}: its trim marks, and whether it replaces the options");
+    }
+}
+
+/// A preset that the settings do not take leaves the chosen preset, the password check boxes and the bleed link as they
+/// were. The row names the preset from before also in a dialog without bindings for these. A preset that the settings
+/// take, as it is or changed, replaces all three.
+#[trial]
+fn a_refused_preset_keeps_what_belongs_to_the_settings() {
+    let words = PdfExportWords::default();
+    let other = PdfPreset { name: "Other".to_owned(), settings: PdfSettings::default(), ..mine() };
+    for (bound, (answer, check, taken)) in [true, false].into_iter().flat_map(|bound| answers().map(|answer| (bound, answer))) {
+        let what = format!("a check that {answer} the preset, with bindings {bound}");
+        let presets = [mine(), other.clone()];
+        let state = Rc::new(RefCell::new((PdfSettings::default(), None, PasswordSwitches::default(), Some(false))));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (settings, chosen, switches, linked) = &mut *shown.borrow_mut();
+            let bind = Bind::bound(settings).check(check);
+            let mut dialog = PdfExportDialog::new("VectorCraft", bind).saved_presets(&presets).preset("Other");
+            if bound {
+                dialog = dialog.chosen_preset(Bind::bound(chosen)).password_switches(Bind::bound(switches)).bleed_linked(Bind::bound(linked));
+            }
+            dialog.show(ui);
+        });
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        state.borrow_mut().2.open = true;
+        for name in [words.preset.as_str(), "Mine"] {
+            let target = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown: {:?}", fixture.texts()));
+            fixture.click(&target).settle();
+        }
+        let named = fixture.texts().iter().filter(|run| run.text == "Other").count();
+        assert_eq!(named, usize::from(!taken), "{what}: how often the dialog names the preset from before");
+        if bound {
+            let (_, chosen, switches, linked) = &*state.borrow();
+            let expected = if taken { (Some("Mine"), false, Some(true)) } else { (Some("Other"), true, Some(false)) };
+            assert_eq!((chosen.as_deref(), switches.open, *linked), expected, "{what}: the preset, the open password's box and the link");
+        }
+    }
+}
+
+/// A standard allows no passwords, so picking one clears their check boxes. One that the settings refuse leaves them.
+#[trial]
+fn a_refused_standard_keeps_the_password_boxes() {
+    let words = PdfExportWords::default();
+    let takes: Check = |_| Validity::Ok;
+    let refuses: Check = |settings| if settings.standard == Standard::None { Validity::Ok } else { Validity::Refuse(Message::new("No standard")) };
+    for (check, standard, open) in [(takes, Standard::PdfX3, false), (refuses, Standard::None, true)] {
+        let state = Rc::new(RefCell::new((PdfSettings::default(), PasswordSwitches::default())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (settings, switches) = &mut *shown.borrow_mut();
+            PdfExportDialog::new("VectorCraft", Bind::bound(settings).check(check)).password_switches(Bind::bound(switches)).show(ui);
+        });
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        state.borrow_mut().1.open = true;
+        for name in [words.standard.as_str(), Standard::PdfX3.label()] {
+            let target = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown: {:?}", fixture.texts()));
+            fixture.click(&target).settle();
+        }
+        let (settings, switches) = &*state.borrow();
+        assert_eq!((settings.standard, switches.open), (standard, open));
     }
 }
 

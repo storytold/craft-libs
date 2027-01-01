@@ -334,6 +334,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Reset, a preset and a flattener preset take the place of custom flattener options, also when it is the one the dialog
   has. An app that turned the options on drops them when `HostedPdfExport::custom_flattener` is `false` again, or when
   `PdfExportOutput::custom_flattener_replaced` is set.
+- A preset or a standard that the bind's check refuses leaves the chosen preset, the password check boxes and the bleed
+  link of Save PDF as they are. Before, the dialog named the refused preset, and the check boxes were cleared.
 - `HostedPdfExport::summary_text` and the text of Save Summary… have the Summary's headings, Options, Differences from the
   preset and Warnings, with their lines under them and an empty line between two groups. Before, the text listed only the
   differences and the warnings, and was empty without any.

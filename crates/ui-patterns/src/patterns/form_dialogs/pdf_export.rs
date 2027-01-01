@@ -39,7 +39,7 @@ use craft_pdf::settings::{
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// The Save PDF window's opening size in points, shared by every section.
 const OPEN_SIZE: Vec2 = Vec2::new(720.0, 620.0);
@@ -319,6 +319,23 @@ impl Live {
         self.switches = PasswordSwitches::default();
         self.bleed_linked = None;
     }
+
+    fn kept(&self) -> Kept {
+        Kept {
+            section: self.section,
+            preset: self.preset.clone(),
+            artboards: self.artboards.clone(),
+            switches: self.switches,
+            bleed_linked: self.bleed_linked,
+        }
+    }
+
+    /// Puts back what belongs to the settings: the chosen preset, the password switches and the bleed link.
+    fn put_back(&mut self, before: Kept) {
+        self.preset = before.preset;
+        self.switches = before.switches;
+        self.bleed_linked = before.bleed_linked;
+    }
 }
 
 /// What a pass of the body reports to the bound values: the shown section, the chosen preset, the artboard choice, the
@@ -558,6 +575,8 @@ impl<'a> PdfExportDialog<'a> {
         let footer = ResetFooter::new(ui, None, true);
         // Reset put the chosen preset back in this pass.
         let restored = Cell::new(false);
+        // What the body keeps beside the settings, before its rows and after the pass.
+        let (before, kept) = (RefCell::new(None::<Kept>), RefCell::new(None::<Kept>));
         let mut form = FormDialog::new(words.title.clone(), bound)
             .ok_label(if editor { words.save_preset.clone() } else { words.save.clone() })
             .ok_enabled(ok_enabled)
@@ -574,6 +593,13 @@ impl<'a> PdfExportDialog<'a> {
                     restored.set(true);
                 }
             })
+            .on_refused(|cx| {
+                if let Some(before) = before.take() {
+                    let live = cx.memory::<Live>();
+                    live.put_back(before);
+                    kept.replace(Some(live.kept()));
+                }
+            })
             .kept_edited(|cx| cx.memory::<Live>().edited)
             // The password switches, the bleed link and custom flattener options stay with the settings they belong to.
             .whole_values()
@@ -586,7 +612,6 @@ impl<'a> PdfExportDialog<'a> {
         let mut chosen = PdfArtboards::All;
         let mut presses = SectionPresses { custom: false, flattener_preset: false, save_summary: false };
         let mut summary: Option<String> = None;
-        let mut kept: Option<Kept> = None;
         let mut latest: Option<PdfSettings> = None;
         let mut scope = None;
         let shown = form.show(ui, |ui, cx, work| {
@@ -614,6 +639,7 @@ impl<'a> PdfExportDialog<'a> {
             if let Some(section) = bound_section {
                 live.section = section;
             }
+            before.replace(Some(live.kept()));
             // A measuring run closes nothing: the real run of the same pass makes the close.
             if finish_held && !crate::runtime::measure::active(ui.ctx()) {
                 cx.request_close_as(CloseReason::Activated);
@@ -824,20 +850,14 @@ impl<'a> PdfExportDialog<'a> {
             if hold_ok {
                 latest = Some(work.clone());
             }
-            kept = Some(Kept {
-                section: live.section,
-                preset: live.preset.clone(),
-                artboards: live.artboards.clone(),
-                switches: live.switches,
-                bleed_linked: live.bleed_linked,
-            });
+            kept.replace(Some(live.kept()));
             *cx.memory::<Live>() = live;
             !blocked
         });
 
         let pick = footer.pick(shown.picked);
         let restored = restored.get();
-        if let Some(kept) = kept {
+        if let Some(kept) = kept.take() {
             keep_bound(&mut section_bind, kept.section);
             keep_bound(&mut preset_bind, kept.preset);
             keep_bound(&mut artboards_bind, kept.artboards);

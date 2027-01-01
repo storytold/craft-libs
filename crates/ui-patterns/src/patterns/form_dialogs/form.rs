@@ -214,7 +214,8 @@ pub struct FormOutput<V> {
 
 type FooterExtraFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
-type OnResetFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
+/// Puts back what the body keeps in its own memory.
+type RestoreFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
 
 type EditedFn<'a> = Box<dyn Fn(&mut BodyCx<'_>) -> bool + 'a>;
 
@@ -279,7 +280,9 @@ pub struct FormDialog<'a, V: Value + Default> {
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
     reset_with: Option<ResetWithFn<'a, V>>,
-    on_reset: Option<OnResetFn<'a>>,
+    on_reset: Option<RestoreFn<'a>>,
+    /// Runs in a pass whose values the binding's check refuses ([`FormDialog::on_refused`]).
+    on_refused: Option<RestoreFn<'a>>,
     /// Whether what the body keeps in its own memory differs from the opening: counts as an edit for Reset.
     kept_edited: Option<EditedFn<'a>>,
     /// Whether a value counts as refused when the check keeps the one before it ([`FormDialog::whole_values`]).
@@ -331,6 +334,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             reset_with: None,
             opening: None,
             on_reset: None,
+            on_refused: None,
             kept_edited: None,
             whole_values: false,
             held: None,
@@ -591,6 +595,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Runs after the body when the binding's check refuses the values that it left ([`FormOutput::values_refused`]), for
+    /// what the body changed in its own memory together with them.
+    pub(super) fn on_refused(mut self, restore: impl FnMut(&mut BodyCx<'_>) + 'a) -> Self {
+        self.on_refused = Some(Box::new(restore));
+        self
+    }
+
     /// Says whether what the body keeps in its own memory (what [`on_reset`](FormDialog::on_reset) restores) differs from
     /// the opening: it counts as an edit, so Alt's Reset is enabled when only that changed and the binding accepts
     /// or replaces the Reset target.
@@ -644,6 +655,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             mut answers,
             reset_with,
             on_reset,
+            mut on_refused,
             kept_edited,
             whole_values,
             opening,
@@ -884,6 +896,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             let changes = values != before || first;
             if (changes || checks) && taken_value(&mut held, values.clone(), &before, whole_values).is_none() {
                 values_refused.set(true);
+                if let Some(restore) = on_refused.as_mut() {
+                    restore(cx);
+                }
             }
             if changes {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
