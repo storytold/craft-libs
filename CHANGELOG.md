@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: an insert can hold several samples
+
+- New field `Insert::samples`, a map from a key that the instrument names to a session audio source, for an instrument that
+  plays one file per drum pad. A session that uses it declares format version 7, which older builds refuse to open. Every other
+  session keeps its version.
+- Breaking for code that builds an `Insert` with every field named. In SoundCraft that is `window_view` in
+  `crates/ui-egui/src/panels/plugins.rs`.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
