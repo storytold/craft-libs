@@ -132,9 +132,8 @@ fn problems<P: Paints>(app: &P, name: &str) -> Vec<(&'static str, String)> {
     let scene = app.scene(name);
     let canvas = app.canvas();
     let whole = app.paint(&scene, canvas);
-    let size = [whole.width, whole.height].map(to_f64);
-    if size != [canvas.x1 - canvas.x0, canvas.y1 - canvas.y0] || whole.rgba.len() != whole.width * whole.height * 4 {
-        return vec![(SCENE, format!("a picture of {size:?} pixels for {canvas:?}"))];
+    if let Some(what) = misshapen(&whole, [canvas.x1 - canvas.x0, canvas.y1 - canvas.y0]) {
+        return vec![(SCENE, what)];
     }
     let bounds = app.bounds(&scene);
     let Some([x0, y0, x1, y1]) = whole.painted() else {
@@ -205,6 +204,9 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
             let at = |x: usize, y: usize| (canvas.x0 + to_f64(x), canvas.y0 + to_f64(y));
             let ((left, top), (right, bottom)) = (at(from_x, from_y), at(to_x, to_y));
             let part = app.paint(scene, Area::new(left, top, right, bottom));
+            if let Some(what) = misshapen(&part, [to_x - from_x, to_y - from_y].map(to_f64)) {
+                return Some(format!("the part from column {from_x}, row {from_y} is {what}"));
+            }
             for (x, y) in (from_y..to_y).flat_map(|y| (from_x..to_x).map(move |x| (x, y))) {
                 let pair = (whole.pixel(x, y), part.pixel(x - from_x, y - from_y));
                 if !alike(pair, channel) {
@@ -216,6 +218,13 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Opti
     }
     let (x, y, pair) = first.filter(|_| to_f64(different) > room)?;
     Some(format!("{different} pixels differ, the first at column {x}, row {y}: {pair}, with the parts meeting at column {cut_x}, row {cut_y}"))
+}
+
+/// What `picture` is when it does not have the `wanted` columns and rows, with four bytes for each pixel.
+fn misshapen(picture: &Picture, wanted: [f64; 2]) -> Option<String> {
+    let (size, bytes) = ([picture.width, picture.height].map(to_f64), picture.rgba.len());
+    let right = size == wanted && bytes == picture.width * picture.height * 4;
+    (!right).then(|| format!("a picture of {size:?} pixels with {bytes} bytes instead of one of {wanted:?}"))
 }
 
 /// Whether no channel of two pixels differs by more than `most`.

@@ -13,10 +13,16 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
     None,
+    /// The app gives no document.
+    NoDocument,
     StepWithoutChange,
     StepForEachObject,
     NoStep,
+    /// Only the first change adds a step.
+    SecondChangeAddsNoStep,
     InexactUndo,
+    /// Undo is exact for the first change only.
+    InexactSecondUndo,
     InexactRedo,
     UndoKeepsTheStep,
     /// Undo leaves another document in front.
@@ -27,17 +33,27 @@ enum Fault {
     RepeatChangesAndFails,
     /// Such a call fails with another document in front.
     RepeatFailsElsewhere,
+    /// A size of 7 always changes the document and fails. Any other one takes text for the switch.
+    SevenFails,
+    /// A size of 7 always panics. Any other one takes text for the switch.
+    SevenPanics,
     WrongTypeIsADefault,
     FractionIsRounded,
     RangeIsNotChecked,
     Panic,
     InPlace,
     HalfFile,
+    /// A write that is done before the step at which it is to stop leaves half of each file.
+    HalfWhenDoneBefore,
     TemporaryFileStays,
     /// Each write leaves a file with the same hidden name.
     HiddenFileStays,
     /// Each write leaves a file with the same name that ends in `.part`.
     PartFileStays,
+    /// Each write leaves a copy in the folder that no writer is given.
+    CopyBeside,
+    /// A package goes to that folder instead of the one that it is given.
+    PackageBeside,
     NotCompared,
     OldFileRemoved,
     WritesNothing,
@@ -62,6 +78,10 @@ enum Fault {
     /// The same bounds as with [`Fault::LargeBounds`], around a shape that clips the square. No fault.
     LargeClip,
     PartsDiffer,
+    /// A part of the picture ends with a row too many, which is painted.
+    PartHasARowMore,
+    /// The pixels of that row are there, and the height does not count it.
+    PartHasBytesMore,
     PaintsNothing,
     /// Hidden art, which has no bounds. One pixel is too faint to count as paint, and a part rounds it up. No fault.
     Hidden,
@@ -69,7 +89,7 @@ enum Fault {
     HiddenOnlyInTheWhole,
 }
 
-/// A document of sizes, with a command that sets them all.
+/// A document of sizes, with a command that sets them all or adds to them all.
 struct Small(Fault);
 
 struct Session {
@@ -78,6 +98,7 @@ struct Session {
     redo: Vec<Vec<i64>>,
     in_front: bool,
     own: Option<(PathBuf, Vec<u8>)>,
+    beside: PathBuf,
 }
 
 impl App for Small {
@@ -85,11 +106,11 @@ impl App for Small {
     type Snapshot = Vec<i64>;
 
     fn fixtures(&self) -> Vec<&'static str> {
-        vec!["empty", "three sizes"]
+        if self.0 == Fault::NoDocument { vec![] } else { vec!["empty", "three sizes"] }
     }
 
     fn special(&self) -> Vec<&'static str> {
-        vec!["one size"]
+        if self.0 == Fault::NoDocument { vec![] } else { vec!["one size"] }
     }
 
     fn open(&self, fixture: &str) -> Session {
@@ -98,7 +119,7 @@ impl App for Small {
             "one size" => vec![4],
             _ => vec![1, 2, 3],
         };
-        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], in_front: true, own: None }
+        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], in_front: true, own: None, beside: PathBuf::new() }
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -110,6 +131,11 @@ impl App for Small {
         // Takes a document with one size only, which is a special one.
         let only = Command { id: "size.only".into(), params: vec![], keeps_no_step: false };
         vec![set, Command { id: "size.named".into(), params: named, keeps_no_step: false }, only]
+    }
+
+    fn calls(&self, _: &Session, command: &Command) -> Vec<Value> {
+        let known: &[i64] = if command.id == "size.set" && self.seven() { &[7, 8] } else { &[] };
+        known.iter().map(|size| json!({"size": size})).collect()
     }
 
     fn run(&self, s: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
@@ -128,7 +154,14 @@ impl App for Small {
         if !(0..=10).contains(&size) && self.0 != Fault::RangeIsNotChecked {
             return Err("`size` must be from 0 to 10".into());
         }
-        let (before, after) = (s.sizes.clone(), vec![size; s.sizes.len()]);
+        if size == 7 && self.seven() {
+            assert!(self.0 != Fault::SevenPanics, "a fault");
+            s.sizes.push(size);
+            return Err("7 is none of the sizes".into());
+        }
+        let adds = params["grow"] == json!(true);
+        let before = s.sizes.clone();
+        let after: Vec<i64> = before.iter().map(|old| if adds { old + size } else { size }).collect();
         if before == after && !s.undo.is_empty() && matches!(self.0, Fault::RepeatChangesAndFails | Fault::RepeatFailsElsewhere) {
             s.in_front = self.0 != Fault::RepeatFailsElsewhere;
             if s.in_front {
@@ -139,13 +172,14 @@ impl App for Small {
         if self.0 == Fault::ChangeBeforeTheCheck {
             s.sizes.clone_from(&after);
         }
-        if params.get("grow").is_some_and(|grow| !grow.is_boolean()) {
+        if params.get("grow").is_some_and(|grow| !grow.is_boolean()) && !self.seven() {
             return Err("`grow` must be true or false".into());
         }
         let steps = match self.0 {
             Fault::StepWithoutChange => 1,
             Fault::NoStep => 0,
-            Fault::StepForEachObject => before.iter().filter(|old| **old != size).count(),
+            Fault::SecondChangeAddsNoStep if !s.undo.is_empty() => 0,
+            Fault::StepForEachObject => before.iter().zip(&after).filter(|(old, new)| old != new).count(),
             _ => usize::from(before != after),
         };
         if steps > 0 {
@@ -167,7 +201,7 @@ impl App for Small {
             s.undo.push(before.clone());
         }
         s.redo.push(std::mem::replace(&mut s.sizes, before));
-        if self.0 == Fault::InexactUndo {
+        if self.0 == Fault::InexactUndo || (self.0 == Fault::InexactSecondUndo && !s.undo.is_empty()) {
             s.sizes.reverse();
         }
         s.in_front = self.0 != Fault::UndoShowsAnother;
@@ -227,7 +261,9 @@ fn each_fault_of_a_command_breaks_its_rule() {
         (Fault::StepWithoutChange, NO_CHANGE),
         (Fault::StepForEachObject, ONE_STEP),
         (Fault::NoStep, ONE_STEP),
+        (Fault::SecondChangeAddsNoStep, ONE_STEP),
         (Fault::InexactUndo, UNDO),
+        (Fault::InexactSecondUndo, UNDO),
         (Fault::InexactRedo, REDO),
         (Fault::UndoKeepsTheStep, UNDO),
         (Fault::UndoShowsAnother, UNDO),
@@ -244,9 +280,34 @@ fn each_fault_of_a_command_breaks_its_rule() {
 }
 
 #[test]
+fn a_call_that_the_command_does_not_take_is_no_base_for_invalid_ones() {
+    let found = |fault| rules(&commands::check(&Small(fault), Part::WHOLE));
+    assert_eq!(found(Fault::SevenFails), [FAILED, WRONG_TYPE]);
+    assert_eq!(found(Fault::SevenPanics), [WRONG_TYPE, commands::PANIC]);
+}
+
+#[test]
+fn a_command_without_a_document_is_unchecked() {
+    let report = commands::check(&Small(Fault::NoDocument), Part::WHOLE);
+    assert_eq!(report.calls, 0);
+    assert_eq!(report.unchecked.keys().collect::<Vec<_>>(), ["size.named", "size.only", "size.set"]);
+}
+
+#[test]
 fn parts_of_a_suite_share_the_rows() {
-    let parts = [0, 1].map(|index| commands::check(&Small(Fault::None), Part { index, of: 2 }));
-    assert_eq!(parts.each_ref().map(|part| part.rows().len()), [2, 1]);
+    let shares = |of: usize| {
+        let reports = (0..of).map(|index| commands::check(&Small(Fault::None), Part { index, of }));
+        reports.map(|report| (report.rows().len(), report.unchecked.len())).collect::<Vec<_>>()
+    };
+    assert_eq!(shares(2), [(2, 0), (1, 1)]);
+    // Three commands leave the last of four parts without one.
+    assert_eq!(shares(4), [(1, 0), (1, 1), (1, 0), (0, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "there is no part 2 of 2")]
+fn a_part_after_the_last_one_is_refused() {
+    commands::check(&Small(Fault::None), Part { index: 2, of: 2 });
 }
 
 #[test]
@@ -283,8 +344,9 @@ impl WritesFiles for Small {
         vec![Writer { name: "save".into(), file: Some(file.into()) }, Writer { name: "package".into(), file: None }]
     }
 
-    fn saved(&self, own: &Path, _beside: &Path, _writer: &Writer) -> Session {
+    fn saved(&self, own: &Path, beside: &Path, _writer: &Writer) -> Session {
         let mut s = self.open("three sizes");
+        s.beside = beside.to_path_buf();
         let bytes = content(&s);
         fs::write(own, &bytes).expect("the document's file");
         s.own = Some((own.to_path_buf(), bytes));
@@ -300,7 +362,7 @@ impl WritesFiles for Small {
     }
 
     fn write_stopped(&self, s: &mut Session, writer: &Writer, to: &Path, stop: Stop) -> Stopped {
-        if !matches!(stop, Stop::Canceled(0..=1 | usize::MAX)) {
+        if matches!(stop, Stop::Failure(_)) {
             return Stopped::Before;
         }
         let files = self.files(s, writer, to);
@@ -309,7 +371,8 @@ impl WritesFiles for Small {
             _ => self.written(s, &files, stop),
         };
         let written = written.map_err(|e| e.to_string());
-        if stop == Stop::Canceled(usize::MAX) && written.is_ok() { Stopped::Before } else { Stopped::Here(written) }
+        // A write has the steps 0 and 1.
+        if written.is_ok() && !matches!(stop, Stop::Canceled(0..=1)) { Stopped::Before } else { Stopped::Here(written) }
     }
 }
 
@@ -322,11 +385,17 @@ fn part(file: &Path) -> PathBuf {
 }
 
 impl Small {
+    /// Whether a size of 7 never works.
+    fn seven(&self) -> bool {
+        matches!(self.0, Fault::SevenFails | Fault::SevenPanics)
+    }
+
     /// What `writer` writes. A package has a short list of names, and a folder with the colors and the sizes.
     fn files(&self, s: &Session, writer: &Writer, to: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         if writer.file.is_some() {
             return vec![(to.to_path_buf(), content(s))];
         }
+        let to: &Path = if self.0 == Fault::PackageBeside { &s.beside } else { to };
         let names = (to.join("names.txt"), b"one, two, three".to_vec());
         let colors = |name: &str| (to.join("data").join(name), b"red, green".to_vec());
         let sizes = |name: &str| (to.join("data").join(name), content(s));
@@ -368,6 +437,7 @@ impl Small {
         match (self.0, files) {
             (Fault::HiddenFileStays, [(to, _), ..]) => fs::write(to.with_file_name(".half.txt"), b"half"),
             (Fault::PartFileStays, [(to, _), ..]) => fs::write(part(to), b"half"),
+            (Fault::CopyBeside, _) => fs::write(s.beside.join("copy.sizes"), content(s)),
             (Fault::OwnFileRewritten, [_]) => fs::write(own, content(s)),
             _ => Ok(()),
         }
@@ -377,7 +447,12 @@ impl Small {
     fn placed(&self, files: &Files, stop: Stop) -> io::Result<()> {
         for (to, bytes) in files {
             fs::create_dir_all(to.parent().expect("a folder"))?;
-            let end = if self.0 == Fault::HalfFile && to.is_file() { bytes.len() / 2 } else { bytes.len() };
+            let half = match self.0 {
+                Fault::HalfFile => to.is_file(),
+                Fault::HalfWhenDoneBefore => matches!(stop, Stop::Canceled(2..usize::MAX)),
+                _ => false,
+            };
+            let end = if half { bytes.len() / 2 } else { bytes.len() };
             if self.0 == Fault::OldFileRemoved && to.is_file() {
                 fs::remove_file(to)?;
             }
@@ -396,6 +471,10 @@ fn a_sound_app_breaks_no_rule_on_writers() {
         let report = writers::check(&Small(sound), Part::WHOLE);
         assert_eq!(report.problems(&[]), Vec::<String>::new(), "{sound:?}");
         assert_eq!(report.rows().iter().collect::<Vec<_>>(), ["package", "save"]);
+        // For a user who can write in a locked folder, and for no other one.
+        let locked = ["package / file-in-locked-folder", "package / locked-folder", "save / file-in-locked-folder", "save / locked-folder"];
+        let unchecked: Vec<&String> = report.unchecked.keys().collect();
+        assert!(unchecked.is_empty() || unchecked == locked, "{unchecked:?}");
     }
 }
 
@@ -404,9 +483,11 @@ fn each_fault_of_a_writer_breaks_its_rule() {
     let faults = [
         (Fault::InPlace, OTHERS),
         (Fault::HalfFile, COMPLETE),
+        (Fault::HalfWhenDoneBefore, COMPLETE),
         (Fault::TemporaryFileStays, LEFTOVER),
         (Fault::HiddenFileStays, LEFTOVER),
         (Fault::PartFileStays, LEFTOVER),
+        (Fault::CopyBeside, LEFTOVER),
         (Fault::NotCompared, FOREIGN),
         (Fault::OldFileRemoved, REFUSED),
         (Fault::WritesNothing, WRITES),
@@ -420,6 +501,13 @@ fn each_fault_of_a_writer_breaks_its_rule() {
         (Fault::Panic, writers::PANIC),
     ];
     assert_eq!(missed(&faults, writers::check), Vec::<String>::new());
+}
+
+#[test]
+fn a_package_in_another_folder_than_its_own_is_none() {
+    let report = writers::check(&Small(Fault::PackageBeside), Part::WHOLE);
+    assert_eq!(rules(&report), [LEFTOVER, WRITES]);
+    assert!(report.failures().iter().all(|f| f.row == "package"), "{:?}", report.failures());
 }
 
 #[test]
@@ -482,8 +570,12 @@ impl Paints for Small {
             _ if paints(x, y) => [shade, 0, 0, 255],
             _ => [0; 4],
         };
-        let rgba = rows.iter().flat_map(|y| columns.iter().flat_map(move |x| pixel(*x, *y))).collect();
-        Picture { width: columns.len(), height: rows.len(), rgba }
+        let mut rgba: Vec<u8> = rows.iter().flat_map(|y| columns.iter().flat_map(move |x| pixel(*x, *y))).collect();
+        if matches!(self.0, Fault::PartHasARowMore | Fault::PartHasBytesMore) && !whole {
+            rgba.extend([200_u8, 0, 0, 255].repeat(columns.len()));
+        }
+        let height = rows.len() + usize::from(self.0 == Fault::PartHasARowMore && !whole);
+        Picture { width: columns.len(), height, rgba }
     }
 
     fn room(&self, _: &str) -> f64 {
@@ -510,6 +602,8 @@ fn each_fault_of_a_scene_breaks_its_rule() {
         (Fault::PaintOutside, INSIDE),
         (Fault::LargeBounds, TIGHT),
         (Fault::PartsDiffer, PARTS),
+        (Fault::PartHasARowMore, PARTS),
+        (Fault::PartHasBytesMore, PARTS),
         (Fault::HiddenOnlyInTheWhole, PARTS),
         (Fault::PaintsNothing, SCENE),
         (Fault::Panic, painting::PANIC),

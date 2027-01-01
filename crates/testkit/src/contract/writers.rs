@@ -12,7 +12,7 @@ use crate::temp::{TempDir, one_name};
 pub const REFUSED: &str = "a write that is refused changes no file";
 /// A write that the app reports as done leaves the whole file.
 pub const COMPLETE: &str = "a write that is done is complete";
-/// No temporary file stays.
+/// No temporary file stays, and no new file is there that is none of those of the write.
 pub const LEFTOVER: &str = "no temporary file stays";
 /// Files that the writer was not told to write stay as they were: the document's own file under another name among them.
 pub const OTHERS: &str = "other files stay";
@@ -109,7 +109,7 @@ pub enum Stop {
 pub enum Stopped {
     /// It came to the step. The result is what the app reported.
     Here(Result<(), String>),
-    /// It was done before, or has no such step.
+    /// It was done before, or has no such step. When files changed, they are checked like those of a write that is done.
     Before,
 }
 
@@ -270,7 +270,7 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 
     /// The files that the writer writes to an empty folder, by their path in the place. A file that was there before is none
-    /// of them, and a temporary one is none either.
+    /// of them, and neither is a temporary one or one outside the folder.
     fn written_whole(&mut self) -> Result<Tree, String> {
         let place = Place::new(self.writer).map_err(|e| e.to_string())?;
         let mut session = self.app.saved(&place.beside().join(OWN), &place.beside(), self.writer);
@@ -284,10 +284,11 @@ impl<A: WritesFiles> Suite<'_, A> {
         }
         after.retain(|path, _| !before.contains_key(path));
         let given = self.writer.file.as_ref().map(|file| Path::new(TO).join(file));
-        for path in after.keys().filter(|path| is_temporary(path) && given.as_ref() != Some(path)) {
+        let counts = |path: &Path| path.starts_with(TO) && (!is_temporary(path) || given.as_deref() == Some(path));
+        for path in after.keys().filter(|path| !counts(path)) {
             self.fail(LEFTOVER, "", &format!("{} stays", path.display()));
         }
-        after.retain(|path, _| !is_temporary(path) || given.as_ref() == Some(path));
+        after.retain(|path, _| counts(path));
         if after.values().all(Option::is_none) || given.is_some_and(|file| !after.contains_key(&file)) {
             return Err(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display()));
         }
@@ -361,7 +362,14 @@ impl<A: WritesFiles> Suite<'_, A> {
         };
         self.report.calls += 1;
         match caught(|| self.app.write_stopped(&mut session, self.writer, &place.to, stop)) {
-            Ok(Stopped::Before) => return Ok(false),
+            Ok(Stopped::Before) => {
+                let after = place.tree()?;
+                // An app without such a step need not write.
+                if after != before {
+                    self.compare(&state, &Ok(()), (&before, &after), whole);
+                }
+                return Ok(false);
+            }
             Ok(Stopped::Here(result)) => {
                 let after = place.tree()?;
                 if result.is_err() && after != before {
@@ -408,26 +416,33 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 
     /// Checks the files that a write made or changed: each one is complete, and is another one of the files in `whole`.
-    /// Gives the files in `whole` that are not among them.
+    /// Gives the files in `whole` that are not among them, without those that had the same bytes before.
     fn made<'t>(&mut self, state: &str, (before, after): (&Tree, &Tree), whole: &'t Tree) -> Vec<&'t Path> {
         let (app, writer) = (self.app, self.writer);
         let files: Vec<(&Path, &[u8])> = whole.iter().filter_map(|(path, bytes)| Some((path.as_path(), bytes.as_deref()?))).collect();
         let changed = changed(before, after);
+        // A file that gets the bytes that it has does not change. One that is only like the file to write was not written.
+        let has = |tree: &Tree, path: &Path, wanted: &[u8]| tree.get(path).and_then(Option::as_deref) == Some(wanted);
+        let same = files.iter().filter(|(path, wanted)| has(before, path, wanted) && has(after, path, wanted));
+        let same: Vec<&Path> = same.map(|(path, _)| *path).collect();
         // A writer that keeps the files there gives its own ones other names, in the same folder and with the same ending.
         let can_be = |path: &Path, file: &Path| {
             let renamed = writer.file.is_none() && !is_temporary(path) && !whole.contains_key(path);
             let unused = changed.iter().all(|(other, _)| *other != file);
             path == file || (renamed && unused && path.parent() == file.parent() && path.extension() == file.extension())
         };
-        let mut pairs = paired(changed.len(), files.len(), &|at, place| {
-            let ((path, bytes), (file, wanted)) = (changed[at], files[place]);
+        // The changed files come first, so that one of the others takes a place only when each of them keeps one.
+        let mut pairs = paired(changed.len() + same.len(), files.len(), &|at, place| {
+            let (file, wanted) = files[place];
+            let Some((path, bytes)) = changed.get(at) else { return same[at - changed.len()] == file };
             can_be(path, file) && bytes.is_some_and(|bytes| app.is_complete(writer, wanted, bytes))
         });
         for (at, (path, bytes)) in changed.iter().enumerate() {
             if pairs.contains(&Some(at)) {
                 continue;
             }
-            let place = (0..files.len()).find(|place| pairs[*place].is_none() && can_be(path, files[*place].0));
+            let free = |place: usize| pairs[place].is_none_or(|other| other >= changed.len());
+            let place = (0..files.len()).find(|place| free(*place) && can_be(path, files[*place].0));
             match (place, bytes) {
                 (Some(place), Some(bytes)) => {
                     pairs[place] = Some(at);
@@ -445,8 +460,8 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 }
 
-/// Puts as many of `files` files as it can into `places` places, each one into a place that it `fits`. Gives the file in
-/// each place.
+/// Puts as many of `files` files as it can into `places` places, each one into a place that it `fits`. A file that has a
+/// place keeps one when a later file gets its own. Gives the file in each place.
 fn paired(files: usize, places: usize, fits: &dyn Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
     let mut taken = vec![None; places];
     for file in 0..files {
@@ -506,7 +521,63 @@ impl Drop for Locked {
 
 #[cfg(test)]
 mod tests {
-    use super::paired;
+    use std::path::{Path, PathBuf};
+
+    use super::{COMPLETE, LEFTOVER, Report, Stop, Stopped, Suite, Tree, Writer, WritesFiles, paired};
+
+    /// An app whose files before and after a write a test gives.
+    struct Files;
+
+    impl WritesFiles for Files {
+        type Saved = ();
+
+        fn writers(&self) -> Vec<Writer> {
+            vec![Writer { name: "package".into(), file: None }]
+        }
+
+        fn saved(&self, _: &Path, _: &Path, _: &Writer) {}
+
+        fn write(&self, (): &mut (), _: &Writer, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn write_stopped(&self, (): &mut (), _: &Writer, _: &Path, _: Stop) -> Stopped {
+            Stopped::Before
+        }
+    }
+
+    /// Files by their name, with their text.
+    type Texts<'a> = &'a [(&'a str, &'a str)];
+
+    /// The rules that a package breaks which is done and turns the files `before` into `after`. It makes the files `whole`
+    /// in an empty folder.
+    fn broken(whole: Texts, before: Texts, after: Texts) -> Vec<&'static str> {
+        let tree = |files: Texts| files.iter().map(|(name, text)| (PathBuf::from(name), Some(text.as_bytes().to_vec()))).collect::<Tree>();
+        let (writer, mut report) = (Files.writers().remove(0), Report::default());
+        let mut suite = Suite { app: &Files, writer: &writer, report: &mut report };
+        suite.compare("other-file", &Ok(()), (&tree(before), &tree(after)), &tree(whole));
+        report.failures().iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn a_file_that_has_the_bytes_to_write_already_is_written() {
+        // Two texts of which each could be the other one, by their size and their start.
+        const RED: &str = "red, green, blue";
+        const ROSE: &str = "red, rose, blue";
+        let (one, two) = (("one.txt", RED), ("two.txt", ROSE));
+        // The files in an empty folder, those that are there, those that are new after the write, and the broken rules.
+        let rows: [(&str, Texts, Texts, Texts, &[&str]); _] = [
+            ("the same bytes", &[one], &[one], &[], &[]),
+            ("only a file like it", &[one], &[("one.txt", ROSE)], &[], &[COMPLETE]),
+            ("the other one under another name", &[one, two], &[one, ("two.txt", "old")], &[("two 2.txt", ROSE)], &[]),
+            ("both under other names", &[one, two], &[one, two], &[("one 2.txt", RED), ("two 2.txt", ROSE)], &[]),
+            ("twice under other names", &[one], &[one], &[("one 2.txt", RED), ("one 3.txt", RED)], &[LEFTOVER]),
+            ("a part of it under another name", &[one], &[one], &[("one 2.txt", "red")], &[COMPLETE]),
+        ];
+        for (what, whole, before, new, rules) in rows {
+            assert_eq!(broken(whole, before, &[before, new].concat()), rules, "{what}");
+        }
+    }
 
     #[test]
     fn a_file_moves_when_another_one_fits_only_in_its_place() {

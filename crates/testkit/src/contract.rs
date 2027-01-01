@@ -154,10 +154,16 @@ impl Part {
     /// All rows.
     pub const WHOLE: Part = Part { index: 0, of: 1 };
 
-    /// Whether the row number `at` is in this part.
+    /// Whether the row number `at` is in this part. A part has no rows when there are more parts than rows.
+    ///
+    /// # Panics
+    ///
+    /// When there is no part with this number, so that a suite for it would check nothing.
     #[must_use]
     pub fn takes(self, at: usize) -> bool {
-        at % self.of.max(1) == self.index
+        let of = self.of.max(1);
+        assert!(self.index < of, "there is no part {} of {of}: the first one is 0", self.index);
+        at % of == self.index
     }
 }
 
@@ -168,7 +174,8 @@ pub struct Report {
     failures: Vec<Failure>,
     /// How many calls the suite made.
     pub calls: usize,
-    /// The rows that could not be checked, with the reason. They are no failure: the test decides how many it accepts.
+    /// The rows that could not be checked, with the reason: a command that took none of the calls made for it, or a writer
+    /// with a locked folder in which this user can write. They are no failure: the test decides how many it accepts.
     pub unchecked: BTreeMap<String, String>,
 }
 

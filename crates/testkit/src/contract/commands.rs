@@ -86,19 +86,25 @@ impl Kind {
         // Large numbers have no fraction, and a short range need not hold a half, so those next to 0 and to the ends are
         // tried too, and the ends themselves.
         let ends = [*min, *max].into_iter().flatten().flat_map(|end| [end + 0.5, end - 0.5, end]);
-        let fits = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
+        let fits = |n: &f64| n.fract().abs() > 0.0 && within(*min, *max, *n);
         let fraction = [valid - 0.5, valid + 0.5, 0.5, -0.5].into_iter().chain(ends).find(fits);
         fraction.map(|n| json!(n)).into_iter().collect()
     }
 
-    /// Numbers below and above the range.
+    /// Numbers below and above the range. None on a side where JSON has no number beyond it.
     fn outside(&self) -> Vec<Value> {
         let Kind::Number { min, max, whole } = self else { return Vec::new() };
         let far = |bound: f64| 1.0_f64.max(bound.abs() / 2.0).ceil();
         let below = min.map(|min| min - far(min));
         let above = max.map(|max| max + far(max));
-        below.into_iter().chain(above).map(|n| number(n, *whole)).collect()
+        let beyond = |value: &Value| value.as_f64().is_some_and(|n| !within(*min, *max, n));
+        below.into_iter().chain(above).map(|n| number(n, *whole)).filter(beyond).collect()
     }
+}
+
+/// Whether `n` is in the range from `min` to `max`.
+fn within(min: Option<f64>, max: Option<f64>, n: f64) -> bool {
+    min.is_none_or(|min| min <= n) && max.is_none_or(|max| n <= max)
 }
 
 /// A number between `min` and `max`.
@@ -111,10 +117,23 @@ fn middle(min: Option<f64>, max: Option<f64>) -> f64 {
     }
 }
 
-/// `n` as JSON, without a fraction when it has to be a whole number.
+/// The first whole number that is too large for an `i64`. Twice as much is the first one that is too large for a `u64`.
+const TOO_LARGE: f64 = 9_223_372_036_854_775_808.0;
+
+/// `n` as JSON, without a fraction when it has to be a whole number. One that neither integer type holds keeps its value.
 fn number(n: f64, whole: bool) -> Value {
-    #[expect(clippy::cast_possible_truncation, reason = "a whole number beside the range of a parameter")]
-    if whole { json!(n.ceil() as i64) } else { json!(n) }
+    if !whole {
+        return json!(n);
+    }
+    let n = n.ceil();
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a whole number that the type holds")]
+    if (-TOO_LARGE..TOO_LARGE).contains(&n) {
+        json!(n as i64)
+    } else if (0.0..2.0 * TOO_LARGE).contains(&n) {
+        json!(n as u64)
+    } else {
+        json!(n)
+    }
 }
 
 /// A parameter of a command.
@@ -139,17 +158,20 @@ pub struct Command {
     pub keeps_no_step: bool,
 }
 
-/// What a call did that was not plainly refused.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    /// The command took it and changed nothing: the session is as before.
-    Same,
-    /// The session is another one now.
-    Changed,
+/// A rule that a call breaks, with what differed.
+type Broken = (&'static str, String);
+
+/// How a call ended.
+struct Ran {
+    /// Whether the session is as before.
+    same: bool,
+    /// An error when the command did not take the call: its message, or that of its panic.
+    taken: Result<(), String>,
 }
 
 /// Runs the commands of `part` in each document of the app, each with valid parameters and then with one invalid
-/// parameter after valid ones. A command that takes none of the valid calls is in [`Report::unchecked`].
+/// parameter in a call that it takes. A command that takes none of the valid calls is in [`Report::unchecked`], and so is
+/// each one when the app gives no document.
 pub fn check<A: App>(app: &A, part: Part) -> Report {
     let commands: Vec<Command> = app.commands().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, c)| c).collect();
     let mut report = Report::new(commands.iter().map(|c| c.id.clone()));
@@ -168,7 +190,10 @@ pub fn check<A: App>(app: &A, part: Part) -> Report {
             }
         }
     }
-    report.unchecked = refusals.into_iter().filter_map(|(id, refusal)| Some((id, refusal?))).collect();
+    // Without a document no command ran, and none has an entry.
+    let no_document = || Some("the app gives no document to run it in".to_string());
+    let unchecked = |command: &Command| refusals.get(&command.id).cloned().unwrap_or_else(no_document);
+    report.unchecked = commands.iter().filter_map(|command| Some((command.id.clone(), unchecked(command)?))).collect();
     report
 }
 
@@ -181,7 +206,8 @@ struct Suite<'a, A: App> {
 }
 
 impl<A: App> Suite<'_, A> {
-    /// Checks `command` in the document. An error tells why it takes none of the valid calls.
+    /// Checks `command` in the document. The first valid call that it takes is the base of the invalid ones. An error tells
+    /// why it takes none.
     fn command(&mut self, command: &Command) -> Result<(), String> {
         let calls = valid_calls(self.app, &self.session, command).map_err(|param| format!("no value is known for `{param}`"))?;
         let mut works = Err(String::new());
@@ -202,60 +228,60 @@ impl<A: App> Suite<'_, A> {
         self.report.fail(rule, row, input, short(what));
     }
 
-    /// Runs a call that the command should take. The session is as before afterwards.
+    /// Runs a call that the command should take, and runs it again when it changed the document. The second call finds the
+    /// state that it asks for, is refused, or changes the document once more, and the same rules hold for it. An error tells
+    /// why the command did not take the first call. The session is as before afterwards.
     fn valid(&mut self, command: &Command, call: &Value) -> Result<(), String> {
-        let ran = self.run(command, &command.id, call);
-        if matches!(ran, Ok(Outcome::Changed)) {
-            self.session = self.app.open(self.fixture);
+        let first = self.run(command, call, "");
+        if first.same {
+            return first.taken;
         }
-        ran.map(drop)
+        // An undo that failed can have left another document in front, where the call is not repeated.
+        if first.taken.is_ok() && !command.keeps_no_step && self.app.in_front(&self.session) {
+            self.run(command, call, "the second time: ");
+        }
+        self.session = self.app.open(self.fixture);
+        first.taken
     }
 
-    /// Runs a call and checks the rules on steps. An error is the one with which the command was refused.
-    fn run(&mut self, command: &Command, row: &str, call: &Value) -> Result<Outcome, String> {
+    /// Runs a call and records the rule that it breaks, with `time` before what differed.
+    fn run(&mut self, command: &Command, call: &Value, time: &str) -> Ran {
         let app = self.app;
         let (before, steps) = (app.snapshot(&self.session), app.steps(&self.session));
         self.report.calls += 1;
-        let result = match caught(|| app.run(&mut self.session, &command.id, call)) {
-            Ok(result) => result,
-            Err(panic) => {
-                self.fail(PANIC, row, call, &panic);
-                return Ok(Outcome::Changed);
+        let (same, broken, taken) = match caught(|| app.run(&mut self.session, &command.id, call)) {
+            Ok(Ok(_)) => {
+                let (same, broken) = self.stepped(command, (&before, steps));
+                (same, broken, Ok(()))
             }
+            Ok(Err(why)) => {
+                let broken = self.differs((&before, steps)).map(|what| (FAILED, format!("{what}; refused with: {why}")));
+                (broken.is_none(), broken, Err(why))
+            }
+            Err(panic) => (false, Some((PANIC, panic.clone())), Err(panic)),
         };
-        if let Err(why) = result {
-            let same = self.kept(row, call, (&before, steps), &format!("refused with: {why}"));
-            return if same { Err(why) } else { Ok(Outcome::Changed) };
+        if let Some((rule, what)) = broken {
+            self.fail(rule, &command.id, call, &format!("{time}{what}"));
         }
+        Ran { same, taken }
+    }
+
+    /// Whether a call that the command took left the session as it was, with the document `before` and its `steps`, and
+    /// the rule on steps that the call breaks.
+    fn stepped(&mut self, command: &Command, (before, steps): (&A::Snapshot, Steps)) -> (bool, Option<Broken>) {
+        let app = self.app;
         let after = app.snapshot(&self.session);
         if !app.in_front(&self.session) {
             // Another document is in front: this one has to be as it was, and its steps are not seen.
-            if after != before {
-                self.fail(ONE_STEP, row, call, &format!("changes a document that is not in front: {}", app.difference(&before, &after)));
-            }
-            return Ok(Outcome::Changed);
+            let what = || format!("changes a document that is not in front: {}", app.difference(before, &after));
+            return (false, (after != *before).then(|| (ONE_STEP, what())));
         }
         let now = app.steps(&self.session);
-        if after == before {
-            if now != steps {
-                self.fail(NO_CHANGE, row, call, &told(steps, now));
-                return Ok(Outcome::Changed);
-            }
-            return Ok(Outcome::Same);
+        if after == *before {
+            return (now == steps, (now != steps).then(|| (NO_CHANGE, told(steps, now))));
         }
-        if !command.keeps_no_step {
-            self.undone(row, call, (&before, steps), (&after, now));
-            self.repeated(command, row, call);
-        }
-        Ok(Outcome::Changed)
-    }
-
-    /// Whether a call that failed kept the document, its steps and its place in front. Records the broken rule when it did
-    /// not, with `refused`, which tells how the call failed.
-    fn kept(&mut self, row: &str, call: &Value, before: (&A::Snapshot, Steps), refused: &str) -> bool {
-        let Some(what) = self.differs(before) else { return true };
-        self.fail(FAILED, row, call, &format!("{what}; {refused}"));
-        false
+        let broken = if command.keeps_no_step { None } else { self.undone((before, steps), (&after, now)) };
+        (false, broken)
     }
 
     /// How the session differs from one with the document `wanted` in front and with `steps`. The steps are those of the
@@ -272,46 +298,20 @@ impl<A: App> Suite<'_, A> {
         (now != steps).then(|| told(steps, now))
     }
 
-    /// Checks the step that a call added, and takes it back and repeats it.
-    fn undone(&mut self, row: &str, call: &Value, (before, had): (&A::Snapshot, Steps), (after, has): (&A::Snapshot, Steps)) {
+    /// Checks the step that a change added, takes it back and repeats it. Gives the first rule that this breaks.
+    fn undone(&mut self, (before, had): (&A::Snapshot, Steps), (after, has): (&A::Snapshot, Steps)) -> Option<Broken> {
         let app = self.app;
         let (added, taken_back) = (Steps { undo: had.undo + 1, redo: 0 }, Steps { undo: had.undo, redo: 1 });
         if has != added {
-            let what = format!("{}: {}", told(added, has), app.difference(before, after));
-            self.fail(ONE_STEP, row, call, &what);
-            return;
+            return Some((ONE_STEP, format!("{}: {}", told(added, has), app.difference(before, after))));
         }
         for (rule, step, wanted) in [(UNDO, A::undo as Step<A>, (before, taken_back)), (REDO, A::redo as Step<A>, (after, added))] {
             let moved = caught(|| step(app, &mut self.session)).and_then(|moved| moved);
             if let Some(what) = moved.err().or_else(|| self.differs(wanted)) {
-                self.fail(rule, row, call, &what);
-                return;
+                return Some((rule, what));
             }
         }
-    }
-
-    /// Runs the call again: when the document has that state already, no step is added, and when the command refuses it,
-    /// nothing changes. An undo that failed can have left another document in front, where the call is not repeated.
-    fn repeated(&mut self, command: &Command, row: &str, call: &Value) {
-        let app = self.app;
-        if !app.in_front(&self.session) {
-            return;
-        }
-        let (before, steps) = (app.snapshot(&self.session), app.steps(&self.session));
-        self.report.calls += 1;
-        match caught(|| app.run(&mut self.session, &command.id, call)) {
-            Err(panic) => self.fail(PANIC, row, call, &format!("the second time: {panic}")),
-            Ok(Err(why)) => {
-                self.kept(row, call, (&before, steps), &format!("refused the second time with: {why}"));
-            }
-            Ok(Ok(_)) if !app.in_front(&self.session) => {}
-            Ok(Ok(_)) => {
-                let (after, now) = (app.snapshot(&self.session), app.steps(&self.session));
-                if after == before && now != steps {
-                    self.fail(NO_CHANGE, row, call, &format!("the second time: {}", told(steps, now)));
-                }
-            }
-        }
+        None
     }
 
     /// Runs the valid `call` with one invalid parameter for each parameter and each invalid value.
@@ -388,11 +388,13 @@ fn valid_calls<A: App>(app: &A, session: &A::Session, command: &Command) -> Resu
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::Kind;
 
     /// What the suite tries as a fraction for whole numbers from `min` to `max`.
     fn tried(min: Option<f64>, max: Option<f64>) -> Vec<f64> {
-        Kind::Number { min, max, whole: true }.fractions().iter().filter_map(serde_json::Value::as_f64).collect()
+        Kind::Number { min, max, whole: true }.fractions().iter().filter_map(Value::as_f64).collect()
     }
 
     #[test]
@@ -422,6 +424,30 @@ mod tests {
     fn a_range_without_room_for_a_fraction_gets_none() {
         for (min, max) in [(3.0, 3.0), (1e300, 1e301)] {
             assert_eq!(tried(Some(min), Some(max)), Vec::<f64>::new(), "{min} to {max}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_tried_lies_in_the_range_or_past_an_end_of_it() {
+        for (min, max, ends) in [
+            (0.0, 10.0, 2),
+            (i64::MIN as f64, i64::MAX as f64, 2),
+            (0.0, u64::MAX as f64, 2),
+            // No integer type holds these.
+            (1e300, 1e301, 2),
+            // Nothing is larger than the largest number.
+            (0.0, f64::MAX, 1),
+            (f64::MIN, f64::MAX, 0),
+        ] {
+            for whole in [true, false] {
+                let kind = Kind::Number { min: Some(min), max: Some(max), whole };
+                let given = |values: Vec<Value>| values.iter().map(|value| value.as_f64().expect("a number")).collect::<Vec<f64>>();
+                let (valid, invalid) = (given(kind.samples()), given(kind.outside()));
+                let row = format!("{valid:?} and {invalid:?} for {min} to {max}");
+                assert!(valid.len() == 1 && (min..=max).contains(&valid[0]), "{row}");
+                assert!(invalid.len() == ends && invalid.iter().all(|n| !(min..=max).contains(n)), "{row}");
+                assert!(!whole || valid.iter().chain(&invalid).all(|n| n.fract() == 0.0), "{row}");
+            }
         }
     }
 }
