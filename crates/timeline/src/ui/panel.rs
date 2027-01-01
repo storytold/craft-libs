@@ -604,38 +604,40 @@ struct DividerDrag {
     height: f32,
 }
 
-/// What the press `phase` on the divider's grab area in the header of the row beside it does to the divider: the events
-/// the divider's own drag gives. `share` is the video side's share, `[video, audio]` the two panes' heights, and neither
-/// goes below `least`.
+/// What a press on the divider's grab area in the header of the row beside it does to the divider: the events that the
+/// divider's own drag gives. `share` is the video side's share and `frames` the panes' rects, neither of which goes
+/// below the least height of a pane.
 fn divider_drag(
-    phase: PressPhase,
+    ui: &Ui,
+    phase: Option<PressPhase>,
     share: f32,
-    [video, audio]: [f32; 2],
-    least: f32,
+    frames: &[(Side, Rect)],
     label: &str,
     drag: &mut Option<DividerDrag>,
-    ctx: &egui::Context,
 ) -> EditEvents<f32> {
-    let room = video + audio;
+    let height = |side: Side| frames.iter().find(|(at, _)| *at == side).map_or(0.0, |(_, rect)| rect.height());
+    let video = height(Side::Upper);
+    let room = video + height(Side::Lower);
+    let least = Env::of(ui).tokens.size.pane.least;
     let moved = |drag: &DividerDrag, by: f32| {
         let most = room - least;
         if most > least { (drag.height + by).clamp(least, most) / room } else { drag.share }
     };
     let mut events = EditEvents::new();
     match phase {
-        PressPhase::DragStart { start, pos, .. } => {
-            let began = DividerDrag { id: next_gesture_id(ctx), share, height: video };
+        Some(PressPhase::DragStart { start, pos, .. }) => {
+            let began = DividerDrag { id: next_gesture_id(ui.ctx()), share, height: video };
             events.push(EditEvent::begin(began.id, Mixed::Same(share), Arc::from(label), None));
             events.push(EditEvent::update(began.id, moved(&began, pos.y - start.origin.y)));
             *drag = Some(began);
         }
-        PressPhase::Drag { start, pos, .. } => {
+        Some(PressPhase::Drag { start, pos, .. }) => {
             events.extend(drag.as_ref().map(|drag| EditEvent::update(drag.id, moved(drag, pos.y - start.origin.y))));
         }
-        PressPhase::Release { start, pos, .. } => {
+        Some(PressPhase::Release { start, pos, .. }) => {
             events.extend(drag.take().map(|drag| EditEvent::commit(drag.id, Mixed::Same(drag.share), moved(&drag, pos.y - start.origin.y))));
         }
-        PressPhase::Cancel { reason, .. } => {
+        Some(PressPhase::Cancel { reason, .. }) => {
             events.extend(drag.take().map(|drag| EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(drag.share)))));
         }
         _ => {}
@@ -1477,13 +1479,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     paint_pane_divider(ui, &frames);
                     let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
                     edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
-                    if let Some(phase) = reports.divider {
-                        let height = |side: Side| frames.iter().find(|(at, _)| *at == side).map_or(0.0, |(_, rect)| rect.height());
-                        let heights = [height(Side::Upper), height(Side::Lower)];
-                        let least = Env::of(ui).tokens.size.pane.least;
-                        let events = divider_drag(phase, share, heights, least, words.divider.as_str(), &mut memory.divider_drag, ui.ctx());
-                        edits.extend(events.into_iter().map(TimelineEdit::Divider));
-                    }
+                    let grabbed = divider_drag(ui, reports.divider, share, &frames, words.divider.as_str(), &mut memory.divider_drag);
+                    edits.extend(grabbed.into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
                 let axis = time_axis(&Env::of(ui).view());
