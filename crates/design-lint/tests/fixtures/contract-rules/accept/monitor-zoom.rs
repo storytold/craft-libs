@@ -2,11 +2,11 @@
 
 use craft_behavior::placement::monitor_of;
 
-fn with_zoom(monitors: &[Monitor], facts: &WindowFacts, scale: f32) -> bool {
+fn by_the_windows_facts(monitors: &[Monitor], facts: &WindowFacts, scale: f32) -> bool {
     monitor_of(monitors, facts.inner * scale * facts.zoom).is_some()
 }
 
-fn with_the_contexts_zoom(ctx: &Context, monitors: &[Monitor], outer: Rect, scale: f32) -> bool {
+fn by_the_context(ctx: &Context, monitors: &[Monitor], outer: Rect, scale: f32) -> bool {
     let to_px = scale * ctx.zoom_factor();
     monitor_of(monitors, outer * to_px).is_some()
 }
@@ -15,8 +15,12 @@ fn with_pixels_per_point(monitors: &[Monitor], outer: Rect, pixels_per_point: f3
     monitor_of(monitors, outer * pixels_per_point).is_some()
 }
 
-fn with_the_zoom_in_a_macro(monitors: &[Monitor], outer: Rect) -> bool {
+fn by_the_words_in_a_macro(monitors: &[Monitor], outer: Rect) -> bool {
     monitor_of(monitors, scaled!(outer, zoom)).is_some()
+}
+
+fn by_the_name_of_a_macro(monitors: &[Monitor], outer: Rect) -> bool {
+    monitor_of(monitors, at_zoom!(outer)).is_some()
 }
 
 /// Another function of the same name, in a module of its own.

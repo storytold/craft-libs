@@ -11,7 +11,7 @@ use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::windows::ResizeEdge;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, audit_replays, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -633,6 +633,8 @@ struct RailWindow {
     band: Rc<Cell<f32>>,
     /// Where the dock reported the rail's grip strip (`SourceKind::GroupBar`) in the latest pass.
     grip: Rc<Cell<Option<Rect>>>,
+    /// The id of that strip.
+    grip_id: Rc<Cell<Option<Id>>>,
     /// The height of a minimized group (`DockSizes::strip`).
     strip: Rc<Cell<f32>>,
 }
@@ -682,25 +684,28 @@ fn rail_dock(layout: Layout<usize>, compact: bool, rows: Option<f32>, config: Do
         shown: Rc::clone(&shown),
     };
     let (band, grip) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
-    let strip = Rc::new(Cell::new(0.0));
+    let (strip, grip_id) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
     let (edited, chrome, bar, low) = (Rc::clone(&workspace), Rc::clone(&band), Rc::clone(&grip), Rc::clone(&strip));
+    let bar_id = Rc::clone(&grip_id);
     let mut fixture = Fixture::new(move |ui| {
         chrome.set(DockSizes::of_scope(ui).window_chrome_ruled(true, false));
         low.set(DockSizes::of_scope(ui).strip);
         let mut shown = edited.borrow().clone();
         let output = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).show(ui);
-        bar.set(output.sources.iter().find(|source| matches!(source.kind, SourceKind::GroupBar(RAIL))).map(|source| source.rect));
+        let source = output.sources.iter().find(|source| matches!(source.kind, SourceKind::GroupBar(RAIL)));
+        bar.set(source.map(|source| source.rect));
+        bar_id.set(source.map(|source| source.id));
         *edited.borrow_mut() = shown;
     });
     fixture.room(Vec2::new(600.0, 900.0));
     fixture.settle();
-    (fixture, RailWindow { workspace, measured, shown, band, grip, strip })
+    (fixture, RailWindow { workspace, measured, shown, band, grip, grip_id, strip })
 }
 
 /// While its group is minimized, a rail that the host draws shows its grip alone, as tall as the tab strip of any other
 /// minimized group: in an ordinary and in a compact floating window, which are then that much lower, and in a docked
-/// column. A double click on that grip, or Enter or Space on it, opens the group, and the rail shows where it did. On the grip of an open rail a
-/// double click changes nothing.
+/// column. A double click on that grip, or Enter or Space on it, opens the group, and the rail shows where it did. On the
+/// grip of an open rail a double click changes nothing.
 #[trial]
 fn a_minimized_rail_the_host_draws_shows_its_grip_alone() {
     let floating = |steps: u16| {
@@ -742,20 +747,13 @@ fn a_minimized_rail_the_host_draws_shows_its_grip_alone() {
         for key in [Key::Enter, Key::Space] {
             dock.set_minimized(true);
             fixture.settle();
-            let shut = dock.grip.get().unwrap_or_else(|| panic!("{case}: the minimized rail shows its grip"));
-            let on_grip = |fixture: &Fixture| {
-                let stop = fixture.focused().and_then(|id| fixture.node_of(id));
-                stop.is_some_and(|stop| (stop.rect.center() - shut.center()).length() <= 0.5)
-            };
-            let mut stops = Vec::new();
+            let on_grip = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(id, _)| Some(id) == dock.grip_id.get());
             for _ in 0..16 {
                 if !on_grip(&fixture) {
                     fixture.key(Key::Tab, Modifiers::NONE).settle();
-                    let rect = fixture.focused().and_then(|id| fixture.node_of(id)).map(|stop| stop.rect);
-                    stops.push((fixture.focused_stop(), rect));
                 }
             }
-            assert!(on_grip(&fixture), "{case}, {key:?}: Tab reaches the grip at {shut:?}: {stops:?}");
+            assert!(on_grip(&fixture), "{case}, {key:?}: Tab reaches the grip");
             fixture.key(key, Modifiers::NONE).settle();
             assert!(!dock.minimized(), "{case}: {key:?} on the grip opens the group");
         }

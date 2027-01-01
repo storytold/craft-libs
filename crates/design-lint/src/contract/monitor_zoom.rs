@@ -70,7 +70,7 @@ impl Lookups<'_, '_> {
     }
 
     /// Runs `walk` in the module or the block that holds `items`, with the names that its `use` items bring in.
-    fn in_scope<'i>(&mut self, module: bool, items: &mut dyn Iterator<Item = &'i Item>, walk: impl FnOnce(&mut Self)) {
+    fn in_scope(&mut self, module: bool, items: &mut dyn Iterator<Item = &Item>, walk: impl FnOnce(&mut Self)) {
         let mut found = Vec::new();
         for item in items {
             if let Item::Use(import) = item
@@ -137,6 +137,7 @@ impl<'ast> Visit<'ast> for Words {
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         self.zoom |= names_zoom(call.tokens.clone());
+        visit::visit_macro(self, call);
     }
 }
 
