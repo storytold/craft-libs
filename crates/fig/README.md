@@ -37,10 +37,9 @@ Written files were checked by opening them in other software. Moved here from
 
 ```rust
 let archive = craft_fig::Archive::open(&bytes)?;             // a zip or a bare canvas
-let packed = archive.canvas.len();
-let (schema, message) = craft_fig::decode_canvas(&archive.canvas)?;
-let root = schema.find("Message").ok_or("no Message definition")?;
-let msg = schema.decode_message_within(root, &message, craft_fig::value_budget(packed))?;
+let packed = archive.canvas.len().min(bytes.len());          // the canvas may inflate from a small zip
+let (schema, message) = craft_fig::decode_canvas_within(&archive.canvas, craft_fig::message_limit(packed))?;
+let msg = craft_fig::decode_without_unread_fields(&schema, &message, craft_fig::value_budget(packed))?;
 let embedded = craft_fig::embedded_copies(&msg, craft_fig::Limits::default().max_image);
 let image = archive.image("0a1b…").or_else(|| embedded.get("0a1b…").map(|b| b.to_vec()));
 let network = craft_fig::network::decode(blob_bytes);        // Option<Network>
@@ -63,7 +62,8 @@ Input is hostile. Nothing panics; every limit has a test.
 | Limit | Value |
 |---|---|
 | `canvas.fig` read or written (`MAX_CANVAS`) | 256 MiB |
-| A decompressed chunk (`MAX_CHUNK`) | 512 MiB |
+| The decompressed message chunk (`decode_canvas`) | 512 MiB (`MAX_CHUNK`) |
+| The same, for a caller that passes `message_limit` to `decode_canvas_within` | 64 times what the file takes, at least 512 MiB, at most 2 GiB (`MAX_MESSAGE`; 512 MiB on 32-bit targets) |
 | The decompressed schema chunk (`MAX_SCHEMA`) | 16 MiB |
 | Chunks read (`MAX_CHUNKS`) | 16 |
 | `meta.json` | 1 MiB |

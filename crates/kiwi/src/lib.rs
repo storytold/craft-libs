@@ -17,6 +17,9 @@ pub const MAX_DEPTH: usize = 64;
 /// and field counts). A caller that knows how large its input is passes its own budget to
 /// [`Schema::decode_message_within`].
 pub const DEFAULT_MAX_VALUES: usize = 20_000_000;
+/// What [`KiwiError`] says when a message holds more values than its budget: the message may be
+/// sound, and decode within a larger one.
+pub const TOO_MANY_VALUES: &str = "message: too many values";
 /// Most definitions in a schema, and fields in one definition.
 pub const MAX_DEFS: usize = 10_000;
 pub const MAX_FIELDS: usize = 10_000;
@@ -404,7 +407,7 @@ struct Decoder<'s, 'b> {
 
 impl<'s> Decoder<'s, '_> {
     fn spend(&mut self, n: usize) -> Result<(), KiwiError> {
-        self.budget = self.budget.checked_sub(n).ok_or_else(|| KiwiError("message: too many values".into()))?;
+        self.budget = self.budget.checked_sub(n).ok_or_else(|| KiwiError(TOO_MANY_VALUES.into()))?;
         Ok(())
     }
 
