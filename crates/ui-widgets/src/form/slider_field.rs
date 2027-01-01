@@ -222,6 +222,10 @@ pub struct SliderField<'a> {
     /// is 17, not 10. Off by default. The slider's own keys are unchanged.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// A percent field with a `number_codec` still lays its number out against its sign
+    /// ([`NumberField::percent_layout`]), as one without a codec does. Off by default.
+    #[prop(flag)]
+    percent_layout: bool,
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
@@ -330,6 +334,11 @@ pub struct SliderField<'a> {
     /// 1.5 leaves 15. Pasted text keeps its separator.
     #[prop(flag)]
     refuse_typed_decimal: bool,
+    /// A typed letter, `x` and `X` included, never reaches the number field's text
+    /// ([`NumberField::refuse_every_typed_letter`]). Digits, signs, operators and both of "." and "," still type, and
+    /// pasted text is unchanged.
+    #[prop(flag)]
+    refuse_every_typed_letter: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -431,6 +440,7 @@ impl<'a> SliderField<'a> {
             commit_typed: false,
             whole_steps: false,
             step_keeps_decimals: false,
+            percent_layout: false,
             round_trip_f32: false,
             wraps: false,
             field_decimals: FieldDecimals::Look,
@@ -459,6 +469,7 @@ impl<'a> SliderField<'a> {
             explicit_plus: false,
             whole_only: false,
             refuse_typed_decimal: false,
+            refuse_every_typed_letter: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -555,6 +566,7 @@ impl<'a> SliderField<'a> {
             commit_typed: self.commit_typed,
             whole_steps: self.whole_steps,
             step_keeps_decimals: self.step_keeps_decimals,
+            percent_layout: self.percent_layout,
             round_trip_f32: self.round_trip_f32,
             wraps: self.wraps,
             field_decimals: self.field_decimals,
@@ -580,6 +592,7 @@ impl<'a> SliderField<'a> {
             explicit_plus: self.explicit_plus,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_every_typed_letter: self.refuse_every_typed_letter,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -613,6 +626,7 @@ struct Look {
     commit_typed: bool,
     whole_steps: bool,
     step_keeps_decimals: bool,
+    percent_layout: bool,
     round_trip_f32: bool,
     wraps: bool,
     field_decimals: FieldDecimals,
@@ -639,6 +653,7 @@ struct Look {
     explicit_plus: bool,
     whole_only: bool,
     refuse_typed_decimal: bool,
+    refuse_every_typed_letter: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -843,10 +858,12 @@ impl Look {
         let field = if let OffsetPrecision::Stored(places) = self.offset_precision { field.stored_offsets(places) } else { field };
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.step_keeps_decimals { field.step_keeps_decimals() } else { field };
+        let field = if self.percent_layout { field.percent_layout() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.whole_only { field.whole_only(true) } else { field };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
+        let field = if self.refuse_every_typed_letter { field.refuse_every_typed_letter(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);
