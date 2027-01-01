@@ -592,21 +592,7 @@ fn parse_indirect_with(
     if let Object::Dict(dict) = &obj
         && lx.eat_keyword(b"stream")
     {
-        // The keyword is followed by CRLF or LF (a lone CR is tolerated). Microsoft Reporting
-        // Services writes a space first (`stream \r\n`); spaces and tabs count only when a line
-        // break follows, so they are never taken from the data.
-        let mut eol = lx.pos;
-        while matches!(data.get(eol), Some(b' ' | b'\t')) {
-            eol += 1;
-        }
-        if matches!(data.get(eol), Some(b'\r' | b'\n')) {
-            lx.pos = eol;
-        }
-        match (data.get(lx.pos), data.get(lx.pos + 1)) {
-            (Some(b'\r'), Some(b'\n')) => lx.pos += 2,
-            (Some(b'\n'), _) | (Some(b'\r'), _) => lx.pos += 1,
-            _ => {}
-        }
+        skip_stream_line_end(lx);
         let start = lx.pos;
         let declared = match dict.get(b"Length") {
             Some(Object::Int(n)) => Some(*n),
@@ -648,6 +634,26 @@ fn parse_indirect_with(
         return Ok((id, Object::Stream(Stream { dict, raw })));
     }
     Ok((id, obj))
+}
+
+/// Moves past the line end after the keyword `stream`.
+///
+/// The keyword is followed by CRLF or LF (a lone CR is tolerated). Microsoft Reporting
+/// Services writes a space first (`stream \r\n`); spaces and tabs count only when a line
+/// break follows, so they are never taken from the data.
+fn skip_stream_line_end(lx: &mut Lexer) {
+    let mut eol = lx.pos;
+    while matches!(lx.data.get(eol), Some(b' ' | b'\t')) {
+        eol += 1;
+    }
+    if matches!(lx.data.get(eol), Some(b'\r' | b'\n')) {
+        lx.pos = eol;
+    }
+    match (lx.data.get(lx.pos), lx.data.get(lx.pos + 1)) {
+        (Some(b'\r'), Some(b'\n')) => lx.pos += 2,
+        (Some(b'\n'), _) | (Some(b'\r'), _) => lx.pos += 1,
+        _ => {}
+    }
 }
 
 /// Whether `rest`, what follows a stream's /Length bytes with white space skipped, is where the
