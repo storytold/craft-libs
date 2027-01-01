@@ -6774,8 +6774,9 @@ fn a_whole_f32_field_holds_back_and_cuts_a_fraction_smaller_than_f32_precision()
         });
         fixture.host(region_host("en-US")).settle();
         let field = fixture.by_label("Whole").expect("the whole-number field");
-        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("49.99999999").settle();
-        assert_ne!(value.get(), Some(50.0), "the draft is not applied while it is typed, invalid {invalid}");
+        // Pasted in one frame, so no whole number of the draft applies on the way.
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).frame(vec![Event::Paste("49.99999999".into())]).settle();
+        assert_eq!(value.get(), Some(25.0), "the draft waits for the commit, invalid {invalid}");
         fixture.key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(value.get(), Some(committed), "the commit, invalid {invalid}");
     }
