@@ -161,14 +161,18 @@ fn without_isolates(text: &str) -> Cow<'_, str> {
     if text.contains(|c| matches!(c, '\u{2066}'..='\u{2069}')) { Cow::Owned(strip_isolates(text)) } else { Cow::Borrowed(text) }
 }
 
-/// Whether `name` and `text` read the same: a line break reads as a space, and isolate marks say nothing.
+/// `text` as it is read: a line break reads as a space, and isolate marks say nothing.
+fn read(text: &str) -> String {
+    one_line(without_isolates(text).into_owned())
+}
+
+/// Whether `name` and `text` read the same.
 fn reads_as(name: &str, text: &str) -> bool {
-    let read = |part: &str| one_line(without_isolates(part).into_owned());
     read(name) == read(text)
 }
 
-/// Whether the name of the node `id`, as written so far in this pass, already reads as `tip`: a tooltip of that text
-/// would only say the name again, so it does not describe the node.
+/// Whether the name of the node `id`, as written now, already reads as `tip`: a tooltip of that text would only say
+/// the name again, so it does not describe the node. Asked at the end of the pass, the name is the final one.
 pub(crate) fn named_as(ctx: &Context, id: Id, tip: &str) -> bool {
     adapter::written_name(ctx, id).is_some_and(|name| reads_as(&name, tip))
 }
@@ -336,14 +340,14 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || !is_name(*tip)))
-        .or(own.field_tooltip.filter(|tip| !own.display && !is_name(*tip)));
+        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || !is_name(tip)))
+        .or(own.field_tooltip.filter(|tip| !own.display && !is_name(tip)));
     // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
     // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
     // shows it (`contract::tooltip`).
     let cut = own.elided.map(str::trim).filter(|cut| !cut.is_empty()).filter(|cut| {
-        let plain = without_isolates(cut);
-        ![name.text.as_deref(), described].into_iter().flatten().any(|read| without_isolates(read).contains(&*plain))
+        let plain = read(cut);
+        ![name.text.as_deref(), described].into_iter().flatten().any(|text| read(text).contains(&plain))
     });
     let description = match (described, cut) {
         // A description that ends its own sentence is not given a second full stop.
