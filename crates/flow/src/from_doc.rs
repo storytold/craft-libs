@@ -13,8 +13,11 @@ use craft_wordmodel::resolve::ResolvedPara;
 struct DrawingLinks {
     bytes: usize,
     /// The comment ids a `CommentStart` the conversion emits ranges, once scanned under a given
-    /// `notes` setting (see `written_with_a_ranged_ancestor`).
+    /// scan-notes setting (see `written_with_a_ranged_ancestor`).
     comment_starts: Option<(bool, std::collections::BTreeSet<u32>)>,
+    /// Inside a note story's conversion: notes convert with `notes: false` (a note holds no
+    /// notes), yet their footnote/endnote starts are emitted there, so the scan includes them.
+    in_note: bool,
 }
 
 impl DrawingLinks {
@@ -440,9 +443,10 @@ fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &
 
 /// Whether comment `id` - a reply Word ranged inside its thread - is written with the thread at a
 /// ranged ancestor: some ancestor above it in `doc.comments` has a `CommentStart` this conversion
-/// emits (in the body, or in a footnote/endnote when `opts.notes` keeps them), so the thread is
-/// emitted there whenever that start comes and this reply's own marks would write it again. The
-/// ranged ids are scanned once per conversion and cached on `links` under the `notes` setting:
+/// emits (in the body, in a footnote/endnote when `opts.notes` keeps them, or in any footnote/
+/// endnote while converting inside a note story, whose own conversion runs with `notes: false`), so
+/// the thread is emitted there whenever that start comes and this reply's own marks would write it
+/// again. The ranged ids are scanned once per conversion and cached on `links` under that setting:
 /// starts in deleted (or hidden, unkept) runs do not count, as the conversion leaves those objects
 /// out, and neither do starts in header, footer, comment or text-box stories, which no conversion
 /// here emits with comments. The full ancestor chain is walked first: a cycle anywhere in it keeps
@@ -452,7 +456,8 @@ fn written_with_a_ranged_ancestor(doc: &Document, id: u32, opts: FlowOpts, links
     if doc.comments.get(&id).and_then(|c| c.parent).is_none() {
         return false;
     }
-    if links.comment_starts.as_ref().map(|(notes, _)| *notes) != Some(opts.notes) {
+    let scan_notes = opts.notes || links.in_note;
+    if links.comment_starts.as_ref().map(|(notes, _)| *notes) != Some(scan_notes) {
         let mut starts = std::collections::BTreeSet::new();
         let mut scan = |blocks: &Blocks| {
             for block in blocks.iter() {
@@ -480,14 +485,14 @@ fn written_with_a_ranged_ancestor(doc: &Document, id: u32, opts: FlowOpts, links
             }
         };
         scan(&doc.body);
-        if opts.notes {
+        if scan_notes {
             for part in doc.parts.values() {
                 if matches!(part.kind, craft_wordmodel::PartKind::Footnote | craft_wordmodel::PartKind::Endnote) {
                     scan(&part.blocks);
                 }
             }
         }
-        links.comment_starts = Some((opts.notes, starts));
+        links.comment_starts = Some((scan_notes, starts));
     }
     let Some((_, ranged)) = &links.comment_starts else { return false };
     let mut seen = std::collections::BTreeSet::from([id]);
@@ -510,7 +515,9 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links
         InlineObject::NoteRef { kind, id, custom } if opts.notes => {
             // The note's content without its own mark (a note holds no notes).
             let story = doc.parts.get(id).map(|part| &part.blocks);
+            let was_in_note = std::mem::replace(&mut links.in_note, true);
             let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, ..opts }, links)).unwrap_or_default();
+            links.in_note = was_in_note;
             // The space after the mark is the mark's (see `to_doc`'s `note`); a tab or more
             // spaces there are the note's own.
             if let Some(FBlock::Para(first)) = blocks.first_mut() {
@@ -1400,7 +1407,17 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, before: ListTexts
         }
         let (kind, info) = para_kind(doc, p);
         let rp = doc.styles.resolve_para(&p.props);
-        let mut splits = || p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, links).len() > 1;
+        let mut splits = || {
+            if !p.text.contains(PAGE_BREAK) {
+                return false;
+            }
+            // The probe's output is discarded: do not charge its drawing links against the
+            // conversion's budget (the scanned comment starts it caches stay - same document).
+            let bytes = links.bytes;
+            let split = flow_paras_in(doc, p, opts, links).len() > 1;
+            links.bytes = bytes;
+            split
+        };
         let Some((l, text)) = numbered_text(doc, p, &rp) else {
             let item = p.props.list_item.filter(|l| *l >= level && at.holds(*l, rp.indent_left));
             let Some(l) = item.filter(|_| continues_item(&kind) || joined_whole(bl, k, opts, splits)) else { return none(k) };
@@ -2048,8 +2065,12 @@ mod comment_tests {
                     FBlock::Para(p) => {
                         for i in &p.inlines {
                             match i {
-                                Inline::Comment { id, .. } => comments.push(*id),
+                                Inline::Comment { id, comment } => {
+                                    comments.push(*id);
+                                    walk(&comment.blocks, comments, ends);
+                                }
                                 Inline::CommentEnd(id) => ends.push(*id),
+                                Inline::Note { blocks, .. } => walk(blocks, comments, ends),
                                 _ => {}
                             }
                         }
@@ -2220,6 +2241,26 @@ mod comment_tests {
         // A comment that is its own parent keeps its marks.
         let self_parent = doc(&[(1, Some(1))], &[Obj::Start(1), Obj::Text("hello"), Obj::End(1)]);
         assert_eq!(converted(&self_parent), (vec![1], vec![1]));
+    }
+
+    #[test]
+    fn a_ranged_reply_inside_a_footnote_is_written_once_with_its_thread() {
+        // The comment and its ranged reply both live in the footnote story; the note converts
+        // with `notes: false`, which must not blind the scan to that story's starts.
+        let mut d = doc(&[(0, None), (1, Some(0))], &[]);
+        d.parts.insert(
+            200,
+            Part {
+                kind: PartKind::Footnote,
+                blocks: vec![Arc::new(Block::Para(para(&[Obj::Start(0), Obj::Start(1), Obj::Text("hello"), Obj::End(0), Obj::End(1)])))],
+                ..Default::default()
+            },
+        );
+        let mut body = Paragraph::new();
+        body.push_object(InlineObject::NoteRef { kind: craft_wordmodel::para::NoteKind::Footnote, id: 200, custom: "1".into() }, &Default::default());
+        d.body = vec![Arc::new(Block::Para(body))];
+        let flow = from_doc_with(&d, FlowOpts { comments: true, notes: true, ..Default::default() });
+        assert_eq!(marks(&flow), (vec![0, 1], vec![0]));
     }
 }
 
