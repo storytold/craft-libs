@@ -1,13 +1,20 @@
 //! A link opens its URL in the same tab on a plain click and in a new tab on a click with a modifier held, as a
 //! middle click does.
 
-use craft_ui::buttons::Link;
-use craft_ui::contract::{PopupKind, Props as _, Role, Show as _};
+use craft_behavior::ColumnKey;
+use craft_theme::variant::Tone;
+use craft_theme::{Contrast, Mode};
+use craft_ui::buttons::{Link, LinkLook};
+use craft_ui::contract::{Entry, LinkLabelLook, PopupKind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft_ui::display::{Shade, Text};
-use craft_ui::testing::focus::{AccessActionKind, egui_focused, key_release};
+use craft_ui::layout_components::Stack;
+use craft_ui::list::{CellStatus, ListRow};
+use craft_ui::menu::{Menu, MenuRow, menu_rows};
+use craft_ui::notices::{Notice, NoticeAction};
+use craft_ui::testing::focus::{AccessActionKind, egui_focused, focus_visible, key_release};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Frames, Target, input, pointer, trial};
-use egui::{Key, Modifiers, Rect, pos2, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -39,7 +46,6 @@ const BEFORE: &str = "Open the panel and press ";
 const LABEL: &str = "Show where this tool is now";
 const AFTER: &str = " to find it again later on.";
 
-/// A paragraph with the link in it, `width` wide: 100 is narrow enough that the sentence and the link wrap.
 /// A link in the muted shade reads in the muted text's ink, not the accent: the status bar's language readout sat in
 /// the accent beside its muted slide counter.
 #[trial]
@@ -63,6 +69,210 @@ fn a_link_in_the_muted_shade_reads_as_muted_text() {
     assert_eq!(muted.color.off.rest, text.color.off.rest, "the muted link reads in the muted text's ink");
 }
 
+/// The underlined text in the galley containing `label` and where the next frame of `fixture` paints that galley.
+fn line_of(fixture: &mut Fixture, label: &str) -> (String, Pos2) {
+    let painted = fixture.frame_clipped_shapes().into_iter().find_map(|(_, shape)| match shape {
+        Shape::Text(text) if text.galley.text().contains(label) => {
+            let job = &text.galley.job;
+            let lined = job
+                .sections
+                .iter()
+                .filter(|section| section.format.underline.width > 0.0)
+                .map(|section| &job.text[section.byte_range.start.0..section.byte_range.end.0])
+                .collect();
+            Some((lined, text.pos))
+        }
+        _ => None,
+    });
+    painted.unwrap_or_else(|| panic!("the link {label} paints its text"))
+}
+
+/// An ordinary link under `LinkLook::Hovered` and a link labeling a control under `LinkLabelLook::Hovered` show
+/// their line only under the pointer or with the focus ring. Their text and bounds match the default look.
+#[trial]
+fn a_hovered_look_underlines_a_link_under_the_pointer_and_with_the_focus_ring() {
+    for as_label in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let link = Link::new(LABEL);
+            let link = if as_label { link.as_label() } else { link };
+            link.show(ui);
+        });
+        fixture.settle();
+        let (lined, at) = line_of(&mut fixture, LABEL);
+        let link = fixture.by_label(LABEL).expect("the link is in the access tree");
+        let bounds = link.rect;
+        assert_eq!(lined, LABEL, "the default look underlines the link at rest");
+
+        if as_label {
+            fixture.root_value(LinkLabelLook::Hovered);
+        } else {
+            fixture.root_value(LinkLook::Hovered);
+        }
+        fixture.settle();
+        let line = |fixture: &mut Fixture| {
+            let (lined, pos) = line_of(fixture, LABEL);
+            assert_eq!(pos, at, "the text stays put with or without its line");
+            lined
+        };
+        assert_eq!(line(&mut fixture), "", "at rest the link has no line");
+        assert_eq!(fixture.by_label(LABEL).map(|link| link.rect), Some(bounds), "the link keeps its bounds");
+
+        fixture.frame(vec![pointer::moved(bounds.center())]);
+        assert_eq!(line(&mut fixture), LABEL, "the line shows under the pointer");
+        fixture.frame(vec![pointer::gone()]);
+        assert_eq!(line(&mut fixture), "", "the line goes with the pointer");
+
+        fixture.press(&link);
+        assert_eq!(line(&mut fixture), LABEL, "the line shows while pressed under the pointer");
+        let outside = bounds.center_bottom() + vec2(0.0, 20.0);
+        fixture.frame(vec![pointer::moved(outside)]);
+        assert_eq!(line(&mut fixture), "", "the line goes when the pointer leaves while pressed");
+        fixture.release_at(outside);
+
+        fixture.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(line(&mut fixture), LABEL, "the line shows with the focus ring");
+    }
+}
+
+/// A link that another component paints for its own action follows `LinkLook::Hovered` as well: the action of a notice and
+/// that of a status in a row have their line only while the pointer is over them.
+#[trial]
+fn a_hovered_look_underlines_the_action_of_a_notice_and_of_a_row_under_the_pointer() {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const STATE: ColumnKey = ColumnKey::new("state");
+    const ROW: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(600.0, 30.0) };
+    let hosts: [fn(&mut egui::Ui); 2] = [
+        |ui| {
+            let _ = Notice::new(Tone::Info, "This document is secured.").action(NoticeAction::new(LABEL)).show(ui);
+        },
+        |ui| {
+            let (name, state) = ROW.split_left_right_at_fraction(0.3);
+            let status = CellStatus::new(Tone::Warn, "Late").action(LABEL);
+            let _ = ListRow::new("Page").cells(&[(NAME, name), (STATE, state)]).cell_status(STATE, status).show_at(ui, ROW);
+        },
+    ];
+    for show in hosts {
+        let mut fixture = Fixture::new(show);
+        fixture.room(vec2(600.0, 200.0)).root_value(LinkLook::Hovered).settle();
+        let action = fixture.by_label(LABEL).expect("the action is in the access tree").center();
+        assert_eq!(line_of(&mut fixture, LABEL).0, "", "at rest the action has no line");
+        fixture.frame(vec![pointer::moved(action)]);
+        assert_eq!(line_of(&mut fixture, LABEL).0, LABEL, "the line shows under the pointer");
+        fixture.frame(vec![pointer::gone()]);
+        assert_eq!(line_of(&mut fixture, LABEL).0, "", "and goes with it");
+    }
+}
+
+/// Under `LinkLook::Hovered` the popup a link opened does not keep the link's line once the pointer has left the link.
+#[trial]
+fn a_hovered_look_leaves_a_link_with_an_open_popup_its_look_at_rest() {
+    let mut fixture = Fixture::new(|ui| {
+        let link = Link::new(LABEL).show(ui);
+        let rows = [MenuRow::Entry(Entry::new(1_u8, "Reset"))];
+        Menu::new("Options").opened_by(&link, Trigger::Click).show(ui, |ui, _| menu_rows(ui, &rows));
+    });
+    fixture.root_value(LinkLook::Hovered).settle();
+    let link = fixture.by_label(LABEL).expect("the link is in the access tree");
+    fixture.click(&link);
+    assert_eq!(line_of(&mut fixture, LABEL).0, LABEL, "the line shows under the pointer that opened the menu");
+    fixture.frame(vec![pointer::gone()]);
+    assert_eq!(line_of(&mut fixture, LABEL).0, "", "and goes with the pointer");
+    assert!(fixture.by_label("Reset").is_some(), "the menu is still open");
+}
+
+/// A disabled link has no line under `LinkLook::Hovered`, at rest and under the pointer.
+#[trial]
+fn a_hovered_look_underlines_no_disabled_link() {
+    for contrast in [Contrast::Standard, Contrast::High] {
+        let mut fixture = Fixture::new(|ui| {
+            Link::new(LABEL).enabled(false).show(ui);
+        });
+        fixture.theme(Mode::Dark, contrast).root_value(LinkLook::Hovered).settle();
+        assert_eq!(line_of(&mut fixture, LABEL).0, "", "{contrast:?}: at rest");
+        let link = fixture.by_label(LABEL).expect("the link is in the access tree").center();
+        fixture.frame(vec![pointer::moved(link)]);
+        assert_eq!(line_of(&mut fixture, LABEL).0, "", "{contrast:?}: under the pointer");
+    }
+}
+
+/// A disabled link that can explain why it is unavailable takes visible keyboard focus and stays unlined.
+#[trial]
+fn a_hovered_look_leaves_a_keyboard_focused_disabled_link_unlined() {
+    let mut fixture = Fixture::new(|ui| {
+        let tip = TooltipSpec::new("Show the tool").disabled_text("Select a tool first");
+        Link::new(LABEL).enabled(false).tooltip(tip).show(ui);
+    });
+    fixture.theme(Mode::Dark, Contrast::Standard).root_value(LinkLook::Hovered).settle();
+    let link = fixture.by_label(LABEL).expect("the link is in the access tree");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let focused = fixture.focused().expect("Tab gives keyboard focus");
+    assert_eq!(fixture.node_of(focused).map(|target| target.node), Some(link.node), "Tab focuses the disabled link");
+    assert!(focus_visible(fixture.ctx(), focused), "keyboard focus is visible");
+    assert_eq!(line_of(&mut fixture, LABEL).0, "", "the disabled link stays unlined with visible focus");
+}
+
+/// Under the hovered look, links keep their line at rest in a sentence and on the inverse surface.
+/// The line covers only the link's own words. At high contrast it appears only on enabled links.
+#[trial]
+fn a_hovered_look_keeps_the_line_in_a_sentence_on_the_inverse_surface_and_at_high_contrast() {
+    /// Where a link stands, whether it keeps its line there at standard contrast, and what makes it.
+    type Place = (&'static str, bool, fn() -> Link);
+    let links: [Place; 3] = [
+        ("alone", false, || Link::new(LABEL)),
+        ("in a sentence", true, || Link::new(LABEL).in_sentence(BEFORE, AFTER)),
+        ("on the inverse surface", true, || Link::new(LABEL).on_inverse()),
+    ];
+    for (place, keeps, link) in links {
+        for (as_label, enabled) in [(false, true), (false, false), (true, true), (true, false)] {
+            let mut fixture = Fixture::new(move |ui| {
+                let link = if as_label { link().as_label() } else { link() };
+                link.enabled(enabled).show(ui);
+            });
+            fixture.root_value(LinkLook::Hovered).root_value(LinkLabelLook::Hovered);
+            for (contrast, lined) in [(Contrast::Standard, keeps), (Contrast::High, enabled)] {
+                fixture.theme(Mode::Dark, contrast).settle();
+                let case = format!("{place}, {contrast:?}, as a label: {as_label}, enabled: {enabled}");
+                assert_eq!(line_of(&mut fixture, LABEL).0, if lined { LABEL } else { "" }, "{case}");
+            }
+        }
+    }
+}
+
+/// A link that labels a control follows the app's `LinkLabelLook`, and every other link its `LinkLook`.
+#[trial]
+fn a_link_that_labels_a_control_follows_the_label_look() {
+    const OPTIONS: &str = "Stroke:";
+    let lines = |labels: LinkLabelLook, links: LinkLook| {
+        let mut fixture = Fixture::new(|ui| {
+            Stack::new().show(ui, |ui, _| {
+                Link::new(OPTIONS).as_label().show(ui);
+                Link::new(LABEL).show(ui);
+            });
+        });
+        fixture.root_value(labels).root_value(links).settle();
+        [OPTIONS, LABEL].map(|label| !line_of(&mut fixture, label).0.is_empty())
+    };
+    let (underlined, hovered) = (LinkLabelLook::Underlined, LinkLabelLook::Hovered);
+    assert_eq!(lines(underlined, LinkLook::Underlined), [true, true], "by default both have their line at rest");
+    assert_eq!(lines(hovered, LinkLook::Underlined), [false, true], "the label look leaves the other link its line");
+    assert_eq!(lines(underlined, LinkLook::Hovered), [true, false], "the link look leaves the label its line");
+    assert_eq!(lines(LinkLabelLook::Underlined, LinkLook::Plain), [true, false], "and so does the plain one");
+}
+
+/// A plain look leaves the underline of an enabled link on the inverse surface or in a sentence.
+#[trial]
+fn a_plain_look_keeps_the_line_in_a_sentence_and_on_the_inverse_surface() {
+    let cases: [fn(Link) -> Link; 2] = [Link::on_inverse, |link| link.in_sentence(BEFORE, AFTER)];
+    for link in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            link(Link::new(LABEL)).show(ui);
+        });
+        fixture.root_value(LinkLook::Plain).settle();
+        assert_eq!(line_of(&mut fixture, LABEL).0, LABEL, "the link keeps its underline");
+    }
+}
+
+/// A paragraph with the link in it, `width` wide: 100 is narrow enough that the sentence and the link wrap.
 fn sentence(frames: &mut Frames, width: f32) -> (Rect, impl FnMut(&mut egui::Ui) + use<>) {
     let shown = std::rc::Rc::new(Cell::new(Rect::NOTHING));
     let seen = shown.clone();
