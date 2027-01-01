@@ -337,7 +337,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   preset and Warnings, with their lines under them and an empty line between two groups. Before, the text listed only the
   differences and the warnings, and was empty without any.
 - The Summary lists Write long pages in points and custom flattener options among the differences. While the chosen
-  preset is not listed, it compares with the app's default preset and names it.
+  preset is not listed, it compares with the app's default preset, and "Every option matches" names that one.
 - The Summary lists the flattener preset under Advanced, in the words of its list. Two names of one built-in flattener
   preset (`""`, `"high"` and `"High Resolution"`) are no difference, there and in the preset list's "(modified)".
 - Automation can turn the link between the bleed sides off (`bleedLinked`). A write to `bleed`, a preset and Reset turn it

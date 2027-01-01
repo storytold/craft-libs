@@ -274,8 +274,9 @@ pub struct PdfExportOutput {
     pub presets: Vec<PdfPresetEvent>,
     /// Custom… beside the flattener select was pressed this pass.
     pub custom_flattener: bool,
-    /// Reset, a preset or a flattener preset was picked this pass while `custom_flattener` was on. The settings'
-    /// flattener preset takes the place of the custom options: the app drops them and turns `custom_flattener` off.
+    /// Reset, a preset or a flattener preset was picked this pass while `custom_flattener` was on, and the binding's check
+    /// did not refuse its settings. The settings' flattener preset takes the place of the custom options: the app drops
+    /// them and turns `custom_flattener` off.
     pub custom_flattener_replaced: bool,
     /// Save Summary… above the Summary groups was pressed this pass, with the summary text.
     pub save_summary: Option<String>,
@@ -852,7 +853,7 @@ impl<'a> PdfExportDialog<'a> {
             settings: shown.value,
             presets: events,
             custom_flattener: presses.custom,
-            custom_flattener_replaced: custom_flattener && (restored || presses.flattener_preset),
+            custom_flattener_replaced: custom_flattener && (restored || (presses.flattener_preset && !shown.values_refused)),
             save_summary: summary,
             draft: (draft != drafted).then_some(draft),
             held,

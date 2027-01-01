@@ -256,6 +256,34 @@ fn a_refused_pdf_reset_keeps_the_custom_flattener_and_bleed_link() {
     assert!(disabled, "Alt's Reset is disabled for the refused preset");
 }
 
+/// A preset picked in a dialog without a host replaces the custom flattener options when the settings take it. When their
+/// check refuses it, the options stay.
+#[trial]
+fn a_refused_preset_keeps_the_custom_flattener_options() {
+    let words = PdfExportWords::default();
+    for taken in [true, false] {
+        let presets = [mine()];
+        let state = Rc::new(RefCell::new((PdfSettings::default(), false)));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (settings, replaced) = &mut *shown.borrow_mut();
+            let bind = Bind::bound(settings).check_with(taken, |taken, settings| {
+                if settings.marks.trim && !*taken { Validity::Refuse(Message::new("Trim marks are unavailable")) } else { Validity::Ok }
+            });
+            let output = PdfExportDialog::new("VectorCraft", bind).saved_presets(&presets).custom_flattener(true).show(ui);
+            *replaced |= output.custom_flattener_replaced;
+        });
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        for name in [words.preset.as_str(), "Mine"] {
+            let target = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown: {:?}", fixture.texts()));
+            fixture.click(&target).settle();
+        }
+        let (settings, replaced) = &*state.borrow();
+        assert_eq!((settings.marks.trim, *replaced), (taken, taken), "the settings take the preset: {taken}");
+    }
+}
+
 /// The link between the bleed sides is on when they are equal and off when they differ, after a write to the bleed, a
 /// preset and Reset, and automation can turn it on and off. A size typed for the top then sets every side or the top.
 #[trial]

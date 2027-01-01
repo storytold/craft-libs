@@ -183,6 +183,8 @@ pub struct FormOutput<V> {
     /// Reset was picked in it: a bind that does not write through applies it. After Reset it is the value the bind's check
     /// accepted (its `Fix` in place of the reset value); a reset the check refuses reports none.
     pub value: Option<V>,
+    /// The bind's check refuses the values that the body left in this pass: a bind that writes through keeps its own.
+    pub(super) values_refused: bool,
     /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
     pub(super) ok_refused: bool,
     /// What the body asked of the host in this pass.
@@ -768,7 +770,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         let work = RefCell::new(None::<V>);
         let requests = RefCell::new(HostRequests::new());
         let accepts = Cell::new(ok_enabled);
-        let body_pick = Cell::new(false);
+        let (body_pick, values_refused) = (Cell::new(false), Cell::new(false));
         let shown = dialog.show(ui, |ui, cx| {
             // A measuring run sees no answers and no opening pass: the real run that follows still has both. The dialog
             // measures its body in a run of its own too (a re-layout under a child dialog), inside a real run of the form.
@@ -852,6 +854,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             };
             ResetFooter::report_reset(cx, changed_since_open, resets, can_accept);
             if values != before || first {
+                values_refused.set(checked_value(&mut held, values.clone()).is_none());
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
                 *changed.borrow_mut() = Some(values.clone());
             }
@@ -909,6 +912,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             response,
             closed,
             picked,
+            values_refused: values_refused.get(),
             ok_refused,
             accepted,
             value: restored.take().or(changed.take()),
