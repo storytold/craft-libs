@@ -586,7 +586,7 @@ fn read_presentation_settings(imp: &mut Imp, p: &mut Presentation, pres_part: &P
     }
     p.first_slide_number = pres_el.attr_local("firstSlideNum").and_then(value::to_u32_lossy).unwrap_or(1).min(9999);
     p.save_subset_fonts = pres_el.attr_local("saveSubsetFonts").and_then(value::to_bool).unwrap_or(false);
-    p.settings = SETTINGS.iter().filter_map(|k| Some((k.to_string(), pres_el.attr_local(k)?.to_string()))).collect();
+    p.settings = SETTINGS.iter().filter_map(|k| Some((k.to_string(), pres_el.attr(k)?.to_string()))).collect();
     if let Some(dts) = pres_el.child(Local("defaultTextStyle")) {
         p.default_text_style = dml::list_style(&mut Src(imp, pres_part), dts);
     }

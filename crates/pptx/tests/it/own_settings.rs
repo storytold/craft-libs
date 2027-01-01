@@ -29,3 +29,11 @@ fn the_settings_of_the_presentation_stay() {
     let xml = part(&out, name);
     assert!(xml.contains(r#"autoCompressPictures="0""#) && xml.contains(r#"removePersonalInfoOnSave="1""#), "{xml}");
 }
+
+/// An attribute of an extension is not a setting, though its name without the prefix is that of one.
+#[test]
+fn an_extension_attribute_is_not_a_setting() {
+    let name = "ppt/presentation.xml";
+    let p = import(&changed(&[(name, "<p:presentation ", r#"<p:presentation xmlns:x="urn:x" x:rtl="1" "#)]));
+    assert!(p.settings.is_empty(), "{:?}", p.settings);
+}
