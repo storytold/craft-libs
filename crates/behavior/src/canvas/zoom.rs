@@ -199,6 +199,12 @@ impl ZoomScheme {
     /// Zoom In (`dir` > 0) or Zoom Out (`dir` < 0) from `device`: the next rung past it (a zoom within 0.1 % of a rung
     /// counts as on it), within the document's range.
     pub fn step(&self, device: f64, dir: i32, size: Size) -> f64 {
+        let device = match self.widening {
+            Some(widening) if dir < 0 && device <= widening.kept * self.hundred * (1.0 + KEPT_TOLERANCE) => {
+                device.min(widening.was_max * self.hundred)
+            }
+            _ => device,
+        };
         self.step_in_range(device, dir, self.min(size)..=self.max_device())
     }
 
@@ -224,7 +230,7 @@ impl ZoomScheme {
     /// The step of a [`widened`](Self::widened) scheme from `z` within its range's greatest `hi`.
     fn step_widened(&self, widening: &Widening, z: f64, dir: i32, hi: f64) -> f64 {
         let hundred = self.hundred;
-        let (kept, was_max) = (widening.kept * hundred, widening.was_max * hundred);
+        let kept = widening.kept * hundred;
         let own = || self.rungs.iter().map(|rung| rung * hundred);
         let last = own().next_back().unwrap_or(0.0);
         let above = || WIDENED_RUNGS.iter().map(|rung| rung * hundred).filter(move |rung| *rung > last);
@@ -234,8 +240,7 @@ impl ZoomScheme {
         } else if dir > 0 {
             own().chain(above()).find(|s| *s > z * RUNG_TOLERANCE_UP).unwrap_or(hi)
         } else if is_within {
-            let from = z.min(was_max);
-            own().rev().find(|s| *s < from * RUNG_TOLERANCE_DOWN).unwrap_or(from)
+            own().rev().find(|s| *s < z * RUNG_TOLERANCE_DOWN).unwrap_or(z)
         } else {
             own().chain(above()).chain(std::iter::once(kept)).filter(|s| *s < z * RUNG_TOLERANCE_DOWN).reduce(f64::max).unwrap_or(z)
         }

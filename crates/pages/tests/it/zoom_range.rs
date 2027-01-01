@@ -347,3 +347,30 @@ fn a_zoom_written_to_a_view_that_has_not_opted_in_stays_within_6400_percent() {
         assert!(near(zoom, written), "{written} shows {zoom}");
     }
 }
+
+#[trial]
+fn hidden_white_space_clips_the_bodies_at_the_scale_the_pages_are_placed_at() {
+    let bodies = [(0.0, 4.5); 3];
+    for (deep, zoom) in [(true, 128.0), (false, 32.0)] {
+        let pages = Squares::new(3, 5.0);
+        let state = Rc::new(RefCell::new(PageViewState { fit: Fit::None, zoom, hide_white_space: true, ..PageViewState::default() }));
+        let kept = Rc::clone(&state);
+        let seen = Rc::new(RefCell::new(None));
+        let saw = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = kept.borrow().clone();
+            let view = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).bodies(&bodies);
+            let view = if deep { view.deep_zoom(true) } else { view };
+            view.show(ui, |_, body| {
+                if let Some(page) = body.pages.first().filter(|p| p.page == 0) {
+                    *saw.borrow_mut() = Some((page.rect.height(), f64::from(page.band.1)));
+                }
+            });
+            *kept.borrow_mut() = now;
+        });
+        fixture.room(vec2(900.0, 600.0));
+        fixture.idle(3);
+        let Some((height, bottom)) = *seen.borrow() else { panic!("page 0 is on screen at {zoom}") };
+        assert!(bottom >= 0.89 * f64::from(height), "zoom {zoom}: the body of page 0 shows to {bottom} of {height}");
+    }
+}

@@ -154,3 +154,28 @@ fn a_layout_end_that_is_not_a_zoom_counts_as_the_end_of_the_zoom_range() {
     let at_start = place(*ZOOM_RANGE.start());
     assert!((at_start.rects[0].width() - LETTER.width * ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT).abs() < 1e-6);
 }
+
+// A scale that is no number counts as 100 %, kept within the zoom range up to `end`.
+#[trial]
+fn a_scale_that_is_no_number_stays_within_the_end_of_the_layout() {
+    let sizes = [LETTER; 3];
+    let bodies = [(10.0, 700.0); 3];
+    let end = 0.08;
+    let capped_scale = end * SCREEN_POINTS_PER_POINT;
+    let capped = LETTER.width * capped_scale;
+    for scale in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let laid = place_pages_within(&sizes, scale, viewport(), &LayoutOptions::ACROBAT, &SPACING, end);
+        assert!((laid.rects[0].width() - capped).abs() < 1e-6, "place, scale {scale}: {}", laid.rects[0].width());
+        let mut hidden = laid.clone();
+        hidden.hide_white_space_within(&bodies, scale, 800.0, &SPACING, end);
+        let mut expected = laid.clone();
+        expected.hide_white_space_within(&bodies, capped_scale, 800.0, &SPACING, end);
+        assert_eq!(hidden, expected, "hide, scale {scale}");
+        let full = place_pages_within(&sizes, scale, viewport(), &LayoutOptions::ACROBAT, &SPACING, *ZOOM_RANGE.end());
+        assert!(
+            (full.rects[0].width() - LETTER.width * SCREEN_POINTS_PER_POINT).abs() < 1e-6,
+            "an end of 6400 % keeps 100 %: {}",
+            full.rects[0].width()
+        );
+    }
+}

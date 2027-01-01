@@ -49,7 +49,8 @@ fn sane_end(end: f64) -> f64 {
 
 fn sane_scale(scale: f64, end: f64) -> f64 {
     let end = sane_end(end);
-    if scale.is_finite() { scale.clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, end * SCREEN_POINTS_PER_POINT) } else { SCREEN_POINTS_PER_POINT }
+    let scale = if scale.is_finite() { scale } else { SCREEN_POINTS_PER_POINT };
+    scale.clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, end * SCREEN_POINTS_PER_POINT)
 }
 
 fn sane_extent(v: f64) -> f64 {

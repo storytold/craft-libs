@@ -2066,7 +2066,7 @@ impl Geometry<'_> {
             centre_row(&mut layout, row, self.viewport.width);
         }
         if let Some(bodies) = self.bodies.filter(|_| state.hide_white_space) {
-            layout.hide_white_space(bodies, scale, self.viewport.height, &self.spacing);
+            layout.hide_white_space_within(bodies, scale, self.viewport.height, &self.spacing, self.end);
         }
         let count = self.sizes.len();
         let row = if state.continuous { 0..count } else { shown_row(count, state.current, &options) };
