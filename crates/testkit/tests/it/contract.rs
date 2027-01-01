@@ -63,7 +63,7 @@ enum Fault {
     LargeClip,
     PartsDiffer,
     PaintsNothing,
-    /// Hidden art, which paints nothing and has no bounds. No fault.
+    /// Hidden art, which has no bounds. One pixel is too faint to count as paint, and a part rounds it up. No fault.
     Hidden,
     /// Hidden art of which a part of the picture shows a faint pixel.
     HiddenOnlyInTheWhole,
@@ -467,10 +467,15 @@ impl Paints for Small {
         let whole = columns.len() == 60;
         let shade = if self.0 == Fault::PartsDiffer && !whole { 100 } else { 200 };
         let blank = matches!(self.0, Fault::PaintsNothing | Fault::Hidden | Fault::HiddenOnlyInTheWhole);
-        let faint = self.0 == Fault::HiddenOnlyInTheWhole && !whole;
+        // The alpha of one pixel of hidden art.
+        let faint = match self.0 {
+            Fault::Hidden => 8 - u8::from(whole),
+            Fault::HiddenOnlyInTheWhole if !whole => 16,
+            _ => 0,
+        };
         let paints = |x: i32, y: i32| !blank && (0..20).contains(&x) && (0..20).contains(&y);
         let pixel = |x, y| match (x, y) {
-            (3, 3) if faint => [0, 0, 0, 16],
+            (3, 3) if blank => [0, 0, 0, faint],
             _ if paints(x, y) => [shade, 0, 0, 255],
             _ => [0; 4],
         };

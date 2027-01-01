@@ -410,47 +410,65 @@ impl<A: WritesFiles> Suite<'_, A> {
     /// Checks the files that a write made or changed: each one is complete, and is another one of the files in `whole`.
     /// Gives the files in `whole` that are not among them.
     fn made<'t>(&mut self, state: &str, (before, after): (&Tree, &Tree), whole: &'t Tree) -> Vec<&'t Path> {
-        let mut files: Vec<(&Path, &[u8])> = whole.iter().filter_map(|(path, bytes)| Some((path.as_path(), bytes.as_deref()?))).collect();
-        let mut changed = changed(before, after);
-        // The pairs that are most alike come first, so that no file is taken for the one that another file is.
-        for unlike in 0..=3 {
-            changed.retain(|(path, bytes)| {
-                let Some(bytes) = bytes else { return true };
-                let Some(at) = files.iter().position(|file| self.unlike(*file, (path, bytes)) == Some(unlike)) else { return true };
-                let (file, wanted) = files.remove(at);
-                if !self.app.is_complete(self.writer, wanted, bytes) {
+        let (app, writer) = (self.app, self.writer);
+        let files: Vec<(&Path, &[u8])> = whole.iter().filter_map(|(path, bytes)| Some((path.as_path(), bytes.as_deref()?))).collect();
+        let changed = changed(before, after);
+        // A writer that keeps the files there gives its own ones other names, in the same folder and with the same ending.
+        let can_be = |path: &Path, file: &Path| {
+            let renamed = writer.file.is_none() && !is_temporary(path) && !whole.contains_key(path);
+            let unused = changed.iter().all(|(other, _)| *other != file);
+            path == file || (renamed && unused && path.parent() == file.parent() && path.extension() == file.extension())
+        };
+        let mut pairs = paired(changed.len(), files.len(), &|at, place| {
+            let ((path, bytes), (file, wanted)) = (changed[at], files[place]);
+            can_be(path, file) && bytes.is_some_and(|bytes| app.is_complete(writer, wanted, bytes))
+        });
+        for (at, (path, bytes)) in changed.iter().enumerate() {
+            if pairs.contains(&Some(at)) {
+                continue;
+            }
+            let place = (0..files.len()).find(|place| pairs[*place].is_none() && can_be(path, files[*place].0));
+            match (place, bytes) {
+                (Some(place), Some(bytes)) => {
+                    pairs[place] = Some(at);
+                    let (file, wanted) = files[place];
                     let what = format!("{} has {} bytes, and a whole {} has {}", path.display(), bytes.len(), file.display(), wanted.len());
                     self.fail(COMPLETE, state, &what);
                 }
-                false
-            });
-        }
-        for (path, bytes) in changed {
-            match bytes {
-                None if whole.get(path) == Some(&None) => {}
-                _ if before.contains_key(path) => self.fail(OTHERS, state, &format!("{} changed", path.display())),
+                (_, None) if whole.get(*path) == Some(&None) => {}
+                _ if before.contains_key(*path) => self.fail(OTHERS, state, &format!("{} changed", path.display())),
                 _ => self.fail(LEFTOVER, state, &format!("{} stays", path.display())),
             }
         }
-        files.into_iter().map(|(path, _)| path).collect()
+        let missing = files.iter().zip(&pairs).filter(|(_, at)| at.is_none());
+        missing.map(|((path, _), _)| *path).collect()
     }
+}
 
-    /// How unlike the file `made` is to `file`, one of those that the writer makes in an empty folder: 0 with its name, 1
-    /// with its bytes, 2 when it is complete, and 3 when it is not. `None` for a file of another kind.
-    fn unlike(&self, (file, wanted): (&Path, &[u8]), (made, bytes): (&Path, &[u8])) -> Option<u8> {
-        if made == file {
-            return Some(0);
-        }
-        // A writer that keeps the files there gives its own ones other names.
-        let renamed = self.writer.file.is_none() && !is_temporary(made);
-        if !renamed || made.parent() != file.parent() || made.extension() != file.extension() {
-            return None;
-        }
-        if bytes == wanted {
-            return Some(1);
-        }
-        Some(if self.app.is_complete(self.writer, wanted, bytes) { 2 } else { 3 })
+/// Puts as many of `files` files as it can into `places` places, each one into a place that it `fits`. Gives the file in
+/// each place.
+fn paired(files: usize, places: usize, fits: &dyn Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
+    let mut taken = vec![None; places];
+    for file in 0..files {
+        gets_place(file, fits, &mut taken, &mut vec![false; places]);
     }
+    taken
+}
+
+/// Puts `file` into one of the places that are not `tried` yet, and the file that is there into another one that it fits.
+/// Whether that was possible.
+fn gets_place(file: usize, fits: &dyn Fn(usize, usize) -> bool, taken: &mut [Option<usize>], tried: &mut [bool]) -> bool {
+    (0..taken.len()).any(|place| {
+        if tried[place] || !fits(file, place) {
+            return false;
+        }
+        tried[place] = true;
+        let free = taken[place].is_none_or(|other| gets_place(other, fits, taken, tried));
+        if free {
+            taken[place] = Some(file);
+        }
+        free
+    })
 }
 
 /// A folder in which no file can be made, until this is dropped.
@@ -483,5 +501,17 @@ impl Drop for Locked {
             // The folder is a test's own and goes next. When this fails, removing it says so.
             let _ = fs::set_permissions(folder, permissions);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paired;
+
+    #[test]
+    fn a_file_moves_when_another_one_fits_only_in_its_place() {
+        let fits = |file: usize, place: usize| [[true, true, false], [true, false, true], [true, false, false]][file][place];
+        assert_eq!(paired(3, 3, &fits), [Some(2), Some(0), Some(1)]);
+        assert_eq!(paired(2, 2, &|_, place| place == 0), [Some(0), None]);
     }
 }

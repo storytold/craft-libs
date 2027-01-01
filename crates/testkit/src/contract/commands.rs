@@ -83,10 +83,11 @@ impl Kind {
     fn fractions(&self) -> Vec<Value> {
         let Kind::Number { min, max, whole: true } = self else { return Vec::new() };
         let valid = middle(*min, *max).ceil();
-        // Large numbers have no fraction, and a short range need not hold a half, so its ends are tried too.
+        // Large numbers have no fraction, and a short range need not hold a half, so those next to 0 and to the ends are
+        // tried too, and the ends themselves.
         let ends = [*min, *max].into_iter().flatten().flat_map(|end| [end + 0.5, end - 0.5, end]);
         let fits = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
-        let fraction = [valid - 0.5, valid + 0.5].into_iter().chain(ends).find(fits);
+        let fraction = [valid - 0.5, valid + 0.5, 0.5, -0.5].into_iter().chain(ends).find(fits);
         fraction.map(|n| json!(n)).into_iter().collect()
     }
 
@@ -406,6 +407,8 @@ mod tests {
             // The middle is too large for a fraction.
             (Some(0.0), Some(1e300)),
             (Some(-1e300), Some(0.0)),
+            // So are its ends.
+            (Some(-1e16), Some(2e16)),
             // No half lies in the range.
             (Some(-0.1), Some(0.1)),
         ] {
