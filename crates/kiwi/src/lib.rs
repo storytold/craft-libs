@@ -374,6 +374,7 @@ impl Schema {
             passes: data.len().saturating_mul(PASSED_VALUES_PER_BYTE),
             ids: vec![None; self.defs.len()],
             skip: Vec::new(),
+            fields: Vec::new(),
         }
     }
 }
@@ -391,6 +392,10 @@ struct Decoder<'s, 'b> {
     passes: usize,
     /// Per definition, whether each of its fields is left out; empty when none is.
     skip: Vec<Vec<bool>>,
+    /// The fields read so far of the messages being decoded, the innermost one's last. Each message
+    /// takes its own off at its end, in a list of their exact number: lists grown one by one left a
+    /// large file's tree taking a good part more.
+    fields: Vec<(&'s str, Kv<'s>)>,
     /// Per definition, the index of the first field with each id (message field ids, enum
     /// values), built the first time the definition is decoded: a message can carry many tags
     /// against a wide definition, and a scan per tag would multiply the two.
@@ -451,19 +456,18 @@ impl<'s> Decoder<'s, '_> {
                 Ok(Kv::Object(out))
             }
             Kind::Message => {
-                let mut out = Vec::new();
+                let start = self.fields.len();
                 loop {
                     let id = self.r.var_uint()?;
                     if id == 0 {
-                        // Grown by doubling: trimmed, a large file's tree takes a good part less.
-                        out.shrink_to_fit();
-                        return Ok(Kv::Object(out));
+                        return Ok(Kv::Object(self.fields.split_off(start)));
                     }
                     let (j, f) = self.field_by_id(i, id).ok_or_else(|| KiwiError(format!("message: {} has no field {id}", d.name)))?;
                     if self.skips(i, j) {
                         self.pass_field(f, depth)?;
                     } else {
-                        out.push((f.name.as_str(), self.field(f, depth)?));
+                        let value = self.field(f, depth)?;
+                        self.fields.push((f.name.as_str(), value));
                     }
                 }
             }
