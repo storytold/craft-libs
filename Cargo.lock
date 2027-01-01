@@ -4980,7 +4980,6 @@ dependencies = [
  "craft-wayland",
  "craft-win32",
  "dispatch2",
- "fmv-macos-events",
  "futures-lite",
  "getrandom 0.3.4",
  "image",
@@ -7962,17 +7961,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "fmv-macos-events"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8386efe5eb0d78f7e11475fb41c683b3f38dc367d2e104097f18c7c9dec553b2"
-dependencies = [
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
 ]
 
 [[package]]

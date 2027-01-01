@@ -7,8 +7,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-platform: a single document opened from Finder reaches the app
 
 - On macOS the `apple-events` listener now accepts a single file sent directly as well as a list of files.
-  The updated listener also registers for GetURL and discards those links. Apps with their own URL schemes
-  should handle both files and links together instead of installing this listener.
+  The listener is built on `craft-appkit`'s handlers, not on `fmv-macos-events`; its public API is unchanged.
+- The listener no longer registers for GetURL, so it no longer discards links. An app with its own URL schemes
+  registers its own GetURL handler; before, the listener took those links from it.
+- A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
+  file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
+  The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
