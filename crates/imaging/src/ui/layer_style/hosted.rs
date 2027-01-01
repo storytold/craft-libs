@@ -416,7 +416,9 @@ impl HostedLayerStyle {
         self.comparing
     }
 
-    /// The draft, for the app's answers to [`LayerStyleAsk`]s (an applied style preset, stored defaults).
+    /// The draft, for the app's answers to [`LayerStyleAsk`]s (an applied style preset, stored defaults). Every change is
+    /// an edit, also before the first pass: Reset restores the draft given to [`new`](Self::new), with the text given to
+    /// [`name`](Self::name).
     pub fn draft_mut(&mut self) -> &mut LayerStyleDraft {
         &mut self.draft
     }

@@ -234,6 +234,33 @@ fn a_reset_of_the_host_restores_defaults_in_every_print_section() {
     }
 }
 
+/// The rows that the app adds to an open print dialog have their defaults at once, in every section, and a Reset leaves them
+/// at those. The same holds before the first pass, once an edit has opened the values.
+#[trial]
+fn rows_that_the_app_adds_to_a_print_dialog_are_nothing_to_reset() {
+    for passes in [0, 6] {
+        let (mut fixture, host) = unshown_print(with_mark_weight());
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+        fixture.idle(passes);
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "markWeight", serde_json::json!(2.0)), Ok(()));
+        let marks = vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2), Param::number("markOffset", "Offset", 6.0, 1.0, 0)];
+        let sections =
+            vec![PrintSection::new("Marks", marks), PrintSection::new("Paper", vec![Param::number("paperWidth", "Paper width", 612.0, 1.0, 0)])];
+        host.borrow_mut().get_mut::<HostedPrint>().expect("the dialog is open").set_sections(sections);
+        let held = || {
+            let host = host.borrow();
+            let fields = host.get::<HostedPrint>().expect("the dialog is open").fields();
+            ["markWeight", "markOffset", "paperWidth"].map(|key| fields.number(key))
+        };
+        assert_eq!(held(), [Some(2.0), Some(6.0), Some(612.0)], "after {passes} passes: the edit stays and the new rows have their defaults");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the weight is reset");
+        fixture.idle(4);
+        assert_eq!(held(), [Some(0.5), Some(6.0), Some(612.0)], "after {passes} passes: the weight is back and the new rows stay");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the new rows are nothing to reset");
+    }
+}
+
 #[trial]
 fn setting_a_print_row_to_its_default_before_the_first_pass_is_nothing_to_reset() {
     let (mut fixture, host) = unshown_print(with_section_defaults());

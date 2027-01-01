@@ -1799,9 +1799,13 @@ impl HostedPrint {
         self
     }
 
-    /// Replaces the app's sections.
+    /// Replaces the app's sections. In an open dialog each row without a value gets its default at once, also in a section
+    /// that is not shown, and Reset restores that default.
     pub fn set_sections(&mut self, sections: Vec<PrintSection>) {
         self.sections = sections;
+        for section in &self.sections {
+            self.reset.open_rows(&section.params, &mut self.fields);
+        }
     }
 
     /// The printer state.

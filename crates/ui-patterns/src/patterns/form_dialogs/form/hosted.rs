@@ -2,6 +2,8 @@
 
 use super::OnResetFn;
 use crate::contract::BodyCx;
+use crate::patterns::form_dialogs::param::fill_defaults;
+use crate::patterns::form_dialogs::{DialogFields, Param, open_fields};
 
 use craft_behavior::Value;
 
@@ -105,6 +107,19 @@ impl<V: Value> FormReset<V> {
         };
         if self.opening.as_ref() != Some(opening) {
             self.opening = Some(opening.clone());
+        }
+    }
+}
+
+impl FormReset<DialogFields> {
+    /// Sets the defaults of `params`, rows that the dialog adds while it is open, in `fields` and in the opening value. A
+    /// row that has a value or a mixed mark there keeps it. The added rows are nothing to reset then, and a Reset leaves
+    /// them at their defaults. Without an opening value this does nothing, because the form's first pass sets the
+    /// defaults of every row.
+    pub fn open_rows(&mut self, params: &[Param], fields: &mut DialogFields) {
+        if let Some(opening) = &mut self.opening {
+            open_fields(params, opening);
+            fill_defaults(params, fields);
         }
     }
 }

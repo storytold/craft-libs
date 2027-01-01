@@ -192,8 +192,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Reset of the host ends every edit that runs, such as a drag or the preview in an open list. Before, Escape in a list
   that was still open put the value from before the preview over the restored one.
 - The rows of a print dialog that the app gives no value have their defaults from the first pass on, in every section,
-  and Print answers with them. Before, a section of `PrintLayout::Sections` got its defaults when it was shown first,
-  which enabled Reset with nothing edited.
+  and Print answers with them. The rows that `HostedPrint::set_sections` adds to an open dialog have them at once. Before,
+  a row got its default when its section was shown first, which enabled Reset with nothing edited. A dialog type of an
+  app that adds rows to its `DialogFields` while it is open calls the new `FormReset::open_rows`.
+- Reset in the hosted Layer Style dialog restores the draft given to `HostedLayerStyle::new`, also when the app changed
+  the draft with `draft_mut` before the first pass. Before, Reset restored the changed draft. An app that fills the draft
+  before the dialog shows passes the filled draft to `new`.
 - `craft_ui::testing::check_host_reset` and `check_reset_drops_answer` are new. A test gives the first one a hosted
   dialog and values for its fields, and it checks that a Reset of the host restores every listed field and keeps the
   dialog open. The second one takes an answer of the app and checks that a Reset right after it drops it.
