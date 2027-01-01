@@ -86,3 +86,56 @@ fn an_edit_in_a_value_row_keeps_the_menu_open_and_arrows_pass_it() {
     assert!(!open(&fixture), "the second Escape closes the menu");
     assert_eq!(*suffix.borrow(), value, "leaving and closing keep the edited value");
 }
+
+/// A text field in a menu, in a value row or on its own, applies what was typed in it when Down leaves it, and a repeat of
+/// the Down goes on from there. One slow frame with all three ends as a frame each does.
+#[trial]
+fn down_leaves_a_menus_field_with_the_text_typed_in_its_frame() {
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+    let steps = [vec![text(TYPED)], vec![key_press(Key::ArrowDown, Modifiers::NONE)], vec![key_repeat(Key::ArrowDown, Modifiers::NONE)]];
+    let play = |in_row, frames: Vec<Vec<egui::Event>>, case| {
+        let suffix = Rc::new(RefCell::new("_base".to_owned()));
+        let (opener, field) = (Rc::new(Cell::new(None::<Id>)), Rc::new(Cell::new(None::<Id>)));
+        let rows = Rc::new(Cell::new([None; 3]));
+        let (shown_suffix, shown_opener, shown_field) = (suffix.clone(), opener.clone(), field.clone());
+        let shown_rows = rows.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let export = Button::new("Export").show(ui);
+            shown_opener.set(Some(export.id));
+            Menu::new("Export").opened_by(&export, Trigger::Press).show(ui, |ui, _| {
+                let mut suffix = shown_suffix.borrow_mut();
+                let edit = TextField::new("File suffix", Bind::bound(&mut *suffix));
+                let edited = if in_row { Menu::field_row(ui, "Suffix", edit) } else { Some(edit.show(ui)) };
+                if let Some(edited) = edited {
+                    shown_field.set(Some(edited.response.id));
+                }
+                shown_rows.set(["Export PNG", "Export EXR", "Export JPEG"].map(|name| Some(MenuItem::new(name).show(ui).response.id)));
+            });
+        });
+        fixture.settle();
+        let opener = opener.get().unwrap_or_else(|| panic!("value row {in_row}, {case}: the opener is shown"));
+        focus::request(fixture.ctx(), FocusTarget::Id(opener));
+        fixture.settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let field = field.get().unwrap_or_else(|| panic!("value row {in_row}, {case}: the menu shows the field"));
+        focus::request(fixture.ctx(), FocusTarget::Id(field));
+        fixture.settle();
+        let focused = |fixture: &Fixture| fixture.focused_stop().map(|(id, _)| id);
+        assert_eq!(focused(&fixture), Some(field), "value row {in_row}, {case}: the field has the focus");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        let stop = focused(&fixture);
+        let row = stop.and_then(|id| rows.get().iter().position(|&row| row == Some(id)));
+        assert!(row.is_some(), "value row {in_row}, {case}: a row after the field has the focus: {stop:?}");
+        assert_eq!(*suffix.borrow(), TYPED, "value row {in_row}, {case}: the value of the field");
+        row
+    };
+    for in_row in [true, false] {
+        let apart = play(in_row, steps.to_vec(), "a frame each");
+        let together = play(in_row, vec![steps.concat()], "one frame");
+        assert_eq!(together, apart, "value row {in_row}: the place of the row that has the focus");
+    }
+}
