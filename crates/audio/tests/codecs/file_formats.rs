@@ -477,7 +477,10 @@ fn ffmpeg_reads_the_files() {
 /// file from the edit list, which it does only for a track with a `roll` sample group.
 #[test]
 fn apple_reads_the_aac_priming_and_length() {
-    let Some(afinfo) = crate::integration::codecs::testkit::oracle::find_tool("afinfo") else { return };
+    let Some(afinfo) = crate::integration::codecs::testkit::oracle::find_tool("afinfo") else {
+        eprintln!("SKIPPED: no afinfo, which only macOS has");
+        return;
+    };
     for (frames, remainder) in [(20_000, 480), (1, 1023), (4096, 0)] {
         let path = crate::integration::codecs::testkit::fixtures_dir("file_formats").join(format!("apple_{frames}.m4a"));
         std::fs::write(&path, encode(&tones(48_000, 2, frames), &EncodeOptions::new(EncodeFormat::Aac)).unwrap()).unwrap();

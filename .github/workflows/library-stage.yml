@@ -76,10 +76,10 @@ jobs:
         uses: storytold/craft-common-actions/actions/gate-setup@main
         with:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-          linux-env: WGPU_BACKEND=vulkan
+          linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
           windows-env: CARGO_PROFILE_DEV_DEBUG=0
           dev-strip: "true"
-          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
+          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf
           tools: cargo-nextest@0.9.150
           cache-job: library-stage
           cache-workspace-crates: "true"
