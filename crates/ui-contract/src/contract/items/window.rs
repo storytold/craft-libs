@@ -596,6 +596,10 @@ impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
         on_demand::is_loading(&self.ctx) || self.given.awaits_faces(at)
     }
 
+    fn has_painted(&self, at: usize, stamp: u64) -> bool {
+        self.given.has_painted(at, stamp)
+    }
+
     fn is_slow(&self, at: usize) -> bool {
         self.given.is_slow(at)
     }

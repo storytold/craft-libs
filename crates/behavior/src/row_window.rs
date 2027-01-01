@@ -6,9 +6,9 @@ mod faces;
 use crate::extent_cache::{ExtentKey, MeasuredExtent, MemoryExtentCache, SharedExtentCache};
 use crate::extent_index::{ExtentIndex, stored};
 use crate::item_source::{ItemSource, RowExtent};
-use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, SavedPosition, WindowRows};
+use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, PlacedRow, SavedPosition, WindowRows};
 use crate::row_plan::{ContentHash, FacesNow, Reliance};
-use faces::FaceWait;
+use faces::{FaceWait, Kept};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
@@ -97,6 +97,7 @@ struct Frame<K> {
     width: f32,
     /// How high the view was.
     view: f64,
+    key: Option<ExtentKey>,
     /// The faces at hand then, and the rows that were laid out with others.
     faces: FacesNow,
     earlier: HashMap<K, FacesNow>,
@@ -158,6 +159,10 @@ struct Spent {
 ///   hand. Until then its extent in the [`list`](Self::list) is the one it is painted at, and not the one that a measure of
 ///   now gives. The same holds however many faces come. It takes the new faces while it is seen only where it is laid out
 ///   anew anyway: its content changes, or all rows get another width, scale or measure.
+/// - A row that is seen and written again, and now needs a face that is on its way, as an answer whose end is in another
+///   script, stays as it was painted for as long as a new row would wait, and then shows what was written at once. This is so
+///   where the source can still paint it ([`has_painted`](ItemSource::has_painted)); [`shows_earlier`](Self::shows_earlier)
+///   names such rows. Where the face takes too long the row shows what it has, and does not wait again.
 /// - A row that would be seen for the first time while a face that it needs is on its way
 ///   ([`awaits_faces`](ItemSource::awaits_faces)) waits for it, and so do the new rows past it: until no face is on its way for
 ///   them, however many come one after the other, and for one second at most. Then it shows with the faces at hand, and keeps
@@ -200,6 +205,8 @@ pub struct RowWindow<K> {
     /// The rows that are laid out with other faces than those of the key.
     earlier: HashMap<K, FacesNow>,
     waits_for_face: Option<FaceWait<K>>,
+    /// The rows in view that were written again and are shown as before until their faces are there.
+    kept: HashMap<K, Kept>,
     memory: SharedExtentCache,
     budget: usize,
     /// What the last frame that measured rows measured.
@@ -225,6 +232,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             key: None,
             earlier: HashMap::new(),
             waits_for_face: None,
+            kept: HashMap::new(),
             memory: SharedExtentCache::new(MemoryExtentCache::new(KEPT_ROWS, KEPT_KEYS)),
             budget: BUDGET,
             spent: None,
@@ -322,7 +330,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             }
             let mut changed = false;
             for row in &placed {
-                changed |= self.look_again(source, key, row.extent, row.stamp, &row.key);
+                changed |= self.look_again(source, key, row, now);
             }
             unmeasured.clear();
             for (row, shows) in in_view.iter().map(|row| (row, true)).chain(near.iter().map(|row| (row, false))) {
@@ -342,8 +350,10 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                     }
                 };
                 if let Some(measured) = measured {
-                    self.earlier.remove(row);
-                    self.list.set_extent(row, measured);
+                    if !(shows && self.keep_painted(source, key, (at, row), &measured, now)) {
+                        self.earlier.remove(row);
+                        self.list.set_extent(row, measured);
+                    }
                     changed = true;
                 }
             }
@@ -359,14 +369,21 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         (unmeasured, spent.in_view >= MOST_IN_FRAME)
     }
 
-    /// Whether the row `row`, measured as `extent` for `measured_for`, is another one in the source: it then has the height of
-    /// now, or must be measured.
-    fn look_again(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, extent: f32, measured_for: u64, row: &K) -> bool {
+    /// Whether the row `placed` is another one in the source than it was measured as: it then has the height of now, or must be
+    /// measured.
+    fn look_again(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, placed: &PlacedRow<K>, now: f64) -> bool {
+        let (row, extent, measured_for) = (&placed.key, placed.extent, placed.stamp);
         let Some(at) = self.list.index_of(row).filter(|at| *at < source.len()) else { return false };
+        // What it shows by now was measured, and waits for a face.
+        if let Some(kept) = self.kept.get(row)
+            && self.known(source, at, key).is_ok_and(|new| self.keeps(source, key, at, kept, &new, now))
+        {
+            return false;
+        }
         let content = source.content(at);
         let faces = self.earlier.get(row).copied().unwrap_or(key.faces);
-        let mut now = source.extent(at, &key.faces(faces));
-        let is_same = match now {
+        let mut height = source.extent(at, &key.faces(faces));
+        let is_same = match height {
             // One that is as high as it was measured before is another too: from now on it is the source's.
             RowExtent::Exact(exact) => stored(exact.extent) == extent && !stamp(content) == measured_for,
             RowExtent::Pending { .. } => stamp(content) == measured_for,
@@ -376,9 +393,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         }
         // It is laid out anew, so with the faces at hand.
         if self.earlier.remove(row).is_some() {
-            now = source.extent(at, key);
+            height = source.extent(at, key);
         }
-        match now {
+        match height {
             RowExtent::Exact(exact) => drop(self.list.set_extent(row, given(exact, content))),
             RowExtent::Pending { .. } => self.list.mark_pending([row]),
         }
@@ -419,6 +436,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                 Some(_) => {
                     self.list.mark_all_pending();
                     self.earlier.clear();
+                    self.kept.clear();
                     self.before = None;
                 }
                 None => {}
@@ -431,11 +449,14 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         }
         let (unmeasured, ran_out) = self.settle(source, &key, now);
         self.is_holding = false;
+        if self.face_wait_ends().is_some() {
+            self.list.await_change();
+        }
 
         let (known, gaps, moved, last_shows) = match self.list.window() {
             WindowRows::Ready { rows, .. } => {
                 (self.waits_since, self.held) = (None, 0);
-                return self.place(Showing::Rows, rows, Vec::new(), None);
+                return self.place(Showing::Rows, rows, Vec::new(), self.face_wait_ends());
             }
             WindowRows::NotReady { known, gaps, moved, last_shows, .. } => (known, gaps, moved, last_shows),
         };
@@ -548,7 +569,8 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             let faces = self.key.map(|key| key.faces).unwrap_or_default();
             let earlier = self.earlier.clone();
             let stamps = built.rows.iter().map(|row| row.stamp).collect();
-            self.frame = Some(Frame { rows, stamps, has_placeholders, width: arranged.width, view: self.list.view(), faces, earlier });
+            let (width, view, key) = (arranged.width, self.list.view(), self.key);
+            self.frame = Some(Frame { rows, stamps, has_placeholders, width, view, key, faces, earlier });
             self.waited_for_faces(arranged.showing == Showing::Rows);
         }
         is_known

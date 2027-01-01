@@ -110,7 +110,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   rooms that the plan keeps for them, which cannot make the row higher.
 - `RowWindow::reveal_row` also works before the first frame.
 - A font that comes late changes no row on screen. A row that would show while fonts for it are on their way waits for all
-  of them as a bubble, up to a second; a row that was seen keeps its look until it is out of view.
+  of them as a bubble, up to a second; a row that was seen keeps its look until it is out of view. One that is written again
+  in a script whose font is on its way stays as it was for that time, and then changes once (`ItemSource::has_painted`,
+  `RowWindow::shows_earlier`, `ItemCx::shows_earlier`).
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
   without an outline. None of these changes a height or the `content_hash` of a plan.

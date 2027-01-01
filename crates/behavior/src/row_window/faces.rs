@@ -1,10 +1,10 @@
 //! What a [`RowWindow`] does about faces that come while it is on screen: a row that is seen keeps its look, and one that waits
 //! for a face is not seen before the face is there.
 
-use super::{RowWindow, same_but_faces};
+use super::{RowWindow, same_but_faces, stamp};
 use crate::extent_cache::ExtentKey;
 use crate::item_source::ItemSource;
-use crate::list_window::{PlacedRow, RowEntry, WindowRows};
+use crate::list_window::{Measurement, PlacedRow, RowEntry, WindowRows};
 use crate::row_plan::{FacesNow, Reliance};
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -25,7 +25,70 @@ pub(super) struct FaceWait<K> {
     rows: Vec<RowEntry<K>>,
 }
 
+/// A row in view that was written again, and that is shown as it was painted before while a face is on its way for its new text.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Kept {
+    since: f64,
+    /// How it was painted.
+    extent: f32,
+    stamp: u64,
+    faces: FacesNow,
+    /// Whether the wait was too long, and it is shown as it is since: it does not wait again for what it still lacks.
+    is_over: bool,
+}
+
 impl<K: Clone + Eq + Hash> RowWindow<K> {
+    /// Whether the row `key` is shown as it was painted last, although it was written again since: a face is on its way for its
+    /// new text ([`ItemSource::has_painted`]).
+    pub fn shows_earlier(&self, key: &K) -> bool {
+        self.kept.get(key).is_some_and(|kept| !kept.is_over)
+    }
+
+    /// How the row `row` is in the last frame, if it was seen there by a key that only differs from `key` in the faces.
+    fn as_painted(&self, row: &K, key: &ExtentKey, now: f64) -> Option<Kept> {
+        let frame = self.frame.as_ref().filter(|frame| frame.key.is_some_and(|by| same_but_faces(&by, key)))?;
+        let at = frame.rows.iter().position(|(painted, top, extent)| painted == row && *top < frame.view && top + f64::from(*extent) > 0.0)?;
+        let faces = frame.earlier.get(row).copied().unwrap_or(frame.faces);
+        Some(Kept { since: now, extent: frame.rows[at].2, stamp: *frame.stamps.get(at)?, faces, is_over: false })
+    }
+
+    /// Whether entry `at`, painted as `kept` says, goes on to be shown so, where it has the height `new` by what it shows now.
+    pub(super) fn keeps(&self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, at: usize, kept: &Kept, new: &Measurement, now: f64) -> bool {
+        !kept.is_over
+            && now < kept.since + WAIT
+            && kept.stamp != stamp(source.content(at))
+            && self.awaits(source, key, at, new.is_provisional())
+            && source.has_painted(at, kept.stamp)
+    }
+
+    /// Leaves the row `row` at `at`, which is in view, as it was painted, if it was written again and a face is on its way for
+    /// what it shows now, with the height `new`. False if it is shown as it is now.
+    pub(super) fn keep_painted(
+        &mut self,
+        source: &(impl ItemSource<K> + ?Sized),
+        key: &ExtentKey,
+        (at, row): (usize, &K),
+        new: &Measurement,
+        now: f64,
+    ) -> bool {
+        let Some(kept) = self.kept.get(row).copied().or_else(|| self.as_painted(row, key, now)) else { return false };
+        if self.keeps(source, key, at, &kept, new, now) {
+            self.kept.insert(row.clone(), kept);
+            if kept.faces != key.faces {
+                self.earlier.insert(row.clone(), kept.faces);
+            }
+            // It rests on the faces at hand, as all that is seen.
+            self.list.set_extent(row, Measurement::new(kept.extent, kept.stamp).provisional());
+            return true;
+        }
+        if !self.awaits(source, key, at, new.is_provisional()) {
+            self.kept.remove(row);
+        } else if let Some(kept) = self.kept.get_mut(row) {
+            kept.is_over = true;
+        }
+        false
+    }
+
     /// The faces the row `key` is to be laid out with in what the last [`arrange`](Self::arrange) gave, where these are not
     /// the ones of [`extent_key`](Self::extent_key): it was on screen when a face came, and is painted as it was until it is
     /// out of view. `None` for every other row.
@@ -67,6 +130,10 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
 
     /// Lets go of the looks of rows that are not built any more: they are measured with the faces at hand.
     pub(super) fn let_go(&mut self) {
+        if !self.kept.is_empty() {
+            let seen: HashSet<K> = self.seen().cloned().collect();
+            self.kept.retain(|row, _| seen.contains(row));
+        }
         let (Some(frame), Some(key)) = (&self.frame, &self.key) else { return };
         if self.earlier.is_empty() {
             return;
@@ -99,7 +166,12 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// Whether the row `row`, which was not seen yet, has a text that a face is on its way for.
     fn awaits_face(&self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, row: &K) -> bool {
         let Some(at) = self.list.index_of(row).filter(|at| *at < source.len()) else { return false };
-        if self.list.entry(row).and_then(|entry| entry.measurement()).is_some_and(|measured| measured.is_provisional()) {
+        self.awaits(source, key, at, self.list.entry(row).and_then(|entry| entry.measurement()).is_some_and(|measured| measured.is_provisional()))
+    }
+
+    /// Whether a face is on its way for a text of entry `at`, whose height rests on one that is missing if `is_provisional`.
+    fn awaits(&self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, at: usize, is_provisional: bool) -> bool {
+        if is_provisional {
             return source.awaits_faces(at);
         }
         // Its height is that with the faces that are to come next.
@@ -166,7 +238,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
 
     /// When rows that wait for a face are shown without it.
     pub(super) fn face_wait_ends(&self) -> Option<f64> {
-        self.waits_for_face.as_ref().filter(|wait| !wait.rows.is_empty()).map(|wait| wait.since + WAIT)
+        let new = self.waits_for_face.as_ref().filter(|wait| !wait.rows.is_empty()).map(|wait| wait.since);
+        let kept = self.kept.values().filter(|kept| !kept.is_over).map(|kept| kept.since);
+        kept.chain(new).reduce(f64::min).map(|since| since + WAIT)
     }
 
     /// Whether the row `key` has its height and waits for a face.

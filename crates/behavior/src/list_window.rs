@@ -1027,6 +1027,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.acting.as_ref().map(|acting| &acting.key)
     }
 
+    /// A change is on its way that may be the one of the row acted on: that is not over.
+    pub(crate) fn await_change(&mut self) {
+        if let Some(acting) = &mut self.acting {
+            acting.is_changing = true;
+        }
+    }
+
     /// Something changed in the list. `is_near` tells whether that can be what the person did to the row acted on.
     fn note_change(&mut self, is_near: bool) {
         if let Some(acting) = &mut self.acting {

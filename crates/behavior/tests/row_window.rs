@@ -33,6 +33,8 @@ struct Rows {
     kept: Option<RefCell<HashMap<u64, (MeasuredExtent, FacesNow)>>>,
     /// Whether a face is on its way.
     loading: Cell<bool>,
+    /// Whether the source can paint a row as it was before it was written again.
+    paints_earlier: bool,
     places: HashMap<u64, usize>,
     /// The questions asked of the source.
     reads: Cell<usize>,
@@ -49,6 +51,7 @@ impl Rows {
             keyed: true,
             kept: None,
             loading: Cell::new(false),
+            paints_earlier: false,
             places: HashMap::new(),
             reads: Cell::new(0),
             measures: Cell::new(0),
@@ -125,6 +128,10 @@ impl ItemSource<u64> for Rows {
 
     fn awaits_faces(&self, at: usize) -> bool {
         self.loading.get() && waits(self.keys[at])
+    }
+
+    fn has_painted(&self, _: usize, _: u64) -> bool {
+        self.paints_earlier
     }
 
     fn content(&self, at: usize) -> Option<ContentHash> {
@@ -587,6 +594,44 @@ fn a_row_that_is_written_in_view_grows_once() {
     assert_eq!((written.showing, shows(&written, &rows, 100)), (Showing::Rows, Some(height)));
     let after = still(&mut window, &rows, 3, LATER + FRAME, &written, "a late face");
     assert_eq!(shows(&after, &rows, 100), Some(height));
+}
+
+/// A row in view that is written again and then needs a face stays as it was painted until the face is there, however often it
+/// is written meanwhile, and then changes once to what was written and the face. It waits for a second at most, and not again.
+#[test]
+fn a_row_that_is_written_in_another_script_changes_once() {
+    // The frames until the face is there, and how often the row is written from one frame to the next.
+    for (comes, writes) in [(1, 1), (6, 1), (6, 6), (50, 1), (50, 40), (200, 1), (200, 150)] {
+        for has_earlier in [false, true] {
+            let context = format!("the face comes after {comes} frames, {writes} writes, an earlier look {has_earlier}");
+            let mut rows = Rows::new(500).in_frame();
+            rows.paints_earlier = true;
+            let mut window = window();
+            painted_with(&mut window, &rows, 1, 0.0);
+            window.list_mut().reveal(&99, craft_behavior::RevealAlign::Start);
+            let mut shown = painted_with(&mut window, &rows, 1, 0.0);
+            let before = if has_earlier { 2 } else { 1 };
+            shown = still(&mut window, &rows, before, FRAME, &shown, &context);
+            assert_eq!(window.earlier_faces(&100).is_some(), has_earlier);
+            let old = shows(&shown, &rows, 100).unwrap();
+            let face_in = |frame: i32| if frame >= comes { before + 1 } else { before };
+            // A second of frames.
+            let waits_for = comes.min(60);
+            for at in 0..260 {
+                if at < writes {
+                    rows.write(100);
+                }
+                rows.loading.set(at < comes);
+                shown = painted_with(&mut window, &rows, face_in(at), LATER + f64::from(at) * FRAME);
+                assert_eq!((shown.showing, window.shows_earlier(&100)), (Showing::Rows, at < waits_for), "{context}, frame {at}");
+                // It has the faces of when it was laid out last.
+                let laid_out = waits_for.max(at.min(writes - 1));
+                let new = rows.height(100, 400.0) + face_in(laid_out) as f32;
+                assert_eq!(shows(&shown, &rows, 100), Some(if at < waits_for { old } else { new }), "{context}, frame {at}");
+                assert!(at >= waits_for || shown.wake.is_some_and(|wake| wake <= LATER + 1.0), "{context}: nothing ends the wait");
+            }
+        }
+    }
 }
 
 /// Whatever the person and the source do while faces come at any time: a frame in which neither did a thing leaves all that

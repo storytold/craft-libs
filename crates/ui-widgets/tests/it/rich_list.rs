@@ -259,13 +259,19 @@ impl Rig {
         });
         let (width, looks) = (self.width.get(), std::mem::take(&mut self.looks));
         for (key, height) in &mut heights {
-            let look = looks.get(key).filter(|look| (look.1, look.2) == (self.rows.plans[key].2, width));
-            if let Some(look) = look {
+            let written = self.written(*key, &looks);
+            if let Some(look) = looks.get(key).filter(|look| (look.1, look.2) == (written, width)) {
                 *height = look.0;
             }
         }
         self.read(&heights);
-        self.looks = self.seen.iter().map(|(key, _, height)| (*key, (*height, self.rows.plans[key].2, width))).collect();
+        self.looks = self.seen.iter().map(|(key, _, height)| (*key, (*height, self.written(*key, &looks), width))).collect();
+    }
+
+    /// How often the message `key` was written when it was as it is on screen: one that waits for a font is as in the last frame.
+    fn written(&self, key: u64, looks: &HashMap<u64, (f32, u32, f32)>) -> u32 {
+        let earlier = looks.get(&key).filter(|_| self.state.shows_earlier(&key));
+        earlier.map_or(self.rows.plans[&key].2, |look| look.1)
     }
 
     fn read(&mut self, heights: &HashMap<u64, f32>) {
@@ -987,8 +993,45 @@ fn a_message_in_two_new_scripts_is_seen_with_both_fonts() {
     }
 }
 
-/// Messages in view that are written anew in other scripts grow for what was written, once, and not again as the fonts for
-/// them come, one after the other. They have those once they were out of view.
+/// An answer whose end is written in a new script stays as it was until the font for that is there, whether the app's jobs take
+/// one frame or some for it, and changes once: to the whole text with its font. So it is with text that is written on while
+/// the font is read.
+#[trial]
+fn an_answer_that_goes_on_in_a_new_script_changes_once() {
+    for (comes, writes) in [(1, 1), (6, 1), (6, 4), (20, 15)] {
+        let (mut rig, jobs) = read_list(RichListState::at_end(), 300);
+        rig.frame(Vec::new());
+        let before = letters(&mut rig);
+        let written = |step: usize| {
+            let text = |text: String| PlanBlock::Text(TextSpec::new(text));
+            let blocks = vec![text("from 299".into()), text(PROSE[0].repeat(2)), text("العربي ".repeat(step * 9)), text("to 299".into())];
+            RowPlan::new([blocks, vec![PlanBlock::Gap(TAIL)]].concat())
+        };
+        let mut looks = Vec::new();
+        for step in 0..60 {
+            if step < writes {
+                let plan = written(step + 1);
+                let content = plan.content_hash();
+                rig.rows.plans.insert(299, (Arc::new(plan), content, 1 + step as u32));
+            }
+            if step >= comes {
+                jobs.run_all();
+            }
+            rig.frame(Vec::new());
+            assert!(!rig.state.is_waiting(), "no bubble stands for it");
+            looks.push((rig.height_of(299).expect("it is at the end"), painted_letters(&mut rig)));
+        }
+        let last = looks.last().expect("frames were shown").clone();
+        let first_new = looks.iter().position(|look| look.1 != before).expect("it was never written");
+        assert!(looks[first_new..].iter().all(|look| *look == last), "{comes} frames, {writes} writes: it changed again");
+        assert!(first_new >= comes && first_new <= comes + 4, "{comes} frames, {writes} writes: it changed in frame {first_new}");
+        let own = rig.own_height(299);
+        assert_eq!(last.0, own, "{comes} frames, {writes} writes: with its font");
+    }
+}
+
+/// Messages in view that are written anew in other scripts grow for what was written, once, with the fonts for them, which come
+/// one after the other.
 #[trial]
 fn messages_rewritten_in_view_grow_once() {
     let jobs = jobs();
@@ -997,20 +1040,22 @@ fn messages_rewritten_in_view_grow_once() {
     rig.finish(&jobs);
     rig.rows.is_plain = false;
     assert!(rig.faces.loaded == 0 && [ARABIC, HAN].iter().all(|key| rig.height_of(*key).is_some()));
-    let mut loaded = Vec::new();
-    rig.watch(&[], |rig, step| {
-        if step == 0 {
-            [ARABIC, HAN].iter().for_each(|key| rig.rows.write(*key, 1));
-        }
+    let shown = |rig: &Rig| [ARABIC, HAN].map(|key| rig.height_of(key).unwrap_or(0.0));
+    [ARABIC, HAN].iter().for_each(|key| rig.rows.write(*key, 1));
+    let (mut loaded, mut heights) = (vec![rig.faces.loaded], [ARABIC, HAN].map(|key| vec![rig.height_of(key)]));
+    for _ in 0..40 {
         jobs.run_all();
+        rig.frame(Vec::new());
         loaded.push(rig.faces.loaded);
-        step == 0
-    });
+        heights.iter_mut().zip([ARABIC, HAN]).for_each(|(heights, key)| heights.push(rig.height_of(key)));
+    }
     loaded.dedup();
     assert_eq!(loaded, [0, 1, 2], "the fonts come one after the other");
     let own = [ARABIC, HAN].map(|key| rig.own_height(key));
-    let shown = |rig: &Rig| [ARABIC, HAN].map(|key| rig.height_of(key).unwrap_or(0.0));
-    assert_ne!(shown(&rig), own, "the fonts change nothing here, so nothing was tried");
+    for (heights, own) in heights.iter_mut().zip(own) {
+        heights.dedup();
+        assert!(heights.len() == 2 && heights[1] == Some(own), "{heights:?} and not once to {own}");
+    }
     rig.state.reveal(20, RevealAlign::Start);
     rig.finish(&jobs);
     rig.state.follow_end();
@@ -1072,6 +1117,12 @@ fn fonts_that_come_late_change_nothing_in_view() {
 
 /// The texts that are on screen, each with the widths of its letters.
 fn letters(rig: &mut Rig) -> Vec<(String, Vec<f32>)> {
+    rig.frame(Vec::new());
+    painted_letters(rig)
+}
+
+/// The `letters` of the frame that was just shown.
+fn painted_letters(rig: &mut Rig) -> Vec<(String, Vec<f32>)> {
     fn add(shape: &Shape, texts: &mut Vec<(String, Vec<f32>)>) {
         match shape {
             Shape::Text(shape) => {
@@ -1082,7 +1133,6 @@ fn letters(rig: &mut Rig) -> Vec<(String, Vec<f32>)> {
             _ => {}
         }
     }
-    rig.frame(Vec::new());
     let mut paint = rig.frames.take_paint().expect("a frame was shown");
     paint.textures_delta.clear();
     let mut texts = Vec::new();

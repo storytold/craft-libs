@@ -824,6 +824,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     row_count: len,
                     column_count: columns.len(),
                     extent_key,
+                    shows_earlier: self.window.as_ref().is_some_and(|window| window.rows.shows_earlier(&key)),
                     env: view,
                     id: sub(item_id, "item"),
                     cells,

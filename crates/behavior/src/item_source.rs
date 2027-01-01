@@ -194,6 +194,15 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         false
     }
 
+    /// Whether entry `at`, which shows something else by now, can still be painted as it was in the last frame, where
+    /// [`ContentHash::stamp`] of what it showed was `stamp`. An entry that is written again in another script then stays as it
+    /// was until its faces are there ([`RowWindow`](crate::RowWindow)), and the source paints what it kept of it where
+    /// [`RowWindow::shows_earlier`](crate::RowWindow::shows_earlier) says so. `false`, the default, shows what was written at
+    /// once, with the faces at hand.
+    fn has_painted(&self, _at: usize, _stamp: u64) -> bool {
+        false
+    }
+
     /// Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does. A placeholder stands for it
     /// until somebody takes the window's work. One that is on screen is measured in the frame all the same when it changes or
     /// the width does, so that it never gives way to a placeholder.

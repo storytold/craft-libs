@@ -2,8 +2,8 @@
 
 use super::{CardKind, CardPaint, ListWords, PlanRow, PlanRowEvent};
 use crate::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, ShowCollection as _,
-    Sizing,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, ItemCx, Props as _, Role,
+    ShowCollection as _, Sizing,
 };
 use crate::primitives::{ExtentStore, FontsMeasure, PlacedRow, PlanRecipe, WorkerMeasure};
 use crate::runtime::env::{Env, Label};
@@ -71,6 +71,14 @@ struct Placed {
     used: u64,
 }
 
+/// A row as it was painted last, for when it is written again and its new text waits for a font.
+struct PaintedRow {
+    content: ContentHash,
+    plan: Arc<RowPlan>,
+    extent: Arc<PlanExtent>,
+    pass: u64,
+}
+
 /// What a [`RichList`] keeps from pass to pass: where it is scrolled to, the heights of its rows and the worker that measures
 /// them. The app has one for each list, for as long as it wants the list to stay where it is.
 pub struct RichListState<K> {
@@ -81,6 +89,8 @@ pub struct RichListState<K> {
 struct Rest<K> {
     worker: WorkerMeasure<K>,
     placed: HashMap<K, Placed>,
+    /// The rows that the last pass built.
+    painted: HashMap<K, PaintedRow>,
     store: Option<ExtentStore>,
     /// The row to show when the rows are at hand.
     reveal: Option<(K, RevealAlign)>,
@@ -97,6 +107,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Rest<K> {
         Rest {
             worker: WorkerMeasure::new(),
             placed: HashMap::new(),
+            painted: HashMap::new(),
             store: None,
             reveal: None,
             focus: None,
@@ -241,6 +252,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
         self.window.is_busy()
     }
 
+    /// Whether the row of `key` is on screen as it was before it was written again, as its new text waits for a font.
+    pub fn shows_earlier(&self, key: &K) -> bool {
+        self.window.shows_earlier(key)
+    }
+
     /// Whether some row, wherever it is, has no exact height yet.
     pub fn is_measuring(&self) -> bool {
         self.rest.worker.is_measuring() || self.window.is_busy()
@@ -270,6 +286,7 @@ struct Source<'s, K, S: ?Sized> {
     rows: &'s S,
     measure: RefCell<FontsMeasure>,
     placed: RefCell<&'s mut HashMap<K, Placed>>,
+    painted: RefCell<&'s mut HashMap<K, PaintedRow>>,
     pass: u64,
     broken: RefCell<&'s mut Broken<K>>,
     /// What stands in place of a row that panics.
@@ -325,6 +342,21 @@ impl<K: Clone + Eq + Hash, S: RichRows<K> + ?Sized> Source<'_, K, S> {
             self.keep(row.clone(), Some(self.shows(at)), key, Arc::clone(&extent));
         }
         extent
+    }
+
+    /// What to paint of the row `row`, with the places of its blocks: what it shows, or what was painted last of it where that
+    /// stays until a font is there.
+    fn to_paint(&self, row: &K, cx: &ItemCx<'_, '_, K>) -> (Arc<RowPlan>, Arc<PlanExtent>) {
+        if cx.shows_earlier
+            && let Some(painted) = self.painted.borrow_mut().get_mut(row)
+        {
+            painted.pass = self.pass;
+            return (Arc::clone(&painted.plan), Arc::clone(&painted.extent));
+        }
+        let (plan, extent) = (self.plan(cx.at), self.placed(row, cx.at, cx.extent_key, cx.rect.width()));
+        let painted = PaintedRow { content: self.shows(cx.at), plan: Arc::clone(&plan), extent: Arc::clone(&extent), pass: self.pass };
+        self.painted.borrow_mut().insert(row.clone(), painted);
+        (plan, extent)
     }
 
     fn keep(&self, row: K, content: Option<ContentHash>, key: ExtentKey, extent: Arc<PlanExtent>) {
@@ -384,6 +416,10 @@ impl<K: Clone + Eq + Hash, S: RichRows<K> + ?Sized> ItemSource<K> for Source<'_,
 
     fn content(&self, at: usize) -> Option<ContentHash> {
         Some(self.shows(at))
+    }
+
+    fn has_painted(&self, at: usize, stamp: u64) -> bool {
+        self.painted.borrow().get(&self.rows.key(at)).is_some_and(|painted| painted.content.stamp() == stamp)
     }
 
     fn is_slow(&self, at: usize) -> bool {
@@ -495,6 +531,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
     }
 
     /// Shows `rows`. `dress` gives each row on screen its looks and fills its slots ([`PlanRow`]).
+    ///
+    /// A row that is written again in a script whose font has to be read first shows its plan of before until that is there, for
+    /// a second at most. `dress` is called for it as ever, so a slot, a mark or a tip can be one of the earlier plan.
     pub fn show_rows<'r, S: RichRows<K>>(
         self,
         ui: &mut Ui,
@@ -522,6 +561,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
             rows,
             measure: RefCell::new(FontsMeasure::of(ui)),
             placed: RefCell::new(&mut rest.placed),
+            painted: RefCell::new(&mut rest.painted),
             pass,
             broken: RefCell::new(&mut rest.broken),
             stand_in: stand_in(Env::of(ui).words::<ListWords>().broken_row.as_str()),
@@ -539,8 +579,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
         let list = RichList { common, props, items, selection, window: &mut *window, rest: None, lead };
         let appear = RefCell::new(&mut rest.appear);
         let out = list.show_items(ui, &source, &mut |key, cx| {
-            let placed = source.placed(key, cx.at, cx.extent_key, cx.rect.width());
-            let row = PlanRow::new(source.plan(cx.at)).placed(placed);
+            let (plan, placed) = source.to_paint(key, cx);
+            let row = PlanRow::new(plan).placed(placed);
             let appears = appear.borrow_mut().get_mut(key).map(|shown| *shown = Some(pass)).is_some();
             let row = if appears { row.appears(true) } else { row };
             if source.is_broken(cx.at) { row.cards(|_| CardPaint::new(CardKind::Outline)) } else { dress(key, row) }
@@ -563,6 +603,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
             rest.worker.hand_out(ui, window, &source, &mut measure, &recipe);
         }
         drop(source);
+        rest.painted.retain(|_, painted| painted.pass == pass);
         if rest.placed.len() > PLACED {
             rest.placed.retain(|_, placed| placed.used + 2 > pass);
         }

@@ -54,6 +54,10 @@ pub struct ItemCx<'a, 'r, K> {
     /// Its faces are the ones the text of the row is laid out with, which on a row that is on screen may be those of before
     /// the last ones came: what a component keeps of a layout belongs to this key.
     pub extent_key: Option<craft_behavior::ExtentKey>,
+    /// Whether the row is to be shown as it was in the last frame, although it was written again since, as its new text waits
+    /// for a font. Only a source that says it can do that is asked to
+    /// ([`ItemSource::has_painted`](craft_behavior::ItemSource::has_painted)).
+    pub shows_earlier: bool,
     /// What the inherited context holds that component code may read.
     pub env: EnvView<'a>,
     /// Base id of the item's stage: `sub(item_id, "item")`.
