@@ -156,6 +156,10 @@ pub fn from_tiff(tiff: &Tiff) -> Metadata {
     m.height = exif.and_then(|e| e.u32(t::PIXEL_Y_DIMENSION)).filter(|&v| v > 0).or_else(|| ifd0.and_then(|i| i.u32(t::IMAGE_LENGTH)));
 
     m.gps = gps.and_then(read_gps);
+    // Windows Explorer tags: the EXIF layer's keyword source - below XMP's override, above IPTC's fill.
+    if let Some(words) = ifd0.and_then(|i| i.bytes(t::XP_KEYWORDS)).and_then(xp_keywords) {
+        m.keywords = words;
+    }
     if let Some(iptc) = ifd0.and_then(|i| i.value(t::IPTC_NAA)) {
         // IPTC-NAA is often typed LONG; re-serialise to bytes in file order.
         let bytes = match iptc {
@@ -174,6 +178,38 @@ pub fn from_tiff(tiff: &Tiff) -> Metadata {
         (m.width, m.height) = size;
     }
     m
+}
+
+/// Windows `XPKeywords` as keywords: UTF-16LE units, `;`-separated, usually NUL-terminated. A
+/// leading U+FEFF (some writers' byte-order mark) is stripped, each piece trimmed, empties dropped
+/// and duplicates removed keeping the first - as IPTC keywords are kept. Anything that does not
+/// decode strictly (odd length, unpaired surrogates) or names nothing yields `None`.
+fn xp_keywords(bytes: &[u8]) -> Option<Vec<String>> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        units.push(u16::from_le_bytes([bytes[i], bytes[i + 1]]));
+        i += 2;
+    }
+    // The value ends at its first NUL: anything past it (stale buffer content, a lone surrogate)
+    // is not part of the tags and must neither resurrect nor poison them.
+    if let Some(end) = units.iter().position(|&u| u == 0) {
+        units.truncate(end);
+    }
+    let text = String::from_utf16(&units).ok()?;
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text).trim_end_matches('\0');
+    let mut seen = std::collections::HashSet::new();
+    let mut words = Vec::new();
+    for piece in text.split(';') {
+        let word = piece.trim();
+        if !word.is_empty() && seen.insert(word.to_string()) {
+            words.push(word.to_string());
+        }
+    }
+    (!words.is_empty()).then_some(words)
 }
 
 /// Degrees/minutes/seconds triplet as decimal degrees. A component that is present but not a number (a rational
@@ -936,6 +972,89 @@ pub(crate) mod tests {
         assert_eq!(m.f_number, Some(4.0));
         assert_eq!(m.iso, Some(102400));
         assert_eq!(m.capture_time.unwrap().to_exif(), "2020:01:02 03:04:05");
+    }
+
+    fn xp_bytes(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    fn ifd0_with(store: impl Fn(&mut IfdBuilder)) -> Vec<u8> {
+        let mut ifd0 = IfdBuilder::new();
+        store(&mut ifd0);
+        TiffWriter::default().write(&[ifd0]).unwrap()
+    }
+
+    #[test]
+    fn xp_keywords_become_keywords() {
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(xp_bytes("Québec;𠮷野;Ontario\0")));
+        });
+        let m = read_exif(&bytes);
+        assert_eq!(m.keywords, ["Québec", "𠮷野", "Ontario"]);
+        assert_eq!(crate::extract(&bytes).keywords, ["Québec", "𠮷野", "Ontario"]);
+    }
+
+    #[test]
+    fn xp_keywords_are_the_exif_layer_below_xmp_but_above_iptc_fill() {
+        // IPTC keywords present: XP is the EXIF layer, so IPTC's fill (only into empty) does not
+        // replace it - the documented chain (EXIF, then IPTC fills gaps, then XMP overrides).
+        let iptc = [0x1C, 2, 25, 0, 7, b'i', b'p', b't', b'c', b'-', b'k', b'w'];
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(xp_bytes("Canada;Ontario\0")));
+            ifd0.set(t::IPTC_NAA, Value::Byte(iptc.to_vec()));
+        });
+        assert_eq!(read_exif(&bytes).keywords, ["Canada", "Ontario"]);
+
+        // XMP subjects present: XMP overrides (user-fields overlay).
+        let meta = Metadata { keywords: vec!["xmp-keyword".into()], ..Default::default() };
+        let x = crate::write_xmp(&meta);
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(xp_bytes("Canada;Ontario\0")));
+            ifd0.set(t::XMP, Value::Byte(x.clone().into_bytes()));
+        });
+        assert_eq!(read_exif(&bytes).keywords, ["xmp-keyword"]);
+
+        // XMP without subjects: XP survives (the overlay only replaces with subjects of its own).
+        let meta = Metadata { title: Some("Only a title".into()), ..Default::default() };
+        let x = crate::write_xmp(&meta);
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(xp_bytes("Canada;Ontario\0")));
+            ifd0.set(t::XMP, Value::Byte(x.clone().into_bytes()));
+        });
+        assert_eq!(read_exif(&bytes).keywords, ["Canada", "Ontario"]);
+    }
+
+    #[test]
+    fn xp_keywords_are_trimmed_deduped_and_never_panic() {
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(xp_bytes("\u{FEFF} Canada ; ;Canada; Ontario \0")));
+        });
+        assert_eq!(read_exif(&bytes).keywords, ["Canada", "Ontario"]);
+
+        // The value ends at its first NUL: a glued second tag and a lone surrogate after the
+        // terminator are not part of it.
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(xp_bytes("Canada\0Ontario\0")));
+        });
+        assert_eq!(read_exif(&bytes).keywords, ["Canada"]);
+        let mut after_nul = xp_bytes("Canada\0");
+        after_nul.extend([0x00, 0xD8]);
+        let bytes = ifd0_with(|ifd0| {
+            ifd0.set(t::XP_KEYWORDS, Value::Byte(after_nul.clone()));
+        });
+        assert_eq!(read_exif(&bytes).keywords, ["Canada"]);
+
+        // Whole-value strictness: a valid prefix does not salvage a malformed tail.
+        let mut odd_tail = xp_bytes("Canada\0");
+        odd_tail.push(0x41);
+        let mut surrogate_tail = xp_bytes("Canada;");
+        surrogate_tail.extend([0x00, 0xD8]);
+        for bad in [vec![0x41], vec![0x00, 0xD8], xp_bytes(";;\0"), odd_tail, surrogate_tail] {
+            let bytes = ifd0_with(|ifd0| {
+                ifd0.set(t::XP_KEYWORDS, Value::Byte(bad.clone()));
+            });
+            assert!(read_exif(&bytes).keywords.is_empty(), "malformed XPKeywords must be inert");
+        }
     }
 
     #[test]
