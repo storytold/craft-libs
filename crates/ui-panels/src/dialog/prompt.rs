@@ -218,8 +218,8 @@ pub enum PromptLook {
     Message,
 }
 
-/// A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras
-/// and one footer button per answer. [`PromptLook`] sets its layout.
+/// A modal question with a message, optional extras and one footer button per answer. It opens centred and
+/// moves by its title band. [`PromptLook`] sets its layout.
 ///
 /// - Answers: `FooterButton`s with a `DialogRole` each, placed in the platform's order. A bare letter given with
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and

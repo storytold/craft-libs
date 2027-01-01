@@ -6,7 +6,8 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 
-use crate::limits::{Budget, Limits};
+use crate::input::Bytes;
+use crate::limits::Budget;
 use crate::riff::push;
 use crate::zip::{self, Archive};
 use crate::{Error, Warning};
@@ -16,9 +17,9 @@ const ROOT: &[u8] = b"content/root.dat";
 const DATA_FILE_LIST: &[u8] = b"content/dataFileList.dat";
 const DATA_DIR: &[u8] = b"content/data/";
 
-/// Is `bytes` a ZIP archive with a `.cdr` drawing's root stream?
-pub(crate) fn is_package(bytes: &[u8]) -> bool {
-    zip::is_zip(bytes) && Archive::open(bytes, Limits::default().members).is_ok_and(|a| holds_drawing(&a))
+/// Is `bytes` a ZIP archive of at most `max_members` members with a `.cdr` drawing's root stream?
+pub(crate) fn is_package(bytes: Bytes, max_members: usize) -> bool {
+    zip::is_zip(&bytes.head(4)) && Archive::open(bytes, max_members).is_ok_and(|a| holds_drawing(&a))
 }
 
 /// Does the archive `zip` hold a `.cdr` drawing's root stream?
@@ -27,7 +28,7 @@ pub(crate) fn holds_drawing(zip: &Archive) -> bool {
 }
 
 /// The RIFF stream of the package `bytes`, and its data streams when it has them (16 on).
-pub(crate) fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Cow<'a, [u8]>, Option<Streams<'a>>), Error> {
+pub(crate) fn open<'a>(bytes: impl Into<Bytes<'a>>, budget: &mut Budget) -> Result<(Cow<'a, [u8]>, Option<Streams<'a>>), Error> {
     let zip = Archive::open(bytes, budget.limits.members)?;
     if let Some(i) = zip.find(RIFF_DATA) {
         return Ok((member(&zip, i, budget)?, None));
@@ -47,7 +48,7 @@ pub(crate) fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Cow<'a, 
                 return Err(Error::Limit("package member count"));
             }
             let name = line.strip_suffix(b"\r").unwrap_or(line);
-            let found = zip.find(&[DATA_DIR, name].concat());
+            let found = if name.len() <= usize::from(u16::MAX) - DATA_DIR.len() { zip.find(&[DATA_DIR, name].concat()) } else { None };
             // A data stream that is encrypted or packed some other way refuses the file, as the
             // root stream does.
             if let Some(i) = found {
@@ -64,9 +65,7 @@ pub(crate) fn open<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Cow<'a, 
 /// Member `i` within the member limit and, when deflated, what is left to inflate.
 fn member<'a>(zip: &Archive<'a>, i: usize, budget: &mut Budget) -> Result<Cow<'a, [u8]>, Error> {
     let m = zip.read(i, budget.limits.member, budget.inflate_left())?;
-    if let Cow::Owned(v) = &m {
-        budget.take_inflated(v.len())?;
-    }
+    budget.take_inflated(zip.inflate_cost(i))?;
     Ok(m)
 }
 
@@ -201,7 +200,26 @@ impl<'a> Streams<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::Limits;
     use crate::synth::{Member, zip};
+
+    #[test]
+    fn a_name_too_long_for_zip_keeps_its_stream_number() {
+        let mut list = vec![b'a'; usize::from(u16::MAX) - DATA_DIR.len() + 1];
+        list.extend_from_slice(b"\na.dat\n");
+        let bytes = zip(
+            &[
+                Member { name: "content/root.dat".into(), data: vec![0; 4], deflate: false },
+                Member { name: LIST.into(), data: list, deflate: false },
+                Member { name: "content/data/a.dat".into(), data: vec![7], deflate: false },
+            ],
+            b"",
+        );
+        let (_, streams) = open(&bytes, &mut Budget::new(Limits::default())).unwrap();
+        let streams = streams.unwrap();
+        assert_eq!(streams.member_of(0), None);
+        assert_eq!(streams.get(1, Reads::Drawing, &Cell::new(0)), Some(&[7][..]));
+    }
 
     /// The drawing pays for a stream that the blends read first, once, and does without it when it
     /// could not have read the stream itself.

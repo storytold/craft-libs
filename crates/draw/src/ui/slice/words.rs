@@ -16,8 +16,8 @@ craft_ui::words! {
         new_slice: "sliceTool.newSlice" = "New Slice";
         move_slice: "sliceTool.moveSlice" = "Move Slice";
         resize_slice: "sliceTool.resizeSlice" = "Resize Slice";
-        /// The labels of the readout of a running drag: the offset of a move across and down, and the size an edge
-        /// handle changes.
+        /// The labels of the readouts: the offset of a move across and down, and the size an edge handle changes or a
+        /// slice being drawn has (its width and height).
         readout_dx: "sliceTool.readoutDx" = "→:";
         readout_dy: "sliceTool.readoutDy" = "↓:";
         readout_width: "sliceTool.readoutWidth" = "W:";
@@ -39,8 +39,19 @@ craft_ui::words! {
     /// The words of the bar and the dialogs (PhotoCraft's and Photoshop's, no colons; US spelling).
     pub struct SliceWords {
         hide_auto: "slice.hideAuto" = "Hide Auto Slices";
+        /// The Hide Auto Slices button's label while auto slices are hidden.
+        show_auto: "slice.showAuto" = "Show Auto Slices";
+        /// The tooltips of the Select bar's buttons.
+        promote_tip: "slice.promoteTip" = "Make the selected auto or layer slice a user slice";
+        divide_tip: "slice.divideTip" = "Split the selected slice into equal parts across, down or both";
+        hide_auto_tip: "slice.hideAutoTip" = "Show or hide the auto slices";
+        options_tip: "slice.optionsTip" = "Set the options of the selected slice";
         /// The name of the bar's command strips.
         commands: "slice.commands" = "Slice commands";
+        /// The tooltip of Slices From Guides.
+        from_guides_tip: "slice.fromGuidesTip" = "Create slices from guides";
+        /// The name of the bar's stacking order strip.
+        stacking: "slice.stacking" = "Slice stacking order";
         options_title: "slice.optionsTitle" = "Slice Options";
         kind: "slice.kind" = "Slice Type";
         image: "slice.image" = "Image";

@@ -282,8 +282,9 @@ unpacked elsewhere and the build machine's path is unavailable.
 
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
-`NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")` cannot tell the two apart and may
-return `cli_tool`.
+`NEXTEST_BIN_EXE_cli_tool` is set and it names the file of `cli_tool`, `bin_path!("cli-tool")` uses
+the `cli-tool` file beside it, or passes the value over when there is none. A file name that differs
+in more than `-` and `_` is used as it is.
 
 A value counts only when it is an absolute path to an existing regular file; an empty, relative or
 missing path, or a folder, is passed over. A test run from an extracted nextest archive therefore
@@ -374,6 +375,8 @@ A missing program goes to `skip::skip` with the required variable the caller nam
 let dir = craft_testkit::TempDir::new("export")?;
 std::fs::write(dir.file("out.png")?, &png)?;
 ```
+
+On macOS, `temp::share_new_entries(dir)` gives a folder an access control list entry that every file and folder made in it from then on also gets, and that lets every account read them. Make a private file in such a folder to test that it does not keep the entry.
 
 ## log
 
@@ -504,7 +507,7 @@ A notification whose compact JSON encoding exceeds `max_line_bytes` is discarded
 ```rust
 use craft_testkit::mcp::{McpChild, PROTOCOL_VERSION};
 
-let mut mcp = McpChild::spawn(env!("CARGO_BIN_EXE_my-cli"), ["mcp"], [("MYCRAFT_CONFIG_DIR", dir.path())])?;
+let mut mcp = McpChild::spawn(craft_testkit::bin_path!("my-cli"), ["mcp"], [("MYCRAFT_CONFIG_DIR", dir.path())])?;
 mcp.initialize(PROTOCOL_VERSION)?;
 let result = mcp.call_tool("doc.new", serde_json::json!({}))?;
 assert!(!result["isError"].as_bool().unwrap_or(false));
@@ -608,6 +611,45 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## peak_memory
+
+`peak_memory` is Linux only. It measures the peak of the memory that a call allocates, for a test that
+keeps a decoder within a memory limit.
+
+```rust
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: craft_testkit::peak_memory::PeakAlloc = craft_testkit::peak_memory::PeakAlloc;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_image_stays_within_the_limit() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("a_large_image_stays_within_the_limit", || {
+        let (decoded, grown) = peak_memory::growth(|| decode(FILE, LIMIT));
+        assert!(decoded.is_ok());
+        assert!(grown < LIMIT, "decoding raised the peak by {grown} bytes");
+    });
+}
+```
+
+- `isolated(name, measure)` starts the test binary again with only the test `name` in it, and runs
+  `measure` there. The name includes the modules of the test, such as `tests::a_large_image`. The test
+  fails when the name is that of no test or of another test.
+- `measure` must be a closure written in the calling test. If two tests pass the same function,
+  `isolated` cannot tell them apart when one names the other.
+- `growth(run)` returns the result of `run` and how many bytes it raised the peak, memory that `run`
+  freed again included. It fails the test when the test binary does not install `PeakAlloc` as its
+  global allocator, because nothing is counted then. A binary has one global allocator, so install it
+  once.
+- `PeakAlloc` counts the bytes that the code asks for, on every thread. A reallocation counts as a new
+  buffer beside the old one. Resident memory is not used: how much of an allocation is resident depends
+  on the C library, and the kernel's figure can be wrong by several MiB on a machine with many
+  processors.
+- `run` must not call `growth` because that resets the peak.
+- The thread of the test harness can add a few hundred bytes.
+
 ## port
 
 `port` is native only. A test that needs a port number nothing listens on, or that closes a listener
@@ -666,6 +708,94 @@ proptest! {
     }
 }
 ```
+
+## waiting
+
+This module is available only on native targets.
+
+`waiting::fill_waiting_places` tests a local server whose clients sign in with a token. It fills every
+place for connections that have not signed in with silent ones, opens a new one for each that the
+server closes, and checks that a client with the token is served and that one that signed in before
+stays connected. The server needs places for two signed-in clients at once.
+
+```rust
+let silent = craft_testkit::waiting::fill_waiting_places(
+    MAX_WAITING,
+    || connect(address),               // sends nothing; has a read timeout
+    || signed_in(address, token),      // connects, shows the token and reads the answer
+    |client| client.ping(),            // one more request and its answer
+);
+```
+
+- For each new connection the server has to close the one that has waited longest, and no other.
+  `craft_control_protocol::connections::Connections` does this.
+- The server's time limit for signing in must not pass during the test. Set it far off, or stop the
+  server's clock. The read timeout only stops a hung test.
+- `silent.closed` holds what the server sent on each connection it closed, and `silent.waiting` the
+  connections it left open.
+
+## contract
+
+The `contract` feature adds suites that hold for every command, every way to write a file and every kind
+of art of an app. The app describes itself once, and the rows of a suite come from its own lists, so a
+command that is added later is checked without a new test. The module is not built for `wasm32`.
+
+| Suite | The app gives | What holds |
+|---|---|---|
+| `commands::check` | `App`: documents, the commands with their parameters, and how to run one, count its undo steps, undo and redo | A command that changes nothing adds no undo step, and one that changes the document adds one. Undo gives the document back, and redo repeats the change, each with the right number of steps. A command that fails changes nothing. A call that the command takes, and that changes the document and leaves it in front, runs a second time under the same rules. A parameter of the wrong type or out of its stated range is refused, and so is a fraction where a parameter takes whole numbers. The type of a parameter of `Kind::Other` is not checked. |
+| `writers::check` | `WritesFiles`: the ways to write a file, the failures that the app can cause, and how to stop a write | For each writer and each state of the destination (the document's own file, a link to it, one that another program changed, a folder, a folder in which this user can make no file), and for a write that is canceled or that fails in any way that the app can cause: every file is as before or whole, and a write that reports success has made all of its files. No temporary file stays, and the writer makes no file beside the folder that it is given. |
+| `painting::check` | `Paints`: scenes, their pictures and the bounds that the app reports | Paint lies inside the bounds, the bounds are not much larger, and a picture drawn in parts equals the whole. Each picture has the size that it is asked for. |
+
+```rust
+use craft_testkit::contract::{Part, commands};
+
+#[test]
+fn commands_keep_the_rules_1() {
+    // The first of four tests that share the commands.
+    let report = commands::check(&MyApp::new(), Part { index: 0, of: 4 });
+    assert_eq!(report.problems(KNOWN), Vec::<String>::new());
+    // At most a quarter took no call. A part is empty when there are more parts than commands.
+    assert!(report.unchecked.len() * 4 <= report.rows().len(), "{:?}", report.unchecked);
+}
+```
+
+- `KNOWN` lists the faults that the app has today as `Known { rule, rows, cause }`. The test fails on a
+  fault that is not in the list, and on a row of the list that no longer fails, so the entry goes with
+  the fix. Check with `unknown_rows` that no entry names a command that is gone.
+- `report.unchecked` has the rows that were not checked, with the reason. They are no failure, so the
+  test has to look at them.
+- For `commands::check` these are the commands that took none of the calls made for them, and every
+  command when the app gives no document. Give them values in `App::values`, a whole call in `App::calls`,
+  or a document in `App::special`.
+- For `writers::check` these are the two destinations in a locked folder, `save / locked-folder` and
+  `save / file-in-locked-folder` for a writer `save`, when the user of the tests can write there all the
+  same: a superuser, or any user on Windows. Print them, and run the suite as an ordinary user on Linux or
+  macOS too:
+
+  ```rust
+  let report = writers::check(&MyApp::new(), Part::WHOLE);
+  assert_eq!(report.problems(KNOWN), Vec::<String>::new());
+  for (row, why) in &report.unchecked {
+      println!("{row} is not checked: {why}");
+  }
+  ```
+
+- A row with a parameter or a destination is written `shape.move / dx`. One with the step at which a write
+  stops is written `save / canceled-at-0`, or `save / failure-disk-full-at-0` for a failure that
+  `WritesFiles::failures` calls `disk-full`.
+- A command that takes a fraction for a whole number breaks the rule `commands::FRACTION`. When its
+  description says that it rounds, describe the parameter with `whole: false`.
+- `writers::check` gives each writer a folder inside a temporary folder of its own, and compares only the
+  files in there. It does not notice a file that a writer makes anywhere else.
+- `WritesFiles::is_complete` compares the size of a file, with some room, and its first four bytes, because
+  two files of one document can differ in dates and ids. A file of the right size that is damaged after its
+  start passes. An app that can read its files back overrides this method with a check of its own.
+- `Writer::file` is the name of one file, without a folder. A writer that gives its files other names when
+  theirs are taken keeps the rules, as long as it writes each of them once, in the same folder and with the
+  same ending. A file with a hidden name, or one that ends in `.part` or `.tmp`, counts as a temporary one.
+- Put many kinds of objects in one document of `App::fixtures`, with some of them turned, in groups, hidden
+  and locked, and leave a step to redo: a command that changes nothing has to keep it.
+- No suite reads a clock, and none compares exact pixels.
 
 ## Origin
 
@@ -769,6 +899,12 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 | Code | Repository | Path | SHA |
 |---|---|---|---|
 | The manifest rows and the digest check of `pinned` | storytold/craft-libs | `crates/affinity/tests/support/corpus.rs:18-35` | `75a654f4` |
+
+### peak_memory
+
+| Code | Repository | Path | Commit |
+|---|---|---|---|
+| `isolated`, `growth` | storytold/craft-libs | `crates/image-codecs/tests/it/common/peak_memory.rs` | `5aea2fa511` |
 
 ### skip
 
@@ -937,6 +1073,13 @@ Each adoption keeps the variable names the repository uses today. Its required v
 | PhotoCraft | `crates/io/tests/it/corpus.rs` and `xtask/*-corpus.sha256` (two-space lists, to be converted to tabs) | Pending |
 | CADCraft | `crates/io/src/roundtrip/tests.rs` scans `CADCRAFT_CORPUS_DIR` without a checksum list | Pending: needs a pinned list first |
 | VectorCraft | `crates/affinity/tests/support/corpus.rs` reads a two-space list, to be converted to tabs | Pending |
+
+### peak_memory
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| craft-libs `image-codecs` | `tests/it/common/peak_memory.rs` | Done |
+| craft-libs `raster-codecs` | `peak_rss_bytes` in `tests/it/pnm.rs`, in an ignored test | Done |
 
 ### skip
 

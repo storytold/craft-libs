@@ -1,7 +1,7 @@
 //! A group the host takes with `group_view` lays out in the group's rect, not in the room the dock area has left; a
 //! tool rail the host takes has the dock's grip strip on top.
 
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_behavior::{Axis, IconId};
 use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
@@ -455,7 +455,24 @@ impl DockPanels<usize> for PagedPanels {
 /// the body under the strip, and the strip stays where it was.
 #[trial]
 fn a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body() {
-    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1], 0)), Vec::new())));
+    a_jump_tab_scrolls_the_body_under_the_strip(false);
+}
+
+/// A group with hidden tabs keeps the shown panel's strip, at the group's top: the strip is the panel's, not the tabs'.
+#[trial]
+fn a_group_with_hidden_tabs_keeps_the_panels_strip() {
+    let shown = a_jump_tab_scrolls_the_body_under_the_strip(false);
+    let hidden = a_jump_tab_scrolls_the_body_under_the_strip(true);
+    assert_eq!(hidden.size(), shown.size(), "the strip's tab keeps its size");
+    assert!(hidden.top() < shown.top() - 10.0, "the strip takes the room of the tabs: {hidden:?} against {shown:?}");
+    assert!(hidden.top() < 20.0, "no tab row or header line stands above the strip: {hidden:?}");
+}
+
+/// Checks [`Paged`]'s strip in a group whose tabs are `hidden`, and gives the rect of the strip's third tab.
+fn a_jump_tab_scrolls_the_body_under_the_strip(hidden: bool) -> Rect {
+    let mut layout = Layout::new(Some(Node::tabs(vec![1], 0)), Vec::new());
+    layout.apply(Action::set_tabs_hidden(1, hidden)).unwrap();
+    let mut workspace = Arc::new(Workspace::new(layout));
     let specs = Tracked::new(Paged);
     let sections = [(0, "First"), (1, "Second"), (2, "Third")]
         .into_iter()
@@ -482,4 +499,5 @@ fn a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body() {
     let row = third(&fixture).expect("the jump shows the third section");
     assert!(row.top() >= tab.bottom() && row.bottom() <= room.y, "the third section shows under the strip: {row:?}, strip {tab:?}");
     assert_eq!(fixture.by_label("Third").map(|tab| tab.rect), Some(tab), "the strip stays where it was");
+    tab
 }

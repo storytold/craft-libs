@@ -289,7 +289,7 @@ mod tests {
             let reg: Vec<u32> = (0..w * h).map(|i| u32::from((12..12 + size).contains(&(i % w)) && (12..12 + size).contains(&(i / w)))).collect();
             let colours = [[0.2; 3], [0.9; 3]];
             let c: Vec<_> = reg.iter().map(|&r| colours[r as usize]).collect();
-            let (chains, _) = follow_edges(&reg, &colours, &c, w, h);
+            let (chains, _) = follow_edges(&reg, &colours, (&c, None), w, h);
             let (pts, closed) = chains.iter().find(|(_, closed)| *closed).unwrap();
             assert!(*closed);
             let area = |p: &[Pt]| {

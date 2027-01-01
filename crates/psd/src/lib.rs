@@ -114,7 +114,7 @@ pub use compression::{Compression, PlaneLayout};
 pub use descriptor::{Descriptor, VersionedDescriptor};
 pub use error::{PsdError, Result};
 pub use file::{GlobalLayerMask, LayerInfoPlacement, PsdFile};
-pub use float::FloatImage;
+pub use float::{FloatImage, FloatLimits};
 pub use head::{Head, HeadView};
 pub use header::{ColorMode, Header, Version};
 pub use image_data::ImageData;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, Result, Value};
 
-use crate::{Attributes, Comment, Connection, ExposedParameter, Frame, GraphKind, Node, NodeId, OutputFormat, Pin, Preset};
+use crate::{Attributes, BaseParameters, Comment, Connection, ExposedParameter, Frame, GraphKind, Node, NodeId, OutputFormat, Pin, Preset};
 
 /// An editable graph. Snapshots share its contents until an editor changes this graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +73,12 @@ pub struct GraphData {
     /// An authored expression for the graph seed offset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed_function: Option<crate::FunctionGraph>,
+    /// Per-axis sampling scale applied before the scale of each node.
+    #[serde(default = "BaseParameters::default_pixel_size", deserialize_with = "deserialize_pixel_size", serialize_with = "serialize_pixel_size")]
+    pub pixel_size: [f32; 2],
+    /// Whether the scale is absolute or multiplies an inherited pixel size.
+    #[serde(default = "default_pixel_size_mode")]
+    pub pixel_size_mode: crate::ParameterInheritance,
     #[serde(default)]
     pub pixel_ratio: i32,
     #[serde(default)]
@@ -148,6 +154,8 @@ impl Graph {
             seed: 0,
             seed_mode: crate::ParameterInheritance::default(),
             seed_function: None,
+            pixel_size: BaseParameters::default_pixel_size(),
+            pixel_size_mode: default_pixel_size_mode(),
             pixel_ratio: 0,
             pixel_ratio_mode: crate::ParameterInheritance::default(),
             tiling: [true, true],
@@ -414,6 +422,21 @@ impl Graph {
     }
 }
 
+// A graph inherits its sampling scale from its parent. Nodes can instead inherit from their primary input.
+fn default_pixel_size_mode() -> crate::ParameterInheritance {
+    crate::ParameterInheritance::RelativeToParent
+}
+
+fn deserialize_pixel_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<[f32; 2], D::Error> {
+    BaseParameters::checked_pixel_size(Deserialize::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
+// Saving refuses a scale that loading would refuse, so a saved package always reopens.
+fn serialize_pixel_size<S: serde::Serializer>(size: &[f32; 2], serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    BaseParameters::checked_pixel_size(*size).map_err(serde::ser::Error::custom)?;
+    size.serialize(serializer)
+}
+
 fn default_tiling() -> [bool; 2] {
     [true, true]
 }
@@ -451,6 +474,65 @@ fn value_functions_mut(value: &mut Value) -> impl Iterator<Item = &mut crate::Fu
 #[cfg(test)]
 mod tests {
     use crate::*;
+
+    #[test]
+    fn graph_pixel_size_survives_a_round_trip_including_the_literal_while_inherited() {
+        let mut saved = serde_json::to_value(Graph::new("g")).unwrap();
+        saved["pixelSize"] = serde_json::json!([-0.5, 2.0]);
+        saved["pixelSizeMode"] = serde_json::json!("relativeToParent");
+
+        let graph: Graph = serde_json::from_value(saved.clone()).unwrap();
+        let encoded = serde_json::to_value(&graph).unwrap();
+        assert_eq!(encoded["pixelSize"], saved["pixelSize"]);
+        assert_eq!(encoded["pixelSizeMode"], saved["pixelSizeMode"]);
+    }
+
+    #[test]
+    fn graphs_saved_without_pixel_size_keep_the_inherited_sampling_scale() {
+        let mut saved = serde_json::to_value(Graph::new("g")).unwrap();
+        let fields = saved.as_object_mut().unwrap();
+        fields.remove("pixelSize");
+        fields.remove("pixelSizeMode");
+
+        let graph: Graph = serde_json::from_value(saved).unwrap();
+        let parent = [0.5, 2.0];
+        let input = Some([4.0, 3.0]);
+        let inherited = graph.pixel_size_mode.resolve([1.0; 2], input, parent);
+        assert_eq!(Graph::new("new").pixel_size_mode, graph.pixel_size_mode);
+        assert_eq!([inherited[0] * graph.pixel_size[0], inherited[1] * graph.pixel_size[1]], parent);
+    }
+
+    #[test]
+    fn graph_and_node_pixel_sizes_share_the_same_bounds() {
+        let mut saved = serde_json::to_value(Graph::new("g")).unwrap();
+        let mut base = BaseParameters::default();
+        let limit = BaseParameters::MAX_PIXEL_SIZE;
+        let valid = [-limit, limit];
+        saved["pixelSize"] = serde_json::json!(valid);
+        BaseParameter::PixelSize.set_value(&mut base, &Value::Float2(valid)).unwrap();
+        assert_eq!(serde_json::from_value::<Graph>(saved.clone()).unwrap().pixel_size, base.pixel_size);
+
+        for invalid in [[limit.next_up(), 1.0], [1.0, -limit.next_up()]] {
+            saved["pixelSize"] = serde_json::json!(invalid);
+            assert!(serde_json::from_value::<Graph>(saved.clone()).is_err());
+            assert!(BaseParameter::PixelSize.set_value(&mut base, &Value::Float2(invalid)).is_err());
+            assert_eq!(base.pixel_size, valid);
+        }
+    }
+
+    #[test]
+    fn a_graph_pixel_size_that_loading_refuses_is_not_saved() {
+        let limit = BaseParameters::MAX_PIXEL_SIZE;
+        let mut graph = Graph::new("g");
+        for invalid in [[limit.next_up(), 1.0], [1.0, -limit.next_up()], [f32::NAN, 1.0], [1.0, f32::INFINITY]] {
+            graph.pixel_size = invalid;
+            assert!(serde_json::to_value(&graph).is_err());
+        }
+
+        graph.pixel_size = [-limit, limit];
+        let saved = serde_json::to_value(&graph).unwrap();
+        assert_eq!(serde_json::from_value::<Graph>(saved).unwrap().pixel_size, graph.pixel_size);
+    }
 
     #[test]
     fn connect_refuses_cycles_and_replaces_inputs() {

@@ -2604,3 +2604,34 @@ fn a_tinted_button_keeps_its_leading_stripe_and_selected_edge() {
         assert_eq!(shown(false), shown(true));
     }
 }
+
+#[trial]
+fn profile_split_button_waits_for_dwell_on_each_half() {
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    const CURVE: Transition = Transition::new(100, [20, 0, 80, 100]);
+    static PROFILE: ControlMotion = ControlMotion::new(CURVE, CURVE).with_delays(300, 300);
+    for arrow in [false, true] {
+        let mut root = craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Full);
+        root.control_motion = Some(&PROFILE);
+        let mut fixture = Fixture::new(|ui| {
+            let _ = SplitButton::new("Export", &[Entry::new(0_u8, "PNG")]).show(ui);
+        });
+        fixture.root(root).settle();
+        let rect = fixture.by_label("Export").expect("split button").rect;
+        let at = if arrow { rect.right_center() - vec2(6.0, 0.0) } else { rect.left_center() + vec2(6.0, 0.0) };
+        let fills = |shapes: Vec<egui::Shape>| {
+            shapes
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.rect.contains(at) && r.rect.width() < rect.width() - 2.0 && r.fill.a() > 0 => Some(r.fill),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let rest = fills(fixture.frame_shapes());
+        fixture.frame(vec![moved(at)]).advance(0.1);
+        assert_eq!(fills(fixture.frame_shapes()), rest, "hover flashed before dwell, arrow={arrow}");
+        fixture.advance(0.5);
+        assert_ne!(fills(fixture.frame_shapes()), rest, "hover did not appear, arrow={arrow}");
+    }
+}

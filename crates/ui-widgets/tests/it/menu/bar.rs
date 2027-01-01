@@ -782,6 +782,114 @@ fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
     assert!(fixture.by_label("New").is_some(), "Alt+F opens File");
 }
 
+#[trial]
+fn holding_f10_keeps_menu_bar_focus_until_the_next_press() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, key_repeat};
+
+    let mut fixture = Fixture::new(|ui| {
+        main_menu(&mut MainMenu {}, ui);
+        host_empty_canvas(ui.ctx());
+    });
+    fixture.os(Os::Linux).settle();
+    fixture.frame(vec![key_press(Key::F10, Modifiers::NONE)]).settle();
+    let focused = fixture.focused_stop().map(|(id, _)| id).expect("the first press focuses File");
+
+    for repeat in [key_repeat(Key::F10, Modifiers::NONE), key_press(Key::F10, Modifiers::NONE)] {
+        fixture.frame(vec![repeat]).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(focused), "repeats keep focus on File");
+    }
+
+    fixture.frame(vec![key_release(Key::F10, Modifiers::NONE)]).settle();
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_none(), "the next distinct press returns focus to the canvas");
+}
+
+#[trial]
+fn a_held_printable_menu_focus_shortcut_does_not_type_in_the_document() {
+    use std::cell::RefCell;
+
+    use craft_ui::contract::{CommandSet as _, Input};
+    use craft_ui::runtime::commands::NavCommand;
+    use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
+    use craft_ui::testing::focus::{Stop, intents_of, key_release, register_stop, widget};
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    let typed = Rc::new(RefCell::new(String::new()));
+    let seen = Rc::clone(&typed);
+    let editor = Id::unique("menu_focus_document");
+    let mut fixture = Fixture::new(move |ui| {
+        main_menu(&mut MainMenu {}, ui);
+        widget(ui, editor);
+        register_stop(ui.ctx(), Stop::new(editor, KeyUse::of(Input::Editor).with_chrome_key(true)).text());
+        let mut intents = intents_of(ui.ctx(), Some(editor), false);
+        while let Some(text) = intents.take_text() {
+            seen.borrow_mut().push_str(&text);
+        }
+    });
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(NavCommand::FocusMenuBar.id(), vec!["J".to_owned()]));
+    fixture.os(Os::Linux).overrides(std::sync::Arc::new(overrides)).settle();
+    request(fixture.ctx(), FocusTarget::Id(editor));
+    fixture.settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor));
+
+    let press = || key_press(Key::J, Modifiers::NONE);
+    fixture.frame(vec![press(), text("j"), key_release(Key::J, Modifiers::NONE)]).settle();
+    assert_ne!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "the first tap focuses the menu bar");
+    fixture.frame(vec![press(), text("j")]).settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "the next press returns focus to the document");
+
+    let repeat = || key_repeat(Key::J, Modifiers::NONE);
+    for events in [vec![repeat(), text("j")], vec![text("j"), repeat()], vec![repeat(), text("j"), repeat(), text("j")]] {
+        fixture.frame(events).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "holding the shortcut keeps focus in the document");
+        assert!(typed.borrow().is_empty(), "holding the shortcut types nothing");
+    }
+    fixture.frame(vec![text("x"), repeat(), text("j")]).settle();
+    assert_eq!(typed.take(), "x", "unrelated text before the repeat reaches the document");
+
+    fixture.frame(vec![key_release(Key::J, Modifiers::NONE)]).settle();
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(NavCommand::FocusMenuBar.id(), vec!["Shift+J".to_owned()]));
+    fixture.overrides(std::sync::Arc::new(overrides)).settle();
+    fixture.frame(vec![press(), text("j"), key_repeat(Key::J, Modifiers::SHIFT)]).settle();
+    assert_eq!(typed.take(), "j", "the ordinary press's text reaches the document before the shifted repeat");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "the shifted repeat keeps focus in the document");
+}
+
+#[trial]
+fn the_mac_web_menu_shortcut_accepts_a_second_tap_without_a_key_up() {
+    use craft_host::target::{Caps, Runtime, ShellInfo};
+    use craft_ui::contract::CommandSet as _;
+    use craft_ui::runtime::commands::{CommandInput, NavCommand};
+    use craft_ui::runtime::focus::{focused_rec, host_empty_canvas};
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::{Frames, install_spec};
+
+    let mut frames = Frames::uninstalled();
+    let mut spec = install_spec();
+    spec.shell_info = ShellInfo::default().os(Os::Mac).runtime(Runtime::Web).caps(Caps::web());
+    craft_ui::install(&frames.ctx, spec).expect("the runtime installs");
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(NavCommand::FocusMenuBar.id(), vec!["Cmd+J".to_owned()]));
+    frames.commands(CommandInput::new().overrides(std::sync::Arc::new(overrides)));
+    let mut show = |ui: &mut egui::Ui| {
+        MenuBar::new("Main menu", vec![MenuTitle::new("File", |_| {})]).in_view(true).show(ui);
+        host_empty_canvas(ui.ctx());
+    };
+    frames.idle(2, &mut show);
+    let tap = || key_press(Key::J, Modifiers::COMMAND);
+    frames.frame(vec![tap()], &mut show);
+    frames.idle(1, &mut show);
+    assert!(focused_rec(&frames.ctx).is_some(), "the first tap focuses the bar");
+
+    frames.frame(vec![tap()], &mut show);
+    frames.idle(1, &mut show);
+    assert!(focused_rec(&frames.ctx).is_none(), "the second tap returns focus without a key-up");
+}
+
 /// Over an empty document area a bar that F10 focused from nothing lets go of the keyboard on Escape and on F10, so the
 /// next Tab is the window's again. In a window that declares none the title keeps it.
 #[trial]

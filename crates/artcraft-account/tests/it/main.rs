@@ -2,6 +2,7 @@
 //! for time.
 mod account;
 mod cancel;
+mod craft_id;
 mod fake;
 #[cfg(feature = "generate")]
 mod generate;

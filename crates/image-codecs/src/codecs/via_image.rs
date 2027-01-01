@@ -10,7 +10,7 @@ use crate::Format;
 use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, Image, SampleType};
-use crate::options::{EncodeOptions, Limits};
+use crate::options::{EncodeOptions, Limits, alloc_zeroed};
 
 fn image_format(f: Format) -> Option<ImageFormat> {
     Some(match f {
@@ -95,12 +95,13 @@ pub(crate) fn open<'a>(f: Format, bytes: &'a [u8], limits: &Limits) -> Result<im
         // The ICO decoder builds its embedded PNG decoder without limits, which inflates an
         // iCCP profile up to usize::MAX while the reader is constructed, before `il` applies.
         ico_png_profiles_fit(bytes, limits)?;
+        craft_png::check_icon_palettes(bytes).map_err(|e| CodecError::malformed(f, e))?;
     }
     let dec = reader.into_decoder().map_err(|e| map_err(f, e))?;
     let (w, h) = dec.dimensions();
     let bpp = dec.color_type().bytes_per_pixel() as u64;
     limits.check_bytes(w, h, bpp)?;
-    // `DynamicImage::from_decoder` allocates the whole image before reading a pixel, so a
+    // `read_pixels` allocates the whole image before reading a pixel, so a
     // header-only file must not be able to ask for gigabytes (#8597). GIF's LZW tops out near
     // 11000:1 of RGBA output and TGA's and QOI's runs far below; AVIF has already decoded by now.
     // Radiance HDR's old-style RLE repeat markers multiply their counts by 256 each in a row, so
@@ -203,8 +204,7 @@ pub(crate) fn decode(f: Format, bytes: &[u8], limits: &Limits) -> Result<Image, 
     let mut dec = open(f, bytes, limits)?;
     let icc = dec.icc_profile().ok().flatten();
     let exif = dec.exif_metadata().ok().flatten();
-    let dynimg = DynamicImage::from_decoder(dec).map_err(|e| map_err(f, e))?;
-    let mut img = from_dynamic(f, dynimg)?;
+    let mut img = read_pixels(f, dec)?;
     img.icc = icc;
     img.meta.exif = exif;
     // QOI's informational colour-space byte distinguishes sRGB
@@ -308,24 +308,27 @@ fn gif_walk(b: &[u8], mut frame: impl FnMut(usize) -> bool) -> (u32, Option<u32>
     (frames, total)
 }
 
-pub(crate) fn from_dynamic(f: Format, d: DynamicImage) -> Result<Image, CodecError> {
-    let (w, h) = (d.width(), d.height());
-    Ok(match d {
-        DynamicImage::ImageLuma8(b) => Image::from_u8(w, h, ChannelLayout::Gray, b.into_raw())?,
-        DynamicImage::ImageLumaA8(b) => Image::from_u8(w, h, ChannelLayout::GrayA, b.into_raw())?,
-        DynamicImage::ImageRgb8(b) => Image::from_u8(w, h, ChannelLayout::Rgb, b.into_raw())?,
-        DynamicImage::ImageRgba8(b) => Image::from_u8(w, h, ChannelLayout::Rgba, b.into_raw())?,
-        DynamicImage::ImageLuma16(b) => Image::from_u16(w, h, ChannelLayout::Gray, &b.into_raw())?,
-        DynamicImage::ImageLumaA16(b) => Image::from_u16(w, h, ChannelLayout::GrayA, &b.into_raw())?,
-        DynamicImage::ImageRgb16(b) => Image::from_u16(w, h, ChannelLayout::Rgb, &b.into_raw())?,
-        DynamicImage::ImageRgba16(b) => Image::from_u16(w, h, ChannelLayout::Rgba, &b.into_raw())?,
-        DynamicImage::ImageRgb32F(b) => Image::from_f32(w, h, ChannelLayout::Rgb, &b.into_raw())?,
-        DynamicImage::ImageRgba32F(b) => Image::from_f32(w, h, ChannelLayout::Rgba, &b.into_raw())?,
-        other => {
-            let b = other.into_rgba32f();
-            Image::from_f32(w, h, ChannelLayout::Rgba, &b.into_raw()).map_err(|e| CodecError::malformed(f, e))?
-        }
-    })
+/// Reads the pixels straight into the image's own bytes: a decoder writes samples in native order.
+fn read_pixels(f: Format, dec: impl ImageDecoder) -> Result<Image, CodecError> {
+    use image::ColorType;
+    let (w, h) = dec.dimensions();
+    let (layout, sample) = match dec.color_type() {
+        ColorType::L8 => (ChannelLayout::Gray, SampleType::U8),
+        ColorType::La8 => (ChannelLayout::GrayA, SampleType::U8),
+        ColorType::Rgb8 => (ChannelLayout::Rgb, SampleType::U8),
+        ColorType::Rgba8 => (ChannelLayout::Rgba, SampleType::U8),
+        ColorType::L16 => (ChannelLayout::Gray, SampleType::U16),
+        ColorType::La16 => (ChannelLayout::GrayA, SampleType::U16),
+        ColorType::Rgb16 => (ChannelLayout::Rgb, SampleType::U16),
+        ColorType::Rgba16 => (ChannelLayout::Rgba, SampleType::U16),
+        ColorType::Rgb32F => (ChannelLayout::Rgb, SampleType::F32),
+        ColorType::Rgba32F => (ChannelLayout::Rgba, SampleType::F32),
+        other => return Err(CodecError::unsupported(f, format!("{other:?} pixels"))),
+    };
+    let len = usize::try_from(dec.total_bytes()).map_err(|_| CodecError::LimitExceeded("image too large".into()))?;
+    let mut data = alloc_zeroed::<u8>(len)?;
+    dec.read_image(&mut data).map_err(|e| map_err(f, e))?;
+    Image::from_raw(w, h, layout, sample, data)
 }
 
 fn to_dynamic(img: &Image) -> Result<DynamicImage, CodecError> {
@@ -509,6 +512,21 @@ mod indexed_tests {
     }
 
     #[test]
+    fn an_icon_holding_a_png_with_a_cut_palette_is_an_error() {
+        use craft_png::test_support::{cut_palette_png, ico, indexed_png};
+        let whole = ico(1, &indexed_png(1, 1, &[10, 20, 30]).unwrap());
+        assert_eq!(decode(Format::Ico, &whole, &Limits::default()).unwrap().data(), [10, 20, 30, 128]);
+        assert!(matches!(probe(Format::Ico, &whole, &Limits::default()), Ok((1, 1, _))));
+        let mut cut = ico(1, &cut_palette_png(1, 1).unwrap());
+        assert!(decode(Format::Ico, &cut, &Limits::default()).is_err());
+        assert!(probe(Format::Ico, &cut, &Limits::default()).is_err());
+        // The decoder ignores the first four bytes.
+        cut[..4].fill(9);
+        assert!(decode(Format::Ico, &cut, &Limits::default()).is_err());
+        assert!(probe(Format::Ico, &cut, &Limits::default()).is_err());
+    }
+
+    #[test]
     fn palette_bmp_rejects_bad_input() {
         let pal = [[0, 0, 0], [255, 255, 255]];
         assert!(encode_bmp_indexed(3, 2, &[0; 5], &pal).is_err(), "size mismatch");
@@ -536,5 +554,14 @@ mod bmp_tests {
                 assert_eq!(actual, expected.into_inner(), "{layout:?}/{width}");
             }
         }
+    }
+
+    /// A refused pixel buffer is an error, and does not abort.
+    #[test]
+    fn a_refused_allocation_is_an_error() {
+        let img = Image::from_f32(2, 1, ChannelLayout::Rgb, &[0.0, 0.5, 1.0, 2.0, 4.0, 8.0]).unwrap();
+        let file = encode(Format::Hdr, &img, Plan { layout: ChannelLayout::Rgb, sample: SampleType::F32 }, &EncodeOptions::default()).unwrap();
+        assert_eq!(decode(Format::Hdr, &file, &Limits::default()).unwrap().data(), img.data());
+        assert_eq!(crate::options::refusal::count(|| decode(Format::Hdr, &file, &Limits::default())), 1);
     }
 }

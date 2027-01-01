@@ -81,6 +81,27 @@ returned handle after the ZIP index has been parsed to permit normal streaming p
 The caller must still enforce entry-count, declared-size and overlap limits: the wrapper only
 bounds metadata reads and does not validate the archive.
 
+## Checking a whole archive
+
+`SeekableArchive::verify(max_total_bytes, progress)` is for a caller that installs or replaces something
+from an archive and must not start on a damaged one. It checks every entry, also those the caller would
+pass over: the local headers agree with the central directory, no two entries share a name or overlap,
+and each entry unpacks to the length and CRC-32 it declares. A streamed entry must have its data
+descriptor, and its values must agree with the central directory; it can have the signature or not, and
+lengths of four or eight bytes. An entry that cannot be checked (encrypted, or a compression method this
+crate does not decode) refuses the archive too. Nothing unpacked is kept. Reading checks each entry again,
+so verify first and then read.
+
+`verify` refuses a descriptor whose end is not certain, so some archives that other readers open do not pass.
+This concerns a streamed entry that unpacks to nothing and has no ZIP64 field in its local header. Its
+descriptor with lengths of four bytes is also the start of the one with eight, so it must have four, and the
+next header must follow at once. Padding, a signature block or lengths of eight bytes there refuse the
+archive, whatever the bytes are. Opening and reading an archive without `verify` has no such rule.
+
+`progress` can stop the check. Before its first call, `verify` reads each local header and searches all
+bytes that belong to no entry for local headers the directory does not list. That work follows the length
+of the file, not `max_total_bytes`: limit the length of a file from outside before opening it.
+
 ## Lenient reading (feature `lenient`)
 
 `craft_zip::lenient` reads an archive from its raw bytes without the `zip` crate, for inspectors

@@ -2,20 +2,16 @@
 //! a float.
 
 use super::Numbered;
-use super::drop_preview::{Bed, Panels, ROOM, SLACK, Shown, drop_tab, group_rect, hold_tab_at, row, same, tab};
+use super::drop_preview::{Bed, ROOM, SLACK, bed_in, drop_tab, foot, group_rect, hold_tab_at, row, same, tab};
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
-use craft_ui::contract::{Bind, PlainData, Tracked};
+use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize};
+use craft_ui::contract::PlainData;
 use craft_ui::docking::{DockConfig, DockGrid, DropMarks, PanelSpec, PanelSpecs};
-use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::trial;
 use egui::{Modifiers, Pos2, Rect, Shape};
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::Arc;
 
 /// `[1, 2]` beside `[3]`, under `[4]`, in a dock that marks drops with `marks`.
 fn bed_marking(marks: DropMarks) -> Bed {
@@ -24,17 +20,7 @@ fn bed_marking(marks: DropMarks) -> Bed {
 
 /// `root` with the panels of `specs`, in a dock that marks drops with `marks`.
 fn bed_of(marks: DropMarks, root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-    let shown: Shown = Rc::default();
-    let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
-    let mut fixture = Fixture::new(move |ui| {
-        let mut workspace = held.borrow().clone();
-        let mut panels = Panels { shown: Rc::clone(&seen) };
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default().drop_marks(marks)).show(ui);
-        *held.borrow_mut() = workspace;
-    });
-    fixture.room(ROOM).settle();
-    Bed { fixture, workspace, shown }
+    bed_in(ROOM, Layout::new(Some(root), Vec::new()), specs, DockConfig::default().drop_marks(marks))
 }
 
 /// The filled rects the frame painted, without the panels' own: those inside `area` and at least half as large.
@@ -66,13 +52,12 @@ fn tinted(bed: &mut Bed, strip: Rect) -> bool {
 #[trial]
 fn a_dock_that_marks_lines_marks_the_edge_a_drop_goes_in_at() {
     let mut bed = bed_marking(DropMarks::Lines);
-    let right = group_rect(&bed, 3);
-    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
-    let mark = drop_tab(&mut bed, 2, to);
+    let top = group_rect(&bed, 4);
+    let mark = drop_tab(&mut bed, 2, foot(top));
     let DropMark::Slot { area, line: Some([from, end]), .. } = mark else { panic!("a side drop marks a line: {mark:?}") };
     let placed = group_rect(&bed, 2);
     assert!(same(area, placed), "the slot {area:?} is the rect the panel took: {placed:?}");
-    assert!((from.y - right.bottom()).abs() <= SLACK && from.y == end.y, "the line runs along the group's bottom edge: {from:?} {end:?}");
+    assert!((from.y - top.bottom()).abs() <= SLACK && from.y == end.y, "the line runs along the group's bottom edge: {from:?} {end:?}");
     assert!((from.x - placed.left()).abs() <= SLACK && (end.x - placed.right()).abs() <= SLACK, "as long as the new row {placed:?}");
 
     let mut bed = bed_marking(DropMarks::Lines);

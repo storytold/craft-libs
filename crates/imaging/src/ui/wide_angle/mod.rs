@@ -40,7 +40,7 @@ use craft_ui::canvas::{CanvasTool, HandTool, NavigationOptions, PickStep, Raster
 use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
     FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView, FullWindowWorkspace,
-    WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    WorkspaceCx, WorkspacePass, serde_fields, set_serde_field, whole_number,
 };
 use craft_ui::display::Divider;
 use craft_ui::layout_components::Row;
@@ -278,18 +278,13 @@ impl WideAngleWorkspace {
     }
 }
 
-/// An index a json value holds.
-fn json_index(value: &Value) -> Option<usize> {
-    value.as_u64().and_then(|index| usize::try_from(index).ok())
-}
-
 /// The constraint edit the action key `field` names, from its json `value`; `None` when the value does not fit.
 fn json_edit(field: &str, value: &Value) -> Option<WideAngleConstraintEdit> {
     match field {
         "add" => serde_json::from_value(value.clone()).ok().map(WideAngleConstraintEdit::Add),
-        "remove" => json_index(value).map(WideAngleConstraintEdit::Delete),
+        "remove" => whole_number(value).map(WideAngleConstraintEdit::Delete),
         "orient" => {
-            let index = json_index(value.get("index")?)?;
+            let index = whole_number(value.get("index")?)?;
             let orientation = serde_json::from_value(value.get("orientation")?.clone()).ok()?;
             Some(WideAngleConstraintEdit::Orient { index, orientation })
         }

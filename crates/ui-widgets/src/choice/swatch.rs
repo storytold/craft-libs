@@ -17,7 +17,7 @@ use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
 use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, Ink, RuleWidth, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceKind, TypeRole,
-    UiTokens, resolve_style,
+    UiTokens, marks, resolve_style,
 };
 use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Opacity, Rgba, Srgba, Stateful, States, over};
@@ -118,49 +118,59 @@ impl SwatchMetrics {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchStyle {
+    /// The least size. Padding makes the well larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The side of the square well, or of the cell.
-    side: f32,
-    /// The width of a lone square well (`SwatchWidth`); a cell's is its side.
-    width: f32,
+    pub focus: FocusLook,
+    /// The height of the well or cell, and the width of every one but a lone square well.
+    pub side: f32,
+    /// The width of a lone square well (`SwatchWidth`).
+    pub width: f32,
     /// The well's corners; square in a cell.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The ring on the well's outline: the accent for a selected or checked well, the focus colour on the lead cell of
     /// a table (a member runs no focus step of its own, so its outline carries the ring); clear while it is off.
-    ring: Stateful<StyleColor>,
+    pub ring: Stateful<StyleColor>,
     /// The thin edge just inside the outline of a marked well, the ink of the cell marks, and the glyph of an icon cell.
-    mark: StyleColor,
+    pub mark: StyleColor,
     /// The extent of a corner or centre cell mark: `size.icon.sm`.
-    mark_size: f32,
+    pub mark_size: f32,
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
-    glyph: f32,
+    pub glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
+    #[style(
+        closed = "the well draws its checkerboard from the same tokens, and this only picks the inks that read on it; a `TokenAdjust` changes both"
+    )]
     checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
+    #[style(closed = "the mixed well is drawn from the same token, and this only picks the inks that read on it; a `TokenAdjust` changes both")]
     mixed: StyleColor,
     /// The ink of a mixed ring's mark and of a ring's caption, which stand on the surface behind the well: the ink that
-    /// reads on it.
-    ring_mark: StyleColor,
+    /// reads on it. The part over the ring's color or the checkerboard is black or white where this ink does not read there.
+    pub ring_mark: StyleColor,
     /// The least contrast a caption needs against what it lies on.
+    #[style(closed = "it is the contrast the theme asks of text, which only picks between `ring_mark` and black or white")]
     text_contrast: f64,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
-    bar: Vec2,
+    pub bar: Vec2,
     /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
     /// colour; `None` without a bar.
-    channel_bar_color: Option<DataColor>,
+    pub channel_bar_color: Option<DataColor>,
     /// The height of the channel bar: `stroke.heavy`.
-    channel_bar_height: f32,
+    pub channel_bar_height: f32,
     /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
-    channel_bar_inset: f32,
+    pub channel_bar_inset: f32,
     /// The least a square well leaves at each side of its caption, the width of its outline: `stroke.thin`.
-    caption_clear: f32,
-    /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
-    dot: f32,
+    pub caption_clear: f32,
+    /// The side of a dot's round well (`size.icon.sm`), centred in its cell. The cell grows with a larger one.
+    pub dot: f32,
+    /// The side of a dot's round well by the tokens, and the room its cell keeps around it for the selection ring.
+    #[style(closed = "they are what `dot` and `side` start from, which tells a dot an adjustment enlarged")]
+    own_dot: (f32, f32),
 }
 
 impl SwatchStyle {
@@ -795,12 +805,16 @@ fn paint_mark_in(draw: &Draw<'_>, ring: &RingWell, room: Rect, mark: MixedMark, 
         return;
     }
     if mark == MixedMark::Dash {
+        let color = ink.map_or(StrokeColor::from(style.ring_mark), StrokeColor::from);
+        if draw.own_mark(marks::MIXED, Rect::from_center_size(room.center(), ring.well.size().min(room.size())), color) {
+            return;
+        }
         // `glyph::dash` is half as long as its rect is wide: the length it has in the whole well, or the room's width
         // less an outline's width at each end where there is room for it.
         let length = (room.width() - 2.0 * ring.line).max(ring.line).min(room.width());
         let bounds = Rect::from_center_size(room.center(), Vec2::new(ring.well.width().min(2.0 * length), room.height()));
         let width = draw.width(StrokeWidth::Medium).min(room.height());
-        draw.stroke(&glyph::dash(bounds), DataWidth::points(width), ink.map_or(StrokeColor::from(style.ring_mark), StrokeColor::from));
+        draw.stroke(&glyph::dash(bounds), DataWidth::points(width), color);
         return;
     }
     draw.mark_within(&style.inked(TextRun::new("?").role(TypeRole::Caption), ink), room);
@@ -900,7 +914,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             channel_bar_height: cx.tokens.stroke.heavy,
             channel_bar_inset: cx.tokens.space.pad.chip,
             caption_clear: cx.tokens.stroke.thin,
-            dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
+            dot: cx.tokens.size.icon.sm,
+            own_dot: (cx.tokens.size.icon.sm, (cx.tokens.size.control.sm - cx.tokens.size.icon.sm).max(0.0)),
         }
     }
 
@@ -909,10 +924,14 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well, a table's cell and a dot's cell keep their shape. A
+        if self.dot {
+            let ((own, room), dot) = (cx.style.own_dot, cx.style.dot);
+            return Vec2::splat(if dot > own { side.max(dot + room) } else { side });
+        }
+        // Only a lone square well widens; a round or hexagon well and a table's cell keep their shape. A
         // well that fills its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the
         // body around gives it the width, and a body sizing from its content (a popover's) keeps it at this size.
-        if self.shape != SwatchShape::Square || self.cell || self.dot {
+        if self.shape != SwatchShape::Square || self.cell {
             return Vec2::splat(side);
         }
         // Text grows with the text size and a control height does not, so a long caption widens its well. In a ring it
@@ -1039,7 +1058,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // A well with room for none of the caption's characters, as a bar has, would show its ellipsis alone.
         let shows = |caption: &str| {
-            let width = if cx.style.dot > 0.0 { cx.style.dot } else { cx.rect.width() };
+            let width = if self.dot { cx.style.dot } else { cx.rect.width() };
             let layout = ui.draw().layout(&TextRun::new(caption).role(TypeRole::SectionCaption).elide(), width);
             !layout.elided || layout.galley.text().chars().any(|c| !c.is_whitespace() && !matches!(c, '\u{2026}' | '\u{200f}'))
         };
@@ -1066,6 +1085,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: if self.dot { SwatchShape::Round } else { self.shape },
+            dot: self.dot,
             mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
@@ -1109,6 +1129,8 @@ struct Face<'a> {
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
+    /// The well is a radio dot's, small in the middle of its cell.
+    dot: bool,
     mixed_mark: MixedMark,
     rtl: bool,
 }
@@ -1117,7 +1139,7 @@ impl Face<'_> {
     fn paint(&self, painter: &ContentPainterCx<'_>, cell: Rect) {
         let style = self.style;
         // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
-        let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
+        let well = if self.dot { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
         let ring = self.ring();
         if let Some(glyph) = self.glyph {
@@ -1165,7 +1187,7 @@ impl Face<'_> {
             // After the ring, whose band and mark would cover the channel bar and the caption.
             self.paint_channel(draw, well, ring.map(|_| RingWell::inside(draw, well)));
             self.paint_marks(draw, well);
-            let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
+            let ring = if self.dot { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
             draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
@@ -1592,6 +1614,7 @@ impl SwatchFace {
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,
+            dot: false,
             mixed_mark: MixedMark::Dash,
             rtl: false,
         };

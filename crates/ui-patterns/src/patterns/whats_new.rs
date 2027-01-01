@@ -30,7 +30,7 @@ pub(crate) mod stories;
 
 use crate::buttons::{Button, IconButton, Link};
 use crate::choice::{Checkbox, Switch};
-use crate::contract::{Bind, CommandSet, Gap, LeastWidth, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, CommandSet, Gap, IdSource, LeastWidth, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::Dialog;
 use crate::display::{Badge, EmptyFace, Picture, PictureSize, Text};
 use crate::layout_components::{Row, Stack};
@@ -48,6 +48,7 @@ use craft_behavior::IconId;
 use craft_theme::Mode;
 use craft_theme::variant::{Emphasis, Tone, Variant};
 use egui::{Color32, ColorImage, Context, CornerRadius, Rangef, Ui, ViewportId};
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
@@ -490,6 +491,7 @@ impl<'a> WhatsNewDialog<'a> {
         let ctx = ui.ctx().clone();
         let close = FooterButton::new(common.close.clone(), DialogRole::Accept);
         let mut dialog = Dialog::new(words.title.clone())
+            .id_source(IdSource::AutoFor(TypeId::of::<WhatsNewDialog<'static>>()))
             .automation_key("whatsNew")
             .modeless()
             // The width a page of two columns needs: a picture, and a line of text of a comfortable length beside it.

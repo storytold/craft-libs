@@ -68,8 +68,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at))
     }
 
-    pub(super) fn range(&self, from: usize, to: usize) -> Vec<C::Key> {
-        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at)).map(|at| self.source.key(at));
+    /// The keys from row `from` to row `to`, in that order. As with Select All, a row that `layout` does not show (past
+    /// the row cap, in a closed group) is left out.
+    pub(super) fn range(&self, layout: Option<&C::ItemLayout>, from: usize, to: usize) -> Vec<C::Key> {
+        let shown = |at: usize| layout.is_none_or(|layout| layout.shown(at));
+        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at) && shown(at)).map(|at| self.source.key(at));
         if from <= to { keys.collect() } else { keys.rev().collect() }
     }
 
@@ -183,7 +186,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                     self.add_range(at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
-                    self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
+                    self.change_by(SelectionChange::Set(self.range(self.layout.as_deref(), anchor, at)), by);
                 } else if toggle {
                     match seed.filter(|&current| current != at) {
                         Some(current) => self.change_by(SelectionChange::Set(vec![self.source.key(current), key]), by),
@@ -207,7 +210,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if let Some(held) = keys.iter().position(|key| *key == anchor_key) {
             keys[..=held].rotate_right(1);
         }
-        let range = self.range(anchor, at);
+        let range = self.range(self.layout.as_deref(), anchor, at);
         let added: Vec<C::Key> = if range.len() > RANGE_SET_ABOVE {
             let held: HashSet<&C::Key> = keys.iter().collect();
             range.into_iter().filter(|key| !held.contains(key)).collect()
@@ -234,6 +237,38 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.lead.key = Some(self.source.key(at));
             self.lead.at = at;
+        }
+    }
+
+    /// The lead of a sheet goes to the active cell of its selection when that is at another place than the lead last went
+    /// with (the host or the sheet itself moved it, or its row or column left or came back), with no report. A lead that
+    /// a key moved alone stays, in the last column when the sheet lost the lead's own. A bound keyboard lead keeps its
+    /// row and takes the column of an active cell in that row.
+    pub(super) fn follow_active_cell(&mut self, comp: &C) {
+        let Some(layout) = self.layout.clone() else { return };
+        let active = self.active_cell(comp, &layout);
+        if active.as_ref().map(|(_, cell)| cell) != self.lead.active.as_ref() {
+            let bound = comp.items().keyboard_lead.is_some();
+            let led = active.filter(|(_, cell)| !bound || self.lead.key.as_ref() == Some(&cell.row));
+            if let Some((at, cell)) = &led {
+                self.lead.key = Some(cell.row.clone());
+                (self.lead.at, self.lead.column) = (*at, cell.column as usize);
+            }
+            self.lead.active = led.map(|(_, cell)| cell);
+        }
+        if Self::selects_cells(comp) {
+            self.lead.column = self.lead.column.min(layout.column_count().saturating_sub(1));
+        }
+    }
+
+    /// Notes that the lead goes with the active cell of the sheet's selection when it is on it, as it is after a key or a
+    /// press of this pass. The next pass follows an active cell that the host does not keep.
+    pub(super) fn note_active_cell(&mut self, comp: &C) {
+        if let Some((_, cell)) = self.layout.as_deref().and_then(|layout| self.active_cell(comp, layout))
+            && self.lead.key.as_ref() == Some(&cell.row)
+            && self.lead.column == cell.column as usize
+        {
+            self.lead.active = Some(cell);
         }
     }
 

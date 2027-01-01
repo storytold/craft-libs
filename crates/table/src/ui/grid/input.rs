@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use craft_behavior::{
-    EditEvent, EditorInput, GestureId, Intent, ItemLayout as _, Mixed, MoveMods, NavMove, PointerButton, PressCancel, PressPhase, PressState,
+    CancelReason, EditEvent, EditorInput, GestureId, Intent, ItemLayout as _, Mixed, MoveMods, NavMove, PointerButton, PressCancel, PressPhase,
+    PressState,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::contract::{Cx, Focus as _, Pointer as _, Remember as _};
@@ -75,6 +76,27 @@ enum Grab {
     Fill { source: CellRange<u32>, last: CellRange<u32>, menu: bool, id: GestureId },
     /// Moving `source` by its border, grabbed `offset` (rows, columns) from its top-left cell.
     Move { source: CellRange<u32>, offset: (i64, i64), last: CellAt<u32>, id: GestureId },
+}
+
+impl Grab {
+    /// The edit that cancels the gesture and names the value it started with. `None` for a drag over headers, which
+    /// reports no edit.
+    fn canceled(self, reason: CancelReason) -> Option<GridEdit> {
+        match self {
+            Self::Resize { rows: true, line, id, from, .. } => {
+                Some(GridEdit::ResizeRow { row: line, height: EditEvent::cancel(id, reason, Some(Mixed::Same(from))) })
+            }
+            Self::Resize { line, id, from, .. } => {
+                Some(GridEdit::ResizeColumn { column: line, width: EditEvent::cancel(id, reason, Some(Mixed::Same(from))) })
+            }
+            Self::Fill { source, id, .. } => Some(GridEdit::Fill { range: EditEvent::cancel(id, reason, Some(Mixed::Same(source))) }),
+            Self::Move { source, id, .. } => {
+                let (top, _, left, _) = edges(&source);
+                Some(GridEdit::MoveCells { to: EditEvent::cancel(id, reason, Some(Mixed::Same(CellAt::new(top, left)))) })
+            }
+            Self::Lines { .. } => None,
+        }
+    }
 }
 
 /// The range the fill handle grows `source` to when dragged to `target`: along the axis the pointer overshoots most.
@@ -183,7 +205,8 @@ impl ClaimedKeys {
 }
 
 /// Applies the editor inputs of a pass in their order: to the open cell, or to the sheet, where a typed or composed text
-/// opens the active cell. Returns whether a paste into the sheet was asked for.
+/// opens the active cell. Returns whether a paste into the sheet was asked for, and whether an Escape came with no cell
+/// open.
 fn apply_inputs(
     mut inputs: VecDeque<EditorInput>,
     state: &mut EditState,
@@ -191,8 +214,8 @@ fn apply_inputs(
     space: &CellSpace<'_, u32>,
     edits: &mut Vec<GridEdit>,
     lead: Option<CellAt<u32>>,
-) -> bool {
-    let mut paste = false;
+) -> (bool, bool) {
+    let (mut paste, mut unused_escape) = (false, false);
     while let Some(next) = inputs.front() {
         // Both end the composition with its text kept. A typed text takes that text's place, and what the input
         // method sent behind it is a composition of its own.
@@ -227,6 +250,7 @@ fn apply_inputs(
                     edits.push(GridEdit::BeginEdit { typed });
                 }
             }
+            (Mode::Ready, EditorInput::Cancel) => unused_escape = true,
             (Mode::Ready, _) | (_, EditorInput::Newline { .. } | EditorInput::Tab | EditorInput::Cancel) => {}
             (_, EditorInput::Move(..)) if state.pointing() => {}
             (_, input @ EditorInput::EndComposition) => state.draft.apply(input),
@@ -236,7 +260,7 @@ fn apply_inputs(
             }
         }
     }
-    paste
+    (paste, unused_escape)
 }
 
 impl CellGrid<'_> {
@@ -262,6 +286,7 @@ impl CellGrid<'_> {
             (_, direction) => direction,
         };
         if pointing {
+            state.fit_point(space);
             let at = state.point.as_ref().map(|point| CellAt::new(point.range.last, point.range.lead_column)).or(state.cell);
             let next = match at {
                 Some(at) if jump || armed => Some(model.data_edge(at, direction)),
@@ -283,7 +308,7 @@ impl CellGrid<'_> {
             }
         } else if state.mode == Mode::Ready
             && (jump || armed)
-            && let Some(active) = selection.active().copied()
+            && let Some(active) = selection.active().copied().filter(|cell| self.holds(*cell))
         {
             let to = model.data_edge(active, direction);
             if shift {
@@ -304,18 +329,23 @@ impl CellGrid<'_> {
         keys: ReadyKeys,
         frozen_columns: u32,
     ) {
-        let model = self.model;
-        if keys.cmd_home {
-            selection.select(CellAt::new(self.sheet_layout().first_navigable() as u32, frozen_columns), space);
-        }
-        if keys.cmd_end {
-            selection.select(model.last_used(), space);
-        }
         if keys.next_sheet {
             edits.push(GridEdit::NextSheet);
         }
         if keys.previous_sheet {
             edits.push(GridEdit::PreviousSheet);
+        }
+        if !self.has_cells() {
+            return;
+        }
+        if keys.cmd_home {
+            // No cell lies past the frozen panes of a sheet with every row or column frozen.
+            let past = |frozen: u32, count: u32| if frozen < count { frozen } else { 0 };
+            let row = past(self.sheet_layout().first_navigable() as u32, space.row_count());
+            selection.select(CellAt::new(row, past(frozen_columns, space.column_count())), space);
+        }
+        if keys.cmd_end {
+            selection.select(self.model.last_used(), space);
         }
         if let Some(active) = selection.active().copied() {
             if keys.column_key
@@ -330,7 +360,7 @@ impl CellGrid<'_> {
     }
 
     fn write_selection(&mut self, cx: &mut Cx<'_, Self>, before: &CellSelection<u32>, after: CellSelection<u32>, label: &str) {
-        if &after != before {
+        if &after != before && self.has_cells() {
             let event = EditEvent::set(Mixed::Same(before.clone()), after, Arc::from(label), None);
             let _ = self.selection.reborrow().write(cx, &event);
         }
@@ -354,7 +384,7 @@ impl CellGrid<'_> {
         let hidden_rows = |row: u32| !rows.shown(row);
         let hidden_columns = |column: u32| !columns.shown(column);
         let rtl = cx.flow.is_rtl();
-        let lead = selection.active().copied();
+        let lead = selection.active().copied().filter(|cell| self.holds(*cell));
         let frozen = self.model.frozen();
         let mut state = cx.memory::<EditState>().clone();
         let mut grab = cx.memory::<Option<Grab>>().clone();
@@ -362,24 +392,33 @@ impl CellGrid<'_> {
 
         let keys = ClaimedKeys::take(cx);
         let mut inputs: VecDeque<EditorInput> = cx.editor_input().collect();
+        let has_cells = self.has_cells();
+        if !has_cells {
+            inputs.retain(|input| matches!(input, EditorInput::Cancel));
+        }
         // Any key other than an arrow or End, and any press, ends the mode.
         let other_key = keys.ends_end_mode(!inputs.is_empty());
-        let left = state.mode != Mode::Ready && lead.is_some_and(|lead| Some(lead) != state.cell);
-        // The keys, which run before the inputs, and the app's move to another cell close the open one or read its text: the
-        // end of the composition belongs to it. Without them the inputs run in their order.
+        let gone = !state.cell.is_some_and(|cell| self.holds(cell));
+        let left = state.mode != Mode::Ready && (gone || lead.is_some_and(|lead| Some(lead) != state.cell));
+        // The keys, which run before the inputs, the app's move to another cell and the loss of the open cell close it or
+        // read its text: the end of the composition belongs to it. Without them the inputs run in their order.
         if state.mode != Mode::Ready && (left || keys.any()) {
             state.draft.apply_composition(&mut inputs);
         }
         let ClaimedKeys { escape, advance, f2, arrows, home, end, ready } = keys;
-        // End mode (Excel): a bare End toggles it in Ready mode and while pointing at a reference. The key stage hands
-        // the bare End to a grid that declares `EndKey::EndMode` as a claimed chord; in an edit it moves the caret.
-        let end_mode_allowed = state.mode == Mode::Ready || state.pointing();
+        // In a sheet without cells only Escape and the keys that change the sheet do something.
+        let (advance, home) = (advance.filter(|_| has_cells), home && has_cells);
+        let at_rest = !self.escape_ends(&state, grab.is_some());
+        // End mode (Excel): in a sheet with cells, a bare End toggles it in Ready mode and while pointing at a reference.
+        // The key stage hands the bare End to a grid that declares `EndKey::EndMode` as a claimed chord; in an edit it
+        // moves the caret.
+        let end_mode_allowed = has_cells && (state.mode == Mode::Ready || state.pointing());
         let end_mode_key = end && end_mode_allowed;
         let armed = end_mode_allowed && state.end_mode;
         state.end_mode =
             if end_mode_key { !armed } else { armed && arrows.is_empty() && !other_key && !matches!(cx.press().phase, PressPhase::Down { .. }) };
 
-        let paste;
+        let (paste, unused_escape);
         let mut edits = Vec::new();
         let mut committed: Option<CellEdit> = None;
         {
@@ -388,7 +427,10 @@ impl CellGrid<'_> {
             let commit = |state: &mut EditState, committed: &mut Option<CellEdit>| {
                 if let Some(cell) = state.cell {
                     state.draft.settle_composition();
-                    *committed = Some(CellEdit::new(cell, state.draft.text()));
+                    // The text of a cell that the sheet lost has no cell to go into.
+                    if !gone {
+                        *committed = Some(CellEdit::new(cell, state.draft.text()));
+                    }
                 }
                 state.close();
             };
@@ -436,7 +478,11 @@ impl CellGrid<'_> {
                 }
                 self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1);
             }
-            paste = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
+            (paste, unused_escape) = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
+        }
+        // An Escape in the pass of the End that turned End mode on ends the mode, as it does in a later pass.
+        if unused_escape && !std::mem::take(&mut state.end_mode) && at_rest {
+            cx.pass_on_cancel();
         }
         self.pass.edits.extend(edits);
         if committed.is_some() {
@@ -470,6 +516,11 @@ impl CellGrid<'_> {
         self.write_selection(cx, &before, selection, &select_label);
     }
 
+    /// Whether Escape ends something in the grid: the edit of a cell, a drag, the mark of a copied range or End mode.
+    fn escape_ends(&self, state: &EditState, grabbing: bool) -> bool {
+        state.mode != Mode::Ready || grabbing || !self.copy_mark.is_empty() || state.end_mode
+    }
+
     /// The chords the grid takes from the key stage this pass.
     fn claim_keys(&self, cx: &mut Cx<'_, Self>, state: &EditState, grabbing: bool) {
         for chord in [F2, HOME, CMD_HOME, CMD_END, NEXT_SHEET, PREVIOUS_SHEET, COLUMN_KEY, ROW_KEY] {
@@ -478,7 +529,7 @@ impl CellGrid<'_> {
         for (chord, ..) in ADVANCES {
             cx.claim(chord);
         }
-        if state.mode != Mode::Ready || grabbing || !self.copy_mark.is_empty() || state.end_mode {
+        if self.escape_ends(state, grabbing) {
             cx.claim(ESCAPE);
         }
         if state.mode == Mode::Ready {
@@ -502,7 +553,24 @@ impl CellGrid<'_> {
         }
     }
 
-    /// Header, edge, corner, fill and border presses; `escape` (the pass's claimed Escape) cancels a running grab.
+    /// Whether the sheet no longer has the cells or the line of a running drag. A drag over headers goes on, because the
+    /// selection rules cut or refuse the lines that it selects.
+    fn lost(&self, held: &Grab) -> bool {
+        let outside = |range: &CellRange<u32>| {
+            let (_, bottom, _, right) = edges(range);
+            !self.holds(CellAt::new(bottom, right))
+        };
+        match held {
+            Grab::Fill { source, last, .. } => outside(source) || outside(last),
+            Grab::Move { source, .. } => outside(source),
+            Grab::Resize { rows: true, line, .. } => *line >= self.model.rows().count(),
+            Grab::Resize { line, .. } => *line >= self.model.columns().count(),
+            Grab::Lines { .. } => false,
+        }
+    }
+
+    /// Header, edge, corner, fill and border presses; `escape` (the pass's claimed Escape) cancels a running grab, and so
+    /// does a sheet that loses its cells.
     #[allow(clippy::too_many_arguments)]
     fn run_pointer(
         &self,
@@ -517,6 +585,9 @@ impl CellGrid<'_> {
     ) -> (Vec<GridEdit>, bool) {
         let mut edits = Vec::new();
         let mut swapped = false;
+        if let Some(held) = grab.take_if(|held| self.lost(held)) {
+            edits.extend(held.canceled(CancelReason::HostChanged));
+        }
         let Some(frame) = self.frame.clone() else { return (edits, swapped) };
         let geometry = &frame.geometry;
         let words = cx.env.words::<CellGridWords>();
@@ -646,21 +717,7 @@ impl CellGrid<'_> {
         }
         // Escape ends a resize, fill or move here: the part's press runs on, and its release finds no grab to commit.
         if escape && let Some(held) = grab.take_if(|held| !matches!(held, Grab::Lines { .. })) {
-            let reason = craft_behavior::CancelReason::Escape;
-            edits.extend(match held {
-                Grab::Resize { rows: true, line, id, from, .. } => {
-                    Some(GridEdit::ResizeRow { row: line, height: EditEvent::cancel(id, reason, Some(Mixed::Same(from))) })
-                }
-                Grab::Resize { line, id, from, .. } => {
-                    Some(GridEdit::ResizeColumn { column: line, width: EditEvent::cancel(id, reason, Some(Mixed::Same(from))) })
-                }
-                Grab::Fill { source, id, .. } => Some(GridEdit::Fill { range: EditEvent::cancel(id, reason, Some(Mixed::Same(source))) }),
-                Grab::Move { source, id, .. } => {
-                    let (top, _, left, _) = edges(&source);
-                    Some(GridEdit::MoveCells { to: EditEvent::cancel(id, reason, Some(Mixed::Same(CellAt::new(top, left)))) })
-                }
-                Grab::Lines { .. } => None,
-            });
+            edits.extend(held.canceled(CancelReason::Escape));
             cx.cancel_press(PressCancel::Escape);
         }
         if let Some(Grab::Fill { last, .. }) = grab {

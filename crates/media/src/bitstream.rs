@@ -332,6 +332,12 @@ impl BitWriter {
 
 /// Remove emulation-prevention bytes (`00 00 03` → `00 00`) from a NAL payload.
 pub fn unescape_rbsp(data: &[u8]) -> Vec<u8> {
+    unescape_rbsp_recording(data, |_| {})
+}
+
+/// Unescape a NAL payload, reporting how many output bytes precede each removed byte.
+/// Offsets are relative to the start of the unescaped payload.
+pub fn unescape_rbsp_recording(data: &[u8], mut removed: impl FnMut(usize)) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     // `data[start..]` is not copied yet; a removed `03` restarts the zero count at `start`.
     let mut start = 0;
@@ -342,6 +348,7 @@ pub fn unescape_rbsp(data: &[u8]) -> Vec<u8> {
             // A nonzero byte at `i` rules out an `00 00 03` ending at i + 1 or i + 2.
             if b == 3 && data.get(i - 2..i) == Some(&[0, 0][..]) {
                 out.extend_from_slice(data.get(start..i).unwrap_or_default());
+                removed(out.len());
                 start = i + 1;
                 i = start + 2;
             } else {

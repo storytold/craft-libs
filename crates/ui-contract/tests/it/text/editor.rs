@@ -4,10 +4,11 @@
 
 use craft_behavior::{EditCommand, EditorInput, Granularity, PartKey, Sense, SurroundingUnit, TextPos};
 use craft_host::target::ShellInfo;
+use craft_keymap::Chord;
 use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _, Tracked};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::runtime::commands::{CommandInput, CommandRef, CommandState, CommandStates, EditCommands};
+use craft_ui::runtime::commands::{CommandInput, CommandRef, CommandState, CommandStates, EditCommands, Fired};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::frame::{FrameInput, discard_pass, take_output};
@@ -1351,13 +1352,17 @@ fn undo_rig(history: Option<History>) -> Rig {
 
 /// Sends `events` in one frame and returns the ids of the app commands that ran, with the editor's text after it.
 fn in_one_frame(rig: &mut Rig, events: Vec<Event>) -> (Vec<String>, String) {
+    let fired = run_editor_events(rig, events).into_iter().map(|fired| fired.command.id).collect();
+    let text = rig.doc().text.borrow().clone();
+    (fired, text)
+}
+
+fn run_editor_events(rig: &mut Rig, events: Vec<Event>) -> Vec<Fired> {
     rig.frame(events);
     for _ in 0..4 {
         rig.frame(Vec::new());
     }
-    let fired = take_output(&rig.frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
-    let text = rig.doc().text.borrow().clone();
-    (fired, text)
+    take_output(&rig.frames.ctx).fired
 }
 
 fn undo() -> Event {
@@ -1395,8 +1400,14 @@ fn undo_and_redo_in_the_frame_of_the_edit_are_the_editors() {
 fn undo_and_redo_an_editor_has_no_step_for_run_the_app_commands_once() {
     let [undo_id, redo_id] = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
     let mut rig = undo_rig(Some(History::default()));
-    assert_eq!(in_one_frame(&mut rig, vec![undo()]), (vec![undo_id.clone()], "a".to_owned()), "an empty history leaves Undo to the app");
-    assert_eq!(in_one_frame(&mut rig, vec![redo()]), (vec![redo_id.clone()], "a".to_owned()), "an empty history leaves Redo to the app");
+    for (event, id, chord) in [(undo(), &undo_id, "Cmd+Z"), (redo(), &redo_id, "Cmd+Shift+Z")] {
+        let fired = run_editor_events(&mut rig, vec![event]);
+        let [command] = fired.as_slice() else { panic!("{fired:?}") };
+        assert_eq!(&command.command.id, id);
+        let platform = craft_ui::runtime::commands::keymap(&rig.frames.ctx).unwrap().platform();
+        assert_eq!(command.shortcut_chord, Some(Chord::parse(chord).unwrap().effective(platform)));
+        assert_eq!(&*rig.doc().text.borrow(), "a");
+    }
 
     let mut rig = undo_rig(None);
     let events = vec![Event::Text("b".into()), undo(), Event::Text("c".into()), redo()];

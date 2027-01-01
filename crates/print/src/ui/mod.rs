@@ -8,7 +8,7 @@ pub(crate) mod stories;
 
 pub use dialog::{
     HostedPrint, PrintAnswer, PrintDialog, PrintDialogOutput, PrintDialogWords, PrintFinish, PrintLayout, PrintMarks, PrintMode, PrintPresets,
-    PrintSection, PrintSheet, SheetContent, SheetPage,
+    PrintPreviewStyle, PrintSection, PrintSheet, SheetContent, SheetPage,
 };
 pub use panel::{Destinations, DriverControls, PrintPanel, PrintPanelLayout, PrintPanelOutput, PrintWords};
 

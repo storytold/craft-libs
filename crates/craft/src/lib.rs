@@ -215,6 +215,8 @@ pub use craft_gpu_wgpu as gpu_wgpu;
 pub use craft_gpu_yuv as gpu_yuv;
 #[cfg(feature = "gridcraft-format")]
 pub use craft_gridcraft_format as gridcraft_format;
+#[cfg(feature = "guard")]
+pub use craft_guard as guard;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
 #[cfg(feature = "haptics")]
@@ -228,6 +230,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
 #[cfg(feature = "http-server")]
 pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
@@ -309,6 +313,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
@@ -323,8 +329,14 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "model-list")]
+pub use craft_model_list as model_list;
+#[cfg(feature = "model-store")]
+pub use craft_model_store as model_store;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
+#[cfg(feature = "native-crash")]
+pub use craft_native_crash as native_crash;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
@@ -377,6 +389,8 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-ui")]
+pub use craft_plugin_ui as plugin_ui;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]
@@ -393,6 +407,8 @@ pub use craft_press_print as press_print;
 pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
+#[cfg(feature = "problem-report")]
+pub use craft_problem_report as problem_report;
 #[cfg(feature = "proof")]
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]
@@ -425,8 +441,12 @@ pub use craft_review as review;
 pub use craft_rfb as rfb;
 #[cfg(feature = "rtf")]
 pub use craft_rtf as rtf;
+#[cfg(feature = "runner")]
+pub use craft_runner as runner;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
+#[cfg(feature = "scanner")]
+pub use craft_scanner as scanner;
 #[cfg(feature = "scopes")]
 pub use craft_scopes as scopes;
 #[cfg(feature = "score")]

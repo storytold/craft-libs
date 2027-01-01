@@ -182,8 +182,8 @@ impl InstanceRecord {
     }
 
     /// Loopback TCP control port, when the app opened one (`--control <port>`). Stored in
-    /// `extra`. The record file is 0600, so only the owner can read this port and the token
-    /// that the TCP listener requires.
+    /// `extra`. The record also contains the token that the TCP listener requires. It is written with mode
+    /// `0600` on Unix and with an access list of the user and SYSTEM only on Windows.
     pub fn tcp_port(&self) -> Option<u16> {
         self.extra.get("tcp_port").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok()).filter(|port| *port >= 1)
     }
@@ -280,6 +280,9 @@ impl Discovery {
 
     /// Live records in `dir`. A lock that `try_lock` acquires belongs to a dead
     /// process: this deletes its record, socket, and lock.
+    ///
+    /// On macOS a live record loses its access control list if its mode has no group or other
+    /// permission bits. A record whose list stays is listed too.
     pub fn scan(dir: &RuntimeDir) -> Result<Vec<InstanceRecord>, LinkError> {
         let mut stems = BTreeSet::new();
         let entries = std::fs::read_dir(dir.path())?;
@@ -330,11 +333,12 @@ impl InstanceLock {
 /// Largest record file. A publish refuses a larger record, and a scan does not list one.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
-/// How often [`take_lock`] tries, and the pause after a try that found the lock held.
+/// How often [`take_lock`] tries, and the pause after a try that found the lock held or, on Windows, was refused.
 const TAKE_TRIES: u32 = 20;
 const TAKE_PAUSE: Duration = Duration::from_millis(10);
 
-/// How often [`settle`] opens a lock file that is replaced meanwhile. The next scan does the rest.
+/// How often [`settle`] opens a lock file, and `without_access_list` a record again, that is replaced meanwhile. The
+/// next scan does the rest.
 const SETTLE_TRIES: u32 = 3;
 
 fn lock_options() -> OpenOptions {
@@ -343,21 +347,87 @@ fn lock_options() -> OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        // On Windows these options only open an existing lock file, and `discovery::create_file` makes a new one.
+        // file/private-mode: allow(on macOS `make_lock_private` removes the access control list under the lock)
         opts.mode(0o600);
     }
     opts
 }
 
+/// Open the lock file at `path`. On Windows a new file gets an access list of the user and SYSTEM only.
+/// If a scan removes an existing file before it can be opened, retry creation with that access list.
+/// A link or another non-file at the name is an error of kind [`ErrorKind::InvalidInput`].
+fn open_lock(path: &Path) -> std::io::Result<File> {
+    #[cfg(windows)]
+    {
+        open_lock_with(path, || {})
+    }
+    #[cfg(not(windows))]
+    {
+        craft_atomic::open_lock_file_with(&mut lock_options(), path)
+    }
+}
+
+/// [`open_lock`] on Windows, where `occupied` runs after each create that found a file at the name.
+#[cfg(windows)]
+fn open_lock_with(path: &Path, mut occupied: impl FnMut()) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut options = lock_options();
+    // FILE_FLAG_OPEN_REPARSE_POINT also covers a link placed after the metadata check.
+    options.custom_flags(0x0020_0000);
+    for _ in 0..SETTLE_TRIES {
+        match super::create_file(path) {
+            Err(_) if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) => {
+                return Err(std::io::Error::new(ErrorKind::InvalidInput, "a link or something other than a file has the lock file's name"));
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => occupied(),
+            created => return created,
+        }
+        match craft_atomic::open_existing_lock_file(&mut options, path) {
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            opened => return opened,
+        }
+    }
+    Err(ErrorKind::NotFound.into())
+}
+
 /// Take the lock of a starting instance. A scan can take the lock of a file this has only created, and deletes
 /// the file then, so the lock counts only while the name still leads to the locked file. `opened` runs after each open,
-/// and `pause` follows a try that found the lock held.
-fn take_lock(dir: &Path, stem: &str, pause: Duration, mut opened: impl FnMut()) -> Result<File, LinkError> {
+/// and `pause` follows a try that found the lock held. On Windows a lock file that others can use, which an earlier
+/// version or an ended instance left, is deleted under its lock and created again.
+fn take_lock(dir: &Path, stem: &str, pause: Duration, opened: impl FnMut()) -> Result<File, LinkError> {
+    take_lock_with(dir, stem, pause, open_lock, opened)
+}
+
+/// [`take_lock`], with `open` opening the lock file.
+///
+/// On Windows the name of a deleted file can stay until every handle to the file is closed, and opening or creating it
+/// is refused until then. A scan can have such a handle, so a refused open there is tried again after `pause`.
+fn take_lock_with(
+    dir: &Path,
+    stem: &str,
+    pause: Duration,
+    mut open: impl FnMut(&Path) -> std::io::Result<File>,
+    mut opened: impl FnMut(),
+) -> Result<File, LinkError> {
     let lock_path = dir.join(format!("{stem}.lock"));
-    for _ in 0..TAKE_TRIES {
-        let lock = craft_atomic::open_lock_file_with(&mut lock_options(), &lock_path)?;
+    for tries_left in (0..TAKE_TRIES).rev() {
+        let lock = match open(&lock_path) {
+            Err(err) if cfg!(windows) && err.kind() == ErrorKind::PermissionDenied && tries_left > 0 => {
+                std::thread::sleep(pause);
+                continue;
+            }
+            found => found?,
+        };
         opened();
         match lock.try_lock() {
             Ok(()) if craft_atomic::is_named_by(&lock_path, &lock) => {
+                #[cfg(windows)]
+                if super::why_open_to_others(&lock)?.is_some() {
+                    std::fs::remove_file(&lock_path)?;
+                    continue;
+                }
                 #[cfg(unix)]
                 make_lock_private(&lock, &lock_path)?;
                 return Ok(lock);
@@ -412,12 +482,20 @@ fn settle(dir: &Path, stem: &str, mut opened: impl FnMut()) -> Result<Option<Ins
     for _ in 0..SETTLE_TRIES {
         let found = craft_atomic::open_existing_lock_file(OpenOptions::new().read(true).write(true), &lock_path);
         opened();
+        #[cfg(target_os = "macos")]
+        let mut created = false;
         let lock = match found {
             Ok(lock) => lock,
-            Err(err) if err.kind() != ErrorKind::NotFound && lock_path.is_file() => return Err(err.into()),
+            Err(err) if err.kind() != ErrorKind::NotFound && lock_path.is_file() && !is_deleted(&lock_path) => return Err(err.into()),
             Err(_) if !has_payload(dir, stem)? => return Ok(None),
-            Err(_) => match craft_atomic::open_lock_file_with(&mut lock_options(), &lock_path) {
-                Ok(lock) => lock,
+            Err(_) => match open_lock(&lock_path) {
+                Ok(lock) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        created = true;
+                    }
+                    lock
+                }
                 // Something that is no lock file has the name. No instance can take its lock while that is there, and
                 // nothing here removes it.
                 Err(err) if err.kind() == ErrorKind::InvalidInput => {
@@ -432,6 +510,12 @@ fn settle(dir: &Path, stem: &str, mut opened: impl FnMut()) -> Result<Option<Ins
             Err(TryLockError::WouldBlock) => return read_live(&dir.join(format!("{stem}.json"))),
             Err(TryLockError::Error(err)) => return Err(err.into()),
             Ok(()) if craft_atomic::is_named_by(&lock_path, &lock) => {
+                // The file stays when `reap_dead` fails. One with another name appeared before `open_lock` and is not this
+                // scan's.
+                #[cfg(target_os = "macos")]
+                if created && craft_atomic::is_only_name(&lock_path, &lock) {
+                    make_lock_private(&lock, &lock_path)?;
+                }
                 reap_dead(dir, stem, &lock)?;
                 return Ok(None);
             }
@@ -449,12 +533,47 @@ fn has_payload(dir: &Path, stem: &str) -> Result<bool, LinkError> {
 
 /// The record at `json_path`, or `None` when no valid record is there. The instance may not have
 /// published yet, or the holder of the lock is another scan, which has deleted the record.
+/// A record that an earlier version wrote on Windows with the directory's access list is still listed.
+/// On macOS an owner-only record loses its access control list if it can be removed.
 fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
-    let bytes = match crate::fsopen::read_regular(json_path, MAX_RECORD_BYTES) {
-        Ok(bytes) => bytes,
+    let found = open_record(json_path)?;
+    #[cfg(target_os = "macos")]
+    let found = without_access_list(json_path, found)?;
+    Ok(found.map(|(_, record)| record))
+}
+
+/// Removes the access control list of the record that [`open_record`] `found` at `json_path` if its mode lets only
+/// its owner use it. When the file was replaced or removed since, what is at the path now is read and used instead, a
+/// limited number of times. A list that can't be removed stays: an error would hide the other instances from the scan.
+#[cfg(target_os = "macos")]
+fn without_access_list(json_path: &Path, found: Option<(File, InstanceRecord)>) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    without_access_list_with(json_path, found, |file| craft_owner_only::remove_access_list_if_private(json_path, file))
+}
+
+/// [`without_access_list`] with `remove` for each record it opens, the last one included.
+#[cfg(target_os = "macos")]
+fn without_access_list_with(
+    json_path: &Path,
+    mut found: Option<(File, InstanceRecord)>,
+    mut remove: impl FnMut(&File) -> std::io::Result<()>,
+) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    for opens_left in (0..=SETTLE_TRIES).rev() {
+        let Some((file, _)) = &found else { return Ok(None) };
+        if remove(file).is_ok() || opens_left == 0 || craft_atomic::is_named_by(json_path, file) {
+            break;
+        }
+        found = open_record(json_path)?;
+    }
+    Ok(found)
+}
+
+/// The valid record at `json_path` and its open file, or `None` when none is there.
+fn open_record(json_path: &Path) -> Result<Option<(File, InstanceRecord)>, LinkError> {
+    let (file, bytes) = match crate::fsopen::open_and_read_regular(json_path, MAX_RECORD_BYTES) {
+        Ok(read) => read,
         Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput | ErrorKind::FileTooLarge) => return Ok(None),
         // A socket on Unix and a directory on Windows fail at the open, before the type check.
-        Err(_) if !json_path.is_file() => return Ok(None),
+        Err(_) if !json_path.is_file() || is_deleted(json_path) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
     let record: InstanceRecord = match serde_json::from_slice(&bytes) {
@@ -464,20 +583,42 @@ fn read_live(json_path: &Path) -> Result<Option<InstanceRecord>, LinkError> {
     if record.validate().is_err() {
         return Ok(None);
     }
-    Ok(Some(record))
+    Ok(Some((file, record)))
 }
 
 /// Delete the instance's files. The caller holds `lock`, and the file goes before the lock is released.
 fn reap_dead(dir: &Path, stem: &str, lock: &File) -> Result<(), LinkError> {
     clear_payload(dir, stem, None)?;
-    let lock_path = dir.join(format!("{stem}.lock"));
-    match std::fs::remove_file(&lock_path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    remove(&dir.join(format!("{stem}.lock")))?;
     lock.unlock()?;
     Ok(())
+}
+
+/// Deletes the file at `path`. One that is deleted already is no error.
+fn remove(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound || is_deleted(path) => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Whether the file at `path` is deleted, asked after it could not be used. On Windows the name of a deleted file can
+/// stay until every handle to the file is closed. It is still listed then, but nothing can open or delete it, and it also
+/// refuses the question for its attributes. A file that only its access list closes answers that question here, since the
+/// user may list the directory. The last handle can be closed just before the question: then nothing is at the name.
+fn is_deleted(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS: a link or a directory is opened itself.
+        let asked = OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(path);
+        asked.is_err_and(|err| matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn unix_path(record: &InstanceRecord) -> Option<PathBuf> {
@@ -503,13 +644,9 @@ fn clear_payload(dir: &Path, stem: &str, keep: Option<&Path>) -> Result<(), Link
     if keep.is_none_or(|path| path != conventional.as_path()) {
         remove_socket_inside(dir, &conventional);
     }
-    match std::fs::remove_file(&json_path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    remove(&json_path)?;
     for tmp in tmps(dir, stem)? {
-        std::fs::remove_file(tmp)?;
+        remove(&tmp)?;
     }
     Ok(())
 }
@@ -550,7 +687,8 @@ fn remove_socket_inside(runtime: &Path, candidate: &Path) {
 }
 
 /// Sets the open lock file to mode 0600 and refuses a different result. A lock file with another name (a hard link)
-/// is refused first, so the mode of a file that name leads to stays as it is.
+/// is refused first, so the mode of a file that name leads to stays as it is. On macOS it also removes the access
+/// control list that the file got from its folder.
 #[cfg(unix)]
 fn make_lock_private(lock: &File, path: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::PermissionsExt;
@@ -560,27 +698,24 @@ fn make_lock_private(lock: &File, path: &Path) -> Result<(), LinkError> {
     }
     lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     let got = lock.metadata()?.permissions().mode() & 0o777;
-    if got == 0o600 { Ok(()) } else { Err(refused(format!("mode is {got:o}, want 600"))) }
+    if got != 0o600 {
+        return Err(refused(format!("mode is {got:o}, want 600")));
+    }
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_of(lock)?;
+    Ok(())
 }
 
-/// `.<app>-<pid>.<random>.tmp`, then rename onto `<app>-<pid>.json`.
+/// `.<app>-<pid>.<random>.tmp`, for this user only since it holds the token, then rename onto `<app>-<pid>.json`.
 fn write_atomic(dir: &Path, stem: &str, bytes: &[u8]) -> Result<(), LinkError> {
     let mut rand = [0u8; 8];
     getrandom::getrandom(&mut rand).map_err(LinkError::io)?;
     let tmp = dir.join(format!(".{stem}.{}.tmp", auth::encode_hex(&rand)));
     let final_path = dir.join(format!("{stem}.json"));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let mut file = super::create_file(&tmp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(err) = std::fs::rename(&tmp, &final_path) {
+    if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, &final_path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err.into());
     }
@@ -664,6 +799,123 @@ mod tests {
         assert!(Discovery::scan(&dir).unwrap().is_empty());
         assert!(!Path::new(&sock).exists(), "scan removes the socket once the lock is free");
         drop(listener);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// An earlier version can have left a runtime directory that gives its files a list.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_instance_has_no_access_control_list_on_its_files() {
+        use craft_owner_only::has_access_list;
+        use craft_testkit::temp::share_new_entries;
+        use interprocess::local_socket::prelude::*;
+        use interprocess::local_socket::{GenericFilePath, ListenerOptions};
+
+        let (path, dir) = scratch("acl");
+        {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            share_new_entries(&path).unwrap();
+        }
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let new = RuntimeDir::at(path.join("new")).unwrap();
+        assert!(!has_access_list(new.path()).unwrap());
+
+        let sock = dir.socket_file("filmcraft", 5152);
+        let name = sock.as_path().to_fs_name::<GenericFilePath>().unwrap();
+        let listener = ListenerOptions::new().name(name).reclaim_name(false).create_sync().unwrap();
+        assert!(has_access_list(&sock).unwrap());
+        crate::discovery::enforce_mode(&sock, 0o600).unwrap();
+        let record = InstanceRecord::new("filmcraft", "0.9.1", 5152, dir.unix_endpoint("filmcraft", 5152).unwrap()).unwrap();
+        let held = Discovery::publish(&dir, record).unwrap();
+        for file in [&sock, &dir.lock_file("filmcraft", 5152), &path.join("filmcraft-5152.json")] {
+            assert!(!has_access_list(file).unwrap(), "{}", file.display());
+        }
+
+        // Only a mode for the owner alone removes a list.
+        let shared = path.join("shared");
+        std::fs::write(&shared, b"").unwrap();
+        crate::discovery::enforce_mode(&shared, 0o644).unwrap();
+        assert!(has_access_list(&shared).unwrap());
+
+        // A directory at the record path stops cleanup and leaves the scan's lock file in place.
+        std::fs::create_dir(dir.record_file("filmcraft", 5153)).unwrap();
+        assert!(Discovery::scan(&dir).is_err());
+        assert!(!has_access_list(&dir.lock_file("filmcraft", 5153)).unwrap());
+
+        drop((held, listener));
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// An instance of an earlier version can have written its record with the list of its directory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_record_loses_its_access_control_list() {
+        use craft_owner_only::has_access_list;
+        let run = |program: &str, args: &[&str], file: &Path| {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(std::process::Command::new(program).args(args).arg(file).status().unwrap().success());
+        };
+        let share = |file: &Path| {
+            run("/bin/chmod", &["+a", "everyone allow read"], file);
+            assert!(has_access_list(file).unwrap());
+        };
+        let publish = |dir: &RuntimeDir| {
+            let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let record = InstanceRecord::new("filmcraft", "0.9.1", 5154, dir.unix_endpoint("filmcraft", 5154).unwrap()).unwrap();
+            Discovery::publish(dir, record).unwrap()
+        };
+        let (path, dir) = scratch("acl-live");
+        let held = publish(&dir);
+        let json = dir.record_file("filmcraft", 5154);
+
+        share(&json);
+        let live = Discovery::scan(&dir).unwrap();
+        assert_eq!(live.iter().map(|record| &record.token).collect::<Vec<_>>(), [&held.record().token]);
+        assert!(!has_access_list(&json).unwrap());
+
+        share(&json);
+        run("/usr/bin/chflags", &["uchg"], &json);
+        let locked = Discovery::scan(&dir);
+        run("/usr/bin/chflags", &["nouchg"], &json);
+        assert_eq!(locked.unwrap().len(), 1, "a record that keeps its list is listed");
+        assert!(has_access_list(&json).unwrap());
+
+        // A record that replaces the opened one is read instead, and one that is gone is no record.
+        let old = open_record(&json).unwrap();
+        let newer = InstanceRecord::new("filmcraft", "0.9.2", 5154, held.record().endpoint.clone()).unwrap();
+        write_atomic(dir.path(), "filmcraft-5154", &serde_json::to_vec(&newer).unwrap()).unwrap();
+        share(&json);
+        let (_, found) = without_access_list(&json, old).unwrap().unwrap();
+        assert_eq!(found.token, newer.token);
+        assert!(!has_access_list(&json).unwrap());
+        let old = open_record(&json).unwrap();
+        std::fs::remove_file(&json).unwrap();
+        assert!(without_access_list(&json, old).unwrap().is_none());
+
+        // A record that is replaced at every try: the one that is returned had its try too.
+        let replace = || write_atomic(dir.path(), "filmcraft-5154", &serde_json::to_vec(&newer).unwrap()).unwrap();
+        let file_number = |file: &File| std::os::unix::fs::MetadataExt::ino(&file.metadata().unwrap());
+        replace();
+        let mut tried = Vec::new();
+        let (last, _) = without_access_list_with(&json, open_record(&json).unwrap(), |file| {
+            tried.push(file_number(file));
+            replace();
+            Err(ErrorKind::PermissionDenied.into())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(tried.len(), SETTLE_TRIES as usize + 1);
+        assert_eq!(tried.last(), Some(&file_number(&last)));
+
+        let invalid = InstanceRecord { v: 0, ..newer };
+        for bytes in [b"{".to_vec(), serde_json::to_vec(&invalid).unwrap()] {
+            write_atomic(dir.path(), "filmcraft-5154", &bytes).unwrap();
+            share(&json);
+            assert!(Discovery::scan(&dir).unwrap().is_empty());
+            assert!(has_access_list(&json).unwrap());
+        }
+
+        drop(held);
         let _ = std::fs::remove_dir_all(&path);
     }
 
@@ -826,6 +1078,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
     }
 
+    // The name of a deleted file stays while another program has the file open, and nothing can open or delete it.
+    #[cfg(windows)]
+    #[test]
+    fn a_scan_goes_on_past_deleted_files_whose_names_are_still_there() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("deleted-names");
+        let live = Discovery::publish(&dir, tcp_record(4365)).unwrap();
+        // A lock file, with and without a record beside it.
+        std::fs::write(dir.record_file("effectcraft", 4361), b"{}").unwrap();
+        // The record of an instance that holds its lock, and the record and the temp file of one that is gone.
+        let ending = Discovery::publish(&dir, tcp_record(4363)).unwrap();
+        std::fs::remove_file(dir.record_file("effectcraft", 4363)).unwrap();
+        let deleted = [
+            dir.lock_file("effectcraft", 4361),
+            dir.lock_file("effectcraft", 4362),
+            dir.record_file("effectcraft", 4363),
+            dir.record_file("effectcraft", 4364),
+            path.join(".effectcraft-4364.00ff.tmp"),
+        ];
+        let listed = deleted.each_ref().map(|name| {
+            let _held = open_deleted_file(name);
+            Discovery::scan(&dir).map(|found| found.iter().map(|record| record.pid).collect::<Vec<_>>())
+        });
+        assert_eq!(listed.to_vec(), vec![Ok(vec![4365]); 5]);
+        assert_eq!(Discovery::scan(&dir).unwrap(), [live.record().clone()]);
+        assert!(!dir.record_file("effectcraft", 4361).exists(), "a later scan removes the record");
+        drop((live, ending));
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    // A file that exists and can't be opened is still an error, so it is not taken for a deleted one.
+    #[cfg(windows)]
+    #[test]
+    fn a_scan_reports_a_lock_file_that_it_may_not_open() {
+        let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("refused-lock");
+        let lock = dir.lock_file("effectcraft", 4366);
+        std::fs::write(&lock, b"").unwrap();
+        let user = craft_platform::owner_only::current_user_sid().unwrap();
+        let icacls = |change: [&str; 2]| {
+            let done = std::process::Command::new("icacls").arg(&lock).args(change).output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        };
+        icacls(["/deny", &format!("*{user}:(WD)")]);
+        assert!(!is_deleted(&lock));
+        assert!(matches!(Discovery::scan(&dir), Err(LinkError::Io(_))));
+        icacls(["/remove:d", &format!("*{user}")]);
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        assert!(!lock.exists());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
     #[test]
     fn a_scan_removes_a_record_without_a_lock_file() {
         let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -839,6 +1143,21 @@ mod tests {
             assert!(!dir.lock_file("effectcraft", pid).exists(), "the scan leaves no lock file of its own");
         }
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_scan_removes_an_orphaned_record_and_keeps_a_directory_at_the_lock_name() {
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, dir) = scratch("lock-dir");
+        let json = dir.record_file("effectcraft", 4348);
+        let lock = dir.lock_file("effectcraft", 4348);
+        std::fs::write(&json, b"{}").unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert!(Discovery::scan(&dir).unwrap().is_empty());
+        assert!(!json.exists());
+        assert!(lock.is_dir());
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     // A scan takes the lock of a file that a starting instance has only created, and deletes the file.
@@ -879,6 +1198,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
     }
 
+    #[test]
+    fn only_windows_tries_a_refused_lock_file_again_and_the_last_error_is_returned() {
+        let (path, dir) = scratch("refused");
+        let mut opens = 0;
+        let refused = take_lock_with(
+            dir.path(),
+            "effectcraft-4359",
+            Duration::ZERO,
+            |_| {
+                opens += 1;
+                Err(std::io::Error::new(ErrorKind::PermissionDenied, format!("refusal {opens}")))
+            },
+            || panic!("nothing was opened"),
+        );
+        let tries = if cfg!(windows) { TAKE_TRIES } else { 1 };
+        assert_eq!(opens, tries);
+        assert!(matches!(&refused, Err(LinkError::Io(text)) if *text == format!("refusal {tries}")), "{refused:?}");
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A handle to a new file at `path` that is deleted already, whose name stays until the handle is closed.
+    /// `remove_file` would free the name at once on a volume with POSIX deletion.
+    #[cfg(windows)]
+    fn open_deleted_file(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // GENERIC_WRITE and DELETE, and FILE_FLAG_DELETE_ON_CLOSE.
+        let deleting = OpenOptions::new().write(true).create_new(true).access_mode(0x4001_0000).custom_flags(0x0400_0000).open(path).unwrap();
+        let held = File::open(path).unwrap();
+        drop(deleting);
+        held
+    }
+
+    // A scan that has the deleted lock file open keeps its name from being created again for a moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_replaced_lock_file_whose_name_is_still_refused_is_created_again() {
+        let (path, dir) = scratch("pending-lock");
+        crate::discovery::create_shared_dir(&path);
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock_path = dir.lock_file("effectcraft", 4360);
+        std::fs::write(&lock_path, b"").unwrap();
+        assert!(crate::discovery::open_to_others(&lock_path).is_some());
+        let mut opens = 0;
+        let mut refusals = Vec::new();
+        let lock = take_lock_with(
+            dir.path(),
+            "effectcraft-4360",
+            Duration::ZERO,
+            |name| {
+                opens += 1;
+                let scanner = (opens == 2).then(|| open_deleted_file(name));
+                let opened = open_lock(name);
+                drop(scanner);
+                refusals.extend(opened.as_ref().err().map(std::io::Error::kind));
+                opened
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(opens, 3);
+        assert_eq!(refusals, [ErrorKind::PermissionDenied]);
+        assert!(craft_atomic::is_named_by(&lock_path, &lock));
+        assert_eq!(crate::discovery::open_to_others(&lock_path), None);
+        drop(lock);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
     // The server takes the lock, binds, and publishes; a scan in between leaves the socket.
     #[cfg(unix)]
     #[test]
@@ -896,6 +1282,71 @@ mod tests {
         assert!(sock.exists());
         drop((held, listener));
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_deleted_before_open_is_recreated_with_private_access() {
+        let (path, dir) = scratch("deleted-lock");
+        crate::discovery::create_shared_dir(&path);
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = dir.lock_file("effectcraft", 4357);
+        std::fs::write(&lock, b"").unwrap();
+        assert!(crate::discovery::open_to_others(&lock).is_some());
+        let mut attempts = 0;
+        let file = open_lock_with(&lock, || {
+            attempts += 1;
+            if attempts == 1 {
+                std::fs::remove_file(&lock).unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 1);
+        assert_eq!(crate::discovery::open_to_others(&lock), None);
+        drop(file);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    // A runtime directory from an earlier version can have an access list that lets other accounts read what is in it.
+    #[cfg(windows)]
+    #[test]
+    fn a_record_and_its_lock_in_a_shared_directory_are_the_users_alone() {
+        let (path, dir) = scratch("shared-run");
+        crate::discovery::create_shared_dir(&path);
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (json, lock) = (dir.record_file("effectcraft", 4357), dir.lock_file("effectcraft", 4357));
+        // What an ended instance left is open to others and is replaced.
+        for file in [&json, &lock] {
+            std::fs::write(file, b"").unwrap();
+            assert!(crate::discovery::open_to_others(file).is_some(), "the shared directory hands its access list down");
+        }
+        let record = tcp_record(4357);
+        let held = Discovery::publish(&dir, record.clone()).unwrap();
+        for file in [&json, &lock] {
+            assert_eq!(crate::discovery::open_to_others(file), None, "{}", file.display());
+        }
+        assert_eq!(Discovery::scan(&dir).unwrap(), [record]);
+        held.remove().unwrap();
+        assert!(!json.exists() && !lock.exists());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publish_keeps_the_access_list_of_a_file_linked_in_place_of_the_lock() {
+        let (path, dir) = scratch("shared-lock-link");
+        crate::discovery::create_shared_dir(&path);
+        let _no_fork = crate::SPAWN_GUARD.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let other = path.join("other.txt");
+        std::fs::write(&other, b"kept").unwrap();
+        let lock = dir.lock_file("effectcraft", 4358);
+        std::fs::hard_link(&other, &lock).unwrap();
+        let held = Discovery::publish(&dir, tcp_record(4358)).unwrap();
+        assert_eq!(crate::discovery::open_to_others(&lock), None, "the link is replaced by a lock file of the user's own");
+        held.remove().unwrap();
+        assert!(crate::discovery::open_to_others(&other).is_some(), "the linked file has its access list still");
+        assert_eq!(std::fs::read(&other).unwrap(), b"kept");
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]

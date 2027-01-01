@@ -1,4 +1,19 @@
+use super::tests::quad;
 use super::*;
+
+#[test]
+fn try_compute_smooth_normals_replaces_normals_and_keeps_tangents() {
+    let mut mesh = quad();
+    mesh.normals.fill(-Vec3::Z);
+    mesh.tangents.fill(Vec3::Y.extend(-1.0));
+    let normals = mesh.smooth_normals();
+    let tangents = mesh.tangents.clone();
+
+    mesh.try_compute_smooth_normals().unwrap();
+
+    assert_eq!(mesh.normals, normals);
+    assert_eq!(mesh.tangents, tangents);
+}
 
 #[test]
 fn smooth_normals_keep_opposite_faces_on_double_sided_geometry() {

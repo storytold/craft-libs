@@ -291,7 +291,13 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")));
     assert!(fixture.by_label("Indent").is_some(), "the dialog shows the tab the field named");
     assert!(set("tab", json!("nope")).is_err(), "an unknown tab key is refused");
+    for refused in [json!(0.5), json!(-1), json!(99)] {
+        assert!(set("tab", refused).is_err(), "no tab has that index");
+    }
     assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "a refused tab changes nothing");
+    assert_eq!(set("tab", json!(0.0)), Ok(()), "an index with a zero fraction switches the tab");
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("character")));
+    assert_eq!(set("tab", json!(1)), Ok(()));
 
     assert_eq!(set("size", json!(30.0)), Ok(()), "a field of another tab is set");
     assert_eq!(listed(&host, id).get("size"), Some(&json!(30.0)));
@@ -522,5 +528,65 @@ fn properties_forms_can_scroll_the_last_field_above_the_footer() {
         }
         assert!(viewport.contains_rect(ok.rect), "held={hold_ok}: footer must stay inside {viewport:?}");
         assert!(viewport.contains_rect(last.rect) && last.rect.bottom() <= ok.rect.top(), "held={hold_ok}: last option must be above the footer");
+    }
+}
+
+/// A properties dialog with its tabs in a list, a Preview box and a Reset Panel button, in a window `width` wide. The
+/// tab it opens on has a field captioned `position`, two text fields that share a line longer than a dialog's paragraph
+/// line, and two check boxes that share one.
+fn listed_tabs(width: f32, position: &'static str) -> Fixture {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(width, 900.0));
+    let check = |key: &str, label: &'static str| Param::new(key, label, ParamKind::bool(false));
+    let formats = vec![
+        PropertyRow::field(Param::number("position", position, 0.0, 1.0, 0)),
+        PropertyRow::field(Param::new("least", "Word Spacing Minimum:", ParamKind::text("")).beside_next()),
+        PropertyRow::field(Param::new("desired", "Word Spacing Desired:", ParamKind::text(""))),
+        PropertyRow::field(check("ligatures", "Standard Ligatures").beside_next()),
+        PropertyRow::field(check("alternates", "Contextual Alternates")),
+    ];
+    let mut tabs = vec![PropertiesTab::new("Advanced Character Formats", formats).resettable()];
+    tabs.extend(["Basic Paragraph Formats", "East Asian Composition Settings"].map(|title| PropertiesTab::new(title, Vec::new())));
+    let dialog = HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+        PropertiesDialog::new("properties", "Paragraph Style Options", tabs.clone(), values).tab_layout(TabLayout::List)
+    });
+    host.borrow_mut().open(dialog.previews());
+    fixture.settle();
+    fixture
+}
+
+/// The place of the painted text `text`, which must be whole: not shortened and not cut by a clip.
+fn whole_text(fixture: &Fixture, text: &str) -> egui::Rect {
+    let run = fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| {
+        let shown: Vec<_> = fixture.texts().iter().map(|run| (&run.text, run.rect, run.clip, run.elided)).collect();
+        panic!("{text:?} is painted: {shown:#?}")
+    });
+    assert!(!run.elided && run.clip.expand(0.5).contains_rect(run.rect), "{text:?} is cut: {run:?}");
+    run.rect
+}
+
+#[trial]
+fn listed_tabs_keep_paired_rows_on_one_line() {
+    let fixture = listed_tabs(1200.0, "Position:");
+    for (first, second) in [("Word Spacing Minimum", "Word Spacing Desired"), ("Standard Ligatures", "Contextual Alternates")] {
+        let (first, second) = (whole_text(&fixture, first), whole_text(&fixture, second));
+        assert!((first.center().y - second.center().y).abs() < 1.0 && first.right() < second.left(), "one line: {first:?}, {second:?}");
+    }
+    assert!(fixture.by_label("Basic Paragraph Formats").is_some(), "the list of tabs stands beside the rows");
+}
+
+#[trial]
+fn listed_tabs_keep_their_captions_and_footer_whole_in_a_narrow_window() {
+    let fixture = listed_tabs(420.0, "Adjust Horizontal Diacritic Position:");
+    let captions = ["Adjust Horizontal Diacritic Position", "Word Spacing Minimum", "Word Spacing Desired", "Standard Ligatures"];
+    for text in captions.into_iter().chain(["Contextual Alternates", "Preview", "Reset Panel", "Cancel", "OK"]) {
+        whole_text(&fixture, text);
+    }
+    for label in ["Cancel", "OK"] {
+        let button = fixture.by_label(label).expect(label);
+        let visible = fixture.platform_tree().bounds_of(button.node).expect("platform bounds");
+        assert!(visible.expand(0.5).contains_rect(button.rect), "{label} is cut: {button:?} shows {visible:?}");
     }
 }

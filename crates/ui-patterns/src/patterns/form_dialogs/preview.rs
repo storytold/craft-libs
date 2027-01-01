@@ -6,7 +6,7 @@ use crate::contract::{
     Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, ShowContainer as _,
 };
-use crate::display::{Progress, Shade, Text};
+use crate::display::{Progress, ProgressStyle, Shade, Text};
 use crate::layout_components::Row;
 use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::access::Access;
@@ -75,10 +75,12 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewPaneStyle {
+    /// The least size. The picture fills the whole pane, so padding only makes the pane larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What a preview pane shows in its well.
@@ -116,12 +118,15 @@ pub struct PreviewView {
     /// A fitted view the user cannot change (a survey tile): the pane sizes from the room it is given with no minimum,
     /// takes no wheel zoom and ignores a double click, and the zoom steps leave the view as it is.
     pub fixed: bool,
+    /// The zoom levels the zoom buttons step through, ascending, as fractions of the picture's size; `None` steps
+    /// through the pane's own levels. Set only by [`zoom_levels`](PreviewView::zoom_levels), which keeps them in order.
+    levels: Option<Arc<[f32]>>,
 }
 
 impl PreviewView {
     /// A view at `transform`, not following the well, with the default zoom range (0.125 to 8).
     pub fn new(transform: CanvasTransform) -> Self {
-        PreviewView { transform, fit: false, range: ZOOM_RANGE, fixed: false }
+        PreviewView { transform, fit: false, range: ZOOM_RANGE, fixed: false, levels: None }
     }
 
     /// A view that follows the well.
@@ -141,6 +146,31 @@ impl PreviewView {
         self
     }
 
+    /// The same view with `levels` as the zoom levels its zoom buttons step through, in place of the pane's own
+    /// (12.5 % to 800 %): a host whose picture has its own steps names them (0.67, 1, 2 and 3, say). The levels are
+    /// fractions of the picture's size; the ones inside the zoom range count, with the range's two ends as the first
+    /// and the last level. Levels that are not positive numbers are left out, and an empty list keeps the pane's own.
+    /// The wheel and a typed zoom are not bound to the levels.
+    #[must_use]
+    pub fn zoom_levels(mut self, levels: impl IntoIterator<Item = f32>) -> Self {
+        let mut levels: Vec<f32> = levels.into_iter().filter(|level| level.is_finite() && *level > 0.0).collect();
+        levels.sort_by(f32::total_cmp);
+        levels.dedup_by(|a, b| (*a - *b).abs() <= ZOOM_EPSILON);
+        self.levels = (!levels.is_empty()).then(|| levels.into());
+        self
+    }
+
+    /// The zoom levels the host named with [`zoom_levels`](PreviewView::zoom_levels), ascending; `None` while the zoom
+    /// buttons step through the pane's own levels.
+    pub fn levels(&self) -> Option<&[f32]> {
+        self.levels.as_deref()
+    }
+
+    /// The levels the zoom buttons step through before the zoom range bounds them.
+    fn steps(&self) -> &[f32] {
+        self.levels.as_deref().unwrap_or(&ZOOM_STEPS)
+    }
+
     /// Whether the zoom can go further in.
     pub fn can_zoom_in(&self) -> bool {
         !self.fixed && PreviewPane::can_zoom_in_within(self.transform, &self.range)
@@ -157,7 +187,7 @@ impl PreviewView {
         if self.fixed {
             return self.clone();
         }
-        PreviewView { transform: PreviewPane::zoom_in_within(self.transform, &self.range), fit: false, ..self.clone() }
+        PreviewView { transform: PreviewPane::stepped_in(self.transform, &self.range, self.steps()), fit: false, ..self.clone() }
     }
 
     /// The view one zoom level out, with the picture's centre kept in place; it no longer follows the well.
@@ -166,7 +196,7 @@ impl PreviewView {
         if self.fixed {
             return self.clone();
         }
-        PreviewView { transform: PreviewPane::zoom_out_within(self.transform, &self.range), fit: false, ..self.clone() }
+        PreviewView { transform: PreviewPane::stepped_out(self.transform, &self.range, self.steps()), fit: false, ..self.clone() }
     }
 
     /// The view at `scale`, kept inside the zoom range, with the picture's centre kept in place; it no longer follows
@@ -249,6 +279,9 @@ pub struct PreviewOutput {
     /// on the press and on each pass the held pointer moves, not when it ends as a click. `None` for a view that is not
     /// `fixed` (a drag pans there), off the picture, or in a pass that carries no press or move.
     pub pressed: Option<Pos2>,
+    /// The point of the picture under the pointer this pass, in the same units as `clicked`, for a pane built with
+    /// `report_hover(true)`; `None` for any other pane, when the pointer is off the picture, or when it is not `Ready`.
+    pub hovered: Option<Pos2>,
 }
 
 impl Outcome for PreviewOutput {
@@ -294,6 +327,10 @@ pub struct PreviewPane<'a> {
     /// Whether the picture has no transparency, so no checkerboard is drawn.
     #[prop]
     opaque: bool,
+    /// Whether the pane reports the picture point under the pointer in `PreviewOutput::hovered`, as a pixel readout
+    /// reads it. Off by default, so a pane nobody reads does not follow the pointer.
+    #[prop]
+    report_hover: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -314,6 +351,8 @@ pub struct PreviewPane<'a> {
     clicked: Option<Pos2>,
     /// The picture point a primary press of a fixed view landed on or moved over this pass.
     pressed: Option<Pos2>,
+    /// The picture point under the pointer this pass, when `report_hover` is set.
+    hovered: Option<Pos2>,
     /// The host's drawing over the picture of a `Ready` pane.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]
     overlay: Option<PaneOverlay<'a>>,
@@ -330,6 +369,8 @@ pub struct PreviewPane<'a> {
     /// The pane is as tall as its width over its aspect, with no floor of the plot height (`sized`).
     #[style_key]
     sized: bool,
+    /// The well's size whatever room the container gives (`well_size`).
+    well_size: Option<Vec2>,
 }
 
 impl PreviewPane<'_> {
@@ -349,6 +390,19 @@ impl PreviewPane<'_> {
         self
     }
 
+    /// A pane whose well is `size` points whatever width its container gives, with no floor of the plot size and never
+    /// larger than the window: a dialog whose preview is a fixed box (a square thumbnail of the edited layer). A size
+    /// that is not positive on both axes leaves the pane as it was.
+    #[must_use]
+    // design: allow[props/point-size](the host's measured preview box in points, as `ParamDialog::preview_size` declares; capped by the window)
+    pub fn well_size(mut self, size: Vec2) -> Self {
+        if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 {
+            self.well_size = Some(size);
+            self.sized = true;
+        }
+        self
+    }
+
     /// A pane named `label` showing `texture` through `view`.
     pub fn new(label: impl Into<Label>, texture: SizedTexture, view: &PreviewView) -> Self {
         Self::state(label, PreviewState::Ready(texture), view)
@@ -364,6 +418,7 @@ impl PreviewPane<'_> {
             click_centres: true,
             pixel_aligned_origin: false,
             opaque: false,
+            report_hover: false,
             aspect: None,
             thumbnail: false,
             thumbnail_width: None,
@@ -372,11 +427,13 @@ impl PreviewPane<'_> {
             single_clicked: false,
             clicked: None,
             pressed: None,
+            hovered: None,
             overlay: None,
             tint: None,
             overflow: (false, false),
             fixed: view.fixed,
             sized: false,
+            well_size: None,
         }
         .label(label)
     }
@@ -403,13 +460,23 @@ impl PreviewPane<'_> {
 
     /// `zoom_in` with the zoom kept inside `range`: the levels are the base ones inside it and its two ends.
     pub fn zoom_in_within(view: CanvasTransform, range: &RangeInclusive<f32>) -> CanvasTransform {
-        let next = Self::levels(range).into_iter().find(|level| *level > view.scale + ZOOM_EPSILON).unwrap_or(*range.end());
+        Self::stepped_in(view, range, &ZOOM_STEPS)
+    }
+
+    /// `view` at the next of `steps` above its zoom, inside `range`.
+    fn stepped_in(view: CanvasTransform, range: &RangeInclusive<f32>, steps: &[f32]) -> CanvasTransform {
+        let next = Self::levels(range, steps).into_iter().find(|level| *level > view.scale + ZOOM_EPSILON).unwrap_or(*range.end());
         Self::rescaled(view, next, range, Vec2::ZERO)
     }
 
     /// `zoom_out` with the zoom kept inside `range`.
     pub fn zoom_out_within(view: CanvasTransform, range: &RangeInclusive<f32>) -> CanvasTransform {
-        let next = Self::levels(range).into_iter().rev().find(|level| *level < view.scale - ZOOM_EPSILON).unwrap_or(*range.start());
+        Self::stepped_out(view, range, &ZOOM_STEPS)
+    }
+
+    /// `view` at the next of `steps` below its zoom, inside `range`.
+    fn stepped_out(view: CanvasTransform, range: &RangeInclusive<f32>, steps: &[f32]) -> CanvasTransform {
+        let next = Self::levels(range, steps).into_iter().rev().find(|level| *level < view.scale - ZOOM_EPSILON).unwrap_or(*range.start());
         Self::rescaled(view, next, range, Vec2::ZERO)
     }
 
@@ -446,9 +513,9 @@ impl PreviewPane<'_> {
         Self::rescaled(view, view.scale * factor, &self.view.range, about)
     }
 
-    /// The zoom levels inside `range`, ascending: its ends and the base levels between them.
-    fn levels(range: &RangeInclusive<f32>) -> Vec<f32> {
-        let inside = ZOOM_STEPS.iter().copied().filter(|step| *step > *range.start() + ZOOM_EPSILON && *step < *range.end() - ZOOM_EPSILON);
+    /// The zoom levels inside `range`, ascending: its ends and the levels of `steps` between them.
+    fn levels(range: &RangeInclusive<f32>, steps: &[f32]) -> Vec<f32> {
+        let inside = steps.iter().copied().filter(|step| *step > *range.start() + ZOOM_EPSILON && *step < *range.end() - ZOOM_EPSILON);
         std::iter::once(*range.start()).chain(inside).chain(std::iter::once(*range.end())).collect()
     }
 
@@ -534,6 +601,9 @@ impl Component for PreviewPane<'_> {
             });
             return Vec2::new(width, width * THUMBNAIL_HEIGHT_IN_WIDTHS);
         }
+        if let Some(size) = self.well_size {
+            return size.min(cx.ui.ctx().content_rect().size());
+        }
         let least = cx.tokens.size.plot.width;
         match self.aspect.filter(|aspect| *aspect > 0.0) {
             Some(aspect) => cx.picture_size(least, f32::INFINITY, |width| width / aspect),
@@ -580,6 +650,9 @@ impl Component for PreviewPane<'_> {
         // that display-only adjustment out of `self.view` and use the same transform as paint below.
         let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
         let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point(), to_global);
+        if self.report_hover {
+            self.hovered = cx.hover_pos(WELL).and_then(|at| Self::picture_point(at, well, painted, texture.size));
+        }
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -705,11 +778,11 @@ impl Component for PreviewPane<'_> {
             }
             inside
         };
-        let (track, thickness, gap) =
-            ui.with_style(cx.resolved.variant, |style| (style.tokens.size.length.track, style.track().thickness, style.tokens.space.gap.inline));
+        let (track, gap) = ui.with_style(cx.resolved.variant, |style| (style.tokens.size.length.track, style.tokens.space.gap.inline));
         let rendering = ui.env.words::<PreviewWords>().rendering.clone();
         match &self.state {
             PreviewState::Pending(done) => {
+                let thickness = ui.with_style(cx.resolved.variant, |style| style.track().thickness.max(ProgressStyle::grown_height(style)));
                 let bar = Rect::from_center_size(inside.center(), Vec2::new(track.min(inside.width()), thickness));
                 match done {
                     Some(fraction) => ui.child(PROGRESS, bar, Progress::new(*fraction).label(rendering)),
@@ -742,6 +815,7 @@ impl Component for PreviewPane<'_> {
             single_clicked: self.single_clicked,
             clicked: self.clicked,
             pressed: self.pressed,
+            hovered: self.hovered,
         }
     }
 }

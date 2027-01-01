@@ -41,6 +41,7 @@ pub(crate) enum Reply {
 
 /// Serves `body` over plain HTTP following `script`, one reply per connection; records the
 /// `Range` header each request carried.
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 pub(crate) fn serve(body: Vec<u8>, script: Vec<Reply>) -> (String, Arc<Mutex<Vec<Option<String>>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
@@ -141,6 +142,30 @@ fn corrupt_data_is_fetched_again_and_never_kept() {
 }
 
 #[trial]
+fn a_stopped_job_does_not_go_on_with_a_kept_download() {
+    let (body, sha) = body();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("file.bin");
+    std::fs::write(&dest, &body).unwrap();
+    let http = Http::build(crate::TEST_AGENT, true).unwrap();
+    let size = body.len() as u64;
+    // The link refuses to connect, so only the kept file can answer.
+    let run = |stop: &Stop| {
+        let mut seen = Vec::new();
+        let result = http.download("http://example.invalid/file.bin", &dest, size, &sha, stop, &mut |t| seen.push(t));
+        (result, seen)
+    };
+    let (paused, canceled) = (Stop::default(), Stop::default());
+    paused.pause();
+    canceled.cancel();
+    assert_eq!(run(&paused), (Err(PAUSED.into()), vec![]));
+    assert_eq!(run(&canceled), (Err(CANCELLED.into()), vec![]));
+    // The file is still there for the next try.
+    assert_eq!(run(&Stop::default()), (Ok(()), vec![Transfer::Bytes { done: size, total: size }]));
+    assert_eq!(std::fs::read(&dest).unwrap(), body);
+}
+
+#[trial]
 fn a_gzip_bomb_answer_is_refused_before_parsing() {
     // A few hundred bytes on the wire that decode to more than MAX_SMALL. ureq's own limit
     // sits below the transparent gzip decoder, so only a cap on the decoded stream (CWE-409)
@@ -182,6 +207,31 @@ fn the_remote_agents_refuse_plain_http_before_connecting() {
     let (_, sha) = body();
     let result = http.download("http://example.invalid/file.bin?secret", &dir.path().join("file.bin"), 10, &sha, &Stop::default(), &mut |_| {});
     assert_eq!(result.unwrap_err(), "the download led to plain HTTP at example.invalid, so it wasn't fetched");
+}
+
+#[trial]
+fn the_github_token_is_not_sent_while_the_log_records_requests() {
+    const API: &str = "https://api.github.com/repos/x/y/releases";
+    // Whether each request carried a token. The middleware answers, so nothing reaches the network.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let mut http = Http::build(crate::TEST_AGENT, true).unwrap();
+    http.small = ureq::Agent::config_builder()
+        .middleware(move |request: ureq::http::Request<ureq::SendBody>, _: ureq::middleware::MiddlewareNext| {
+            seen.lock().unwrap().push(request.headers().contains_key("authorization"));
+            Ok(ureq::http::Response::new(ureq::Body::builder().data("[]")))
+        })
+        .build()
+        .new_agent();
+    let ask = |http: &Http, level| craft_testkit::log::records(level, || http.get_api(API, None)).unwrap().0;
+    assert!(ask(&http, log::LevelFilter::Trace).is_ok(), "a request without a token goes out");
+    let http = http.with_github_token(Some("needle".into()));
+    let refused = ask(&http, log::LevelFilter::Trace).unwrap_err();
+    assert!(refused.contains("trace logging") && !refused.contains("needle"), "{refused}");
+    assert!(ask(&http, log::LevelFilter::Debug).is_ok());
+    let elsewhere = craft_testkit::log::records(log::LevelFilter::Trace, || http.get_api("https://example.invalid/releases", None)).unwrap().0;
+    assert!(elsewhere.is_ok(), "another host gets no token, so its request goes out");
+    assert_eq!(*sent.lock().unwrap(), [false, true, false]);
 }
 
 #[trial]
