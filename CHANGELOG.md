@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: no empty menu under the layers
+
+- A right-click for which `LayersPanel::row_menu` returns no rows, and which has no Label Color submenu, opens no menu.
+  An app with nothing to offer for the empty space below the layers used to get a menu a few pixels high.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
