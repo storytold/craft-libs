@@ -62,15 +62,20 @@ fn text_inputs_open_and_save_as_fillin_fields() {
     let src = body(concat!(
         r#"<text:p>Notes [<text:text-input text:description="Enter notes here">Existing notes</text:text-input>]</text:p>"#,
         r#"<text:p>Name [<text:text-input text:description="Your name"/>]</text:p>"#,
+        r##"<text:p>Reply [<text:text-input text:description="Say &quot;yes&quot; \ now">Yes</text:text-input>]</text:p>"##,
     ));
-    let want: Vec<(String, String)> =
-        vec![(r#"FILLIN "Enter notes here""#.into(), "Existing notes".into()), (r#"FILLIN "Your name""#.into(), String::new())];
+    let want: Vec<(String, String)> = vec![
+        (r#"FILLIN "Enter notes here""#.into(), "Existing notes".into()),
+        (r#"FILLIN "Your name""#.into(), String::new()),
+        ("FILLIN \"Say \\\"yes\\\" \\\\ now\"".into(), "Yes".into()),
+    ];
     let doc = import(&src).unwrap();
     assert_eq!(fields(&doc), want);
     let saved = crate::text::tests::export_model(&doc).unwrap();
     let content = crate::text::tests::content_of(&saved);
     assert!(content.contains(r#"<text:text-input text:description="Enter notes here">Existing notes</text:text-input>"#), "{content}");
     assert!(content.contains(r#"<text:text-input text:description="Your name"></text:text-input>"#), "{content}");
+    assert!(content.contains(r##"<text:text-input text:description="Say &quot;yes&quot; \ now">Yes</text:text-input>"##), "{content}");
     assert_eq!(fields(&import(&saved).unwrap()), want, "both fields and their prompts survive the save");
 }
 
