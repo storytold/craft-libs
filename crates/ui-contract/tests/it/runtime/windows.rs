@@ -244,49 +244,64 @@ fn an_os_resize_with_a_native_release_adds_no_release() {
     assert_eq!(releases.get(), 1, "the pass carries the platform's release alone");
 }
 
+/// What turns the view under the pointer: a wheel, a pinch, a rotation, and a touchpad's pinch as it comes on Windows
+/// and Linux, a part of a wheel line with Ctrl held.
+fn turns() -> [Event; 4] {
+    let touchpad = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 0.4),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE },
+        source: egui::MouseWheelSource::Wheel,
+    };
+    [wheel(-30.0), Event::Zoom(1.2), Event::Rotate(0.2), touchpad]
+}
+
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so the
-/// first wheel turn found no pointer and scrolled nothing. The pass that receives the wheel gets a move to the system
-/// pointer, mapped into the window, before it; a rerun pass of that frame gets neither again, and the next wheel, with
-/// the pointer known, gets no move.
+/// first wheel turn found no pointer and scrolled nothing. The pass that receives the wheel, a pinch or a rotation gets a
+/// move to the system pointer, mapped into the window, before it; a rerun pass of that frame gets neither again, and the
+/// next turn, with the pointer known, gets no move.
 #[trial]
 fn a_wheel_after_the_window_regains_focus_lands_under_the_system_pointer() {
-    let system = Arc::new(FakeSystem::new());
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
-    let window_at = Pos2::new(100.0, 50.0);
-    windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(window_at, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
-    // Each pass: the pointer moves its input carries, and whether it carries the wheel.
-    let passes: RefCell<Vec<(Vec<Pos2>, bool)>> = RefCell::default();
-    let frame = |events: Vec<Event>, rerun: bool| {
-        passes.borrow_mut().clear();
-        let first = Cell::new(rerun);
-        windows.frame(events, vec![], |ui| {
-            if first.take() {
-                craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
-            }
-            let seen = ui.ctx().input(|input| {
-                let moves: Vec<Pos2> =
-                    input.events.iter().filter_map(|event| if let Event::PointerMoved(at) = event { Some(*at) } else { None }).collect();
-                (moves, input.events.iter().any(|event| matches!(event, Event::MouseWheel { .. })))
+    for turn in turns() {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let window_at = Pos2::new(100.0, 50.0);
+        windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(window_at, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+        // Each pass: the pointer moves its input carries, and whether it carries the turn.
+        let passes: RefCell<Vec<(Vec<Pos2>, bool)>> = RefCell::default();
+        let frame = |events: Vec<Event>, rerun: bool| {
+            passes.borrow_mut().clear();
+            let first = Cell::new(rerun);
+            windows.frame(events, vec![], |ui| {
+                if first.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+                }
+                let seen = ui.ctx().input(|input| {
+                    let moves: Vec<Pos2> =
+                        input.events.iter().filter_map(|event| if let Event::PointerMoved(at) = event { Some(*at) } else { None }).collect();
+                    (moves, input.events.iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))))
+                });
+                passes.borrow_mut().push(seen);
             });
-            passes.borrow_mut().push(seen);
-        });
-    };
-    for _ in 0..2 {
-        frame(vec![], false);
-    }
-    let under = Pos2::new(200.0, 200.0);
-    let desktop = window_at + under.to_vec2();
-    system.set_pointer(Some([desktop.x, desktop.y]));
+        };
+        for _ in 0..2 {
+            frame(vec![], false);
+        }
+        let under = Pos2::new(200.0, 200.0);
+        let desktop = window_at + under.to_vec2();
+        system.set_pointer(Some([desktop.x, desktop.y]));
 
-    frame(vec![wheel(-30.0)], true);
-    {
-        let passes = passes.borrow();
-        assert_eq!(passes.len(), 2, "the wheel's frame reruns");
-        assert_eq!(passes[0], (vec![under], true), "the wheel's pass moves the pointer to the system pointer first");
-        assert_eq!(passes[1], (Vec::new(), false), "the rerun pass carries neither the move nor the wheel again");
+        frame(vec![turn.clone()], true);
+        {
+            let passes = passes.borrow();
+            assert_eq!(passes.len(), 2, "{turn:?}: its frame reruns");
+            assert_eq!(passes[0], (vec![under], true), "{turn:?}: its pass moves the pointer to the system pointer first");
+            assert_eq!(passes[1], (Vec::new(), false), "{turn:?}: the rerun pass carries neither the move nor the turn again");
+        }
+        frame(vec![turn.clone()], false);
+        assert_eq!(passes.borrow()[0], (Vec::new(), true), "{turn:?}: with the pointer known, the next one gets no move");
     }
-    frame(vec![wheel(-30.0)], false);
-    assert_eq!(passes.borrow()[0], (Vec::new(), true), "with the pointer known, the next wheel gets no move");
 }
 
 /// Production saved the minimized window's size and later restored the window at egui's 64 pt floor: Windows reports
@@ -3919,36 +3934,127 @@ fn a_scroll_region_in_a_tool_window_takes_the_wheel() {
     assert!(taken.get().is_some(), "the region in the tool window takes the wheel");
 }
 
-/// A window that a modal in another window blocks takes no wheel, as it takes no press or key: what is under the
-/// pointer there does not scroll.
+/// Shows the window `child()` of `ui` with a modal layer in it, whose body `body` runs for.
+fn modal_in_a_child_window(ui: &egui::Ui, mut body: impl FnMut(&mut craft_ui::contract::BodyCx<'_>)) {
+    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+        Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, cx| body(cx));
+    });
+}
+
+/// A window that a modal in another window blocks takes no wheel, pinch or rotation, as it takes no press or key: what is
+/// under the pointer there does not scroll, zoom or turn. A wheel turn or a pinch that goes on once the modal has closed
+/// is marked as one that began under it.
 #[trial]
 fn a_window_an_app_modal_in_another_window_blocks_takes_no_wheel() {
     use craft_behavior::WheelTaker;
-    use craft_ui::testing::wheel::{register, take};
-    for open in [false, true] {
+    use craft_ui::testing::wheel::{register, take_share};
+    for (turn, under_modal) in turns().into_iter().flat_map(|turn| [false, true].map(|under_modal| (turn.clone(), under_modal))) {
         let windows = Windows::new();
         let view = egui::Id::unique("view");
-        let taken = Cell::new(None);
+        let (open, taken) = (Cell::new(under_modal), RefCell::new(Vec::new()));
         let frame = |events: Vec<Event>| {
             windows.frame(events, vec![], |ui| {
-                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
-                if let Some(scroll) = take(ui.ctx(), view) {
-                    taken.set(Some(scroll));
-                }
-                if open {
-                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
-                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
-                        Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
-                    });
+                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).zoom(true));
+                taken.borrow_mut().extend(take_share(ui.ctx(), view));
+                if open.get() {
+                    modal_in_a_child_window(ui, |_| {});
                 }
             })
         };
-        for _ in 0..4 {
-            frame(vec![moved(Pos2::new(200.0, 200.0))]);
-        }
-        frame(vec![wheel(-30.0)]);
-        assert_eq!(taken.get().is_some(), !open, "modal open {open}: the view's share {:?}", taken.get());
+        after_frames(4, || frame(vec![moved(Pos2::new(200.0, 200.0))]));
+        frame(vec![turn.clone()]);
+        let shares = taken.take();
+        assert_eq!(shares.len(), usize::from(!under_modal), "{turn:?}, modal open {under_modal}: the view's shares {shares:?}");
+        open.set(false);
+        after_frames(3, || frame(vec![]));
+        frame(vec![turn.clone()]);
+        let marks: Vec<bool> = taken.take().iter().map(|share| share.modal).collect();
+        assert_eq!(marks, [under_modal && turn != Event::Rotate(0.2)], "{turn:?}, modal open before {under_modal}: the mark of the next one");
     }
+}
+
+/// A window that a modal in another window blocks takes no paste, whichever way it comes: a middle click pastes the
+/// primary selection into the field under it, which needs no focus for that, and an image comes as an event of its own.
+#[trial]
+fn a_window_an_app_modal_in_another_window_blocks_takes_no_paste() {
+    let image = Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
+    for open in [false, true] {
+        let windows = Windows::new();
+        let (text, field, images) = (RefCell::new(String::new()), Cell::new(Rect::NOTHING), Cell::new(0));
+        let frame = |events: Vec<Event>| {
+            windows.frame(events, vec![], |ui| {
+                field.set(ui.text_edit_singleline(&mut *text.borrow_mut()).rect);
+                images.set(images.get() + ui.input(|input| input.events.iter().filter(|event| **event == image).count()));
+                if open {
+                    modal_in_a_child_window(ui, |_| {});
+                }
+            })
+        };
+        after_frames(4, || frame(vec![moved(field.get().center())]));
+        frame(vec![Event::MiddleClickPaste { pos: field.get().center(), text: "selection".to_owned() }]);
+        frame(vec![image.clone()]);
+        let expected = if open { ("", 0) } else { ("selection", 1) };
+        assert_eq!((text.borrow().as_str(), images.get()), expected, "modal open {open}: the field's text and the images that came");
+    }
+}
+
+/// A canvas that a dialog in a window of its own keeps open takes the wheel, pinches, rotations and the press the dialog
+/// names over it. The dialog blocks them beside the canvas, and in another window at the very place the canvas has in its
+/// own, where an armed window pick gets the press.
+#[trial]
+fn a_canvas_a_dialog_in_its_own_window_keeps_open_is_open_in_no_other_window() {
+    use craft_behavior::WheelTaker;
+    use craft_ui::contract::{CanvasGesture, Sampler as _};
+    use craft_ui::runtime::sampler::{arm_window_pick, take_window_pick};
+    use craft_ui::testing::wheel::{register, take_share};
+    let (main, tool) = (ViewportId::ROOT, ViewportId::from_hash_of("tool"));
+    let (over, beside) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0));
+    let windows = Windows::new();
+    let (canvas, picks) = (RefCell::new(Seen::default()), Cell::new(false));
+    // The windows that took a turn or a press, in order.
+    let (turned, pressed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let takes = |ui: &egui::Ui| {
+        let window = ui.ctx().viewport_id();
+        let view = egui::Id::unique(("view", window));
+        register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).zoom(true));
+        turned.borrow_mut().extend(take_share(ui.ctx(), view).map(|_| window));
+        pressed.borrow_mut().extend(ui.input(|input| input.pointer.any_pressed()).then_some(window));
+    };
+    let frame = |window: ViewportId, events: Vec<Event>| {
+        let (root, child) = if window == main { (events, vec![]) } else { (vec![], events) };
+        windows.send(window, child);
+        windows.frame(root, vec![], |ui| {
+            takes(ui);
+            Probe::new(&canvas).size(Vec2::splat(300.0)).sense(Sense::DRAG).show(ui);
+            ui.ctx().show_viewport_immediate(tool, ViewportBuilder::default(), |ui, _| takes(ui));
+            modal_in_a_child_window(ui, |cx| {
+                if let Some(canvas) = canvas.borrow().id {
+                    cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
+                }
+                if picks.get() {
+                    arm_window_pick(ui.ctx());
+                }
+            });
+        })
+    };
+    after_frames(4, || frame(main, vec![]));
+    for (window, at, open) in [(main, over, true), (main, beside, false), (tool, over, false)] {
+        let expected = if open { vec![window] } else { vec![] };
+        frame(window, vec![moved(at)]);
+        for turn in turns() {
+            frame(window, vec![turn.clone()]);
+            assert_eq!(turned.take(), expected, "{turn:?} at {at:?} in {window:?}");
+        }
+        frame(window, vec![press(at)]);
+        frame(window, vec![release(at)]);
+        assert_eq!(pressed.take(), expected, "the press at {at:?} in {window:?}");
+    }
+    picks.set(true);
+    after_frames(2, || frame(main, vec![]));
+    frame(tool, vec![press(over), release(over)]);
+    assert_eq!(take_window_pick(&windows.ctx), Some((tool, over)), "the pick gets the press in the other window");
+    assert_eq!(pressed.take(), [], "no window gets the press that is a pick");
 }
 
 #[trial]
@@ -16520,6 +16626,31 @@ fn a_middle_click_paste_in_a_menu_above_a_palette_reaches_its_owner() {
             [(owner_at, "primary selection".to_owned())],
             "the paste reaches the owner once at the row's center with focus {focused}"
         );
+    }
+}
+
+/// Text and an image pasted while the window of a menu above a palette has the focus reach its owner, as they do in the
+/// owner's own window. Without the focus the window hands on no paste.
+#[trial]
+fn a_paste_in_a_menu_above_a_palette_reaches_its_owner() {
+    let image = Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
+    for paste in [Event::Paste("text".to_owned()), image] {
+        let pastes = |to: Option<bool>| {
+            let bed = MenuUnderPalette::open();
+            let window = bed.window();
+            if to == Some(true) {
+                bed.windows.focus(window);
+            }
+            bed.events.borrow_mut().clear();
+            if to.is_some() {
+                bed.windows.send(window, vec![paste.clone()]);
+            }
+            bed.frame(if to.is_none() { vec![paste.clone()] } else { vec![] });
+            bed.frame(vec![]);
+            let events = bed.events.borrow();
+            events.iter().filter(|event| **event == paste).count()
+        };
+        assert_eq!([None, Some(true), Some(false)].map(pastes), [1, 1, 0], "{paste:?} in the owner, the focused menu and the menu without the focus");
     }
 }
 
