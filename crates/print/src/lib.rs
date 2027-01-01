@@ -501,15 +501,41 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     a
 }
 
-/// [`lp_args_for`] for the print-ready `pdf` it sends: on Apple's CUPS, with
-/// `orientation-requested=4` when [`turns_landscape`] says so.
+/// [`lp_args_for`] for the print-ready `pdf` it sends: with `orientation-requested=4` when
+/// [`turns_landscape`] says so on Apple's CUPS, and with the sheet's paper as well on other CUPS
+/// builds ([`landscape_media`]).
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 pub(crate) fn lp_args_with_pdf(job: &Job, pdf: &[u8], apple: bool) -> Vec<String> {
     let mut a = lp_args_for(job, apple);
-    if turns_landscape(pdf, job, apple) {
+    let media = if apple { None } else { landscape_media(pdf, job) };
+    if media.is_some() || turns_landscape(pdf, job, apple) {
+        a.extend(media.into_iter().flat_map(|media| ["-o".to_string(), format!("media={media}")]));
         a.extend(["-o".to_string(), "orientation-requested=4".to_string()]);
     }
     a
+}
+
+/// The paper that turns a job's landscape sheets on CUPS builds other than Apple's, as a PWG
+/// 5101.1 name of the upright sheet. With `print-scaling=none`, cups-filters leaves a landscape
+/// sheet unturned and cut off unless the job names both its paper and its orientation; either
+/// alone changes nothing. CUPS matches the name to the queue's own paper by its size, either way
+/// round, so stock the driver lists wide (labels) still prints as listed.
+///
+/// `None` unless every sheet is landscape and of one size; when the job names its own paper; and
+/// for shrink-to-fit, where the filter turns the sheet itself and fits it to the queue's paper.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn landscape_media(pdf: &[u8], job: &Job) -> Option<String> {
+    if job.scaling != Scaling::Exact || job.options.iter().any(|(key, _)| key.eq_ignore_ascii_case("media")) {
+        return None;
+    }
+    let sizes = landscape_sheets(pdf, job)?;
+    let (long, short) = *sizes.first()?;
+    if sizes.iter().any(|(w, h)| (w - long).abs() > sheets::SAME || (h - short).abs() > sheets::SAME) {
+        return None;
+    }
+    let mm = |points: f64| (points * 2540.0 / 72.0).round() / 100.0;
+    let size = format!("{}x{}mm", mm(short), mm(long));
+    Some(format!("custom_{size}_{size}"))
 }
 
 /// Whether a job asks Apple's CUPS to turn its sheets a quarter turn onto the paper
@@ -522,20 +548,29 @@ pub(crate) fn lp_args_with_pdf(job: &Job, pdf: &[u8], apple: bool) -> Vec<String
 /// places a sheet by its visible box (the CropBox) and ignores `/Rotate`; a job with a
 /// quarter-turned sheet is left as it was rather than judged either way. So is a job whose
 /// `options` already name an orientation (a driver choice, or the caller's own; CUPS reads option
-/// names without regard to case), and a PDF that can't be read. Other CUPS builds get nothing
-/// new: only Apple's filter was checked.
+/// names without regard to case), and a PDF that can't be read. Other CUPS builds need the paper
+/// named too: [`landscape_media`].
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) fn turns_landscape(pdf: &[u8], job: &Job, apple: bool) -> bool {
+    apple && landscape_sheets(pdf, job).is_some()
+}
+
+/// The width and height of each sheet, in points, when every one is landscape and the job's
+/// options name no orientation.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn landscape_sheets(pdf: &[u8], job: &Job) -> Option<Vec<(f64, f64)>> {
     let named = |key: &str| key.eq_ignore_ascii_case("orientation-requested") || key.eq_ignore_ascii_case("landscape");
-    if !apple || job.options.iter().any(|(key, _)| named(key)) {
-        return false;
+    if job.options.iter().any(|(key, _)| named(key)) {
+        return None;
     }
-    sheets::read(pdf).is_ok_and(|read| {
-        read.sheets.iter().all(|sheet| {
+    let read = sheets::read(pdf).ok()?;
+    read.sheets
+        .iter()
+        .map(|sheet| {
             let (width, height) = sheet.size();
-            sheet.rotate % 180 == 0 && width > height + sheets::SAME
+            (sheet.rotate % 180 == 0 && width > height + sheets::SAME).then_some((width, height))
         })
-    })
+        .collect()
 }
 
 /// One of the printer driver's job options (a PPD `OpenUI` or `JCLOpenUI` entry), such as the paper tray.
@@ -1527,7 +1562,7 @@ pub const fn backend() -> Option<Backend> {
 /// On Windows, where no program is started, it describes the in-process job instead: `xps-print`,
 /// then the printer and the PrintTicket's options as `key=value`. Submit with [`submit`],
 /// rather than executing this preview. PDF bytes are supplied separately, so what a job takes
-/// from its PDF (on macOS, `orientation-requested` for landscape sheets) is not shown.
+/// from its PDF (`orientation-requested` and, off macOS, `media` for landscape sheets) is not shown.
 pub fn command_preview(job: &Job) -> Result<Vec<String>, Error> {
     match backend() {
         Some(Backend::Cups) => Ok(std::iter::once("lp".to_string()).chain(lp_args(job)).collect()),

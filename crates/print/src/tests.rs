@@ -346,7 +346,6 @@ fn landscape_sheets_ask_apples_cups_to_turn_them_onto_the_paper() {
     for compressed in [false, true] {
         let pdf = |pages: &[TestPage]| test_pdf(pages, compressed);
         assert!(turned(&pdf(&[LETTER_LANDSCAPE, LETTER_LANDSCAPE]), &job, true), "every sheet landscape");
-        assert!(!turned(&pdf(&[LETTER_LANDSCAPE]), &job, false), "other CUPS filters turn a sheet themselves");
         assert!(!turned(&pdf(&[LETTER]), &job, true), "portrait");
         assert!(!turned(&pdf(&[LETTER_LANDSCAPE, LETTER]), &job, true), "the option is the whole job's: a mix gets none");
         // A sheet turned by `/Rotate` is left as it was, whichever way its box runs.
@@ -361,6 +360,35 @@ fn landscape_sheets_ask_apples_cups_to_turn_them_onto_the_paper() {
         let own = Job { options: vec![(key.into(), "5".into())], ..Job::default() };
         assert!(!turned(&landscape, &own, true), "{key}");
         assert!(spool::lp_args_with_pdf(&own, &landscape, true).contains(&format!("{key}=5")), "{key}");
+    }
+}
+
+#[trial]
+fn landscape_sheets_name_their_paper_and_orientation_on_other_cups_builds() {
+    // storytold/photocraft#17928: cups-filters left a landscape sheet unturned and cut off unless
+    // the job named both.
+    use windows_native::{LETTER, LETTER_LANDSCAPE, TestPage, test_pdf};
+    let added = |pages: &[TestPage], job: &Job| {
+        let args = spool::lp_args_with_pdf(job, &test_pdf(pages, false), false);
+        let plain = spool::lp_args_for(job, false);
+        assert_eq!(args[..plain.len()], plain);
+        args[plain.len()..].iter().filter(|a| *a != "-o").cloned().collect::<Vec<_>>()
+    };
+    let job = Job::default();
+    let wide = |w, h| TestPage { media: Some([0.0, 0.0, w, h]), ..LETTER };
+    // The names carry the upright sheet's size, which CUPS matches to the queue's paper.
+    assert_eq!(added(&[LETTER_LANDSCAPE, LETTER_LANDSCAPE], &job), ["media=custom_215.9x279.4mm_215.9x279.4mm", "orientation-requested=4"]);
+    assert_eq!(added(&[wide(595.28, 419.53)], &job), ["media=custom_148x210mm_148x210mm", "orientation-requested=4"]);
+    // Upright sheets name no paper: that would undo a queue's borderless default.
+    let none: [&str; 0] = [];
+    assert_eq!(added(&[LETTER], &job), none);
+    assert_eq!(added(&[LETTER_LANDSCAPE, LETTER], &job), none, "the options are the whole job's");
+    assert_eq!(added(&[LETTER_LANDSCAPE, wide(595.28, 419.53)], &job), none, "one paper can't name two sizes");
+    assert_eq!(added(&[TestPage { rotate: Some(90), ..LETTER_LANDSCAPE }], &job), none);
+    assert_eq!(added(&[LETTER_LANDSCAPE], &Job { scaling: Scaling::ShrinkToFit, ..Job::default() }), none, "fitted to the queue's paper");
+    for key in ["Media", "orientation-requested"] {
+        let own = Job { options: vec![(key.into(), "4".into())], ..Job::default() };
+        assert_eq!(added(&[LETTER_LANDSCAPE], &own), none, "{key}");
     }
 }
 

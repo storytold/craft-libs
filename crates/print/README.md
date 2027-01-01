@@ -57,7 +57,13 @@ captured output.
   unturned with its far side cut off (storytold/photocraft#7860, storytold/pdfcraft#2713). The
   sheets are read from the print-ready PDF, as on Windows. A job that mixes orientations, has a
   sheet turned by `/Rotate` 90 or 270, already names an orientation in its options, or can't be
-  read is sent as before; so are jobs on other CUPS builds.
+  read is sent as before.
+- **Linux landscape sheets:** with `lp`, such a job also names its paper when the sheets are one
+  size (`media=custom_215.9x279.4mm_215.9x279.4mm`), since cups-filters leaves an exact-size
+  landscape sheet unturned and cut off unless it gets both options (storytold/photocraft#17928).
+  CUPS matches the size to the queue's own paper, either way round, so wide label stock is
+  unchanged. A queue's borderless default gives way to the plain paper for these jobs. A job that
+  names its own `media`, or shrinks to fit, is sent as before; so are jobs over direct IPP.
 - **Flatpak:** the Freedesktop runtime has libcups but not `lpstat`/`lp`/`lpoptions`, so the app
   bundles them (the apps' manifests build them from CUPS as a `cups-client` module). What each
   piece is for:
