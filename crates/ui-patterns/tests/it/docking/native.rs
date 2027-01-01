@@ -2474,31 +2474,33 @@ fn a_native_stepped_palette_saved_below_the_work_area_records_its_new_place_at_a
     assert_eq!(opened, Some([at.min.x, at.min.y]), "the opening pass records where the window opened: {opening:?}");
 }
 
-/// A native stepped palette saved at a place where it fits the work area at an interface zoom keeps that place: the
-/// work area moves only a window whose pixels pass its edges. Its pixels are its points times the zoom.
+/// A native stepped palette saved at a place where it fits the work area at an interface zoom keeps exactly that place,
+/// also where its corner is between two pixels: the work area moves only a window whose pixels pass its edges. Its pixels
+/// are its points times the zoom.
 #[trial]
 fn a_native_stepped_palette_saved_inside_the_work_area_keeps_its_place_at_an_interface_zoom() {
-    let saved_at = [750, 40];
-    let system = Arc::new(FakeSystem::new());
-    let key = MonitorKey::new("Display", [1600, 700]);
-    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
-    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
-    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
-    let mut saved = Placement::new([40.0, 240.0], 1.0);
-    saved.position_px = Some(saved_at);
-    saved.monitor = Some(key);
-    palette.native = Some(saved);
-    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 5);
-    dock.windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
-    let mut moves = Vec::new();
-    for _ in 0..4 {
-        let (actions, _) = dock.frame(vec![]);
-        moves.extend(actions.into_iter().filter(|action| matches!(action, Action::SetNative { .. })));
-        let at = dock.builder.as_ref().and_then(|builder| Some(Rect::from_min_size(builder.position?, builder.inner_size?)));
-        dock.windows.child_info(info(true, at.unwrap_or(Rect::NOTHING)));
+    for (zoom, saved_at) in [(2.0, [750, 40]), (0.5, [751, 41])] {
+        let system = Arc::new(FakeSystem::new());
+        let key = MonitorKey::new("Display", [1600, 700]);
+        system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
+        let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+        let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+        let mut saved = Placement::new([40.0, 240.0], 1.0);
+        saved.position_px = Some(saved_at);
+        saved.monitor = Some(key);
+        palette.native = Some(saved);
+        let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 5);
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let mut moves = Vec::new();
+        for _ in 0..4 {
+            let (actions, _) = dock.frame(vec![]);
+            moves.extend(actions.into_iter().filter(|action| matches!(action, Action::SetNative { .. })));
+            let at = dock.builder.as_ref().and_then(|builder| Some(Rect::from_min_size(builder.position?, builder.inner_size?)));
+            dock.windows.child_info(info(true, at.unwrap_or(Rect::NOTHING)));
+        }
+        let recorded = dock.workspace.layout().floating[0].native.as_ref().and_then(|native| native.position_px);
+        assert_eq!(recorded, Some(saved_at), "zoom {zoom}: the saved place is kept: {moves:?}");
     }
-    let recorded = dock.workspace.layout().floating[0].native.as_ref().and_then(|native| native.position_px);
-    assert_eq!(recorded, Some(saved_at), "the saved place is kept: {moves:?}");
 }
 
 /// A native stepped palette saved on one monitor, near its foot, stays on that monitor's work area when most of its
