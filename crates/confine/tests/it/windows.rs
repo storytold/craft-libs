@@ -167,3 +167,36 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     assert_eq!(outside, ["secret.txt"], "the outside folder gained or lost a file");
     assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
 }
+
+/// Creates a junction at `link` pointing at `target`, quoting each path so a `&` in a temporary folder
+/// name reads as text.
+fn make_junction(link: &std::path::Path, target: &std::path::Path) {
+    let line = format!("/d /c mklink /J \"{}\" \"{}\"", link.display(), target.display());
+    let result = Command::new("cmd").raw_arg(line).output().expect("mklink");
+    assert!(result.status.success(), "{result:?}");
+}
+
+/// A root reached through two chained junctions accepts absolute paths under its configured spelling,
+/// and a junction that is not on that chain still refuses access outside the roots.
+#[test]
+fn a_root_reached_through_two_chained_junctions_accepts_its_configured_spelling() {
+    let layout = Layout::new();
+    let real = layout.dir.path().join("real");
+    fs::create_dir_all(real.join("project")).expect("real project folder");
+    fs::write(real.join("project").join("f.txt"), "kept").expect("file");
+    let l2 = layout.dir.path().join("l2");
+    let l1 = layout.dir.path().join("l1");
+    let root = l1.join("project");
+    // Declared after the layout, so the links are removed before the temporary folder.
+    let _links = [Junction(l1.clone()), Junction(l2.clone()), Junction(root.join("out"))];
+    make_junction(&l2, &real);
+    make_junction(&l1, &l2);
+    let confinement = craft_confine::Confinement::new(std::slice::from_ref(&root), &[]).expect("root behind two junctions");
+    let mut file = confinement.open_read(root.join("f.txt")).expect("absolute path under the configured spelling");
+    let mut text = String::new();
+    file.read_to_string(&mut text).expect("read");
+    assert_eq!(text, "kept");
+    make_junction(&root.join("out"), &layout.outside);
+    assert!(is_outside(refusal(confinement.open_read(root.join("out").join("secret.txt"))).reason()));
+    assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
+}
