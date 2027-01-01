@@ -812,14 +812,16 @@ impl<'a> Context<'a> {
             Some(TextStateFont::Font(resolved))
         } else {
             // Craft patch (omission reports): a stand-in can only read a simple font's codes.
-            let composite = font_dict
-                .get::<Name<'_>>(hayro_syntax::object::dict::keys::SUBTYPE)
-                .is_some_and(|n| {
-                    let n: &[u8] = &n;
-                    n == hayro_syntax::object::dict::keys::TYPE0 || n == hayro_syntax::object::dict::keys::TYPE3
-                });
-            Font::new_standard(StandardFont::Helvetica, &self.settings.font_resolver)
-                .map(if composite { TextStateFont::Unreadable } else { TextStateFont::Fallback })
+            let subtype = font_dict.get::<Name<'_>>(hayro_syntax::object::dict::keys::SUBTYPE);
+            let kind = |key: &[u8]| subtype.as_ref().is_some_and(|n| {
+                let n: &[u8] = n;
+                n == key
+            });
+            let type3 = kind(hayro_syntax::object::dict::keys::TYPE3);
+            let composite = type3 || kind(hayro_syntax::object::dict::keys::TYPE0);
+            Font::new_standard(StandardFont::Helvetica, &self.settings.font_resolver).map(|f| {
+                if composite { TextStateFont::Unreadable(f, type3) } else { TextStateFont::Fallback(f) }
+            })
         }
     }
 }

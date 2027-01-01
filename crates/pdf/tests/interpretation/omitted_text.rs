@@ -76,6 +76,18 @@ fn an_unreadable_composite_font_shows_nothing_to_report_when_invisible_hidden_or
     silent(diagnostics(&file(RES, "/OC /Hid BDC BT /F1 2 Tf 0 0 Td <00410042> Tj ET EMC", "", CID_NO_DESCENDANT)));
 }
 
+#[test]
+fn an_unreadable_composite_font_reports_any_code_that_is_not_a_known_blank() {
+    // Small codes are glyphs of the font, not controls: only 0, 0x20 and 0xA0 are known blanks.
+    for text in ["<00010002>", "<0012001F>", "<0003>", "<41>", "<00200003>"] {
+        let d = shown(CID_NO_DESCENDANT, "", text);
+        assert!(d.unsupported_font, "{text}: {d:?}");
+    }
+    for text in ["<0020>", "<00000020>", "<002000A0>", "<>"] {
+        silent(shown(CID_NO_DESCENDANT, "", text));
+    }
+}
+
 /// A Type 3 font whose `/a` has the procedure `proc` (none when `None`), and whose `/space` has none.
 fn type3(proc: Option<&str>, font_resources: &str) -> String {
     let procs = if proc.is_some() { "/a 11 0 R" } else { "" };

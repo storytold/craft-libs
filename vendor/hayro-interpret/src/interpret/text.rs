@@ -165,7 +165,7 @@ fn show_string_pass<'a>(
     let Some(font) = ctx.get().text_state.font.clone() else {
         warn!("tried to show text without active font");
         // Craft patch (omission reports): the text is not drawn.
-        report_text_not_drawn(ctx, bytes, |b| b > 0x20 && b != 0x7F);
+        report_text_not_drawn(ctx, bytes.iter().any(|b| *b > 0x20 && *b != 0x7F));
 
         return;
     };
@@ -174,15 +174,15 @@ fn show_string_pass<'a>(
     // in the content stream, or an invalid one), we only want to show the glyphs
     // using Helvetica if the bytes are actually valid ASCII.
     let show_glyphs = matches!(font, TextStateFont::Font(_))
-        || (matches!(font, TextStateFont::Fallback(_) | TextStateFont::Unreadable(_)) && bytes.is_ascii());
+        || (matches!(font, TextStateFont::Fallback(_) | TextStateFont::Unreadable(..)) && bytes.is_ascii());
 
-    if matches!(font, TextStateFont::Unreadable(_)) {
+    if let TextStateFont::Unreadable(_, type3) = font {
         // Craft patch (omission reports): no stand-in reads the codes of this font.
-        report_text_not_drawn(ctx, bytes, |b| b > 0x20 && b != 0x7F && b != 0xA0);
+        report_text_not_drawn(ctx, unreadable_shows_text(bytes, type3));
     } else if !show_glyphs {
         // Craft patch (omission reports): non-ASCII text in the fallback font advances but is
         // not drawn. A byte that is not ASCII is a character, but the no-break space.
-        report_text_not_drawn(ctx, bytes, |b| b >= 0x80 && b != 0xA0);
+        report_text_not_drawn(ctx, bytes.iter().any(|b| *b >= 0x80 && *b != 0xA0));
     }
 
     let mut cur_idx = 0;
@@ -206,16 +206,31 @@ fn show_string_pass<'a>(
     }
 }
 
+/// Craft patch (omission reports): whether text in a font that could not be read has a character.
+/// A Type 3 font reads a byte a code, and a byte is a blank only if it is a control, a space or the
+/// no-break space. A Type 0 font reads two bytes a code (a last single byte is a code of its own),
+/// and only the codes 0, 0x20 and 0xA0 are known to be blank: any other code is a glyph of the
+/// font, even a small one, so it is reported.
+fn unreadable_shows_text(bytes: &[u8], type3: bool) -> bool {
+    if type3 {
+        return bytes.iter().any(|b| *b > 0x20 && *b != 0x7F && *b != 0xA0);
+    }
+    bytes.chunks(2).any(|code| {
+        let value = code.iter().fold(0u16, |v, b| (v << 8) | u16::from(*b));
+        !matches!(value, 0 | 0x20 | 0xA0)
+    })
+}
+
 /// Craft patch (omission reports): reports `UnsupportedFont` for text that is not drawn, when it
 /// would show: in visible optional content, in a mode that paints (not 3, and not 7, which only
-/// clips), and when a byte is a character.
-fn report_text_not_drawn(ctx: &Context<'_>, bytes: &[u8], is_character: impl Fn(u8) -> bool) {
-    if ctx.ocg_state.is_visible()
+/// clips), and when `shows` says it has a character.
+fn report_text_not_drawn(ctx: &Context<'_>, shows: bool) {
+    if shows
+        && ctx.ocg_state.is_visible()
         && !matches!(
             ctx.get().text_state.render_mode,
             TextRenderingMode::Invisible | TextRenderingMode::Clip
         )
-        && bytes.iter().any(|b| is_character(*b))
     {
         (ctx.settings.warning_sink)(crate::InterpreterWarning::UnsupportedFont);
     }
@@ -378,4 +393,23 @@ pub(crate) enum TextRenderingMode {
     StrokeAndClip,
     FillAndStrokeAndClip,
     Clip,
+}
+
+#[cfg(test)]
+mod unreadable_text_tests {
+    use super::unreadable_shows_text;
+
+    #[test]
+    fn only_known_blank_codes_of_an_unreadable_font_are_silent() {
+        // Type 0: two bytes a code.
+        for shown in [&[0u8, 1, 0, 2][..], &[0, 0x12, 0, 0x1F], &[0, 3], &[0x41], &[0, 0x20, 0, 3]] {
+            assert!(unreadable_shows_text(shown, false), "{shown:?}");
+        }
+        for blank in [&[][..], &[0, 0x20], &[0, 0, 0, 0x20], &[0, 0x20, 0, 0xA0]] {
+            assert!(!unreadable_shows_text(blank, false), "{blank:?}");
+        }
+        // Type 3: one byte a code, and a control or a space is blank.
+        assert!(unreadable_shows_text(&[0x41], true));
+        assert!(!unreadable_shows_text(&[0, 1, 0x1F, 0x20, 0x7F, 0xA0], true));
+    }
 }
