@@ -125,6 +125,8 @@ struct Sequence {
     snap: bool,
     /// Whether the playhead snaps too.
     snap_playhead: bool,
+    /// The video side's share, which the host sets as the panel reports it.
+    divider: Option<f32>,
 }
 
 impl TimelineModel for Sequence {
@@ -242,6 +244,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
+    let divider = sequence.divider;
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
@@ -250,6 +253,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
         .switch_parts(switch_parts);
+    if let Some(share) = divider {
+        timeline = timeline.divider(share);
+    }
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
     }
@@ -293,6 +299,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
                     sequence.playhead = *at;
                 }
             }
+            TimelineEdit::Divider(event) => sequence.divider = event.landed().copied().or(sequence.divider),
             TimelineEdit::TrackHeight { track, height, from } if sequence.sizes_tracks => {
                 let height = height.value().copied().unwrap_or(*from);
                 sequence.heights.retain(|(id, _)| id != track);
@@ -358,6 +365,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         detail: None,
         snap: false,
         snap_playhead: true,
+        divider: None,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -711,6 +719,122 @@ fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
     assert!(below.is_some_and(|(_, height)| height > from + SLACK), "dragging down from below the line makes it taller: {below:?} from {from}");
     let (from, inside) = heights_after(|row| Pos2::new(row.center().x, row.bottom() - 1.0), -RESIZE_TRAVEL);
     assert!(inside.is_some_and(|(_, height)| height < from - SLACK), "dragging up from inside the line makes it shorter: {inside:?} from {from}");
+}
+
+/// The panels the divider trials drag in: one, two and many video tracks over the audio, in the plain look and in the
+/// one a video editor sets.
+fn divided_panels() -> Vec<(String, Panel)> {
+    let one = || named(&[(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]);
+    let two = || named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]);
+    let mut panels = Vec::new();
+    for (videos, tracks) in [("one", one()), ("two", two()), ("many", many(SCROLLED_TRACKS, SCROLLED_TRACKS))] {
+        for video_look in [false, true] {
+            let mut panel = panel_with(tracks.clone(), None);
+            if video_look {
+                panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+                panel.fixture.root_value(HeaderLayout::LabelTarget);
+                panel.fixture.settle();
+            }
+            panels.push((format!("{videos} video, video look {video_look}"), panel));
+        }
+    }
+    panels
+}
+
+/// The shares the panel reported for the divider.
+fn shares(panel: &Panel) -> Vec<EditEvent<f32>> {
+    let divider = |edit| if let TimelineEdit::Divider(event) = edit { Some(event) } else { None };
+    panel.edits().into_iter().filter_map(divider).collect()
+}
+
+/// A drag that starts a few points above the divider, in V1's header, moves the divider and resizes no track; V1's
+/// height edge stands above that and still resizes V1, and with several video tracks V2's resizes V2.
+#[trial]
+fn a_drag_just_above_the_divider_moves_it_and_v1_keeps_its_own_height_edge() {
+    for (case, mut panel) in divided_panels() {
+        let v1 = panel.row("V1");
+        for above in [1.0, 3.0, 5.0, 7.0] {
+            panel.set(|sequence| sequence.divider = None);
+            panel.clear();
+            panel.fixture.drag_at(Pos2::new(v1.left() + 3.0, v1.bottom() - above), Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+            assert_eq!(panel.heights(), [], "{case}: {above} points above the divider no track is resized");
+            let moved = panel.row("V1").bottom() - v1.bottom();
+            assert!((moved - RESIZE_TRAVEL).abs() < 1.0, "{case}: {above} points above the divider it follows the pointer, not by {moved}");
+        }
+        panel.set(|sequence| sequence.divider = None);
+        for (track, name) in [(V1, "V1"), (V2, "V2")] {
+            if !panel.sequence.borrow().tracks.iter().any(|(id, ..)| *id == track) {
+                continue;
+            }
+            let row = panel.row(name);
+            let edge = panel.in_row(&format!("Drag to change the height of {name}"), row);
+            panel.clear();
+            panel.fixture.drag_at(Pos2::new(row.left() + 3.0, edge.rect.center().y), Vec2::new(0.0, -RESIZE_TRAVEL)).settle();
+            let got = panel.heights();
+            assert_eq!(got.last().map(|(resized, _)| *resized), Some(track), "{case}: {name}'s own edge resizes it");
+            assert!(got.last().is_some_and(|(_, height)| *height > row.height() + SLACK), "{case}: dragged up, {name} grows: {got:?}");
+            assert!(shares(&panel).is_empty(), "{case}: {name}'s edge leaves the divider alone");
+        }
+    }
+}
+
+/// Over the lane, a press just above the divider is the lane's: it resizes no track, on a clip or on empty time.
+#[trial]
+fn a_drag_in_the_lane_just_above_the_divider_resizes_no_track() {
+    for (case, mut panel) in divided_panels() {
+        let bottom = panel.row("V1").bottom();
+        for seconds in [CLIP_START_SECONDS / 2.0, CLIP_START_SECONDS * 2.0] {
+            for above in [3.0, 7.0, 11.0] {
+                let from = Pos2::new(panel.at(V1, seconds).x, bottom - above);
+                panel.clear();
+                panel.fixture.drag_at(from, Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+                assert_eq!(panel.heights(), [], "{case}: at {seconds} s, {above} points above the divider");
+            }
+        }
+    }
+}
+
+/// On a row as short as rows go, the divider and V1's height edge share the foot of the header, and the switches keep
+/// their clicks.
+#[trial]
+fn on_a_short_row_the_divider_and_the_height_edge_both_fit_under_the_middle() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.height = Some(0.0));
+    let v1 = panel.row("V1");
+    let edge = panel.in_row("Drag to change the height of V1", v1).rect;
+    assert!(
+        edge.top() > v1.center().y && edge.bottom() < v1.bottom() - 1.0,
+        "the edge {edge:?} stands between the row's middle and the divider: {v1:?}"
+    );
+    panel.clear();
+    panel.fixture.drag_at(Pos2::new(v1.left() + 3.0, v1.bottom() - 2.5), Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+    assert!(panel.heights().is_empty() && !shares(&panel).is_empty(), "the foot is the divider's: {:?}", panel.edits());
+    let switch = panel.in_row("Toggle Track Output", panel.row("V1"));
+    panel.clear();
+    panel.fixture.click(&switch);
+    assert_eq!(panel.switches(), 1, "a click on a switch toggles it");
+}
+
+/// The divider's drag from V1's header is one gesture, keeps both panes open however far it goes, and Escape puts the
+/// divider back.
+#[trial]
+fn the_dividers_drag_from_the_header_is_one_gesture_that_escape_takes_back() {
+    let mut panel = panel();
+    let v1 = panel.row("V1");
+    let from = Pos2::new(v1.left() + 3.0, v1.bottom() - 5.0);
+    panel.fixture.drag_at(from, Vec2::new(0.0, PANEL_ROOM.y)).settle();
+    let events = shares(&panel);
+    assert!(matches!(events.first(), Some(EditEvent::Begin { .. })) && matches!(events.last(), Some(EditEvent::Commit { .. })), "{events:?}");
+    assert!(events.iter().all(|event| event.id() == events[0].id()), "one gesture: {events:?}");
+    assert!(panel.sequence.borrow().divider.is_some_and(|share| share < 1.0), "the audio pane keeps some room: {events:?}");
+
+    panel.set(|sequence| sequence.divider = None);
+    panel.clear();
+    panel.fixture.drag_hold_at(from, Vec2::new(0.0, RESIZE_TRAVEL));
+    assert!(panel.row("V1").bottom() > v1.bottom() + SLACK, "the divider follows the drag");
+    panel.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(matches!(shares(&panel).last(), Some(EditEvent::Cancel { .. })), "{:?}", shares(&panel));
+    assert!((panel.row("V1").bottom() - v1.bottom()).abs() < SLACK, "the divider is back where it was");
 }
 
 /// The distance a height edge is dragged in the resize trial.

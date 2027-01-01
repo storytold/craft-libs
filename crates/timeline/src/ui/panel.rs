@@ -45,6 +45,7 @@ use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::access::part_key;
+use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::pointer as pointer_state;
 use craft_ui::style::{ComponentStyle, StyleCx};
@@ -590,6 +591,56 @@ struct Memory {
     /// The scroll of each pane in [`PANES`] order that the model keeps none of: the panel binds every pane, so a pan
     /// moves a pane the same way whoever keeps its scroll.
     pane_scrolls: [ScrollPos; 3],
+    /// The divider's drag from the header of the row beside it.
+    divider_drag: Option<DividerDrag>,
+}
+
+/// A drag of the divider between the panes from the header of the row beside it.
+#[derive(Clone, Copy, Debug)]
+struct DividerDrag {
+    id: GestureId,
+    /// The video side's share when the drag began, and its height then.
+    share: f32,
+    height: f32,
+}
+
+/// What the press `phase` on the divider's grab area in the header of the row beside it does to the divider: the events
+/// the divider's own drag gives. `share` is the video side's share, `[video, audio]` the two panes' heights, and neither
+/// goes below `least`.
+fn divider_drag(
+    phase: PressPhase,
+    share: f32,
+    [video, audio]: [f32; 2],
+    least: f32,
+    label: &str,
+    drag: &mut Option<DividerDrag>,
+    ctx: &egui::Context,
+) -> EditEvents<f32> {
+    let room = video + audio;
+    let moved = |drag: &DividerDrag, by: f32| {
+        let most = room - least;
+        if most > least { (drag.height + by).clamp(least, most) / room } else { drag.share }
+    };
+    let mut events = EditEvents::new();
+    match phase {
+        PressPhase::DragStart { start, pos, .. } => {
+            let began = DividerDrag { id: next_gesture_id(ctx), share, height: video };
+            events.push(EditEvent::begin(began.id, Mixed::Same(share), Arc::from(label), None));
+            events.push(EditEvent::update(began.id, moved(&began, pos.y - start.origin.y)));
+            *drag = Some(began);
+        }
+        PressPhase::Drag { start, pos, .. } => {
+            events.extend(drag.as_ref().map(|drag| EditEvent::update(drag.id, moved(drag, pos.y - start.origin.y))));
+        }
+        PressPhase::Release { start, pos, .. } => {
+            events.extend(drag.take().map(|drag| EditEvent::commit(drag.id, Mixed::Same(drag.share), moved(&drag, pos.y - start.origin.y))));
+        }
+        PressPhase::Cancel { reason, .. } => {
+            events.extend(drag.take().map(|drag| EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(drag.share)))));
+        }
+        _ => {}
+    }
+    events
 }
 
 impl Memory {
@@ -705,6 +756,8 @@ struct Reports {
     scroll: Vec<(Side, f32)>,
     /// A row refused a press (a locked track).
     refused: bool,
+    /// The press on the divider's grab area in the header of the row beside it.
+    divider: Option<PressPhase>,
 }
 
 /// The panes in show order, with the pane each is to the model.
@@ -779,6 +832,8 @@ struct Panes<'p, 'a> {
     track_lines: &'p [Option<ValueLineInfo<'p>>],
     /// The panel's key, which each track row is keyed under.
     key: Option<&'p str>,
+    /// The divider stands between the video and the audio pane.
+    divided: bool,
 }
 
 impl Panes<'_, '_> {
@@ -856,7 +911,7 @@ impl Panes<'_, '_> {
                 .edges_inside(track.kind == TrackKind::Caption);
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
             // V1, the last video row, stands against the divider.
-            let row = if side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
+            let row = if self.divided && side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
             match track_key(self.key, track) {
                 Some(key) => row.automation_key(key),
                 None => row,
@@ -943,6 +998,7 @@ impl Mapping<'_> {
                     }
                     reports.refused |= row.refused;
                     edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height, from: row.height_from }));
+                    reports.divider = row.divider.or(reports.divider);
                     if row.label_menu.is_some() {
                         memory.label_menu = Some(*track);
                         memory.label_open = true;
@@ -1277,7 +1333,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 };
                 let targets = snap.then_some(&all_targets);
                 let no_targets = SnapTargets::new();
+                let both = !panes[1].1.is_empty() && !panes[2].1.is_empty();
                 let shared = Panes {
+                    divided: both,
                     words: &words,
                     header: &header,
                     selection: &selection,
@@ -1362,7 +1420,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let mut reports = Reports { snapped: ruler_snapped, ..Reports::default() };
                 let mut pane_rects: Vec<(Side, Rect)> = Vec::new();
                 let mut pressed = false;
-                let both = !panes[1].1.is_empty() && !panes[2].1.is_empty();
                 let share = divider.filter(|share| share.is_finite()).map_or(DIVIDER_SHARE_DEFAULT, |share| share.clamp(0.0, 1.0));
                 // A look without the bars that zoom ends a drag of one.
                 if memory.bar_zoom.is_some() && !zoom_bars(ui) {
@@ -1417,6 +1474,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     paint_pane_divider(ui, &frames);
                     let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
                     edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
+                    if let Some(phase) = reports.divider {
+                        let height = |side: Side| frames.iter().find(|(at, _)| *at == side).map_or(0.0, |(_, rect)| rect.height());
+                        let heights = [height(Side::Upper), height(Side::Lower)];
+                        let least = Env::of(ui).tokens.size.pane.least;
+                        let events = divider_drag(phase, share, heights, least, words.divider.as_str(), &mut memory.divider_drag, ui.ctx());
+                        edits.extend(events.into_iter().map(TimelineEdit::Divider));
+                    }
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
                 let axis = time_axis(&Env::of(ui).view());

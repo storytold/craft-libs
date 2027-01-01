@@ -79,6 +79,11 @@ const NAME_PART: PartKey = PartKey::new("name");
 const HEADER_DETAIL: PartKey = PartKey::new("headerDetail");
 const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
+/// The foot of the header beside the divider between the panes: a drag there moves the divider.
+const DIVIDER_GRAB: PartKey = PartKey::new("dividerGrab");
+/// The share of the row beside the divider that the divider's grab area takes at most, and its height edge as much again
+/// above it: a short row keeps two thirds of its header for the name and the switches.
+const DIVIDER_GRAB_SHARE: f32 = 1.0 / 6.0;
 /// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
 const SWITCH: PartKey = PartKey::new("switch");
 /// A host header button, at its place in the track's own `actions`: the row's parts, events, faces and nodes all
@@ -919,6 +924,8 @@ pub struct TrackEvent {
     pub label_menu: Option<Rect>,
     /// A drag of the row's edge, or a double click on the header.
     pub height: Option<DragEvent<f32>>,
+    /// The press on the divider's grab area in the header of the row beside it, which the panel moves the divider by.
+    pub(super) divider: Option<PressPhase>,
     /// The row's height before the `height` gesture began, which a cancelled drag goes back to.
     pub height_from: f32,
     /// Where a clip move drag's pointer is over this row.
@@ -1434,8 +1441,9 @@ impl<'r> TrackRow<'r> {
         TrackRow { group: Some(group), ..TrackRow::new(&group.info, cells, ClipLane::new(&[]), false, false) }
     }
 
-    /// The row next to the divider between the panes. Its bottom edge sits in the row just above the divider's hit
-    /// bar, so the divider and the edge each keep a full target.
+    /// The row next to the divider between the panes. The foot of its header belongs to the divider, and its bottom edge
+    /// sits in the header just above that, so a drag a few points off the divider still moves the divider and the edge
+    /// keeps a target of its own. Over the lane a press goes to the lane.
     #[must_use]
     pub(crate) fn beside_divider(mut self) -> Self {
         self.beside_divider = true;
@@ -1676,10 +1684,8 @@ impl Component for TrackRow<'_> {
         }
         let row = self.row();
         let reach = cx.style.edge;
-        // The bottom edge of a video row reaches into the row only; beside the divider it sits above the divider's hit
-        // bar, so the divider keeps its own hit area.
+        // The bottom edge of a video row reaches into the row only.
         let beyond = if self.above_divider { 0.0 } else { reach };
-        let bottom = if self.beside_divider { row.bottom() - cx.style.divider_reach } else { row.bottom() };
         let drag = |part: PartKey, y: f32, beyond: f32, cx: &mut PartsCx<'_, Self>| {
             let grab = Rect::from_min_max(Pos2::new(row.left(), y - reach), Pos2::new(row.right(), y + beyond));
             cx.part(part, grab)
@@ -1688,7 +1694,23 @@ impl Component for TrackRow<'_> {
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's track height command");
         };
-        drag(EDGE_BOTTOM, bottom, beyond, cx);
+        if self.beside_divider {
+            // Two exact bands, one over the other, so neither grows into the other's.
+            let headers = self.headers();
+            let thick = (row.height() * DIVIDER_GRAB_SHARE).min(2.0 * reach).max(cx.style.divider_reach);
+            for (part, foot, path) in
+                [(DIVIDER_GRAB, row.bottom(), "the divider's own arrow keys"), (EDGE_BOTTOM, row.bottom() - thick, "the host's track height command")]
+            {
+                cx.part(part, Rect::from_x_y_ranges(headers.x_range(), (foot - thick)..=foot))
+                    .sense(Sense::DRAG)
+                    .priority(HitPriority::new(HitLevel::Edge, 0))
+                    .cursor(CursorIcon::ResizeVertical)
+                    .exact_hit()
+                    .pointer_only(path);
+            }
+        } else {
+            drag(EDGE_BOTTOM, row.bottom(), beyond, cx);
+        }
         if self.top_edge {
             drag(EDGE_TOP, row.top(), reach, cx);
         }
@@ -1788,6 +1810,7 @@ impl Component for TrackRow<'_> {
                 _ => {}
             }
         }
+        self.event.divider = cx.part_if_declared(DIVIDER_GRAB).map(|result| result.press.phase).filter(|phase| phase.start().is_some());
         if cx.part_activated(LABEL).is_some() {
             self.event.label_menu = cx.part_if_declared(LABEL).map(|result| result.rect);
         }
