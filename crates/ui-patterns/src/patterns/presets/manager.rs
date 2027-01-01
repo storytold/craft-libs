@@ -200,7 +200,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
         let plain_buttons = actions.len();
         let host_buttons = plain_buttons + item_actions.len();
         let selected = selected_keys(shared);
-        let enabled = ButtonsEnabled::of(&selected, source);
+        let enabled = ButtonsEnabled::of(&selected, source, edit_buttons);
         let host_button = |(label, tooltip): &(Label, Option<Label>)| {
             let button = FooterButton::new(label.clone(), DialogRole::Other).stays_open(true);
             match tooltip {
@@ -222,7 +222,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             .chain(std::iter::once(FooterButton::new(words.done.clone(), DialogRole::Accept)));
 
         let mut dialog = Dialog::new(title.clone()).buttons(buttons).settle_buttons(move |_, buttons| {
-            let enabled = ButtonsEnabled::of(&selected_keys(shared), source);
+            let enabled = ButtonsEnabled::of(&selected_keys(shared), source, edit_buttons);
             for button in buttons.iter_mut().take(host_buttons).skip(plain_buttons) {
                 button.set_enabled(enabled.any);
             }
@@ -325,11 +325,12 @@ struct ButtonsEnabled {
 }
 
 impl ButtonsEnabled {
-    fn of<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(selected: &[K], source: &PresetSource<'_, K>) -> Self {
+    /// `edit_buttons` off: the source is not asked, as no button would use the answer.
+    fn of<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(selected: &[K], source: &PresetSource<'_, K>, edit_buttons: bool) -> Self {
         ButtonsEnabled {
             any: !selected.is_empty(),
-            rename: selected.iter().any(|key| source.can_rename(key)),
-            delete: selected.iter().any(|key| source.can_delete(key)),
+            rename: edit_buttons && selected.iter().any(|key| source.can_rename(key)),
+            delete: edit_buttons && selected.iter().any(|key| source.can_delete(key)),
         }
     }
 }
@@ -354,6 +355,9 @@ pub struct HostedPresetManager<G> {
     awaiting_names: bool,
     queued: PresetManagerTaken<G, usize>,
 }
+
+/// Why automation's `selected` is refused from a kind change until the app lists the picked kind's names.
+const SELECTED_AWAITING_NAMES: &str = "`selected` can't be set yet: the rows are those of the kind before, until the app lists the picked kind's";
 
 /// One preset row per name, keyed by its index.
 fn name_rows(names: &&Vec<String>, _: &Env) -> Vec<PresetRow<usize>> {
@@ -507,7 +511,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if field == "selected" && self.selects() {
             if self.awaiting_names {
-                return Err("`selected` can't be set yet: the rows are those of the kind before, until the app lists the picked kind's".to_owned());
+                return Err(SELECTED_AWAITING_NAMES.to_owned());
             }
             let rows = self.names.len();
             let picked = serde_json::from_value::<Vec<usize>>(value.clone()).ok().filter(|picked| picked.iter().all(|at| *at < rows));
@@ -520,6 +524,13 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
                 if !items.contains(&at) {
                     items.push(at);
                 }
+            }
+            // The list keeps group rows out of a selection, and selects one row at a time (its default mode).
+            if let Some(group) = items.iter().find(|at| self.rows.as_ref().and_then(|rows| rows.get(**at)).is_some_and(PresetRow::is_group)) {
+                return Err(format!("`selected` can't take {value}: row {group} is a group, and the list selects presets only"));
+            }
+            if items.len() > 1 {
+                return Err(format!("`selected` can't take {value}: the list selects one row at a time"));
             }
             let (lead, anchor) = (items.last().copied(), items.first().copied());
             self.selection = Selection::new(items, lead, anchor);
@@ -549,13 +560,24 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         let awaiting_names = self.awaiting_names;
         let before =
             (self.kind.clone(), self.selection.clone(), self.queued.kind.clone(), self.queued.item_presses.clone(), self.queued.edits.clone());
+        let mut refusal = None;
         for (field, value) in fields {
-            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.kind, self.selection, self.queued.kind, self.queued.item_presses, self.queued.edits) = before;
-                self.awaiting_names = awaiting_names;
-                return Err(refusal);
+            if let Err(message) = self.set_json_field(ctx, field, value.clone()) {
+                refusal = Some(message);
+                break;
             }
         }
-        Ok(())
+        // A `selected` before a kind change is lost to it: that order is refused as the other one is.
+        if refusal.is_none() && self.awaiting_names && self.selects() && fields.iter().any(|(field, _)| field == "selected") {
+            refusal = Some(SELECTED_AWAITING_NAMES.to_owned());
+        }
+        match refusal {
+            Some(message) => {
+                (self.kind, self.selection, self.queued.kind, self.queued.item_presses, self.queued.edits) = before;
+                self.awaiting_names = awaiting_names;
+                Err(message)
+            }
+            None => Ok(()),
+        }
     }
 }
