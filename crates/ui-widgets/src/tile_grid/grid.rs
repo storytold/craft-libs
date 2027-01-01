@@ -916,10 +916,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             tiles
                 .into_iter()
                 .chain(end)
-                .filter_map(|at| {
-                    layout.gap(at, offset, width).map(|gap| (at, inside(Self::group_rect(gap.translate(view.min.to_vec2()), view, rtl), view)))
-                })
+                .filter_map(|at| layout.gap(at, offset, width).map(|gap| (at, Self::group_rect(gap.translate(view.min.to_vec2()), view, rtl))))
                 .filter(|(_, rect)| rect.intersects(clip))
+                .map(|(at, rect)| (at, inside(rect, view)))
                 .collect::<Vec<_>>()
         };
         let priority = HitPriority::new(HitLevel::Edge, 0);
