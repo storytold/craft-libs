@@ -139,10 +139,9 @@ pub(crate) struct TextState<'a> {
     pub(crate) horizontal_scaling: f32,
     pub(crate) leading: f32,
     pub(crate) font: Option<TextStateFont<'a>>,
-    /// Craft patch (omission reports): the font last set is a composite or Type 3 font that could
-    /// not be read, whatever stand-in is in `font` (`Some(true)` for Type 3, a Type 0 font
-    /// otherwise). No stand-in reads its codes, so its text is reported.
-    pub(crate) unreadable: Option<bool>,
+    /// Craft patch (omission reports): the font last set is a composite font that could not be
+    /// read, whatever stand-in is in `font`. No stand-in reads its codes, so its text is reported.
+    pub(crate) unreadable: bool,
     pub(crate) font_size: f32,
     pub(crate) rise: f32,
     pub(crate) render_mode: TextRenderingMode,
@@ -238,7 +237,7 @@ impl Default for TextState<'_> {
             horizontal_scaling: 100.0,
             leading: 0.0,
             font: None,
-            unreadable: None,
+            unreadable: false,
             // Not in the specification, but we just define it so we don't need to use an option.
             font_size: 1.0,
             render_mode: TextRenderingMode::default(),

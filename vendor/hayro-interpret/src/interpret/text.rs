@@ -166,9 +166,10 @@ fn show_string_pass<'a>(
         warn!("tried to show text without active font");
         // Craft patch (omission reports): the text is not drawn; an unreadable composite font
         // keeps the reading of its codes whether or not a stand-in loaded.
-        let shows = match ctx.get().text_state.unreadable {
-            Some(type3) => unreadable_shows_text(bytes, type3),
-            None => shows_a_character(bytes),
+        let shows = if ctx.get().text_state.unreadable {
+            unreadable_shows_text(bytes)
+        } else {
+            shows_a_character(bytes)
         };
         report_text_not_drawn(ctx, shows);
 
@@ -181,9 +182,9 @@ fn show_string_pass<'a>(
     let show_glyphs = matches!(font, TextStateFont::Font(_))
         || (matches!(font, TextStateFont::Fallback(_)) && bytes.is_ascii());
 
-    if let Some(type3) = ctx.get().text_state.unreadable {
+    if ctx.get().text_state.unreadable {
         // Craft patch (omission reports): no stand-in reads the codes of this font.
-        report_text_not_drawn(ctx, unreadable_shows_text(bytes, type3));
+        report_text_not_drawn(ctx, unreadable_shows_text(bytes));
     } else if !show_glyphs {
         // Craft patch (omission reports): non-ASCII text in the fallback font advances but is
         // not drawn. Any byte is checked, not only the non-ASCII ones.
@@ -217,15 +218,11 @@ fn shows_a_character(bytes: &[u8]) -> bool {
     bytes.iter().any(|b| *b > 0x20 && *b != 0x7F && *b != 0xA0)
 }
 
-/// Craft patch (omission reports): whether text in a font that could not be read has a character.
-/// A Type 3 font reads a byte a code, and a byte is a blank only if it is a control, a space or the
-/// no-break space. A Type 0 font reads two bytes a code (a last single byte is a code of its own),
-/// and only the codes 0, 0x20 and 0xA0 are known to be blank: any other code is a glyph of the
-/// font, even a small one, so it is reported.
-fn unreadable_shows_text(bytes: &[u8], type3: bool) -> bool {
-    if type3 {
-        return shows_a_character(bytes);
-    }
+/// Craft patch (omission reports): whether text in a composite font that could not be read has a
+/// character. It is read two bytes a code (a last single byte is a code of its own), and only the
+/// codes 0, 0x20 and 0xA0 are known to be blank: any other code is a glyph of the font, even a
+/// small one, so it is reported.
+fn unreadable_shows_text(bytes: &[u8]) -> bool {
     bytes.chunks(2).any(|code| {
         let value = code.iter().fold(0u16, |v, b| (v << 8) | u16::from(*b));
         !matches!(value, 0 | 0x20 | 0xA0)
@@ -412,16 +409,12 @@ mod unreadable_text_tests {
 
     #[test]
     fn only_known_blank_codes_of_an_unreadable_font_are_silent() {
-        // Type 0: two bytes a code.
         for shown in [&[0u8, 1, 0, 2][..], &[0, 0x12, 0, 0x1F], &[0, 3], &[0x41], &[0, 0x20, 0, 3]] {
-            assert!(unreadable_shows_text(shown, false), "{shown:?}");
+            assert!(unreadable_shows_text(shown), "{shown:?}");
         }
         for blank in [&[][..], &[0, 0x20], &[0, 0, 0, 0x20], &[0, 0x20, 0, 0xA0]] {
-            assert!(!unreadable_shows_text(blank, false), "{blank:?}");
+            assert!(!unreadable_shows_text(blank), "{blank:?}");
         }
-        // Type 3: one byte a code, and a control or a space is blank.
-        assert!(unreadable_shows_text(&[0x41], true));
-        assert!(!unreadable_shows_text(&[0, 1, 0x1F, 0x20, 0x7F, 0xA0], true));
     }
 
     #[test]

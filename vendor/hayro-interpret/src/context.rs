@@ -822,30 +822,24 @@ impl<'a> Context<'a> {
     }
 
     /// Craft patch (omission reports): sets the text state's font to the one `font_dict` gives,
-    /// and notes whether it is a composite or Type 3 font that could not be read, which a stand-in
-    /// cannot read the codes of, and which the stand-in's absence does not change.
+    /// and notes whether it is a composite font that could not be read, which a stand-in cannot
+    /// read the codes of, and which the stand-in's absence does not change.
     pub(crate) fn set_text_font(&mut self, font_dict: &Dict<'a>) {
         let font = self.resolve_font(font_dict);
-        let unreadable = if matches!(font, Some(TextStateFont::Font(_))) { None } else { composite_kind(font_dict) };
+        let unreadable = !matches!(font, Some(TextStateFont::Font(_))) && is_composite(font_dict);
         let text_state = &mut self.get_mut().text_state;
         text_state.font = font;
         text_state.unreadable = unreadable;
     }
 }
 
-/// Craft patch (omission reports): `Some(true)` for a Type 3 font dictionary, `Some(false)` for a
-/// Type 0 one, `None` for any other.
-fn composite_kind(font_dict: &Dict<'_>) -> Option<bool> {
-    use hayro_syntax::object::dict::keys::{SUBTYPE, TYPE0, TYPE3};
-    let subtype = font_dict.get::<Name<'_>>(SUBTYPE)?;
-    let subtype: &[u8] = &subtype;
-    if subtype == TYPE3 {
-        Some(true)
-    } else if subtype == TYPE0 {
-        Some(false)
-    } else {
-        None
-    }
+/// Craft patch (omission reports): whether a font dictionary is that of a composite (Type 0) font.
+fn is_composite(font_dict: &Dict<'_>) -> bool {
+    use hayro_syntax::object::dict::keys::{SUBTYPE, TYPE0};
+    font_dict.get::<Name<'_>>(SUBTYPE).is_some_and(|subtype| {
+        let subtype: &[u8] = &subtype;
+        subtype == TYPE0
+    })
 }
 
 pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {

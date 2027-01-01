@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-pdf: text the renderer leaves out is reported
 
 - A render sets `Diagnostics::unsupported_font` for text that would show and is not drawn: text with no font or in a
-  composite or Type 3 font that can't be loaded, non-ASCII text in the fallback font, a Type 3 glyph with no readable
+  composite font that can't be loaded, non-ASCII text in the fallback font, a Type 3 glyph with no readable
   procedure, and a glyph of a letter, digit or other mark that its font gives no outline. Before, the flag was never set.
 - A Type 3 glyph skipped for the nesting or paint limit sets `Diagnostics::content_truncated`.
 - Text drawn with a stand-in font (an unembedded standard font, a missing font resource with ASCII text), spaces and the

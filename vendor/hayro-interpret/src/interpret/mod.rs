@@ -197,8 +197,8 @@ pub enum InterpreterWarning {
     ///
     /// Currently, only CID fonts with non-identity encoding are unsupported.
     /// Craft patch (omission reports): also sent when text that would show is not drawn: text
-    /// with no font or in a font no stand-in can read (a composite or Type 3 font that can't be
-    /// loaded), non-ASCII text in the fallback font, a Type 3 glyph whose procedure is missing or
+    /// with no font or in a font no stand-in can read (a composite font that can't be loaded),
+    /// non-ASCII text in the fallback font, a Type 3 glyph whose procedure is missing or
     /// unreadable, and a glyph of a character that has a shape but no outline in its font. Text
     /// drawn with a stand-in font, spaces, invisible text (mode 3) and hidden optional content
     /// are not reported.
@@ -1042,7 +1042,7 @@ fn interpret_window<'a>(
                         .map(TextStateFont::Fallback);
                     let text_state = &mut context.get_mut().text_state;
                     text_state.font = font;
-                    text_state.unreadable = None;
+                    text_state.unreadable = false;
                 }
             }
             TypedInstruction::ShowText(s) => {
