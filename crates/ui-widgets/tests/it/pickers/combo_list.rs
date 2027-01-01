@@ -16,9 +16,11 @@ fn combo(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The combo box that stores the last preview change it reported and how many passes reported one; with `twice` set,
-/// every frame runs two passes.
+/// every frame runs two passes. The option Garamond has the text `label` as its label.
 fn previewing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
+    let garamond = data.value("label", "Garamond".to_owned()).clone();
+    let label = |family: &str| if family == "Garamond" { garamond.clone() } else { family.to_owned() };
+    let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), label(family))).collect();
     let shown = ComboBox::new("Font", data.bind("font", "Arial".to_owned()), &options).show(ui);
     if shown.preview != Preview::Unchanged {
         *data.value("reports", 0_u32) += 1;
@@ -207,6 +209,30 @@ fn an_option_that_leaves_the_open_list_puts_no_other_in_the_field() {
     assert_eq!(font(&mut fixture), "Arial", "the key puts the option it reaches in the field");
     leaves(&mut fixture, "Arial");
     assert_eq!(font(&mut fixture), "Georgia", "the keys' option gives way to the one in its place");
+}
+
+/// The preview of the option under the pointer ends when the typed text or the option's new label leaves that option out of
+/// the list. The option that takes its place under the pointer is previewed, and the field keeps the typed text.
+#[trial]
+fn an_option_the_typed_text_leaves_out_gives_its_preview_to_the_one_in_its_place() {
+    for relabels in [false, true] {
+        let mut fixture = Fixture::story(&Story::new("combo_left_out", previewing));
+        fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text("G").settle();
+        let garamond = fixture.by_label("Garamond").expect("the Garamond row").center();
+        fixture.frame(vec![moved(garamond)]).settle();
+        assert_eq!(preview(&mut fixture), Preview::Shows("Garamond".to_owned()), "the pointer is on Garamond");
+        let typed = if relabels {
+            *fixture.data().value("label", String::new()) = "Arno".to_owned();
+            "G"
+        } else {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("Ge");
+            "Ge"
+        };
+        fixture.settle();
+        assert!(list_open(&mut fixture) && fixture.by_label("Garamond").is_none(), "relabels {relabels}: Garamond left the open list");
+        assert_eq!(preview(&mut fixture), Preview::Shows("Georgia".to_owned()), "relabels {relabels}: Georgia is under the pointer now");
+        assert_eq!(font(&mut fixture), typed, "relabels {relabels}: the field keeps the typed text");
+    }
 }
 
 /// One Enter picks the option the keys put in the field and closes the list, whether the text before it was typed or not.

@@ -1061,6 +1061,7 @@ struct SheetRig {
     keeps: bool,
     /// The row the host binds the keyboard lead to.
     bound: Option<usize>,
+    settled: SettledLead,
 }
 
 impl SheetRig {
@@ -1068,8 +1069,8 @@ impl SheetRig {
         let frames = Frames::new();
         craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
         let (log, selection) = (Log::new(), CellSelection::cell(active));
-        let rows = rows.collect();
-        let mut rig = SheetRig { frames, log, rows, columns: COLUMNS.len(), merges: Vec::new(), selection, keeps: true, bound: None };
+        let (rows, columns, settled) = (rows.collect(), COLUMNS.len(), SettledLead::Reported);
+        let mut rig = SheetRig { frames, log, rows, columns, merges: Vec::new(), selection, keeps: true, bound: None, settled };
         rig.idle(3);
         request(&rig.frames.ctx, FocusTarget::Id(log.id()));
         rig.idle(2);
@@ -1077,13 +1078,14 @@ impl SheetRig {
     }
 
     fn pass(&mut self, events: Vec<egui::Event>) {
-        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound } = self;
+        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, settled } = self;
         let (log, source): (&'static Log, _) = (*log, keyed(rows, |row| *row));
         log.selected_cells.borrow_mut().clear();
         frames.frame(events, |ui| {
             let mut held = selection.clone();
             in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
                 let mut sheet = Sheet::new().column_total(*columns).merges(merges.as_slice()).selection(Bind::bound(&mut held)).id_salt("sheet");
+                sheet.items = sheet.items.settled_lead(*settled);
                 if bound.is_some() {
                     sheet.items = sheet.items.keyboard_lead(*bound);
                 }
@@ -1540,6 +1542,26 @@ fn a_lead_the_app_has_bound_is_no_keys_lead() {
         assert!(log.leads().is_empty(), "the app bound the lead to {bound:?}: the lead goes to the row in its place unreported");
         press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
         assert_eq!(log.leads(), [next], "the key goes on from that row");
+    }
+}
+
+/// The lead of a sheet that went to a cell the host made active is not one a key placed, also where a key had placed the
+/// lead before. Its row leaves without a report under `SettledLead::Silent`, and the row of a key's lead leaves with one.
+#[trial]
+fn a_sheets_lead_on_the_hosts_cell_is_no_keys_lead() {
+    for (host, leaves, moves) in [(None, 2, vec![3]), (Some(4), 4, vec![])] {
+        let mut rig = SheetRig::new(0..8, CellAt::new(1, 1));
+        rig.settled = SettledLead::Silent;
+        rig.press(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(2, 1), "the key places the lead");
+        if let Some(row) = host {
+            rig.select(CellAt::new(row, 1));
+            rig.idle(1);
+        }
+        rig.log.events.borrow_mut().clear();
+        rig.rows.retain(|row| *row != leaves);
+        rig.idle(2);
+        assert_eq!(rig.log.leads(), moves, "the host made the cell in row {host:?} active, and row {leaves} left");
     }
 }
 

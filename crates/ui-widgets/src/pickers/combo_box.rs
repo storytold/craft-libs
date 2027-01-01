@@ -370,10 +370,16 @@ impl Component for ComboBox<'_> {
         }
         // A preview the pointer proposed ends when the pointer leaves the rows. The list keeps its lead on the row, so
         // the pointer coming back to that row reports no move: the row under it proposes again. A preview of an option
-        // the host took out ends too, and the row now under the pointer proposes in the same pass.
+        // the list no longer shows (the host took it out, or its label does not match the typed text) ends too, and the
+        // row now under the pointer proposes in the same pass.
+        let matcher = Matcher::new(&cx.env.folder(), &query);
+        let listed = |text: &String| {
+            let mut entries = options.iter().zip(&labels);
+            entries.any(|(option, label)| option.value() == Some(text) && matcher.score(label.as_str()).is_some())
+        };
         let (by_pointer, led, lead_gone) = {
             let typing = cx.memory::<Typing>();
-            let gone = typing.lead.as_ref().is_some_and(|text| !options.iter().any(|option| option.value() == Some(text)));
+            let gone = typing.lead.as_ref().is_some_and(|text| !listed(text));
             (typing.lead_by_pointer, typing.lead.is_some(), gone)
         };
         if picked.is_none() {
