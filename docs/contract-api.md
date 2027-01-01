@@ -1621,6 +1621,7 @@ Where a collection's items come from: the data traits and the one way to show a 
   - `fn content(&self, _at: usize) -> Option<ContentHash>`. What entry `at` shows, as a hash.
   - `fn measure_extent(&self, _at: usize, _key: &ExtentKey) -> Option<MeasuredExtent>`. Measures entry `at` as laid out by `key` now, in the frame.
   - `fn awaits_faces(&self, _at: usize) -> bool`. Whether a face is on its way for a text of entry `at` that has none, so that its height may be another one in a frame or some.
+  - `fn has_painted(&self, _at: usize, _stamp: u64) -> bool`. Whether entry `at`, which shows something else by now, can still be painted as it was in the last frame, where [`ContentHash::stamp`] of what it showed was `stamp`.
   - `fn is_slow(&self, _at: usize) -> bool`. Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does.
   - `fn indexed_auto_rows(&self) -> bool`. Every row is auto-height, every key is unique, and `index_of` looks up a key without scanning the source.
   - `fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` is on.
@@ -1733,7 +1734,7 @@ The tolerance rule of layout memory: when a measured size asks for a discard pas
   - `pub fn scroll_by(&mut self, delta: f64)`. Scrolls by `delta` points, toward the end where it is above 0, up to the ends of the content.
   - `pub fn reveal(&mut self, key: &K, align: RevealAlign) -> bool`. Scrolls until the row `key` shows as `align` says, as far as the content allows; a row longer than the view shows its start.
   - `pub fn follow_end(&mut self)`. Scrolls to the end and follows it until the person moves away from it.
-  - `pub fn stop_following(&mut self)`. Stops following the end, without moving, until the person scrolls to it again.
+  - `pub fn stop_following(&mut self)`. Stops following the end, without moving, until the person scrolls to it again. [`hold`] does this too, for a row in view that the person opens.
   - `pub fn restore(&mut self, position: &SavedPosition<K>) -> bool`. Goes back to a position.
   - `pub fn thumb_press(&mut self)`. The person takes hold of the scroll bar's thumb.
   - `pub fn thumb_drag_to(&mut self, share: f64)`. The thumb, held by the person, is `share` of its way along the bar, from 0 to 1; without `thumb_press` before, this takes hold of it.
@@ -2172,6 +2173,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn is_thumb_held(&self) -> bool`. Whether the person holds the thumb.
   - `pub fn find(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &K) -> Option<usize>`. The position of `key`, from the list or, where it did not read the row yet, from the source.
   - `pub fn reveal_row(&mut self, source: &(impl ItemSource<K> + ?Sized), at: usize, align: RevealAlign)`. As [`ListWindow::reveal`] for entry `at` of the source, whose key the list may not have read yet.
+  - `pub fn shows_earlier(&self, key: &K) -> bool`. Whether the row `key` is shown as it was painted last, although it was written again since: a face is on its way for its new text ([`ItemSource::has_painted`]).
   - `pub fn earlier_faces(&self, key: &K) -> Option<FacesNow>`. The faces the row `key` is to be laid out with in what the last [`arrange`] gave, where these are not the ones of [`extent_key`]: it was on screen when a face came, and is painted as it was until it is out of view. `None` for every other row.
 - `craft_behavior::row_window::RowWork`: `pub struct RowWork<K> { pub extent_key: ExtentKey, pub rows: Vec<WorkRow<K>>, pub more: bool }`. Rows to measure, from [`RowWindow::take_work`].
 - `craft_behavior::row_window::Showing`: `pub enum Showing { Rows, Held, Placeholders }`. What a [`RowWindow`] shows.
@@ -3192,7 +3194,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn at_least(points: f32) -> Self`. A column at least `points` wide; a negative or non-finite width is none.
   - `pub const fn least(self) -> f32`. The least width in points.
 - `craft_ui::contract::Interpolate`: re-export of `craft_ui::runtime::motion::Interpolate`.
-- `craft_ui::contract::ItemCx`: `pub struct ItemCx<'a, 'r, K> { pub key: &'a K, pub at: usize, pub rect: Rect, pub row: crate::contract::RowState, pub depth: usize, pub set: crate::runtime::access::SetPosition, pub row_index: usize, pub row_count: usize, pub column_count: usize, pub extent_key: Option<craft_behavior::ExtentKey>, pub env: EnvView<'a> }`. What the item closure reads for one item: a view over the pipeline's memory stage keyed by the item.
+- `craft_ui::contract::ItemCx`: `pub struct ItemCx<'a, 'r, K> { pub key: &'a K, pub at: usize, pub rect: Rect, pub row: crate::contract::RowState, pub depth: usize, pub set: crate::runtime::access::SetPosition, pub row_index: usize, pub row_count: usize, pub column_count: usize, pub extent_key: Option<craft_behavior::ExtentKey>, pub shows_earlier: bool, pub env: EnvView<'a> }`. What the item closure reads for one item: a view over the pipeline's memory stage keyed by the item.
   - `pub fn retain_idle_leaf(&mut self, generation: &std::sync::Arc<()>)`. Reuse this fixed, passive leaf and its native registrations at the same place.
   - `pub fn cells(&self) -> &[(craft_behavior::ColumnKey, Rect)]`. The visible columns of the row with their rects.
   - `pub fn column_index(&self, key: &craft_behavior::ColumnKey) -> Option<usize>`. The zero-based position of column `key` among the columns the row shows.
