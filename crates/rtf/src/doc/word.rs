@@ -655,8 +655,10 @@ impl Reader {
             "pich" => self.pict_nat.1 = value,
             "picwgoal" => self.pict_w = Some(value.clamp(1, 31_680) as f32 / 20.0),
             "pichgoal" => self.pict_h = Some(value.clamp(1, 31_680) as f32 / 20.0),
-            "picscalex" => self.pict_sx = value.clamp(1, 1000) as f32,
-            "picscaley" => self.pict_sy = value.clamp(1, 1000) as f32,
+            // 3_168_000% (31_680x) scales the smallest goal (1 twip) to Word's 22" limit (31_680
+            // twips = 1584 pt) while staying exact in f32; `sized_img` bounds the resulting size.
+            "picscalex" => self.pict_sx = value.clamp(1, 3_168_000) as f32,
+            "picscaley" => self.pict_sy = value.clamp(1, 3_168_000) as f32,
             _ => {}
         }
     }
