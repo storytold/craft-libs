@@ -1899,7 +1899,7 @@ fn scale_settled(before: f64, after: f64) -> bool {
     (before - after).abs() <= before.abs().max(after.abs()) * 1e-9
 }
 
-/// The layout of this pass: what [`place_pages`] and the state's fit give, the row shown and the scrollable document.
+/// The layout of this pass: what [`place_pages`](crate::place_pages) and the state's fit give, the row shown and the scrollable document.
 #[derive(Debug)]
 struct Placed {
     layout: PagedLayout,
