@@ -172,8 +172,9 @@ The pipeline is the one UAX #9 prescribes:
 
 Lines made of other units (clusters, glyphs, cells) use the free functions on level slices:
 `line_levels(chars, levels, para_level)` for rule L1 and `visual_order(levels)` for rule L2.
-`mirror(c)` returns the mirrored character for rule L4 (`(` for `)`), or `None` when the font has
-to supply a mirrored glyph.
+`mirror(c)` returns the mirrored character for rule L4 (`(` for `)`, `≤` for `≥`, and the other way
+round), or `None` for a character without a pair. Some of those, such as `∑`, are mirrored by a glyph
+that the font has to supply.
 
 Offsets are bytes into the paragraph's `&str`: `Paragraph::levels()` holds one level per byte,
 as unicode-bidi resolves them, and line ranges and runs are byte ranges. This matches the shaper

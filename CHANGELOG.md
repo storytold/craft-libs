@@ -4,24 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui: floating dock windows and flyouts keep the least height of their panels
+### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
-- The least height of a floating window in a `DockArea` holds the tab strip and the least height (`PanelSpec::limits`) of
-  each open group, and the strip of each minimized one. It used to be the first panel's least height alone, so a window
-  made as low as it goes cut off the foot of its panel or scrolled its groups. A window saved lower than that opens at
-  its least height, moved up where its foot would be off the screen. The least height is never more than the float
-  area, or the work area of an OS window's monitor, unless that is lower than the title row.
-- The most height of such a window counts the strips and every open group too. It used to be the first panel's alone, so
-  a panel with a most height did not show all of it.
-- A flyout of a collapsed column is never shorter than its tab strip over the least height of the panel it shows, as far
-  as the room it opens in allows. It could be made as low as the dock's least group height.
-- A floating window whose title row names its one panel (`DockConfig::titled_headers`) counts no tab strip in its
-  height, as it shows none. One that fits low content has no empty band at its foot, and one whose group is minimized is
-  its title row alone.
-- Dragging the top or bottom edge of a floating window whose groups are all minimized no longer changes the steps of its
-  column. It set a toolbar with more steps to one.
-- `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
-  window lands on.
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
+  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
+- A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
+  page returned an error.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
+### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
+
+- A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
+  codes only that CMap has is drawn and extracted. Before, such codes drew no character or a wrong one. An app that reads
+  PDFs through craft-pdf has to do nothing for it.
+- Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
+  one had the width of the first.
 
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
@@ -44,11 +41,45 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
   it, as pasted text does.
 
+### craft-ui: an app can underline its links only under the pointer
+
+- `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
+  ring. A link in a sentence or on the inverse surface keeps its line, and so does every enabled link at high contrast.
+- `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
+  `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
+- A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
   came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
   selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
+### craft-ui: floating dock windows and flyouts keep the least height of their panels
+
+- The least height of a floating window in a `DockArea` holds the tab strip and the least height (`PanelSpec::limits`) of
+  each open group, and the strip of each minimized one. It used to be the first panel's least height alone, so a window
+  made as low as it goes cut off the foot of its panel or scrolled its groups. A window saved lower than that opens at
+  its least height, moved up where its foot would be off the screen. The least height is never more than the float
+  area, or the work area of an OS window's monitor, unless that is lower than the title row.
+- The most height of such a window counts the strips and every open group too. It used to be the first panel's alone, so
+  a panel with a most height did not show all of it.
+- A flyout of a collapsed column is never shorter than its tab strip over the least height of the panel it shows, as far
+  as the room it opens in allows. It could be made as low as the dock's least group height.
+- A floating window whose title row names its one panel (`DockConfig::titled_headers`) counts no tab strip in its
+  height, as it shows none. One that fits low content has no empty band at its foot, and one whose group is minimized is
+  its title row alone.
+- Dragging the top or bottom edge of a floating window whose groups are all minimized no longer changes the steps of its
+  column. It set a toolbar with more steps to one.
+- `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
+  window lands on.
+
+### craft-text: signs such as ≥ have a mirror image in right-to-left text
+
+- `bidi::mirror` gives `≤` for `≥`, as it gives `≥` for `≤`. Before, it returned `None` for the second character of
+  21 pairs, such as `≥`, `∽` and `⊣`.
+- craft-libs' own `clippy.toml` disallows `unicode_bidi_mirroring::get_mirrored`, which does not find these 21
+  characters. An app can add the same entry.
 
 ### craft-ui: typing stays in the field that opened a list in its own window
 

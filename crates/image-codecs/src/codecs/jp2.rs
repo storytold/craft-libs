@@ -3,9 +3,12 @@
 //! Decodes within `Limits`, rejecting unsupported JPX multi-layer/composition boxes and
 //! checking declared SIZ/tile/palette/channel-definition bounds before pixel allocation. The working
 //! set checked against `max_alloc` includes the decoder's records for tiles, precincts, code blocks
-//! and layers.
+//! and layers. The errors of the decoder are reported as [`CodecError::Malformed`], and so is a panic
+//! in it where panics unwind.
 
 mod memory;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_jpeg2000::{ColorSpace, DecodeSettings, DecoderContext, Image as Jp2Image};
 
@@ -169,6 +172,14 @@ fn palette_columns(bytes: &[u8], components: u64) -> Result<Option<u64>, ()> {
     Ok(Some(u64::from(columns)))
 }
 
+/// Runs `call`, a call into the decoder, and reports its error or its panic as
+/// [`CodecError::Malformed`]. Where a panic aborts, as on wasm32, it still ends the program.
+fn guarded<T>(call: impl FnOnce() -> hayro_jpeg2000::Result<T>) -> Result<T, CodecError> {
+    catch_unwind(AssertUnwindSafe(call))
+        .map_err(|_| CodecError::malformed(F, "the JPEG 2000 decoder failed on this file"))?
+        .map_err(|e| CodecError::malformed(F, format_args!("{e:?}")))
+}
+
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let malformed = |msg: &str| CodecError::malformed(F, msg);
     if !is_raw_codestream(bytes) {
@@ -215,7 +226,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     {
         return Err(CodecError::LimitExceeded("JP2 palette exceeds max_alloc".into()));
     }
-    let image = Jp2Image::new(bytes, &DecodeSettings::default()).map_err(|e| malformed(&format!("{e:?}")))?;
+    let image = guarded(|| Jp2Image::new(bytes, &DecodeSettings::default()))?;
     let (w, h) = (image.width(), image.height());
     let color = image.color_space();
     let (channels, icc) = match color {
@@ -262,7 +273,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     }
     let len = usize::try_from(size).map_err(|_| CodecError::LimitExceeded("buffer does not fit in memory".into()))?;
     let mut samples = vec![0u8; len];
-    image.decode_into(&mut samples, &mut DecoderContext::default()).map_err(|e| malformed(&format!("{e:?}")))?;
+    guarded(|| image.decode_into(&mut samples, &mut DecoderContext::default()))?;
     let mut out = Image::from_raw(w, h, layout, SampleType::U8, samples)?;
     out.icc = icc;
     Ok(out)
