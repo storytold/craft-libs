@@ -498,12 +498,19 @@ impl Component for KeyCaps {
         let free_ink = cx.ink(craft_ui::style::Ink::OnPanel);
         // Two tones: the accent for application keys, and for panel or context keys a second that reads apart from
         // it; a key held both ways shows both.
-        // The second is the good tone's soft look, a deep tint under its own ink, so the application ink reads on it
-        // too where a split key's name crosses both halves.
+        // The second is the good tone's soft look: deep in a dark theme, pale in a light one.
         let panel = look_of(Emphasis::Soft, Tone::Good);
+        let app = solid(Tone::Accent);
+        // A split key's name crosses both halves, so it takes black or white, whichever reads better on both.
+        let split_ink = {
+            let rgba = |c: StyleColor| craft_theme::Rgba(c.0.to_srgba_unmultiplied());
+            let [r, g, b, a] = craft_theme::extreme_ink([rgba(app.0), rgba(panel.0)]).0;
+            StyleColor(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+        };
         let two_tone = |c: Class| match c {
             Class::Free => (free_fill, free_ink),
-            Class::App | Class::Both => solid(Tone::Accent),
+            Class::App => app,
+            Class::Both => (app.0, split_ink),
             Class::Scoped => panel,
         };
         KeyboardPaneStyle {
@@ -902,9 +909,27 @@ pub(crate) fn key_section(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogStat
     let index = state.keyboard.index(env.keymap);
     let mut go = None;
     let mut assign = false;
-    Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
+    // A key held by many commands scrolls within its share of the column, so the detail pane under it keeps its controls.
+    craft_ui::layout_components::Row::new().sizing(Sizing::FillWidth).most_height(craft_ui::contract::MostHeight::Share(KEY_SECTION_SHARE)).show(
+        ui,
+        |ui, _| {
+            Stack::new()
+                .fill()
+                .scroll(craft_ui::contract::Scroll::vertical())
+                .show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
+        },
+    );
+    let go_chosen = go.is_some();
     act(env, state, mods, go, assign);
+    // The table drew before this column: a command chosen here reveals its row the next time the table draws.
+    if go_chosen {
+        state.reveal_next = true;
+        ui.ctx().request_repaint();
+    }
 }
+
+/// The most of its column the key list beside the commands takes (`KeyboardPlace::Across`); it scrolls past that.
+const KEY_SECTION_SHARE: f32 = 0.4;
 
 /// Goes to the command a key's link named, or gives the selected command the clicked key with `mods`.
 fn act(env: &mut Env<'_>, state: &mut DialogState, mods: Mods, go: Option<CommandRef>, assign: bool) {

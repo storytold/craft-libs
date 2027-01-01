@@ -496,6 +496,8 @@ pub struct DialogState {
     pub(crate) selected: Option<CommandRef>,
     /// Scroll the selected row into view on the next frame.
     pub(crate) reveal: bool,
+    /// A reveal asked for after the table drew (from the key list beside it), which the table takes the next time it draws.
+    pub(crate) reveal_next: bool,
     pub(crate) areas: Vec<AreaEntry>,
     pub(crate) area: AreaId,
     area_from: AreaFrom,
@@ -580,6 +582,7 @@ impl DialogState {
             recorder: Recorder::new(),
             selected: None,
             reveal: false,
+            reveal_next: false,
             areas: Vec::new(),
             area: AreaId::All,
             area_from: AreaFrom::Nowhere,
