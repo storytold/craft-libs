@@ -256,6 +256,13 @@ const MEASURED_BODIES: &[MeasuredBody] = &[
     MeasuredBody { model: "NIKON Df", size: (4992, 3292), bits: 14, crop: (8, 6, 4928, 3280), white: None },
 ];
 
+impl MeasuredBody {
+    /// The columns up to the right edge of the image area, kept even for CFA phase.
+    fn right_edge(&self) -> usize {
+        (self.crop.0 + self.crop.2).next_multiple_of(2).min(self.size.0)
+    }
+}
+
 fn measured_body(model: &str, w: usize, h: usize, bits: u32) -> Option<&'static MeasuredBody> {
     MEASURED_BODIES.iter().find(|b| b.model == model.trim() && b.size == (w, h) && b.bits == bits)
 }
@@ -341,13 +348,16 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     } else {
         uncompressed(bytes, &info, tiff.order, mn.as_ref(), rows, limits)?
     };
+    let model = ifd0.string(t::MODEL).unwrap_or_default();
+    let body = measured_body(&model, w, h, bits);
     // Header probes inspect stored rows. Judge masked columns before rearranging the full
     // image too, so the probe and full decoder use exactly the same prefix.
+    // A measured body's image area is picture however dark it is: with the black level taken off, the right edge of a
+    // spotlit stage reads like masked columns.
     let stored_active_w = match &data {
-        RawData::U16(samples) => trailing_masked_columns(samples, w, bits),
+        RawData::U16(samples) => trailing_masked_columns(samples, w, bits).max(body.map_or(0, MeasuredBody::right_edge)),
         _ => w,
     };
-    let model = ifd0.string(t::MODEL).unwrap_or_default();
     // Some CCD Coolpix bodies write two interlaced fields one after the other: the measured bodies, in their
     // measured legacy layout, are interleaved in their model's field order (see `coolpix`).
     if let (Mode::Full, RawData::U16(d)) = (mode, &mut data)
@@ -409,7 +419,6 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         }
         _ => (Cfa::bayer_static("RGGB"), true),
     };
-    let body = measured_body(&model, w, h, bits);
     let active_w = stored_active_w;
     // the white level is measured from the whole image (or known for a measured body); the probe (no samples in its
     // result) takes the nominal one
@@ -1318,6 +1327,22 @@ mod tests {
             assert_eq!((d7100.crop.width, d7100.crop.height), (crop.width, crop.height));
             assert_eq!(d7100.developed_size(), (crop.width, crop.height));
             assert_eq!(crate::probe_info(&nef_as("NIKON D7200", size)).unwrap().crop, Rect::new(0, 0, size.0, size.1));
+        }
+    }
+
+    /// A right edge that is dark while the middle is lit looks like masked columns, but it is picture: trimming it gave
+    /// the whole frame, without those columns, in place of the camera's image area.
+    #[test]
+    fn a_dark_right_edge_keeps_a_measured_image_area() {
+        for (model, (w, h), bits) in [("NIKON D7100", (6036, 4020), 14), ("NIKON D700", (4288, 2844), 12)] {
+            let row: Vec<u8> = (0..w).flat_map(|x| if x < w - 200 { 1500u16 } else { 3 }.to_be_bytes()).collect();
+            let nef = nef_model_in(ByteOrder::Big, model, 1, bits, vec![row.repeat(h)], w as u32, h as u32, h as u32, None);
+            let body = measured_body(model, w, h, bits.into()).unwrap();
+            let (x, y, width, height) = body.crop;
+            for image in [crate::decode(&nef).unwrap().info(), crate::probe_info(&nef).unwrap()] {
+                assert_eq!(image.crop, Rect::new(x, y, width, height), "{model}");
+                assert!(image.active_area.width >= x + width && image.active_area.width % 2 == 0, "{model}");
+            }
         }
     }
 
