@@ -41,6 +41,8 @@ const SETTLED_SLACK: f64 = 0.01;
 
 /// How near its end a bound distance from the end is at the end, as an offset left short of the end counts.
 const AT_END: f64 = 0.5;
+/// The room, in points, that a list whose end is in view and not followed gives the wheel, which starts the following again.
+const TO_FOLLOW: f64 = 1.0;
 
 impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn shape(&self) -> ShapeKind {
@@ -147,7 +149,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         };
         self.selection_at_read = self.selection.clone();
         self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
-        self.take_window(comp, &ctx);
+        self.take_window(comp, &ctx, id);
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
         // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
@@ -394,6 +396,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let rows = self.below_header(cx.core.content_rect);
         // Along y the room runs over the scroll range, from its start.
         let (extent, along) = self.scroll_extent(rows.height());
+        let to_follow = if self.can_follow_again() { TO_FOLLOW } else { 0.0 };
         let taker = RowsWheel {
             own: self.own_wheel,
             scrolls: self.scrolls && !self.in_view,
@@ -402,7 +405,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             width: self.content.x as f32,
             offset: ScrollPos { x: self.offset_x, y: along },
             rows,
-            max_y: extent - f64::from(rows.height()),
+            max_y: extent - f64::from(rows.height()) + to_follow,
             zooms: comp.zooms(),
         };
         register_wheel(cx.core, sense, &taker);
@@ -1187,7 +1190,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let lane = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
             let rows = self.rows_rect(cx);
             let acted_on = self.row_acted_on(cx, rows, self.clear_of_bar(rows, lane, cx.core.env.direction().is_rtl()));
-            self.keep_window(comp, acted_on);
+            self.keep_window(comp, &cx.core.ctx, acted_on);
         }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
         if self.end_anchor || self.end_align {
@@ -2006,8 +2009,10 @@ fn scroll_rows(
         let span = ScrollSpan::new(least..most + view, offset..offset + view);
         match craft_behavior::scroll::jump(&span, mv).filter(|_| scrolls) {
             Some(range) => {
+                // A page down where nothing is left below goes to the end too.
+                let is_last = mv == NavMove::PageDown && range.start == offset;
                 offset = range.start;
-                ended = Some(mv).filter(|mv| matches!(mv, NavMove::Start | NavMove::End));
+                ended = if is_last { Some(NavMove::End) } else { Some(mv).filter(|mv| matches!(mv, NavMove::Start | NavMove::End)) };
             }
             None => unpaged.push((mv, mods)),
         }

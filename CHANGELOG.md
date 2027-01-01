@@ -111,10 +111,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pictures, chips and "Show more". The app gives the numbers in the plan their looks and shows its own components in the
   rooms that the plan keeps for them, which cannot make the row higher.
 - `RowWindow::reveal_row` also works before the first frame.
-- A font that comes late changes no row on screen. A row that would show while fonts for it are on their way waits for all
-  of them as a bubble, up to a second; a row that was seen keeps its look until it is out of view. One that is written again
-  in a script whose font is on its way stays as it was for that time, and then changes once (`ItemSource::has_painted`,
+- A font that comes late changes no row on screen. A row that would show while fonts for it are on their way
+  (`ItemSource::awaited_faces`, `FontsMeasure::awaited_faces`) waits for all of them, up to a second: as a bubble, or at the
+  end of a list that follows it by coming that much later. All other rows go on meanwhile, and a font that does not come is
+  waited for once. A row that was seen keeps its look until it is out of view. One that is written again in a script whose
+  font is on its way stays as it was for that time, and then changes once (`ItemSource::has_painted`,
   `RowWindow::shows_earlier`, `ItemCx::shows_earlier`).
+- A list goes on following its end when the person presses something in a row, as a button that copies it. It stops where that
+  row then changes or rows come right after it, within a second, so that what the person opens stays under the pointer
+  (`RowWindow::act_on`). The wheel, End, Page Down and the thumb toward the end start the following again, also where the end
+  is in view.
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
   without an outline. None of these changes a height or the `content_hash` of a plan.

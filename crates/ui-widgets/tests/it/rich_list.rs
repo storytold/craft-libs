@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
@@ -56,6 +56,11 @@ const PROSE: [&str; 5] = [
     "漢文名称 stands in the middle of this line. ",
     "let height = rows.iter().map(|row| row.extent).sum::<f32>(); ",
 ];
+
+/// Whether the message `key` needs no font beside those of the trials.
+fn is_english(key: u64) -> bool {
+    PROSE[key as usize % PROSE.len()].is_ascii()
+}
 
 /// A message that starts and ends with words of its own, by which a frame tells where it is.
 fn message(key: u64, written: u32, is_plain: bool, line: f32) -> RowPlan {
@@ -133,6 +138,8 @@ impl RichRows<u64> for Messages {
 struct Late {
     is_there: AtomicBool,
     wakes: Mutex<Vec<Wake>>,
+    /// Held for as long as a file is read.
+    reads: Mutex<()>,
 }
 
 impl Late {
@@ -145,6 +152,7 @@ impl Late {
 
 impl FontCandidates for Late {
     fn files(&self, script: &str, _: Option<Han>) -> Vec<PathBuf> {
+        let _reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         let name = match script {
             "Arab" => "NotoSansArabic-test.ttf",
             "Hani" => "NotoSansCJKsc-test.otf",
@@ -190,6 +198,8 @@ struct Rig {
     width: Rc<Cell<f32>>,
     /// The buttons in the messages, where they have some.
     buttons: Option<Rc<Buttons>>,
+    /// Whether a message that was opened may have more room than it fills.
+    leaves_room: bool,
 }
 
 /// A button in each message: where it is and its id, and the message whose button was last activated.
@@ -217,7 +227,7 @@ impl Rig {
         frames.record_paint();
         let (seen, looks) = (Vec::new(), HashMap::new());
         let (faces, width) = (FacesNow::default(), Rc::default());
-        Rig { frames, rows, state, selection: None, view: VIEW, fonts, shelf, seen, looks, faces, width, buttons: None }
+        Rig { frames, rows, state, selection: None, view: VIEW, fonts, shelf, seen, looks, faces, width, buttons: None, leaves_room: false }
     }
 
     /// Shows a frame, in which every message on screen stands right under the one before. One that was seen in the frame
@@ -315,7 +325,8 @@ impl Rig {
         for pair in self.seen.windows(2) {
             let (one, next) = (pair[0], pair[1]);
             assert!(one.1 + f64::from(one.2) <= next.1 + 0.1, "{one:?} lies over {next:?}");
-            if order[&next.0] == order[&one.0] + 1 {
+            let is_opened = self.leaves_room && self.state.shows_earlier(&one.0);
+            if order[&next.0] == order[&one.0] + 1 && !is_opened {
                 assert!((one.1 + f64::from(one.2) - next.1).abs() < 0.1, "{one:?} leaves a gap before {next:?}");
             }
         }
@@ -430,8 +441,8 @@ fn a_conversation_opens_at_its_end_in_the_first_frame() {
     assert_eq!(rig.seen, before, "nothing moves as the other 4,500 get their heights");
 }
 
-/// Where the messages on screen need fonts that are read first, none shows before these are there, so none moves as they
-/// come. A font that takes too long is not waited for.
+/// Where messages on screen need fonts that are read first, these do not show before they are there, so none moves as they
+/// come. The others show at once. A font that takes too long is not waited for.
 #[trial]
 fn a_conversation_opens_with_its_fonts() {
     for is_found in [true, false] {
@@ -440,15 +451,22 @@ fn a_conversation_opens_with_its_fonts() {
         if is_found {
             rig.fonts.come();
         }
+        rig.frame(Vec::new());
+        assert!(rig.state.is_waiting() && rig.seen.iter().all(|row| is_english(row.0)), "{:?}", rig.seen);
+        assert!(rig.seen.last().is_some_and(|row| row.0 == 499));
         let mut waited = 0;
-        while rig.seen.is_empty() {
+        while rig.state.is_waiting() {
+            let before = rig.seen.clone();
+            if is_found {
+                jobs.run_all();
+            }
             rig.frame(Vec::new());
-            waited += usize::from(rig.state.is_waiting() && rig.state.is_measuring());
+            assert!(before.iter().all(|row| rig.seen.contains(row)), "{before:?} to {:?}", rig.seen);
+            waited += 1;
             assert!(waited < 90, "it never opens");
         }
-        assert!(waited > 0);
         let before = rig.seen.clone();
-        assert!(rig.below_view().abs() < 0.1);
+        assert!(rig.below_view().abs() < 0.1 && before.iter().any(|row| !is_english(row.0)));
         rig.finish(&jobs);
         assert_eq!((rig.seen == before, rig.faces.loaded > 0), (true, is_found));
     }
@@ -721,6 +739,93 @@ fn a_message_that_is_opened_at_the_end_stays_where_it_is() {
     }
 }
 
+/// What the person does with a message that changes nothing of it, as by its Copy button or to select some of its text, does not
+/// keep the list from following an answer that is written meanwhile: be it that answer, or a message before it.
+#[trial]
+fn a_press_that_opens_nothing_lets_the_list_follow() {
+    for of_the_answer in [false, true] {
+        for is_selecting in [false, true] {
+            let context = format!("of the answer: {of_the_answer}, a selection: {is_selecting}");
+            let jobs = jobs();
+            // Few enough to leave room, which the answer fills after the press.
+            for rows in [2, 300] {
+                let mut rows = Messages { line: 32.0, ..Messages::plain(rows) };
+                let keys = rows.keys.clone();
+                keys.iter().for_each(|key| rows.write(*key, 0));
+                let last = keys.len() as u64 - 1;
+                let mut rig = Rig::new(rows, RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+                let buttons = Rc::new(Buttons::default());
+                rig.buttons = Some(Rc::clone(&buttons));
+                rig.finish(&jobs);
+                rig.frame(Vec::new());
+                let key = if of_the_answer { last } else { last - 1 };
+                let (mut at, mut next) = (Pos2::ZERO, last + 1);
+                for step in 0..90 {
+                    if step == 6 {
+                        at = buttons.at.borrow()[&key].0.center();
+                    }
+                    // Between a press and its release nothing comes.
+                    if step % 3 == 2 && step != 8 {
+                        rig.rows.write(next - 1, step as u32 % 30);
+                    }
+                    if step % 30 == 29 {
+                        rig.rows.insert(next as usize, next..next + 1);
+                        next += 1;
+                    }
+                    rig.frame(match step {
+                        6 if is_selecting => vec![pointer::moved(at + vec2(0.0, 30.0)), pointer::press(at + vec2(0.0, 30.0))],
+                        7..40 if is_selecting => vec![pointer::moved(at + vec2(step as f32, 30.0))],
+                        6 => vec![pointer::moved(at), pointer::press(at)],
+                        8 => vec![pointer::release(at)],
+                        _ => Vec::new(),
+                    });
+                    assert!(rig.state.follows_end(), "{context}, {last} before it, step {step}");
+                    let is_full = rig.state.list().total() >= f64::from(VIEW.y);
+                    assert!(!is_full || rig.below_view().abs() < 0.1, "{context}, step {step}: {}", rig.below_view());
+                }
+                assert_eq!(buttons.opened.get().is_some(), !is_selecting);
+            }
+        }
+    }
+}
+
+/// A list whose end is in view and that does not follow it, as after something was opened, follows it again as soon as the
+/// person goes on toward the end, though there is nothing left to scroll.
+#[trial]
+fn going_on_toward_the_end_follows_it_again() {
+    for way in ["wheel", "End", "PageDown", "thumb"] {
+        let jobs = jobs();
+        let mut rig = Rig::new(Messages::plain(300), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        rig.selection = Some(Selection::default());
+        rig.finish(&jobs);
+        rig.frame(Vec::new());
+        rig.frame(vec![input::key_press(Key::Tab, Modifiers::NONE)]);
+        rig.frame(vec![input::key_press(Key::End, Modifiers::NONE)]);
+        rig.settle(|| ());
+        assert_eq!(focused(&mut rig), Some(299));
+        assert!(rig.state.hold(&299) && rig.state.is_at_end() && !rig.state.follows_end(), "{way}");
+        rig.frame(Vec::new());
+        let bar = |y: f32| ORIGIN + vec2(VIEW.x - 4.0, y);
+        match way {
+            "wheel" => rig.wheel(-20.0),
+            "thumb" => {
+                rig.frame(vec![pointer::moved(bar(VIEW.y - 6.0))]);
+                rig.frame(vec![pointer::press(bar(VIEW.y - 6.0))]);
+                rig.frame(vec![pointer::moved(bar(VIEW.y + 10.0))]);
+                rig.frame(vec![pointer::release(bar(VIEW.y + 10.0))]);
+            }
+            key => rig.frame(vec![input::key_press(if key == "End" { Key::End } else { Key::PageDown }, Modifiers::NONE)]),
+        }
+        // A key is taken in the frame after it was pressed.
+        rig.frame(Vec::new());
+        assert!(rig.state.follows_end(), "{way}");
+        rig.rows.insert(300, 300..302);
+        rig.settle(|| ());
+        let place = (rig.seen.last().map(|row| row.0), rig.below_view());
+        assert!(place.0 == Some(301) && place.1.abs() < 0.1, "{way}: {place:?}, follows {}", rig.state.follows_end());
+    }
+}
+
 /// How much of the ink of message `key` there is, by its first words.
 fn ink(rig: &mut Rig, key: u64) -> Option<u8> {
     fn find(shape: &Shape, text: &str) -> Option<u8> {
@@ -861,8 +966,9 @@ fn a_conversation_opens_elsewhere_with_the_fonts_there() {
     };
     let mut state = RichListState::at_end();
     state.reveal(10, RevealAlign::Start);
+    let waits = |rig: &Rig| rig.state.is_waiting() && rig.seen.iter().all(|row| is_english(row.0));
     let mut rig = open(state);
-    assert_eq!(rig.seen, []);
+    assert!(waits(&rig), "{:?}", rig.seen);
     rig.settle(|| {
         jobs.run_all();
     });
@@ -872,7 +978,7 @@ fn a_conversation_opens_elsewhere_with_the_fonts_there() {
     let mut state = RichListState::at_end();
     state.restore(&rig.state.position().expect("rows are shown"));
     let mut rig = open(state);
-    assert_eq!(rig.seen, []);
+    assert!(waits(&rig), "{:?}", rig.seen);
     rig.settle(|| {
         jobs.run_all();
     });
@@ -1022,6 +1128,142 @@ fn a_message_in_two_new_scripts_is_seen_with_both_fonts() {
         let own = rig.own_height(300);
         assert!(!found.is_empty() && found.iter().all(|found| *found == (own, 2)), "{frames} frames each: {found:?} and not {own}");
     }
+}
+
+/// Another message in view that changes while a new one waits for its font, as the state line of the one before it does, changes
+/// at once and takes nothing from the wait: the new one is seen once, with its font.
+#[trial]
+fn a_message_waits_for_its_font_while_others_change() {
+    for comes in [1, 6, 15, 30] {
+        for writes_at in [0, 3] {
+            let context = format!("the font after {comes} frames, another message written after {writes_at}");
+            let (mut rig, jobs) = read_list(RichListState::at_end(), 300);
+            rig.frame(Vec::new());
+            rig.rows.insert(300, ARABIC..ARABIC + 1);
+            let mut found = Vec::new();
+            for step in 0..comes + 20 {
+                if step == writes_at {
+                    rig.rows.write(299, 1);
+                }
+                if step >= comes {
+                    jobs.run_all();
+                }
+                rig.frame(Vec::new());
+                found.push(rig.height_of(ARABIC));
+                assert!(!rig.state.is_waiting() && rig.state.follows_end(), "{context}, step {step}");
+                assert!(rig.below_view().abs() < 0.1, "{context}, step {step}: the end is the last message that is ready");
+                if step >= writes_at && rig.height_of(299).is_some() {
+                    assert_eq!(rig.looks[&299].1, 1, "{context}: it does not wait");
+                }
+            }
+            let own = rig.own_height(ARABIC);
+            let first = found.iter().position(Option::is_some).unwrap_or(usize::MAX);
+            assert!(rig.faces.loaded > 0 && first <= comes + 4, "{context}: seen in frame {first}");
+            assert!(found[first..].iter().all(|height| *height == Some(own)), "{context}: {found:?} and not {own}");
+        }
+    }
+}
+
+/// A font whose file takes for ever to read: the answer that is written goes on, the wheel scrolls in the frame it is turned,
+/// and each new message that needs the font is there within a second, the later ones at once.
+#[trial]
+fn a_font_that_hangs_stops_nothing_else() {
+    for every in [20, 45, 90] {
+        for is_on_a_thread in [false, true] {
+            let context = format!("a message every {every} frames, on a thread: {is_on_a_thread}");
+            let jobs: Arc<dyn Jobs> = if is_on_a_thread { Arc::new(ThreadJobs) } else { jobs() };
+            let mut rig = Rig::new(Messages::plain(300), RichListState::at_end(), jobs);
+            rig.frame(Vec::new());
+            rig.fonts.come();
+            let fonts = Arc::clone(&rig.fonts);
+            let reads = fonts.reads.lock().expect("no panic held it");
+            rig.rows.is_plain = false;
+            let (mut came, mut next) = (Vec::new(), 1_001_u64);
+            for step in 0..300 {
+                if step % every == 0 {
+                    // Written in Arabic, each after the answer.
+                    rig.rows.insert(300 + came.len(), next..next + 1);
+                    came.push((next, step, None));
+                    next += 5;
+                }
+                let written = 1 + step as u32 / 3 % 12;
+                rig.rows.write(299, written);
+                match step % 30 {
+                    10 => {
+                        let offset = rig.state.list().offset();
+                        rig.wheel(25.0);
+                        let moved = offset - rig.state.list().offset();
+                        assert!(moved > 10.0 && !rig.state.follows_end(), "{context}, step {step}: {moved}");
+                    }
+                    11 => {
+                        rig.wheel(-1e5);
+                        rig.settle(|| ());
+                    }
+                    _ => rig.frame(Vec::new()),
+                }
+                assert!(!rig.state.is_waiting(), "{context}, step {step}");
+                assert!(rig.looks.get(&299).is_none_or(|look| look.1 == written), "{context}, step {step}: the answer goes on");
+                for (key, _, shown) in &mut came {
+                    if shown.is_none() && rig.seen.iter().any(|row| row.0 == *key) {
+                        *shown = Some(step);
+                    }
+                }
+            }
+            drop(reads);
+            let waited: Vec<usize> = came.iter().filter_map(|(_, since, shown)| Some(shown.as_ref()? - since)).collect();
+            assert_eq!(waited.len(), came.len(), "{context}: {came:?}");
+            assert!(waited[0] > 30 && waited.iter().all(|frames| *frames <= 62), "{context}: {waited:?}");
+            let again = came.iter().zip(&waited).filter(|((_, since, _), _)| *since > 62).map(|(_, waited)| *waited);
+            assert!(again.max().is_some_and(|most| most <= 1), "{context}: {waited:?}");
+        }
+    }
+}
+
+/// "Show more" on a message whose other text is in a new script: its room is there in the next frame, with a bubble in what is
+/// new and the message as it was above that, and the text as soon as its font is read.
+#[trial]
+fn what_is_opened_has_its_room_while_its_font_is_read() {
+    let jobs = jobs();
+    let mut rows = Messages { is_plain: true, line: 32.0, ..Messages::new(0) };
+    rows.insert(0, 0..300);
+    let mut rig = Rig::new(rows, RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+    rig.fonts.come();
+    let buttons = Rc::new(Buttons::default());
+    rig.buttons = Some(Rc::clone(&buttons));
+    rig.finish(&jobs);
+    rig.frame(Vec::new());
+    rig.leaves_room = true;
+    let (key, top, height) = rig.seen[1];
+    let at = buttons.at.borrow()[&key].0.center();
+    rig.frame(vec![pointer::moved(at), pointer::press(at)]);
+    rig.frame(vec![pointer::release(at)]);
+    assert_eq!(buttons.opened.get(), Some(key));
+    let text = |text: String| PlanBlock::Text(TextSpec::new(text));
+    let mut blocks = rig.rows.plans[&key].0.blocks.clone();
+    blocks.insert(3, text("العربي ".repeat(40)));
+    let plan = RowPlan::new(blocks);
+    let content = plan.content_hash();
+    rig.rows.plans.insert(key, (Arc::new(plan), content, 1));
+    let new = |rig: &Rig| {
+        let (list, at) = (rig.state.list(), rig.rows.position(&key).expect("it is there"));
+        (list.extents().start(at) - list.offset(), list.extents().extent(at))
+    };
+    for _ in 0..30 {
+        rig.frame(Vec::new());
+        let (now, room) = new(&rig);
+        assert!((now - top).abs() < 0.1 && room > height + 20.0, "{now} and {room} high, before {top} and {height}");
+        assert_eq!(rig.height_of(key), Some(height), "it is as it was, in more room");
+        let bubbles = rig.bubbles();
+        let gap = f64::from(ORIGIN.y) + top + f64::from(height);
+        assert!(bubbles.iter().any(|(rect, _)| f64::from(rect.top()) >= gap - 0.1 && rect.height() > 15.0), "{bubbles:?} below {gap}");
+    }
+    for _ in 0..6 {
+        jobs.run_all();
+        rig.frame(Vec::new());
+    }
+    let own = rig.own_height(key);
+    assert_eq!((rig.height_of(key), rig.state.shows_earlier(&key)), (Some(own), false));
+    assert!((new(&rig).0 - top).abs() < 0.1 && rig.bubbles().is_empty());
 }
 
 /// An answer whose end is written in a new script stays as it was until the font for that is there, whether the app's jobs take

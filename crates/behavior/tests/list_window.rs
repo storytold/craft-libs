@@ -672,9 +672,10 @@ fn what_is_painted_keeps_the_rules_after_any_operations() {
     assert!(partial > 100, "{partial} frames were painted with some of the rows");
 }
 
-/// The person presses any row in view, which then opens, closes or gets another key, or the rows after it come and go, in
-/// one step or many, measured or not, while other rows stream: its top stays where it is on screen, though another row
-/// covers more of the view.
+/// The app holds any row in view for the person ([`ListWindow::hold`]), which ends following at once, also where nothing comes of
+/// it. The row then opens, closes or gets another key, or the rows after it come and go, in one step or many, measured or not,
+/// while other rows stream: its top stays where it is on screen, though another row covers more of the view. What a mere press
+/// does is in the trials of `RowWindow`.
 #[test]
 fn a_row_that_is_acted_on_stays_under_the_pointer() {
     let (mut kept, mut smaller, mut shown_again, mut off_end) = (0, 0, 0, 0);
@@ -702,7 +703,7 @@ fn a_row_that_is_acted_on_stays_under_the_pointer() {
             smaller += usize::from(in_view.iter().any(|other| other.extent > row.extent));
             let (mut key, mut top, mut extent) = (row.key, row.top, row.extent);
             assert!(world.list.hold(&key));
-            // What the person acts on is stronger than what comes at the end.
+            // What the app holds is stronger than what comes at the end.
             off_end += usize::from(std::mem::take(&mut world.following));
             assert!(!world.list.follows_end());
             for step in 0..=world.draws.upto(5) {

@@ -106,7 +106,7 @@ pub use input::Input;
 pub use intent::{AccessRequest, EditCommand, Granularity, Intent, MoveMods, NavMove, TextPos};
 pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout, TileNav};
 pub use item_marquee::{MarqueeMode, MarqueeSelect};
-pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, RowExtent, SizeHint, keyed};
+pub use item_source::{AwaitedFaces, DisplayOrder, ItemSource, Keyed, Outline, RowExtent, SizeHint, keyed};
 pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
 pub use label_column::{LabelColumn, LabelPlacement};
 pub use layout_memory::SizeTween;

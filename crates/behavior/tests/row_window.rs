@@ -3,8 +3,8 @@
 
 use craft_behavior::testing::{changed_rows, painted_rows};
 use craft_behavior::{
-    Arranged, ContentHash, DisplayOrder, ExtentKey, FacesNow, ItemLayout as _, ItemSource, ListWindow, MeasureId, MeasureResult, MeasuredExtent,
-    MemoryExtentCache, Overscan, Reliance, RowExtent, RowWindow, ScrollPos, Showing,
+    Arranged, AwaitedFaces, ContentHash, DisplayOrder, ExtentKey, FacesNow, ItemLayout as _, ItemSource, ListWindow, MeasureId, MeasureResult,
+    MeasuredExtent, MemoryExtentCache, Overscan, Reliance, RowExtent, RowWindow, ScrollPos, Showing,
 };
 use emath::Pos2;
 use std::cell::{Cell, RefCell};
@@ -33,6 +33,8 @@ struct Rows {
     kept: Option<RefCell<HashMap<u64, (MeasuredExtent, FacesNow)>>>,
     /// Whether a face is on its way.
     loading: Cell<bool>,
+    /// Whether another one is, for the rows that lack two.
+    loading_other: Cell<bool>,
     /// Whether the source can paint a row as it was before it was written again.
     paints_earlier: bool,
     places: HashMap<u64, usize>,
@@ -51,6 +53,7 @@ impl Rows {
             keyed: true,
             kept: None,
             loading: Cell::new(false),
+            loading_other: Cell::new(false),
             paints_earlier: false,
             places: HashMap::new(),
             reads: Cell::new(0),
@@ -95,6 +98,14 @@ fn waits(key: u64) -> bool {
     key.is_multiple_of(5)
 }
 
+/// Whether the row `key`, one that [`waits`], lacks a second face too.
+fn lacks_another(key: u64) -> bool {
+    key.is_multiple_of(35)
+}
+
+const FACE: u64 = 1;
+const OTHER_FACE: u64 = 2;
+
 impl DisplayOrder<u64> for Rows {
     fn len(&self) -> usize {
         self.keys.len()
@@ -126,8 +137,10 @@ impl ItemSource<u64> for Rows {
         self.slow
     }
 
-    fn awaits_faces(&self, at: usize) -> bool {
-        self.loading.get() && waits(self.keys[at])
+    fn awaited_faces(&self, at: usize) -> AwaitedFaces {
+        let key = self.keys[at];
+        let faces = [(self.loading.get() && waits(key), FACE), (self.loading_other.get() && lacks_another(key), OTHER_FACE)];
+        faces.into_iter().filter(|(is_awaited, _)| *is_awaited).map(|(_, face)| face).collect()
     }
 
     fn has_painted(&self, _: usize, _: u64) -> bool {
@@ -410,7 +423,7 @@ fn shows(arranged: &Arranged<u64>, rows: &Rows, key: u64) -> Option<f32> {
 }
 
 /// A row that waits for a face and comes into the view by itself, by a reveal, by a scroll or by the thumb is not seen before
-/// it has the face. What was in view stays, and only while the frame may be held do the others wait with it.
+/// it has the face. What was in view stays, and a row that is added at the end is not there until then.
 #[test]
 fn a_new_row_is_seen_with_the_face_it_waits_for() {
     for way in ["append", "reveal", "scroll", "thumb"] {
@@ -444,7 +457,7 @@ fn a_new_row_is_seen_with_the_face_it_waits_for() {
             }
         };
         let first = painted_with(&mut window, &rows, 1, LATER);
-        assert_ne!(first.showing, Showing::Rows, "{way}");
+        assert_eq!(first.showing, if way == "append" { Showing::Rows } else { Showing::Placeholders }, "{way}");
         assert!(first.wake.is_some_and(|wake| wake <= LATER + 1.1), "{way}");
         let is_new = |row: u64| waits(row) && shows(&before, &rows, row).is_none();
         assert!(!seen(&first, &rows).iter().any(|row| is_new(row.0)), "{way}: {:?}", seen(&first, &rows));
@@ -520,8 +533,7 @@ fn a_row_that_was_seen_without_its_face_keeps_that_look() {
     for at in 1..90 {
         shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
         let waited = f64::from(at) * FRAME;
-        assert_eq!(shown.showing == Showing::Rows, shows(&shown, &rows, 500).is_some());
-        assert!(waited < 1.0 || shown.showing == Showing::Rows, "after {waited}");
+        assert_eq!((shown.showing, shows(&shown, &rows, 500).is_some()), (Showing::Rows, waited >= 1.0), "after {waited}");
     }
     let old = rows.height(500, 400.0) + 1.0;
     for face in 2..5 {
@@ -635,9 +647,11 @@ fn a_row_that_is_written_in_another_script_changes_once() {
 }
 
 /// Whatever the person and the source do while faces come at any time: a frame in which neither did a thing leaves all that
-/// is in view as it was.
+/// is in view as it was, unless a row that was added comes now as its wait is over. Then those around it make room, and none
+/// gets another height.
 #[test]
 fn nothing_in_view_moves_by_a_face_at_any_time() {
+    let mut come = 0;
     for seed in 1..=200_u64 {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut random = |below: usize| {
@@ -680,7 +694,15 @@ fn nothing_in_view_moves_by_a_face_at_any_time() {
             shown = if happened || !was_whole {
                 painted_with(&mut window, &rows, face, now)
             } else {
-                let after = still(&mut window, &rows, face, now, &before, &format!("seed {seed}, step {step}"));
+                let after = painted_with(&mut window, &rows, face, now);
+                let came = (0..rows.keys.len()).filter(|at| before.extents.extent(*at) == 0.0 && after.extents.extent(*at) > 0.0).count();
+                let (was, is) = (built(&before, &rows), built(&after, &rows));
+                let changed = changed_rows(&was, &is, 0.0..f64::from(VIEW));
+                assert!(came > 0 || changed.is_empty(), "seed {seed}, step {step}: {changed:?} moved");
+                let (was, is) = (seen(&before, &rows), seen(&after, &rows));
+                let same_height = |row: &(u64, f64, f32)| is.iter().all(|now| now.0 != row.0 || now.2 == row.2);
+                assert!(was.iter().all(same_height), "seed {seed}, step {step}: {was:?} {is:?}");
+                come += came;
                 assert_eq!(after.showing, Showing::Rows, "seed {seed}, step {step}: a face takes nothing from the view");
                 after
             };
@@ -695,6 +717,226 @@ fn nothing_in_view_moves_by_a_face_at_any_time() {
             shown = painted_with(&mut window, &rows, face, now + LATER * f64::from(at + 1));
         }
         assert_eq!(shown.showing, Showing::Rows, "seed {seed}");
+        assert!((0..rows.keys.len()).all(|at| shown.extents.extent(at) > 0.0), "seed {seed}: a row is still not there");
+    }
+    assert!(come > 0);
+}
+
+/// Rows in the view are written, the person scrolls and more rows come while one at the end waits for its face: all of that
+/// shows at once, and the one that waits comes as it is ready.
+#[test]
+fn a_row_that_waits_at_the_end_keeps_nothing_else_from_going_on() {
+    for in_frame in [true, false] {
+        let mut rows = Rows::new(504).in_frame();
+        rows.keys.truncate(500);
+        let mut window = window();
+        window.list_mut().follow_end();
+        painted_with(&mut window, &rows, 1, 0.0);
+        rows.in_frame = in_frame;
+        rows.loading.set(true);
+        rows.keys.push(500);
+        let mut height = rows.height(499, 400.0);
+        for at in 0..40 {
+            let now = LATER + f64::from(at) * FRAME;
+            if at % 4 == 0 {
+                rows.write(499);
+            }
+            if at == 20 {
+                // It comes after the one that waits, and does not overtake it.
+                rows.keys.push(501);
+            }
+            let mut shown = painted_with(&mut window, &rows, 1, now);
+            // The worker is as fast as the frames. Rows above come into the view too.
+            for _ in 0..if in_frame { 0 } else { 2 } {
+                work(&mut window, &rows, 100);
+                shown = painted_with(&mut window, &rows, 1, now);
+            }
+            let there = seen(&shown, &rows);
+            let last = there.last().unwrap();
+            assert_eq!((shown.showing, last.0), (Showing::Rows, 499), "in the frame {in_frame}, frame {at}");
+            assert!((last.1 + f64::from(last.2) - f64::from(VIEW)).abs() < 1e-3 && window.list().follows_end(), "the end is that row's");
+            assert!(at % 4 != 0 || last.2 > height, "it goes on growing");
+            height = last.2;
+        }
+        let top = |shown: &Arranged<u64>, rows: &Rows| seen(shown, rows).iter().find(|row| row.0 == 499).map(|row| row.1).unwrap();
+        let before = painted_with(&mut window, &rows, 1, LATER + 40.0 * FRAME);
+        window.list_mut().scroll_by(-30.0);
+        let scrolled = painted_with(&mut window, &rows, 1, LATER + 41.0 * FRAME);
+        assert!((top(&scrolled, &rows) - top(&before, &rows) - 30.0).abs() < 1e-3);
+        window.list_mut().follow_end();
+        rows.loading.set(false);
+        rows.in_frame = true;
+        let there = painted_with(&mut window, &rows, 9, LATER + 42.0 * FRAME);
+        assert_eq!(shows(&there, &rows, 500), Some(rows.height(500, 400.0) + 9.0));
+        assert!(shows(&there, &rows, 501).is_some() && there.showing == Showing::Rows);
+    }
+}
+
+/// Each row waits a second from when it first did, however long others waited before it, and no row waits again for a face
+/// that did not come in that time. Another face is waited for.
+#[test]
+fn a_face_that_does_not_come_is_waited_for_once() {
+    let mut rows = Rows::new(501).in_frame();
+    rows.keys.pop();
+    let mut window = window();
+    window.list_mut().follow_end();
+    painted_with(&mut window, &rows, 1, 0.0);
+    rows.loading.set(true);
+    let mut waited = |rows: &mut Rows, new: u64, since: f64| {
+        rows.keys.push(new);
+        (0..120).find(|at| {
+            let shown = painted_with(&mut window, rows, 1, since + f64::from(*at) * FRAME);
+            assert_eq!(shown.showing, Showing::Rows);
+            shows(&shown, rows, new).is_some()
+        })
+    };
+    assert!(waited(&mut rows, 505, LATER).is_some_and(|frames| (50..=61).contains(&frames)));
+    assert_eq!(waited(&mut rows, 510, 2.0 * LATER), Some(0));
+    rows.loading_other.set(true);
+    assert!(waited(&mut rows, 525, 3.0 * LATER).is_some_and(|frames| (50..=61).contains(&frames)), "it lacks another one too");
+    assert_eq!(waited(&mut rows, 560, 4.0 * LATER), Some(0));
+}
+
+/// What a row waited for, or how it was painted, counts while it is in view only: one that comes back later waits anew, and
+/// shows nothing of before.
+#[test]
+fn a_row_that_left_the_view_waits_anew_when_it_comes_back() {
+    let mut rows = Rows::new(500).in_frame();
+    rows.paints_earlier = true;
+    let mut window = window();
+    let mut shown_at = |key: u64, now: f64| {
+        window.list_mut().reveal(&key, craft_behavior::RevealAlign::Start);
+        let shown = painted_with(&mut window, &rows, 1, now);
+        (shown.showing, shows(&shown, &rows, 100).is_some(), window.shows_earlier(&100))
+    };
+    rows.loading.set(true);
+    for at in [0.0, 0.3, 0.6] {
+        assert_eq!(shown_at(100, at), (Showing::Placeholders, false, false));
+    }
+    shown_at(6, 0.7);
+    for at in [0.0, 0.3, 0.6] {
+        assert_eq!(shown_at(100, LATER + at), (Showing::Placeholders, false, false));
+    }
+    rows.loading.set(false);
+    assert_eq!(shown_at(100, LATER + 0.7), (Showing::Rows, true, false));
+    rows.loading.set(true);
+    rows.write(100);
+    assert_eq!(shown_at(100, LATER + 0.8), (Showing::Rows, true, true));
+    shown_at(6, LATER + 0.9);
+    assert_eq!(shown_at(100, LATER + 1.0), (Showing::Placeholders, false, false));
+}
+
+/// A list that is opened among rows that wait for a face has all of them within a second: they wait side by side, and not one
+/// after the other.
+#[test]
+fn the_rows_of_a_list_that_opens_wait_side_by_side() {
+    let rows = Rows::new(500).in_frame();
+    rows.loading.set(true);
+    let mut window = window();
+    for at in 0..60 {
+        let shown = painted_with(&mut window, &rows, 1, f64::from(at) * FRAME);
+        assert_eq!(shown.showing, Showing::Placeholders);
+        assert!(!seen(&shown, &rows).iter().any(|row| waits(row.0)));
+    }
+    let last = painted_with(&mut window, &rows, 1, 1.0);
+    assert_eq!(last.showing, Showing::Rows);
+    assert!(seen(&last, &rows).iter().filter(|row| waits(row.0)).count() > 1);
+}
+
+/// The person opens a row whose new text, or a row that comes after it, needs a face: its room is there at once, with a
+/// placeholder in what is new, and then the text.
+#[test]
+fn what_the_person_opens_has_its_room_while_it_waits_for_a_face() {
+    for comes_after in [false, true] {
+        let mut rows = Rows::new(500).in_frame();
+        rows.paints_earlier = true;
+        let mut window = window();
+        window.list_mut().follow_end();
+        painted_with(&mut window, &rows, 1, 0.0);
+        window.list_mut().reveal(&199, craft_behavior::RevealAlign::Start);
+        let before = painted_with(&mut window, &rows, 1, LATER);
+        let (key, top, height) = *seen(&before, &rows).iter().find(|row| row.0 == 200).unwrap();
+        window.act_on(&key, LATER);
+        rows.loading.set(true);
+        if comes_after {
+            rows.keys.insert(201, 100_000);
+        } else {
+            rows.write(key);
+        }
+        for at in 1..30 {
+            let now = LATER + f64::from(at) * FRAME;
+            let shown = painted_with(&mut window, &rows, 1, now);
+            let there = seen(&shown, &rows);
+            let row = there.iter().find(|row| row.0 == key).unwrap();
+            assert_eq!((shown.showing, row.1), (Showing::Rows, top), "after it {comes_after}");
+            let [opened] = shown.opened[..] else { panic!("{:?}", shown.opened) };
+            assert!((opened.top - top - f64::from(height)).abs() < 1e-3 && opened.extent > 0.0);
+            let next = shown.extents.start(if comes_after { 202 } else { 201 }) - shown.offset;
+            assert!((opened.top + f64::from(opened.extent) - next).abs() < 1e-3, "the rows after it have made room");
+            assert!(shown.wake.is_some_and(|wake| wake <= LATER + 1.1));
+            assert!(shows(&shown, &rows, 100_000).is_none());
+        }
+        rows.loading.set(false);
+        let there = painted_with(&mut window, &rows, 2, LATER + 30.0 * FRAME);
+        let written = if comes_after { 100_000 } else { key };
+        assert_eq!(shows(&there, &rows, written), Some(rows.height(written, 400.0) + 2.0));
+        assert!(there.opened.is_empty() && seen(&there, &rows).iter().any(|row| (row.0, row.1) == (key, top)));
+    }
+}
+
+/// What the person does with a row ends following only where that changes it or brings rows after it, soon, and never by the
+/// last row.
+#[test]
+fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Nothing,
+        Changes,
+        Opens,
+        /// Rows come after the last one, and another one in the view changes.
+        Streams,
+    }
+    // The row from the end, what happens, after which time, and whether the list follows its end still.
+    let cases = [
+        (2, Then::Nothing, 0.1, true),
+        (2, Then::Streams, 0.1, true),
+        (2, Then::Changes, 0.1, false),
+        (2, Then::Opens, 0.1, false),
+        (2, Then::Changes, 1.5, true),
+        (2, Then::Opens, 600.0, true),
+        (0, Then::Streams, 0.1, true),
+        (0, Then::Changes, 0.1, true),
+        (0, Then::Opens, 0.1, true),
+    ];
+    for (from_end, then, after, follows) in cases {
+        let context = format!("row {from_end} from the end, {then:?} after {after}");
+        let mut rows = Rows::new(500).in_frame();
+        let mut window = window();
+        window.list_mut().follow_end();
+        let before = painted_with(&mut window, &rows, 1, 0.0);
+        let at = 499 - from_end;
+        let top = seen(&before, &rows).iter().find(|row| row.0 == at as u64).unwrap().1;
+        window.act_on(&(at as u64), 0.0);
+        match then {
+            Then::Nothing => {}
+            Then::Changes => rows.write(at as u64),
+            Then::Opens => rows.keys.insert(at + 1, 100_001),
+            Then::Streams => {
+                rows.keys.push(100_001);
+                rows.write(498);
+            }
+        }
+        // An idle list is painted once, when something comes.
+        let shown = painted_with(&mut window, &rows, 1, after);
+        assert_eq!(window.list().follows_end(), follows, "{context}");
+        if !follows {
+            let now = seen(&shown, &rows).iter().find(|row| row.0 == at as u64).map(|row| row.1);
+            assert!(now.is_some_and(|now| (now - top).abs() < 1e-3), "{context}: from {top} to {now:?}");
+        }
+        // And an answer that goes on is followed, where the list follows.
+        rows.keys.push(100_002);
+        painted_with(&mut window, &rows, 1, after + FRAME);
+        assert_eq!((window.list().follows_end(), window.list().at_end()), (follows, follows), "{context}");
     }
 }
 

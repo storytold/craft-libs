@@ -43,6 +43,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let mut state = NavState::new().page(page).wrap(comp.items().arrows_wrap).column(start.map_or(self.lead.column, |(_, column)| column));
             state.lead = start.map(|(at, _)| at);
             state.anchor = lead.map(|at| self.anchor_at(at)).filter(|_| mods.extend);
+            let follows = self.follow_again(mv);
             // Built per move: it borrows the source the hooks own, and the moves above take the hooks mutably.
             let outline = Outline::new(&*self.source).columns(layout.column_count()).layout(layout);
             let step = match nav::step(layout.nav(), &outline, &mut state, mv, mods) {
@@ -84,7 +85,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         self.pick_by(comp, to, false, false, PickBy::Keys);
                     }
                     self.reveal_with(layout, to);
-                    self.window_to_end(mv);
+                    self.window_to_end(if follows { NavMove::End } else { mv });
                 }
                 NavStep::Expand(at) => self.events.push(CollectionEvent::Open(OpenChange::new(self.source.key(at), true))),
                 NavStep::Collapse(at) => self.events.push(CollectionEvent::Open(OpenChange::new(self.source.key(at), false))),

@@ -22,14 +22,14 @@ use crate::runtime::memory::MemoryStage;
 use crate::runtime::{focus, frame, keys, layout_memory, motion, pointer};
 use crate::style::UiTokens;
 use craft_behavior::{
-    Arranged, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent, NavMove,
-    NavShape, PointerButton, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, SelectionModel as _, Showing,
-    SizeHint,
+    Arranged, AwaitedFaces, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent,
+    NavMove, NavShape, PointerButton, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, SelectionModel as _,
+    Showing, SizeHint,
 };
 use craft_theme::Contrast;
 use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::borrow::Cow;
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher as _};
 use std::sync::Arc;
 
 /// Past both ends of every list. Where an end is, is a guess until the rows on the way are measured, so a move to it goes as
@@ -102,11 +102,11 @@ impl<K: Clone + Eq + Hash> Placed<K> {
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Takes the collection's window for the pass, if it has one and its layout can place rows by it.
-    pub(super) fn take_window(&mut self, comp: &mut C, ctx: &Context) {
+    pub(super) fn take_window(&mut self, comp: &mut C, ctx: &Context, id: Id) {
         let places = self.scrolls && !self.in_view && C::ItemLayout::of_extents(&ExtentIndex::default(), 0.0, &[]).is_some();
         let Source::Given(given) = self.source else { return };
         if let Some(rows) = places.then(|| comp.window()).flatten() {
-            self.source = Source::Listed(Box::new(Listed { given, list: rows.list().clone(), ctx: ctx.clone() }));
+            self.source = Source::Listed(Box::new(Listed { given, list: rows.list().clone(), ctx: ctx.clone(), id }));
             self.window = Some(Placed::new(rows.clone()));
         }
     }
@@ -222,7 +222,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     })
                 };
                 // The faces its texts lack are loaded before it shows.
-                let height = layout_memory::boundary(&ctx, true, || steps::measuring(&ctx, || on_demand::loading_ahead(measure_row)));
+                let (height, lacks) = layout_memory::boundary(&ctx, true, || steps::measuring(&ctx, || on_demand::loading_ahead(measure_row)));
+                on_demand::row_lacks(&ctx, row_number(id, &self.source.key(at)), lacks);
                 if let (Some(height), Some(window)) = (height, &mut self.window) {
                     // The item may show any text, also one a face is missing for.
                     window.rows.set_measured(&*self.source, at, MeasuredExtent::new(height, Reliance::Open));
@@ -355,6 +356,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Whether a scroll toward the end counts although the end is in view: the list then follows it again.
+    pub(super) fn can_follow_again(&self) -> bool {
+        self.window.as_ref().is_some_and(|window| window.rows.list().can_follow_again())
+    }
+
+    /// The key `mv` was pressed, which goes toward the end if the end is in view and was not followed: now it is.
+    pub(super) fn follow_again(&mut self, mv: NavMove) -> bool {
+        let is_down = matches!(mv, NavMove::End | NavMove::PageDown) && self.can_follow_again();
+        if let Some(window) = self.window.as_mut().filter(|_| is_down) {
+            window.rows.list_mut().scroll_by(TO_THE_END);
+        }
+        is_down
+    }
+
     /// Shows row `at` in the view, by the least move or in its middle.
     pub(super) fn reveal_in_window(&mut self, ctx: &Context, at: usize, center: bool) {
         let Some(window) = &mut self.window else { return };
@@ -409,14 +424,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(wake) = arranged.wake {
             motion::wake_at(&ctx, wake);
         }
-        if arranged.placeholders.is_empty() {
+        if arranged.placeholders.is_empty() && arranged.opened.is_empty() {
             return;
         }
         let phase = motion::loop_phase(&ctx, env.motion, WAVE, Some(WAVE_TICK));
         let mut ui = alloc::child(ui, UiBuilder::new().max_rect(rect).layout(child::column_layout(rtl)));
         ui.set_clip_rect(clip.intersect(ui.clip_rect()));
         let mut ui = crate::contract::run::paint_ui(&mut ui, env, cx.core, cx.style, C::ROLE);
-        for row in &arranged.placeholders {
+        for row in arranged.placeholders.iter().chain(&arranged.opened) {
             let place = Rect::from_min_size(Pos2::new(-(self.offset_x as f32), row.top as f32), Vec2::new(arranged.width, row.extent));
             comp.paint_placeholder(&mut ui, cx, PlaceholderRow { rect: self.to_screen(layout, rect, place, rtl), at: row.at, phase });
         }
@@ -469,13 +484,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Gives the window back to the collection, with what the pass painted and the row that the person acted on, which stays
     /// where it is while that changes the rows.
-    pub(super) fn keep_window(&mut self, comp: &mut C, acted_on: Option<C::Key>) {
+    pub(super) fn keep_window(&mut self, comp: &mut C, ctx: &Context, acted_on: Option<C::Key>) {
         let Some(mut placed) = self.window.take() else { return };
         if let Some(arranged) = &placed.arranged {
             placed.rows.painted(arranged);
         }
         if let Some(key) = acted_on {
-            placed.rows.list_mut().hold(&key);
+            placed.rows.act_on(&key, frame::clock(ctx));
         }
         if let Some(window) = comp.window() {
             *window = placed.rows;
@@ -498,6 +513,15 @@ pub(super) struct Listed<'s, K> {
     list: ListWindow<K>,
     /// Loads the faces of the rows' texts.
     ctx: Context,
+    id: Id,
+}
+
+/// What the row `key` of the collection `id` is known by where its missing characters are kept. Two rows with the same number
+/// would wait for each other's faces, for as long as a row may.
+fn row_number(id: Id, key: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (id, key).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl<K: Clone + Eq + Hash> DisplayOrder<K> for Listed<'_, K> {
@@ -592,8 +616,9 @@ impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
         self.given.measure_extent(at, key)
     }
 
-    fn awaits_faces(&self, at: usize) -> bool {
-        on_demand::is_loading(&self.ctx) || self.given.awaits_faces(at)
+    fn awaited_faces(&self, at: usize) -> AwaitedFaces {
+        let own = on_demand::awaited_by_row(&self.ctx, row_number(self.id, &self.given.key(at)));
+        own.into_iter().chain(self.given.awaited_faces(at).iter()).collect()
     }
 
     fn has_painted(&self, at: usize, stamp: u64) -> bool {

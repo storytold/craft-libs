@@ -10,13 +10,13 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::{focus, frame, measure};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{
-    ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, Insets, ItemSource, ListWindow, MeasuredExtent, Metrics, Overscan, PlanBlock,
-    PlanExtent, PlanMemo, RevealAlign, RowExtent, RowPlan, RowWindow, SavedPosition, Selection, TextSpec,
+    AwaitedFaces, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, ExtentLayout, FlowItem, Insets, ItemSource, ListWindow, MeasuredExtent, Metrics,
+    Overscan, PlanBlock, PlanExtent, PlanMemo, RevealAlign, RowExtent, RowPlan, RowWindow, SavedPosition, Selection, TextSpec,
 };
 use egui::Ui;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -92,6 +92,14 @@ struct PaintedRow {
     pass: u64,
 }
 
+/// The characters of a row that may have no font yet, which are looked up in every pass while it waits.
+struct Letters {
+    content: ContentHash,
+    chars: Vec<char>,
+    /// The pass they were looked up in last.
+    pass: u64,
+}
+
 /// What a [`RichList`] keeps from pass to pass: where it is scrolled to, the heights of its rows and the worker that measures
 /// them. The app has one for each list, for as long as it wants the list to stay where it is.
 pub struct RichListState<K> {
@@ -104,6 +112,8 @@ struct Rest<K> {
     placed: HashMap<K, Placed>,
     /// The rows that the last pass built.
     painted: HashMap<K, PaintedRow>,
+    /// What the rows that wait for fonts are written with.
+    letters: HashMap<K, Letters>,
     store: Option<ExtentStore>,
     /// The row to show when the rows are at hand.
     reveal: Option<(K, RevealAlign)>,
@@ -121,6 +131,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Rest<K> {
             worker: WorkerMeasure::new(),
             placed: HashMap::new(),
             painted: HashMap::new(),
+            letters: HashMap::new(),
             store: None,
             reveal: None,
             focus: None,
@@ -181,9 +192,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)))
     }
 
-    /// A list that shows its last rows, and new ones as they come until the person scrolls up or acts on a row, as by a press in
-    /// it, and again once the person scrolls back down to the end: a conversation. Rows that are put before the first one move
-    /// nothing in view.
+    /// A list that shows its last rows, and new ones as they come until the person scrolls up or opens a row: presses in it, so
+    /// that it changes or rows come directly after it, while there are rows after these. It does so again once the person
+    /// scrolls toward the end and comes to it or is at it. The last row may grow and others may come after it, whatever the
+    /// person does with it: a conversation. Rows that are put before the first one move nothing in view.
     pub fn at_end() -> Self {
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)).end_anchored())
     }
@@ -217,8 +229,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
 
     /// Keeps the top of the row of `key` where it is on screen while the person opens or closes it, or a group of rows after it
     /// ([`ListWindow::hold`]); false if there is no such row. The list does this by itself for the row that is pressed, or has
-    /// the focus while a key is pressed, also where a control in it is. So this is for a change that comes from elsewhere, as
-    /// from a menu or a command, and for rows that come long after the press, as from a server: call it before they are added.
+    /// the focus while a key is pressed, also where a control in it is, if it changes or rows come directly after it within
+    /// about a second ([`RowWindow::act_on`]). So this is for a change that comes from elsewhere, as from a menu or a command,
+    /// for rows that come later, as from a server, and for the last row ("Show more" on the newest message), which otherwise
+    /// counts as one that is being written: call it before the change.
     ///
     /// A list that follows its end stops that with it, if the row is in view, until the person scrolls to the end or the app
     /// calls [`follow_end`](Self::follow_end).
@@ -303,6 +317,7 @@ struct Source<'s, K, S: ?Sized> {
     measure: RefCell<FontsMeasure>,
     placed: RefCell<&'s mut HashMap<K, Placed>>,
     painted: RefCell<&'s mut HashMap<K, PaintedRow>>,
+    letters: RefCell<&'s mut HashMap<K, Letters>>,
     pass: u64,
     broken: RefCell<&'s mut Broken<K>>,
     /// What stands in place of a row that panics.
@@ -438,6 +453,16 @@ impl<K: Clone + Eq + Hash, S: RichRows<K> + ?Sized> ItemSource<K> for Source<'_,
         self.painted.borrow().get(&self.rows.key(at)).is_some_and(|painted| painted.content.stamp() == stamp)
     }
 
+    fn awaited_faces(&self, at: usize) -> AwaitedFaces {
+        let (key, content, mut kept) = (self.rows.key(at), self.shows(at), self.letters.borrow_mut());
+        if kept.get(&key).is_none_or(|letters| letters.content != content) {
+            kept.insert(key.clone(), Letters { content, chars: letters(&self.plan(at)), pass: 0 });
+        }
+        let Some(letters) = kept.get_mut(&key) else { return AwaitedFaces::default() };
+        letters.pass = self.pass;
+        self.measure.borrow().awaited_faces(letters.chars.iter().copied())
+    }
+
     fn is_slow(&self, at: usize) -> bool {
         weight(&self.plan(at).blocks, HEAVY) >= HEAVY
     }
@@ -461,21 +486,45 @@ fn stand_in(text: &str) -> (Arc<RowPlan>, ContentHash) {
 
 /// The bytes of the texts of `blocks`, counted up to `most`.
 fn weight(blocks: &[PlanBlock], most: usize) -> usize {
-    let mut waiting: Vec<&[PlanBlock]> = vec![blocks];
     let mut bytes = 0;
-    while let Some(blocks) = waiting.pop() {
-        for block in blocks {
-            match block {
-                PlanBlock::Text(text) | PlanBlock::Code { text, .. } => bytes += text.spans.iter().map(|span| span.text.len()).sum::<usize>(),
-                PlanBlock::Card { blocks, .. } | PlanBlock::Lead { blocks, .. } | PlanBlock::Clamp { blocks, .. } => waiting.push(blocks),
-                _ => {}
-            }
-            if bytes >= most {
-                return bytes;
-            }
+    for text in texts(blocks) {
+        bytes += text.spans.iter().map(|span| span.text.len()).sum::<usize>();
+        if bytes >= most {
+            return bytes;
         }
     }
     bytes
+}
+
+/// The texts of `blocks`, in any order.
+fn texts(blocks: &[PlanBlock]) -> impl Iterator<Item = &TextSpec> {
+    let mut waiting: Vec<&[PlanBlock]> = vec![blocks];
+    std::iter::from_fn(move || {
+        let (block, rest) = loop {
+            if let Some(found) = waiting.pop()?.split_first() {
+                break found;
+            }
+        };
+        waiting.push(rest);
+        let (own, labels): (_, &[FlowItem]) = match block {
+            PlanBlock::Text(text) | PlanBlock::Code { text, .. } => (Some(text), &[]),
+            PlanBlock::Flow { items, .. } => (None, items),
+            PlanBlock::Card { blocks, .. } | PlanBlock::Lead { blocks, .. } | PlanBlock::Clamp { blocks, .. } => {
+                waiting.push(blocks);
+                (None, &[])
+            }
+            _ => (None, &[]),
+        };
+        Some(own.into_iter().chain(labels.iter().filter_map(|item| item.label.as_ref())))
+    })
+    .flatten()
+}
+
+/// The characters of the texts of `plan` that an app's own fonts can lack.
+fn letters(plan: &RowPlan) -> Vec<char> {
+    let texts = texts(&plan.blocks).flat_map(|text| &text.spans).filter(|span| !span.text.is_ascii());
+    let letters: HashSet<char> = texts.flat_map(|span| span.text.chars()).filter(|c| !c.is_ascii()).collect();
+    letters.into_iter().collect()
 }
 
 /// The style of a rich list. The look of a row is that of [`PlanRow`].
@@ -506,9 +555,10 @@ pub struct RichListStyle {
 /// Nothing in view moves when a row is measured, or when rows change outside of the view. A row in view grows or shrinks only
 /// when what it shows changes; where the list gets another width all are laid out anew, around the first one in view.
 ///
-/// Fonts that are read when a text needs them ([`OnDemandFaces`](crate::fonts::OnDemandFaces)) are waited for: a row that
-/// comes into view while some are on their way is a bubble until they are there, for up to a second, and a new message at the
-/// end comes that much later. A font that comes later changes no row that is in view. Such a row keeps the look it has, with
+/// Fonts that are read when a text needs them ([`OnDemandFaces`](crate::fonts::OnDemandFaces)) are waited for by the rows that
+/// need them, each for up to a second: one that is scrolled to is a bubble until they are there, and a new message at the end
+/// comes that much later, while all others go on. What a row that the person opens shows anew has its room at once, with a
+/// bubble in it until then. A font that was waited for in vain is not waited for again until it is there. A font that comes later changes no row that is in view. Such a row keeps the look it has, with
 /// other fonts or boxes for the characters that had none, until it is out of view; its height in [`RichListState::list`] is
 /// that of this look, and not the one its plan has with the fonts of now. [`RowWindow`] has the rules in full.
 ///
@@ -578,6 +628,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
             measure: RefCell::new(FontsMeasure::of(ui)),
             placed: RefCell::new(&mut rest.placed),
             painted: RefCell::new(&mut rest.painted),
+            letters: RefCell::new(&mut rest.letters),
             pass,
             broken: RefCell::new(&mut rest.broken),
             stand_in: stand_in(Env::of(ui).words::<ListWords>().broken_row.as_str()),
@@ -621,6 +672,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> RichList<'a, K> {
         }
         drop(source);
         rest.painted.retain(|_, painted| painted.pass == pass);
+        rest.letters.retain(|_, letters| letters.pass == pass);
         if rest.placed.len() > PLACED {
             rest.placed.retain(|_, placed| placed.used + 2 > pass);
         }

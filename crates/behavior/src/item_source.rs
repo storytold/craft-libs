@@ -145,6 +145,30 @@ pub trait DisplayOrder<K> {
     }
 }
 
+/// The faces that an entry waits for ([`ItemSource::awaited_faces`]), each by a number that stands for the search for it, as
+/// the one for a script. It has to be another number once the face is there, so that the entries that lack a further one wait
+/// for that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AwaitedFaces(Vec<u64>);
+
+impl AwaitedFaces {
+    /// Whether the entry waits for none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Their numbers.
+    pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+impl FromIterator<u64> for AwaitedFaces {
+    fn from_iter<I: IntoIterator<Item = u64>>(numbers: I) -> Self {
+        AwaitedFaces(numbers.into_iter().collect())
+    }
+}
+
 /// A display order that also says how tall its entries want to be.
 pub trait ItemSource<K>: DisplayOrder<K> {
     /// The position of view entry `at` in the source the caller gave. Returns `None` by default, when the view
@@ -185,13 +209,14 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         None
     }
 
-    /// Whether a face is on its way for a text of entry `at` that has none, so that its height may be another one in a frame or
-    /// some. A row window does not show such an entry for the first time without it, but for a moment
+    /// The faces on their way for the texts of entry `at` that have none, so that its height may be another one in a frame or
+    /// some. A row window does not show such an entry for the first time without them, but for a moment
     /// ([`RowWindow`](crate::RowWindow)). It asks this of entries whose height rests on that
-    /// ([`Reliance::Open`](crate::Reliance::Open)). A source whose answer is for all entries together is right too: some then
-    /// wait for nothing. A collection knows of the faces that it loads itself; the default says no.
-    fn awaits_faces(&self, _at: usize) -> bool {
-        false
+    /// ([`Reliance::Open`](crate::Reliance::Open)). Name only what the entry needs: others do not wait for it, and one that
+    /// needs a face which was waited for too long does not wait again. A collection knows of the faces that the items it
+    /// measures itself lack; the default says none.
+    fn awaited_faces(&self, _at: usize) -> AwaitedFaces {
+        AwaitedFaces::default()
     }
 
     /// Whether entry `at`, which shows something else by now, can still be painted as it was in the last frame, where

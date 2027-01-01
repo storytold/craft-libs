@@ -5,6 +5,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod files;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
@@ -26,6 +28,7 @@ use super::stack::{cjk_ink_extent, fitted_name, into_row, is_cjk, row_face};
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::egui::memory;
 use crate::runtime::env::Env;
+use crate::runtime::frame;
 
 /// Candidate font files per script, most preferred first. Each is read only when a character of
 /// that script is missing, at most [`MAX_SCRIPT_READS`] files per script and one face per pass.
@@ -484,6 +487,8 @@ struct RegisteredFace {
     base_name: String,
     path: PathBuf,
     index: u32,
+    /// The script it was read for.
+    script: Option<String>,
     copies: Vec<String>,
     /// The CJK face on the baseline before fitting, sharing its bytes with the installed copies.
     baseline: Option<FontData>,
@@ -807,7 +812,8 @@ impl OnDemandFonts {
             slot += 1;
             name = format!("on-demand-{slot}");
         }
-        let face = register(ctx, name, face.path.clone(), face.data.clone(), self.cjk_rows, None);
+        let script = face.choice.as_ref().map(|choice| choice.script.clone());
+        let face = RegisteredFace { script, ..register(ctx, name, face.path.clone(), face.data.clone(), self.cjk_rows, None) };
         log::info!("UI font fallback: registered {} (face {}) as {}", face.path.display(), face.index, face.name);
         self.registered.push(face);
         self.adding = true;
@@ -870,7 +876,7 @@ pub(crate) fn before_pass(ctx: &Context) {
                 for name in face.copies.iter().filter(|name| !updated.copies.contains(name)) {
                     definitions.font_data.remove(name);
                 }
-                *face = updated;
+                *face = RegisteredFace { script: face.script.take(), ..updated };
             }
             loader.changed();
             egui_fonts::set_definitions(ctx, definitions);
@@ -940,45 +946,115 @@ pub(crate) fn ask(ctx: &Context, chars: &[char]) {
     }
 }
 
-/// Whether faces are on their way to `ctx`: those its shelf has more, those for a measured text that has none, and the
-/// system's while the first look at them goes on.
-pub(crate) fn is_loading(ctx: &Context) -> bool {
-    let has_more = |loader: &OnDemandFonts| {
-        loader.adding
-            || loader.reading.load(Ordering::Acquire)
-            || !loader.measured.is_empty()
-            || loader.registered.len() < loader.shelf.name().count as usize
-    };
-    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().is_some_and(has_more)) || super::system::is_awaited()
+/// What stands for the faces on their way to `ctx` for those of `chars` that no face draws in `drawn_in`, a context with the
+/// same fonts. They are asked for.
+///
+/// One for each script, and another one once a face for it came: whoever waits for this one is done then, and can still lack
+/// the next. One stands for the system's fonts while the first look at them goes on.
+pub(crate) fn awaited(ctx: &Context, drawn_in: &Context, chars: impl IntoIterator<Item = char>) -> Vec<u64> {
+    let is_indexing = super::system::is_awaited();
+    let can_come = |c: &char| !c.is_ascii() && (face_script(*c).is_some() || (is_indexing && script_of(*c).is_some()));
+    let chars: Vec<char> = chars.into_iter().filter(can_come).collect();
+    let missing = if chars.is_empty() { chars } else { egui_fonts::without_glyph(drawn_in, chars) };
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    ask(ctx, &missing);
+    let mut awaited = memory::with::<Loader, _>(ctx, |loader| {
+        let Some(loader) = &loader.0 else { return Vec::new() };
+        // While a file is read nobody knows what it has.
+        let read = loader.shelf.try_read();
+        let mut scripts: Vec<(&'static str, char)> = Vec::new();
+        for c in &missing {
+            if let Some(script) = face_script(*c).filter(|script| scripts.iter().all(|(known, _)| known != script)) {
+                scripts.push((script, *c));
+            }
+        }
+        let comes = |(script, c): &(&str, char)| {
+            let is_next = |face: &ShelfFace| {
+                face.choice.as_ref().is_some_and(|choice| choice.script == *script)
+                    && !loader.registered.iter().any(|known| face.is(&known.path, known.index))
+            };
+            read.as_ref().is_none_or(|read| read.wants(*c) || read.faces.iter().any(is_next))
+        };
+        let number = |(script, _): (&'static str, char)| {
+            let came = loader.registered.iter().filter(|face| face.script.as_deref() == Some(script)).count();
+            stable_id([script.as_bytes(), &came.to_le_bytes()])
+        };
+        scripts.into_iter().filter(comes).map(number).collect()
+    });
+    if is_indexing {
+        awaited.push(stable_id(["the system's fonts"]));
+    }
+    awaited
+}
+
+/// The characters that rows measured by their items lack, each with when it was last of use.
+#[derive(Default)]
+struct RowsLack(HashMap<u64, (Vec<char>, f64)>);
+
+/// How long, in seconds, what a row lacks is kept: longer than it waits for it.
+const LACKS: f64 = 4.0;
+
+/// Keeps that the row `row` lacks faces for `chars`, as [`loading_ahead`] found them.
+pub(crate) fn row_lacks(ctx: &Context, row: u64, chars: Vec<char>) {
+    if chars.is_empty() {
+        return;
+    }
+    let now = frame::clock(ctx);
+    memory::with::<RowsLack, _>(ctx, |rows| {
+        rows.0.retain(|_, (_, at)| now - *at < LACKS);
+        rows.0.insert(row, (chars, now));
+    });
+}
+
+/// [`awaited`] for the row `row`, by what it [lacks](row_lacks).
+pub(crate) fn awaited_by_row(ctx: &Context, row: u64) -> Vec<u64> {
+    let now = frame::clock(ctx);
+    let chars = memory::with::<RowsLack, _>(ctx, |rows| {
+        let (chars, at) = rows.0.get_mut(&row)?;
+        *at = now;
+        Some(chars.clone())
+    });
+    chars.map_or_else(Vec::new, |chars| awaited(ctx, ctx, chars))
 }
 
 thread_local! {
-    /// Whether the texts laid out on this thread have their faces loaded, although nothing paints them yet.
-    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The characters that had no face in the texts laid out on this thread, where these are loaded although nothing paints
+    /// them yet.
+    static AHEAD: RefCell<Option<Vec<char>>> = const { RefCell::new(None) };
 }
 
 /// Runs `measure`, and has faces loaded for the characters of the texts laid out in it that have none: before a row that is
-/// measured is painted, and not after.
-pub(crate) fn loading_ahead<R>(measure: impl FnOnce() -> R) -> R {
-    struct Before(bool);
+/// measured is painted, and not after. Gives these characters too.
+pub(crate) fn loading_ahead<R>(measure: impl FnOnce() -> R) -> (R, Vec<char>) {
+    struct Before(Option<Vec<char>>);
     impl Drop for Before {
         fn drop(&mut self) {
-            AHEAD.set(self.0);
+            AHEAD.set(self.0.take());
         }
     }
-    let _before = Before(AHEAD.replace(true));
-    measure()
+    let _before = Before(AHEAD.replace(Some(Vec::new())));
+    let measured = measure();
+    (measured, AHEAD.take().unwrap_or_default())
 }
 
 /// Asks for faces for `text`, which was laid out, in [`loading_ahead`].
 pub(crate) fn laid_out(ctx: &Context, text: &str) {
-    if !AHEAD.get() || text.is_ascii() {
+    if text.is_ascii() || AHEAD.with_borrow(Option::is_none) {
         return;
     }
-    let mut chars: Vec<char> = text.chars().filter(|c| face_script(*c).is_some()).collect();
+    let mut chars: Vec<char> = text.chars().filter(|c| !c.is_ascii() && script_of(*c).is_some()).collect();
     chars.sort_unstable();
     chars.dedup();
-    ask(ctx, &egui_fonts::without_glyph(ctx, chars));
+    let missing = egui_fonts::without_glyph(ctx, chars);
+    ask(ctx, &missing.iter().copied().filter(|c| face_script(*c).is_some()).collect::<Vec<_>>());
+    AHEAD.with_borrow_mut(|lacks| {
+        if let Some(lacks) = lacks {
+            let new: Vec<char> = missing.into_iter().filter(|c| !lacks.contains(c)).collect();
+            lacks.extend(new);
+        }
+    });
 }
 
 /// The proportional copy's name for the last registration if egui still has its insertion queued.
@@ -1044,7 +1120,7 @@ fn register(
         (name, data)
     };
     let name = egui_fonts::add_face_per_family(ctx, replacement, (&base_name, &data), place);
-    RegisteredFace { name, base_name, path, index, copies, baseline: ink.map(|_| data), rows: fitted_rows }
+    RegisteredFace { name, base_name, path, index, script: None, copies, baseline: ink.map(|_| data), rows: fitted_rows }
 }
 
 /// The ISO 15924 script of a character that may need an on-demand face, or `None` for Latin,

@@ -95,6 +95,14 @@ impl Measurement {
         self.provisional
     }
 
+    pub(crate) const fn extent(&self) -> f32 {
+        self.extent
+    }
+
+    pub(crate) const fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// It answers a [`MeasureWork`] of this epoch, and is refused if the row was marked, replaced or measured anew since.
     /// Use it for a row that was measured elsewhere, or later.
     #[must_use]
@@ -298,32 +306,60 @@ impl<K> SavedPosition<K> {
     }
 }
 
-/// After this many paints without a change what the person did to a row is over, or nothing comes of it, as of a press that
-/// copies its text. It is about a second of them: the row may be written in several steps, or wait for a font between two.
-const NOTHING_CAME: u8 = 64;
+/// After this many seconds without a change what the person did to a row is over, or nothing comes of it, as of a press that
+/// copies its text: the row may be written in several steps, or wait for a font between two.
+const NOTHING_CAME: f64 = 1.0;
+/// The same in paints, for a list that is told no time.
+const PAINTS: u8 = 64;
 
-/// The row that the person acts on ([`ListWindow::hold`]).
+/// The row that the person acts on ([`ListWindow::hold`], [`ListWindow::act_on`]).
 #[derive(Clone, Debug)]
 struct Acting<K> {
     key: K,
+    /// Whether the app says that the row is to stay, and not only that the person did something to it.
+    is_certain: bool,
+    /// Whether the list follows its end whatever comes of it: the row is the last one.
+    follows: bool,
+    /// Whether the list stopped following its end for it since the last pass.
+    left_end: bool,
     /// Whether the change that the action made has come.
     is_changed: bool,
     /// Whether anything changed since the last paint.
     is_changing: bool,
     /// The paints of a ready window since the last change.
     paints: u8,
+    /// When the action or the last change was, and when the last pass was, in a list that is told the time.
+    since: Option<f64>,
+    now: Option<f64>,
 }
 
 impl<K> Acting<K> {
-    fn of(key: K) -> Self {
-        Self { key, is_changed: false, is_changing: false, paints: 0 }
+    fn of(key: K, is_certain: bool) -> Self {
+        Self { key, is_certain, follows: false, left_end: false, is_changed: false, is_changing: false, paints: 0, since: None, now: None }
     }
 
     /// A ready window is painted: whether no more comes of what the person did.
     fn is_done(&mut self) -> bool {
-        self.paints = if std::mem::take(&mut self.is_changing) { 0 } else { self.paints + 1 };
-        self.paints >= NOTHING_CAME
+        if std::mem::take(&mut self.is_changing) {
+            (self.paints, self.since) = (0, self.now.or(self.since));
+        } else {
+            self.paints = self.paints.saturating_add(1);
+        }
+        self.now.is_none() && self.paints >= PAINTS
     }
+
+    /// The same by the clock, as a pass starts at `now`.
+    fn is_over(&mut self, now: f64) -> bool {
+        self.now = Some(now);
+        now > *self.since.get_or_insert(now) + NOTHING_CAME
+    }
+}
+
+/// What comes after a row.
+#[derive(Clone, Debug, PartialEq)]
+enum AfterRow<K> {
+    Row(K),
+    End,
 }
 
 /// Where a row's top lies, from the top of the area between the insets.
@@ -570,8 +606,9 @@ struct Hold {
 ///
 /// The list follows its end after `follow_end`. An [`end_anchored`](Self::end_anchored) list starts so, and also follows
 /// when the person scrolls to the end or drags the thumb to the end of its way. Any move of the person away from the end
-/// stops it, but none does while all the content is in view. So does an action of the person on a row in view
-/// ([`hold`](Self::hold)), which stays where it is then. No other thing starts it: not a change of the list or the view, not a
+/// stops it, but none does while all the content is in view. So does a row in view that the app [holds](Self::hold), and one
+/// that the person acts on once that changes it ([`RowWindow::act_on`](crate::RowWindow::act_on)). A scroll toward the end
+/// starts it again, also where the end is in view already. No other thing does: not a change of the list or the view, not a
 /// reveal, even where they leave the view at the end.
 ///
 /// Every other list starts at its start and stays there, showing rows added above, until the person moves away from it
@@ -760,6 +797,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// rows that are not measured, this is known once it is painted.
     pub fn follows_end(&self) -> bool {
         matches!(self.place, Place::Rest(Rest::End))
+    }
+
+    /// Whether the end is in view and the list does not follow it, but would once the person scrolls toward it: then
+    /// [`scroll_by`](Self::scroll_by) any distance down is a move that counts, although nothing in view moves by it. A view that
+    /// drops what scrolls nothing has to let that one through.
+    pub fn can_follow_again(&self) -> bool {
+        self.end_anchored && !self.follows_end() && !self.is_empty() && self.at_end()
     }
 
     /// The scroll bar's thumb: how far along its way it stands, from 0 to 1, and how much of the bar it takes, 1 where
@@ -967,10 +1011,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     ///
     /// The change is one of the row's extent, its key or the rows next to it, however many paints it takes: an animated fold, a
     /// row that is written in steps, or rows that come before they are measured. It is done, and the row that covers most of
-    /// the view is held again, after some 60 paints of a ready window in a row before which nothing changed, as it is where no
-    /// change comes at all. So where rows come later, as from a server, call this again as they come. The hold also ends with
-    /// the next move of the person, with a hold of another row, when all rows are laid out again
-    /// ([`mark_all_pending`](Self::mark_all_pending)), and when the row is out of view.
+    /// the view is held again, after a second in which nothing changed, as it is where no change comes at all; in a list without
+    /// a [`RowWindow`](crate::RowWindow), which is told no time, after some 60 paints of a ready window. So where rows come
+    /// later, as from a server, call this again as they come. The hold also ends with the next move of the person, with a hold
+    /// of another row, when all rows are laid out again ([`mark_all_pending`](Self::mark_all_pending)), and when the row is out
+    /// of view.
     ///
     /// Three things are stronger:
     ///
@@ -981,13 +1026,63 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     ///   lower end, shows from its top at the view's top edge.
     pub fn hold(&mut self, key: &K) -> bool {
         let Some(at) = self.index_of(key) else { return false };
-        self.acting = Some(Acting::of(key.clone()));
-        if self.follows_end()
-            && let Some(spot) = self.spot_off_end(key, at)
-        {
-            (self.place, self.origin) = (Place::At(spot), None);
-            return true;
+        self.acting = Some(Acting::of(key.clone(), true));
+        if !self.leave_end(key, at) {
+            self.count_from(key, at);
         }
+        true
+    }
+
+    /// The person did something to the row `key` at `now`, on the clock of [`pass_at`](Self::pass_at), which may change it or
+    /// the rows after it, or nothing. Until it is known, a list that follows its end goes on. Where such a change comes the row
+    /// stays where it was painted, as one that is held, but for the last one: what is written in it and after it is what the
+    /// list follows.
+    pub(crate) fn act_on(&mut self, key: &K, now: f64) {
+        let Some(at) = self.index_of(key) else { return };
+        let is_certain = self.acting.as_ref().is_some_and(|acting| acting.is_certain && acting.key == *key);
+        let follows = self.follows_end() && self.extents.distance(at + 1, self.len()) <= 0.0;
+        self.acting = Some(Acting { follows, since: Some(now), now: Some(now), ..Acting::of(key.clone(), is_certain) });
+        if !self.follows_end() {
+            self.count_from(key, at);
+        }
+    }
+
+    /// A pass starts at `now`, in seconds on any clock that only goes forward. What the person did to a row long ago has no
+    /// part in what changed since.
+    pub(crate) fn pass_at(&mut self, now: f64) {
+        let Some(acting) = self.acting.as_mut() else { return };
+        if !acting.is_over(now) {
+            acting.left_end = false;
+            return;
+        }
+        let left_end = acting.left_end;
+        let over = self.acting.take().map(|acting| acting.key);
+        if left_end {
+            (self.place, self.origin) = (Place::Rest(Rest::End), None);
+        } else if let Place::At(spot) = &mut self.place
+            && spot.rows.first().is_some_and(|(key, _)| over.as_ref() == Some(key))
+        {
+            // The one that covers most of the view counts again, where it was painted.
+            let (start, end) = (self.insets.0, self.view - self.insets.1);
+            let covers = |key: &K| {
+                let row = self.shown.iter().find(|row| row.key == *key);
+                row.map_or(0.0, |row| (row.top + f64::from(row.extent)).min(end) - row.top.max(start))
+            };
+            spot.rows.sort_by(|a, b| covers(&b.0).total_cmp(&covers(&a.0)));
+            self.origin = None;
+        }
+    }
+
+    /// Stops following the end for the row `key` at `at`, which stays where it was painted. False if the list does not follow
+    /// its end, or the row is out of view.
+    fn leave_end(&mut self, key: &K, at: usize) -> bool {
+        let Some(spot) = self.follows_end().then(|| self.spot_off_end(key, at)).flatten() else { return false };
+        (self.place, self.origin) = (Place::At(spot), None);
+        true
+    }
+
+    /// Names the position by the row `key` at `at` first, where it is, if that is known.
+    fn count_from(&mut self, key: &K, at: usize) {
         let (top, extent) = (self.top_to_keep(key, at), self.extents.extent(at));
         if let (Some(top), Place::At(spot)) = (top, &mut self.place) {
             let there = spot.rows.iter().position(|(row, _)| row == key).map(|nth| spot.rows.remove(nth).1);
@@ -995,7 +1090,6 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             spot.rows.insert(0, (key.clone(), edge));
             self.origin = None;
         }
-        true
     }
 
     /// The position of a list that follows its end, by the row `key` at `at` that the person acts on, where it is on screen:
@@ -1027,6 +1121,11 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.acting.as_ref().map(|acting| &acting.key)
     }
 
+    /// Whether the person may have opened the row `key`, or a group of rows after it: what shows then is for them.
+    pub(crate) fn is_opening(&self, key: &K) -> bool {
+        self.acting.as_ref().is_some_and(|acting| acting.key == *key && !acting.follows)
+    }
+
     /// A change is on its way that may be the one of the row acted on: that is not over.
     pub(crate) fn await_change(&mut self) {
         if let Some(acting) = &mut self.acting {
@@ -1040,6 +1139,29 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             acting.is_changed |= is_near;
             acting.is_changing |= acting.is_changed;
         }
+    }
+
+    /// Something changed that the person may have done to the row they acted on, and a list that follows its end leaves it for
+    /// that row.
+    fn change_acted_on(&mut self) {
+        let waits = self.acting.as_ref().filter(|acting| !acting.is_certain && !acting.follows).map(|acting| acting.key.clone());
+        if let Some(key) = waits
+            && let Some(at) = self.index_of(&key)
+            && self.leave_end(&key, at)
+            && let Some(acting) = &mut self.acting
+        {
+            acting.left_end = true;
+        }
+    }
+
+    /// The extent of the row acted on and the row after it, if its key is known: what the person's action on it changes.
+    fn acted_on(&self) -> Option<(f32, Option<AfterRow<K>>)> {
+        let at = self.index_of(self.held_row()?)?;
+        let after = match self.key_at(at + 1) {
+            Some(key) => Some(AfterRow::Row(key.clone())),
+            None => (at + 1 >= self.len()).then_some(AfterRow::End),
+        };
+        Some((self.extents.extent(at), after))
     }
 
     /// Whether the rows at `range` are, or lie next to, the one the person acts on.
@@ -1406,9 +1528,14 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if self.hold.is_none() {
             self.thumb_press();
         }
-        let share = share.clamp(0.0, 1.0);
         let from = self.thumb().0;
+        // Past the end of its way the thumb does not move, and the person pulls it there.
+        let is_past = share > from;
+        let share = share.clamp(0.0, 1.0);
         if share == from {
+            if is_past && self.can_follow_again() {
+                self.stay(Rest::End);
+            }
             return;
         }
         let offset = self.offset();
@@ -1549,6 +1676,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
         if is_other && self.acting.is_some() {
             self.note_change(self.is_by_acting(&(at..at + 1)));
+            if self.held_row() == Some(key) {
+                self.change_acted_on();
+            }
         }
         self.decide_aim();
         MeasureResult::Set
@@ -1682,6 +1812,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// Replaces the rows at `range`, which lies in the list, with `rows`, which are `extents` long.
     fn replace(&mut self, range: Range<usize>, extents: ExtentIndex, rows: impl IntoIterator<Item = Given<K>>) {
         self.note_change(self.is_by_acting(&range));
+        let acted_on = self.acted_on();
         self.typical = self.typical_extent();
         self.count_read(&range, -1.0);
         let (start, count) = (range.start, extents.len());
@@ -1712,6 +1843,12 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
                     edge.measure(self.extents.extent(at));
                 }
             }
+        }
+        // Not where the same rows are given again, or others come elsewhere.
+        if let (Some((was, before)), Some((is, after))) = (acted_on, self.acted_on())
+            && (was != is || (before.is_some() && after.is_some() && before != after))
+        {
+            self.change_acted_on();
         }
         self.land_far_gap();
         self.aim = self.aim.take().filter(|key| self.index_of(key).is_some());

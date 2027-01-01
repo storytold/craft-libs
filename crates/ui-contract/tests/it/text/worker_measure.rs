@@ -4,8 +4,8 @@
 use super::plan::{App, Fallback, PLAIN, Setup, stack, texts};
 use super::plan_faces::{BARE, Files};
 use craft_behavior::{
-    ContentHash, DisplayOrder, ExtentKey, ItemSource, ListWindow, Overscan, PlanBlock, PlanMemo, RevealAlign, RowExtent, RowPlan, RowWindow,
-    TextMeasure as _, TextSpec,
+    AwaitedFaces, ContentHash, DisplayOrder, ExtentKey, ItemSource, ListWindow, Overscan, PlanBlock, PlanMemo, RevealAlign, RowExtent, RowPlan,
+    RowWindow, TextMeasure as _, TextSpec,
 };
 use craft_host::{InlineJobs, Jobs, ManualJobs};
 use craft_ui::fonts::{FontCandidates, OnDemandFaces, SystemFonts};
@@ -45,8 +45,8 @@ struct Chat {
     broken: Option<usize>,
 }
 
-/// The rows, and whether a font is on its way.
-struct Rows<'a>(&'a [Arc<RowPlan>], bool);
+/// The rows, and what knows of the fonts on their way.
+struct Rows<'a>(&'a [Arc<RowPlan>], FontsMeasure);
 
 impl DisplayOrder<u64> for Rows<'_> {
     fn len(&self) -> usize {
@@ -67,8 +67,8 @@ impl ItemSource<u64> for Rows<'_> {
         Some(self.0[at].content_hash())
     }
 
-    fn awaits_faces(&self, _: usize) -> bool {
-        self.1
+    fn awaited_faces(&self, at: usize) -> AwaitedFaces {
+        self.1.awaited_faces(self.0[at].texts().into_iter().flat_map(|text| &text.spans).flat_map(|span| span.text.chars()))
     }
 }
 
@@ -117,7 +117,7 @@ impl Chat {
         let mut measure = FontsMeasure::of(ui);
         let id = measure.identity().expect("the fonts have a name");
         let key = ExtentKey::new(self.width, ui.ctx().pixels_per_point(), id).faces(measure.faces());
-        let rows = Rows(&self.plans, measure.is_loading());
+        let rows = Rows(&self.plans, FontsMeasure::of(ui));
         self.worker.collect(&mut self.window);
         let arranged = self.window.arrange(&rows, key, VIEW, 0.0);
         self.window.painted(&arranged);

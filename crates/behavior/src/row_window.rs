@@ -8,8 +8,8 @@ use crate::extent_index::{ExtentIndex, stored};
 use crate::item_source::{ItemSource, RowExtent};
 use crate::list_window::{BuiltRows, ListWindow, MeasureResult, Measurement, PlacedRow, SavedPosition, WindowRows};
 use crate::row_plan::{ContentHash, FacesNow, Reliance};
-use faces::{FaceWait, Kept};
-use std::collections::HashMap;
+use faces::{FaceWait, HeldBack, Kept};
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -26,6 +26,8 @@ const HOLD: f64 = 0.12;
 const MOST_HELD: u32 = 8;
 /// The most rounds of giving heights in a frame. Each gives one row its height at least, and nearly always all in view.
 const MOST_ROUNDS: usize = 64;
+/// How often others are looked at that come into view as rows wait for a face.
+const MOST_HELD_BACK: usize = 4;
 /// How often the list is brought in line with the source in a frame, at most.
 const MOST_ALIGNED: usize = 4;
 /// The most rows whose keys are read in a round.
@@ -78,6 +80,9 @@ pub struct Arranged<K> {
     pub rows: Vec<usize>,
     /// Where to draw a placeholder, from the top down.
     pub placeholders: Vec<Placeholder>,
+    /// Where to draw a placeholder in what the person opened, as its texts wait for a face: in the room that is new of a row
+    /// that is built as it was, and in that of rows that are not built.
+    pub opened: Vec<Placeholder>,
     /// The positions of rows in view that the source does not measure in a frame. Whoever can measure them now gives each to
     /// [`RowWindow::set_measured`] and arranges again, before anything of this is painted.
     pub unmeasured: Vec<usize>,
@@ -101,6 +106,9 @@ struct Frame<K> {
     /// The faces at hand then, and the rows that were laid out with others.
     faces: FacesNow,
     earlier: HashMap<K, FacesNow>,
+    /// The rows that waited for a face as if they were not there, and with a placeholder in their room.
+    absent: HashSet<K>,
+    covered: HashSet<K>,
 }
 
 /// A row to measure.
@@ -162,12 +170,20 @@ struct Spent {
 /// - A row that is seen and written again, and now needs a face that is on its way, as an answer whose end is in another
 ///   script, stays as it was painted for as long as a new row would wait, and then shows what was written at once. This is so
 ///   where the source can still paint it ([`has_painted`](ItemSource::has_painted)); [`shows_earlier`](Self::shows_earlier)
-///   names such rows. Where the face takes too long the row shows what it has, and does not wait again.
+///   names such rows. Where the face takes too long the row shows what it has, and does not wait again. One that the
+///   person [opened](Self::act_on) has the room of what it shows now at once, with a placeholder in what is new of it
+///   ([`Arranged::opened`]).
 /// - A row that would be seen for the first time while a face that it needs is on its way
-///   ([`awaits_faces`](ItemSource::awaits_faces)) waits for it, and so do the new rows past it: until no face is on its way for
-///   them, however many come one after the other, and for one second at most. Then it shows with the faces at hand, and keeps
-///   that look as above. A placeholder stands for it. Where it came into the view by a change of the list, as a message that
-///   is added, and not by the person, the last frame stays instead for that time, unless a row in it changes.
+///   ([`awaited_faces`](ItemSource::awaited_faces)) waits for it: until no face is on its way for it, however many come one
+///   after the other, and for one second at most from when it first waited. Then it shows with the faces at hand, and keeps
+///   that look as above. All other rows go on meanwhile, and nothing that is seen gives way to it.
+///   - Where it is added after the last row of a list that follows its end, or between rows that are seen, it is as if it was
+///     not there, and so are the new rows after it. In the [`list`](Self::list) it has the extent 0. It comes when it is
+///     ready, as a row that is added then.
+///   - Where the person scrolls to it, or the list is shown for the first time, a placeholder stands for it. So it does where
+///     the person opened the row before it, and there the rows after it make room at once.
+/// - What a row waited for in vain no other row waits for, until the source says that it is another search
+///   ([`AwaitedFaces`](crate::AwaitedFaces)).
 /// - All other rows that rest on the faces are measured again.
 ///
 /// # Changes of the source
@@ -204,7 +220,13 @@ pub struct RowWindow<K> {
     key: Option<ExtentKey>,
     /// The rows that are laid out with other faces than those of the key.
     earlier: HashMap<K, FacesNow>,
-    waits_for_face: Option<FaceWait<K>>,
+    /// The rows that wait for a face.
+    waits: HashMap<K, FaceWait>,
+    /// Those that have no room or a placeholder for it, and that are covered where they lie.
+    held_back: HashMap<K, HeldBack>,
+    covered: HashSet<K>,
+    /// The faces that no row waits for any more.
+    given_up: HashSet<u64>,
     /// The rows in view that were written again and are shown as before until their faces are there.
     kept: HashMap<K, Kept>,
     memory: SharedExtentCache,
@@ -231,7 +253,10 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             before: None,
             key: None,
             earlier: HashMap::new(),
-            waits_for_face: None,
+            waits: HashMap::new(),
+            held_back: HashMap::new(),
+            covered: HashSet::new(),
+            given_up: HashSet::new(),
             kept: HashMap::new(),
             memory: SharedExtentCache::new(MemoryExtentCache::new(KEPT_ROWS, KEPT_KEYS)),
             budget: BUDGET,
@@ -278,6 +303,18 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         &mut self.list
     }
 
+    /// The person did something to the row `key` at `now`, on the clock of [`arrange`](Self::arrange): pressed it or a control in
+    /// it. It may open or close the row or a group of rows after it, or change nothing that is laid out, as where it copies a
+    /// text. Call it as the last frame is [painted](Self::painted), and nothing by itself comes of it.
+    ///
+    /// Where the row changes its height within about a second, or other rows come directly after it, it stays where it was
+    /// painted while that goes on, as by [`ListWindow::hold`], and a list that follows its end follows it no more. Nothing else
+    /// that comes ends that, and nothing that comes to the last row or after it, as an answer that is being written: use
+    /// `hold` for a last row that is opened.
+    pub fn act_on(&mut self, key: &K, now: f64) {
+        self.list.act_on(key, now);
+    }
+
     /// What the rows are laid out by; `None` before the first [`arrange`](Self::arrange).
     pub fn extent_key(&self) -> Option<ExtentKey> {
         self.key
@@ -301,11 +338,28 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// Gives the rows near the view the heights that are known, and measures those in view, and as many of the others as the
     /// budget allows. The rows in view that the source does not measure, and whether the frame had to stop before all were.
     fn settle(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, now: f64) -> (Vec<usize>, bool) {
+        self.make_room();
         self.follow_source(source, key);
-        self.go_on(key);
+        let mut unmeasured = self.give_back(source, key, now);
         // A second call in a frame goes on with what the first left.
         let mut spent = self.spent.filter(|spent| spent.now == now).unwrap_or(Spent { now, in_view: 0, near: 0 });
-        let (mut aligned, mut unmeasured) = (0, Vec::new());
+        for _ in 0..MOST_HELD_BACK {
+            unmeasured.extend(self.measure_near(source, key, &mut spent));
+            if !self.hold_back(source, key, now) {
+                break;
+            }
+        }
+        unmeasured.sort_unstable();
+        unmeasured.dedup();
+        unmeasured.truncate(MOST_IN_FRAME.saturating_sub(spent.in_view));
+        self.spent = Some(spent);
+        (unmeasured, spent.in_view >= MOST_IN_FRAME)
+    }
+
+    /// Goes on until the rows in view have heights, or nothing more can be measured in this frame. The rows in view that the
+    /// source does not measure.
+    fn measure_near(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, spent: &mut Spent) -> Vec<usize> {
+        let (now, mut aligned, mut unmeasured) = (spent.now, 0, Vec::new());
         for _ in 0..MOST_ROUNDS {
             let unread = self.list.unread_near(MOST_READ);
             if !unread.is_empty() {
@@ -334,7 +388,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             }
             unmeasured.clear();
             for (row, shows) in in_view.iter().map(|row| (row, true)).chain(near.iter().map(|row| (row, false))) {
-                let Some(at) = self.list.index_of(row).filter(|at| *at < source.len()) else { continue };
+                let Some(at) = self.list.index_of(row).filter(|at| *at < source.len() && !self.is_held_back(row)) else { continue };
                 let (count, most) = if shows { (&mut spent.in_view, MOST_IN_FRAME) } else { (&mut spent.near, self.budget) };
                 let measured = match self.known(source, at, key) {
                     Ok(known) => Some(known),
@@ -361,12 +415,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                 break;
             }
         }
-        unmeasured.truncate(MOST_IN_FRAME.saturating_sub(spent.in_view));
-        self.spent = Some(spent);
-        if unmeasured.is_empty() {
-            self.wait_for_faces(source, key, now);
-        }
-        (unmeasured, spent.in_view >= MOST_IN_FRAME)
+        unmeasured
     }
 
     /// Whether the row `placed` is another one in the source than it was measured as: it then has the height of now, or must be
@@ -374,10 +423,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     fn look_again(&mut self, source: &(impl ItemSource<K> + ?Sized), key: &ExtentKey, placed: &PlacedRow<K>, now: f64) -> bool {
         let (row, extent, measured_for) = (&placed.key, placed.extent, placed.stamp);
         let Some(at) = self.list.index_of(row).filter(|at| *at < source.len()) else { return false };
-        // What it shows by now was measured, and waits for a face.
-        if let Some(kept) = self.kept.get(row)
-            && self.known(source, at, key).is_ok_and(|new| self.keeps(source, key, at, kept, &new, now))
-        {
+        if self.stays_kept(source, key, (at, placed), now) {
             return false;
         }
         let content = source.content(at);
@@ -420,8 +466,10 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let Some(key) = self.key.filter(|_| at < source.len()) else { return };
         let measured = self.remember(source.content(at), &key, extent.into());
         let row = source.key(at);
-        self.earlier.remove(&row);
-        self.list.set_extent(&row, measured);
+        if !self.set_absent(&row, measured, &key) {
+            self.earlier.remove(&row);
+            self.list.set_extent(&row, measured);
+        }
         if let Some(spent) = &mut self.spent {
             spent.in_view += 1;
         }
@@ -430,6 +478,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// What to paint in a view `view` points high, of rows laid out by `key`, at `now` seconds on any clock that only goes
     /// forward. It changes nothing on screen by itself, and can be called again in a frame, after a scroll in it.
     pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K> {
+        self.list.pass_at(now);
         if self.key != Some(key) {
             match self.key {
                 Some(before) if same_but_faces(&before, &key) => self.take_faces(&before, &key),
@@ -449,23 +498,24 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         }
         let (unmeasured, ran_out) = self.settle(source, &key, now);
         self.is_holding = false;
-        if self.face_wait_ends().is_some() {
-            self.list.await_change();
-        }
+        self.await_opened();
 
         let (known, gaps, moved, last_shows) = match self.list.window() {
             WindowRows::Ready { rows, .. } => {
                 (self.waits_since, self.held) = (None, 0);
-                return self.place(Showing::Rows, rows, Vec::new(), self.face_wait_ends());
+                let arranged = self.place(Showing::Rows, rows, Vec::new(), self.face_wait_ends());
+                return Arranged { unmeasured, ..arranged };
             }
             WindowRows::NotReady { known, gaps, moved, last_shows, .. } => (known, gaps, moved, last_shows),
         };
         let since = *self.waits_since.get_or_insert(now);
         // While rows are left that the source can measure by itself, the next frame goes on with them.
         let again = ran_out.then_some(now).or(self.face_wait_ends());
-        let shows_enough = !moved || (known.rows.is_empty() && last_shows);
+        // A row that waits for a face keeps nothing else from being shown.
+        let goes_on = moved || self.has_placeholder_for_faces();
+        let shows_enough = !goes_on || (known.rows.is_empty() && last_shows);
         let mut arranged = if shows_enough
-            && let Some(until) = self.holds_until(since, moved, now)
+            && let Some(until) = self.holds_until(since, now)
             && let Some(held) = self.held()
         {
             self.is_holding = true;
@@ -482,14 +532,16 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// The rows of `built` by the heights of the list.
     fn place(&self, showing: Showing, built: BuiltRows<K>, placeholders: Vec<Placeholder>, wake: Option<f64>) -> Arranged<K> {
         let extents = self.list.extents().clone();
-        let rows: Vec<usize> = built.rows.iter().filter_map(|row| self.list.index_of(&row.key)).collect();
-        let offset = match (rows.first(), built.rows.first(), placeholders.first()) {
-            (Some(&at), Some(row), _) => extents.start(at) - row.top,
-            (_, _, Some(first)) => extents.start(first.at) - first.top,
+        let first = built.rows.first().and_then(|row| Some((self.list.index_of(&row.key)?, row.top)));
+        let offset = match (first, placeholders.first()) {
+            (Some((at, top)), _) => extents.start(at) - top,
+            (_, Some(first)) => extents.start(first.at) - first.top,
             _ => self.list.offset(),
         };
-        let width = self.key.map_or(0.0, |key| key.width());
-        Arranged { showing, extents, offset, width, rows, placeholders, unmeasured: Vec::new(), wake, built: Some(built) }
+        let shown = built.rows.iter().filter(|row| !self.covered.contains(&row.key));
+        let rows: Vec<usize> = shown.filter_map(|row| self.list.index_of(&row.key)).collect();
+        let (width, opened) = (self.key.map_or(0.0, |key| key.width()), self.opened(&built));
+        Arranged { showing, extents, offset, width, rows, placeholders, opened, unmeasured: Vec::new(), wake, built: Some(built) }
     }
 
     /// The rows at `range`, the first of which starts at `top`, that lie in the view.
@@ -511,18 +563,14 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         found
     }
 
-    /// Until when the last frame may stay on screen for rows that wait since `since`, `None` if it may not: only for a moment,
-    /// and where the person moved nothing, as `moved` says, also for as long as the rows wait for faces. Not where a row in it
-    /// shows something else by now, which would not fit in its place, and not one with placeholders, which give way to each
-    /// row as it comes.
-    fn holds_until(&self, since: f64, moved: bool, now: f64) -> Option<f64> {
+    /// Until when the last frame may stay on screen for rows that wait since `since`, `None` if it may not: only for a moment.
+    /// Not where a row in it shows something else by now, which would not fit in its place, and not one with placeholders,
+    /// which give way to each row as it comes.
+    fn holds_until(&self, since: f64, now: f64) -> Option<f64> {
         let is_as_it_was = |(row, stamp): (&(K, f64, f32), &u64)| self.list.stamp(&row.0).is_none_or(|now| now == *stamp);
-        let holds = |frame: &&Frame<K>| !frame.has_placeholders && frame.rows.iter().zip(&frame.stamps).all(is_as_it_was);
+        let holds = |frame: &&Frame<K>| !frame.has_placeholders && frame.covered.is_empty() && frame.rows.iter().zip(&frame.stamps).all(is_as_it_was);
         self.frame.as_ref().filter(holds)?;
-        let moment = (self.held < MOST_HELD).then_some(since + HOLD);
-        // And a moment for the rows that are measured with the last of them.
-        let faces = self.face_wait().filter(|_| !moved).map(|ends| ends + HOLD);
-        moment.into_iter().chain(faces).reduce(f64::max).filter(|until| now < *until)
+        Some(since + HOLD).filter(|until| self.held < MOST_HELD && now < *until)
     }
 
     /// The last frame again, as far as its rows are still there: at the places and in the size it had.
@@ -550,8 +598,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let &(at, top, _) = rows.first()?;
         let offset = extents.start(at) - top;
         let rows = rows.iter().map(|row| row.0).collect();
-        let (placeholders, unmeasured) = (Vec::new(), Vec::new());
-        Some(Arranged { showing: Showing::Held, extents, offset, width: frame.width, rows, placeholders, unmeasured, wake: None, built: None })
+        let (placeholders, opened, unmeasured) = (Vec::new(), Vec::new(), Vec::new());
+        let (showing, width) = (Showing::Held, frame.width);
+        Some(Arranged { showing, extents, offset, width, rows, placeholders, opened, unmeasured, wake: None, built: None })
     }
 
     /// `arranged` is on screen now. Call it once for each frame that is really shown, with what the last call of
@@ -564,14 +613,16 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         // Without a known row the list has nothing to hold on to, and keeps the place it was sent to.
         let is_known = self.list.painted(built) || (built.rows.is_empty() && arranged.showing == Showing::Placeholders);
         if is_known {
-            let rows = built.rows.iter().map(|row| (row.key.clone(), row.top, row.extent)).collect();
+            let shown = || built.rows.iter().filter(|row| !self.covered.contains(&row.key));
+            let rows = shown().map(|row| (row.key.clone(), row.top, row.extent)).collect();
             let has_placeholders = !arranged.placeholders.is_empty();
             let faces = self.key.map(|key| key.faces).unwrap_or_default();
             let earlier = self.earlier.clone();
-            let stamps = built.rows.iter().map(|row| row.stamp).collect();
+            let stamps = shown().map(|row| row.stamp).collect();
             let (width, view, key) = (arranged.width, self.list.view(), self.key);
-            self.frame = Some(Frame { rows, stamps, has_placeholders, width, view, key, faces, earlier });
-            self.waited_for_faces(arranged.showing == Showing::Rows);
+            let (absent, covered) = (self.absent(), self.covered.clone());
+            self.frame = Some(Frame { rows, stamps, has_placeholders, width, view, key, faces, earlier, absent, covered });
+            self.waited_for_faces(built);
         }
         is_known
     }
@@ -604,6 +655,11 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let extent_key = self.key?;
         let mut work = RowWork { extent_key, rows: Vec::new(), more: false, epoch: 0 };
         let is_even = self.list.len() == source.len() || self.uneven == Some(source.len());
+        // Those that wait as if they were not there are in view as soon as they are measured.
+        for key in self.absent_to_measure(&extent_key, most) {
+            let at = self.list.index_of(&key).filter(|at| is_even && *at < source.len() && !self.differs(source, *at));
+            work.rows.extend(at.map(|at| WorkRow { key, at, content: source.content(at) }));
+        }
         let mut aligned = 0;
         while work.rows.len() < most && is_even {
             if aligned >= MOST_ALIGNED || !goes_on() {
@@ -652,6 +708,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
                 self.list.mark_pending([&row.key]);
             }
             return MeasureResult::Stale;
+        }
+        if self.set_absent(&row.key, measured, &now) {
+            return MeasureResult::Set;
         }
         if self.earlier.contains_key(&row.key) {
             // It is seen as it was laid out before.

@@ -7,7 +7,7 @@ use crate::fonts::{self, FontSet, StackFacts, on_demand};
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::env::Env;
 use crate::style::UiTokens;
-use craft_behavior::{FacesNow, MeasureId, MeasureParts, Reliance, TextExtent, TextMeasure, TextSpec};
+use craft_behavior::{AwaitedFaces, FacesNow, MeasureId, MeasureParts, Reliance, TextExtent, TextMeasure, TextSpec};
 use craft_i18n::Direction;
 use egui::text::LayoutJob;
 use egui::{Color32, Context, Ui};
@@ -116,9 +116,11 @@ impl FontsMeasure {
         self
     }
 
-    /// Whether a face is on its way for a text that has none ([`Reliance::Open`]), which takes a pass or some.
-    pub fn is_loading(&self) -> bool {
-        on_demand::is_loading(self.apart.as_ref().map_or(&self.ctx, |apart| &apart.window))
+    /// The faces on their way for those of `chars` that have none ([`Reliance::Open`]), which takes a pass or some: what the
+    /// row with these characters waits for ([`ItemSource::awaited_faces`](craft_behavior::ItemSource::awaited_faces)). The
+    /// faces are loaded, also where no text with the characters was measured. Each character is looked up, so give it once.
+    pub fn awaited_faces(&self, chars: impl IntoIterator<Item = char>) -> AwaitedFaces {
+        on_demand::awaited(self.apart.as_ref().map_or(&self.ctx, |apart| &apart.window), &self.ctx, chars).into_iter().collect()
     }
 
     /// The laid-out text, and its whole text where the layout has only what a cut leaves of it.
