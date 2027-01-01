@@ -1,4 +1,4 @@
-//! Tag numbers (TIFF 6.0, TIFF/EP, Exif 2.32, GPS, DNG 1.7). Public specification constants.
+//! Tag numbers (TIFF 6.0, TIFF/EP, Exif 2.32, GPS, DNG 1.7, Windows XP). Public specification constants.
 
 // --- TIFF baseline / extensions
 pub const NEW_SUBFILE_TYPE: u16 = 254;
@@ -90,6 +90,9 @@ pub const LENS_SPECIFICATION: u16 = 42034;
 pub const LENS_MAKE: u16 = 42035;
 pub const LENS_MODEL: u16 = 42036;
 pub const LENS_SERIAL_NUMBER: u16 = 42037;
+
+// --- Windows XP (UTF-16LE BYTE text)
+pub const XP_KEYWORDS: u16 = 40094;
 
 // --- GPS IFD
 pub const GPS_VERSION_ID: u16 = 0;

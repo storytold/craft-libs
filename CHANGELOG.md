@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-tiff, craft-metadata: Windows XPKeywords are read into keywords
+
+- `read_exif` and `extract` now read the IFD0 `XPKeywords` tag (0x9C9E) Windows File Explorer writes - UTF-16LE,
+  `;`-separated - into `Metadata::keywords`, trimmed and deduplicated, beside the new `XP_KEYWORDS` tag constant in
+  `craft-tiff`. It joins the EXIF layer: below XMP and above IPTC's fill - IPTC still fills only when EXIF has
+  none, and XMP subjects still override. Before, a photo tagged only in Explorer reported no keywords.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
