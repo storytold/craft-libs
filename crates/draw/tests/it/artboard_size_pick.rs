@@ -201,6 +201,25 @@ fn a_size_the_app_sets_during_a_preview_stays() {
     }
 }
 
+/// The same after a second preset of the size the app already shows, when the app goes back to the size before the pick.
+#[trial]
+fn an_undo_after_a_second_preset_of_the_same_size_stays() {
+    for widget in WIDGETS {
+        for end in [Key::Enter, Key::Escape] {
+            let (mut fixture, app) = shown(widget, ODD);
+            preview(&mut fixture, Key::ArrowDown);
+            // From Phone to Phone Pro, over Square in one frame.
+            fixture.frame([tap(Key::ArrowDown), tap(Key::ArrowDown)].concat()).settle();
+            let previews = app.borrow().events.iter().filter(|event| matches!(event, EditEvent::Update { .. })).count();
+            assert_eq!((app.borrow().size, previews), (PHONE, 2), "{widget:?}: {:?}", app.borrow().events);
+            app.borrow_mut().size = ODD;
+            fixture.settle();
+            fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!(app.borrow().size, ODD, "{widget:?}, {end:?}: {:?}", app.borrow().events);
+        }
+    }
+}
+
 /// Two boards of one name, told apart by the app's key: a pick and a typed width stay with the board they began on.
 #[trial]
 fn edits_begun_on_one_board_do_not_reach_the_next_of_the_same_name() {

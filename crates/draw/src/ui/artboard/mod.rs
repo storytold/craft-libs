@@ -195,17 +195,16 @@ impl Preview {
         self.names.iter().any(|then| then.as_deref() == name)
     }
 
-    /// Takes the target's change to `size` as the app's answer to the pick: the previewed size, once, or the size the
-    /// pick began at. Any other change is the app's own.
-    fn answers(&mut self, size: Size) -> bool {
+    /// Follows the target's `size` this pass, `resized` when the last pass had another. Returns whether the pick can go
+    /// on: the app may answer with the previewed size, once, or with the size the pick began at. Any other change is its
+    /// own.
+    fn follows(&mut self, size: Size, resized: bool) -> bool {
         if self.stored.is_some() {
-            return false;
+            return !resized;
         }
-        if sizes_within(self.applied, size, ROUNDED) {
-            self.stored = Some(size);
-            return true;
-        }
-        same_size(self.start, size)
+        let answered = sizes_within(self.applied, size, ROUNDED);
+        self.stored = answered.then_some(size);
+        answered || !resized || same_size(self.start, size)
     }
 }
 
@@ -231,7 +230,7 @@ impl PreviewedPreset {
     /// the count belongs to its edit target: a change ends the pick, and nothing is restored over the app's size.
     pub(crate) fn shown(&mut self, presets: &[ArtboardPreset], size: Size, name: Option<&str>) -> (Option<usize>, u32) {
         let resized = self.last_size.replace(size).is_some_and(|last| !same_size(last, size));
-        let interrupts = |preview: &mut Preview| !preview.names_target(name) || (resized && !preview.answers(size));
+        let interrupts = |preview: &mut Preview| !preview.names_target(name) || !preview.follows(size, resized);
         if self.running.as_mut().is_some_and(interrupts) {
             self.running = None;
             self.interrupted = self.interrupted.wrapping_add(1);
