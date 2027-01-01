@@ -45,7 +45,7 @@ enum Fault {
     OwnFileRewritten,
     /// A package leaves out the file that is there already.
     OldFileStays,
-    /// A package with a file that is there already leaves out another one.
+    /// A package with a file that is there already writes its own twice, under other names, and leaves out another one.
     FileIsMissing,
     /// The short file of such a package is empty.
     ShortFileIsEmpty,
@@ -153,6 +153,7 @@ impl App for Small {
     }
 
     fn steps(&self, s: &Session) -> Steps {
+        assert!(s.in_front, "the steps of a document that is not in front");
         Steps { undo: s.undo.len(), redo: s.redo.len() }
     }
 
@@ -323,11 +324,12 @@ impl Small {
         let names = (to.join("names.txt"), b"one, two, three".to_vec());
         let sizes = (to.join("data").join("sizes.txt"), content(s));
         let taken = sizes.0.exists();
+        let other = |name: &str| (sizes.0.with_file_name(name), content(s));
         match self.0 {
             Fault::OldFileStays if taken => vec![names],
-            Fault::FileIsMissing if taken => vec![sizes],
+            Fault::FileIsMissing if taken => vec![other("sizes 2.txt"), other("sizes 3.txt")],
             Fault::ShortFileIsEmpty if taken => vec![(names.0, vec![]), sizes],
-            Fault::OtherNames if taken => vec![names, (sizes.0.with_file_name("sizes 2.txt"), sizes.1)],
+            Fault::OtherNames if taken => vec![names, other("sizes 2.txt")],
             _ => vec![names, sizes],
         }
     }

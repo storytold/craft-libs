@@ -83,8 +83,8 @@ impl Kind {
     fn fractions(&self) -> Vec<Value> {
         let Kind::Number { min, max, whole: true } = self else { return Vec::new() };
         let valid = middle(*min, *max).ceil();
-        // Large numbers have no fraction, so the lower end of a long range is tried too.
-        let mut halves = [valid - 0.5, valid + 0.5].into_iter().chain(min.map(|min| min + 0.5));
+        // Large numbers have no fraction, so the ends of a long range are tried too.
+        let mut halves = [valid - 0.5, valid + 0.5].into_iter().chain(min.map(|min| min + 0.5)).chain(max.map(|max| max - 0.5));
         let fits = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
         halves.find(fits).map(|n| json!(n)).into_iter().collect()
     }
@@ -225,7 +225,7 @@ impl<A: App> Suite<'_, A> {
             let same = self.kept(row, call, (&before, steps), &format!("refused with: {why}"));
             return if same { Err(why) } else { Ok(Outcome::Changed) };
         }
-        let (after, now) = (app.snapshot(&self.session), app.steps(&self.session));
+        let after = app.snapshot(&self.session);
         if !app.in_front(&self.session) {
             // Another document is in front: this one has to be as it was, and its steps are not seen.
             if after != before {
@@ -233,6 +233,7 @@ impl<A: App> Suite<'_, A> {
             }
             return Ok(Outcome::Changed);
         }
+        let now = app.steps(&self.session);
         if after == before {
             if now != steps {
                 self.fail(NO_CHANGE, row, call, &told(steps, now));
@@ -249,43 +250,41 @@ impl<A: App> Suite<'_, A> {
 
     /// Whether a call that failed kept the document, its steps and its place in front. Records the broken rule when it did
     /// not, with `refused`, which tells how the call failed.
-    fn kept(&mut self, row: &str, call: &Value, (before, steps): (&A::Snapshot, Steps), refused: &str) -> bool {
-        let app = self.app;
-        let (after, now) = (app.snapshot(&self.session), app.steps(&self.session));
-        let what = if after != *before {
-            app.difference(before, &after)
-        } else if !app.in_front(&self.session) {
-            "another document is in front".to_string()
-        } else if now != steps {
-            told(steps, now)
-        } else {
-            return true;
-        };
+    fn kept(&mut self, row: &str, call: &Value, before: (&A::Snapshot, Steps), refused: &str) -> bool {
+        let Some(what) = self.differs(before) else { return true };
         self.fail(FAILED, row, call, &format!("{what}; {refused}"));
         false
+    }
+
+    /// How the session differs from one with the document `wanted` in front and with `steps`. The steps are those of the
+    /// document in front, so they are read last.
+    fn differs(&self, (wanted, steps): (&A::Snapshot, Steps)) -> Option<String> {
+        let given = self.app.snapshot(&self.session);
+        if given != *wanted {
+            return Some(self.app.difference(wanted, &given));
+        }
+        if !self.app.in_front(&self.session) {
+            return Some("another document is in front".to_string());
+        }
+        let now = self.app.steps(&self.session);
+        (now != steps).then(|| told(steps, now))
     }
 
     /// Checks the step that a call added, and takes it back and repeats it.
     fn undone(&mut self, row: &str, call: &Value, (before, had): (&A::Snapshot, Steps), (after, has): (&A::Snapshot, Steps)) {
         let app = self.app;
-        if has != (Steps { undo: had.undo + 1, redo: 0 }) {
-            let what = format!("{}: {}", told(had, has), app.difference(before, after));
+        let (added, taken_back) = (Steps { undo: had.undo + 1, redo: 0 }, Steps { undo: had.undo, redo: 1 });
+        if has != added {
+            let what = format!("{}: {}", told(added, has), app.difference(before, after));
             self.fail(ONE_STEP, row, call, &what);
             return;
         }
-        let taken_back = Steps { undo: had.undo, redo: 1 };
-        for (rule, step, wanted, left) in [(UNDO, A::undo as Step<A>, before, taken_back), (REDO, A::redo as Step<A>, after, has)] {
-            let was = app.steps(&self.session);
+        for (rule, step, wanted) in [(UNDO, A::undo as Step<A>, (before, taken_back)), (REDO, A::redo as Step<A>, (after, added))] {
             let moved = caught(|| step(app, &mut self.session)).and_then(|moved| moved);
-            let (given, now) = (app.snapshot(&self.session), app.steps(&self.session));
-            let what = match moved {
-                Err(why) => why,
-                Ok(()) if given != *wanted => app.difference(wanted, &given),
-                Ok(()) if now != left => told(was, now),
-                Ok(()) => continue,
-            };
-            self.fail(rule, row, call, &what);
-            return;
+            if let Some(what) = moved.err().or_else(|| self.differs(wanted)) {
+                self.fail(rule, row, call, &what);
+                return;
+            }
         }
     }
 
@@ -347,9 +346,9 @@ impl<A: App> Suite<'_, A> {
 /// [`App::undo`] or [`App::redo`].
 type Step<A> = fn(&A, &mut <A as App>::Session) -> Result<(), String>;
 
-/// The change of the steps, for a message.
-fn told(had: Steps, has: Steps) -> String {
-    format!("{} steps to undo and {} to redo, before {} and {}", has.undo, has.redo, had.undo, had.redo)
+/// The steps that there are and those that there should be, for a message.
+fn told(wanted: Steps, has: Steps) -> String {
+    format!("{} steps to undo and {} to redo instead of {} and {}", has.undo, has.redo, wanted.undo, wanted.redo)
 }
 
 /// The calls that `command` should take: those of [`App::calls`], and its required parameters alone and with each
@@ -393,13 +392,20 @@ mod tests {
 
     #[test]
     fn the_fraction_that_is_tried_lies_in_the_range() {
-        // The middle of the last range is too large for a fraction.
-        for (min, max) in [(0.0, 10.0), (0.0, 1.0), (-1.0, 0.0), (-8.0, -3.0), (0.0, 1e300)] {
-            for (min, max) in [(Some(min), Some(max)), (Some(min), None), (None, Some(max)), (None, None)] {
-                let tried = tried(min, max);
-                let inside = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
-                assert_eq!(tried.iter().filter(|n| inside(n)).count(), 1, "{tried:?} for {min:?} to {max:?}");
-            }
+        for (min, max) in [
+            (Some(0.0), Some(10.0)),
+            (Some(0.0), Some(1.0)),
+            (Some(-1.0), Some(0.0)),
+            (Some(3.0), None),
+            (None, Some(-3.0)),
+            (None, None),
+            // The middle is too large for a fraction.
+            (Some(0.0), Some(1e300)),
+            (Some(-1e300), Some(0.0)),
+        ] {
+            let tried = tried(min, max);
+            let inside = |n: &f64| n.fract().abs() > 0.0 && min.is_none_or(|min| min <= *n) && max.is_none_or(|max| *n <= max);
+            assert_eq!(tried.iter().filter(|n| inside(n)).count(), 1, "{tried:?} for {min:?} to {max:?}");
         }
     }
 

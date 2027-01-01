@@ -166,6 +166,12 @@ fn is_temporary(path: &Path) -> bool {
     })
 }
 
+/// Whether two files are in the same folder and end in the same way. A writer that keeps the files there gives its own
+/// file another name of the same kind.
+fn same_kind(a: &Path, b: &Path) -> bool {
+    a.parent() == b.parent() && a.extension() == b.extension()
+}
+
 /// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps. The rows are
 /// the writers, with the destination or the step after the name.
 pub fn check<A: WritesFiles>(app: &A, part: Part) -> Report {
@@ -394,25 +400,28 @@ impl<A: WritesFiles> Suite<'_, A> {
             }
             return;
         }
-        let mut written = 0;
+        let mut written: Vec<&Path> = Vec::new();
         for (path, bytes) in changed.iter().filter_map(|path| Some((*path, after.get(*path)?))) {
-            written += usize::from(self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole));
+            if self.file(state, (path, bytes.as_deref()), before.contains_key(path), whole) {
+                written.push(path);
+            }
         }
         if !gone.is_empty() {
             self.fail(OTHERS, state, &format!("{gone:?} gone"));
         }
-        // A writer that keeps the files there gives other names, so the files are counted.
-        let files = whole.values().flatten().count();
-        if written < files {
-            self.fail(COMPLETE, state, &format!("writes {written} of its {files} files: {changed:?}"));
+        // The names can differ, so the files of each kind are counted.
+        let files: Vec<&Path> = whole.iter().filter(|(_, bytes)| bytes.is_some()).map(|(path, _)| path.as_path()).collect();
+        let count = |list: &[&Path], path: &Path| list.iter().filter(|other| same_kind(other, path)).count();
+        let missing: Vec<&Path> = files.iter().copied().filter(|path| count(&written, path) < count(&files, path)).collect();
+        if !missing.is_empty() {
+            self.fail(COMPLETE, state, &format!("writes {written:?} and not all of {missing:?}"));
         }
     }
 
     /// Checks a file that a write made, or changed when it was `there`. Whether it is one of the files that the writer
     /// makes.
     fn file(&mut self, state: &str, (path, bytes): (&Path, Option<&[u8]>), there: bool, whole: &Tree) -> bool {
-        // The name can differ: a writer that keeps the files there gives a new one.
-        let sibling = || whole.iter().find(|(other, _)| other.extension() == path.extension() && other.parent() == path.parent());
+        let sibling = || whole.iter().find(|(other, _)| same_kind(other, path));
         let named = self.writer.file.is_none() && !is_temporary(path);
         let expected = whole.get_key_value(path).or_else(|| if named { sibling() } else { None });
         match (expected, bytes) {
