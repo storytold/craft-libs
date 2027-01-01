@@ -40,7 +40,7 @@ const CODE: &str = "let total: f32 = rows.iter().map(|row| row.extent).sum();\n"
 /// Scripts that no other message is written in.
 const NEW: [&str; 4] = ["ข้อความใหม่ในภาษาที่ยังไม่มีแบบอักษร ", "नई लिपि में लिखा गया एक संदेश ", "አዲስ መልእክት በሌላ ፊደል ", "အက္ခရာအသစ်ဖြင့် ရေးထားသော စာ "];
 /// Two more, whose fonts are never read.
-const HUNG: [&str; 2] = ["ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ ᠦᠨ ᠰᠢᠨ᠎ᠡ ᠵᠠᠬᠢᠳᠠᠯ ", "བོད་ཡིག་གི་འཕྲིན་ཐུང་གསར་པ། "];
+const HUNG: [&str; 2] = ["བོད་ཡིག་གི་འཕྲིན་ཐུང་གསར་པ། ", "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ ᠦᠨ ᠰᠢᠨ᠎ᠡ ᠵᠠᠬᠢᠳᠠᠯ "];
 
 /// Messages of 100 to 2,500 characters, made when they are asked for. Their keys follow each other from `first` on.
 struct Messages {
@@ -270,8 +270,7 @@ fn is_wrong(before: &Shown, now: &Shown, moves: Moves, height: f32) -> bool {
         Moves::Together => both.iter().any(resized) || both.windows(2).any(|pair| (by(&pair[0]) - by(&pair[1])).abs() > 0.05),
         Moves::Around(key) => {
             let apart = |pair: &[_]| (by(&pair[0]) - by(&pair[1])).abs() > 0.05;
-            both.iter().any(|row| row.0.0 != key && resized(row))
-                || both.split(|row| row.0.0 == key).any(|side| side.windows(2).any(apart))
+            both.iter().any(|row| row.0.0 != key && resized(row)) || both.split(|row| row.0.0 == key).any(|side| side.windows(2).any(apart))
         }
         Moves::Of(key) => {
             let other: Vec<_> = both.iter().filter(|(was, _)| was.0 != key).collect();

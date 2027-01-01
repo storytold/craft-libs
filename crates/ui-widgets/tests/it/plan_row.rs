@@ -1,17 +1,18 @@
 //! `PlanRow`: each block of a plan shows where the measure of the plan says, in both directions, what an app shows in it
 //! cannot make it higher, and its links and texts can be used.
 
-use craft_behavior::{FixedPart, FlowItem, Insets, PartKey, PlanBlock, PlanExtent, PlanMemo, RowPlan, TextSpan, TextSpec};
+use craft_behavior::{FixedPart, FlowItem, Insets, MotionMode, PartKey, PlanBlock, PlanExtent, PlanMemo, RowPlan, TextSpan, TextSpec};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{PaintUi, Props as _, Role};
 use craft_ui::list::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanSlot, RowBackdrop};
-use craft_ui::primitives::{FontsMeasure, HAlign, MarkKind, PaintShape, SpanPaint};
+use craft_ui::primitives::{FontsMeasure, HAlign, MarkKind, PaintShape, SpanPaint, StrokeWidth};
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::style::DataColor;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, input, pointer, show_as_only_item, trial};
-use egui::{Color32, CornerRadius, Event, Key, Modifiers, Rect, Shape, Ui, Vec2, pos2, vec2};
+use egui::epaint::{ClippedShape, RectShape};
+use egui::{Color32, CornerRadius, Event, Key, Modifiers, Rect, Shape, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -393,6 +394,107 @@ fn marks_and_a_backdrop_change_only_the_paint() {
     assert!(current.is_some() && other_says.is_none(), "the current one is told from the others: {marks:?}");
     assert!(plain.1.contains_rect(at.shrink(1.0)) && at.left() > plain.1.left() + 20.0, "{at:?} in {:?}", plain.1);
     assert_eq!(node_of(&mut rig, Role::LIST_ITEM)[0].1.as_deref(), Some("Found"));
+}
+
+/// The rects that the last frame painted, each with what cuts it off.
+fn rects_of(frames: &mut Frames) -> Vec<(Rect, RectShape)> {
+    fn find(shape: &Shape, rects: &mut Vec<RectShape>) {
+        match shape {
+            Shape::Rect(rect) => rects.push(rect.clone()),
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| find(shape, rects)),
+            _ => {}
+        }
+    }
+    let mut paint = frames.take_paint().unwrap_or_default();
+    paint.textures_delta.clear();
+    let of = |clipped: &ClippedShape| {
+        let mut rects = Vec::new();
+        find(&clipped.shape, &mut rects);
+        rects.into_iter().map(|rect| (clipped.clip_rect, rect)).collect::<Vec<_>>()
+    };
+    paint.shapes.iter().flat_map(of).collect()
+}
+
+/// A backdrop that stays off the gap under the row, has round corners, and fades in and out where motion is wanted.
+#[trial]
+fn a_backdrop_covers_the_content_and_fades() {
+    for motion in [MotionMode::Full, MotionMode::Reduced] {
+        let mut rig = Rig::new(RowPlan::new(vec![text("Found"), PlanBlock::Gap(20.0)]), Direction::Ltr);
+        rig.frames.root(RootEnv::new().motion(motion));
+        let wash = |rig: &mut Rig| {
+            let row = rig.frame(Vec::new()).row.expect("it is shown");
+            let rects = rects_of(&mut rig.frames);
+            let wash = rects.iter().map(|(_, rect)| rect).find(|rect| rect.fill.a() > 0 && rect.rect.width() > 200.0);
+            wash.map(|wash| (wash.fill.a(), wash.rect, wash.corner_radius, row))
+        };
+        rig.frame(Vec::new());
+        assert_eq!(wash(&mut rig), None);
+        let row = rig.frame(Vec::new()).row;
+        rig.dress = |row| row.backdrop(Some(RowBackdrop::new("Found").wash(Tone::Accent).inset(Insets::new(3.0, 5.0, 0.0, 20.0)).rounded().eased()));
+        let first = wash(&mut rig).map_or(0, |wash| wash.0);
+        for _ in 0..60 {
+            wash(&mut rig);
+        }
+        let (full, at, corners, washed) = wash(&mut rig).expect("the wash is there");
+        assert_eq!(Some(washed), row, "it changes no size");
+        assert_eq!((at.left() - washed.left(), washed.right() - at.right(), washed.bottom() - at.bottom()), (3.0, 5.0, 20.0));
+        assert_ne!(corners, CornerRadius::ZERO);
+        rig.dress = |row| row;
+        let after = wash(&mut rig).map_or(0, |wash| wash.0);
+        if motion == MotionMode::Full {
+            assert!(first < full && after > 0 && after <= full, "{first}, then {full}, then {after}");
+        } else {
+            assert_eq!((first, after), (full, 0));
+        }
+        for _ in 0..60 {
+            wash(&mut rig);
+        }
+        assert_eq!(wash(&mut rig), None);
+    }
+}
+
+/// The outline of a card is whole on each side, also where the row starts between two pixels and where it is a wide one, which
+/// changes no size.
+#[trial]
+fn the_outline_of_a_card_lies_in_its_row() {
+    let plan = Arc::new(RowPlan::new(vec![card(1, None, vec![text("inside")])]));
+    for (scale, kind, tone) in [1.0_f32, 1.25].into_iter().flat_map(|scale| {
+        let kinds = [CardKind::Raised, CardKind::Sunken, CardKind::Outline, CardKind::Accent];
+        kinds.into_iter().flat_map(move |kind| [None, Some(Tone::Warn)].map(|tone| (scale, kind, tone)))
+    }) {
+        for y in [40.0, 40.25, 40.5, 40.75] {
+            let mut seen = Vec::new();
+            for width in [None, Some(StrokeWidth::Medium)] {
+                let mut frames = Frames::new();
+                frames.pixels_per_point(scale);
+                frames.record_paint();
+                let row = RefCell::new(Rect::NOTHING);
+                for _ in 0..2 {
+                    frames.frame(Vec::new(), |ui: &mut Ui| {
+                        in_region(ui, Rect::from_min_size(pos2(20.0, y), vec2(300.0, 200.0)), |ui| {
+                            let mut look = CardPaint::new(kind);
+                            (look.tone, look.outline) = (tone, width);
+                            let shown = show_as_only_item(ui, PlanRow::new(Arc::clone(&plan)).cards(move |_| look));
+                            row.replace(shown.response.rect);
+                        });
+                    });
+                }
+                let rects = rects_of(&mut frames);
+                let outline = rects.iter().find(|(_, rect)| rect.stroke.width > 0.0);
+                let context = format!("{kind:?} in {tone:?} at {y}, scale {scale}, {width:?}");
+                assert_eq!(outline.is_some(), tone.is_some() || kind != CardKind::Accent, "{context}");
+                let pixel = |y: f32| (y * scale).round();
+                if let Some((clip, shape)) = outline {
+                    assert_eq!(shape.stroke_kind, StrokeKind::Inside, "{context}");
+                    let (top, bottom) = (pixel(shape.rect.top()), pixel(shape.rect.bottom()));
+                    assert!(pixel(clip.top()) <= top && bottom <= pixel(clip.bottom()), "{context}: {:?} in {clip:?}", shape.rect);
+                }
+                seen.push((row.into_inner(), outline.map(|(_, shape)| shape.stroke.width)));
+            }
+            assert_eq!(seen[0].0, seen[1].0, "a width changes no size");
+            assert!(seen[0].1.is_none() || seen[1].1 > seen[0].1, "{kind:?}, {tone:?}: {seen:?}");
+        }
+    }
 }
 
 /// A word with an explanation is a stop of the keyboard that assistive technology reads with the explanation, and says when it

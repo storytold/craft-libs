@@ -9,10 +9,11 @@ use crate::contract::{
 use crate::primitives::{Draw, FontsMeasure, HAlign, MarkKind, PaintShape, PlanText, SpanPaint, StrokePlace, StrokeWidth};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::motion::{Animate as _, spec};
-use crate::style::{ComponentStyle, Corners, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
+use crate::style::{ComponentStyle, Corners, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle, UiTokens};
 use craft_behavior::row_plan::MAX_PLAN_DEPTH;
 use craft_behavior::{
-    BlockExtent, CursorIcon, Metrics, NavShape, PartKey, PartRef, PlanBlock, PlanExtent, PlanMemo, Proposal, Roving, RowPlan, Sense, TextSpec,
+    BlockExtent, CursorIcon, Flow, Insets, Metrics, NavShape, PartKey, PartRef, PlanBlock, PlanExtent, PlanMemo, Proposal, Roving, RowPlan, Sense,
+    TextSpec,
 };
 use craft_keymap::Mods;
 use craft_theme::variant::Tone;
@@ -71,6 +72,9 @@ pub struct CardPaint {
     pub tone: Option<Tone>,
     /// It has no outline.
     pub is_bare: bool,
+    /// How wide its outline is; `None` for that of its surface. The outline lies inside the frame, over the inset of the
+    /// card, so that no width changes a size: with more than the inset it runs into what is in the card.
+    pub outline: Option<StrokeWidth>,
 }
 
 impl CardPaint {
@@ -107,6 +111,14 @@ impl CardPaint {
         self
     }
 
+    /// With an outline of `width`, where it has one: a card that asks something stands out by a wider one. A theme whose
+    /// surfaces have a bevel keeps that where the card has no tone.
+    #[must_use]
+    pub fn outline(mut self, width: StrokeWidth) -> Self {
+        self.outline = Some(width);
+        self
+    }
+
     /// Whether what is in it stands on a fill of its own.
     fn is_filled(&self) -> bool {
         matches!(self.kind, CardKind::Raised | CardKind::Sunken | CardKind::Accent)
@@ -133,13 +145,19 @@ impl PlanMark {
 }
 
 /// What is painted behind all of a [`PlanRow`]. None of it changes a height.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct RowBackdrop {
     /// A wash of this tone over the whole row.
     pub wash: Option<Tone>,
     /// A bar of this tone along the reading start.
     pub edge: Option<Tone>,
+    /// How far it stays from the sides of the row: from the gap that the plan leaves to the next row.
+    pub inset: Insets,
+    /// It has the corners of the style ([`PlanRowStyle::corners`]).
+    pub is_rounded: bool,
+    /// It fades in where the row gets it while it is on screen, and out where the row loses it.
+    pub is_eased: bool,
     /// What it means, for assistive technology.
     pub says: String,
 }
@@ -162,6 +180,28 @@ impl RowBackdrop {
     #[must_use]
     pub fn edge(mut self, tone: Tone) -> Self {
         self.edge = Some(tone);
+        self
+    }
+
+    /// Stays `inset` from the sides of the row.
+    #[must_use]
+    pub fn inset(mut self, inset: Insets) -> Self {
+        self.inset = inset;
+        self
+    }
+
+    /// Has round corners.
+    #[must_use]
+    pub fn rounded(mut self) -> Self {
+        self.is_rounded = true;
+        self
+    }
+
+    /// Fades in and out. A row that comes on screen with its backdrop has it at once, and where the person wants less motion
+    /// it comes and goes at once too.
+    #[must_use]
+    pub fn eased(mut self) -> Self {
+        self.is_eased = true;
         self
     }
 }
@@ -257,7 +297,7 @@ pub struct PlanRowStyle {
     pub quote_width: f32,
     /// How high the fade at a cut is ([`PlanRow::fades_cuts`]), up to half of what shows.
     pub fade: f32,
-    /// The corners of an accent card; the other kinds have those of their surface.
+    /// The corners of an accent card and of a round [`RowBackdrop`]; the other kinds of cards have those of their surface.
     pub corners: CornerRadius,
 }
 
@@ -306,6 +346,8 @@ pub struct PlanRow<'r> {
     /// What is painted behind the whole row, and what that means.
     #[prop(optional)]
     backdrop: Option<RowBackdrop>,
+    /// The backdrop that the row had and that fades out.
+    leaving: Option<RowBackdrop>,
     /// The row fades in when it shows for the first time: one that was just added. It has its place and its height at once.
     /// A list keeps it up until the row has left the view, or it would fade in again there
     /// ([`RichListState::fade_in`](super::RichListState::fade_in)).
@@ -353,6 +395,7 @@ impl<'r> PlanRow<'r> {
             press_selects_row: false,
             fades_cuts: false,
             backdrop: None,
+            leaving: None,
             appears: false,
             spans: None,
             cards: None,
@@ -786,6 +829,14 @@ impl Component for PlanRow<'_> {
         if self.appears && !std::mem::replace(&mut cx.memory::<Appeared>().0, true) {
             cx.jump(APPEARS, 0.0_f32);
         }
+        let eased = self.backdrop.as_ref().filter(|backdrop| backdrop.is_eased);
+        let had = cx.memory_at::<HadBackdrop>(BACKDROP);
+        match (eased, &self.backdrop) {
+            (Some(eased), _) if had.0.as_ref() != Some(eased) => had.0 = Some(eased.clone()),
+            (None, Some(_)) if had.0.is_some() => had.0 = None,
+            (None, None) => self.leaving = had.0.clone(),
+            _ => {}
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -824,6 +875,13 @@ const APPEARS: &str = "appears";
 #[derive(Clone, Copy, Debug, Default)]
 struct Appeared(bool);
 
+/// The name of the animation of an eased backdrop.
+const BACKDROP: &str = "backdrop";
+
+/// The eased backdrop that the row had last.
+#[derive(Clone, Debug, Default)]
+struct HadBackdrop(Option<RowBackdrop>);
+
 impl PlanRow<'_> {
     /// Whether a press on a text is one for the text.
     fn selects(&self) -> bool {
@@ -834,17 +892,26 @@ impl PlanRow<'_> {
     fn paint_backdrop(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>) -> StyleColor {
         let over = |under: StyleColor, fill: StyleColor| StyleColor(under.egui().blend(fill.egui()));
         let mut ground = over(ui.ground(), cx.resolve(&cx.style.surface.fill));
-        let Some(backdrop) = &self.backdrop else { return ground };
-        let rect = cx.rect;
-        let tone = |pick: fn(Tone, &Tokens) -> Rgba, tone: Tone| ui.with_style(cx.resolved.variant, |scope| scope.color(pick(tone, scope.tokens)));
+        // One kind of motion that is off where less of it is wanted.
+        let eased = cx.anim(BACKDROP, if self.backdrop.is_some() { 1.0_f32 } else { 0.0 }, spec::OPEN_RISE);
+        let Some(backdrop) = self.backdrop.as_ref().or(self.leaving.as_ref().filter(|_| eased > 0.0)) else { return ground };
+        let share = if backdrop.is_eased { eased } else { 1.0 };
+        let rect = Flow::new(cx.rect, cx.flow.is_rtl()).inset(backdrop.inset);
+        let corners = if backdrop.is_rounded { cx.style.corners } else { CornerRadius::ZERO };
+        let tone = |pick: fn(Tone, &Tokens) -> Rgba, tone: Tone| {
+            let full = ui.with_style(cx.resolved.variant, |scope| scope.color(pick(tone, scope.tokens)));
+            StyleColor(full.egui().gamma_multiply(share))
+        };
         // That a row is selected has to stay visible.
         if let Some(wash) = backdrop.wash.filter(|_| cx.resolved.selected != Some(true)) {
             let fill = tone(Tone::soft_fill, wash);
-            ui.draw().fill(&PaintShape::Rect(rect, CornerRadius::ZERO), fill);
+            ui.draw().fill(&PaintShape::Rect(rect, corners), fill);
             ground = over(ground, fill);
         }
         if let Some(edge) = backdrop.edge {
-            let line = start_line(rect, cx.style.quote_width, cx.flow.is_rtl());
+            // Between the round corners.
+            let side = rect.shrink2(Vec2::new(0.0, f32::from(corners.nw.max(corners.sw)).min(rect.height() / 2.0)));
+            let line = start_line(side, cx.style.quote_width, cx.flow.is_rtl());
             ui.draw().fill(&PaintShape::Rect(line, CornerRadius::ZERO), tone(Tone::ink, edge));
         }
         ground
@@ -990,17 +1057,31 @@ fn card_fill(scope: &StyleCx<'_>, style: &PlanRowStyle, card: &CardPaint) -> Sty
 
 fn paint_card(draw: &Draw<'_>, scope: &StyleCx<'_>, style: &PlanRowStyle, card: &CardPaint, rect: Rect, is_rtl: bool) {
     let shape = PaintShape::Rect(rect, style.corners);
-    let border = |tone: Tone| scope.color(tone.border(scope.tokens));
+    let outline = |tone: Tone| {
+        let color = scope.color(tone.border(scope.tokens));
+        draw.stroke_placed(&shape, StrokePlace::Inside, card.outline.unwrap_or(StrokeWidth::Thin), color);
+    };
+    let surface = |kind: SurfaceKind| {
+        let look = scope.surface(kind);
+        match (look.edge, card.outline) {
+            (SurfaceEdge::Border(stroke), Some(width)) => {
+                draw.surface_styled(rect, &SurfaceStyle { edge: SurfaceEdge::None, ..look });
+                let shape = PaintShape::Rect(rect, look.radius);
+                draw.stroke_placed(&shape, StrokePlace::Inside, width, StyleColor(stroke.color));
+            }
+            _ => draw.surface(rect, kind, Corners::All),
+        }
+    };
     match (card.kind, card.tone) {
         (CardKind::Plain, _) => {}
-        (CardKind::Raised, None) if !card.is_bare => draw.surface(rect, SurfaceKind::Raised, Corners::All),
-        (CardKind::Sunken, None) if !card.is_bare => draw.surface(rect, SurfaceKind::Sunken, Corners::All),
-        (CardKind::Outline, None) => draw.surface(rect, SurfaceKind::Frame, Corners::All),
-        (CardKind::Outline, Some(tone)) => draw.stroke_placed(&shape, StrokePlace::Inside, StrokeWidth::Thin, border(tone)),
+        (CardKind::Raised, None) if !card.is_bare => surface(SurfaceKind::Raised),
+        (CardKind::Sunken, None) if !card.is_bare => surface(SurfaceKind::Sunken),
+        (CardKind::Outline, None) => surface(SurfaceKind::Frame),
+        (CardKind::Outline, Some(tone)) => outline(tone),
         (CardKind::Raised | CardKind::Sunken | CardKind::Accent, tone) => {
             draw.fill(&shape, card_fill(scope, style, card));
             if let Some(tone) = tone.filter(|_| !card.is_bare) {
-                draw.stroke_placed(&shape, StrokePlace::Inside, StrokeWidth::Thin, border(tone));
+                outline(tone);
             }
         }
         (CardKind::Quote, tone) => {

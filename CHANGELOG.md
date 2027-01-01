@@ -124,6 +124,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
   without an outline. None of these changes a height or the `content_hash` of a plan.
+- `CardPaint::outline` gives a card a wider outline, inside its frame, so that its row keeps its height. A `RowBackdrop` can
+  stay off the gap under the row (`inset`), have round corners (`rounded`) and fade in and out (`eased`).
 - New blocks of a `RowPlan`: `Lead` puts something beside wrapped text, and `Code` shows lines that do not wrap, which
   scroll sideways by the wheel, a bar and the Left and Right keys. A `Clamp` has `is_open`, a chip can be as wide as its
   text (`FlowItem::labelled`), and a stretch of text has a type size of its own (`TextSpan::role`). `FlowItem` is made by
