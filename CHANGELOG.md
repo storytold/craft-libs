@@ -20,6 +20,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
   one had the width of the first.
 
+### craft-testkit: suites for every command, writer and scene of an app
+
+- New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file
+  and its scenes once (`App`, `WritesFiles`, `Paints`), and three suites take their rows from those lists, so a feature
+  that is added later is checked without a new test.
+- `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
+  with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
+  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
+  scene with its reported bounds, and a picture drawn in parts with the whole one.
+- `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
