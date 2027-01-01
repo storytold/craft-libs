@@ -3530,11 +3530,12 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn show_container<C: ShowContainer, R>(&mut self, popup: PopupHandle, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Option<Inner<C::Output, R>>`. Shows `container` as the layer of `popup`, through the container pipeline: its body step with the move band and grips, its `placement_changed` and its close.
 - `craft_ui::contract::overlay::Overlays`: `pub trait Overlays`. The `Cx` trait that registers popups.
   - `fn popup(&mut self, name: &'static str) -> PopupHandle`. Registers the popup `name` of this component for this pass and returns its handle.
-- `craft_ui::contract::overlay::Place`: `pub enum Place { Anchored { anchor: Anchor, side: Side, align: Align, flips_across: bool, offset: Option<egui::Vec2>, clear: Option<egui::Rect>, avoid: Option<egui::Rect>, covers: bool }, Float(FloatPlace) }`. Where an egui layer sits.
+- `craft_ui::contract::overlay::Place`: `pub enum Place { Anchored { anchor: Anchor, side: Side, align: Align, flips_across: bool, offset: Option<egui::Vec2>, clear: Option<egui::Rect>, avoid: Option<egui::Rect>, covers: bool, follows: bool }, Float(FloatPlace) }`. Where an egui layer sits.
   - `pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self`. An anchored place.
   - `pub const fn flipping_across(self) -> Self`. The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
   - `pub fn offset(mut self, by: egui::Vec2) -> Self`. The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero `by` too): it gives the offset a move leaves it at.
   - `pub fn covering_anchor(mut self) -> Self`. The place, below or above its anchor, sliding over the anchor when it fits on neither side; no change off `Anchored`.
+  - `pub fn following_anchor(mut self) -> Self`. The place of a layer whose anchor moves or changes while the layer stays open: it is on the preferred side whenever that side has room, also after it was on the other one.
   - `pub fn clear_of(mut self, rect: egui::Rect) -> Self`. The place keeping clear of `rect`; no change off `Anchored`.
   - `pub fn avoiding(mut self, rect: egui::Rect) -> Self`. The place standing off `rect`, at its anchor, where the layer would cover it; no change off `Anchored`.
 - `craft_ui::contract::overlay::PlacementChange`: `pub struct PlacementChange { pub rect: Rect, pub phase: GesturePhase, pub pointer: Option<Pos2>, pub kind: PlacementKind, pub resizes: bool, pub continued: bool }`. A move or resize of a layer the user made, or of the OS window a viewport mount shows in, reported to `Container::placement_changed`.

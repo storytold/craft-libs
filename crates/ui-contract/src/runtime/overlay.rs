@@ -387,6 +387,8 @@ pub(crate) struct Persist {
     /// The root frame and pass each shown layer first ran its body in, and for a layer of this window that shows in a
     /// popup window of its own, the pass it first asked for it in; gone with the layer's last entry.
     appeared: IdMap<(u64, u64)>,
+    /// The viewport and stack dialog that showed this window.
+    dialog_owner: Option<(ViewportId, Id)>,
     /// The roots whose asked raise ran in a pass where a floating window (re)appeared: egui raises every layer that
     /// shows again, and its area order keeps the old order among the layers raised in one pass, so the raise is asked
     /// again in the next pass. Also the roots raised in a pass that moved only its own raises up, past a carried one
@@ -1382,12 +1384,10 @@ pub fn hold_for_new_modal(ctx: &Context) {
     crate::runtime::pointer::cancel_press(ctx, craft_behavior::PressCancel::Host);
 }
 
-/// A dialog host removed `dialog`: the layers it showed for it (`stack_place`) in the running or the last pass end
-/// their shown life at once (`memory::end_shown`), as a container that shows nothing does, and forget the open state
-/// they kept for the session (`memory::open_slot`), so the next open of the dialog is a first pass and starts open: the
-/// close that ended the dialog wrote that state closed. The layers leave this pass's stack, so its end hook records no
-/// modal and no top layer for them, and their focus scopes close (`focus::end_scope`): the end hook of this pass moves
-/// the focus inside them back to the opener, and the next frame's keys go there.
+/// Ends the layers that `dialog` showed in this viewport in the current or previous pass and removes them from the
+/// current stack. Clears their shown memory, open state, and appearance records so a dialog that reuses their ids
+/// starts a new opening. Also clears appearance records in windows the dialog showed. The ended layers' focus scopes
+/// close so the end of the pass can return focus to their openers.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     end_stack_dialog_in(ctx, pass::current_viewport(ctx), dialog);
@@ -1402,12 +1402,31 @@ pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
     });
+    PerViewport::<Persist>::each_viewport(ctx, |window, persist| {
+        if window == viewport {
+            for id in &shown {
+                persist.appeared.remove(id);
+            }
+        }
+        if persist.dialog_owner == Some((viewport, dialog)) {
+            persist.appeared.clear();
+            persist.dialog_owner = None;
+        }
+    });
     crate::runtime::windows::clear_dialog_fallbacks(ctx, viewport, dialog);
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
         crate::runtime::focus::end_scope(ctx, viewport, id);
     }
+}
+
+/// Associates the child viewport's appearance records with the stack dialog that showed it.
+pub(crate) fn note_dialog_window(ctx: &Context, opener: ViewportId, window: ViewportId) {
+    let owner = running_dialog(ctx)
+        .map(|dialog| (opener, dialog))
+        .or_else(|| PerViewport::<Persist>::with_existing(ctx, opener, |persist| persist.dialog_owner).flatten());
+    with_persist(ctx, window, |persist| persist.dialog_owner = owner);
 }
 
 /// Records the layer shown in this pass, parent first: a layer is recorded once its body ran, after the layers opened

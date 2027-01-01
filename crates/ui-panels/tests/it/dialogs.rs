@@ -3153,6 +3153,84 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     assert_eq!(window_cancels.get(), 0, "the dialog takes the Escape that closes it");
 }
 
+/// Where a list that selects several rows stands in [`one_escape_closes_the_layer_over_a_list_that_selects_several_rows`].
+#[derive(Clone, Copy, Debug)]
+enum Around {
+    Popover { cancel: craft_behavior::CancelRule },
+    Modal,
+    Modeless { holds_edits: bool },
+    Window,
+}
+
+/// One Escape closes a popover, a modal dialog or a modeless dialog that holds its edits until OK while a list that
+/// selects several rows has the focus in it, and the selected row stays selected. In a popover with `ClearThenClose`,
+/// in another modeless dialog, and outside a layer, the first Escape empties the selection and closes nothing.
+#[trial]
+fn one_escape_closes_the_layer_over_a_list_that_selects_several_rows() {
+    use craft_behavior::{CancelRule, Selection, SelectionModel as _, keyed};
+    use craft_ui::contract::{CollectionEvent, SelectMode, ShowCollection as _};
+    use craft_ui::list::{List, ListRow};
+    const ROWS: [&str; 3] = ["Red", "Green", "Blue"];
+    let held = |selection: &Selection<usize>| (0..ROWS.len()).filter(|key| selection.contains(key)).collect::<Vec<_>>();
+    let cases: [(Around, bool, &[usize]); _] = [
+        (Around::Popover { cancel: CancelRule::Close }, false, &[1]),
+        (Around::Popover { cancel: CancelRule::ClearThenClose }, true, &[]),
+        (Around::Modal, false, &[1]),
+        (Around::Modeless { holds_edits: true }, false, &[1]),
+        (Around::Modeless { holds_edits: false }, true, &[]),
+        (Around::Window, true, &[]),
+    ];
+    for (around, stays_open, still_selected) in cases {
+        let open = Rc::new(Cell::new(true));
+        let selection = Rc::new(RefCell::new(Selection::<usize>::default()));
+        let (shown, kept) = (Rc::clone(&open), Rc::clone(&selection));
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = |ui: &mut Ui| {
+                let keys = [0_usize, 1, 2];
+                let source = keyed(&keys, |key: &usize| *key);
+                let given = kept.borrow().clone();
+                let list = List::new("Swatches").select(SelectMode::Multi).selection(Bind::given(given));
+                let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+                for event in out.events {
+                    if let CollectionEvent::Selection { change, .. } = event {
+                        kept.borrow_mut().apply(change);
+                    }
+                }
+            };
+            let mut now = shown.get();
+            match around {
+                Around::Popover { cancel } => {
+                    Popover::new("Colors", Bind::bound(&mut now))
+                        .at_point(Pos2::new(40.0, 40.0))
+                        .overlay(|mut overlay| {
+                            overlay.focus = overlay.focus.cancel(cancel);
+                            overlay
+                        })
+                        .show(ui, |ui, _| rows(ui));
+                }
+                Around::Modal => {
+                    Dialog::new("Colors").opened(Bind::bound(&mut now)).show(ui, |ui, _| rows(ui));
+                }
+                Around::Modeless { holds_edits } => {
+                    let cancel = FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel);
+                    let dialog = Dialog::new("Colors").opened(Bind::bound(&mut now)).buttons([cancel]).modeless();
+                    dialog.holds_edits(holds_edits).show(ui, |ui, _| rows(ui));
+                }
+                Around::Window => rows(ui),
+            }
+            shown.set(now);
+        });
+        fixture.room(vec2(600.0, 400.0)).settle();
+        let row = fixture.by_label(ROWS[1]).expect("the list shows its second row");
+        fixture.click(&row).settle();
+        assert_eq!(held(&selection.borrow()), [1], "{around:?}: a click selects the row");
+
+        fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(open.get(), stays_open, "{around:?}: whether the layer stays open");
+        assert_eq!(held(&selection.borrow()), still_selected, "{around:?}: the rows that stay selected");
+    }
+}
+
 /// What an Escape pressed while nothing has the focus does under a modeless dialog with a footer whose unfocused Escape
 /// is `escape`, in a window whose command bound to Escape reads the window's Escape before the dialog runs in the pass,
 /// as an app's own UI runs before its framework dialogs: whether the dialog is still open, and how often the command ran.
@@ -4707,6 +4785,86 @@ fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
     fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
     assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
     assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
+}
+
+/// A hosted dialog that replaces an open dialog starts with its body scrolled to the top.
+#[trial]
+fn a_replacement_dialog_starts_at_the_top_of_its_body() {
+    struct LongDialog;
+
+    impl StackDialog for LongDialog {
+        type Result = ();
+
+        fn id(&self) -> DialogId {
+            dialog_id("long-list")
+        }
+
+        fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+            let shown = Dialog::new("Long list").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+                for row in 0..80 {
+                    Text::new(format!("Row {row}")).show(ui);
+                }
+            });
+            shown.output.closed.map(|_| DialogResult::Cancel)
+        }
+    }
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(LongDialog);
+    fixture.window(vec2(500.0, 400.0)).settle();
+    let visible = |fixture: &Fixture, label: &str| fixture.by_label(label).is_some_and(|text| !fixture.tree().clipped(text.node));
+    assert!(visible(&fixture, "Row 0"), "the first dialog starts at the top");
+    fixture.key(egui::Key::End, Modifiers::NONE).settle();
+    assert!(visible(&fixture, "Row 79") && !visible(&fixture, "Row 0"), "the first dialog is scrolled to the bottom");
+
+    host.borrow_mut().open(LongDialog);
+    fixture.settle();
+    assert!(visible(&fixture, "Row 0") && !visible(&fixture, "Row 79"), "the replacement starts at the top");
+}
+
+/// A hosted dialog that replaces an open one of its type opens anew, in a layer of the host's window and in a window of
+/// its own: what its body resets as it opens is reset again, and only once while the dialog stays open.
+#[trial]
+fn a_replacement_dialog_opens_anew_in_a_layer_and_in_its_own_window() {
+    use craft_ui::runtime::overlay;
+
+    struct Watched(Rc<Cell<bool>>);
+
+    impl StackDialog for Watched {
+        type Result = ();
+
+        fn id(&self) -> DialogId {
+            dialog_id("watched")
+        }
+
+        fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+            let opening = &self.0;
+            let shown = Dialog::new("Watched").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+                if overlay::drawing_parent(ui.ctx()).is_some_and(|layer| overlay::opening(ui.ctx(), layer)) {
+                    opening.set(true);
+                }
+                Text::new("Row").show(ui);
+            });
+            shown.output.closed.map(|_| DialogResult::Cancel)
+        }
+    }
+
+    for own_window in [false, true] {
+        let windows = if own_window { dialog_windows() } else { craft_ui_test_kit::windows::Windows::new() };
+        let opening = Rc::new(Cell::new(false));
+        let mut host = DialogHost::new();
+        for turn in 1..=3 {
+            host.open(Watched(Rc::clone(&opening)));
+            for _ in 0..4 {
+                windows.frame(vec![], vec![], |ui| host.run(ui));
+            }
+            assert!(opening.take(), "dialog {turn} opens anew, in its own window: {own_window}");
+            let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            assert!(!opening.get(), "dialog {turn} stays open, in its own window: {own_window}");
+            assert_eq!(out.trees.iter().any(|(window, _)| *window != ViewportId::ROOT), own_window, "dialog {turn}");
+        }
+    }
 }
 
 /// An explicit window spec keeps the dialog's natural opening and minimum size, even without a preceding viewport request.

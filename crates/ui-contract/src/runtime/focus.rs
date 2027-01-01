@@ -2404,24 +2404,40 @@ pub(crate) fn escape_leaves_dialog_fields(ctx: &Context) -> bool {
     escaping_dialog(ctx, false).is_some_and(|policy| policy.escape_leaves_fields)
 }
 
-/// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal
-/// one ([`escape_closes_dialog`]).
-fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
+/// Whether an Escape that the focused stop leaves closes the layer around it: its innermost layer-like scope is a
+/// popover, a flyout or a menu on top that Escape closes, or the dialog that [`escape_closes_dialog`] finds. A
+/// collection there keeps its selection and leaves the Escape to the layer, so one Escape closes it.
+/// `CancelRule::ClearThenClose` lets the collection clear its selection first and leaves the layer to close on the next unclaimed Escape.
+pub(crate) fn escape_closes_layer(ctx: &Context) -> bool {
+    let closes_popup = |(id, policy): (Id, FocusPolicy)| {
+        matches!(policy.kind, craft_behavior::ScopeKind::Popup | craft_behavior::ScopeKind::Menu)
+            && policy.cancel == craft_behavior::CancelRule::Close
+            && crate::runtime::overlay::escape_reaches(ctx, id)
+    };
+    escape_closes_dialog(ctx) || innermost_layer_scope(ctx).is_some_and(closes_popup)
+}
+
+/// The innermost layer-like scope around the focused stop (groups and panes skipped), with its policy.
+fn innermost_layer_scope(ctx: &Context) -> Option<(Id, FocusPolicy)> {
     let rec = focused_rec(ctx)?;
-    let (id, policy) = with(ctx, |state| {
+    with(ctx, |state| {
         let mut at = rec.scope;
         while let Some(id) = at {
             let scope = state.scopes.get(&id).or_else(|| state.last_scopes.get(&id))?;
             match scope.policy.kind {
                 craft_behavior::ScopeKind::Group | craft_behavior::ScopeKind::Pane => at = scope.parent,
-                craft_behavior::ScopeKind::Dialog => {
-                    return (scope.policy.cancel == craft_behavior::CancelRule::Close).then_some((id, scope.policy));
-                }
-                _ => return None,
+                _ => return Some((id, scope.policy)),
             }
         }
         None
-    })?;
+    })
+}
+
+/// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal
+/// one ([`escape_closes_dialog`]).
+fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
+    let (id, policy) = innermost_layer_scope(ctx)
+        .filter(|(_, policy)| policy.kind == craft_behavior::ScopeKind::Dialog && policy.cancel == craft_behavior::CancelRule::Close)?;
     // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
     // the dialog's draft, not the app's edit.
     let on_top = crate::runtime::overlay::escape_reaches(ctx, id)

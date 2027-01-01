@@ -4,6 +4,44 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: one Escape closes the layer over a list that selects several rows
+
+- Escape in a list, a table or a tile grid that selects several items closes the popover, flyout, menu or modal dialog
+  around it, and the selection stays. A modeless dialog that holds its edits until OK (`Dialog::holds_edits`, as a
+  hosted form does) closes the same way. Before, that Escape only emptied the selection and left the layer open. In other
+  modeless dialogs, in a layer with `CancelRule::ClearThenClose`, and where no layer is open, Escape still empties the
+  selection.
+
+### craft-ui: Escape in a rename field gives the list the focus back
+
+- Where Escape leaves a text field (`RootEnv::escape_leaves_fields`), Escape in the rename field of a list, a table or a
+  tile grid now gives the focus back to the collection. Before, nothing had the focus after it, so F2 and the arrow keys
+  did not reach the collection until the next click.
+
+### craft-ui: a middle click on a tab's close button closes the tab
+
+- A middle click on the close button of a tab reports `CollectionEvent::MiddleClick`, as one on the rest of the tab does.
+  Before, it did nothing.
+
+### craft-ui: a task bar goes back to its side once that side has room
+
+- A `TaskBar` takes its side by the anchor of each pass. A bar that hung above an anchor with no room below it, such as an
+  artboard that fills the canvas, hangs under the next selection when there is room. Before, it stayed above every later
+  anchor until it closed. `Place::following_anchor` sets the same for other layers.
+
+### craft-color-ui: a Color Picker that opens again at once starts anew
+
+- A Color Picker whose dialog or popover opens again right after it closed has the focus in its hex field, and its
+  compare swatch holds the color of this opening. The same happens when a Color Picker dialog replaces one of the same
+  key. Before, the picker kept the state of the last opening, which could leave the hex field without focus and make
+  "Restore current color" give back the earlier color.
+
+### craft-ui: a dialog that replaces an open one opens anew
+
+- A dialog that replaces an open one of its type in a `DialogHost` counts as opened anew, also in a window of its own. Its
+  lists start on the row they open on, and the body of a dialog in the host's window starts at the top. Before, they kept
+  the state of the dialog that was replaced.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
