@@ -50,8 +50,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Small contours that lie next to each other share a sweep. Before, each had a sweep of its own first.
 - A sweep finds the place of a height on a curve in fewer steps, and looks for each such place once. Coordinates of
   results can change by rounding.
-- The outlines of 2,092 lines of a hatch (25,491 segments) are united in 0.29 s instead of 0.81 s, and those of a denser
-  hatch (19,590 segments) in 0.25 s instead of 1.12 s.
+- The outline of a hatch of 393 lines (2,093 contours with 25,491 segments) is united in 0.29 s instead of 0.81 s, and
+  that of a denser hatch of 776 lines (1,895 contours with 19,590 segments) in 0.25 s instead of 1.12 s.
 
 ### craft-ui: an app can underline its links only under the pointer
 

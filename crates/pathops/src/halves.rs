@@ -569,6 +569,8 @@ mod tests {
     fn small_neighbors_share_a_sweep() {
         let many = 500;
         let bp: BezPath = (0..many).map(|i| f64::from(i) * 0.1).flat_map(|at| Rect::new(at, at, at + 5.0, at + 5.0).to_path(0.1)).collect();
+        let pairs = pairs_within([&bp], MAX_SEGMENT_PAIRS).unwrap();
+        assert!(in_halves(&bp, pairs).is_some(), "the groups take more than half of the {pairs} pairs");
         SWEEPS.with(|n| n.set(0));
         let c = normalize_bez(&bp, FillRule::NonZero).unwrap();
         let sweeps = SWEEPS.with(std::cell::Cell::get);
