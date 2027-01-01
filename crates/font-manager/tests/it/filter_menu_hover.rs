@@ -137,3 +137,23 @@ fn a_recent_row_that_leaves_hands_its_preview_to_the_pointer() {
     assert_eq!(rows_of(&fx, "Served 01").len(), 1, "the family left the recent rows only");
     assert_handed_over(&mut fx, &seen);
 }
+
+/// A search lists no recent rows. The preview that the pointer proposed on a recent row goes to the result that stands
+/// under the pointer, also when the results show the recent family further down.
+#[trial]
+fn a_search_hands_the_preview_of_a_recent_row_to_the_result_under_the_pointer() {
+    let mut settings = FontPickerSettings::default();
+    settings.recent = ["Served 05", "Served 06"].map(str::to_owned).to_vec();
+    let (mut fx, seen) = rig(settings, FontFilters::default());
+    let (_, recent) = families(&fx).into_iter().find(|(name, _)| name == "Served 06").expect("the family's recent row");
+    let at = recent.center();
+    fx.frame(vec![moved(at)]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview.as_deref(), Some("Served 06"), "the family under the pointer previews");
+    fx.key(Key::A, Modifiers::COMMAND).type_text("served").settle();
+    let results = families(&fx);
+    assert_eq!(results.iter().filter(|(name, _)| name == "Served 06").count(), 1, "the results show the family once: {results:?}");
+    let (under, _) = results.iter().find(|(_, row)| row.contains(at)).expect("a result under the pointer");
+    assert_ne!(under, "Served 06", "another family stands under the pointer");
+    assert_eq!(seen.borrow().preview.as_ref(), Some(under), "the result under the pointer previews");
+}
