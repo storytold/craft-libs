@@ -18,7 +18,8 @@ pub enum WorkspaceCommands {
     /// Ask which saved workspace to delete.
     #[command(label = "Delete Workspace…")]
     Delete,
-    /// Refuse moves and closes until it is unlocked; resizing still works.
+    /// Refuse moves and closes until it is unlocked. Resizing still works, unless the dock holds the sizes too
+    /// ([`DockConfig::lock_holds_sizes`](crate::docking::DockConfig::lock_holds_sizes)).
     #[command(label = "Lock Workspace", kind = "toggle")]
     Lock,
     /// Save the live layout as the current workspace's layout.

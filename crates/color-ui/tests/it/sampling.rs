@@ -121,6 +121,46 @@ fn the_sampling_ring_stays_where_nothing_can_be_sampled() {
 }
 
 #[trial]
+fn the_sampling_ring_is_cut_at_the_scroll_bars_and_stays_centred_on_the_pointer() {
+    // Measured in the reference application: only the part of the ring inside the image area is drawn, and the ring is
+    // never moved to the edge (photocraft#28260). A view without scroll bars keeps the whole view.
+    fn grey(shape: &egui::Shape, clip: Rect, out: &mut Vec<(Rect, Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| grey(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|c| grey(&c.shape, clip.intersect(c.clip_rect), out)),
+            egui::Shape::Path(p) if p.fill == egui::Color32::from_gray(127) => out.push((shape.visual_bounding_rect(), clip)),
+            egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == egui::Color32::from_gray(127)) => out.push((m.calc_bounds(), clip)),
+            _ => {}
+        }
+    }
+    for bars in [true, false] {
+        let tool = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(Srgba::rgb(1.0, 0.0, 0.0))).scroll_bars(bars);
+        let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+        tool.fixture().room(vec2(800.0, 600.0));
+        tool.fixture().settle();
+        let view = tool.canvas().rect;
+        let at = view.max - vec2(30.0, 30.0);
+        tool.fixture().record_paint();
+        tool.press_at(at);
+        let mut paint = tool.fixture().take_paint().expect("the frames were recorded");
+        paint.textures_delta.clear();
+        let mut parts = Vec::new();
+        for clipped in &paint.shapes {
+            grey(&clipped.shape, clipped.clip_rect, &mut parts);
+        }
+        let whole = parts.iter().map(|(bounds, _)| *bounds).reduce(Rect::union).expect("the held button paints the ring");
+        let seen = parts.iter().map(|(bounds, clip)| bounds.intersect(*clip)).reduce(Rect::union).unwrap();
+        assert!((whole.center() - at).length() < 3.0, "centred on the pointer: {whole:?} vs {at:?}");
+        if bars {
+            assert!(seen.max.x < view.max.x && seen.max.y < view.max.y, "the scroll bars stay clear: {seen:?} in {view:?}");
+        } else {
+            assert!((seen.max - view.max).length() < 0.5, "no scroll bars: the ring reaches the view's corner: {seen:?} in {view:?}");
+        }
+        tool.release_at(at);
+    }
+}
+
+#[trial]
 fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     // A new point: nothing at the press, an Add at the release; off the canvas or on Escape, nothing.
     let mut tool = sampler_fixture(&[]);
@@ -128,7 +168,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     tool.press_at(at);
     assert!(events(&tool).is_empty(), "a press only starts the carry");
     tool.release_at(at);
-    assert_eq!(events(&tool), [SamplerEvent::add([100.0, 50.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::add([100.5, 50.5])]);
     let outside = doc_to_screen(&tool, [320.5, 50.5]);
     tool.press_at(at).release_at(outside);
     assert!(events(&tool).is_empty(), "released off the canvas places none");
@@ -142,7 +182,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     tool.press_at(on).release_at(on);
     assert!(events(&tool).is_empty(), "a click on the point's own pixel moves nothing");
     tool.press_at(near).release_at(near);
-    assert_eq!(events(&tool), [SamplerEvent::moved(0, [102.0, 50.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::moved(0, [102.5, 50.5])]);
     let outside = doc_to_screen(&tool, [320.5, 50.5]);
     tool.drag_from(on, outside - on);
     assert_eq!(events(&tool), [SamplerEvent::removed(0)], "a point dropped off the canvas is removed");
@@ -153,7 +193,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     assert_eq!(events(&tool), [SamplerEvent::removed(0)]);
     let empty = doc_to_screen(&tool, [200.5, 150.5]);
     tool.press_at(empty).release_at(empty);
-    assert_eq!(events(&tool), [SamplerEvent::add([200.0, 150.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::add([200.5, 150.5])]);
     tool.fixture().hold(Modifiers::NONE);
 
     // At the limit nothing is carried and one notice is set.
@@ -164,6 +204,19 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     assert!(events(&tool).is_empty(), "no point is placed at the limit");
     assert!(tool.tool_mut().take_error().is_some(), "the refused press sets a notice");
     assert!(tool.tool_mut().take_error().is_none(), "once");
+}
+
+#[trial]
+fn a_point_is_taken_from_its_pixels_centre_however_small_the_reach_is() {
+    // Zoomed in, the pointer's reach is less than a document pixel: it lies around the pixel's centre, the same to
+    // every side, and not around the pixel's top-left corner (photocraft#33272).
+    let mut samplers = ColorSamplers::new();
+    samplers.add([30.2, 20.9], [60, 40]).unwrap();
+    let reach = 0.25;
+    for off in [[0.0, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]] {
+        assert_eq!(samplers.hit([30.5 + off[0], 20.5 + off[1]], reach), Some(0), "{off:?} off the centre");
+    }
+    assert_eq!(samplers.hit([30.0, 20.0], reach), None, "the pixel's corner is out of reach");
 }
 
 /// A capture that has no answer until `ready` is set.

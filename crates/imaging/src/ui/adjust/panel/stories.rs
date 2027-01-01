@@ -22,3 +22,10 @@ fn adjustments_panel_subset(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ];
     AdjustmentsPanel::new("Add an adjustment").kinds(&SUBSET).show(ui).into()
 }
+
+/// A document that refuses two adjustments: their buttons are greyed in place, one with its reason.
+#[story(AdjustmentsPanel<'static>, covers = [], drive = Drive::Never, title = "Two adjustments not available")]
+fn adjustments_panel_disabled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let disabled = [(AdjustmentKind::ColorBalance, Some("not available in Grayscale mode".into())), (AdjustmentKind::Vibrance, None)];
+    AdjustmentsPanel::new("Add an adjustment").disabled(&disabled).show(ui).into()
+}

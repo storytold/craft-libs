@@ -54,7 +54,7 @@ rawvideo = []
 # Hap (Vidvox): decoder and encoder, with Snappy and chunked second stages.
 hap = ["dep:craft-snappy"]
 # Motion JPEG: a frame-level decoder and encoder over `craft-jpeg`.
-mjpeg = ["dep:craft-jpeg"]
+mjpeg = ["dep:craft-jpeg", "dep:craft-media"]
 # Apple ProRes (SMPTE RDD 36): decoder and encoder.
 prores = ["craft-media/bitstream"]
 # Bink video (Bink 1): decoder (`bink-decode`).

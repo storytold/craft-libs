@@ -360,8 +360,8 @@ impl<'a> EyedropperTool<'a> {
         self
     }
 
-    /// Whether the view shows a document window's scroll bars along its right and bottom edges, the theme's
-    /// `size.icon.md` thick (`CanvasScrollbars::document_chrome`): they lie outside the image area, so a drag over them
+    /// Whether the view shows a document window's scroll bars along its right and bottom edges
+    /// (`CanvasScrollbars::document_chrome`, `ToolContext::document_bar` thick): they lie outside the image area, so a drag over them
     /// scrolls ([`CanvasTool::drag`]). Default: no.
     #[must_use]
     pub fn scroll_bars(mut self, shown: bool) -> Self {
@@ -373,7 +373,7 @@ impl<'a> EyedropperTool<'a> {
     /// without a view or one too small to have an area.
     pub fn image_area(&self, cx: &ToolContext<'_>) -> Option<Rect> {
         let rect = cx.space()?.view.rect;
-        let inset = if self.bars { cx.icon_side() } else { 0.0 };
+        let inset = if self.bars { cx.document_bar() } else { 0.0 };
         let area = Rect::from_min_max(rect.min, rect.max - Vec2::splat(inset));
         area.is_positive().then_some(area)
     }
@@ -496,18 +496,23 @@ impl CanvasTool for EyedropperTool<'_> {
         false
     }
 
-    fn paint(&self, draw: &Draw<'_>, _: &ToolContext<'_>) {
+    /// The ring around the pointer, cut at the edge of the image area: the part over the scroll bars is not drawn, and
+    /// the ring is never moved to the edge.
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (true, Some(EyedropperRing { center, color: new })) = (self.options.show_ring, self.held) else { return };
+        let Some(area) = self.image_area(cx) else { return };
         let center = center - Vec2::splat(RING_OFFSET);
-        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (PI, TAU), new);
-        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (0.0, PI), self.foreground);
-        // Two unfeathered halves: the grey band's edges are hard, with no seam where the halves meet.
-        let half = |from: f32, to: f32| {
-            let mut outline = arc(center, RING_MID_RADIUS, from, to);
-            outline.extend(arc(center, RING_OUTER_RADIUS, from, to).into_iter().rev());
-            outline
-        };
-        draw.data_fill_tiled(&[half(0.0, PI), half(PI, TAU)], DataColor::new(RING_GREY));
+        draw.clipped(area, |draw| {
+            band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (PI, TAU), new);
+            band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (0.0, PI), self.foreground);
+            // Two unfeathered halves: the grey band's edges are hard, with no seam where the halves meet.
+            let half = |from: f32, to: f32| {
+                let mut outline = arc(center, RING_MID_RADIUS, from, to);
+                outline.extend(arc(center, RING_OUTER_RADIUS, from, to).into_iter().rev());
+                outline
+            };
+            draw.data_fill_tiled(&[half(0.0, PI), half(PI, TAU)], DataColor::new(RING_GREY));
+        });
     }
 
     /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box); the crosshair with

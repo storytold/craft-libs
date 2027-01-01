@@ -4,6 +4,7 @@
 use super::FileReference;
 use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
+use super::mobs::slots_by_id;
 use super::read::{DataKind, data_kind, package_umid};
 use super::store::{self, Obj};
 use crate::{Error, Result};
@@ -204,6 +205,8 @@ impl Mix {
 }
 struct Files<'a> {
     mobs: HashMap<[u8; 32], &'a Obj>,
+    /// The slots by id of each mob that a clip led to.
+    slots: HashMap<[u8; 32], HashMap<u32, &'a Obj>>,
     embedded: HashSet<[u8; 32]>,
     sources: Vec<FileSource>,
     indices: HashMap<FileReference, usize>,
@@ -229,7 +232,8 @@ impl<'a> Files<'a> {
                 return Err(bad("Cyclic or too deep source chain"));
             }
             let mob = *self.mobs.get(&id).ok_or_else(|| bad("Unresolved source mob"))?;
-            let slot = mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id)).ok_or_else(|| bad("Unresolved source slot"))?;
+            let slots = self.slots.entry(id).or_insert_with(|| slots_by_id(mob));
+            let slot = *slots.get(&slot_id).ok_or_else(|| bad("Unresolved source slot"))?;
             let er = rate(slot)?;
             offset = offset.plus(er.units(clip.i64(pid::START_TIME).ok_or_else(|| bad("Missing SourceClip start"))?)?)?;
             if mob.class == cls::SOURCE_MOB {
@@ -356,7 +360,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
     };
     let embedded = essence.into_keys().collect();
     let mut component_count = 0usize;
-    let mut files = Files { mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
+    let mut files = Files { mobs, slots: HashMap::new(), embedded, indices: HashMap::new(), sources: Vec::new() };
     let mut out = Turnover { name: comp.string(pid::MOB_NAME), timecode: None, sources: Vec::new(), tracks: Vec::new(), warnings: Vec::new() };
     let primary = primary_clock(comp.objs(pid::SLOTS).iter())?;
     for slot in comp.objs(pid::SLOTS) {
@@ -392,7 +396,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
             other => other,
         };
         let mut mix = Mix::default();
-        let seg = mix.dry(seg).map_err(&at)?;
+        let seg = mix.dry(seg).map_err(at)?;
         let items = components(seg);
         let mut lanes: [Vec<Cut>; 2] = Default::default();
         let mut width = None;
@@ -408,18 +412,18 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
                 if iter.peek().is_none() || data_kind(t) != DataKind::Sound {
                     return Err(at(bad("Invalid audio transition placement")));
                 }
-                mix.trims(t).map_err(&at)?
+                mix.trims(t).map_err(at)?
             } else {
                 (0, 0)
             };
-            let original = length(raw).map_err(&at)?;
+            let original = length(raw).map_err(at)?;
             let span = original
                 .checked_sub(head)
                 .and_then(|n| n.checked_sub(tail))
                 .filter(|n| *n >= 0)
                 .ok_or_else(|| at(bad("Dissolves exceed component")))?;
             let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
-            let item = mix.dry(raw).map_err(&at)?;
+            let item = mix.dry(raw).map_err(at)?;
             let clips = match item.class {
                 cls::FILLER => &[][..],
                 cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
@@ -457,7 +461,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
                     out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
                     continue;
                 }
-                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(&at)?;
+                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(at)?;
                 let offset = offset.plus(er.units(head)?)?;
                 if clips.len() == 2 && files.sources[source].channels != Some(1) {
                     return Err(at(bad("Expected mono channel input")));

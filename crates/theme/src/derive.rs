@@ -185,8 +185,8 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
         before_pass,
         anchors: anchors.report(),
         moves,
-        pairs_before: measure(&before_pass, &rules, high),
-        pairs: measure(&c, &rules, high),
+        pairs_before: measure(&before_pass, &rules, high, &held),
+        pairs: measure(&c, &rules, high, &held),
     };
     (c, steps)
 }
@@ -603,7 +603,8 @@ fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule]
             c.set(fg, c.get(other));
         }
     }
-    let s = Step { pass, bgs: rule.bgs, min: minimum(rule, high), done };
+    let bgs: Vec<Bg> = shown_bgs(rule, pinned).collect();
+    let s = Step { pass, bgs: &bgs, min: minimum(rule, high), done };
     // With correction enabled, a fill may move when text alone cannot reach `min`.
     let moves_fills = pass.correct_pins && !rule.on_solid;
     for round in 0..2 {
@@ -787,7 +788,7 @@ fn fix_on_solid(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves
         let (mut trial, mut m) = (*c, moves.clone());
         trial.set(fg, extreme);
         move_solids(&mut trial, s, fg, &mut m);
-        let fails = measure(&trial, s.done, s.pass.high).iter().filter(|m| !m.passes()).count();
+        let fails = measure(&trial, s.done, s.pass.high, s.pass.pinned).iter().filter(|m| !m.passes()).count();
         if best.as_ref().is_none_or(|(f, ..)| fails < *f) {
             best = Some((fails, trial, m));
         }
@@ -798,23 +799,59 @@ fn fix_on_solid(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves
     }
 }
 
-/// Every pair of `rules`, one per foreground and background token. Both halo backdrops report
-/// as one pair, with the lower ratio.
-fn measure(c: &ColorTokens, rules: &[PairRule], high: bool) -> Vec<ContrastCheck> {
+/// The backgrounds of `rule` a theme with these pins shows: all but the [bars](values::BARS) it does not set, whose colour
+/// the rule's chrome pair already measures.
+fn shown_bgs(rule: &PairRule, pinned: &BTreeSet<ColorToken>) -> impl Iterator<Item = Bg> {
+    rule.bgs.iter().copied().filter(|bg| !matches!(bg, Bg::Token(t) if values::BARS.contains(t) && !pinned.contains(t)))
+}
+
+/// Reports each visible foreground and background token pair once, in first occurrence order across `rules`.
+/// Repeated pairs, including the two halo backdrops, keep the lowest ratio and highest minimum.
+fn measure(c: &ColorTokens, rules: &[PairRule], high: bool, pinned: &BTreeSet<ColorToken>) -> Vec<ContrastCheck> {
     let mut out: Vec<ContrastCheck> = Vec::new();
+    let mut indices = BTreeMap::<_, usize>::new();
     for rule in rules {
         let minimum = minimum(rule, high);
         for &fg in rule.fgs {
-            let (f, start) = (c.get(fg), out.len());
-            for &bg in rule.bgs {
+            let f = c.get(fg);
+            for bg in shown_bgs(rule, pinned) {
                 let r = ratio(f, bg_color(c, bg));
                 let bg = bg_token(bg);
-                match out.iter_mut().skip(start).find(|m| m.bg == bg) {
-                    Some(m) => m.ratio = m.ratio.min(r),
-                    None => out.push(ContrastCheck { fg, bg, ratio: r, minimum }),
+                if let Some(&index) = indices.get(&(fg, bg)) {
+                    let check = &mut out[index];
+                    check.ratio = check.ratio.min(r);
+                    check.minimum = check.minimum.max(minimum);
+                } else {
+                    indices.insert((fg, bg), out.len());
+                    out.push(ContrastCheck { fg, bg, ratio: r, minimum });
                 }
             }
         }
     }
     out
+}
+
+#[test]
+fn measure_keeps_the_highest_minimum_and_lowest_ratio_per_pair() {
+    use ColorToken as T;
+
+    let mut colors = ColorTokens::splat(Rgba::BLACK);
+    colors.line.control_edge = Rgba::WHITE;
+    colors.overlay.stroke = Rgba::WHITE;
+    colors.overlay.halo = Rgba::BLACK.with_alpha(128);
+    let edge = PairRule { fgs: &[T::LineControlEdge], bgs: &[Bg::Token(T::SurfacePanel)], standard: 0.0, high: 3.0, on_solid: false };
+    let halo = PairRule { fgs: &[T::OverlayStroke], bgs: &[Bg::HaloOver(Rgba::BLACK), Bg::HaloOver(Rgba::WHITE)], ..edge };
+    let pairs = measure(&colors, &[edge, PairRule { high: 4.5, ..edge }, halo], true, &BTreeSet::new());
+    assert_eq!(
+        pairs,
+        [
+            ContrastCheck { fg: T::LineControlEdge, bg: T::SurfacePanel, ratio: contrast_ratio(Rgba::WHITE, Rgba::BLACK), minimum: 4.5 },
+            ContrastCheck {
+                fg: T::OverlayStroke,
+                bg: T::OverlayHalo,
+                ratio: contrast_ratio(Rgba::WHITE, over(colors.overlay.halo, Rgba::WHITE)),
+                minimum: 3.0,
+            },
+        ]
+    );
 }

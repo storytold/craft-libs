@@ -479,6 +479,9 @@ const BASELINE_PROBE: &str = "x";
 /// scaled by the ratio its ink crossed by can still cross by a pixel; the next step settles it.
 const FIT_STEPS: usize = 3;
 
+/// How far a sample may run past its room and still count as fitting, in points.
+const ROUNDING: f32 = 0.5;
+
 /// A sample laid out for its band: the layout and the baseline it sits on, below the band's top.
 pub(crate) struct SampleLine {
     /// The sample at the size it is drawn at.
@@ -496,12 +499,20 @@ pub(crate) struct Sample<'a> {
     pub(crate) coords: &'a [([u8; 4], f32)],
     pub(crate) points: f32,
     pub(crate) color: DataColor,
+    /// A sample wider than its room runs on to the cut edge and fades out there ([`FADE`]), instead of ending in an
+    /// ellipsis.
+    pub(crate) fades: bool,
 }
 
 impl<'a> Sample<'a> {
     /// `text` in `font` as it is registered, at `points` in `color`.
     pub(crate) fn new(text: &'a str, font: &'a FontRef, points: f32, color: DataColor) -> Self {
-        Sample { text, font, coords: &[], points, color }
+        Sample { text, font, coords: &[], points, color, fades: false }
+    }
+
+    /// The sample fading out at the edge it is cut at when `fades`.
+    pub(crate) fn fades(self, fades: bool) -> Self {
+        Sample { fades, ..self }
     }
 
     /// The sample drawn at the coordinates `coords` of its face.
@@ -511,36 +522,52 @@ impl<'a> Sample<'a> {
 }
 
 /// `sample` for a band `band` high, laid out by `layout` (a measure's or a painter's) and cut to `room` as
-/// [`sample_text`] cuts it. Every face sits on one baseline: that of the interface face's line at `points` centred in
+/// [`sample_text`] cuts it, or whole where the sample fades ([`Sample::fades`]). Every face sits on one baseline: that of the interface face's line at `points` centred in
 /// the band, as a control's line sets its texts. The sample is laid out at `points`, or, where its ink (what the
 /// layout draws, as `Galley::mesh_bounds` holds it) would cross the band's top or bottom from that baseline, at the
-/// largest size whose ink stays inside the band.
+/// largest size whose ink stays inside the band. It is cut only where it does not fit `room` at the size it is drawn at.
 pub(crate) fn sample_line(layout: impl Fn(&DocText<'_>) -> TextLayout, sample: Sample<'_>, band: f32, room: Option<f32>) -> SampleLine {
-    let Sample { text, font, coords, points, color } = sample;
+    let Sample { text, font, coords, points, color, fades } = sample;
     let probe = [DocRun::new(BASELINE_PROBE, FontRef::proportional(), points, color)];
     let line = layout(&DocText::new(&probe));
     let baseline = (band - line.size().y) / 2.0 + line.first_baseline;
-    let at = |size: f32| {
+    let at = |size: f32, room: Option<f32>| {
         let runs = [DocRun::new(text, font.clone(), size, color).coords(coords)];
-        layout(&sample_text(&runs, room))
+        layout(&if fades { DocText::new(&runs) } else { sample_text(&runs, room) })
     };
-    let mut size = points;
-    let mut laid = at(size);
-    for _ in 0..FIT_STEPS {
+    // The factor that brings a layout's ink inside the band; 1 where it is inside.
+    let shrink = |laid: &TextLayout| {
         let ink = laid.galley.mesh_bounds;
         if !ink.is_positive() {
-            break;
+            return 1.0;
         }
         let above = laid.first_baseline - ink.top();
         let below = ink.bottom() - laid.first_baseline;
         let fit = share(baseline, above).min(share(band - baseline, below));
-        if fit >= 1.0 || fit <= 0.0 {
-            break;
+        if fit > 0.0 { fit } else { 1.0 }
+    };
+    let fitted = |room: Option<f32>| {
+        let mut size = points;
+        let mut laid = at(size, room);
+        for _ in 0..FIT_STEPS {
+            let fit = shrink(&laid);
+            if fit >= 1.0 {
+                break;
+            }
+            size *= fit;
+            laid = at(size, room);
         }
-        size *= fit;
-        laid = at(size);
+        (laid, size)
+    };
+    let (whole, least) = fitted(None);
+    // A sample measured without a room is painted in a rect of its own width, which rounding can leave a hair short.
+    if fades || room.is_none_or(|room| whole.size().x <= room + ROUNDING) {
+        return SampleLine { layout: whole, baseline };
     }
-    SampleLine { layout: laid, baseline }
+    // One that is cut is sized by the ink of the part that shows. A smaller size shows more of it, which can reach
+    // further: at the whole text's size every part stays inside.
+    let (cut, _) = fitted(room);
+    SampleLine { layout: if shrink(&cut) < 1.0 { at(least, room) } else { cut }, baseline }
 }
 
 /// The share of `ink` that `room` holds, at most all of it.
@@ -557,16 +584,47 @@ pub(crate) fn sample_ink(painter: &ContentPainterCx<'_>, rect: Rect, on_white: b
     DataColor::new(Color32::from(Srgba::BLACK))
 }
 
-/// `sample` on one line in the band `rect` ([`sample_line`]), at the reading start of `rect`, clipped to `rect`. The
-/// sample keeps its own direction whatever the interface's.
+/// The stretch at the cut edge of a sample over which it fades out, in points.
+const FADE: f32 = 28.0;
+
+/// The strips of `rect` a sample that runs past its cut edge is painted in, with the opacity of each: the whole of it up
+/// to the last [`FADE`] points (at most half of `rect`), then strips about a point wide down to nothing at the edge. The
+/// strips are whole pixels wide and end on whole pixels at `pixels` to a point, so no two of them share a pixel. The cut
+/// edge is the left one for a right-to-left sample.
+fn faded_strips(rect: Rect, rtl: bool, pixels: f32) -> Vec<(Rect, f32)> {
+    let rect = Rect::from_x_y_ranges((rect.left() * pixels).round() / pixels..=(rect.right() * pixels).round() / pixels, rect.y_range());
+    let strip = pixels.round().max(1.0) / pixels;
+    let count = (FADE.min(rect.width() / 2.0) / strip).floor().max(0.0);
+    let fade = count * strip;
+    // `near` and `far` are distances from the reading start.
+    let slice = |near: f32, far: f32| {
+        let x = if rtl { (rect.right() - far)..=(rect.right() - near) } else { (rect.left() + near)..=(rect.left() + far) };
+        Rect::from_x_y_ranges(x, rect.y_range())
+    };
+    let whole = rect.width() - fade;
+    let strips = (0..count as usize).map(|at| {
+        let near = whole + strip * at as f32;
+        (slice(near, near + strip), 1.0 - (at + 1) as f32 / (count + 1.0))
+    });
+    std::iter::once((slice(0.0, whole), 1.0)).chain(strips).collect()
+}
+
+/// `sample` on one line in the band `rect` ([`sample_line`]), at the reading start of `rect`, clipped to `rect`. A
+/// sample that fades ([`Sample::fades`]) and does not fit runs on to the cut edge and fades out there. The sample keeps
+/// its own direction whatever the interface's.
 pub(crate) fn paint_sample(painter: &ContentPainterCx<'_>, rect: Rect, sample: Sample<'_>) {
     let line = sample_line(|doc| painter.layout(doc), sample, rect.height(), Some(rect.width()));
     let size = line.layout.size();
-    let x = match base_direction(sample.text) {
-        Some(Direction::Rtl) => rect.right() - size.x,
-        _ => rect.left(),
-    };
+    let rtl = base_direction(sample.text) == Some(Direction::Rtl);
+    let x = if rtl { rect.right() - size.x } else { rect.left() };
     let at = Pos2::new(x, rect.top() + line.baseline - line.layout.first_baseline);
-    let clip = rect.intersect(painter.painter.clip_rect());
-    painter.painter.with_clip_rect(clip).galley(at, line.layout.galley, Color32::PLACEHOLDER);
+    let strips = if sample.fades && size.x > rect.width() { faded_strips(rect, rtl, painter.painter.pixels_per_point()) } else { vec![(rect, 1.0)] };
+    for (strip, share) in strips {
+        let galley = Arc::clone(&line.layout.galley);
+        painter.faded(share, |painter| {
+            painter.clipped(strip, |painter| {
+                painter.painter.galley(at, galley, Color32::PLACEHOLDER);
+            });
+        });
+    }
 }

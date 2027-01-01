@@ -2,6 +2,7 @@
 //!
 //! Exit codes: 0 ok, 1 failed, 2 usage. Text by default, `--json` for pretty JSON on stdout;
 //! failures are `error: <code>: <detail>` on stderr.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod args;
 mod automation;

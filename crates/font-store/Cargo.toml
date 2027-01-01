@@ -19,6 +19,8 @@ brotli-decompressor = "5"
 craft-font-cmap = { workspace = true }
 craft-font-info = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The URL syntax `ureq` takes, for checking a source's address on every target.
+http = "1"
 # The public keys of the signed index records: SubjectPublicKeyInfo PEM and DER.
 pkcs8 = { version = "0.11", default-features = false, features = ["alloc", "pem"] }
 serde = { workspace = true }
@@ -49,6 +51,16 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 tar = { version = "0.4", default-features = false }
 # Blocking HTTPS with rustls and webpki roots: no async runtime, no OpenSSL.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+# The rename that never replaces (`security::rename_new`), for what goes back where it was.
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true }
+# The volume and file index of a file, which tell whether it is still the one an install put there.
+winapi-util = "0.1.11"
+
+# The same rename where a volume has no hard links.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 
 [dev-dependencies]
 write-fonts = { version = "0.54", features = ["read"] }

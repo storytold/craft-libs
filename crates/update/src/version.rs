@@ -119,17 +119,29 @@ const RELEASE_CHANNELS: [&str; 4] = ["alpha", "beta", "rc", "nightly"];
 /// Whether `v` is a build made from source rather than a published release: it has a pre-release
 /// label the suite never publishes (`0.17.0-integration.20261029.f5b3f123`, `0.18.0-dev`).
 pub fn is_local_build(v: &Version) -> bool {
-    let label = v.pre.as_str().split('.').next().unwrap_or_default();
-    !v.pre.is_empty() && !RELEASE_CHANNELS.iter().any(|channel| label.eq_ignore_ascii_case(channel))
+    !v.pre.is_empty() && !RELEASE_CHANNELS.iter().any(|channel| prerelease_label(v).eq_ignore_ascii_case(channel))
+}
+
+/// The first dot-separated part of the pre-release text (`rc` in `0.17.0-rc.2`), empty for a release.
+fn prerelease_label(v: &Version) -> &str {
+    v.pre.as_str().split('.').next().unwrap_or_default()
+}
+
+/// Whether `v` is a build made on the way to the release it names (`0.29.0-dev`, `0.29.0-dev.4`).
+fn is_development_build(v: &Version) -> bool {
+    prerelease_label(v).eq_ignore_ascii_case("dev")
 }
 
 /// Whether a copy running `running` should be offered `latest`. As [`is_newer`], except for a
-/// local build: semver puts `0.17.0-integration…` before `0.17.0`, but a build from `main` already
-/// holds 0.17.0's changes and more, so replacing it with 0.17.0 is a downgrade. A local build is
-/// only offered a strictly higher `X.Y.Z`.
+/// local build, which is offered a higher `X.Y.Z`. For its own `X.Y.Z` the label decides:
+/// - `0.29.0-dev` is made before 0.29.0, so it is offered the release 0.29.0, but no pre-release
+///   of it.
+/// - Any other label (`0.17.0-integration…`) is a build that already holds 0.17.0's changes and
+///   more, so replacing it with 0.17.0 is a downgrade and is not offered.
 pub fn offers_update(latest: &Version, running: &Version) -> bool {
     if is_local_build(running) {
-        return (latest.major, latest.minor, latest.patch) > (running.major, running.minor, running.patch);
+        let numbers = (latest.major, latest.minor, latest.patch).cmp(&(running.major, running.minor, running.patch));
+        return numbers.is_gt() || (numbers.is_eq() && is_stable(latest) && is_development_build(running));
     }
     is_newer(latest, running)
 }
@@ -165,8 +177,20 @@ pub(crate) mod tests {
         assert!(!offers_update(&v("0.17.0-rc.3"), &running));
         assert!(offers_update(&v("0.17.1"), &running));
         assert!(offers_update(&v("0.18.0"), &running));
-        assert!(offers_update(&v("1.0.0"), &v("0.18.0-dev")));
-        assert!(!offers_update(&v("0.18.0"), &v("0.18.0-DEV.4")));
+    }
+
+    #[trial]
+    fn a_development_build_is_offered_the_release_it_leads_to() {
+        for running in ["0.29.0-dev", "0.29.0-DEV.4", "0.29.0-dev+abc"].map(v) {
+            assert!(is_local_build(&running), "{running}");
+            for older in ["0.27.0", "0.28.0", "0.29.0-dev.9", "0.29.0-nightly.3", "0.29.0-rc.1"] {
+                assert!(!offers_update(&v(older), &running), "{older} for {running}");
+            }
+            for newer in ["0.29.0", "0.29.1", "0.30.0", "1.0.0"] {
+                assert!(offers_update(&v(newer), &running), "{newer} for {running}");
+            }
+        }
+        assert!(!offers_update(&v("0.29.0"), &v("0.29.0-devel")), "another label keeps the rule for builds that hold their release");
     }
 
     #[trial]

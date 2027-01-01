@@ -63,12 +63,18 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits, keep_orientation: bool) -> R
         // from the libheif default, even though both produce the same RGB strip centres.
         chroma: craft_heif::Chroma::Apple,
     };
-    let decoded = craft_heif::decode(bytes, &options).map_err(err)?;
+    let decoded = craft_heif::decode_ne_bytes(bytes, &options).map_err(err)?;
     // The decoder re-reads the container; trust its output's shape, not the probe's.
     let layout = if decoded.has_alpha { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     let sample = if decoded.bit_depth > 8 { SampleType::U16 } else { SampleType::U8 };
-    let image = Image::from_u16(decoded.width, decoded.height, layout, &decoded.data)?;
-    let mut img = if sample == SampleType::U16 { image } else { image.convert(layout, SampleType::U8) };
+    let image = Image::from_raw(decoded.width, decoded.height, layout, SampleType::U16, decoded.data)?;
+    let mut img = if sample == SampleType::U16 {
+        image
+    } else {
+        let narrow = image.try_convert(layout, SampleType::U8)?;
+        drop(image);
+        narrow
+    };
     img.icc = decoded.icc;
     let colour = decoded.colour;
     img.cicp = Some(Cicp { primaries: colour.primaries, transfer: colour.transfer, matrix: colour.matrix, full_range: colour.full_range });
@@ -113,6 +119,15 @@ mod tests {
         let r = crate::decode(b"\0\0\0\x18ftypmsf1\0\0\0\0msf1hevc");
         assert!(matches!(&r, Err(CodecError::Unsupported { format: Format::Heif, reason }) if reason.contains("sequence")), "{r:?}");
         assert!(matches!(crate::decode_as(F, b""), Err(CodecError::Malformed { .. } | CodecError::Unsupported { .. })));
+    }
+
+    /// A refused 8-bit copy of the decoded picture is an error, and does not abort.
+    #[cfg(all(feature = "corpus", feature = "heif"))]
+    #[test]
+    fn a_refused_allocation_is_an_error() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/heif/heic-rs/checker-64.heic");
+        let file = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}: run `cargo xtask corpus --all`"));
+        assert_eq!(crate::options::refusal::count(|| decode(&file, &Limits::default(), false)), 1);
     }
 
     /// Found by the `decode_heif` fuzz target: a malformed box makes heic-rs 0.1.1 slice out of range

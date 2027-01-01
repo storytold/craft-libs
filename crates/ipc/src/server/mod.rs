@@ -15,12 +15,14 @@
 //!   short slices and gives up when the flag is set. An `Assets` or `Activate` call runs on a helper
 //!   thread that the server detaches when it gives up, so a provider that never returns leaves one
 //!   idle thread behind and delays nothing. See [`Limits::provider_deadline`].
-//! - [`Frames`] calls run on the connection thread. The flag is checked before each request, but a
-//!   call that is already running is waited for. A `Frames` method that never returns blocks shutdown.
+//! - [`Frames`] and [`Pictures`] calls run on the connection thread. The flag is checked before each request, but a
+//!   call that is already running is waited for. A `Frames` or `Pictures` method that never returns
+//!   blocks shutdown.
 
 mod dispatch;
 mod events;
 mod listener;
+mod pictures;
 mod provider;
 mod tcp;
 
@@ -30,12 +32,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use craft_control_protocol::connections::Connections;
 use serde_json::Value;
 
 use crate::asset::{Described, Refreshed, Resolved};
 use crate::discovery::{Discovery, InstanceRecord, RuntimeDir};
 use crate::error::LinkError;
 use crate::moniker::Moniker;
+use crate::picture::Pictures;
 
 /// App request channel.
 ///
@@ -152,8 +156,9 @@ pub struct Limits {
     /// An authenticated control connection that sends nothing for this long is closed. A
     /// connection with an event subscription and a bulk connection are exempt.
     pub idle: Duration,
-    /// Connections that have not authenticated yet. At most `MAX_CONNECTIONS` minus this many
-    /// slots can be held by them.
+    /// Connections that may wait to authenticate, counted separately from authenticated ones.
+    /// Values above [`crate::wire::MAX_CONNECTIONS`] are treated as `MAX_CONNECTIONS`.
+    /// When this many wait, a new one closes the one that has waited longest. With 0 no connection is served.
     pub max_unauthenticated: usize,
     /// How long an `Assets` or `Activate` call may run before the caller gets a timeout reply and
     /// the server detaches the helper thread that runs it.
@@ -174,14 +179,14 @@ impl Default for Limits {
 
 pub(super) struct Hub {
     pub(super) limits: Limits,
-    pub(super) pending: AtomicUsize,
+    pub(super) connections: Connections,
     pub(super) record: InstanceRecord,
     pub(super) sink: Arc<dyn ControlSink>,
     pub(super) activate: Arc<dyn Activate>,
     pub(super) frames: Arc<dyn Frames>,
     pub(super) assets: Option<Arc<dyn Assets>>,
+    pub(in crate::server) pictures: Option<pictures::PictureDesk>,
     pub(super) stop: AtomicBool,
-    pub(super) open: AtomicUsize,
     /// Live `Assets` and `Activate` helper threads, stuck ones included. See `provider`.
     pub(super) providers: Arc<AtomicUsize>,
     pub(super) next_id: AtomicU64,
@@ -202,32 +207,41 @@ pub struct Server {
 }
 
 impl Server {
-    /// Bind, publish, then accept. Scan runs before the bind so a dead socket
+    /// Take the instance's lock, bind, publish, then accept. Scan runs before that so a dead socket
     /// from an earlier process is unlinked. A lock that is still held is left
     /// alone. The instance record keeps the local socket as its endpoint. When `tcp_port` is set the
     /// record also carries the bound port (`record.tcp_port()`), and the TCP listener requires the
     /// same `auth` token line as the socket.
     pub fn start(config: ServerConfig) -> Result<Self, LinkError> {
-        Self::start_inner(config, Extensions::default(), Limits::default())
+        Self::start_inner(config, Extensions::default(), Limits::default(), None)
     }
 
     /// Like [`Server::start`], plus the optional parts in [`Extensions`].
     pub fn start_with(config: ServerConfig, extensions: Extensions) -> Result<Self, LinkError> {
-        Self::start_inner(config, extensions, Limits::default())
+        Self::start_inner(config, extensions, Limits::default(), None)
     }
 
     /// Like [`Server::start_with`], with connection limits other than the defaults.
     pub fn start_with_limits(config: ServerConfig, extensions: Extensions, limits: Limits) -> Result<Self, LinkError> {
-        Self::start_inner(config, extensions, limits)
+        Self::start_inner(config, extensions, limits, None)
     }
 
-    fn start_inner(config: ServerConfig, extensions: Extensions, limits: Limits) -> Result<Self, LinkError> {
+    /// Like [`Server::start_with_limits`], for an app that takes pictures from its clients. The
+    /// server answers `picture.open` and `picture.close` and adds the `pictures` cap. A server that
+    /// starts without `pictures` forwards both methods to the [`ControlSink`].
+    pub fn start_with_pictures(config: ServerConfig, extensions: Extensions, limits: Limits, pictures: Arc<dyn Pictures>) -> Result<Self, LinkError> {
+        Self::start_inner(config, extensions, limits, Some(pictures))
+    }
+
+    fn start_inner(config: ServerConfig, extensions: Extensions, limits: Limits, pictures: Option<Arc<dyn Pictures>>) -> Result<Self, LinkError> {
         let runtime = match config.runtime {
             Some(dir) => dir,
             None => RuntimeDir::resolve()?,
         };
         let _existing = Discovery::scan(&runtime)?;
         let pid = std::process::id();
+        // Held before the bind, since a scan in another process deletes a socket whose lock nobody holds.
+        let claim = Discovery::claim(&runtime, &config.app, pid)?;
         #[cfg(unix)]
         let socket_path = runtime.socket_file(&config.app, pid);
         let listener = listener::bind(&runtime, &config.app, pid)?;
@@ -251,6 +265,9 @@ impl Server {
         let mut wanted = caps;
         if assets.is_some() {
             wanted.push("assets".to_string());
+        }
+        if pictures.is_some() {
+            wanted.push(crate::picture::PICTURES_CAP.to_string());
         }
         for cap in &wanted {
             if let Err(err) = record.add_cap(cap) {
@@ -286,7 +303,7 @@ impl Server {
         if let Some(port) = tcp_port {
             record.set_tcp_port(port);
         }
-        let discovery = match Discovery::publish(&runtime, record.clone()) {
+        let discovery = match claim.publish(record.clone()) {
             Ok(discovery) => discovery,
             Err(err) => {
                 drop(listener);
@@ -295,14 +312,14 @@ impl Server {
         };
         let hub = Arc::new(Hub {
             limits,
-            pending: AtomicUsize::new(0),
+            connections: Connections::new(crate::wire::MAX_CONNECTIONS, limits.max_unauthenticated.min(crate::wire::MAX_CONNECTIONS)),
             record: record.clone(),
             sink: config.sink,
             activate: config.activate,
             frames: config.frames,
             assets,
+            pictures: pictures.map(pictures::PictureDesk::new),
             stop: AtomicBool::new(false),
-            open: AtomicUsize::new(0),
             providers: Arc::new(AtomicUsize::new(0)),
             next_id: AtomicU64::new(1),
             tickets: Mutex::new(HashMap::new()),
@@ -338,7 +355,7 @@ impl Server {
     }
 
     /// Stop accept, join connection threads, and delete the instance record. A stuck `Assets` or
-    /// `Activate` call does not delay this. A running `Frames` call does.
+    /// `Activate` call does not delay this. A running `Frames` or `Pictures` call does.
     pub fn shutdown(mut self) -> Result<(), LinkError> {
         self.stop_threads();
         match self.discovery.take() {

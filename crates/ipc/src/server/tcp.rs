@@ -1,7 +1,8 @@
 //! Optional loopback TCP. Off unless [`crate::server::ServerConfig::tcp_port`] is set.
 //! It binds 127.0.0.1 only and runs the same token handshake, unauthenticated cap and
 //! deadlines as the local socket. The 16-connection cap is shared
-//! with the local listener. The instance record (0600) carries the port and the token.
+//! with the local listener. The instance record carries the port and the token. It is written with
+//! mode `0600` on Unix and with an access list of the user and SYSTEM only on Windows.
 
 use std::net::{TcpListener, TcpStream};
 

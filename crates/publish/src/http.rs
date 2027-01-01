@@ -1,5 +1,7 @@
 //! The HTTP requests an uploader makes, behind a trait so the protocol is tested without a network.
 
+use crate::PublishError;
+
 /// The response bodies an uploader reads are small JSON documents; anything larger is refused.
 pub const MAX_RESPONSE_BYTES: u64 = 1 << 20;
 
@@ -60,17 +62,36 @@ impl Response {
 }
 
 /// The request never got an HTTP answer (no connection, a dropped connection, a timeout).
-/// Uploaders treat it like a server error: wait, ask how much arrived, and go on.
+/// Uploaders treat it like a server error: wait, ask how much arrived, and go on. The one exception is
+/// `UreqTransport`'s refusal to send while the log records requests, which ends the step at once with
+/// [`PublishError::LogRecordsRequests`].
 /// A [`Transport`] outside this crate builds one with [`TransportError::new`].
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 #[non_exhaustive]
-pub struct TransportError(pub String);
+pub struct TransportError(pub String, bool);
 
 impl TransportError {
     /// The error `message` says what happened; it must not quote credentials.
     pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self(message.into(), false)
+    }
+
+    /// The request was not sent because the log records requests.
+    #[cfg(any(feature = "net", test))]
+    pub(crate) fn log_records_requests() -> Self {
+        Self(PublishError::LogRecordsRequests.to_string(), true)
+    }
+
+    /// Whether asking again gives the same error until the app changes its log.
+    pub(crate) fn is_final(&self) -> bool {
+        self.1
+    }
+}
+
+impl From<TransportError> for PublishError {
+    fn from(e: TransportError) -> Self {
+        if e.is_final() { Self::LogRecordsRequests } else { Self::Network(e.0) }
     }
 }
 
@@ -163,6 +184,12 @@ mod net {
 
     /// HTTPS over ureq with rustls and the ring crypto provider (the process's default provider,
     /// when the app installed one), and the operating system's certificate verifier.
+    ///
+    /// ureq writes whole requests and addresses to the log at trace level, and each request here
+    /// carries a token, a client secret or an upload session's address. While the log records
+    /// either, nothing is sent. The level can be raised while an answer is on its way, so an app's
+    /// logger must also keep ureq's targets below trace (`craft_http_log::level_for`; the log of
+    /// `craft-platform` does).
     pub struct UreqTransport {
         agent: ureq::Agent,
     }
@@ -208,6 +235,9 @@ mod net {
 
     impl UreqTransport {
         fn send_body(&self, request: &Request<'_>, body: impl ureq::AsSendBody) -> Result<Response, TransportError> {
+            if craft_http_log::records_bytes() || craft_http_log::records_addresses() {
+                return Err(TransportError::log_records_requests());
+            }
             let mut builder = match request.method {
                 Method::Post => self.agent.post(request.url),
                 Method::Put => self.agent.put(request.url),
@@ -219,7 +249,7 @@ mod net {
             // length-delimited rather than chunked.
             builder = builder.header("Content-Length", request.body.len().to_string());
             // Error texts may quote the URL, which for an upload session is a credential.
-            let fail = |e: ureq::Error| TransportError(scrub_url(&e.to_string(), request.url));
+            let fail = |e: ureq::Error| TransportError::new(scrub_url(&e.to_string(), request.url));
             let response = builder.send(body).map_err(fail)?;
             let status = response.status().as_u16();
             let headers = response.headers().iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();

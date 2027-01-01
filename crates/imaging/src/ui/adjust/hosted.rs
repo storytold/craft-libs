@@ -7,6 +7,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Sampler as _, Show as _};
 use craft_ui::dialog::{
     ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
+    whole_number,
 };
 use craft_ui::patterns::form_dialogs::{FormDialog, FormDialogWords};
 use craft_ui::runtime::env::{Env, Label};
@@ -547,8 +548,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                 self.picker = serde_json::from_value::<Option<TonePicker>>(value.clone()).map_err(|_| rejected(&value))?;
             }
             "channel" => {
-                let at = value.as_u64().and_then(|at| usize::try_from(at).ok());
-                self.channel = at.ok_or_else(|| rejected(&value))?;
+                self.channel = whole_number(&value).ok_or_else(|| rejected(&value))?;
             }
             "clipping" => {
                 let clip = clipping_from_json(&value).ok_or_else(|| rejected(&value))?;
@@ -557,6 +557,19 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             _ => {
                 set_serde_field(&mut self.value, field, value)?;
                 self.edited = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the value the ones before it left. A refusal puts back the value, whether it
+    /// was edited, and the Preview box, picker, channel and clipping display as they were before the first.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.value.clone(), self.edited, self.preview, self.picker, self.channel, self.clipping);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.value, self.edited, self.preview, self.picker, self.channel, self.clipping) = before;
+                return Err(refusal);
             }
         }
         Ok(())
