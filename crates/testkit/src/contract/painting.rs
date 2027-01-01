@@ -138,7 +138,11 @@ fn problems<P: Paints>(app: &P, name: &str) -> Vec<(&'static str, String)> {
     }
     let bounds = app.bounds(&scene);
     let Some([x0, y0, x1, y1]) = whole.painted() else {
-        return bounds.map(|b| (SCENE, format!("paints nothing, and the bounds are {}", told(b)))).into_iter().collect();
+        let found = match bounds {
+            Some(bounds) => Some((SCENE, format!("paints nothing, and the bounds are {}", told(bounds)))),
+            None => in_parts(app, &scene, &whole, None).map(|what| (PARTS, what)),
+        };
+        return found.into_iter().collect();
     };
     if x0 == 0 || y0 == 0 || x1 == whole.width || y1 == whole.height {
         return vec![(SCENE, format!("paints up to the edge of the picture of {canvas:?}"))];
@@ -151,7 +155,7 @@ fn problems<P: Paints>(app: &P, name: &str) -> Vec<(&'static str, String)> {
         None => found.push((INSIDE, format!("paints {} and reports no bounds", told(painted)))),
         Some(bounds) => found.extend(compared(painted, bounds, app.room(name), app.frame(name))),
     }
-    found.extend(in_parts(app, &scene, &whole, [x0, y0, x1, y1]).map(|what| (PARTS, what)));
+    found.extend(in_parts(app, &scene, &whole, Some([x0, y0, x1, y1])).map(|what| (PARTS, what)));
     found
 }
 
@@ -179,12 +183,15 @@ fn compared(painted: Area, bounds: Area, room: f64, frame: Option<Area>) -> Vec<
     found
 }
 
-/// Draws the picture in four parts that meet inside the paint (`painted`, in pixels) and tells where it differs from `whole`.
-fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: [usize; 4]) -> Option<String> {
+/// Draws the picture in four parts and tells where it differs from `whole`. The parts meet inside the paint (`painted`, in
+/// pixels), and in the middle of a picture without any.
+fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: Option<[usize; 4]>) -> Option<String> {
     let canvas = app.canvas();
-    let [x0, y0, x1, y1] = painted;
-    // Not in the middle, where the scene can be symmetrical.
-    let (cut_x, cut_y) = (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5);
+    let (cut_x, cut_y, area) = match painted {
+        // Not in the middle, where the scene can be symmetrical.
+        Some([x0, y0, x1, y1]) => (x0 + (x1 - x0) * 2 / 5, y0 + (y1 - y0) * 3 / 5, (x1 - x0) * (y1 - y0)),
+        None => (whole.width / 2, whole.height / 2, 0),
+    };
     let (mut different, mut first) = (0_usize, None);
     for (from_x, to_x) in [(0, cut_x), (cut_x, whole.width)] {
         for (from_y, to_y) in [(0, cut_y), (cut_y, whole.height)] {
@@ -203,8 +210,7 @@ fn in_parts<P: Paints>(app: &P, scene: &P::Scene, whole: &Picture, painted: [usi
             }
         }
     }
-    let area = to_f64((x1 - x0) * (y1 - y0));
-    let (x, y, pair) = first.filter(|_| to_f64(different) > 4.0 + area * DIFFERENT)?;
+    let (x, y, pair) = first.filter(|_| to_f64(different) > 4.0 + to_f64(area) * DIFFERENT)?;
     Some(format!("{different} pixels differ, the first at column {x}, row {y}: {pair}, with the parts meeting at column {cut_x}, row {cut_y}"))
 }
 

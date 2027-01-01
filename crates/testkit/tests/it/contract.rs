@@ -59,6 +59,10 @@ enum Fault {
     LargeClip,
     PartsDiffer,
     PaintsNothing,
+    /// Hidden art, which paints nothing and has no bounds. No fault.
+    Hidden,
+    /// Hidden art that a part of the picture shows.
+    HiddenOnlyInTheWhole,
 }
 
 /// A document of sizes, with a command that sets them all.
@@ -438,6 +442,7 @@ impl Paints for Small {
 
     fn bounds(&self, (): &()) -> Option<Area> {
         let past = match self.0 {
+            Fault::Hidden | Fault::HiddenOnlyInTheWhole => return None,
             Fault::PaintOutside => -3.0,
             Fault::LargeBounds | Fault::LargeClip => 9.0,
             _ => 1.0,
@@ -448,8 +453,10 @@ impl Paints for Small {
     fn paint(&self, (): &(), area: Area) -> Picture {
         let side = |from: f64, to: f64| (from as i32..to as i32).collect::<Vec<_>>();
         let (columns, rows) = (side(area.x0, area.x1), side(area.y0, area.y1));
-        let shade = if self.0 == Fault::PartsDiffer && columns.len() < 60 { 100 } else { 200 };
-        let paints = |x: i32, y: i32| self.0 != Fault::PaintsNothing && (0..20).contains(&x) && (0..20).contains(&y);
+        let whole = columns.len() == 60;
+        let shade = if self.0 == Fault::PartsDiffer && !whole { 100 } else { 200 };
+        let blank = matches!(self.0, Fault::PaintsNothing | Fault::Hidden) || (self.0 == Fault::HiddenOnlyInTheWhole && whole);
+        let paints = |x: i32, y: i32| !blank && (0..20).contains(&x) && (0..20).contains(&y);
         let pixel = |x, y| if paints(x, y) { [shade, 0, 0, 255] } else { [0; 4] };
         let rgba = rows.iter().flat_map(|y| columns.iter().flat_map(move |x| pixel(*x, *y))).collect();
         Picture { width: columns.len(), height: rows.len(), rgba }
@@ -466,18 +473,23 @@ impl Paints for Small {
 
 #[test]
 fn a_sound_app_breaks_no_rule_on_painting() {
-    for sound in [Fault::None, Fault::LargeClip] {
+    for sound in [Fault::None, Fault::LargeClip, Fault::Hidden] {
         let report = painting::check(&Small(sound), Part::WHOLE);
-        assert_eq!(report.problems(&[]), Vec::<String>::new());
+        assert_eq!(report.problems(&[]), Vec::<String>::new(), "{sound:?}");
         assert_eq!(report.calls, 1);
     }
 }
 
 #[test]
 fn each_fault_of_a_scene_breaks_its_rule() {
-    for (fault, rule) in [(Fault::PaintOutside, INSIDE), (Fault::LargeBounds, TIGHT), (Fault::PartsDiffer, PARTS), (Fault::PaintsNothing, SCENE)] {
-        assert_eq!(rules(&painting::check(&Small(fault), Part::WHOLE)), [rule], "{fault:?}");
-    }
+    let faults = [
+        (Fault::PaintOutside, INSIDE),
+        (Fault::LargeBounds, TIGHT),
+        (Fault::PartsDiffer, PARTS),
+        (Fault::HiddenOnlyInTheWhole, PARTS),
+        (Fault::PaintsNothing, SCENE),
+    ];
+    assert_eq!(missed(&faults, painting::check), Vec::<String>::new());
 }
 
 #[test]
