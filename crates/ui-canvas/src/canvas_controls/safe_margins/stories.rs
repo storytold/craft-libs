@@ -25,6 +25,9 @@ fn on_margins(ui: &mut Ui, margins: SafeMargins<'_>) -> StoryOutput {
         if margins.cross {
             control = control.cross();
         }
+        if margins.edge_marks {
+            control = control.edge_marks();
+        }
         control.show_at(ui, at)
     })
 }
@@ -37,6 +40,11 @@ fn safe_margins_default(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(SafeMargins<'static>, covers = [Default], drive = Drive::Never)]
 fn safe_margins_with_cross(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     on_margins(ui, SafeMargins::new("Safe margins").cross())
+}
+
+#[story(SafeMargins<'static>, covers = [Default], drive = Drive::Never)]
+fn safe_margins_with_edge_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    on_margins(ui, SafeMargins::new("Safe margins").edge_marks())
 }
 
 #[story(SafeMargins<'static>, covers = [Default], drive = Drive::Never)]

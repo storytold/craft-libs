@@ -8,7 +8,7 @@ use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props a
 use crate::primitives::{PaintShape, StrokeColor, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
-use craft_behavior::kurbo::Rect;
+use craft_behavior::kurbo::{Line, Point, Rect};
 use craft_behavior::{Input, Metrics};
 use egui::Response;
 
@@ -42,6 +42,10 @@ pub struct SafeMargins<'a> {
     /// Whether a cross marks the document's centre.
     #[prop(flag)]
     cross: bool,
+    /// Whether a short mark stands at the middle of each side, across the zones, so the centre lines can be found
+    /// without a cross over the picture.
+    #[prop(flag)]
+    edge_marks: bool,
     /// The line colour; the overlay line colour by default.
     #[prop]
     color: Option<DataColor>,
@@ -50,7 +54,29 @@ pub struct SafeMargins<'a> {
 impl SafeMargins<'_> {
     /// Safe margins named `label`, at the default zones (0.9 and 0.8).
     pub fn new(label: impl Into<Label>) -> Self {
-        SafeMargins { common: Common::new(), zones: DEFAULT_ZONES, cross: false, color: None }.label(label)
+        SafeMargins { common: Common::new(), zones: DEFAULT_ZONES, cross: false, edge_marks: false, color: None }.label(label)
+    }
+
+    /// The edge marks over `document`, in its coordinates: at the middle of each side, one line from a little outside
+    /// the outermost zone to a little inside the innermost, a quarter of the gap between them past each (with one
+    /// zone, a fiftieth of the document's shorter side). None without a zone to mark.
+    pub fn edge_mark_lines(&self, document: Rect) -> Vec<Line> {
+        let zones: Vec<f64> = self.zones.iter().copied().filter(|z| *z > 0.0 && *z <= 1.0).collect();
+        let (Some(outer), Some(inner)) = (zones.iter().copied().reduce(f64::max), zones.iter().copied().reduce(f64::min)) else {
+            return Vec::new();
+        };
+        let (w, h) = (document.width(), document.height());
+        let centre = document.center();
+        let past = if outer > inner { (outer - inner) / 4.0 } else { 0.02 * w.min(h) / w.max(h) };
+        // From `a` to `b` of the way out from the centre, as fractions of the half-size.
+        let (a, b) = ((inner - past).max(0.0), (outer + past).min(1.0));
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        vec![
+            Line::new(Point::new(centre.x, centre.y - hy * a), Point::new(centre.x, centre.y - hy * b)),
+            Line::new(Point::new(centre.x, centre.y + hy * a), Point::new(centre.x, centre.y + hy * b)),
+            Line::new(Point::new(centre.x - hx * a, centre.y), Point::new(centre.x - hx * b, centre.y)),
+            Line::new(Point::new(centre.x + hx * a, centre.y), Point::new(centre.x + hx * b, centre.y)),
+        ]
     }
 }
 
@@ -86,6 +112,12 @@ impl Component for SafeMargins<'_> {
             let y = document.height() * (1.0 - zone) / 2.0;
             let rect = Rect::new(document.x0 + x, document.y0 + y, document.x1 - x, document.y1 - y);
             draw.stroke(&PaintShape::Polygon(space.view.quad(rect).to_vec()), StrokeWidth::Hairline, color);
+        }
+        if self.edge_marks {
+            for line in self.edge_mark_lines(document) {
+                let path = vec![space.view.to_screen(line.p0), space.view.to_screen(line.p1)];
+                draw.stroke(&PaintShape::Path(path), StrokeWidth::Hairline, color);
+            }
         }
         if self.cross {
             let center = space.view.to_screen(document.center());
