@@ -487,6 +487,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)
             && !self.placed().rows().is_empty()
+            && !focus::escape_closes_layer(&cx.core.ctx)
             && cx.core.intents.take(Intent::Cancel)
         {
             self.change(craft_behavior::SelectionChange::Clear);
@@ -1189,6 +1190,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             events: std::mem::take(&mut self.events),
             shown: std::mem::take(&mut self.shown),
             activation_clicks: self.activation_clicks,
+            pressed: self.row_press.take(),
+            picked_by: self.row_pick.take(),
             pending_drop: self.drags.pending.clone(),
             hovered: self.hovered.take(),
             menu: self.drags.menu.clone().filter(|request| self.index_of(&request.key).is_some()),
@@ -2051,16 +2054,19 @@ fn rename_input(
         .rev()
         .find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) && !left_over(event))
         .cloned();
+    // A field that Escape leaves (`RootEnv::escape_leaves_fields`) has taken the Escape and given up the focus by now.
+    let focused_still = focus::is_focused(ctx, id);
     if end.is_some() {
-        *refocus = focus::is_focused(ctx, id);
+        *refocus = editor.escaped || focused_still;
     }
     keys::hold_escape(ctx, id);
-    let escaped = editor.events.is_empty() && focus::is_focused(ctx, id) && {
+    let left_by_field = || {
         let mut intents = keys::intents_of(ctx, Some(id), rtl);
         let left = intents.take(Intent::Cancel);
         keys::settle(ctx, Some(id), &intents);
         left
     };
+    let escaped = editor.events.is_empty() && (editor.escaped || (focused_still && left_by_field()));
     (end, escaped)
 }
 

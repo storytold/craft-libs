@@ -363,6 +363,114 @@ fn a_dialog_reopened_keeps_only_web_colors_and_recalls_the_values_kept_on_ok() {
     assert_eq!(edited(&dialogs), Some(values), "Reset returns the typed values");
 }
 
+/// A dialog that is opened again in the frame after the press of Escape that closed it has the focus in its hex field,
+/// as the first opening had. Escape closes each of them.
+#[trial]
+fn a_dialog_opened_again_at_once_has_the_focus_in_its_hex_field() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0)).settle();
+    for (turn, color) in [SWATCH_RED, SWATCH_BLUE, SWATCH_RED].into_iter().enumerate() {
+        dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", color));
+        fixture.frame(vec![key_release(Key::Escape, Modifiers::NONE)]).idle(6);
+        let field = fixture.by_label("Hex color").expect("the dialog shows its hex field");
+        assert_eq!(fixture.tree().focused_key(), field.node, "opening {turn}: the hex field has the focus");
+        fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
+        assert!(matches!(answer, Some(DialogResult::Cancel)), "opening {turn}: Escape closes the dialog");
+    }
+}
+
+/// On its Color Swatches view the picker has nothing in focus, and the eyedropper on the canvas under it takes every
+/// Escape that it is offered. One Escape closes the picker.
+#[trial]
+fn one_escape_closes_a_picker_on_its_swatches_over_an_eyedropper() {
+    use craft_behavior::{CanvasView, kurbo};
+    use craft_color_ui::ui::DropperTool;
+    use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let dropper = Rc::new(RefCell::new(DropperTool::new(|_| None)));
+    let (shown, hosted) = (Rc::clone(&dialogs), Rc::clone(&dropper));
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), kurbo::Point::new(300.0, 200.0), 1.0);
+        let _ = Canvas::new("Document").document(kurbo::Size::new(600.0, 400.0)).view(view).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *hosted.borrow_mut());
+            }
+        });
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(vec2(900.0, 700.0));
+    let libraries = vec![PickerLibrary::new("Basic", vec![(Label::from("Brick"), SWATCH_RED)])];
+    let request = craft_ui::runtime::requests::ColorRequest::new("fill", SWATCH_RED).on_swatches();
+    dialogs.borrow_mut().open(ColorPickerDialog::from_request(request).swatch_view(PickerSwatches::new(libraries, "No swatches")));
+    fixture.settle();
+    assert!(fixture.by_label("Brick").is_some(), "precondition: the picker shows its swatches");
+    assert_eq!(fixture.focused(), None, "precondition: nothing has the focus");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
+    assert!(matches!(answer, Some(DialogResult::Cancel)), "one Escape closes the picker");
+    assert!(!dropper.borrow_mut().cancelled(), "the eyedropper gets no Escape");
+}
+
+/// A replacement picker shows its new color and gives its hex field the focus.
+#[trial]
+fn a_replacement_color_picker_dialog_focuses_its_hex_field() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", SWATCH_RED).web_colors_remembered(false));
+    fixture.room(vec2(900.0, 700.0)).settle();
+
+    let red = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Red"))
+        .expect("the picker shows a Red field");
+    fixture.click(&red).settle();
+    assert_eq!(fixture.tree().focused_key(), red.node, "the Red field has the focus before replacement");
+
+    let replacement = Srgba::from_hex("#123456").expect("a valid replacement color");
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", replacement).web_colors_remembered(false));
+    fixture.settle();
+    let field = fixture.by_label("Hex color").expect("the replacement shows its hex field");
+    assert_eq!(fixture.tree().focused_key(), field.node, "the replacement gives the hex field the focus");
+    assert_eq!(fixture.tree().value_of(field.node).map(|value| value.trim_start_matches('#')), Some("123456"));
+}
+
+/// A picker in a popover that closes and, after one pass without it, opens again on another color compares with that
+/// color: the current half of its swatch gives back the color of this opening and not of the one before.
+#[trial]
+fn a_popover_opened_again_at_once_gives_back_the_color_it_opened_on() {
+    use craft_ui::popover::Popover;
+    use std::cell::Cell;
+    let open = Rc::new(Cell::new(true));
+    let value = Rc::new(RefCell::new(PickedColor::rgb(SWATCH_RED)));
+    let (shown, held) = (Rc::clone(&open), Rc::clone(&value));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let _ = Popover::new("Fill", Bind::bound(&mut now)).at_point(egui::pos2(20.0, 20.0)).show(ui, |ui, _| {
+            let _ = ColorPicker::new("Fill", Bind::bound(&mut *held.borrow_mut())).layout(ColorPickerLayout::Full).show(ui);
+        });
+        shown.set(now);
+    });
+    fixture.room(vec2(900.0, 700.0)).settle();
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert!(!open.get(), "Escape closes the popover");
+
+    *value.borrow_mut() = PickedColor::rgb(SWATCH_BLUE);
+    open.set(true);
+    fixture.settle();
+    type_into(&mut fixture, "Hex color", "00ff00");
+    assert_eq!(value.borrow().color.to_hex(), "#00ff00", "the typed color is set");
+    let current = fixture.by_label("Restore current color").expect("the compare swatch's current half");
+    fixture.click(&current).settle();
+    assert_eq!(value.borrow().color, SWATCH_BLUE, "the current half holds the color the popover opened on");
+}
+
 /// A working RGB twice as wide as sRGB: 255 is sRGB's half.
 struct WideRgb;
 
