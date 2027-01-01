@@ -10,10 +10,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   picture whose soft mask, mask, colour key or alpha is dropped so it draws opaque, in page content, inline images, forms,
   patterns, Type 3 glyphs and annotation appearances, and again when the picture comes from the decoded-image cache. Before,
   these were drawn or left out without a warning.
-- A form or annotation appearance with no `/BBox`, and forms or tiling patterns nested past the limits, set
-  `Diagnostics::content_truncated`.
-- Hidden optional content, images off the view, images of no area, `/SMask /None` and hidden annotations stay silent, and
-  what is drawn does not change.
+- A form or annotation appearance with no `/BBox` and something to paint, forms or tiling patterns nested past the limits that
+  would have been seen, and a `Do` that names a missing object, a missing name or an object with no `/Subtype` set
+  `Diagnostics::content_truncated`. A reader that treats that flag as a failed read (a redaction, say) sees it in those cases too.
+- Hidden optional content, images off the view, images of no area, `/SMask /None` and `/SMask null`, an appearance with an
+  empty content stream, a form the nesting limit reaches while it is hidden or clipped away, a form that draws itself and
+  hidden annotations stay silent, and what is drawn does not change.
 
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
