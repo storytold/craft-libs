@@ -49,6 +49,14 @@ sys.exit(int(os.environ.get("STATUS", "0")))
 """
 RAN = "cargo nextest run"
 FONTS = "SKIPPED: craft-fonts faces unavailable (build with CRAFT_FONTS_DIR)"
+# What an Ubuntu package provides for the tests: the variable with which a test that misses it fails, and the jobs that run
+# such tests.
+EVERY_CRATE = {"full-validation native", "library-stage group", "nightly full", "pr-tests test", "workspace native"}
+PROGRAMS = {
+    "qpdf": ("CRAFT_PDF_ORACLES_REQUIRED", {*EVERY_CRATE, "full-validation pdf-contracts"}),
+    "mesa-vulkan-drivers": ("CRAFT_REQUIRE_FILTER_GPU", EVERY_CRATE),
+    "ffmpeg": ("CRAFT_MEDIA_REQUIRE_ORACLES", {"audio test", "media test", "video test"}),
+}
 
 
 def case(name, out="", err="", inside="", binary="craft-a::it"):
@@ -273,6 +281,30 @@ class Repository(unittest.TestCase):
         self.assertTrue(any(found.values()))
         # pr-tests.yml builds with the same command first, without the script. scripts/test-pr-tests.py runs that step.
         self.assertEqual([place for place, through in found.items() if not through and not place.startswith("pr-tests.yml:")], [])
+
+    def test_a_job_that_installs_a_program_for_its_tests_requires_it(self):
+        """Without the variable a test that misses the program passes. Without the package every such test fails."""
+        reader, found = load("test-workflow-limits"), {package: set() for package in PROGRAMS}
+        for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+            for _, lines, shared in reader.jobs(path.read_text(encoding="utf-8")):
+                if shared in reader.SEEDS.RUNS_NONE:
+                    continue
+                job = f"{path.stem} {lines[0].strip(' :')}"
+                # A text in quotes has `\n` between its lines.
+                text = "\n".join(line for line in lines if not line.lstrip().startswith("#")).replace("\\n", "\n")
+                installed = " ".join(re.findall(r"^ *packages: (.*)", text, re.M)).split()
+                # `linux-env` is for every step of the job, and the `env` of a step for the tests that this step runs.
+                steps = [step for step in re.split(r"^      - ", text, flags=re.M)
+                         if "linux-env:" in step or re.search(r"\bcargo (?:test|nextest run)\b(?!.*--no-run)", step)]
+                for package, (variable, _) in PROGRAMS.items():
+                    required = any(re.search(rf"\b{variable}(?:=|: [\"']?)1\b", step) for step in steps)
+                    with self.subTest(job, package=package, variable=variable):
+                        self.assertEqual(package in installed, required)
+                    if required:
+                        found[package].add(job)
+        for package, (_, jobs) in PROGRAMS.items():
+            with self.subTest(package):
+                self.assertLessEqual(jobs, found[package])
 
 
 if __name__ == "__main__":

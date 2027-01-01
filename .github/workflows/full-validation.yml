@@ -65,6 +65,9 @@ jobs:
       select-os: '[]'
       timeout-minutes: 120
       tools: ""
+      # The tests check the files they write with qpdf on Linux, and fail there without it.
+      packages: qpdf
+      linux-env: CRAFT_PDF_ORACLES_REQUIRED=1
       craft-fonts-ref: ""
       require-craft-fonts: false
       env: |
