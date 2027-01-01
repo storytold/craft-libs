@@ -460,6 +460,340 @@ fn a_child_a_dialog_asks_for_opens_over_it_once() {
     assert!(host.is_empty(), "a dialog that finished does not leave its child open");
 }
 
+/// A dialog that shows in a window of its own (`StackDialog::windowed`): it records its shows and
+/// finishes with `finish` once set.
+struct Windowed {
+    key: &'static str,
+    shows: usize,
+    finish: Option<DialogResult<u32>>,
+}
+
+impl StackDialog for Windowed {
+    type Result = u32;
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.key)
+    }
+
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        (self.key == "accepted" && self.finish.is_some()).then_some(craft_ui::dialog::HeldOk::Accepted)
+    }
+
+    fn windowed(&self) -> bool {
+        true
+    }
+
+    fn window_title(&self) -> Option<String> {
+        Some("Panel".into())
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<u32>> {
+        self.shows += 1;
+        self.finish.take()
+    }
+}
+
+/// A windowed dialog is left alone by `run`, shown by `run_windowed`, and a result it finishes with
+/// in its own window is stored as an in-window dialog's is.
+#[trial]
+fn a_windowed_dialog_runs_in_its_own_window_and_stores_its_result() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    host.open(Windowed { key: "panel", shows: 0, finish: None });
+    run(&mut host, &mut frames);
+    assert_eq!(host.get::<Windowed>().unwrap().shows, 0, "run leaves a windowed dialog alone");
+    let ctx = frames.ctx.clone();
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert_eq!(host.get::<Windowed>().unwrap().shows, 1, "run_windowed shows it in its window");
+    assert!(host.is_open::<Windowed>());
+    host.get_mut::<Windowed>().unwrap().finish = Some(DialogResult::Ok(7));
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert!(!host.is_open::<Windowed>(), "finished in its window, it closes");
+    assert_eq!(host.take::<Windowed>(), Some(DialogResult::Ok(7)));
+}
+
+/// The hosted child owns input even when its parent is in another viewport.
+#[trial]
+fn a_windowed_parent_waits_for_its_modal_child() {
+    struct Panel;
+
+    impl StackDialog for Panel {
+        type Result = ();
+
+        fn id(&self) -> DialogId {
+            dialog_id("panel")
+        }
+
+        fn windowed(&self) -> bool {
+            true
+        }
+
+        fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+            craft_ui::buttons::Button::new("Apply").show(ui).clicked().then_some(DialogResult::Ok(()))
+        }
+    }
+
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    let parent = host.open(Panel);
+    let frame = |host: &mut DialogHost, events| {
+        windows.frame(vec![], events, |ui| {
+            host.run(ui);
+            host.run_windowed(ui.ctx());
+        })
+    };
+    for _ in 0..5 {
+        frame(&mut host, vec![]);
+    }
+    let out = frame(&mut host, vec![]);
+    let (panel, texts) = out.texts.iter().find(|(v, _)| *v != ViewportId::ROOT).unwrap();
+    let at = texts.iter().find(|t| t.text == "Apply").unwrap().visible_bounds.center();
+    let click = |host: &mut DialogHost| {
+        for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+            frame(host, vec![event]);
+        }
+    };
+    // A child opened before its first draw has no overlay to intercept a release yet.
+    for event in [pointer::moved(at), pointer::press(at)] {
+        frame(&mut host, vec![event]);
+    }
+    host.open_child(Probe::<1>::new("child"), parent);
+    frame(&mut host, vec![pointer::release(at)]);
+    assert!(host.cancel::<Probe<1>>(&windows.ctx), "the release cannot finish the parent");
+    host.open_child(HostedAlert::new(Alert::new("Child notice", "Child message")), parent);
+    for _ in 0..5 {
+        frame(&mut host, vec![]);
+    }
+    click(&mut host);
+    assert!(host.is_open::<HostedAlert>(), "the parent button must not dismiss the child");
+    windows.close(*panel);
+    frame(&mut host, vec![]);
+    assert!(host.is_open::<HostedAlert>(), "the parent close button waits too");
+    assert!(host.cancel::<HostedAlert>(&windows.ctx));
+    for _ in 0..5 {
+        frame(&mut host, vec![]);
+    }
+    click(&mut host);
+    assert_eq!(host.take::<Panel>(), Some(DialogResult::Ok(())));
+}
+
+/// A measuring run, which draws a window's body in its parent's pass to size it, opens no window: one opened there
+/// would be the parent's child for that pass only, closed and opened again pass after pass.
+#[trial]
+fn a_measuring_run_opens_no_dialog_window() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let ctx = frames.ctx.clone();
+    frames.frame(Vec::new(), |_ui| craft_ui::runtime::measure::run(&ctx, || host.run_windowed(&ctx)));
+    assert_eq!(host.get::<Windowed>().unwrap().shows, 0, "the measuring run left the dialog alone");
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert_eq!(host.get::<Windowed>().unwrap().shows, 1, "a real pass shows it");
+}
+
+/// A press on the document window behind a windowed modal dialog goes on: the pass that checks whether it began on a
+/// caption area does not wait on the context's lock (it hung the app).
+#[trial]
+fn a_press_behind_a_windowed_dialog_does_not_hang() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let ctx = frames.ctx.clone();
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    let at = egui::pos2(40.0, 40.0);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frames.frame(vec![egui::Event::PointerMoved(at), press(true)], |_ui| host.run_windowed(&ctx));
+    frames.frame(vec![press(false)], |_ui| host.run_windowed(&ctx));
+    assert!(host.is_open::<Windowed>(), "the dialog is still open after the press");
+}
+
+/// While a windowed dialog that is not modeless is open, the document window behind it is blocked:
+/// the modal layer sits on the context, and lifts when the dialog closes.
+#[trial]
+fn a_windowed_dialog_blocks_the_document_window_behind_it() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let ctx = frames.ctx.clone();
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert!(ctx.memory(|m| m.top_modal_layer().is_some()), "the document window is blocked behind the panel");
+    host.close_by_id(id);
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert!(ctx.memory(|m| m.top_modal_layer().is_none()), "the block lifts when the panel closes");
+}
+
+/// A pass where the dialog drew nothing (as a measuring pass draws it) leaves its window's size alone: the window
+/// shrunk to its margins would leave the content no room to grow it back, a sliver nobody can use while it blocks the
+/// document window.
+#[trial]
+fn a_pass_that_draws_nothing_keeps_the_window_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let first = panel_size(&windows, &mut host);
+    assert!(first.x > 100.0 && first.y > 100.0);
+    assert_eq!(panel_size(&windows, &mut host), first);
+}
+
+/// A windowed dialog whose content outgrows the window's first size: the window grows to hold it.
+struct Tall;
+
+impl StackDialog for Tall {
+    type Result = u32;
+
+    fn id(&self) -> DialogId {
+        dialog_id("tall")
+    }
+
+    fn windowed(&self) -> bool {
+        true
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<u32>> {
+        ui.allocate_space(egui::vec2(700.0, 900.0));
+        None
+    }
+}
+
+/// The window takes the size of what the dialog drew, so content taller than the first size is not cut off.
+#[trial]
+fn a_windowed_dialog_window_grows_to_its_content() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Tall);
+    let first = panel_size(&windows, &mut host);
+    let grown = panel_size(&windows, &mut host);
+    assert!(grown.x >= 700.0 && grown.y >= 900.0, "the window holds the content, {grown:?} after {first:?}");
+}
+
+/// The native close belongs to the opening that drew the window, even if a replacement uses the same key.
+#[trial]
+fn a_windowed_replacement_ignores_the_previous_native_close() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    let panel = || Windowed { key: "panel", shows: 0, finish: None };
+    let id = host.open(panel());
+    let out = windows.frame(vec![], vec![], |ui| host.run_windowed(ui.ctx()));
+    let old = out.builders.iter().find(|(_, b)| b.title.as_deref() == Some("Panel")).unwrap().0;
+    windows.close(old);
+    host.open(panel());
+    let new = host.open_serial(id).unwrap();
+    windows.frame(vec![], vec![], |ui| host.run_windowed(ui.ctx()));
+    assert_eq!(host.open_serial(id), Some(new));
+    assert_eq!(host.get::<Windowed>().unwrap().shows, 1);
+}
+
+/// A backend can refuse the window without ever calling the drawing closure.
+#[trial]
+fn a_windowed_dialog_refused_by_the_renderer_leaves_no_block() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let out = windows.frame(vec![], vec![], |ui| host.run_windowed(ui.ctx()));
+    let panel = out.builders.iter().find(|(_, b)| b.title.as_deref() == Some("Panel")).unwrap().0;
+    windows.refuse(panel);
+    windows.frame(vec![], vec![], |ui| host.run_windowed(ui.ctx()));
+    assert_eq!(windows.refused_attempts(panel), 1);
+    assert_eq!(host.take::<Windowed>(), Some(DialogResult::Cancel));
+    assert!(windows.ctx.memory(|m| m.top_modal_layer().is_none()));
+}
+
+/// A held OK accepted before window creation failed still reaches the app.
+#[trial]
+fn a_windowed_dialog_finishes_an_accepted_answer_if_its_window_is_refused() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Windowed { key: "accepted", shows: 0, finish: None });
+    let out = windows.frame(vec![], vec![], |ui| host.run_windowed(ui.ctx()));
+    let panel = out.builders.iter().find(|(_, b)| b.title.as_deref() == Some("Panel")).unwrap().0;
+    host.get_mut::<Windowed>().unwrap().finish = Some(DialogResult::Ok(9));
+    windows.refuse(panel);
+    for _ in 0..2 {
+        windows.frame(vec![], vec![], |ui| {
+            host.run(ui);
+            host.run_windowed(ui.ctx());
+        });
+    }
+    assert_eq!(windows.refused_attempts(panel), 1);
+    assert_eq!(host.take::<Windowed>(), Some(DialogResult::Ok(9)));
+}
+
+/// A modal child in the document takes the keys and the pointer above its parent's window block.
+#[trial]
+fn a_windowed_parent_leaves_its_hosted_child_interactive() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        host.run(ui);
+        host.run_windowed(ui.ctx());
+    });
+    let parent = host.borrow_mut().open(Windowed { key: "panel", shows: 0, finish: None });
+    fixture.idle(5);
+    for enter in [true, false] {
+        host.borrow_mut().open_child(HostedAlert::new(Alert::new("Child notice", "Child message")), parent);
+        fixture.idle(6);
+        if enter {
+            fixture.key(egui::Key::Enter, Modifiers::NONE);
+        } else {
+            let ok = fixture.by_label("OK").expect("the child shows OK");
+            fixture.click(&ok);
+        }
+        fixture.idle(4);
+        assert_eq!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(())), "enter = {enter}");
+        assert!(host.borrow().is_open::<Windowed>());
+    }
+}
+
+/// A fresh opening starts at its first size even if the previous one was cancelled outside its viewport.
+#[trial]
+fn a_windowed_dialog_forgets_its_size_on_external_cancel() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Tall);
+    let initial = panel_size(&windows, &mut host);
+    let grown = panel_size(&windows, &mut host);
+    assert!(grown.y > initial.y);
+    assert!(host.cancel_by_id(&windows.ctx, id));
+    host.open(Tall);
+    assert_eq!(panel_size(&windows, &mut host), initial);
+}
+
+fn panel_size(windows: &craft_ui_test_kit::windows::Windows, host: &mut DialogHost) -> Vec2 {
+    let out = windows.frame(vec![], vec![], |ui| host.run_windowed(ui.ctx()));
+    out.builders.iter().find(|(id, _)| *id != ViewportId::ROOT).unwrap().1.inner_size.unwrap()
+}
+
+/// A windowed dialog asked to close without a `Context` (`close_by_id`, as closing its window would
+/// arrive) is cancelled at the next `run_windowed`.
+#[trial]
+fn closing_a_windowed_dialog_cancels_it() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Windowed { key: "panel", shows: 0, finish: None });
+    let ctx = frames.ctx.clone();
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert!(host.is_open::<Windowed>());
+    host.close_by_id(id);
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert!(!host.is_open::<Windowed>(), "the close took the dialog with it");
+    assert_eq!(host.take::<Windowed>(), Some(DialogResult::Cancel));
+}
+
+/// A queued close belongs to the opening that requested it.
+#[trial]
+fn closing_a_windowed_dialog_spares_its_replacement() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let panel = || Windowed { key: "panel", shows: 0, finish: None };
+    let id = host.open(panel());
+    host.close_by_id(id);
+    host.open(panel());
+    let ctx = frames.ctx.clone();
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    assert_eq!(host.get::<Windowed>().unwrap().shows, 1);
+}
+
 /// A child that asks for a child of its own in a later pass opens it over itself: the new dialog holds no dialog, the
 /// asking child keeps its own parent, and both stay shown under it.
 #[trial]
