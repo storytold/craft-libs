@@ -1,7 +1,7 @@
 use super::{Level, LevelSuffix, ParaProps, Style, StyleKind, TablePart, VAlign, W, Writer, props, xml};
 use crate::write::props::open_change;
-use craft_wordmodel::Document;
 use craft_wordmodel::styles::TableStyleParts;
+use craft_wordmodel::{Align, Document};
 
 /// Built-in names Word keeps in lower case in styles.xml.
 fn file_style_name(name: &str) -> String {
@@ -333,7 +333,7 @@ fn write_level(w: &mut W, i: usize, l: &Level) {
         LevelSuffix::Nothing => w.val("w:suff", "nothing"),
     }
     w.val("w:lvlText", &l.text);
-    w.val("w:lvlJc", props::align_val(l.align));
+    w.val("w:lvlJc", if l.thai_distributed && l.align == Align::Distribute { "thaiDistribute" } else { props::align_val(l.align) });
     w.open("w:pPr", &[]);
     if let Some(t) = l.tab.filter(|t| t.is_finite()) {
         w.open("w:tabs", &[]);

@@ -428,11 +428,14 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
     match prl.op {
         sprm::P_CHG_TABS | sprm::P_CHG_TABS_PAPX => change_tabs(p, prl),
         P_JC | P_JC80 => {
-            p.align = match prl.operand.first().copied().unwrap_or(0) {
+            let jc = prl.operand.first().copied().unwrap_or(0);
+            p.thai_distributed = jc == 9 && prl.op == P_JC;
+            p.align = match jc {
                 1 => Some(Align::Center),
                 2 => Some(Align::Right),
                 3 => Some(Align::Justify),
                 4 => Some(Align::Distribute),
+                9 if p.thai_distributed => Some(Align::Distribute),
                 _ => Some(Align::Left),
             };
         }
