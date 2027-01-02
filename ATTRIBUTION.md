@@ -6,6 +6,13 @@ The scanner originates in [PdfCraft's network-scan crate](https://github.com/sto
 written by LevyBytes. The code is taken under MIT OR Apache-2.0, the same licence as this repository. Both licence texts are in [LICENSE-MIT](LICENSE-MIT) and
 [LICENSE-APACHE](LICENSE-APACHE), which apply to the moved code, and the notice is retained in [NOTICE](NOTICE).
 
+## Apple event handlers
+
+`crates/appkit/src/apple_events.rs` and its `tests.rs` follow the structure of `fmv-macos-events` 0.2.0
+(https://github.com/Quetzalcohuatl/fastmarkdownviewer), licensed MIT OR Apache-2.0 like this repository: the handler
+class, its registration and removal, the descriptor walk and the descriptor helpers of the tests. The bookmark record
+parser and the GetURL registration of that crate are not carried over. The crate is no longer a dependency of craft-platform.
+
 ## In-app agent window
 
 `crates/agent` (`craft-agent`) is copied from FigCraft's in-app agent, storytold/figcraft

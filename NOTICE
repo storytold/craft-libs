@@ -426,10 +426,10 @@ vendor/kurbo/SOURCE.json for provenance and the local patches.
 skrifa
 
 skrifa 0.44.0 (https://crates.io/crates/skrifa/0.44.0, https://github.com/googlefonts/fontations),
-MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files and a local patch, to
-src/outline/autohint/metrics/blues.rs. Its LICENSE-MIT reads "Copyright (c) 2019 Fontations
-Developers". See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json for provenance and the
-local patch.
+MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files and local patches, to
+src/outline/autohint/metrics/blues.rs, src/outline/autohint/shape.rs and src/outline/glyf/mod.rs. Its
+LICENSE-MIT reads "Copyright (c) 2019 Fontations Developers". See vendor/skrifa/README.craft.md and
+vendor/skrifa/SOURCE.json for provenance and the local patches.
 
 skrifa 0.47.0 (https://crates.io/crates/skrifa/0.47.0), under the same licenses and copyright, is
 stored in vendor/craft-skrifa under the name craft-skrifa, with its upstream license files and local

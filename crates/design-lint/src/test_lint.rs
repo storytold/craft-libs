@@ -264,7 +264,29 @@
 //!   holds for `Some(_)` and for `None`, and for any value, `matches!(value, _)`. A pattern that says what the success
 //!   holds, as in `Ok(0) | Err(_)`, passes, and so do a pattern with a guard and an assertion of `!matches!(..)`. The two
 //!   sides of an `||` count together when they name the same value without a call of a method, which can give another
-//!   value each time. Neither of these two rules reads the tests inside `proptest!`;
+//!   value each time;
+//! - `test/silent-skip`: a test that leaves checks out for what the machine has or lacks and prints no line about it, so a
+//!   run only says that it passed. The rule reads the conditions around a `return`: whether they depend on a variable, a
+//!   file, a program, a link, a socket, a graphics adapter or the user's rights, also through a function of test code. For
+//!   a `continue`, and for an `if` with no `else` around an assertion, only a program, a link and the user's rights count,
+//!   and only when the test asks for them itself, since a file, a variable or a lookup also picks the data of a test. A
+//!   `return` in a helper that holds assertions and gives no value counts when it is for something missing. A line passes
+//!   when it has the word `skipped` or `skipping`, as the ones of `eprintln!("SKIPPED: no display")` and
+//!   `craft_testkit::skip::skip(..)` do, and the code for the condition or a function that it calls prints it. A value
+//!   right before the word, as in `{count} skipped`, is taken for a count of cases, which makes no such line, unless it is
+//!   printed with `{:?}`. One after the word is taken for a name. A test passes when it checks something between the
+//!   condition and the `return`, when it has done all of its checks before, under `#[should_panic]`, which fails a test that
+//!   returns early, and for a variable that its file gives a child process with `.env(..)` or in a field `env`. A test that
+//!   ends in a failure or in a `loop` that no `break` leaves passes only through a `return`. In such a test, a `return`
+//!   counts only when it is for something missing, and a `continue` or an `if` only when the code that it leaves out does
+//!   not end in a `return`. A line or a check in an `if` or a `match` before the `return` counts only when each branch has
+//!   one, apart from a branch that returns itself, also in a loop or a closure. A line in the code for the condition counts
+//!   in the same way, but there one branch is enough when the machine decides which one runs. A variable that a child process
+//!   gets through an argument of a helper counts as missing. What a method, a macro or a function outside test code asks is
+//!   not seen, and neither are a name that a `for` binds, a `match` arm that does nothing, a `break`, a `continue` before a
+//!   check in a loop, the locals around a closure in `proptest!`, and a module of a test kit under another name. Any text
+//!   with the word counts as a printed line, also one that a function prints in some cases only and one behind `&&` or
+//!   `||`;
 //! - `test/built-path`: `env!("CARGO_BIN_EXE_name")` or `option_env!` of it in test code, the path of a binary on the
 //!   computer that built the test. CI runs the tests from an archive on other computers, where that path does not exist.
 //!   `craft_testkit::bin_path!("name")` looks the path up when the test runs. The built path passes as an argument of
@@ -284,13 +306,18 @@
 //! - `geometry/area-from-origin`: a sum, through `sum()`, `fold`, `+=`, `-=` or `area = area + ..`, of the cross products of
 //!   neighboring points of a polygon, written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a
 //!   difference. Coordinates that are locals of their own, as in `ax * by - bx * ay`, are not seen;
+//! - `vendor/stale-hash`: an entry of `files` in the `SOURCE.json` of a copy in `vendor` whose `sha256` is not the SHA-256
+//!   of the file in the copy, an entry whose file the copy does not have, and a `.rs` file of the copy without an entry.
+//!   Other files without an entry, links to folders and folders with a valid `CACHEDIR.TAG` are not seen;
 //! - `vendor/unlisted-patch`: a file that `SOURCE.json` of a copy in `vendor` records with a local change, and that the
 //!   `README.craft.md` beside it does not name. A copy without one of the two files passes.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
 //!
-//! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
+//! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code. `test/random-seed`,
+//! `test/lost-error`, `test/either-outcome` and `test/silent-skip` also read the functions in `proptest!`, and the last three
+//! read a closure in it. `test/random-seed` does so only in test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential`,
@@ -312,12 +339,14 @@ mod outcomes;
 mod png_palette;
 mod private_mode;
 mod process_text;
+mod properties;
 mod random_seed;
 mod random_source;
 mod replay_count;
 mod root_command;
 mod shipped;
 mod short_limit;
+mod silent_skip;
 mod socket_wait;
 mod system_helper;
 mod system_unwrap;
@@ -433,17 +462,22 @@ pub const UNBOUNDED_CONNECT: &str = "socket/unbounded-connect";
 pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
 /// Rule id of a polygon's area measured from the origin.
 pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
+/// Rule id of a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records, and of a Rust
+/// source of the copy that has no entry there.
+pub const STALE_HASH: &str = "vendor/stale-hash";
 /// Rule id of a patched file of a vendored copy that the copy's `README.craft.md` does not name.
 pub const UNLISTED_PATCH: &str = "vendor/unlisted-patch";
 /// Rule id of a file of `/proc` with a process's name, arguments or environment that is read as UTF-8.
 pub const PROCESS_TEXT: &str = "file/process-text";
+/// Rule id of a test that leaves checks out for what the machine has or lacks and prints no line about it.
+pub const SILENT_SKIP: &str = "test/silent-skip";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 35] = [
+const FORMS: [MarkerForm; 36] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -479,9 +513,10 @@ const FORMS: [MarkerForm; 35] = [
     MarkerForm { prefix: "test/lost-error: allow", rule: TEST_MARKER, covers: "test/lost-error finding" },
     MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
     MarkerForm { prefix: "test/built-path: allow", rule: TEST_MARKER, covers: "test/built-path finding" },
+    MarkerForm { prefix: "test/silent-skip: allow", rule: TEST_MARKER, covers: "test/silent-skip finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 35] = [
+const RULES: [&str; 36] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -517,6 +552,7 @@ const RULES: [&str; 35] = [
     LOST_ERROR,
     EITHER_OUTCOME,
     BUILT_PATH,
+    SILENT_SKIP,
 ];
 
 const USAGE: &str = "usage:
@@ -533,10 +569,12 @@ const USAGE: &str = "usage:
       checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
       views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
       saying what the error was or that hold for a success and for a failure, tests that start a binary by its
-      path on the computer that built them, files of /proc with a process's name read as UTF-8, connections to Unix
-      sockets that wait with no limit, PNG files decoded with no check of the palette, areas of polygons measured
-      from the origin, patched files of a copy in <root>/vendor that its README.craft.md does not name, and crates
-      whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
+      path on the computer that built them, tests that leave checks out for what the computer lacks and print no
+      line about it, files of /proc with a process's name read as UTF-8, connections to Unix sockets that wait
+      with no limit, PNG files decoded with no check of the palette, areas of polygons measured from the origin,
+      files of a copy in <root>/vendor that do not have the hash in its SOURCE.json, Rust sources there without an
+      entry in it, patched files there that its README.craft.md does not name, and crates whose FreeBSD code
+      <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -603,7 +641,8 @@ fn usage() -> ExitCode {
 }
 
 /// Checks every `.rs` file under `<root>/crates`, except those in `fixtures` folders, and returns the findings with
-/// paths relative to `root`. It also reads the Cargo manifests and `.github/workflows/freebsd.yml`.
+/// paths relative to `root`. It also reads the Cargo manifests, `.github/workflows/freebsd.yml` and the copies in
+/// `<root>/vendor` that have a `SOURCE.json`.
 /// A Rust file that does not parse is a `parse` finding.
 pub fn check_tests(root: &Path) -> Result<Report, Error> {
     let Sources { texts, targets, mut report } = Sources::read(root)?;
@@ -611,6 +650,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
     let mut scans =
         scan_files(&texts, &targets, &|path| may_convert(root, path), &mut report).map_err(|source| Error::Io { path: root.to_owned(), source })?;
     keep_limits_of_real_work(&mut scans);
+    silent_skip::keep(&mut scans);
     let asserting = Asserting::of(scans.iter_mut().map(|scan| (scan.path.as_path(), std::mem::take(&mut scan.bodies))));
     let mut differences = BTreeMap::new();
     // The threads take the files in any order, and the finding of a crate goes to its first file.
@@ -715,7 +755,8 @@ fn scan_files(
 
 /// The findings of one file's source at `path` (from the workspace root), with no path set. `test_file` makes the
 /// whole file test code. `converts` tells whether a checkout may change the line endings of the committed file at a
-/// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion` counts only this file's.
+/// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion`, `test/short-limit` and
+/// `test/silent-skip` count only this file's.
 /// This function does not check `ci/freebsd-lint`, `test/harness` or `test/feature-off`, which need the manifests.
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
@@ -725,6 +766,7 @@ pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(
             let file = FileUse { test: test_file, ships, crate_root, ..FileUse::default() };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             keep_limits_of_real_work(std::slice::from_mut(&mut scan));
+            silent_skip::keep(std::slice::from_mut(&mut scan));
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
         }
@@ -740,7 +782,10 @@ fn keep_limits_of_real_work(scans: &mut [FileScan]) {
         return;
     }
     // The question is which functions do real work here, not which assert, and the search through their calls is the same.
-    let real = |body: &Body| Body { asserts: body.calls.iter().any(|call| short_limit::is_real_work(call)), calls: body.calls.clone() };
+    let real = |body: &Body| {
+        let works = body.calls.iter().any(|call| short_limit::is_real_work(call));
+        Body { asserts: works, calls: body.calls.clone(), ..Body::default() }
+    };
     let read = scans.iter().filter(|scan| is_kit(&scan.path) || crates.contains(&crate_of(&scan.path)));
     let working = Asserting::of(read.map(|scan| (scan.path.as_path(), scan.bodies.iter().map(|(name, body)| (name.clone(), real(body))).collect())));
     for scan in scans {
@@ -765,6 +810,8 @@ struct FileScan {
     silent: Vec<(Finding, HashSet<String>)>,
     /// The `test/short-limit` findings, with the calls of the function around each that can tell whether it does real work.
     limited: Vec<(Finding, HashSet<String>)>,
+    /// The places that are a `test/silent-skip` finding when no function that they call prints a line.
+    ends: Vec<silent_skip::End>,
     /// The markers of each of [`FORMS`].
     markers: [Vec<Marker>; FORMS.len()],
     functions: Vec<FunctionLines>,
@@ -797,6 +844,9 @@ impl FileScan {
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
         facts.limits = src.contains("Duration").then(|| short_limit::Declared::of(tree));
+        if [".env", "env: ", "envs: "].iter().any(|word| src.contains(word)) {
+            facts.given = silent_skip::given(tree);
+        }
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
@@ -859,6 +909,7 @@ impl FileScan {
             test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
+            must_panic: false,
             shipped: SHIPPED.map(|rule| ShippedFunctions {
                 lines: outside_tests.iter().filter(|f| f.rule == rule).map(|f| f.line).collect(),
                 functions: Vec::new(),
@@ -866,13 +917,14 @@ impl FileScan {
             findings: outside_tests,
             silent: Vec::new(),
             limited: Vec::new(),
+            ends: Vec::new(),
             functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, mut limited, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut limited, ends, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
         if let Some(declared) = &facts.limits {
             // A function of this file that is no test code is not the one that another file's tests have by that name.
             for (_, calls) in &mut limited {
@@ -881,9 +933,7 @@ impl FileScan {
         }
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
-        let (random, properties) = random_seed::check(src, tree, test > 0);
-        findings.extend(random);
-        functions.extend(properties);
+        findings.extend(random_seed::check(src, tree, test > 0));
         // The walk takes no function for a test that only a `cfg_attr` makes one.
         functions.extend(unrun_functions);
         if src.contains("include_") {
@@ -898,7 +948,7 @@ impl FileScan {
         }
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         let gated = if src.contains("feature") { feature_off::gated(tree, file.ships) } else { Vec::new() };
-        Self { path: path.to_owned(), findings, silent, limited, markers, functions, shipped, bodies, freebsd, gated }
+        Self { path: path.to_owned(), findings, silent, limited, ends, markers, functions, shipped, bodies, freebsd, gated }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
@@ -968,6 +1018,10 @@ struct FileFacts {
     atomic_writes: Option<AtomicWrites>,
     /// The durations and the parameters for limits that the file declares; `None` when it names no `Duration`.
     limits: Option<short_limit::Declared>,
+    /// The variables that the file gives a child process.
+    given: HashSet<String>,
+    /// What the file imports, as `module::name`, by the name that it has in the file.
+    imported: HashMap<String, String>,
 }
 
 impl FileFacts {
@@ -980,6 +1034,7 @@ impl FileFacts {
             from_tempfile: HashSet<String>,
             sleeps: HashSet<String>,
             threads: HashSet<String>,
+            imported: HashMap<String, String>,
             type_checks: HashSet<String>,
             /// Every function by name, with the identifiers of its body and whether it is a test.
             functions: Vec<(String, HashSet<String>, bool)>,
@@ -993,6 +1048,7 @@ impl FileFacts {
             }
             fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
                 for (parent, name, local) in imports(&item.tree, "") {
+                    self.imported.insert(local.clone(), format!("{parent}::{name}"));
                     match (parent.as_str(), name.as_str()) {
                         ("thread", "sleep") => _ = self.sleeps.insert(local),
                         ("thread", "*") => _ = self.sleeps.insert("sleep".to_owned()),
@@ -1039,6 +1095,8 @@ impl FileFacts {
             ui_rules: None,
             atomic_writes: None,
             limits: None,
+            given: HashSet::new(),
+            imported: collect.imported,
         }
     }
 }
@@ -1366,6 +1424,8 @@ struct Helpers {
 struct Body {
     asserts: bool,
     calls: HashSet<String>,
+    /// What `test/silent-skip` reads of it.
+    skips: silent_skip::Facts,
 }
 
 impl Asserting {
@@ -1552,9 +1612,12 @@ struct Walk<'a> {
     system: usize,
     /// The type whose `impl` block the current node is directly in.
     owner: Option<String>,
+    /// Whether the function around the current node has `#[should_panic]`.
+    must_panic: bool,
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
     limited: Vec<(Finding, HashSet<String>)>,
+    ends: Vec<silent_skip::End>,
     functions: Vec<FunctionLines>,
     /// What each rule of [`SHIPPED`] found, and in which functions.
     shipped: [ShippedFunctions; SHIPPED.len()],
@@ -1593,18 +1656,22 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
+        let outer = std::mem::replace(&mut self.must_panic, must_panic(&f.attrs));
         self.test += test;
         visit::visit_item_fn(self, f);
         self.test -= test;
+        self.must_panic = outer;
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
+        let outer = std::mem::replace(&mut self.must_panic, must_panic(&f.attrs));
         self.test += test;
         visit::visit_impl_item_fn(self, f);
         self.test -= test;
+        self.must_panic = outer;
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
@@ -1630,7 +1697,18 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if let Some(name) = &m.ident {
             let mut body = Body::default();
             body.tokens(m.mac.tokens.clone());
+            body.skips = silent_skip::Facts::of_macro(m.mac.tokens.clone());
             self.bodies.push((name.to_string(), body));
+        } else if properties::is_proptest(&m.mac) {
+            self.properties(m.mac.tokens.clone());
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        if properties::is_proptest(mac)
+            && let Some((parameters, block)) = properties::closure(mac.tokens.clone())
+        {
+            self.property(&parameters, &block, self.must_panic);
         }
     }
 }
@@ -1659,6 +1737,11 @@ fn for_tests(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
+/// Whether a test with these attributes passes only when it panics.
+fn must_panic(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("should_panic"))
+}
+
 /// Whether the attributes of an item or a function make it, and what is inside it, test code.
 fn is_test_code(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_attr)
@@ -1672,6 +1755,40 @@ impl Walk<'_> {
                 shipped.functions.push(function_lines(attrs, vis, sig, span));
             }
         }
+    }
+
+    /// Reads the functions of a `proptest!`.
+    fn properties(&mut self, body: TokenStream) {
+        for property in properties::parts(body).into_iter().filter_map(|part| part.property) {
+            self.functions.push(property.lines);
+            if let Some(block) = &property.block {
+                self.property(&property.parameters, block, property.must_panic);
+            }
+        }
+    }
+
+    /// Reads the body of one property, which is a test, and the functions in it. One that `must_panic` fails when it returns
+    /// early.
+    fn property(&mut self, parameters: &[Pat], block: &Block, must_panic: bool) {
+        self.findings.extend(outcomes::check(block));
+        let mut body = Body::default();
+        body.visit_block(block);
+        let (_, ends) = silent_skip::Function {
+            block,
+            parameters: parameters.iter().collect(),
+            is_test: true,
+            owner: self.owner.as_deref(),
+            calls: &body.calls,
+            given: &self.facts.given,
+            imported: &self.facts.imported,
+        }
+        .read();
+        if !must_panic {
+            self.ends.extend(ends);
+        }
+        self.test += 1;
+        self.visit_block(block);
+        self.test -= 1;
     }
 
     fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
@@ -1722,6 +1839,22 @@ impl Walk<'_> {
         if let Some(owner) = &self.owner {
             body.resolve_self(owner);
         }
+        let parameters = sig.inputs.iter().filter_map(|arg| if let syn::FnArg::Typed(input) = arg { Some(&*input.pat) } else { None }).collect();
+        let (skips, ends) = silent_skip::Function {
+            block,
+            parameters,
+            is_test,
+            owner: self.owner.as_deref(),
+            calls: &body.calls,
+            given: &self.facts.given,
+            imported: &self.facts.imported,
+        }
+        .read();
+        body.skips = skips;
+        // A test that has to panic fails when it returns early.
+        if !must_panic(attrs) {
+            self.ends.extend(ends);
+        }
         if let Some(declared) = &self.facts.limits {
             let found = short_limit::check(attrs, sig, block, declared).into_iter();
             self.limited.extend(found.map(|finding| (finding, short_limit::calls(sig, block, &body, self.owner.as_deref()))));
@@ -1732,7 +1865,7 @@ impl Walk<'_> {
             uses.push(window_os::WindowUse::of(sig, self.owner.as_deref(), is_test, system, block, &body));
         }
         // A test that panics on purpose, or that `#[ignore]` keeps from running.
-        let skipped = attrs.iter().any(|a| a.path().is_ident("should_panic") || a.path().is_ident("ignore"));
+        let skipped = must_panic(attrs) || attrs.iter().any(|a| a.path().is_ident("ignore"));
         if is_test && !skipped && !body.asserts && !returns_result(sig, block) {
             self.no_assertion(sig, block, &body);
         }

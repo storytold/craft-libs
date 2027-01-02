@@ -61,8 +61,8 @@ fn read_only_target_is_not_replaced() {
     let p = d.0.join("locked.txt");
     std::fs::write(&p, ORIGINAL).ok();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).ok();
-    // Root may write the file anyway; the check only means something for an ordinary user.
     if std::fs::OpenOptions::new().write(true).open(&p).is_ok() {
+        eprintln!("SKIPPED: root can write a file whatever its mode is");
         return;
     }
     let msg = atomic_write(&p, b"new").err().map(|e| e.to_string()).unwrap_or_default();

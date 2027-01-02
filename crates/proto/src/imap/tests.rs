@@ -1017,7 +1017,8 @@ proptest! {
         for (text, named_here) in uid_sets(&uids) {
             // A set says what it is said to say, and is one a changing command takes.
             prop_assert_eq!(uids_of(&text), Some(named_here.clone()), "{}", text);
-            prop_assert!(named(&text).is_ok() && is_set(&text), "{}", text);
+            prop_assert_eq!(named(&text).unwrap(), &text);
+            prop_assert!(is_set(&text), "{}", text);
             prop_assert!(text.len() <= MAX_SET_TEXT && !named_here.is_empty() && named_here.len() <= MAX_SET_UIDS);
             named_in_all.extend(named_here);
         }

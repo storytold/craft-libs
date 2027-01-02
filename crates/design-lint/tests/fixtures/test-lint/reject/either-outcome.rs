@@ -18,3 +18,10 @@ fn a_large_file_is_refused() {
 fn check(result: Result<u8, Error>) {
     debug_assert!(matches!(result, Ok(_) | Err(Error::Limit)));
 }
+
+proptest! {
+    #[test]
+    fn any_input_has_an_outcome(input in any::<Vec<u8>>()) {
+        prop_assert!(matches!(read(&input), Ok(_) | Err(Error::Limit)));
+    }
+}

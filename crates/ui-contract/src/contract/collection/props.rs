@@ -363,7 +363,9 @@ pub struct CollectionProps {
     /// changes it, so a history list keeps its mark.
     pub allow_empty: bool,
     /// Escape on a focused collection that selects several items empties the selection. Off: the key stays with the
-    /// commands around the collection, as it does for a single selection.
+    /// commands around the collection, as it does for a single selection. In a popover, a flyout, a menu or a dialog
+    /// that Escape closes, the key closes that layer and the selection stays; a modeless dialog counts only when it
+    /// holds its edits until OK (`FocusPolicy::holds_edits`).
     pub escape_clears: bool,
     /// Where the lead starts.
     pub lead_on_open: LeadOnOpen,
@@ -484,7 +486,8 @@ pub struct CollectionProps {
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
     /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
-    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    /// gutter that cuts the rows, as a timeline's zoom bar is. Columns that run past the view, and the columns of a sheet
+    /// that run under the gutter, scroll sideways until the last one is clear of it.
     ///
     /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
     pub docked_bar: bool,
@@ -858,7 +861,8 @@ impl CollectionProps {
     }
 
     /// Escape on a focused collection that selects several items empties the selection; off, the key stays with the
-    /// commands around it.
+    /// commands around it. In a popover, a flyout, a menu or a dialog that Escape closes, the key closes that layer and
+    /// the selection stays; a modeless dialog counts only when it holds its edits until OK (`FocusPolicy::holds_edits`).
     #[must_use]
     pub const fn escape_clears(mut self, on: bool) -> Self {
         self.escape_clears = on;

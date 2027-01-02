@@ -396,7 +396,9 @@ impl<'a> StyleCx<'a> {
     /// The same context for a component shown as the face of a part whose text colour is `ink` and whose muted text
     /// colour is `muted`. The key folds both in, so a face's cached styles are per host look.
     pub(crate) fn hosted(&self, ink: &'a Stateful<StyleColor>, muted: Option<&'a Stateful<StyleColor>>) -> StyleCx<'a> {
-        let key = muted.map_or(self.key.folded(ink_hash(ink)), |muted| self.key.folded(ink_hash(ink)).folded(ink_hash(muted)));
+        let key = self.key.folded(ink_hash(ink));
+        let key = muted.map_or(key, |muted| key.folded(ink_hash(muted)));
+
         StyleCx { host: Some(ink), host_muted: muted, key, ..*self }
     }
 

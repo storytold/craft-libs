@@ -1043,13 +1043,17 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
     });
     fixture.settle();
     let thumb = |at: usize| thumbs.borrow()[at].center();
-    fixture.frame(vec![pointer::moved(thumb(1)), pointer::secondary(thumb(1), true)]);
-    fixture.frame(vec![pointer::secondary(thumb(1), false)]).settle();
-    let menu = seen.borrow().iter().find_map(|event| match event {
-        CollectionEvent::ContextMenu(request) => Some((request.key, request.part.and_then(ThumbTarget::of_part))),
-        _ => None,
-    });
-    assert_eq!(menu, Some((1, Some(ThumbTarget::First))), "the right-click on the thumbnail asks for the row's menu and names it");
+    // The pointer rests on the thumbnail after the release, or leaves the list in the same pass.
+    for rests_at in [thumb(1), thumb(1) + Vec2::new(0.0, 400.0)] {
+        seen.borrow_mut().clear();
+        fixture.advance(1.0).frame(vec![pointer::moved(thumb(1)), pointer::secondary(thumb(1), true)]);
+        fixture.frame(vec![pointer::secondary(thumb(1), false), pointer::moved(rests_at)]).settle();
+        let menu = seen.borrow().iter().find_map(|event| match event {
+            CollectionEvent::ContextMenu(request) => Some((request.key, request.part.and_then(ThumbTarget::of_part))),
+            _ => None,
+        });
+        assert_eq!(menu, Some((1, Some(ThumbTarget::First))), "the right-click on the thumbnail asks for the row's menu and names it");
+    }
 
     seen.borrow_mut().clear();
     let label = fixture.by_label(NAMES[0]).expect("the first row").rect.right_center() - Vec2::new(20.0, 0.0);
@@ -1451,6 +1455,33 @@ fn a_secondary_double_click_does_not_activate_a_row() {
     let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
     fixture.click_at(at).click_at(at).settle();
     assert!(activated(&seen), "a primary double click activates it");
+}
+
+/// A double click on a row has both presses on that row. Right beside the line between two rows, a click on the first and
+/// one on the second activate nothing in a list that activates on a double click, and count as one click each in a list
+/// that activates on every click. The next click on the second row makes a double click on it.
+#[trial]
+fn a_double_click_on_a_row_has_both_presses_on_that_row() {
+    use craft_ui::contract::ActivateOn;
+    for (activate, expected) in [(ActivateOn::DoubleClick, vec![(1, 2)]), (ActivateOn::Click, vec![(0, 1), (1, 1), (1, 2)])] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Brushes").activate(activate).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            let clicks = out.activation_clicks;
+            held.borrow_mut()
+                .extend(out.events.iter().filter_map(|event| if let CollectionEvent::Activate(key) = event { Some((*key, clicks)) } else { None }));
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let row = |fixture: &Fixture, at: usize| fixture.by_label(NAMES[at]).expect("the row").rect;
+        let (first, second) = (row(&fixture, 0), row(&fixture, 1));
+        let (above, below) = (first.center_bottom() - Vec2::Y, second.center_top() + Vec2::Y);
+        assert!(above.distance(below) < 4.0, "the two points are within the reach of a double click: {above:?}, {below:?}");
+        fixture.click_at(above).click_at(below).click_at(below).settle();
+        assert_eq!(*seen.borrow(), expected, "{activate:?}: the rows activated, each with its clicks");
+    }
 }
 
 /// A click on the selected event deselects it, so the details under the log close.
@@ -4683,6 +4714,51 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     fixture.settle();
     fixture.type_text("Özet").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
+}
+
+/// Escape in the rename field gives the list the focus back, with a name typed or not and also where Escape leaves a
+/// field (`RootEnv::escape_leaves_fields`), so the next F2 opens the field again.
+#[trial]
+fn escape_in_the_rename_field_gives_the_list_the_focus_back() {
+    use craft_behavior::CancelReason;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::focus::egui_focused;
+    use egui::{Key, Modifiers};
+    for (leaves, typed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("Escape leaves a field: {leaves}, a name typed: {typed}");
+        let (mut fixture, seen) = rig(|_| None);
+        let mut root = RootEnv::new();
+        root.escape_leaves_fields = leaves;
+        fixture.root(root).settle();
+        let row = fixture.by_label(NAMES[1]).expect("the second row shows");
+        fixture.click(&row).settle();
+        let list = egui_focused(fixture.ctx()).expect("a click on a row focuses the list");
+
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert_ne!(egui_focused(fixture.ctx()), Some(list), "{case}: the rename field has the focus");
+        if typed {
+            fixture.type_text("Cover").settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let renames = |seen: &Events| {
+            let (mut begun, mut escaped, mut other) = (0, 0, 0);
+            for event in seen.borrow().iter() {
+                match event {
+                    CollectionEvent::Rename(EditEvent::Begin { .. }) => begun += 1,
+                    CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Escape, .. }) => escaped += 1,
+                    CollectionEvent::Rename(EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) => other += 1,
+                    _ => {}
+                }
+            }
+            (begun, escaped, other)
+        };
+        assert_eq!(renames(&seen), (1, 1, 0), "{case}: Escape cancels the rename");
+        assert_eq!(egui_focused(fixture.ctx()), Some(list), "{case}: the list has the focus back");
+
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert_eq!(renames(&seen), (2, 1, 0), "{case}: F2 renames the row again");
+        assert_ne!(egui_focused(fixture.ctx()), Some(list), "{case}: the field has the focus again");
+    }
 }
 
 /// A right click in the open rename field opens the field's own edit menu and not the row's (photocraft#28447): the

@@ -4,7 +4,7 @@ use crate::contract::IdSource;
 use crate::runtime::egui::pass;
 use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::inspect;
-use egui::{Context, Id, IdMap, IdSet, Ui, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, Ui};
 use std::any::TypeId;
 
 /// The `Auto` ordinals and the ids registered in one pass of one viewport.
@@ -12,6 +12,9 @@ use std::any::TypeId;
 pub(crate) struct IdPass {
     /// Under the scope's id joined with the component type's.
     next: IdMap<u32>,
+    /// While a measurement can be taken back, each advance remembers the count it replaced.
+    advances: Vec<(Id, u32)>,
+    tracking: bool,
     seen: IdSet,
 }
 
@@ -36,30 +39,54 @@ pub(crate) fn draft<R>(ctx: &Context, run: impl FnOnce() -> R, keep: impl FnOnce
 pub(crate) fn keeping_ids<R>(ctx: &Context, f: impl FnOnce() -> (R, bool)) -> R {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let kept = ordinals(ctx, viewport, pass_nr, None);
-    let (out, restore) = f();
-    if restore {
-        ordinals(ctx, viewport, pass_nr, kept);
-    }
-    out
-}
-
-/// The `Auto` ordinals of pass `pass_nr` of `viewport`: puts `take` in their place and returns `None`, or returns a
-/// copy of them when `take` is `None`. It is not generic, so `keeping_ids` instances share one copy.
-fn ordinals(ctx: &Context, viewport: ViewportId, pass_nr: u64, take: Option<IdMap<u32>>) -> Option<IdMap<u32>> {
-    PerViewport::<Stamped<IdPass>>::with_pass(
+    let (start, outer) = PerViewport::<Stamped<IdPass>>::with_pass(
         ctx,
         viewport,
         pass_nr,
         |pass, _| *pass = IdPass::default(),
-        |pass| match take {
-            Some(next) => {
-                pass.next = next;
-                None
+        |pass| (pass.advances.len(), std::mem::replace(&mut pass.tracking, true)),
+    );
+
+    let (out, restore) = f();
+
+    PerViewport::<Stamped<IdPass>>::with_pass(ctx, viewport, pass_nr, |pass, _| *pass = IdPass::default(), |pass| pass.finish(start, outer, restore));
+    out
+}
+
+impl IdPass {
+    fn ordinal(&mut self, counter: Id, advance: bool) -> u32 {
+        if !advance {
+            return self.next.get(&counter).copied().unwrap_or_default();
+        }
+
+        let slot = self.next.entry(counter).or_default();
+        let ordinal = *slot;
+        if self.tracking {
+            self.advances.push((counter, ordinal));
+        }
+        *slot += 1;
+        ordinal
+    }
+
+    fn finish(&mut self, start: usize, outer: bool, restore: bool) {
+        if restore {
+            // Undo siblings in reverse order when they share a counter
+            while self.advances.len() > start {
+                let Some((id, previous)) = self.advances.pop() else { break };
+                if previous == 0 {
+                    self.next.remove(&id);
+                } else {
+                    self.next.insert(id, previous);
+                }
             }
-            None => Some(pass.next.clone()),
-        },
-    )
+        }
+
+        // An enclosing measurement can still undo a kept inner run
+        self.tracking = outer;
+        if !outer {
+            self.advances.clear();
+        }
+    }
 }
 
 /// Step 3, id.
@@ -82,27 +109,22 @@ pub(crate) fn id(ui: &Ui, source: &IdSource, register: bool, advance: bool, ty: 
                 _ => None,
             };
             let counter = pattern.map_or_else(|| scope.with(ty), |pattern| scope.with((ty, pattern)));
-            let n = PerViewport::<Stamped<IdPass>>::with_pass(
+            let ordinal = PerViewport::<Stamped<IdPass>>::with_pass(
                 ctx,
                 viewport,
                 pass_nr,
                 |pass, _| *pass = IdPass::default(),
-                |pass| {
-                    let slot = pass.next.entry(counter).or_insert(0);
-                    let n = *slot;
-                    if advance {
-                        *slot += 1;
-                    }
-                    n
-                },
+                |pass| pass.ordinal(counter, advance),
             );
-            pattern.map_or_else(|| scope.with((ty, n)), |pattern| scope.with((ty, pattern, n)))
+            pattern.map_or_else(|| scope.with((ty, ordinal)), |pattern| scope.with((ty, pattern, ordinal)))
         }
     };
+
     if register {
         crate::runtime::memory::register_owner(ctx, id);
         claim_id(ui, id, name);
     }
+
     id
 }
 
@@ -118,4 +140,33 @@ pub(crate) fn claim_id(ui: &Ui, id: Id, name: &'static str) {
         log::warn!("{name} was shown twice with the id {id:?} in one pass");
         inspect::finding(ctx, inspect::Finding { rule: "duplicate-id", component: name, subject: format!("{id:?}") });
     }
+}
+
+/// A measuring pass can keep one draft and retry another before the real pass repeats the sequence.
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn automatic_ids_follow_nested_measurement_decisions() {
+    let mut frames = crate::testing::Frames::new();
+    frames.frame(vec![], |ui| {
+        let next = |source, advance| id(ui, &source, false, advance, TypeId::of::<()>(), "test");
+        let sibling = || next(IdSource::Auto, true);
+        let other = || next(IdSource::AutoFor(TypeId::of::<u8>()), true);
+        let first = sibling();
+        let peek = next(IdSource::Auto, false);
+        assert_ne!(first, peek);
+        let sequence = || [sibling(), other(), sibling()];
+
+        let measured = keeping_ids(ui.ctx(), || {
+            let kept = keeping_ids(ui.ctx(), || (sequence(), false));
+            assert_eq!(kept[0], peek);
+            let rejected = keeping_ids(ui.ctx(), || (sequence(), true));
+            assert_ne!(rejected, kept);
+            assert_eq!(sequence(), rejected, "a retry reuses only the rejected siblings");
+            ((kept, rejected), true)
+        });
+
+        assert_eq!(next(IdSource::Auto, false), peek);
+        let shown = keeping_ids(ui.ctx(), || (sequence(), false));
+        assert_eq!((shown, sequence()), measured, "the outer rollback includes kept inner runs");
+    });
 }

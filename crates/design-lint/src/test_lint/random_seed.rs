@@ -7,9 +7,8 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ImplItem, Item, ItemUse, TraitItem, UseTree};
 
-use super::{RANDOM_SEED, finding, imports, is_test_code};
+use super::{RANDOM_SEED, finding, imports, is_test_code, properties};
 use crate::report::Finding;
-use crate::time_bounds::FunctionLines;
 
 /// The variable that sets the seed of every property test.
 const SEED_VARIABLE: &str = "PROPTEST_RNG_SEED";
@@ -24,16 +23,15 @@ const OF_RAND: [&str; 8] = ["rng", "make_rng", "random", "random_iter", "random_
 /// The type that runs a property test without `proptest!`.
 const RUNNER: &str = "TestRunner";
 
-/// The findings of one file, and the lines of each property in a `proptest!` of its test code, which a marker above the
-/// property covers. `test_file` makes the whole file test code.
-pub(super) fn check(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>, Vec<FunctionLines>) {
+/// The findings of one file. `test_file` makes the whole file test code.
+pub(super) fn check(src: &str, tree: &syn::File, test_file: bool) -> Vec<Finding> {
     if !["rand::", RUNNER].iter().chain(&UNSEEDED).any(|word| src.contains(word)) {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     }
     let modules = vec![Imported::of_module(&[], &tree.items)];
-    let mut finder = Finder { modules, test: test_file, findings: Vec::new(), properties: Vec::new() };
+    let mut finder = Finder { modules, test: test_file, findings: Vec::new() };
     finder.visit_file(tree);
-    (finder.findings, finder.properties)
+    finder.findings
 }
 
 /// How many `super::` an import starts with.
@@ -143,7 +141,6 @@ struct Finder {
     /// Whether the current node is test code.
     test: bool,
     findings: Vec<Finding>,
-    properties: Vec<FunctionLines>,
 }
 
 fn item_attrs(item: &Item) -> &[Attribute] {
@@ -165,9 +162,8 @@ impl<'ast> Visit<'ast> for Finder {
         let outer = self.test;
         self.test |= is_test_code(item_attrs(item));
         if let Item::Macro(item) = item
-            && item.mac.path.segments.last().is_some_and(|s| s.ident == "proptest")
+            && properties::is_proptest(&item.mac)
         {
-            // Its functions are tests, as one with `#[test]` is anywhere.
             self.properties(item.mac.tokens.clone());
         } else if self.test && !matches!(item, Item::Mod(_) | Item::Impl(_) | Item::Trait(_)) {
             // Each function of a module or a block is read on its own.
@@ -209,50 +205,16 @@ impl<'ast> Visit<'ast> for Finder {
 }
 
 impl Finder {
-    /// Reads the body of a `proptest!` function by function, since their parameters `v in 0..9` are no Rust signature.
+    /// Reads the body of a `proptest!` part by part. The variable replaces a seed in `#![proptest_config(..)]`, whatever the
+    /// function after it does.
     fn properties(&mut self, body: TokenStream) {
-        let tokens: Vec<TokenTree> = body.into_iter().collect();
-        let is = |at: usize, word: &str| tokens.get(at).is_some_and(|token| token.to_string() == word);
-        // The first token of the function after its doc comments, the first one after its attributes, and its `fn`.
-        let (mut start, mut signature, mut keyword) = (None, None, None);
-        // The first token that no scan has read, and the current one.
-        let (mut unread, mut at) = (0, 0);
-        while let Some(token) = tokens.get(at) {
-            let span = token.span();
-            if is(at, "#") {
-                // `#![proptest_config(..)]` belongs to the macro. The variable replaces a seed in it, whatever the function
-                // after it does, so it is read on its own.
-                let inner = is(at + 1, "!");
-                let end = (at + 2 + usize::from(inner)).min(tokens.len());
-                if inner {
-                    self.scan(tokens[unread..end].iter().cloned().collect(), &Uses::default());
-                    unread = end;
-                } else if !tokens[at + 1..end].iter().any(|t| t.to_string().trim_start_matches(['[', ' ']).starts_with("doc")) {
-                    start.get_or_insert(span);
-                }
-                at = end;
-                continue;
+        for part in properties::parts(body) {
+            let mut own = Uses::default();
+            if let Some(block) = part.property.as_ref().and_then(|property| property.block.as_ref()) {
+                own.visit_block(block);
             }
-            at += 1;
-            let first = *signature.get_or_insert(span);
-            if token.to_string() == "fn" {
-                keyword.get_or_insert(span);
-            }
-            if let (TokenTree::Group(group), Some(keyword_span)) = (token, keyword)
-                && group.delimiter() == Delimiter::Brace
-            {
-                self.properties.push(FunctionLines::between(start.unwrap_or(first), first, keyword_span, group.span_close()));
-                let block = syn::parse2::<syn::Block>(token.clone().into());
-                let mut own = Uses::default();
-                if let Ok(block) = &block {
-                    own.visit_block(block);
-                }
-                self.scan(tokens[unread..at].iter().cloned().collect(), &own);
-                unread = at;
-                (start, signature, keyword) = (None, None, None);
-            }
+            self.scan(part.tokens, &own);
         }
-        self.scan(tokens[unread..].iter().cloned().collect(), &Uses::default());
     }
 
     /// Reads the tokens of one item, `own` being the imports inside it.
