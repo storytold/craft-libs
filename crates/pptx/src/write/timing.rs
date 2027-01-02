@@ -733,9 +733,13 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
         // separate steps; With/After Previous effects still belong to their preceding step.
         let effs: Vec<Eff> =
             effs.into_iter().enumerate().map(|(i, e)| Eff { start: if i == 0 { AnimStart::OnClick } else { e.start }, ..e }).collect();
+        // The event the trigger was read with, kept as written; a group writes one condition, so
+        // the first effect's event is the group's. A trigger the model builds without one keeps
+        // the default: a click on the target shape.
+        let evt = effs.first().and_then(|e| e.a.trigger_event.as_deref()).unwrap_or("onClick");
         let clicks = group(effs);
         let trig_cond = |w: &mut Writer| {
-            w.tag("p:cond").attr("evt", "onClick").attr("delay", 0).open();
+            w.tag("p:cond").attr("evt", evt).attr("delay", 0).open();
             w.open("p:tgtEl", &[]);
             w.tag("p:spTgt").attr("spid", trig).empty();
             w.close();
