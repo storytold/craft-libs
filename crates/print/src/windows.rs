@@ -508,6 +508,16 @@ fn retry_monochrome(device: &PrinterDevice, validated: &PrintTicket) -> Option<P
     (converted.as_slice() == expected.as_bytes()).then_some(retry)
 }
 
+/// Whether the driver turns the paper for `ticket`, read from the settings it converts it to.
+fn turned(device: &PrinterDevice, ticket: &PrintTicket) -> Option<bool> {
+    let _provider = print_ticket_provider();
+    turned_in(ticket.to_dev_mode(device).ok()?)
+}
+
+fn turned_in(dev_mode: Vec<u8>) -> Option<bool> {
+    dev_mode::landscape(&rgb::DevMode::from_bytes(crate::whole_dev_mode(dev_mode)?).ok()?)
+}
+
 fn driver_ticket(
     device: &PrinterDevice,
     job: &Job,
@@ -600,7 +610,9 @@ fn driver_ticket(
     {
         let xml = std::str::from_utf8(retry.get_xml()).map_err(spool_error)?;
         let original = std::str::from_utf8(chosen_xml).map_err(spool_error)?;
-        if ticket::verify_ticket(xml, wanted, landscape).is_ok() && ticket::verify_chosen_options(original, xml).is_ok() {
+        if ticket::verify_ticket_with(xml, wanted, landscape, || turned(device, &retry)).is_ok()
+            && ticket::verify_chosen_options(original, xml).is_ok()
+        {
             validated = retry;
         }
     }
@@ -608,7 +620,7 @@ fn driver_ticket(
     if let Some(form) = form {
         ticket::verify_paper_form(xml, &form.namespace, &form.name)?;
     }
-    let paper = ticket::verify_ticket(xml, wanted, landscape)?;
+    let paper = ticket::verify_ticket_with(xml, wanted, landscape, || turned(device, &validated))?;
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
     let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
@@ -1009,13 +1021,14 @@ fn verify_dev_mode(
     landscape: bool,
     offers: Option<ticket::Offered>,
 ) -> Result<(), Error> {
-    let converted = {
+    let (dev_mode, converted) = {
         let _provider = print_ticket_provider();
         let dev_mode = ticket.to_dev_mode(device).map_err(spool_error)?;
-        PrintTicket::from_dev_mode(device, &dev_mode).map_err(spool_error)?
+        let converted = PrintTicket::from_dev_mode(device, &dev_mode).map_err(spool_error)?;
+        (dev_mode, converted)
     };
     let xml = std::str::from_utf8(converted.get_xml()).map_err(spool_error)?;
-    ticket::verify_ticket(xml, Some(paper), landscape)?;
+    ticket::verify_ticket_with(xml, Some(paper), landscape, || turned_in(dev_mode))?;
     if ticket::verify_job_options(xml, job, pages, offers.unwrap_or_default()).is_err() {
         ticket::verify_job_options(xml, job, pages, offers.unwrap_or_else(|| driver_offers(device)))?;
     }

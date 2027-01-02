@@ -642,6 +642,30 @@ fn a_legacy_v3_drivers_zero_side_falls_back_to_the_requested_paper() {
     }
 }
 
+/// storytold/pdfcraft#9892: a Seagull label driver in Portuguese answers `psk:Vertical` for
+/// Portrait. The driver's settings must confirm such a name; a standard name is believed without
+/// them, and a name no driver is known to use is refused.
+#[trial]
+fn an_orientation_name_the_driver_translated_is_checked_in_its_settings() {
+    let label = (40_000, 90_000);
+    let ticket = |orientation: &str| validated_partial(Some(label.0), Some(label.1)).replace("psk:Portrait", orientation);
+    let kept = |orientation: &str, landscape: bool, turned: Option<bool>| {
+        verify_ticket_with(&ticket(orientation), Some(label), landscape, || turned) == Ok(label)
+    };
+    assert!(kept("psk:Vertical", false, Some(false)));
+    assert!(kept("psk:Horizontal", true, Some(true)));
+    // Settings that turn the paper the other way, or don't say, are no confirmation.
+    assert!(!kept("psk:Horizontal", false, Some(true)));
+    assert!(!kept("psk:Vertical", false, None));
+    // The settings can't tell a reversed orientation, so a name that may mean one is refused.
+    assert!(!kept("psk:VerticalInvertida", false, Some(false)));
+    assert!(!kept("psk:Horizontal", false, Some(false)));
+    // A standard name for another orientation is a change, whatever the settings say.
+    assert!(!kept("psk:Landscape", false, Some(false)));
+    assert!(!kept("psk:ReversePortrait", false, Some(false)));
+    assert!(kept("psk:Portrait", false, None));
+}
+
 /// A validated ticket whose width the option refers to a parameter the ticket sets
 /// (`MediaSizeWidth` a `ParameterRef`, storytold/craft-libs#1225), as a driver writes one.
 fn validated_referenced(width: u32, height: u32) -> String {

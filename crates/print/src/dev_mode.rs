@@ -251,7 +251,7 @@ fn paper_fields(dev_mode: &rgb::DevMode) -> PaperFields {
 
 /// Whether the settings turn the paper (`Some(true)`) or leave it upright; `None` when they don't say.
 #[cfg(any(test, windows))]
-fn landscape(dev_mode: &rgb::DevMode) -> Option<bool> {
+pub(crate) fn landscape(dev_mode: &rgb::DevMode) -> Option<bool> {
     let bytes = public_part(dev_mode.as_bytes());
     if fields(bytes) & DM_ORIENTATION == 0 {
         return None;

@@ -5576,6 +5576,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
   see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
 
+### craft-print: a Windows driver that translates the names of the orientations can print
+
+- Some label printer drivers, such as Seagull's in Portuguese, answer `psk:Vertical` and `psk:Horizontal` for Portrait and
+  Landscape. Every job was refused with "the printer's driver changed the orientation". These two names are now taken
+  when the driver's own settings (its DEVMODE) have the same orientation. Any other name is still refused.
+
 ### craft-print: list every paper size of a Windows printer
 
 - `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
