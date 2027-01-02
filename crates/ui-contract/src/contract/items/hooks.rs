@@ -131,7 +131,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let overflow = comp.items().overflow;
         self.capped = comp.items().max_rows.is_some();
         self.scrolls = scrolls_rows(comp.items(), env);
-        self.bar_zooms = comp.items().docked_bar && comp.items().bar_zooms;
+        self.docked_bar = comp.items().docked_bar;
+        self.bar_zooms = self.docked_bar && comp.items().bar_zooms;
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
         // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
         // what the collection shows.
@@ -346,7 +347,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let looks = self.scroll_look();
         if self.horizontal_bar > 0.0 {
             let look = bar_look(&looks, true);
-            let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
+            let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.extent_x(view), self.offset_x);
             pcx.scroll_with(SCROLL_X, lane, Axis::X, span, look.min_thumb);
         }
         self.offset = self.in_range(self.offset, view.height());
@@ -378,7 +379,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             scrolls: self.scrolls && !self.in_view,
             notch: self.notch,
             overflow: self.overflow,
-            content: self.content,
+            width: self.extent_x(rows),
             offset: ScrollPos { x: self.offset_x, y: along },
             rows,
             max_y: extent - f64::from(rows.height()),
@@ -423,7 +424,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.offset_x = range.start;
             focus::note_body_scroll(&cx.core.ctx, cx.core.id);
         }
-        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
+        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect));
         // A sheet takes its own keys before this step, and they can have moved the selection.
         if Self::selects_cells(comp)
             && comp.selection().is_some_and(|bind| !bind.shown_matches(&self.selection))
@@ -613,7 +614,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
-            note_scroll_regions(ui, rect, self.content, offset, rtl, self.header.view());
+            note_scroll_regions(ui, rect, Vec2::new(self.extent_x(rect), self.content.y), offset, rtl, self.header.view());
         }
         let sheet = Self::selects_cells(comp);
         let columns: Vec<u64> = match layout.grid() {
@@ -1110,7 +1111,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.header.paint_grips(ui, cx, env, rtl);
         let frame = RowsFrame {
             rect,
-            content: self.content,
+            width: self.extent_x(rect),
             offset: ScrollPos { x: self.offset_x, y: self.offset },
             range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
             bar: self.shows_bar(rect),
@@ -1474,7 +1475,8 @@ struct RowsWheel {
     scrolls: bool,
     notch: craft_behavior::WheelNotch,
     overflow: Axis,
-    content: Vec2,
+    /// How much there is to scroll over sideways (`ItemsHooks::extent_x`).
+    width: f32,
     offset: ScrollPos,
     /// The rows' rect, below the header row.
     rows: Rect,
@@ -1497,8 +1499,8 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
     } else if rows.scrolls {
         // The wheel over the header scrolls the rows (Shift sideways).
         let view = rows.rows;
-        let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.content.x > view.width());
-        let max = Vec2::new((rows.content.x - view.width()).max(0.0), rows.max_y as f32);
+        let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.width > view.width());
+        let max = Vec2::new((rows.width - view.width()).max(0.0), rows.max_y as f32);
         let offset = Vec2::new(rows.offset.x as f32, rows.offset.y as f32);
         wheel::register(
             &core.ctx,
@@ -1519,8 +1521,8 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
 struct RowsFrame {
     /// The rows' rect.
     rect: Rect,
-    /// The size of the rows' content.
-    content: Vec2,
+    /// How much there is to scroll over sideways (`ItemsHooks::extent_x`).
+    width: f32,
     /// The scroll offset the rows end the pass at.
     offset: ScrollPos,
     /// The least and the most the rows' offset along y can be (`min_offset`, `max_offset`).
@@ -1598,18 +1600,18 @@ pub(super) fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLo
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
 fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, looks: &ScrollStyle, frame: &RowsFrame) {
-    let RowsFrame { rect, content, offset, range: (least, most), rtl, .. } = *frame;
+    let RowsFrame { rect, width, offset, range: (least, most), rtl, .. } = *frame;
     let look = bar_look(looks, frame.docked);
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
-    let mut hidden = HiddenContent::new(Vec2::new(content.x, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
+    let mut hidden = HiddenContent::new(Vec2::new(width, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
     // Each side from the end of the range it leaves, before it narrows: at that end it is exactly nothing, where the
     // rounded extent and offset could leave a sliver that marks the edge.
     (hidden.top, hidden.bottom) = ((offset.y - least).max(0.0) as f32, (most - offset.y).max(0.0) as f32);
     ui.painter().extend(ScrollBar::edges(rect, hidden, background, &looks.rows_fade));
     if frame.horizontal_bar > 0.0 {
         let look = bar_look(looks, true);
-        let (track, span) = horizontal_scroll(rect, frame.horizontal_bar, content.x, offset.x);
+        let (track, span) = horizontal_scroll(rect, frame.horizontal_bar, width, offset.x);
         let state = core.scroll_bar_state(SCROLL_X);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::X, rtl, &span, &state));
     }
@@ -2124,8 +2126,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     fn scrollbar_lane(&self, width: f32) -> f32 {
-        let overflows = self.max_offset_x(width) > OVERFLOW_TOLERANCE;
-        if self.scrolls && self.header.has_columns() && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
+        // The gutter of a docked bar adds to what columns under a header scroll over only when they run past the width.
+        let overflows = f64::from(self.content.x - width) > OVERFLOW_TOLERANCE;
+        if self.scrolls && !self.in_view && self.header.has_columns() && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
     }
 
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
