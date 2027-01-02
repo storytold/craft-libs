@@ -356,3 +356,13 @@ The media catalog tests generate their OP-Atom files and Broadcast Wave recordin
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
 
 The Samsung SRW tests in `crates/raw/tests/it/srw_corpus.rs` use external CC0-1.0 photographs contributed to [raw.pixls.us](https://raw.pixls.us/). The test lists their repository IDs and sensor hashes. The files were downloaded from the site's repository and verified against its published SHA-256 checksums. No photographs are bundled.
+
+## Lenient ZIP local member identity
+
+The local-header consistency checks and their original mutation regression are ported from
+Afloat16's Craft Anything commit `741564268305ac2ab03cc6e74b9b26f8c46d9726`
+([PR #1138](https://github.com/storytold/craft-anything/pull/1138), MIT OR Apache-2.0).
+Afloat16 is the original contributor of that fix. The extended name, Unicode Path and seekable-read
+regressions in `crates/zip/src/lenient/tests.rs` generate their archives in Rust from synthetic
+names and payloads using the existing test builders; they contain no external files or personal data.
+They are original test inputs contributed by Afloat16 under this repository's Apache-2.0 licence.
