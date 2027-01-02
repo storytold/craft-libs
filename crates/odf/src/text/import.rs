@@ -1123,6 +1123,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         doc.settings.default_tab = t;
     }
     doc.settings.page_color = page_doc.page_color;
+    doc.settings.even_odd_headers |= page_doc.alternating;
     // Laid out with the standard's rules, its tab stops measured as the file says.
     doc.settings.odf = Some(craft_wordmodel::OdfLayout { tabs_from_indent });
     doc.settings.sum_paragraph_spacing = sum_spacing;
@@ -1221,6 +1222,8 @@ pub(super) struct PageDoc {
     pub(super) page_image: Option<(String, &'static str, Option<String>)>,
     /// Legacy fallback background picture from §17.3 `style:background-image`.
     pub(super) legacy_image: Option<(String, &'static str)>,
+    /// Two master pages name each other as next (Left and Right pages): the pages alternate.
+    pub(super) alternating: bool,
     /// Footnotes', then endnotes', number format and options.
     pub(super) notes: [Option<(craft_wordmodel::section::NumFormat, craft_wordmodel::section::NoteProps)>; 2],
 }
@@ -1523,13 +1526,35 @@ fn first_pages(pages: &mut Pages) {
         let Some(after) = read.get(&next).cloned() else { continue };
         let Some(sec) = pages.masters.get_mut(&name) else { continue };
         let (own_header, own_footer) = (sec.headers.default, sec.footers.default);
+        // Two masters naming each other alternate: this one's own on the odd pages (the first
+        // is odd), the other's on the even ones (its left-page one where it has its own).
+        let mutual = pages.next.get(&next) == Some(&name);
         sec.headers = after.headers;
         sec.footers = after.footers;
+        if mutual {
+            (sec.headers.even, sec.footers.even) = (after.headers.even.or(after.headers.default), after.footers.even.or(after.footers.default));
+            (sec.headers.default, sec.footers.default) = (own_header, own_footer);
+            pages.doc.alternating = true;
+        }
         sec.headers.first = own_header;
         sec.footers.first = own_footer;
         sec.title_page = true;
         if pages.first_name.as_deref() == Some(name.as_str()) {
             pages.first = Some(sec.clone());
+        }
+    }
+    if pages.doc.alternating {
+        // Even pages now show the even header throughout: a master without one keeps its own
+        // there, not the one of the section before.
+        for sec in pages.masters.values_mut() {
+            for set in [&mut sec.headers, &mut sec.footers] {
+                if set.even.is_none() {
+                    set.even = set.default;
+                }
+            }
+        }
+        if let Some(first) = pages.first_name.as_ref().and_then(|n| pages.masters.get(n)) {
+            pages.first = Some(first.clone());
         }
     }
 }
