@@ -374,8 +374,9 @@ impl Component for Navigator<'_> {
             Some((_, true)) => (well.0, true, true),
             _ => (well.0, well.1, false),
         };
-        if hovered && press.mods.cmd && !press.phase.is_press() {
-            cx.cursor(CursorIcon::ZoomIn, CursorPriority::Part);
+        if hovered && !press.phase.is_press() {
+            let cursor = if press.mods.cmd { CursorIcon::ZoomIn } else { CursorIcon::PointingHand };
+            cx.cursor(cursor, CursorPriority::Part);
         }
         let mut held = cx.memory::<Held>().clone();
         if let PressPhase::Down { start, .. } = press.phase {
