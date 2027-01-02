@@ -82,10 +82,13 @@ fn strings(e: &El, budget: &mut Budget) -> Vec<String> {
 }
 
 fn strings_capped(e: &El, cap: usize) -> (Vec<String>, bool) {
+    // Of categories in several levels, the innermost. Its names say which category they are of,
+    // and a blank one is left out.
+    let levels = e.find(Local("multiLvlStrCache")).and_then(|ml| Some((ml, ml.child(Local("lvl"))?)));
     let cache =
         e.find(Local("strCache")).or_else(|| e.find(Local("numCache"))).or_else(|| e.find(Local("strLit"))).or_else(|| e.find(Local("numLit")));
-    if let Some(c) = cache {
-        let declared = c.child(Local("ptCount")).and_then(|p| p.attr_local("val").and_then(value::to_u32_lossy)).unwrap_or(0) as usize;
+    if let Some((all, c)) = levels.or(cache.map(|c| (c, c))) {
+        let declared = all.child(Local("ptCount")).and_then(|p| p.attr_local("val").and_then(value::to_u32_lossy)).unwrap_or(0) as usize;
         let n = declared.min(cap);
         // Only a dropped `c:pt` is a cut; a declared count above the cap with every point kept loses nothing.
         let mut cut = false;
@@ -107,14 +110,6 @@ fn strings_capped(e: &El, cap: usize) -> (Vec<String>, bool) {
         }
         cut |= points.next().is_some();
         return (out, cut);
-    }
-    if let Some(ml) = e.find(Local("multiLvlStrCache")) {
-        // Use the innermost level.
-        if let Some(l) = ml.child(Local("lvl")) {
-            let mut points = l.children(Local("pt"));
-            let out = points.by_ref().take(cap).map(|p| p.child(Local("v")).map(|v| v.deep_text()).unwrap_or_default()).collect();
-            return (out, points.next().is_some());
-        }
     }
     if cap > 0
         && let Some(v) = e.child(Local("v"))
@@ -1064,6 +1059,16 @@ mod tests {
         assert_eq!(chart(r#"<c:autoTitleDeleted val="1"/>"#, "", 1).title, None);
         assert_eq!(chart("", "", 1).title, None);
         assert_eq!(chart(r#"<c:autoTitleDeleted val="0"/>"#, "", 2).title, None);
+    }
+
+    #[test]
+    fn names_of_several_levels_stay_with_their_category() {
+        // The second category has no name of its own.
+        let xml = format!(
+            r#"<c:cat xmlns:c="{NS_CHART}"><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="4"/><c:lvl><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="2"><c:v>c</c:v></c:pt></c:lvl><c:lvl><c:pt idx="0"><c:v>All</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#
+        );
+        let doc = crate::xmlx::parse(xml.as_bytes()).unwrap();
+        assert_eq!(strings_capped(&doc, 100), (["a", "", "c", ""].map(String::from).to_vec(), false));
     }
 
     #[test]
