@@ -1,4 +1,4 @@
-use super::writer::{NS, Writer, align_attr, props_text, pt, spacing_props, x};
+use super::writer::{NS, Writer, align_attr, props_text, pt, quoted_family, spacing_props, x};
 use super::{Columns, Document, FBlock, Meta, SectionProps, SectionStart, model};
 
 /// `style:columns` (ODF 1.3 §17.12) of equal columns with their gap and, when on, the line between.
@@ -398,9 +398,9 @@ fn styles_xml(
     let tab = doc.settings.default_tab.clamp(1.0, 1584.0);
     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles>");
     s.push_str(&format!(
-        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{background}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
+        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{background}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"{}\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
         spacing_props(defaults),
-        x(&body_font),
+        quoted_family(&body_font),
         // Widow and orphan control as Normal has it, said either way (the standard leaves it open
         // when unsaid, and readers differ: docs/odf-interpretation.md).
         widows = if normal.widow_control { " fo:widows=\"2\" fo:orphans=\"2\"" } else { " fo:widows=\"0\" fo:orphans=\"0\"" },
@@ -1058,8 +1058,8 @@ fn with_file_faces(xml: &mut String, faces: &[&str]) {
         }
         if let Some(family) = raw_attr(head, "svg:font-family") {
             let family = attr_text(family);
-            let first = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
-            if let Some(font) = model::kept_font(first) {
+            let (first, _) = super::styles::first_family(&family);
+            if let Some(font) = model::kept_font(&first) {
                 of_family.entry(font).or_insert(*face);
             }
         }
@@ -1642,13 +1642,15 @@ fn with_font_faces(xml: &str) -> String {
         let value_at = at + attr.len();
         let Some(end) = rest.get(value_at..).and_then(|r| r.find('"')).map(|e| value_at + e) else { break };
         let value = rest.get(value_at..end).unwrap_or("");
-        let family = value.replace("&apos;", "'").trim().trim_matches(['\'', '"']).trim().to_string();
+        // One family (quoted, it may have a comma in its name), not a list of them.
+        let value = super::kept::attr_text(value);
+        let (family, others) = super::styles::first_family(&value);
         out.push_str(rest.get(..at).unwrap_or(""));
-        if !family.is_empty() && family.len() <= 200 && !family.contains(',') {
+        if !family.is_empty() && family.len() <= 200 && others.trim().is_empty() {
             if !families.contains(&family) && families.len() < 1000 {
                 families.push(family.clone());
             }
-            out.push_str(&format!("{name_attr}=\"{}\" ", super::writer::x(&family)));
+            out.push_str(&format!("{name_attr}=\"{}\" ", x(&family)));
         }
         out.push_str(rest.get(at..=end).unwrap_or(""));
         rest = rest.get(end + 1..).unwrap_or("");
@@ -1662,8 +1664,9 @@ fn with_font_faces(xml: &str) -> String {
         .map(|f| {
             let (generic, pitch) = font_kind(f);
             format!(
-                "<style:font-face style:name=\"{0}\" svg:font-family=\"'{0}'\" style:font-family-generic=\"{generic}\" style:font-pitch=\"{pitch}\"/>",
-                super::writer::x(f)
+                "<style:font-face style:name=\"{}\" svg:font-family=\"{}\" style:font-family-generic=\"{generic}\" style:font-pitch=\"{pitch}\"/>",
+                x(f),
+                quoted_family(f)
             )
         })
         .collect();
