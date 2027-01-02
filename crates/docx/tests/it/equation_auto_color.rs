@@ -112,3 +112,26 @@ fn a_source_with_nothing_to_read_is_kept() {
     let math = Math { omml: "<m:oMath><m:unknown><m:t>x</m:t></m:unknown></m:oMath>".into(), ..Default::default() };
     assert_eq!(save(math.clone(), Some(TextColor::Auto)).0, math.omml);
 }
+
+#[test]
+fn broken_source_is_replaced_by_the_nodes() {
+    let math = Math { omml: "<m:oMath><m:r>".into(), ..source(&[""]) };
+    let (xml, color) = save(math, Some(TextColor::Auto));
+    assert!(xml.contains(">x</m:t>") && xml.contains(AUTO), "{xml}");
+    assert_eq!(color, Some(TextColor::Auto));
+}
+
+#[test]
+fn a_namespace_the_source_declares_stays() {
+    let math = Math { omml: r#"<m:oMath><m:r><m:t>x</m:t></m:r><q:note xmlns:q="urn:q"/></m:oMath>"#.into(), ..source(&[""]) };
+    let (xml, _) = save(math, Some(TextColor::Auto));
+    assert!(xml.contains(r#"<q:note xmlns:q="urn:q"/>"#) && xml.contains(AUTO), "{xml}");
+}
+
+#[test]
+fn a_drawingml_colour_all_runs_share_is_taken_off() {
+    let omml = r#"<m:oMath><m:r><a:rPr sz="1400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><m:t>x</m:t></m:r></m:oMath>"#;
+    let (xml, color) = save(Math { omml: omml.into(), ..source(&[""]) }, Some(TextColor::Auto));
+    assert!(xml.contains(r#"<a:rPr sz="1400"/>"#), "{xml}");
+    assert_eq!(color, None);
+}

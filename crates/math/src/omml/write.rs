@@ -1,6 +1,6 @@
 //! The tree as OMML.
 
-use craft_xml::{El, Node};
+use craft_xml::{El, Node, Options};
 
 use super::read::{MAX_LEVELS, is_auto_color, is_run, lift_color, read_omath};
 use super::{Runs, W, hundredths, is_well_formed, parse_kept, twips};
@@ -129,18 +129,33 @@ fn kept_omath<T>(omml: &str, f: impl FnOnce(&El) -> Option<T>) -> Option<T> {
 /// style. In source OMML only the colours change, and nothing where it already says it
 /// ([`is_auto_color`]).
 pub fn write_equation_auto(w: &mut W, linear: &str, display: bool, math: &Math) {
-    let shared = omml_color(&math.omml);
-    let recolored = kept_omath(&math.omml, |e| {
-        (!is_auto_color(e)).then(|| {
-            let mut e = e.clone();
-            set_auto_color(&mut e, shared, 0);
-            Math { omml: e.to_xml(), ..math.clone() }
-        })
-    });
-    let math = recolored.as_ref().unwrap_or(math);
+    let changed;
+    let math = if math.omml.is_empty() {
+        math
+    } else if is_well_formed(&math.omml) {
+        changed = auto_source(&math.omml).map(|omml| Math { omml, ..math.clone() });
+        changed.as_ref().unwrap_or(math)
+    } else {
+        // Broken source isn't written back: the nodes are, in no colour but their own.
+        changed = Some(Math { omml: String::new(), ..math.clone() });
+        changed.as_ref().unwrap_or(math)
+    };
     let runs = std::mem::replace(&mut w.runs, Runs::WordAuto);
     write_equation(w, linear, display, math, omml_color(&math.omml));
     w.runs = runs;
+}
+
+/// Well-formed source OMML with automatic colours. `None` where it has them, or where they don't
+/// fit in what the writer takes ([`is_well_formed`]): then it stays as it is.
+fn auto_source(omml: &str) -> Option<String> {
+    let limits = craft_xml::Limits { max_nodes: super::MAX_ELEMENTS.saturating_mul(2), ..craft_xml::Limits::DEFAULT };
+    // With its namespace declarations, which the source may need to be written back.
+    let mut e = Options::default().with_limits(limits).parse(omml.as_bytes()).ok()?;
+    if is_auto_color(&e) {
+        return None;
+    }
+    set_auto_color(&mut e, omml_color(omml), 0);
+    Some(e.to_xml()).filter(|x| is_well_formed(x))
 }
 
 /// Give the runs in `e` an automatic colour, but not one with a colour of its own (other than
@@ -156,7 +171,16 @@ fn set_auto_color(e: &mut El, shared: Option<Rgb>, level: usize) {
         return;
     }
     let own = e.child("w:rPr").and_then(|p| p.child("w:color")).and_then(|c| c.attr_or_plain("w:val")).and_then(Rgb::parse);
-    if own.is_some() && own != shared || e.child("a:rPr").is_some() {
+    if own.is_some() && own != shared {
+        return;
+    }
+    if e.child("w:rPr").is_none()
+        && let Some(pr) = e.child_mut("a:rPr")
+    {
+        // DrawingML has no automatic colour: without a fill, the run has none.
+        if shared.is_some() {
+            pr.children.retain(|n| !matches!(n, Node::El(c) if c.name == "a:solidFill"));
+        }
         return;
     }
     if e.child("w:rPr").is_none() {
