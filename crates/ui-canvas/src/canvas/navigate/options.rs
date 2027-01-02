@@ -46,6 +46,9 @@ pub struct NavigationOptions {
     pub touch_gestures: bool,
     /// What a plain and a modified wheel do. `Scroll`.
     pub wheel: WheelScheme,
+    /// Under [`Zoom`](WheelScheme::Zoom), a wheel with Alt, Cmd or Ctrl zooms too, instead of scrolling. It also
+    /// overrides [`ctrl_wheel_sideways`](Self::ctrl_wheel_sideways). Off.
+    pub modifier_wheel_zooms: bool,
     /// Under the `Scroll` and `Zoom` schemes, a Cmd/Ctrl mouse wheel scrolls sideways by whole notches instead of
     /// zooming; a trackpad and motion finer than a notch still zoom. Off.
     pub ctrl_wheel_sideways: bool,
@@ -148,6 +151,7 @@ impl Default for NavigationOptions {
             trackpad_rotate: false,
             touch_gestures: true,
             wheel: WheelScheme::default(),
+            modifier_wheel_zooms: false,
             ctrl_wheel_sideways: false,
             ctrl_shift_wheel_pages: false,
             wheel_line: 16.0,

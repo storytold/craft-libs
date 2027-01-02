@@ -5011,6 +5011,16 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `guard::entities_expand_past` and `guard::too_wide` refuse entities that refer to one another more than 16 deep in
   whatever order the file declares them. In some orders they counted such entities as if they were not that deep.
 
+### craft-timeline, craft-ui-canvas, craft-behavior: opt in to zooming with Alt, Cmd or Ctrl and the wheel
+
+- `TimelineView::modifier_zooms`, forwarded by the `Timeline` panel, makes a vertical wheel with Cmd or Ctrl zoom time,
+  over the tracks too. With `WheelScroll::Time`, no wheel then scrolls the panes.
+- `NavigationOptions::modifier_wheel_zooms` makes a wheel with Alt, Cmd or Ctrl zoom under the Zoom wheel scheme too. It
+  overrides `ctrl_wheel_sideways`.
+- Both are off by default.
+- A shape with both `Sense::WHEEL_SIDEWAYS` and `Sense::WHEEL_SIDEWAYS_CMD` takes either wheel
+  (`SidewaysWheel::Either`).
+
 ### craft-svg: the entity limit counts references to empty entities
 
 - `guard::entities_expand_past` is also true when a file's entity references, multiplied by the entities it declares,

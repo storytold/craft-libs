@@ -115,7 +115,8 @@ impl WheelInput {
 /// - A wheel line pans the canvas [`NavigationOptions::wheel_line`] points; a zoom is one notch a line whatever the
 ///   wheel line.
 /// - [`WheelScheme::Zoom`] (Zoom with Scroll Wheel) swaps them: the wheel zooms, Alt + wheel scrolls, Shift + wheel
-///   steps the ladder. On Windows and Linux, whole Ctrl mouse-wheel lines follow these zoom gestures too.
+///   steps the ladder. On Windows and Linux, whole Ctrl mouse-wheel lines follow these zoom gestures too. With
+///   [`NavigationOptions::modifier_wheel_zooms`], Alt, Cmd or Ctrl + wheel zooms as well.
 /// - [`WheelScheme::Acrobat`]: Cmd/Ctrl + wheel zooms about the pointer, [`WheelScheme::ACROBAT_NOTCH`] a line;
 ///   Shift + wheel scrolls sideways; there is no ladder step.
 /// - A trackpad pinch zooms about the pointer (Zoom with Trackpad Pinch).
@@ -339,7 +340,11 @@ impl WheelNavigation {
         }
         self.fine_zoom |= input.fingers || !(lines.is_finite() && lines.fract() == 0.0);
         let fine_zoom = self.fine_zoom;
-        let scheme = matches!(options.wheel, WheelScheme::Scroll | WheelScheme::Zoom);
+        let scheme = match options.wheel {
+            WheelScheme::Scroll => true,
+            WheelScheme::Zoom => !options.modifier_wheel_zooms,
+            _ => false,
+        };
         if !options.ctrl_wheel_sideways || !scheme || fine_zoom || input.mods.alt || !(input.mods.cmd || input.mods.ctrl) {
             return None;
         }
@@ -396,7 +401,11 @@ impl WheelNavigation {
         // Whether the modifiers zoom, the zoom factor of one line, and whether Shift turns the zoom into ladder steps.
         let (zooms, line_factor, ladder) = match options.wheel {
             WheelScheme::Scroll => (Self::alt_gesture(input.mods, input.os), Self::NOTCH, true),
-            WheelScheme::Zoom => ((plain || ctrl_zooms) && !input.mods.alt, Self::NOTCH, true),
+            WheelScheme::Zoom => {
+                let zooms = (plain || ctrl_zooms) && !input.mods.alt;
+                let modified = options.modifier_wheel_zooms && (!plain || input.mods.alt);
+                (zooms || modified, Self::NOTCH, true)
+            }
             WheelScheme::Acrobat => (!plain, WheelScheme::ACROBAT_NOTCH, false),
             WheelScheme::Document => return self.classify_document(input, notch, scroll_finite),
         };

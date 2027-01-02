@@ -329,6 +329,9 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// What a plain wheel over the time area scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
+    /// A vertical wheel with Cmd or Ctrl zooms time, as [`TimelineView::modifier_zooms`] has it. Off.
+    #[prop]
+    modifier_zooms: bool,
     /// Lead members of the toolbar, before Snap; they count in the width the headers keep for the toolbar. Each
     /// member keys itself through `Props::automation_key`. The members return their responses, which the panel reports
     /// in [`TimelineToolbar::lead`], in the same order.
@@ -419,6 +422,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             content: None,
             transition_content: None,
             wheel_scroll: WheelScroll::Tracks,
+            modifier_zooms: false,
             toolbar_lead: None,
             render_bar: &[],
             split_marks: SplitMarks::default(),
@@ -1170,6 +1174,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             content,
             transition_content,
             wheel_scroll,
+            modifier_zooms,
             toolbar_lead,
             render_bar,
             split_marks,
@@ -1242,6 +1247,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 .playhead_scope(playhead_scope)
                 .edit_points(&points)
                 .wheel_scroll(wheel_scroll)
+                .modifier_zooms(modifier_zooms)
                 .overlay(&overlay);
             // `<key>.tracks` names the time area, the lanes right of the headers; `<key>.zoomBar` its zoom scroll bar's
             // thumb and `<key>.zoomBar.track` the bar.

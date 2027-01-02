@@ -62,11 +62,12 @@ bitflags! {
         /// bit takes no wheel at all, so the wheel over it scrolls the region around it.
         const WHEEL_Y_FOCUSED = 262144;
         /// A sideways wheel zone: a plain vertical wheel under the pointer goes to the shape ahead of the vertical
-        /// scroll regions inside it, as its horizontal scroll. With Cmd or Ctrl the shape is skipped.
+        /// scroll regions inside it, as its horizontal scroll. With Cmd or Ctrl the shape is skipped,
+        /// unless it has `WHEEL_SIDEWAYS_CMD` too.
         const WHEEL_SIDEWAYS = 524288;
         /// A sideways wheel zone of the Cmd/Ctrl wheel: a vertical wheel with Cmd or Ctrl under the pointer goes to
         /// the shape ahead of the vertical scroll regions inside it, as its horizontal scroll. Without them the shape is
-        /// skipped.
+        /// skipped, unless it has `WHEEL_SIDEWAYS` too.
         const WHEEL_SIDEWAYS_CMD = 1048576;
         /// The whole wheel, taken only while a primary press on the component is captured: at rest the wheel over the
         /// shape goes to what is around it (a pad that scales what it drags).

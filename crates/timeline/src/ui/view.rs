@@ -484,7 +484,8 @@ impl Overlay {
 /// Tab stop and an F6 pane; its keys are Premiere's, each an exact chord: Left and Right step the playhead a frame
 /// (Shift: five), Home and End go to the start and the end, Up and Down to the previous and next edit point, and the
 /// [`TimeCommand`]s zoom and fit. The Menu key and Shift+F10 report [`TimelineViewOutput::context_menu`]. Alt+wheel,
-/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer.
+/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer, as Cmd/Ctrl+wheel does with
+/// [`modifier_zooms`](Self::modifier_zooms).
 #[derive(Component, Props)]
 #[component(container, content_painter)]
 pub struct TimelineView<'a> {
@@ -521,6 +522,11 @@ pub struct TimelineView<'a> {
     /// What a plain wheel scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
+    /// A vertical wheel with Cmd or Ctrl zooms time about the pointer instead of scrolling, over the panes too. Under
+    /// [`WheelScroll::Time`] no wheel then scrolls the panes. Under [`AltWheel::Pane`] it does not zoom with Alt held
+    /// too. Off.
+    #[prop]
+    modifier_zooms: bool,
     /// Allow zooming closer than [`TimeView::MAX_ZOOM`] in points per second. A sample editor
     /// can give each sample several points even at high rates. Smaller limits keep the default.
     #[prop]
@@ -780,7 +786,8 @@ pub enum WheelScroll {
     /// The plain wheel scrolls the pane; Cmd/Ctrl or Shift scrolls time.
     #[default]
     Tracks,
-    /// The plain wheel scrolls time; Cmd/Ctrl scrolls the pane.
+    /// The plain wheel scrolls time; Cmd/Ctrl scrolls the pane, or zooms with
+    /// [`modifier_zooms`](TimelineView::modifier_zooms).
     Time,
 }
 
@@ -819,6 +826,7 @@ impl<'a> TimelineView<'a> {
             overlay: None,
             chrome: Chrome::Full,
             wheel_scroll: WheelScroll::Tracks,
+            modifier_zooms: false,
             zoom_limit: 0,
             bar: false,
             fitted: None,
@@ -1079,7 +1087,9 @@ impl<'a> TimelineView<'a> {
         // Under `AltWheel::Pane` the Alt wheel belongs to the pane under the pointer (a row's height steps); a pinch and
         // the zoom zone still zoom.
         let alt_zooms = wheel.mods.alt && self.alt_wheel == AltWheel::Zoom;
-        if pinched || ((wheel.zooms || alt_zooms) && wheel.scroll.y != 0.0) {
+        let pane_alt = wheel.mods.alt && self.alt_wheel == AltWheel::Pane;
+        let modifier_zooms = self.modifier_zooms && (wheel.mods.cmd || wheel.mods.ctrl) && !pane_alt;
+        if pinched || ((wheel.zooms || alt_zooms || modifier_zooms) && wheel.scroll.y != 0.0) {
             let factor = if pinched { f64::from(wheel.zoom) } else { wheel_zoom_factor(wheel.scroll.y) };
             if factor.is_finite() {
                 self.zoom(next, factor, at, width);
@@ -1087,7 +1097,8 @@ impl<'a> TimelineView<'a> {
             return;
         }
         // `Time` swaps the plain and the Cmd/Ctrl wheel. The vertical wheel that scrolls time reaches the view over the
-        // panes through its sideways zone (`sense`), and the other one goes to the pane under the pointer.
+        // panes through its sideways zone (`sense`), and the other one goes to the pane under the pointer, unless
+        // `modifier_zooms` has the view take that one too.
         let cmd = wheel.mods.cmd || wheel.mods.ctrl;
         let time_first = self.wheel_scroll == WheelScroll::Time;
         let sideways = if wheel.scroll.x.abs() > wheel.scroll.y.abs() {
@@ -1285,8 +1296,10 @@ impl Component for TimelineView<'_> {
 
     fn sense(&self) -> Sense {
         // The vertical wheel that scrolls time (plain under `Time`, Cmd/Ctrl under `Tracks`) takes it over the panes
-        // ahead of the panes' own scrolling.
+        // ahead of the panes' own scrolling. With `modifier_zooms` the Cmd/Ctrl wheel zooms under `Time` too: left to a
+        // pane it would scroll there and zoom only at the pane's ends.
         let sideways = match self.wheel_scroll {
+            WheelScroll::Time if self.modifier_zooms => Sense::WHEEL_SIDEWAYS | Sense::WHEEL_SIDEWAYS_CMD,
             WheelScroll::Time => Sense::WHEEL_SIDEWAYS,
             WheelScroll::Tracks => Sense::WHEEL_SIDEWAYS_CMD,
         };
