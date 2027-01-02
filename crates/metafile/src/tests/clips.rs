@@ -810,11 +810,11 @@ fn masked(typ: u32, head: usize, at: [usize; 4], source: bool, fields: &[(usize,
 }
 
 /// MASKBLT of 2 x 2 source pixels into `size`, with the mask read from `x`.
-fn maskblt(size: [i32; 2], rops: u32, source: bool, x: i32) -> Vec<u8> {
+pub(super) fn maskblt(size: [i32; 2], rops: u32, source: bool, x: i32) -> Vec<u8> {
     masked(78, 128, [84, 92, 112, 120], source, &[(32, size[0]), (36, size[1]), (40, rops as i32), (100, x)])
 }
 
-fn pixels(item: &Item) -> (u32, u32, Vec<[u8; 4]>) {
+pub(super) fn pixels(item: &Item) -> (u32, u32, Vec<[u8; 4]>) {
     let Item::Bitmap { width, height, rgba, .. } = item else { panic!("expected a bitmap: {item:?}") };
     (*width, *height, rgba.as_chunks::<4>().0.to_vec())
 }

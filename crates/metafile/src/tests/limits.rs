@@ -22,7 +22,7 @@ fn placing_stops_at_the_element_cap() {
 }
 
 /// `inner` as an EMF+ metafile image object drawn into (0, 0, 40, 20), in a file of its own.
-fn wrap(inner: Vec<u8>) -> Vec<u8> {
+pub(super) fn wrap(inner: Vec<u8>) -> Vec<u8> {
     let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
     emf(&[plus_comment(&[plus_header(false), prec(0x4008, 0x0500 | 3, &obj), draw_image(3, [0.0, 0.0, 40.0, 20.0])])], [0; 4], [0; 4])
 }

@@ -20,8 +20,8 @@
 //! The reader reads back what the writers write: the tests round-trip EMF and WMF through
 //! [`crate::parse`], and PICT through [`crate::parse_pict`]. Inversions are the exception:
 //! [`crate::parse`] gives an inverted path of an EMF or a WMF as a white path, and leaves an
-//! inverted polygon of a PICT out, as [`crate::parse_pict`] does. [`crate::parse_pict_blended`]
-//! reads that polygon back.
+//! inverted polygon of a PICT out, as [`crate::parse_pict`] does. [`crate::parse_blended`] reads
+//! all of them back, and [`crate::parse_pict_blended`] those of a PICT.
 
 mod dib;
 mod emf;
