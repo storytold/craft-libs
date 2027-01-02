@@ -351,6 +351,26 @@ fn a_visibility_expression_given_by_reference_is_read_to_the_same_depth() {
         let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
         assert_eq!(drawn_with(hides, &expression, &objects), n <= 33, "{n} nested expressions, all but the first by reference");
     }
+    // An object read near the top counts its full depth again where a deeper expression names it:
+    // objects 9 to 28 are a chain of 20, and a second chain of `n` leads to it.
+    for n in [1, 11, 12, 13, 20] {
+        let (_, mut objects) = chain_by_reference(21);
+        objects.extend((0..n).map(|i| format!("[/Or {} 0 R]", if i + 1 < n { 30 + i } else { 9 })));
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        for expression in ["[/Or 9 0 R 29 0 R]", "[/Or 29 0 R 9 0 R]"] {
+            assert_eq!(drawn_with(hides, expression, &objects), n <= 12, "{expression}, the second chain {n} long");
+        }
+    }
+}
+
+/// Expressions may share operands by reference, so a few objects can describe a tree of billions.
+/// Each object is read once; read again wherever it is named, this page would not finish.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn expressions_that_share_operands_are_each_read_once() {
+    let objects: Vec<String> = (10..40).map(|next| format!("[/Or {next} 0 R {next} 0 R]")).chain(["[/Or 6 0 R]".into()]).collect();
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    assert!(drawn(&Page::membership("/OCGs [5 0 R] /P /AnyOn /VE [/Or 9 0 R]").with(&objects).bytes()));
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]

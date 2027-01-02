@@ -104,9 +104,9 @@ impl OcgState {
     pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>, xref: &XRef) {
         // PdfCraft patch (40): a visibility expression takes precedence over /OCGs and /P
         // (ISO 32000-2 §8.11.2.2); a malformed one is ignored and they decide instead.
-        if let Some(visible) = ocmd
+        if let Some((visible, _)) = ocmd
             .get::<Array<'_>>(VE)
-            .and_then(|ve| self.visibility_expression(&ve, xref, 0, &mut Vec::new()))
+            .and_then(|ve| self.visibility_expression(&ve, xref, 0, &mut Expressions::default()))
         {
             let visible = self.is_visible() && visible;
             self.visibility_stack.push(visible);
@@ -150,15 +150,16 @@ impl OcgState {
     /// expression, written in place or given by reference. `None` for a malformed expression: an
     /// unknown operator, a `/Not` without exactly one operand, an `/And` or `/Or` without any, an
     /// operand that is neither (a reference to an object that is no listed group and no array is
-    /// neither), an expression that contains itself (`open` holds the arrays being read), or
-    /// nesting deeper than `MAX_VISIBILITY_EXPRESSION_DEPTH`, references included.
+    /// neither), an expression that contains itself, or nesting deeper than
+    /// `MAX_VISIBILITY_EXPRESSION_DEPTH`, references included. The number is how many levels of
+    /// expressions are nested in this one.
     fn visibility_expression(
         &self,
         expr: &Array<'_>,
         xref: &XRef,
         depth: usize,
-        open: &mut Vec<ObjectIdentifier>,
-    ) -> Option<bool> {
+        referenced: &mut Expressions,
+    ) -> Option<(bool, usize)> {
         if depth > MAX_VISIBILITY_EXPRESSION_DEPTH {
             return None;
         }
@@ -167,51 +168,58 @@ impl OcgState {
             MaybeRef::NotRef(Object::Name(name)) => name,
             _ => return None,
         };
-        let (mut count, mut all, mut any) = (0usize, true, false);
+        let (mut count, mut all, mut any, mut levels) = (0usize, true, false, 0usize);
         for item in items {
-            let value = match item {
+            let (value, below) = match item {
                 MaybeRef::Ref(r) => {
                     let id: ObjectIdentifier = r.into();
                     if self.known_ocgs.contains(&id) {
-                        !self.inactive_ocgs.contains(&id)
+                        (!self.inactive_ocgs.contains(&id), 0)
                     } else {
-                        self.referenced_expression(id, xref, depth, open)?
+                        nested_in(self.referenced_expression(id, xref, depth, referenced)?)
                     }
                 }
                 MaybeRef::NotRef(Object::Array(nested)) => {
-                    self.visibility_expression(&nested, xref, depth + 1, open)?
+                    nested_in(self.visibility_expression(&nested, xref, depth + 1, referenced)?)
                 }
                 _ => return None,
             };
             count = count.saturating_add(1);
             all &= value;
             any |= value;
+            levels = levels.max(below);
         }
         match (operator.as_ref(), count) {
-            (b"And", 1..) => Some(all),
-            (b"Or", 1..) => Some(any),
-            (b"Not", 1) => Some(!all),
+            (b"And", 1..) => Some((all, levels)),
+            (b"Or", 1..) => Some((any, levels)),
+            (b"Not", 1) => Some((!all, levels)),
             _ => None,
         }
     }
 
     /// Craft patch (layer drawing rules): the expression that object `id` holds, one level
-    /// deeper than its parent; `None` when it is no array or is already being read.
+    /// deeper than its parent; `None` when it is no array or is already being read. Each object
+    /// is read once per membership dictionary, however many expressions name it.
     fn referenced_expression(
         &self,
         id: ObjectIdentifier,
         xref: &XRef,
         depth: usize,
-        open: &mut Vec<ObjectIdentifier>,
-    ) -> Option<bool> {
-        if open.contains(&id) {
+        referenced: &mut Expressions,
+    ) -> Option<(bool, usize)> {
+        if let Some(&(value, levels)) = referenced.read.get(&id) {
+            return (depth + 1 + levels <= MAX_VISIBILITY_EXPRESSION_DEPTH)
+                .then_some((value, levels));
+        }
+        if referenced.open.contains(&id) {
             return None;
         }
         let nested = xref.get::<Array<'_>>(id)?;
-        open.push(id);
-        let value = self.visibility_expression(&nested, xref, depth + 1, open);
-        open.pop();
-        value
+        referenced.open.push(id);
+        let result = self.visibility_expression(&nested, xref, depth + 1, referenced)?;
+        referenced.open.pop();
+        referenced.read.insert(id, result);
+        Some(result)
     }
 
     pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier, xref: &XRef) {
@@ -339,6 +347,21 @@ fn apply_view_auto_state(config: &Dict<'_>, xref: &XRef, inactive: &mut HashSet<
             inactive.insert(id);
         }
     }
+}
+
+/// Craft patch (layer drawing rules): the expressions given by reference in one membership
+/// dictionary. One malformed expression ends the whole reading, so `read` holds only answers.
+#[derive(Default)]
+struct Expressions {
+    /// The ones being read, to find a cycle.
+    open: Vec<ObjectIdentifier>,
+    /// The ones read: the value, and the levels nested in it.
+    read: HashMap<ObjectIdentifier, (bool, usize)>,
+}
+
+/// The levels an expression adds to the one that holds it.
+fn nested_in((value, levels): (bool, usize)) -> (bool, usize) {
+    (value, levels + 1)
 }
 
 /// PdfCraft patch (40): how deep visibility expressions may nest; deeper ones are malformed.
