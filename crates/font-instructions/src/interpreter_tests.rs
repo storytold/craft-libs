@@ -195,7 +195,7 @@ fn a_loop_count_over_the_stack_is_an_error_in_pedantic_mode() -> Result<(), Read
             let bytes = Programs { glyph: &program, ..Programs::default() }.build()?;
             let font = FontRef::new(&bytes)?;
             let outline = craft_skrifa::MetadataProvider::outline_glyphs(&font).get(GlyphId::new(2));
-            let (Some(outline), Ok(instance)) = (outline, start(&font, &Location::default())) else {
+            let (Some(outline), Ok(instance)) = (outline, start(&font, &Location::default(), u64::MAX).instance) else {
                 panic!("the font has a glyph and instructions")
             };
             let drawn = outline.draw(InterpreterSettings::hinted(&instance, true), &mut SvgPen::new());
@@ -341,6 +341,61 @@ fn values_moved_on_the_stack_count_as_work() -> Result<(), ReadError> {
 #[test]
 fn contours_that_iup_walks_count_as_work() -> Result<(), ReadError> {
     Programs { empty_contours: 30_000, ..Programs::default() }.assert_ends(&[], &[IUP_X], 100, 1_000)
+}
+
+/// What an instruction does beyond a fixed amount is taken from the limit of the caller, too.
+#[test]
+fn work_counts_the_points_and_values_that_an_instruction_visits() -> Result<(), ReadError> {
+    const TWILIGHT: u16 = 200;
+    let work = |squares: usize, program: &[u8]| -> Result<u64, ReadError> {
+        let base = font(INSTRUCTED_FAMILY, &[], &[Vec::new(), square(), composite(&vec![1; squares], program)]);
+        let base = FontRef::new(&base)?;
+        let maxp_tag = Tag::new(b"maxp");
+        let mut maxp = base.table_data(maxp_tag).ok_or(ReadError::TableIsMissing(maxp_tag))?.as_bytes().to_vec();
+        for (at, limit) in [(MAX_TWILIGHT, TWILIGHT), (MAX_STACK, 300)] {
+            maxp[at..at + 2].copy_from_slice(&limit.to_be_bytes());
+        }
+        let mut builder = FontBuilder::new();
+        builder.add_raw(maxp_tag, maxp);
+        for record in base.table_directory().table_records().iter().filter(|record| record.tag() != maxp_tag) {
+            builder.add_raw(record.tag(), base.table_data(record.tag()).unwrap_or_default().as_bytes());
+        }
+        let bytes = builder.build();
+        let limit = WorkLimit::new(1_000_000);
+        let drawn = FaceOutlines::new(FontRef::new(&bytes)?, Location::default()).draw_within(GlyphId::new(2), &limit, &mut SvgPen::new());
+        assert!(matches!(drawn, Some(Ok(()))) && !limit.is_reached());
+        Ok(1_000_000 - limit.left())
+    };
+
+    // Instructions that visit every point of the glyph: 400 points against 8.
+    let added = |squares, code: &[u8]| Ok::<_, ReadError>(work(squares, &code.repeat(10))? - work(squares, &[SVTCA_X])?);
+    let every_point = |last: u16| {
+        let flip_to_last = |flip_range: u8| [&push(0)[..], &push(last), &[flip_range]].concat();
+        [("IUP", vec![IUP_X]), ("SHZ", vec![PUSHB, 1, 0x36]), ("FLIPRGON", flip_to_last(0x81)), ("FLIPRGOFF", flip_to_last(0x82))]
+    };
+    for ((name, in_few), (_, in_many)) in every_point(7).into_iter().zip(every_point(399)) {
+        let (few, many) = (added(2, &in_few)?, added(100, &in_many)?);
+        assert!(many >= few + 10 * 50, "{name}: {few} and {many}");
+    }
+    for flip_range in [0x81, 0x82] {
+        let code = [PUSHB + 1, 0, 3, flip_range];
+        assert_eq!(added(2, &code)?, added(100, &code)?, "a range of four points");
+    }
+
+    // SZP2 chooses the font's own points, which are one contour that SHC shifts.
+    let contour = |zone| work(2, &[&[PUSHB, zone, 0x15][..], &[PUSHB, 0, 0x34].repeat(10)].concat());
+    let (own, glyph) = (contour(0)?, contour(1)?);
+    assert!(own >= glyph + 10 * u64::from(TWILIGHT) / 8, "SHC: {glyph} and {own}");
+
+    // Instructions that take 200 values from the stack, against CLEAR.
+    let values = [&[NPUSHB, 200][..], &[0; 200]].concat();
+    let cleared = work(2, &[&values[..], &[CLEAR]].concat())?;
+    let taken: [(&str, &[u8]); 3] = [("FLIPPT", &[PUSHB, 200, SLOOP, 0x80]), ("DELTAP1", &[PUSHB, 100, 0x5D]), ("DELTAC1", &[PUSHB, 100, 0x73])];
+    for (name, code) in taken {
+        let used = work(2, &[&values[..], code].concat())?;
+        assert!(used >= cleared + 100, "{name}: {cleared} and {used}");
+    }
+    Ok(())
 }
 
 #[test]

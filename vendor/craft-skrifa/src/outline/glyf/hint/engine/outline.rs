@@ -154,6 +154,8 @@ impl Engine<'_> {
         } else {
             gs.zp2().contour(contour_ix)? as usize + 1
         };
+        // Craft patch (work of many programs): every point of the contour.
+        self.work_budget.visiting_points(end.saturating_sub(start))?;
         for i in start..end {
             if point_disp.zone != gs.zp2 || point_disp.point_ix != i {
                 gs.move_zp2_point(i, point_disp.dx, point_disp.dy, true)?;
@@ -195,6 +197,8 @@ impl Engine<'_> {
         } else {
             0
         };
+        // Craft patch (work of many programs): every point of the zone.
+        self.work_budget.visiting_points(end)?;
         for i in 0..end {
             if point_disp.zone != gs.zp2 || i != point_disp.point_ix {
                 gs.move_zp2_point(i, point_disp.dx, point_disp.dy, false)?;
@@ -820,6 +824,9 @@ impl Engine<'_> {
             // can end at the same point.
             let contours = gs.zone(ZonePointer::Glyph).contours.len();
             self.work_budget.doing_work(contours / 16)?;
+            // Craft patch (work of many programs): every point of the glyph.
+            let points = gs.zone(ZonePointer::Glyph).points.len();
+            self.work_budget.visiting_points(points)?;
             gs.zone_mut(ZonePointer::Glyph).iup(axis)?;
         }
         Ok(())
@@ -868,6 +875,9 @@ impl Engine<'_> {
         let count = self.graphics.loop_counter as usize;
         self.graphics.loop_counter = 1;
         if count <= self.value_stack.len() {
+            // Craft patch (work of many programs): each point takes about as
+            // long as an instruction.
+            self.work_budget.taking(count)?;
             Ok(Some(count))
         } else if self.graphics.is_pedantic {
             Err(HintErrorKind::ValueStackUnderflow)
@@ -892,6 +902,13 @@ impl Engine<'_> {
             && self.graphics.did_iup_y
         {
             return Ok(());
+        }
+        // Craft patch (work of many programs): every point of the range. One
+        // that ends past the glyph is an error and visits none.
+        let points = self.graphics.zone(ZonePointer::Glyph).points.len();
+        if high_point <= points {
+            self.work_budget
+                .visiting_points(high_point.saturating_sub(low_point))?;
         }
         self.graphics
             .zone_mut(ZonePointer::Glyph)

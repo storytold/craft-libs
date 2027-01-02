@@ -5,6 +5,7 @@
 use crate::read::gstate::M;
 use crate::read::interp::{Interp, PsErr, R, err, matrix_obj};
 use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
+use crate::read::type1::Made;
 
 fn font_matrix(d: &PDict) -> M {
     match d.get_name(b"FontMatrix") {
@@ -352,7 +353,18 @@ fn estimated_width(font: &PDict, code: u8) -> (f64, f64) {
     (if code == b' ' { 0.25 } else { 0.5 } * em, 0.0)
 }
 
-/// A Type 1 glyph of `font` (cached), None for fonts without charstrings.
+/// Memory a kept failure takes besides the name of its glyph.
+const KEPT_FAILURE_BYTES: usize = 64;
+
+/// Keep a glyph, or that its charstring failed, so that the next use of it costs nothing.
+fn keep(ip: &mut Interp, key: (usize, Vec<u8>), made: Made) -> Made {
+    if ip.glyphs.len() < 100_000 && (made.is_some() || ip.alloc(key.1.len().saturating_add(KEPT_FAILURE_BYTES)).is_ok()) {
+        ip.glyphs.insert(key, made.clone());
+    }
+    made
+}
+
+/// A Type 1 glyph of `font` (cached), None for fonts without charstrings and for a glyph whose charstring fails.
 fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate::read::type1::Glyph>> {
     if font.get_name(b"CraftPsSubstitute").is_some() {
         return None;
@@ -363,9 +375,9 @@ fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate:
     };
     let g = glyph_name(font, code);
     if let Some(hit) = ip.glyphs.get(&(fid, g.clone())) {
-        return Some(hit.clone());
+        return hit.clone();
     }
-    let glyph = if let Some((set, k)) = crate::read::composite::cff_of(ip, font) {
+    let made = if let Some((set, k)) = crate::read::composite::cff_of(ip, font) {
         let gid = match font.get_name(b"CharStrings") {
             Some(Obj::Dict(cs)) => cs.get(&Key::Name(name(&g))).and_then(|o| o.num()).map_or(0, |v| v as u32),
             _ => 0,
@@ -373,15 +385,12 @@ fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate:
         ip.made(set.glyph(k, gid)?)
     } else if font.get_name(b"FontType").and_then(|o| o.num()) == Some(42.0) {
         let face = crate::read::type42::face_by_fid(ip, font, fid)?;
-        crate::read::type42::glyph(ip, &face, crate::read::type42::glyph_index(font, &g))?
+        Some(crate::read::type42::glyph(ip, &face, crate::read::type42::glyph_index(font, &g))?)
     } else {
         let std = crate::read::encodings::standard();
         ip.made(crate::read::type1::glyph(font, &g, &std)?)
     };
-    if ip.glyphs.len() < 100_000 {
-        ip.glyphs.insert((fid, g), glyph.clone());
-    }
-    Some(glyph)
+    keep(ip, (fid, g), made)
 }
 
 /// A CID's glyph in a CIDFont (cached by font and CID).
@@ -392,13 +401,10 @@ fn cid_outline(ip: &mut Interp, font: &PDict, cid: u32) -> Option<std::rc::Rc<cr
     };
     let key = (fid, format!("\0cid{cid}").into_bytes());
     if let Some(hit) = ip.glyphs.get(&key) {
-        return Some(hit.clone());
+        return hit.clone();
     }
-    let g = crate::read::composite::cid_glyph(ip, font, cid)?;
-    if ip.glyphs.len() < 100_000 {
-        ip.glyphs.insert(key, g.clone());
-    }
-    Some(g)
+    let made = crate::read::composite::cid_glyph(ip, font, cid)?;
+    keep(ip, key, made)
 }
 
 /// Where a glyph at the current point lands: glyph space (through `fm`) → device space. `v`
@@ -824,6 +830,40 @@ mod tests {
             let (glyph, memory) = draw(cid);
             assert!(std::rc::Rc::ptr_eq(&glyph, &first));
             assert_eq!(memory, kept, "at most the FID was kept, CIDFont: {cid}");
+        }
+    }
+
+    #[test]
+    fn a_glyph_whose_charstring_fails_is_paid_for_once() {
+        // Two numbers and a hint, again and again, then a call of a subroutine that the font lacks. Both formats read
+        // these bytes alike.
+        let code = [[139u8, 139, 1].repeat(300), vec![139, 10]].concat();
+        let mut ip = Interp::new(vec![], (0.0, 0.0), Default::default());
+        ip.cff.push(std::rc::Rc::new(crate::read::cff::FontSet::with_glyph(code.clone())));
+        for (format, in_cff, cid) in [("Type 1", false, false), ("CFF", true, false), ("a CIDFont with CFF data", true, true)] {
+            let font = PDict::new(6);
+            font.put_name(b"Encoding", Obj::Array(PArr::new(vec![Obj::lit(b"A")]), false));
+            let names = PDict::new(1);
+            names.put_name(b"A", if in_cff { Obj::Int(0) } else { Obj::Str(PStr::new(code.clone()), false) });
+            font.put_name(b"CharStrings", Obj::Dict(names));
+            if in_cff {
+                font.put_name(b"CraftPsCff", Obj::Array(PArr::new(vec![Obj::Int(0), Obj::Int(0)]), false));
+            }
+            // The charstrings are not encrypted.
+            let private = PDict::new(1);
+            private.put_name(b"lenIV", Obj::Int(-1));
+            font.put_name(b"Private", Obj::Dict(private));
+            add_fid(&mut ip, &font);
+            let mut draw = || {
+                let steps = ip.steps;
+                let glyph = if cid { cid_outline(&mut ip, &font, 0) } else { outline(&mut ip, &font, 0) };
+                assert!(glyph.is_none(), "{format}: the charstring fails");
+                ip.steps - steps
+            };
+            let (first, second) = (draw(), draw());
+            // A step is four operators.
+            assert!(first >= 900 / 4, "{format}: the operators that ran are work: {first}");
+            assert_eq!(second, 0, "{format}: they do not run again");
         }
     }
 

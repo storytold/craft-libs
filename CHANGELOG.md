@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ps, craft-font-instructions: more characters of an EPS page are drawn with their font's instructions
+
+- The TrueType instructions of an EPS file's fonts are now limited by the work they do. The limit used to assume that
+  every program runs a million instructions, so a page with many different characters of an older Chinese or Japanese
+  font showed the later ones with their strokes scattered. Files whose programs do run that long stop sooner.
+- A character whose program is stopped by this limit is drawn from its stored points, with the same warning as before.
+- CFF and Type 1 glyphs that end in an error, both glyphs of an accented Type 1 character, and the lists of parts of
+  TrueType glyphs now count toward `Limits::steps`. A failed glyph is not run again for the next character. A TrueType
+  glyph that leads to more than 16,384 references to parts is left out, with a warning.
+- Breaking: `FaceOutlines::draw_within` takes a `WorkLimit` in place of a `Cell` of program points. Make one with
+  `WorkLimit::new` and a number of instructions. `FaceOutlines::start_within` and `FaceOutlines::new_within` take the
+  work of the font's own programs from it, and `FaceOutlines::parts_within` counts the references to parts that a glyph leads to.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

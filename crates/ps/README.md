@@ -55,10 +55,12 @@ the step limit bounds run time. `memory` bounds everything a conversion makes, c
 included. The defaults are 50 million steps and 1 GiB, or 20 million and 256 MiB on wasm32;
 real EPS files use at most a few million steps and tens of megabytes, and a program that runs
 into the limits ends within seconds. The TrueType instructions that some Type 42 fonts need
-have limits of their own: the points and parts of each glyph, and a budget for the file in
-proportion to `steps`; at the default a hostile font can run for some minutes. Past one of these
-limits, and when the font's own programs fail, glyphs are drawn without instructions, with a
-warning, and the program goes on. Two cases give no warning: an error in the program of one glyph
+have limits of their own: the points and parts of each glyph, and the work that all programs of
+the file do, which may be that of four instructions for each of `steps` (200 million at the
+default). A glyph whose program passes that limit is drawn from its stored points, like each
+later glyph with a program that was not drawn before. Past one of these limits, and when the font's own programs fail, glyphs are
+drawn without instructions, with a warning, and the program goes on. A TrueType glyph that leads
+to more than 16,384 references to parts is left out, with a warning. Two cases give no warning: an error in the program of one glyph
 keeps the points it has already moved, and the instructions of a font with more than 1 MiB of
 instruction tables are not run. By default a program that fails or
 exceeds `steps` or `memory` before painting anything gives `Err`; setting `keep_unpainted` returns a blank page with the warning.

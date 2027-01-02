@@ -13,7 +13,7 @@ use crate::read::ops::{self, OpId};
 use crate::read::pdf::Out;
 use crate::read::scan;
 use crate::read::source::{Source, Sources};
-use crate::read::type1::Glyph;
+use crate::read::type1::{Failed, Glyph, Made};
 
 /// A PostScript error (`typecheck`, …), `stop`, `quit`, or a fatal problem that ends the run.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,8 +110,8 @@ impl Default for Limits {
     /// Generous for real EPS files: an Illustrator file with its procsets takes about 0.6 million
     /// steps and 2 MB, one carrying a 15 MB CJK font 2 million steps and 30 MB. A program that
     /// runs into the step limit ends within a few seconds, plus the time its fonts' TrueType
-    /// programs take: their own limit, in proportion to `steps`, lets a hostile font run for some
-    /// minutes. Smaller on the web.
+    /// programs take, which have a limit of their own in proportion to `steps`: the work of four
+    /// instructions for each step. Smaller on the web.
     fn default() -> Self {
         if cfg!(target_arch = "wasm32") {
             Limits {
@@ -210,8 +210,8 @@ pub struct Interp {
     pub faces: crate::read::type42::Faces,
     /// `charpath` is running: glyphs add to the path instead of painting.
     pub charpath: bool,
-    /// Glyph outlines by font (FID) and glyph name.
-    pub glyphs: std::collections::HashMap<(usize, Vec<u8>), std::rc::Rc<crate::read::type1::Glyph>>,
+    /// Glyph outlines by font (FID) and glyph name, and the glyphs whose charstrings failed.
+    pub glyphs: std::collections::HashMap<(usize, Vec<u8>), Made>,
     /// The last names executed (for error reports).
     pub recent: std::collections::VecDeque<crate::read::obj::Name>,
 }
@@ -732,12 +732,16 @@ impl Interp {
         self.alloc(n.saturating_mul(SEG_BYTES).saturating_add(GSTATE_BYTES))
     }
 
-    /// Charge the work and memory that making `glyph` took. The fonts that share it afterwards pay nothing more. Over a
-    /// limit, the run ends at the next step.
-    pub fn made(&mut self, glyph: Glyph) -> Rc<Glyph> {
-        let _ = self.charge(glyph.cost as u64 / 4 + 1);
-        let _ = self.alloc(glyph.path.len().saturating_mul(SEG_BYTES));
-        Rc::new(glyph)
+    /// Charge the work and memory that making `glyph` took, also when its charstring failed. The fonts that share it
+    /// afterwards pay nothing more. Over a limit, the run ends at the next step.
+    pub fn made(&mut self, glyph: Result<Glyph, Failed>) -> Made {
+        let (cost, segments) = match &glyph {
+            Ok(glyph) => (glyph.cost, glyph.path.len()),
+            Err(failed) => (failed.cost, 0),
+        };
+        let _ = self.charge(cost as u64 / 4 + 1);
+        let _ = self.alloc(segments.saturating_mul(SEG_BYTES));
+        glyph.ok().map(Rc::new)
     }
 
     /// Charge work and memory for copying or walking `n` path segments.

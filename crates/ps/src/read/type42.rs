@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use craft_font_instructions::{FaceOutlines, FontPrograms};
+use craft_font_instructions::{FaceOutlines, FontPrograms, WorkLimit};
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::outline::OutlinePen;
 use skrifa::raw::TableProvider;
@@ -117,18 +117,23 @@ pub struct Faces {
     by_array: HashMap<(usize, usize, usize), usize>,
     /// The font that each `sfnts` array was last found to hold, by the same key.
     found: HashMap<(usize, usize, usize), Found>,
-    /// The program points left ([`FaceOutlines::program_points`]). One takes about a millisecond at most, which its
-    /// steps can't show: a glyph of a few points may run a million instructions.
-    points: usize,
+    /// The work that TrueType programs may still do. It has a limit of its own, because the page is still drawn past it.
+    work: WorkLimit,
     /// The fonts whose own programs have been paid for.
     started: Vec<FontPrograms>,
 }
 
 impl Faces {
-    /// 200,000 program points at the default step limit, and in proportion at another.
+    /// Programs may do the work of 200 million instructions at the default step limit, and in proportion at another.
     pub fn new(steps: u64) -> Self {
-        let points = usize::try_from(steps / 250).unwrap_or(usize::MAX);
-        Self { read: HashMap::new(), by_fid: HashMap::new(), by_array: HashMap::new(), found: HashMap::new(), points, started: Vec::new() }
+        Self {
+            read: HashMap::new(),
+            by_fid: HashMap::new(),
+            by_array: HashMap::new(),
+            found: HashMap::new(),
+            work: WorkLimit::new(steps.saturating_mul(PROGRAM_WORK_PER_STEP)),
+            started: Vec::new(),
+        }
     }
 
     /// Remember that `array` holds the data of `face` until it or one of its strings is written.
@@ -175,18 +180,16 @@ const OVER_LIMIT_STEPS: u64 = 512;
 /// of many megabytes takes them each time the file has written to it.
 const DATA_BYTES_PER_STEP: usize = 4096;
 
-/// The program points of a font's own two programs, which can reach 256 points and count as 16 more each.
-const START_POINTS: usize = 2 * (256 + 16);
+/// The work of TrueType programs, in instructions, that a file may use for each step of its step limit.
+const PROGRAM_WORK_PER_STEP: u64 = 4;
+/// The most references to parts that one glyph may lead to. Each one that is read is a step of work.
+const MAX_PARTS: usize = 1 << 14;
 
-/// Pay for programs that can reach `points`. False when they are over the budget, which ends it for the file.
-fn pay(ip: &mut Interp, points: usize) -> bool {
-    if let Some(left) = ip.faces.points.checked_sub(points) {
-        ip.faces.points = left;
-        return true;
+/// Warn when the limit on the work of programs kept some from running.
+fn warn_of_work_limit(ip: &mut Interp) {
+    if ip.faces.work.is_reached() {
+        warn_once(ip, "some characters were drawn without their font's instructions, which took too long");
     }
-    ip.faces.points = 0;
-    warn_once(ip, "some characters were drawn without their font's instructions, which took too long");
-    false
 }
 
 fn warn_once(ip: &mut Interp, warning: &str) {
@@ -232,17 +235,25 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
     ip.alloc(len.saturating_add(KEPT_FACE_BYTES)).ok()?;
     ip.charge(steps).ok()?;
     let data = joined(&strings);
-    let outlines = skrifa::FontRef::new(&data).map(|f| FaceOutlines::new(f, Location::default()));
-    let (mut programs, bytes) = outlines.map(|outlines| (outlines.programs().clone(), outlines.program_bytes())).unwrap_or_default();
-    // Subsets of one font share its own programs.
-    if programs.are_needed() && !ip.faces.started.contains(&programs) {
-        if pay(ip, START_POINTS) {
+    let mut programs = FontPrograms::default();
+    if let Ok(font) = skrifa::FontRef::new(&data) {
+        let outlines = FaceOutlines::new(font, Location::default());
+        programs = outlines.programs().clone();
+        // Subsets of one font share its own programs.
+        if programs.are_needed() && !ip.faces.started.contains(&programs) {
+            // The memory is charged before the programs run, which makes it. They don't run when no work is left.
+            let bytes = if ip.faces.work.left() == 0 { 0 } else { outlines.program_bytes() };
             ip.alloc(bytes).ok()?;
-            ip.faces.started.push(programs.clone());
-        } else {
-            programs = FontPrograms::default();
+            if outlines.start_within(&ip.faces.work) {
+                ip.faces.started.push(programs.clone());
+            } else {
+                // Nothing is kept of programs that were stopped.
+                ip.memory = ip.memory.saturating_sub(bytes);
+                programs = FontPrograms::default();
+            }
         }
     }
+    warn_of_work_limit(ip);
     let face = Rc::new(Face { data, array, programs, glyphs: RefCell::default() });
     ip.faces.remember(&face.array, writes, &face);
     ip.faces.read.entry(len).or_default().push(face.clone());
@@ -276,23 +287,26 @@ pub fn glyph(ip: &mut Interp, face: &Face, gid: u32) -> Option<Rc<Glyph>> {
     let f = skrifa::FontRef::new(&face.data).ok()?;
     let upem = f64::from(f.head().ok()?.units_per_em()).max(1.0);
     let adv = f.glyph_metrics(Size::unscaled(), LocationRef::default()).advance_width(gid).map_or(0.0, f64::from) / upem;
-    let mut outlines = FaceOutlines::with_programs(f.clone(), Location::default(), face.programs.clone());
-    let points = outlines.program_points(gid);
-    if points.is_none() && outlines.is_instructed() {
-        ip.charge(OVER_LIMIT_STEPS).ok()?;
-        if outlines.is_over_limit(gid) {
-            warn_once(ip, "some characters were drawn without their font's instructions, because they have too many parts or points");
-        }
-    } else if outlines.programs_failed() {
-        warn_once(ip, "some characters were drawn without their font's instructions, which failed");
-    }
-    let points = points.unwrap_or(0);
-    if points > 0 && !pay(ip, points) {
-        outlines = FaceOutlines::with_programs(f, Location::default(), FontPrograms::default());
-    }
+    let outlines = FaceOutlines::with_programs(f, Location::default(), face.programs.clone());
     let mut pen = Pen { path: Vec::new(), scale: 1.0 / upem, cur: (0.0, 0.0) };
-    let _ = outlines.draw(gid, &mut pen);
-    let glyph = ip.made(Glyph { cost: pen.path.len() * 4 + 16, path: pen.path, width: (adv, 0.0) });
+    // Drawing reads the list of a composite glyph's parts again for each reference to it, also when the parts are empty.
+    let parts = outlines.parts_within(gid, MAX_PARTS);
+    ip.charge(parts.unwrap_or(MAX_PARTS) as u64).ok()?;
+    if parts.is_none() {
+        warn_once(ip, "some characters were left out, because they have too many parts");
+    } else {
+        if outlines.is_instructed() && outlines.program_points(gid).is_none() {
+            ip.charge(OVER_LIMIT_STEPS).ok()?;
+            if outlines.is_over_limit(gid) {
+                warn_once(ip, "some characters were drawn without their font's instructions, because they have too many parts or points");
+            }
+        } else if outlines.programs_failed() {
+            warn_once(ip, "some characters were drawn without their font's instructions, which failed");
+        }
+        let _ = outlines.draw_within(gid, &ip.faces.work, &mut pen);
+        warn_of_work_limit(ip);
+    }
+    let glyph = ip.made(Ok(Glyph { cost: pen.path.len() * 4 + 16, path: pen.path, width: (adv, 0.0) }))?;
     // A file can ask for any number of glyphs that the font lacks, so an empty one takes memory too.
     if face.programs.are_needed() && ip.alloc(KEPT_GLYPH_BYTES).is_ok() {
         face.glyphs.borrow_mut().insert(gid, glyph.clone());
@@ -351,21 +365,83 @@ mod tests {
     }
 
     #[test]
-    fn programs_over_the_budget_do_not_run() {
-        let font = font(&mut interp(), INSTRUCTED_FAMILY);
+    fn programs_over_the_work_limit_do_not_run() {
+        // The font's own program is long, and the glyph's is short.
+        let data = test_support::font(INSTRUCTED_FAMILY, &[0x01; 500], &[Vec::new(), square(), composite(&[1, 1], &move_second_square())]);
+        let font = with_data(data);
         let mut ip = interp();
-        let all = ip.faces.points;
+        let all = ip.faces.work.left();
+        assert!(face(&mut ip, &font).is_some());
+        let start = all - ip.faces.work.left();
+        assert!(start >= 500, "the font's own program is work: {start}");
         moved_glyph(&mut ip, &font);
-        let used = all - ip.faces.points;
-        assert!(used > START_POINTS);
+        let used = all - ip.faces.work.left();
+        assert!(used > start, "the glyph's program is work");
 
-        for (points, moves, why) in [(used, true, "enough"), (used - 1, false, "no glyph program"), (START_POINTS - 1, false, "no font program")] {
+        for (work, moves, why) in [(used, true, "enough"), (used - 1, false, "no glyph program"), (start - 1, false, "no font program")] {
             let mut ip = interp();
-            ip.faces.points = points;
+            ip.faces.work = WorkLimit::new(work);
             for _ in 0..2 {
                 assert_eq!(starts(&moved_glyph(&mut ip, &font)) != STORED, moves, "{why}");
             }
             assert_eq!(ip.warnings.len(), usize::from(!moves), "{why}");
+        }
+    }
+
+    /// How many of `count` characters with this program are drawn in place, and the warnings, at a fiftieth of the
+    /// default step limit.
+    fn moved_of(count: usize, program: &[u8]) -> (usize, Vec<String>) {
+        let limits = crate::read::Limits { steps: 1_000_000, ..Default::default() };
+        let mut ip = Interp::new(Vec::new(), (0.0, 0.0), limits);
+        let mut glyphs = vec![Vec::new(), square()];
+        glyphs.resize(count + 2, composite(&[1, 1], program));
+        let font = with_data(test_support::font(INSTRUCTED_FAMILY, &[], &glyphs));
+        let face = face(&mut ip, &font).expect("the font has TrueType data");
+        let in_place = |gid: usize| {
+            let glyph = glyph(&mut ip, &face, gid as u32).expect("the font has the glyph");
+            let starts = starts(&glyph);
+            assert!(starts == STORED || starts == [0.0, f64::from(MOVED_BY)], "no glyph is drawn half moved: {starts:?}");
+            starts != STORED
+        };
+        let moved = (2..count + 2).map(in_place).filter(|moved| *moved).count();
+        (moved, ip.warnings)
+    }
+
+    #[test]
+    fn many_characters_with_short_programs_are_all_drawn_in_place() {
+        assert_eq!(moved_of(1_000, &move_second_square()), (1_000, Vec::new()));
+    }
+
+    #[test]
+    fn long_programs_stop_at_the_work_that_a_file_may_use() {
+        // After it has moved the square, each program goes back over a thousand instructions until its own limit ends it.
+        let body = [0x01; 1_000];
+        let [high, low] = (-(body.len() as i16) - 3).to_be_bytes();
+        // PUSHW[0] the distance, JMPR.
+        let program = [&move_second_square()[..], &body, &[0xB8, high, low, 0x1C]].concat();
+        let (moved, warnings) = moved_of(100, &program);
+        assert!(moved > 0 && moved < 100, "the first characters are drawn in place, and not all: {moved}");
+        assert_eq!(warnings, ["some characters were drawn without their font's instructions, which took too long"]);
+    }
+
+    #[test]
+    fn each_reference_to_a_part_is_work_also_when_the_part_is_empty() {
+        // Beside the references to a list of empty parts, the glyph has a part that is drawn.
+        let glyphs = |references: usize| {
+            let parts = [&[3][..], &vec![1; references]].concat();
+            [Vec::new(), composite(&[0; 5_000], &[]), composite(&parts, &[]), square()]
+        };
+        for (references, fits) in [(2, true), (100, false)] {
+            let mut ip = interp();
+            let font = with_data(test_support::font("Ordinary", &[], &glyphs(references)));
+            let face = face(&mut ip, &font).expect("the font has TrueType data");
+            let steps = ip.steps;
+            let glyph = glyph(&mut ip, &face, 2).expect("the font has the glyph");
+            assert_eq!(!glyph.path.is_empty(), fits, "{references} references: the square is drawn");
+            assert!(glyph.width.0 > 0.0, "the character keeps its width");
+            let read = ip.steps - steps;
+            assert!(read >= (references * 5_000).min(MAX_PARTS) as u64, "{references} references: {read} steps");
+            assert_eq!(ip.warnings.is_empty(), fits, "{references} references");
         }
     }
 
@@ -375,7 +451,7 @@ mod tests {
         let mut ip = interp();
         let (first, scaled) = (font(&mut ip, INSTRUCTED_FAMILY), font(&mut ip, INSTRUCTED_FAMILY));
         let drawn = starts(&moved_glyph(&mut ip, &first));
-        ip.faces.points = 0;
+        ip.faces.work = WorkLimit::new(0);
         assert_eq!(starts(&moved_glyph(&mut ip, &scaled)), drawn);
         assert!(ip.warnings.is_empty());
     }
@@ -488,6 +564,35 @@ mod tests {
         assert!(matches!(width(&mut ip), Err(PsErr::Fatal(why)) if why == "out of memory"));
         ip.limits.memory = limit;
         assert!(width(&mut ip).is_ok());
+    }
+
+    #[test]
+    fn the_programs_of_a_font_run_only_when_their_memory_fits() {
+        // The font reserves the largest storage area, at byte 18 of `maxp`.
+        let mut data = stroke_font(INSTRUCTED_FAMILY);
+        let parsed = skrifa::FontRef::new(&data).expect("the font reads");
+        let mut records = parsed.table_directory().table_records().iter();
+        let maxp = records.find(|record| record.tag() == skrifa::Tag::new(b"maxp")).expect("the font has the table");
+        let storage = maxp.offset() as usize + 18;
+        data[storage..storage + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        let reserved = 4 * usize::from(u16::MAX);
+        let font = with_data(data);
+
+        let mut ip = interp();
+        ip.limits.memory = ip.memory + reserved;
+        let work = ip.faces.work.left();
+        assert!(face(&mut ip, &font).is_none());
+        assert_eq!(ip.faces.work.left(), work, "nothing has run");
+
+        // Programs that do not run, or are stopped, keep no memory.
+        for (work, room) in [(0, reserved), (1, 2 * reserved)] {
+            let mut ip = interp();
+            ip.faces.work = WorkLimit::new(work);
+            let memory = ip.memory;
+            ip.limits.memory = memory + room;
+            assert_eq!(starts(&moved_glyph(&mut ip, &font)), STORED, "{work} units");
+            assert!(ip.memory - memory < reserved, "{work} units");
+        }
     }
 
     #[test]
@@ -711,7 +816,7 @@ mod tests {
             assert_eq!(starts(&glyph).iter().any(|x| *x != 0.0), warnings == 0, "{why}");
             assert_eq!(ip.warnings.len(), warnings, "{why}");
         }
-        assert!(ip.faces.points > 0, "the file may still run programs");
+        assert!(ip.faces.work.left() > 0, "the file may still run programs");
     }
 
     #[test]
