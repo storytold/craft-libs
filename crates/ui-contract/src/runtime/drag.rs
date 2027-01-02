@@ -580,6 +580,8 @@ struct Session {
     /// to them.
     also: Vec<Arc<dyn Any + Send + Sync>>,
     preview: DragPreview,
+    /// The pointer over a target stays the closed hand whatever keys are held ([`keep_hand`]).
+    keeps_hand: bool,
     /// The env of the region the drag started in, which its preview paints with; `None` for files from the OS.
     env: Option<Env>,
     /// The mark of the target that would take a drop now, in screen space of the viewport that registered it.
@@ -1022,6 +1024,7 @@ pub fn start(
                 payload,
                 also,
                 preview,
+                keeps_hand: false,
                 env: Some(env.to_env()),
                 mark: None,
                 released: None,
@@ -1148,6 +1151,18 @@ pub fn amend<P: Clone + Send + Sync + 'static>(ctx: &Context, change: impl FnOnc
         *slot = Arc::new(payload);
         true
     })
+}
+
+/// The pointer over a target that takes the running drag stays the closed hand, without the system's copy or link sign,
+/// whatever keys are held: for a drag whose targets copy with no key and read Alt or Ctrl another way (a video editor's
+/// sound alone or picture alone). Only the pointer changes, not the operation a target gets. It holds until the drag
+/// ends; with no drag running nothing happens.
+pub fn keep_hand(ctx: &Context) {
+    board(ctx, |board| {
+        if let Some(session) = board.newest() {
+            session.keeps_hand = true;
+        }
+    });
 }
 
 /// The active drag payload of type `P`, from any viewport. For code without a `Cx`.
@@ -1480,6 +1495,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         payload: Arc::new(OsFiles { files }),
         also: Vec::new(),
         preview: DragPreview::None,
+        keeps_hand: false,
         env: None,
         mark: None,
         released: None,
@@ -2462,17 +2478,12 @@ pub(crate) fn end_pass(ctx: &Context) {
                 session.would_take = would_take;
             }
         });
-        if let Some((_, op, _)) = winner {
+        let keeps_hand = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.keeps_hand));
+        let taken = winner.map(|(_, op, _)| op).or_else(|| taken_elsewhere.then(|| current_operation(ctx, CopyKeys::Alt)));
+        if let Some(op) = taken {
             let icon = match op {
-                DropOperation::Copy => CursorIcon::Copy,
-                DropOperation::Link => CursorIcon::Alias,
-                _ => CursorIcon::Grabbing,
-            };
-            cursor::request(ctx, Cursor::System(icon), CursorPriority::DropTarget);
-        } else if taken_elsewhere {
-            let icon = match current_operation(ctx, CopyKeys::Alt) {
-                DropOperation::Copy => CursorIcon::Copy,
-                DropOperation::Link => CursorIcon::Alias,
+                DropOperation::Copy if !keeps_hand => CursorIcon::Copy,
+                DropOperation::Link if !keeps_hand => CursorIcon::Alias,
                 _ => CursorIcon::Grabbing,
             };
             cursor::request(ctx, Cursor::System(icon), CursorPriority::DropTarget);
@@ -2595,4 +2606,29 @@ pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
         Some((mark.shown.mapped(|point| point * scale), mark.tokens))
     });
     Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), custom_outline, would_take })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drag started while the last drop is still on its way waits behind it, and the setting is for that one.
+    #[test]
+    fn keeping_the_hand_is_for_the_newest_drag() {
+        let ctx = Context::default();
+        let begin = |id: &'static str| {
+            let env = Env::of_root(&ctx);
+            start(&ctx, Id::unique(id), &env.view(), Arc::new(()), Vec::new(), DragPreview::None);
+        };
+        begin("first");
+        board(&ctx, |board| {
+            if let Some(session) = &mut board.session {
+                session.released = Some(0);
+            }
+        });
+        begin("second");
+        keep_hand(&ctx);
+        let kept = board(&ctx, |board| (board.session.as_ref().map(|drag| drag.keeps_hand), board.queued.back().map(|drag| drag.keeps_hand)));
+        assert_eq!(kept, (Some(false), Some(true)));
+    }
 }

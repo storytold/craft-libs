@@ -9546,6 +9546,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-ui-contract: a drag can keep the closed hand
+
+- `drag::keep_hand` keeps the closed hand over a target whatever keys are held, for a drag that no key turns into a copy.
+  Before, holding Alt or Ctrl over a target showed the system's copy or link sign even when the drop copies nothing.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

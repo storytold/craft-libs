@@ -253,3 +253,30 @@ fn rows_from_another_list_keep_the_gap_last_shown_during_edge_scroll() {
         assert_eq!(landed[0].0, preview, "the gap seen before release is the one delivered at tick {ticks}");
     }
 }
+
+/// A drag that no key turns into a copy keeps the closed hand while the copy key is held, until it ends: the next drag
+/// shows the copy again.
+#[trial]
+fn a_drag_that_keeps_the_hand_shows_no_copy_sign() {
+    use craft_behavior::{CopyKeys, Cursor, CursorIcon};
+    let words = Words::flat(&["a", "b", "c", "d"]);
+    let run = Run::default();
+    let keeps = std::cell::Cell::new(true);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        if keeps.get() {
+            drag::keep_hand(ui.ctx());
+        }
+        show(ui, List::new(SelectMode::Multi).reorder_copying(CopyKeys::Alt), "list", Pos2::new(10.0, 10.0), &words, &run);
+    };
+    frames.idle(3, &mut show);
+    let gap = run.row(2).min + Vec2::new(10.0, 2.0);
+    frames.hold(egui::Modifiers::ALT);
+    for (keep, icon) in [(true, CursorIcon::Grabbing), (false, CursorIcon::Copy)] {
+        keeps.set(keep);
+        drag_to(&mut frames, run.row(0).center(), gap, &mut show);
+        assert_eq!(craft_ui::runtime::cursor::current(&frames.ctx), Some(Cursor::System(icon)), "keeping the hand: {keep}");
+        release_at(&mut frames, gap, &mut show);
+        frames.idle(3, &mut show);
+    }
+}
