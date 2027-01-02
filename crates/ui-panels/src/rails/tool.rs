@@ -3,7 +3,7 @@
 
 use super::flyout::{FlyoutButton, FlyoutMarks, SlotEdit};
 use super::words::RailWords;
-use crate::buttons::{ActiveLook, ControlPlace, IconButton};
+use crate::buttons::{ActiveLook, ControlPlace};
 use crate::contract::{
     Access, Common, Component, Container, ContainerProps, Cx, FooterPlace, FooterRegion, FooterSlot, Gap, LeastWidth, NoValue, Outcome, Pad,
     PanelRules, Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
@@ -801,15 +801,11 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                                     sent.send(event);
                                                 }
                                             }
-                                            // While the toolbar is edited the cell stays the plain Edit Toolbar button.
+                                            // While the toolbar is edited the cell has no flyout. It keeps the size of the buttons beside
+                                            // it, so a rail has the same columns and the same width whether it is edited or not.
                                             None if editing => {
-                                                // On a scaled rail it keeps the scaled cell's size, as a slot without a flyout.
-                                                let response = if Env::of(ui).get::<RailDensity>().percent() == 100 {
-                                                    IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui).response
-                                                } else {
-                                                    let more = FlyoutButton::<T>::new(&[], current).id_salt("edit-toolbar");
-                                                    more.label(label).idle_icon(icon).show(ui).response
-                                                };
+                                                let more = FlyoutButton::<T>::new(&[], current).id_salt("edit-toolbar");
+                                                let response = more.label(label).idle_icon(icon).show(ui).response;
                                                 edit_toolbar = Some(response.id);
                                                 if !crate::runtime::measure::active(ui.ctx()) {
                                                     sent.send(RailEvent::EditToolbar(response));
@@ -1138,8 +1134,8 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         }
         // A replayed grid sends nothing: its button is shown again, and its response is read back.
         let edit_toolbar = ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))).or(measured);
-        // While the toolbar is edited the cell is a plain button, whose response's click is its own; otherwise the
-        // flyout slot reports its clicks.
+        // While the toolbar is edited the cell has no flyout, so its response's click is its own; otherwise the flyout
+        // slot reports its clicks.
         let edit_toolbar_clicked = edit_toolbar_clicked || (editing && edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
         ToolRailOutput {
             select,

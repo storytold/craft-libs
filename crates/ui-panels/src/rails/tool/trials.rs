@@ -199,25 +199,30 @@ fn a_scaled_rail_side_is_never_under_the_unscaled_one() {
     assert!(same(slight, 32.0), "a slightly scaled side rounds away from the unscaled one: {slight}");
 }
 
-/// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
-/// click on it is reported once.
+/// The Edit Toolbar button is as large as the tool buttons beside it, scaled or not, and stands where it stands while the
+/// toolbar is not edited. A click on it is reported once.
 #[trial]
-fn a_scaled_rails_edit_toolbar_button_keeps_its_size_while_edited() {
-    for base in [RailDensity::Regular, RailDensity::Dense] {
-        let clicks = Rc::new(Cell::new(0_usize));
-        let seen = Rc::clone(&clicks);
-        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
-        let mut fixture = Fixture::new(move |ui| {
-            let rail = ToolRail::new("Tools", &slots, &0, &last).density(base.scaled(150)).edit_toolbar("Edit Toolbar").editing();
-            let out = rail.show_rail(ui, |_, _| {});
-            seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+fn the_edit_toolbar_button_keeps_its_size_and_place_while_edited() {
+    for density in [RailDensity::Regular, RailDensity::Dense].into_iter().flat_map(|base| [base, base.scaled(150)]) {
+        let places = [false, true].map(|editing| {
+            let clicks = Rc::new(Cell::new(0_usize));
+            let seen = Rc::clone(&clicks);
+            let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+            let mut fixture = Fixture::new(move |ui| {
+                let rail = ToolRail::new("Tools", &slots, &0, &last).density(density).edit_toolbar("Edit Toolbar");
+                let rail = if editing { rail.editing() } else { rail };
+                let out = rail.show_rail(ui, |_, _| {});
+                seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+            });
+            fixture.room(Vec2::new(200.0, 800.0)).settle();
+            let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
+            let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
+            assert!(as_large, "{density:?}, editing {editing}: the edit button {edit:?} is as large as a tool's {tool:?}");
+            fixture.click_at(edit.center()).settle();
+            assert_eq!(clicks.get(), 1, "{density:?}, editing {editing}: the click is reported once");
+            edit
         });
-        fixture.room(Vec2::new(200.0, 800.0)).settle();
-        let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
-        let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
-        assert!(as_large, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
-        fixture.click_at(edit.center()).settle();
-        assert_eq!(clicks.get(), 1, "{base:?}: the click is reported once");
+        assert!(near(places[0].min.distance(places[1].min), 0.0), "{density:?}: the button stays in its place: {places:?}");
     }
 }
 
