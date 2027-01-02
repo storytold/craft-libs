@@ -19,7 +19,7 @@ struct Model {
 impl PreferencesModel for Model {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         vec![
-            PageSpec::new("general", "General", vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true))]),
+            PageSpec::new("general", "General", vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true)).keywords("Balloon help")]),
             PageSpec::new("tools", "Tools", vec![RowSpec::new("snap", "Snap Vector Tools to Pixel Grid", RowKind::Bool(true))]),
             PageSpec::new("transparency", "Transparency & Gamut", Vec::new()).group(GroupSpec::new(
                 Some("Transparency"),
@@ -150,6 +150,17 @@ fn a_click_on_a_setting_shows_its_page_and_keeps_the_typed_text() {
     assert_eq!(state.borrow().search, "grid", "the typed text stays");
     assert!(!listing(&fixture), "the click closes the list");
     assert_eq!(model.borrow().edits, 0, "the click changes no value");
+}
+
+#[trial]
+fn a_setting_found_by_its_keywords_is_offered_and_listed() {
+    let (mut fixture, _, _) = window(PreferencesLayout::Classic);
+    search(&mut fixture, "balloon");
+    assert_eq!(options(&fixture).0, ["balloon - see all results", "Show Tips"]);
+    key(&mut fixture, Key::Enter);
+    assert!(fixture.by_label("Results for \"balloon\"").is_some(), "the see-all row opens the results panel");
+    let rows = fixture.by_role(Role::LIST_ITEM);
+    assert!(rows.iter().any(|row| fixture.tree().name_of(row.node) == Some("Show Tips")), "the panel lists the setting");
 }
 
 #[trial]

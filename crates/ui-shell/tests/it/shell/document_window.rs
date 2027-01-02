@@ -11,6 +11,7 @@ use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::shell::{DocumentWindow, ViewportWindow, Wrapped};
 use craft_ui::testing::trial;
@@ -93,6 +94,115 @@ fn a_cascaded_window_takes_no_other_windows_scale_for_an_unknown_one() {
         assert_eq!(scales, expected, "{case}: the palette lies in front of the document");
         assert_eq!(rect, previous.translate(Vec2::splat(24.0)), "{case}: the window steps on past the monitor's edge");
     }
+}
+
+/// Two monitors of 1000 pixels side by side at scale 1.
+fn side_by_side() -> Vec<Monitor> {
+    vec![
+        Monitor::new(MonitorKey::new("DP-1", [1000, 1000]), [0, 0], [1000, 1000], 1.0),
+        Monitor::new(MonitorKey::new("DP-2", [1000, 1000]), [1000, 0], [1000, 1000], 1.0),
+    ]
+}
+
+/// A window cascades on the monitor of the window it follows. At an interface zoom the desktop pixels of a place are its
+/// points times the zoom and the scale. On macOS, where points are the desktop's, the monitor is the one that shows most
+/// of the followed window in points, whatever scale that window reports.
+#[trial]
+fn a_cascaded_window_stays_on_the_monitor_of_the_followed_one_at_an_interface_zoom() {
+    // In points, 1600 wide at scale 1, and 800 wide at scale 2 right of it.
+    let mixed = vec![
+        Monitor::new(MonitorKey::new("External", [1600, 1000]), [0, 0], [1600, 1000], 1.0),
+        Monitor::new(MonitorKey::new("Built-in", [1600, 1200]), [3200, 0], [1600, 1200], 2.0),
+    ];
+    let cases = [
+        // Pixels 1200 to 1400 across: the second monitor, points 500 to 1000 across and 0 to 500 down. A step down passes its foot.
+        ("zoom 2", Os::Linux, side_by_side(), 2.0, Rect::from_min_size(pos2(600.0, 400.0), vec2(100.0, 80.0)), pos2(624.0, 0.0)),
+        // Pixels 900 to 950 across: the first monitor, points 0 to 2000 on both axes, which has room for the step.
+        ("zoom 0.5", Os::Linux, side_by_side(), 0.5, Rect::from_min_size(pos2(1800.0, 1700.0), vec2(100.0, 80.0)), pos2(1824.0, 1724.0)),
+        // Points 1500 to 1900 across: most of it is on the second monitor, which starts at 1600.
+        ("macOS", Os::Mac, mixed, 1.0, Rect::from_min_size(pos2(1500.0, 100.0), vec2(400.0, 200.0)), pos2(1600.0, 124.0)),
+    ];
+    for (case, os, monitors, zoom, previous, expected) in cases {
+        let system = FakeSystem::new();
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(system)));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        windows.root_info(normal(Rect::from_min_max(previous.min + vec2(0.0, TITLE), previous.max)));
+        let mut cascaded = None;
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| cascaded = Some(DocumentWindow::cascaded(ui, previous, previous.size(), 24.0)));
+        }
+        let rect = cascaded.expect("the frame ran");
+        assert!((rect.min - expected).length() <= TOLERANCE && near(rect.size(), previous.size()), "{case}: {rect:?} opens at {expected:?}");
+    }
+}
+
+/// Zoom-to-window at an interface zoom caps the window at the work area of the monitor it is on, both in points of which
+/// each is the zoom times the scale in desktop pixels. A size that fits the work area is kept and is not capped. The
+/// whole window is in the work area after it, also where it would pass an edge about its center.
+#[trial]
+fn a_wrapped_document_window_is_capped_to_its_monitor_at_an_interface_zoom() {
+    let (first, second) = (100.0, 2000.0);
+    let cases = [
+        // The zoom, the window's left edge in pixels, the canvas size asked for, and the inner size in points.
+        (2.0, first, vec2(1400.0, 900.0), Wrapped::Capped, vec2(960.0, 520.0 - TITLE)),
+        (2.0, first, vec2(800.0, 400.0), Wrapped::Fits, vec2(800.0, 430.0)),
+        (2.0, second, vec2(1400.0, 900.0), Wrapped::Capped, vec2(500.0, 300.0 - TITLE)),
+        (0.5, first, vec2(3000.0, 1800.0), Wrapped::Fits, vec2(3000.0, 1830.0)),
+        (0.5, first, vec2(5000.0, 3000.0), Wrapped::Capped, vec2(3840.0, 2080.0 - TITLE)),
+        (1.5, first, vec2(333.3, 400.0), Wrapped::Fits, vec2(333.3, 430.0)),
+    ];
+    for (zoom, left, wanted, wrapped, size) in cases {
+        let case = format!("zoom {zoom}, {wanted:?} at {left} pixels");
+        let system = FakeSystem::new();
+        system.set_monitors(vec![
+            Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1040]),
+            Monitor::new(MonitorKey::new("DP-2", [1000, 640]), [1920, 0], [1000, 640], 1.0).with_work_px([1920, 0], [1000, 600]),
+        ]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(system)));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let inner = Rect::from_min_size(pos2(left / zoom, 100.0), vec2(300.0, 200.0));
+        let canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(300.0, 170.0));
+        for _ in 0..3 {
+            wrap_frame(&windows, normal(inner), None);
+        }
+        let pass = wrap_frame(&windows, normal(inner), Some((canvas, wanted)));
+        assert_eq!(pass.wrapped, Some(wrapped), "{case}");
+        let sent = pass.size.unwrap_or_else(|| panic!("{case}: the window gets a size"));
+        assert!((sent - size).length() <= 0.1, "{case}: the window is {size:?}: {sent:?}");
+        let work = if left == first {
+            Rect::from_min_max(Pos2::ZERO, pos2(1920.0, 1040.0))
+        } else {
+            Rect::from_min_max(pos2(1920.0, 0.0), pos2(2920.0, 600.0))
+        };
+        let outer = Rect::from_min_size(pass.pos.unwrap_or_else(|| panic!("{case}: the window gets a place")), sent + vec2(0.0, TITLE));
+        let room = Rect::from_min_max(work.min / zoom, work.max / zoom).expand(0.1);
+        assert!(room.contains_rect(outer), "{case}: the window {outer:?} is in the work area {room:?}");
+    }
+}
+
+/// Outside macOS a window's points are its pixels over its own scale, also on a monitor of another scale: the size of a
+/// window that lies across two monitors is capped in those points, like its place.
+#[trial]
+fn a_wrapped_document_window_across_two_scales_stays_on_its_monitor() {
+    let system = FakeSystem::new();
+    system.set_monitors(side_by_side());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(system)));
+    windows.root_env(RootEnv::new().scale(Scale::new(0.5)));
+    // At scale 2 and zoom 0.5 a point is a pixel: pixels 900 to 2100, most of them on the second monitor.
+    let inner = Rect::from_min_size(pos2(900.0, 100.0), vec2(1200.0, 400.0));
+    let info = || ViewportInfo { native_pixels_per_point: Some(2.0), ..normal(inner) };
+    let canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(1200.0, 370.0));
+    for _ in 0..3 {
+        wrap_frame(&windows, info(), None);
+    }
+    let pass = wrap_frame(&windows, info(), Some((canvas, vec2(4000.0, 3000.0))));
+    assert_eq!(pass.wrapped, Some(Wrapped::Capped));
+    let (at, size) = pass.pos.zip(pass.size).expect("the window gets a place and a size");
+    let outer = Rect::from_min_size(at, size + vec2(0.0, TITLE));
+    let second = Rect::from_min_max(pos2(1000.0, 0.0), pos2(2000.0, 1000.0));
+    assert!(second.expand(0.1).contains_rect(outer), "the window {outer:?} is on the second monitor {second:?}");
+    assert!((outer.width() - second.width()).abs() <= 0.1, "it is as wide as that monitor: {outer:?}");
 }
 
 /// The window's own minimum, as an app sets it through the fallback layer.

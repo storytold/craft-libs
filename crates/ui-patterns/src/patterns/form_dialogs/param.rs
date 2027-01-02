@@ -780,12 +780,17 @@ pub(crate) struct RowOptions {
     /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
     /// ([`Param::whole_only`]).
     whole_only: bool,
+    /// A plain number row reports a typed fraction and text that is no number as invalid entries
+    /// ([`Param::strict_whole`]).
+    strict_whole: bool,
     /// An inline range row takes whole numbers only too ([`Param::whole_only_inline_range`]).
     whole_only_inline_range: bool,
     /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
     explicit_plus: bool,
     /// A number or range row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
+    /// A popup slider row refuses periods and letters entered as keystrokes.
+    pub(crate) refuse_typed_period_and_letters: bool,
     numeric_only: bool,
     refuse_letters: bool,
     unreadable_as: Option<f64>,
@@ -926,6 +931,11 @@ impl RowOptions {
     /// Whether a plain number row, a shared-unit number row or a popup slider row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a plain number row reports a typed fraction and text that is no number as invalid entries.
+    pub(crate) fn strict_whole(&self) -> bool {
+        self.strict_whole
     }
 
     /// Whether an inline range row takes whole numbers only.
@@ -1708,6 +1718,28 @@ impl Param {
         self
     }
 
+    /// A plain number row takes whole numbers only and answers what is not one with the invalid-entry alert, where
+    /// [`Param::whole_only`] rounds a fraction with the range alert. Other rows do not take it.
+    ///
+    /// - A typed number with a fraction commits cut to its whole number (12.5 keeps 12,
+    ///   `NumberField::invalid_fractions`).
+    /// - Text that is no number puts the value from before the edit back (`NumberField::invalid_entries`), also when a
+    ///   number in that text was applied while it was typed.
+    ///
+    /// Either is reported in [`ParamRowsOutput::invalid_entry`](super::ParamRowsOutput::invalid_entry), and a hosted
+    /// dialog words it as the invalid-entry alert over the row's whole-number range
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), however the field was
+    /// left; the Enter that commits such an entry leaves the dialog open. A number past the range is clamped with
+    /// the range alert, as in every row. [`Param::alert_decimals`] and [`Param::alert_without_unit`] word both alerts.
+    ///
+    /// On a row with a [`length`](Param::length), a number typed with a unit the row converts ("1 cm" in a row of
+    /// pixels) commits as the nearest whole number of the shown unit with no alert, unless that lies past the range.
+    #[must_use]
+    pub fn strict_whole(mut self) -> Self {
+        self.options.get_or_insert_default().strict_whole = true;
+        self
+    }
+
     /// [`Param::whole_only`] for an inline range row (a `SliderField`) as well, which `whole_only` alone leaves as it
     /// is: a typed number with a fraction commits rounded to the nearest whole number with the range alert, and the
     /// Enter that commits it leaves the dialog open. The slider and the steps are unchanged
@@ -1742,6 +1774,15 @@ impl Param {
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
+        self
+    }
+
+    /// A range row with a popup slider ignores typed periods and letters. It still reads the locale's decimal comma,
+    /// and pasted or composed text uses the ordinary parser. Combine with [`Self::whole_only`] to report rounded
+    /// fractions on commit.
+    #[must_use]
+    pub fn refuse_typed_period_and_letters(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_period_and_letters = true;
         self
     }
 

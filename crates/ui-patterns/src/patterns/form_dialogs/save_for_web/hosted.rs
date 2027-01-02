@@ -4,24 +4,23 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
 };
-use super::options::apply_preset;
+use super::options::{apply_preset, held_blur, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
-    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, EYEDROPPER_KEY, FinishAction, LEAST_PERCENT, MAX_PERCENT, OPENING_SPEED, SaveForWebDialog,
+    WEB_SPEEDS, WebInput, WebPane, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent, web_link,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
-use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
 use craft_behavior::PixelSize;
 use craft_theme::Srgba;
-use egui::Ui;
 use egui::load::SizedTexture;
+use egui::{Pos2, Ui};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -76,9 +75,16 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    preview_color: bool,
     profile_unavailable: bool,
     output_settings: bool,
+    blur: bool,
     ok_label: Option<Label>,
+    /// The host's foreground and background colours, for the Matte list.
+    foreground: Option<[u8; 3]>,
+    background: Option<[u8; 3]>,
+    /// The matte entry and colour the settings came with, for [`Self::matte_colors`] called after [`Self::options`].
+    given_matte: (WebMatte, [u8; 3]),
     /// The next confirm answers Done: the settings with no path.
     done: bool,
     /// What automation set on the dialog's own state, handed to the next pass once.
@@ -97,6 +103,17 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The pane and picture point of the last Eyedropper click, until the host takes it.
+    sample: Option<(WebPane, Pos2)>,
+    /// The colour the eyedropper last took.
+    eyedropper_color: [u8; 3],
+    /// The tool strip's active tool, as the dialog last reported it.
+    tool: super::panes::WebTool,
+    /// Whether Toggle Slices Visibility hid the slices, as the dialog last reported it.
+    slices_hidden: bool,
+    /// The settings the last Remember stored, until the host takes them.
+    remembered: Option<SaveForWebResult>,
+    remember_button: bool,
 }
 
 impl HostedSaveForWeb {
@@ -149,11 +166,31 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// Holding Alt turns Done into Remember, which keeps the dialog open and hands the settings to
+    /// [`take_remembered`](HostedSaveForWeb::take_remembered); automation's `remember` field does the same. For a host
+    /// that stores those settings. Without it Done stays Done whatever the Alt state.
+    #[must_use]
+    pub fn remember_button(mut self) -> Self {
+        self.remember_button = true;
+        self
+    }
+
     /// Shows Save Color Table… and Load Color Table… in the table menu; each comes back from `take_table_events` as a
     /// [`ColorTableEdit::Save`] or [`ColorTableEdit::Load`] event, and the host asks for the file.
     #[must_use]
     pub fn table_files(mut self) -> Self {
         self.table_files = true;
+        self
+    }
+
+    /// Shows the preview colour list below Convert to sRGB. Opt in only when the app applies
+    /// [`SaveForWebOptions::preview_color`] to the panes, or says which entry it does not simulate. A pick asks for
+    /// new encoded previews through [`wanted_variants`](Self::wanted_variants); the Original pane is the app's own
+    /// picture and gets no request, so the app reads [`current`](Self::current) each pass and gives the simulated
+    /// picture with [`set_original`](Self::set_original).
+    #[must_use]
+    pub fn preview_color(mut self) -> Self {
+        self.preview_color = true;
         self
     }
 
@@ -174,10 +211,49 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// Shows the Blur field under the JPEG quality; the value comes back in [`SaveForWebOptions::blur`]. Off by
+    /// default: turn it on once the encoder applies the blur, so the field never shows a setting that does nothing.
+    /// Automation's `blur` field is refused until then, so it never reports a blur the encoder does not apply.
+    #[must_use]
+    pub fn blur(mut self) -> Self {
+        self.blur = true;
+        self
+    }
+
     /// The label of the confirming button; Save… unless named.
     #[must_use]
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
+        self
+    }
+
+    /// The pane and the point of its picture, in the picture's pixels, of the last Eyedropper click, once. The host
+    /// reads that pixel of the picture it gave the pane and answers its colour with
+    /// [`answer_eyedropper`](Self::answer_eyedropper).
+    pub fn take_eyedropper_sample(&mut self) -> Option<(WebPane, Pos2)> {
+        self.sample.take()
+    }
+
+    /// The colour of the pixel the last Eyedropper click landed on: the tool strip's eyedropper colour from the next
+    /// pass on.
+    pub fn answer_eyedropper(&mut self, color: Srgba) {
+        self.requests.answer_eyedropper(EYEDROPPER_KEY, color);
+    }
+
+    /// The colour the eyedropper last took; black until it takes one.
+    pub fn eyedropper_color(&self) -> [u8; 3] {
+        self.eyedropper_color
+    }
+
+    /// The host's foreground and background colours: the Matte list's Foreground Color and Background Color stand for
+    /// them. Without them those entries are disabled, and settings that name one hold their colour as a picked one.
+    #[must_use]
+    pub fn matte_colors(mut self, foreground: [u8; 3], background: [u8; 3]) -> Self {
+        self.foreground = Some(foreground);
+        self.background = Some(background);
+        // Settled before the colours were known, a host colour's entry became `Other`: settle what was given again.
+        (self.options.matte_kind, self.options.matte) = self.given_matte;
+        self.options.settle_matte(self.foreground, self.background);
         self
     }
 
@@ -243,6 +319,13 @@ impl HostedSaveForWeb {
         self.optimize_forget = true;
     }
 
+    /// The settings Remember (Done while Alt is held, in a dialog with
+    /// [`remember_button`](HostedSaveForWeb::remember_button)) stored since the last call, with no path, once: the dialog stays
+    /// open, and the host remembers them as it does Done's result, writing no file.
+    pub fn take_remembered(&mut self) -> Option<SaveForWebResult> {
+        self.remembered.take()
+    }
+
     /// The options as the user left them.
     pub fn current(&self) -> &SaveForWebOptions {
         &self.options
@@ -250,11 +333,13 @@ impl HostedSaveForWeb {
 
     /// A hosted dialog for the document `name` of `size` pixels showing `original` in the Original pane.
     pub fn new(name: impl Into<String>, size: PixelSize, original: SizedTexture) -> Self {
+        let options = SaveForWebOptions::default();
         HostedSaveForWeb {
+            given_matte: (options.matte_kind, options.matte),
             id: dialog_id("save-for-web"),
             name: name.into(),
             size,
-            options: SaveForWebOptions::default(),
+            options,
             presets: Vec::new(),
             animation: None,
             remember: None,
@@ -280,9 +365,13 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            preview_color: false,
             profile_unavailable: false,
             output_settings: false,
+            blur: false,
             ok_label: None,
+            foreground: None,
+            background: None,
             done: false,
             inputs: Vec::new(),
             browser_pressed: false,
@@ -298,14 +387,22 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            sample: None,
+            eyedropper_color: [0, 0, 0],
+            tool: super::panes::WebTool::default(),
+            slices_hidden: false,
+            remembered: None,
+            remember_button: false,
         }
     }
 
     /// The settings the dialog opens with.
     #[must_use]
     pub fn options(mut self, options: SaveForWebOptions) -> Self {
+        self.given_matte = (options.matte_kind, options.matte);
         self.options = options;
         self.options.clamp_exact_size(self.size);
+        self.options.settle_matte(self.foreground, self.background);
         self
     }
 
@@ -379,9 +476,11 @@ impl HostedSaveForWeb {
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field changes the palette's reduction.
-    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
-        if self.options.reduction() != before {
+    /// Drops the edits of the generated table when the field changes the palette's reduction and clears the preset pick.
+    /// The dialog's next pass also needs to see the move, since a second change can undo it in the settings.
+    fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
+        if reduction_drops_edits(before, self.options.reduction()) {
+            self.inputs.push(WebInput::ReductionMoved);
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
@@ -471,6 +570,8 @@ impl StackDialog for HostedSaveForWeb {
         let size = self.options.output_size(self.size);
         map.insert("width".into(), size.width.into());
         map.insert("height".into(), size.height.into());
+        // The percent the Percent row shows: a size set by percent is written at the percent that fits the side limit.
+        map.insert("percent".into(), shown_percent(&self.options, size, self.size).into());
         map.insert("__constrain".into(), self.options.constrain_proportions.into());
         map.insert("view".to_owned(), serde_json::to_value(self.view).ok()?);
         map.insert("frame".to_owned(), Value::from(self.frame));
@@ -480,6 +581,9 @@ impl StackDialog for HostedSaveForWeb {
         map.insert("zoom".to_owned(), self.zoom.map_or_else(|| Value::from("fit"), Value::from));
         map.insert("choice".to_owned(), Value::from(if self.done { "done" } else { "save" }));
         map.insert("colorSelection".to_owned(), self.selection.iter().map(|color| Value::String(hex(*color))).collect());
+        map.insert("eyedropperColor".to_owned(), Value::String(hex(self.eyedropper_color)));
+        map.insert("tool".to_owned(), serde_json::to_value(self.tool).ok()?);
+        map.insert("slicesVisible".to_owned(), Value::from(!self.slices.is_empty() && !self.slices_hidden));
         if let Some((k, start, scope)) = self.optimize_state {
             map.insert("optimizeK".to_owned(), Value::from(k));
             map.insert("optimizeStart".to_owned(), serde_json::to_value(start).ok()?);
@@ -514,6 +618,18 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Speed(kbps));
                 Ok(())
             }
+            "tool" => {
+                self.tool = parsed(field, &value)?;
+                self.inputs.push(WebInput::Tool(self.tool));
+                Ok(())
+            }
+            // As the strip's toggle, which is disabled while the document has no slices.
+            "slicesVisible" => {
+                let visible = value.as_bool().filter(|_| !self.slices.is_empty()).ok_or_else(rejected)?;
+                self.slices_hidden = !visible;
+                self.inputs.push(WebInput::SlicesVisible(visible));
+                Ok(())
+            }
             "zoom" => {
                 let zoom = match &value {
                     Value::String(text) if text == "fit" => None,
@@ -539,13 +655,41 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::Selection(colors));
                 Ok(())
             }
+            // The Blur row is hidden until the app turns it on, so the field takes no input either.
+            "blur" if !self.blur => Err(FieldRefusal::Inactive.message(field)),
+            "blur" => {
+                let blur = value.as_f64().filter(|blur| blur.is_finite()).ok_or_else(rejected)?;
+                self.options.blur = held_blur(blur);
+                Ok(())
+            }
+            "format" => {
+                let format: WebFormat = parsed(field, &value)?;
+                let landed = switch_format(&mut self.options, &self.presets, format);
+                self.options.clamp_exact_size(self.size);
+                self.restore_if_reduced(before);
+                if let Some(name) = landed {
+                    self.inputs.push(WebInput::Preset(Some(name.clone())));
+                    self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+                }
+                Ok(())
+            }
             "preset" => {
                 let name = value.as_str().ok_or_else(rejected)?;
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
+                self.options.settle_matte(self.foreground, self.background);
                 self.restore_if_reduced(before);
+                self.inputs.push(WebInput::QualitySet);
                 self.inputs.push(WebInput::Preset(Some(name.to_owned())));
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
+                Ok(())
+            }
+            // Remember, as Done while Alt is held: the dialog stays open and the host takes the settings.
+            "remember" if self.remember_button => {
+                if value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.inputs.push(WebInput::Remember);
                 Ok(())
             }
             "outputSettingsOpen" if self.output_settings => {
@@ -588,7 +732,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             "width" | "height" => {
                 let pixels = value.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 if field == "width" {
                     link.set_width(pixels);
@@ -600,38 +744,105 @@ impl StackDialog for HostedSaveForWeb {
             }
             "__constrain" => {
                 let constrain = value.as_bool().ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 self.options.constrain(&mut link, constrain);
                 Ok(())
             }
             "percent" => {
                 set_serde_field(&mut self.options, field, value.clone())?;
+                // Held to the Percent row's range, as a typed percent is.
+                self.options.percent = self.options.percent.clamp(LEAST_PERCENT, MAX_PERCENT);
                 self.options.size = None;
                 Ok(())
             }
+            // A colour set on its own is a picked colour, as the colour picker's answer is.
+            "matte" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.matte_kind = WebMatte::Other;
+                Ok(())
+            }
+            // The entry alone, and the matte follows it. An entry the list does not offer is refused, as its row is
+            // disabled.
+            "matteKind" => {
+                let kind: WebMatte = parsed(field, &value)?;
+                if !kind.offered(self.foreground, self.background) {
+                    return Err(rejected());
+                }
+                self.options.matte_kind = kind;
+                self.options.resolve_matte(self.foreground, self.background);
+                Ok(())
+            }
+            // As the form does: a count turns the automatic count off, and a table pick sets it for Restrictive only.
+            "colors" => {
+                set_serde_field(&mut self.options, field, value.clone())?;
+                self.options.auto_colors = false;
+                self.restore_if_reduced(before);
+                Ok(())
+            }
+            "colorTable" => {
+                let table = parsed(field, &value)?;
+                self.options.pick_color_table(table);
+                self.restore_if_reduced(before);
+                Ok(())
+            }
             _ => {
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
+                    return Err(rejected());
+                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
+                if field == "quality" {
+                    self.inputs.push(WebInput::QualitySet);
+                }
                 Ok(())
             }
         }
     }
 
-    /// A refused batch also drops the presses, edits and inputs that its earlier fields filed, which
-    /// [`json_fields`](StackDialog::json_fields) does not list.
+    /// Sets every field or none. A refused batch leaves the options, the path, the table events and the queued inputs
+    /// as they were, and the presses, view, frame, speed, zoom and choice that [`json_fields`](StackDialog::json_fields)
+    /// lists or not. They are put back wholesale, not field by field: putting fields back one by one would run each
+    /// field's side effect again (a count turns the automatic count off, a reduction change files a Restore, replaying
+    /// the old format can apply a preset, a matte colour written back makes the entry Other, a width written back turns
+    /// a percentage into an exact size), cannot put back "no path" (replaying an unset destination is refused), and
+    /// takes back no input. What the batch queued for the dialog's next pass and for the host (inputs, table edits, a
+    /// press of Output Settings…) is dropped, so a refused batch starts nothing; what was queued before the batch stays.
+    ///
+    /// A batch that sets both `matte` and `matteKind` applies the entry after the colour, whatever their order, and is
+    /// refused when the entry stands for another colour, which would be lost.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done);
-        let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
-        let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
-        if set.is_err() {
-            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done) = shown;
-            self.inputs.truncate(filed.0);
-            self.table_events.truncate(filed.1);
-            self.output_settings_pressed = filed.2;
+        let options = self.options.clone();
+        let path = self.path.clone();
+        let shown = (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
+        let queued = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
+        let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
+        if fields.iter().any(|(field, _)| field == "matte") {
+            ordered.sort_by_key(|(field, _)| field == "matteKind");
         }
-        set
+        let mut colour = None;
+        for (field, value) in ordered {
+            let held = self.options.matte;
+            let set = self.set_json_field(ctx, field, value.clone()).and_then(|()| {
+                let lost = field == "matteKind" && colour == Some(held) && self.options.matte != held;
+                if lost { Err(FieldRefusal::Rejects(value).message(field)) } else { Ok(()) }
+            });
+            if field == "matte" {
+                colour = Some(self.options.matte);
+            }
+            if let Err(refusal) = set {
+                self.options = options;
+                self.path = path;
+                (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
+                self.inputs.truncate(queued.0);
+                self.table_events.truncate(queued.1);
+                self.output_settings_pressed = queued.2;
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn id(&self) -> DialogId {
@@ -668,13 +879,18 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                preview_color: self.preview_color,
                 profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
+                blur: self.blur,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                remember_button: self.remember_button,
+                foreground: self.foreground,
+                background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
                 ..dialog
             };
@@ -702,7 +918,16 @@ impl StackDialog for HostedSaveForWeb {
         self.speed = shown.speed;
         self.zoom = shown.zoom;
         self.selection = shown.selection;
+        self.eyedropper_color = shown.eyedropper_color;
+        self.tool = shown.tool;
+        self.slices_hidden = shown.slices_hidden;
+        if shown.eyedropper.is_some() {
+            self.sample = shown.eyedropper;
+        }
         self.optimize_state = shown.optimize_state;
+        if let Some(remembered) = shown.remembered.take() {
+            self.remembered = Some(remembered);
+        }
         if !measuring
             && !self.variant_pending
             && shown.closed.is_none()

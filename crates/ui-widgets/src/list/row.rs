@@ -14,7 +14,7 @@ use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show}
 use crate::display::Kbd;
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::StyleColor;
+use crate::style::{StyleColor, TextLook};
 use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
@@ -41,6 +41,7 @@ pub use placement::indent_steps;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
+pub(super) use placement::sub_row_indent;
 pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
 pub use style::{ChosenOption, CommandHighlight, HoverTint, ListRowStyle, RowStyleCx, SelectedTint, ThumbRows, TreeIndent};
@@ -331,9 +332,10 @@ impl<'a> LeadColumn<'a> {
         self
     }
 
-    /// The role `widest` measures in: the mono role for a column with a time, else the row's lead role.
-    pub(super) fn widest_role(&self, lead_role: TypeRole) -> TypeRole {
-        if self.at_start { TypeRole::Mono } else { lead_role }
+    /// The run of `widest`, for lines set as `detail`: in the mono role for a column with a time, else in the row's lead
+    /// role.
+    pub(super) fn widest_run(&self, detail: &TextLook, lead_role: TypeRole) -> TextRun<'_> {
+        placement::lead_run(&self.widest, detail, if self.at_start { TypeRole::Mono } else { lead_role })
     }
 
     /// A line of text in the lead role.
@@ -427,6 +429,12 @@ pub struct ListRow<'a> {
     /// label band spans the empty toggle columns next to it, as Layer Style's Styles row starts at the row's start.
     #[prop(flag)]
     pub(super) in_label_column: bool,
+    /// In a list too narrow for the whole row, the row keeps the indent it has without its trailing items while the items
+    /// fit beside it, and they take their room from the label. Set it on every row of a tree in which only some rows have a required
+    /// trailing item, so that the names of one level start at the same place. A row with more than a name in its label
+    /// band (a rename editor, a component, a progress bar, wrapped lines) still narrows its indent first.
+    #[prop(flag)]
+    pub(super) level_indent: bool,
     /// Whether the row is its own AccessKit node; a face inside another component's part turns it off.
     #[prop]
     pub(super) node: bool,
@@ -605,6 +613,8 @@ pub struct ListRow<'a> {
     /// The toggle columns whose cell in this row does not flip, from the same facts: their cells paint inactive and
     /// show no hover.
     pub(super) closed_toggles: Vec<ColumnKey>,
+    /// The toggle columns that stay empty while the row has no toggle in them (`keep_column`).
+    pub(super) kept_columns: Vec<ColumnKey>,
     pub(super) toggles: Vec<ToggleCell>,
     pub(super) texts: Vec<TextCell>,
     /// The status cells (`cell_status`), in the order added.
@@ -769,6 +779,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The row without the icon it was built with, for a caller that changes a row another component built (the Layers
+    /// panel's `row`). Its leading slot closes up.
+    #[must_use]
+    pub fn no_icon(mut self) -> Self {
+        self.icon = None;
+        self
+    }
+
     /// Makes the row the divider of a group head under `GroupHeads::Rule`.
     #[must_use]
     pub(super) fn rule_head(mut self) -> Self {
@@ -796,6 +814,7 @@ impl<'a> ListRow<'a> {
             heading: false,
             space_above: false,
             in_label_column: false,
+            level_indent: false,
             node: true,
             ink: RowInk::Normal,
             tone: Tone::Neutral,
@@ -855,6 +874,7 @@ impl<'a> ListRow<'a> {
             toggle_columns: Vec::new(),
             toggle_keys: Vec::new(),
             closed_toggles: Vec::new(),
+            kept_columns: Vec::new(),
             toggles: Vec::new(),
             texts: Vec::new(),
             statuses: Vec::new(),
@@ -1047,6 +1067,36 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn toggle(mut self, cell: ToggleCell) -> Self {
         self.toggles.push(cell);
+        self
+    }
+
+    /// Keeps the toggle column `column` empty while this row has no toggle in it, so that the label starts where it does
+    /// in a row with the toggle. Without it the label takes the empty toggle columns next to it. `in_label_column` does
+    /// this for every toggle column before the label. A column that `cells(..)` does not list changes nothing.
+    /// Pass toggle columns only, because a kept column never holds the label. This only keeps the room: the collection's item source must answer `false` from `toggle_enabled` for a column
+    /// whose cell the row lacks, or a press or Space still toggles it.
+    #[must_use]
+    pub fn keep_column(mut self, column: ColumnKey) -> Self {
+        if !self.kept_columns.contains(&column) {
+            self.kept_columns.push(column);
+        }
+        self
+    }
+
+    /// Changes the toggle cell the row already has in `column`, for a caller that gets a row another component built (the
+    /// Layers panel's `row`): `change` gets the cell and returns the one to show, so what it leaves alone stays as it
+    /// was, the cell's name, state and fill too. The cell keeps its column. A row without a cell there stays as it is.
+    ///
+    /// ```ignore
+    /// row.change_toggle(EYE, ToggleCell::empty_off)
+    /// ```
+    #[must_use]
+    pub fn change_toggle(mut self, column: ColumnKey, change: impl FnOnce(ToggleCell) -> ToggleCell) -> Self {
+        if let Some(at) = self.toggles.iter().position(|cell| cell.column == column) {
+            let mut cell = change(self.toggles.remove(at));
+            cell.column = column;
+            self.toggles.insert(at, cell);
+        }
         self
     }
 

@@ -43,12 +43,13 @@ env:
 jobs:
   # craft-common-actions' pr-lint.yml: the lint command on the pull request's head merged with the newest base, reported
   # as the commit status `lint`. The commands are those of workspace.yml's Linux lint leg, with clippy for the crates that
-  # own a changed file. Every command runs, so one run shows every problem. It picks the pull request's head itself: after a
-  # push in the seconds between that and the `resolve` job, start the workflow again, as after every push.
+  # own a changed file, and a check of those crates for WASM, FreeBSD and Windows. Every command runs, so one run shows
+  # every problem. It picks the pull request's head itself: after a push in the seconds between that and the `resolve`
+  # job, start the workflow again, as after every push.
   # A build of single crates needs libwayland-dev, here and in the `test` job: the build of the whole workspace has
   # winit's `dlopen`, which opens libwayland-client when it runs, and without that feature wayland-sys links it.
   lint:
-    # property-seed: allow(the one test this job runs compares manifests and has no property test)
+    # property-seed: allow(the tests this job runs compare the crates with tables and have no property test)
     permissions:
       contents: read
       pull-requests: read
@@ -57,8 +58,9 @@ jobs:
     with:
       pr: ${{ inputs.pr }}
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
-      targets: ""
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf libwayland-dev
+      # The targets of OTHER_SYSTEMS in scripts/pr-tests.py.
+      targets: wasm32-unknown-unknown, x86_64-unknown-freebsd, x86_64-pc-windows-gnu
       tools: ""
       timeout-minutes: 60
       unreached-rs-allow: |
@@ -73,8 +75,8 @@ jobs:
         selected=$(python3 -I "$RUNNER_TEMP/pr-tests.py" lint-packages --compare "$TEST_LINT_BASE")
         read -ra packages <<<"$selected"
         failed=0
-        for check in workspace-concurrency wasm-test-targets workspace-tests ci-deny-warnings workflow-profiles \
-          property-seeds git-downloads fetch-test-data pr-tests; do
+        for check in workspace-concurrency wasm-test-targets workspace-tests test-groups ci-root ci-deny-warnings early-tests \
+          workflow-profiles property-seeds git-downloads workflow-limits split-jobs fetch-test-data pr-tests; do
           if [ -f "scripts/test-$check.py" ]; then
             python3 "scripts/test-$check.py" || failed=1
           else
@@ -83,17 +85,24 @@ jobs:
         done
         cargo run --locked -q -p craft-design-lint -- time-bounds || failed=1
         cargo fmt --check || failed=1
-        # The manifest of `craft` lists every crate's features. Its test reads all manifests, whichever crate changed.
-        manifests=$(git diff --name-only "$TEST_LINT_BASE" HEAD -- 'crates/*/Cargo.toml')
-        if [ -n "$manifests" ]; then
-          cargo test --locked -q -p craft --tests -- integration::features || failed=1
-        fi
+        # These tests compare all crates with a table, so a change in any crate can break them: the features that the
+        # manifest of `craft` lists, the crates that may panic, and the crates with a layer map. The command `time-bounds`
+        # above does the same for design/time-bounds.toml and design/test-lint.toml.
+        cargo test --locked -q -p craft --tests -- integration::features integration::lints || failed=1
+        cargo test --locked -q -p craft-design-lint --test workspace -- \
+          mapped_crates_have_no_findings ci_reads_cover_the_checked_paths || failed=1
         if [ "${#packages[@]}" -gt 0 ]; then
           python3 scripts/ci-deny-warnings.py cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings || failed=1
           python3 scripts/ci-deny-warnings.py cargo clippy "${packages[@]}" --all-targets --all-features --locked -- -D warnings || failed=1
         else
           echo "No crate changed: clippy does not run."
         fi
+        # The changed crates with code for WASM, FreeBSD or Windows, which other workflows check only after the merge.
+        systems=$(python3 -I "$RUNNER_TEMP/pr-tests.py" lint-systems --compare "$TEST_LINT_BASE")
+        while read -ra check; do
+          [ "${#check[@]}" -gt 0 ] || continue
+          python3 scripts/ci-deny-warnings.py cargo "${check[@]}" </dev/null || failed=1
+        done <<<"$systems"
         exit "$failed"
 
   # Picks the head once; the other jobs test it and write the status to it.
@@ -242,24 +251,26 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           set -euo pipefail
-          cp scripts/pr-tests.py "$RUNNER_TEMP/pr-tests.py"
+          cp scripts/pr-tests.py scripts/early-tests.py "$RUNNER_TEMP/"
           python3 -I "$RUNNER_TEMP/pr-tests.py" checkout --head="$HEAD_SHA" --branch="$BRANCH" --base="$BASE"
-      # As workspace.yml's `platforms` job names it.
+      # As workspace.yml names it, with the command of the `profile` step of scripts/ci-workspace-tests.sh. A head that
+      # conflicts with main can lack that step.
       - name: Cache version
         id: cache
         shell: bash
         run: |
           set -euo pipefail
-          echo "version=v2-$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          profile=$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)
+          echo "version=v2-$profile" >> "$GITHUB_OUTPUT"
       # The setup of the gate's Linux leg, with the entry that leg saves on main. Keep the values in step with the
       # `native` job of workspace.yml (scripts/test-pr-tests.py checks them).
       - name: Setup
         uses: storytold/craft-common-actions/actions/gate-setup@main
         with:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-          linux-env: WGPU_BACKEND=vulkan
+          linux-env: "WGPU_BACKEND=vulkan\nCRAFT_PDF_ORACLES_REQUIRED=1\nCRAFT_REQUIRE_FILTER_GPU=1"
           dev-strip: "true"
-          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
+          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev qpdf libwayland-dev
           tools: cargo-nextest@0.9.150
           cache-version: ${{ steps.cache.outputs.version }}
           cache-job: gate
@@ -279,6 +290,7 @@ jobs:
       # The build and the tests share one end time. At that time `timeout` ends the build with everything it started, as
       # nextest leaves Cargo running when a signal ends it during a build. For the tests, `--foreground` signals nextest
       # alone: nextest passes the signal on and prints its summary, and at a second signal it kills its tests at once.
+      # early-tests.py then lists the tests that said that they skip something, also after a failure and at the limit.
       - name: Test
         id: result
         shell: bash
@@ -300,8 +312,8 @@ jobs:
           status=0
           timeout --kill-after=60 "$(seconds)" "${nextest[@]}" --no-run 2>&1 | tee "$RUNNER_TEMP/tests.log" || status=$?
           if [ "$status" = 0 ]; then
-            timeout --foreground --kill-after=60 "$(seconds)" "${nextest[@]}" --no-fail-fast --no-tests=warn 2>&1 \
-              | tee -a "$RUNNER_TEMP/tests.log" || status=$?
+            python3 -I "$RUNNER_TEMP/early-tests.py" timeout --foreground --kill-after=60 "$(seconds)" "${nextest[@]}" \
+              --no-fail-fast --no-tests=warn 2>&1 | tee -a "$RUNNER_TEMP/tests.log" || status=$?
           fi
           python3 -I "$RUNNER_TEMP/pr-tests.py" result --log="$RUNNER_TEMP/tests.log" --status="$status" \
             --minutes="$MINUTES" --crates="$CRATES" --left="$LEFT" --note="$NOTE"

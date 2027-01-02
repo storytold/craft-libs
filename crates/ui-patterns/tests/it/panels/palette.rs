@@ -631,8 +631,9 @@ fn a_long_result_name_shows_whole_before_its_further_shortcuts() {
         fixture.type_text("rot").settle();
         let shown = keys.iter().filter(|key| painted(&fixture, &craft_keymap::Chord::parse(key).expect("a chord").display(platform(&fixture))) == 1);
         let shown = shown.count();
-        let name = fixture.texts().iter().find(|run| run.text == long).map(|run| run.rect.width());
-        (shown, name.expect("the whole name"))
+        let name = fixture.texts().iter().find(|run| run.text == long).expect("the whole name");
+        assert!(!name.elided && name.clip.expand(0.5).contains_rect(name.rect), "the name is cut: {name:?}");
+        (shown, name.rect.width())
     };
     let (one, whole) = shown_with(&keys[..1]);
     assert_eq!(one, 1);

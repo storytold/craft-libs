@@ -199,6 +199,24 @@ fn printer_options_come_from_the_ppd() {
     assert!(spool::parse_ppd("*OpenUI *Broken\n*Broken A/B\n").is_empty(), "unclosed or malformed blocks are skipped");
 }
 
+/// Drivers for PCL and PDF printers open the options they send as PJL with `*JCLOpenUI`, beside or
+/// instead of `*OpenUI`.
+#[trial]
+fn options_sent_as_printer_commands_are_read_from_the_ppd() {
+    let options = spool::parse_ppd(
+        "*OpenUI *Resolution/Print Quality: PickOne\n*DefaultResolution: 600dpi\n*Resolution 600dpi/Fine: \"\"\n*CloseUI: *Resolution\n\
+         *JCLOpenUI *InputSlot/Paper Tray: PickOne\n*OrderDependency: 100 JCLSetup *InputSlot\n*DefaultInputSlot: Tray2\n\
+         *InputSlot Bypass/Manual Feeder: \"@PJL SET MEDIASOURCE=SMH<0A>\"\n\
+         *InputSlot Tray2/Tray 2: \"@PJL SET MEDIASOURCE=TRAY2<0A>\"\n*JCLCloseUI: *InputSlot\n\
+         *JCLOpenUI *Duplex/Double-Sided: PickOne\n*DefaultDuplex: None\n*Duplex None/Off: \"\"\n*JCLCloseUI: *Duplex\n",
+    );
+    let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["Resolution", "InputSlot"], "Craft sets Duplex itself");
+    let tray = &options[1];
+    assert_eq!((tray.label.as_str(), tray.default.as_str()), ("Paper Tray", "Tray2"));
+    assert_eq!(tray.choices, [("Bypass".into(), "Manual Feeder".into()), ("Tray2".into(), "Tray 2".into())]);
+}
+
 #[trial]
 fn explicit_grayscale_wins_over_saved_cups_colour_options() {
     let mut job = Job { options: vec![("Print-Color-Mode".into(), "color".into()), ("InputSlot".into(), "Tray2".into())], ..Job::default() };
@@ -211,6 +229,15 @@ fn explicit_grayscale_wins_over_saved_cups_colour_options() {
             assert!(args.iter().any(|arg| arg == "InputSlot=Tray2"));
         }
     }
+}
+
+#[trial]
+fn a_tab_separates_a_ppd_choice_as_a_space_does() {
+    let ppd = "*OpenUI *Quality/Print Quality: PickOne\n*DefaultQuality: Fine\n\
+         *Quality Low/300 dpi: \"\"\n*Quality\tFine/1200 dpi: \"\"\n*QualityX Other: \"\"\n*CloseUI: *Quality\n";
+    let options = spool::parse_ppd(ppd);
+    assert_eq!(options[0].choices, [("Low".into(), "300 dpi".into()), ("Fine".into(), "1200 dpi".into())]);
+    assert_eq!(options[0].default, "Fine");
 }
 
 #[trial]
@@ -239,6 +266,71 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
     assert!(!args(&[], false).contains("AP_D_InputSlot"));
     assert!(!args(&[("InputSlot", AUTO_SELECT)], false).contains("InputSlot"));
     assert_eq!(lp_args(&Job::default()), spool::lp_args_for(&Job::default(), cfg!(target_os = "macos")));
+}
+
+/// One file with both kinds of option, choices after tabs, and coded, split and blank names.
+#[trial]
+fn a_ppd_that_mixes_every_way_to_write_an_option_is_read() {
+    let options = spool::parse_ppd(
+        "*LanguageEncoding: WindowsANSI\n\
+         *OpenUI *Resolution/Aufl<F6>sung: PickOne\n*DefaultResolution:\t600dpi\n\
+         *Resolution\t300dpi/Entwurf <96> 300: \"\"\n*Resolution\t600dpi/<20>: \"\"\n*CloseUI: *Resolution\n\
+         *JCLOpenUI *InputSlot/<0A>: PickOne\n*DefaultInputSlot:\tTray2\n\
+         *InputSlot\tBypass/<84><45>inzug<93>: \"@PJL SET MEDIASOURCE=SMH<0A>\"\n\
+         *InputSlot\tTray2/Fach<A0><32>: \"@PJL SET MEDIASOURCE=TRAY2<0A>\"\n*JCLCloseUI: *InputSlot\n",
+    );
+    let read: Vec<_> = options.iter().map(|o| (o.key.as_str(), o.label.as_str(), o.default.as_str())).collect();
+    assert_eq!(read, [("Resolution", "Auflösung", "600dpi"), ("InputSlot", "InputSlot", "Tray2")]);
+    assert_eq!(options[0].choices, [("300dpi".into(), "Entwurf – 300".into()), ("600dpi".into(), "600dpi".into())]);
+    assert_eq!(options[1].choices, [("Bypass".into(), "„Einzug“".into()), ("Tray2".into(), "Fach\u{a0}2".into())]);
+}
+
+/// The bytes 80 to 9F are letters and punctuation in a Windows ANSI file, as codes and as bytes.
+#[trial]
+fn windows_ansi_names_keep_their_punctuation() {
+    let label = |encoding: &str, name: &[u8]| {
+        let mut ppd = format!("*LanguageEncoding: {encoding}\n*OpenUI *K/").into_bytes();
+        ppd.extend(name);
+        ppd.extend(b": PickOne\n*K C: \"\"\n*CloseUI: *K\n");
+        spool::parse_ppd(&spool::ppd_text(&ppd)).remove(0).label
+    };
+    assert_eq!(label("WindowsANSI", b"L<92>\xe9t\xe9 \x96 <80>"), "L’été – €");
+    assert_eq!(label("WindowsANSI", b"A <81>"), "A <81>", "a code without a letter stays as written");
+    assert_eq!(label("ISOLatin1", b"\xe9 <92>"), "é <92>", "Latin-1 has no letters there");
+    assert_eq!(label("WindowsANSI", "café".as_bytes()), "café", "a file that is valid UTF-8 is read as UTF-8");
+    assert_eq!(label("WindowsANSI", b"Fach<A0>2<0A> oben"), "Fach\u{a0}2 oben", "only line breaks become spaces");
+}
+
+/// A PPD may write any part of a name as hexadecimal codes in the encoding it states.
+#[trial]
+fn codes_in_a_ppd_name_are_read() {
+    let names = |encoding: &str, name: &str| {
+        let ppd = format!("{encoding}*OpenGroup: G/{name}\n*OpenUI *K/{name}: PickOne\n*K C/{name}: \"\"\n*CloseUI: *K\n*CloseGroup: G\n");
+        let option = spool::parse_ppd(&ppd).remove(0);
+        assert_eq!((&option.label, &option.group), (&option.choices[0].1, &option.label));
+        option.label
+    };
+    let latin = "*LanguageEncoding: ISOLatin1\n";
+    assert_eq!(names(latin, "Papierquelle ausw<E4>hlen"), "Papierquelle auswählen");
+    assert_eq!(names("", "Tama<f1>o 50<25>"), "Tamaño 50%", "Latin-1 is the default");
+    assert_eq!(names(latin, "A<20 2F\t20>B"), "A / B", "spaces between the digits don't count");
+    assert_eq!(names("*LanguageEncoding: UTF-8\r\n", "<E7BA B8E5BC A0>"), "纸张");
+    assert_eq!(names(latin, "User Id<0A> (up to 8)"), "User Id (up to 8)", "a name is one line");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tray<E280A8>One"), "Tray One", "whatever the line break is");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tama<C3><B1>o<zz>"), "Tamaño<zz>", "one letter in two parts");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "<C3><B1C3><B1C3><B1C3><B1>"), "ññññ");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tama<C3><B1><FF>o"), "Tamañ<FF>o", "only the bad part stays");
+    assert_eq!(names(latin, "<E4><80>"), "ä<80>");
+    assert_eq!(names(latin, &"é<E4>".repeat(2000)), "éä".repeat(128), "a very long name is cut");
+    let bare = spool::parse_ppd("*OpenUI *K: PickOne\n*K C<32>: \"\"\n*CloseUI: *K\n").remove(0);
+    assert_eq!(bare.choices, [("C<32>".into(), "C<32>".into())], "a keyword is not a coded name");
+    let blank = spool::parse_ppd("*OpenUI *K/<0A>: PickOne\n*K C/<20>: \"\"\n*CloseUI: *K\n").remove(0);
+    assert_eq!((blank.label.as_str(), blank.choices[0].1.as_str()), ("K", "C"), "a blank name shows the keyword");
+    // Not codes, or codes without a letter here: as written.
+    for as_written in ["Dense <thick>", "Weight <20", "<> none", "<E> odd"] {
+        assert_eq!(names(latin, as_written), as_written);
+    }
+    assert_eq!(names("*LanguageEncoding: JIS83-RKSJ\n", "<8E86> 1<2F>2"), "<8E86> 1/2");
 }
 
 #[trial]
@@ -509,7 +601,9 @@ fn sheet_chosen(before: &rgb::DevMode, after: &rgb::DevMode) -> Option<DriverShe
 fn the_driver_dialog_returns_the_paper_and_orientation_the_user_changed() {
     const LETTER: (i16, i16) = (2159, 2794);
     const A4: (i16, i16) = (2100, 2970);
-    let a4 = Some(DriverSheet { size: Some((210_000, 297_000)), landscape: None });
+    let paper = |size: (u32, u32), custom: bool| Some(DriverSheet { size: Some(size), custom, landscape: None });
+    let turned_to = |landscape: bool| Some(DriverSheet { size: None, custom: false, landscape: Some(landscape) });
+    let a4 = paper((210_000, 297_000), false);
     let unchanged = Some(DriverSheet::default());
     let letter = sheet_settings(Some(1), Some(1), Some(LETTER), 0);
     assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(9), Some(A4), 0)), a4);
@@ -520,10 +614,12 @@ fn the_driver_dialog_returns_the_paper_and_orientation_the_user_changed() {
         "the sides of the paper before it are not the new one's"
     );
     let custom = sheet_settings(Some(1), Some(256), Some((1000, 1500)), 0);
-    assert_eq!(sheet_chosen(&letter, &custom), Some(DriverSheet { size: Some((100_000, 150_000)), landscape: None }));
+    assert_eq!(sheet_chosen(&letter, &custom), paper((100_000, 150_000), true));
     let turned = sheet_settings(Some(2), Some(1), Some(LETTER), 0);
-    assert_eq!(sheet_chosen(&letter, &turned), Some(DriverSheet { size: None, landscape: Some(true) }));
-    assert_eq!(sheet_chosen(&turned, &letter), Some(DriverSheet { size: None, landscape: Some(false) }));
+    assert_eq!(sheet_chosen(&letter, &turned), turned_to(true));
+    assert_eq!(sheet_chosen(&turned, &letter), turned_to(false));
+    let turned_custom = sheet_settings(Some(2), Some(256), Some((1000, 1500)), 0);
+    assert_eq!(sheet_chosen(&custom, &turned_custom), turned_to(true), "a custom paper that keeps its size");
 
     // Another option changed: the app keeps its own paper.
     assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(1), Some(LETTER), 7)), unchanged);
@@ -532,14 +628,15 @@ fn the_driver_dialog_returns_the_paper_and_orientation_the_user_changed() {
     assert_eq!(sheet_chosen(&by_number, &sheet_settings(Some(1), Some(300), Some((2101, 2969)), 0)), unchanged, "the same size under another number");
 
     let edited = sheet_settings(Some(1), Some(256), Some((1001, 1500)), 0);
+    assert_eq!(sheet_chosen(&custom, &edited), paper((100_100, 150_000), true), "a custom size edited a little");
     assert_eq!(
-        sheet_chosen(&custom, &edited),
-        Some(DriverSheet { size: Some((100_100, 150_000)), landscape: None }),
-        "a custom size edited a little"
+        sheet_chosen(&letter, &sheet_settings(Some(1), Some(9), Some((2101, 2970)), 0)),
+        paper((210_100, 297_000), false),
+        "a numbered paper whose sides the driver rounded"
     );
     let a4_sheet = sheet_settings(Some(1), Some(9), Some(A4), 0);
     let near_a4 = sheet_settings(Some(1), Some(256), Some((2101, 2970)), 0);
-    let wider_a4 = Some(DriverSheet { size: Some((210_100, 297_000)), landscape: None });
+    let wider_a4 = paper((210_100, 297_000), true);
     for number in [None, Some(0)] {
         let sides = sheet_settings(Some(1), number, Some((2101, 2970)), 0);
         assert_eq!(sheet_chosen(&a4_sheet, &sides), wider_a4, "to sides under the number {number:?}");
@@ -555,12 +652,36 @@ fn the_driver_dialog_returns_the_paper_and_orientation_the_user_changed() {
     assert_eq!(sheet_chosen(&unlisted, &sheet_settings(Some(1), Some(9), Some(A4), 0)), a4);
     let roll = sheet_settings(Some(1), Some(700), Some((800, 0)), 0);
     let wider = sheet_settings(Some(1), Some(700), Some((1000, 1200)), 0);
-    assert_eq!(sheet_chosen(&roll, &wider), Some(DriverSheet { size: Some((100_000, 120_000)), landscape: None }), "another width");
+    assert_eq!(sheet_chosen(&roll, &wider), paper((100_000, 120_000), false), "another width");
 
     // Settings that don't give a size.
     assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(700), None, 0)), unchanged, "a paper the driver doesn't list");
     assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(256), Some((-1000, 0)), 0)), unchanged, "a custom size with no sides");
     assert_eq!(sheet_chosen(&letter, &letter), None, "settings returned as they were");
+}
+
+#[trial]
+fn a_custom_paper_is_one_whose_sides_the_settings_give() {
+    const LETTER: (i16, i16) = (2159, 2794);
+    let letter = sheet_settings(Some(1), Some(1), Some(LETTER), 0);
+    // The driver lists a size under the custom number (256) and a custom size under a number of its own (257).
+    let papers =
+        || [(1, (2159, 2794)), (256, (1000, 1500)), (257, (0, 0)), (258, (2100, 0))].map(|(number, size)| rgb::Paper { number, size }).to_vec();
+    let sheet = |number, sides| crate::dev_mode::changed_sheet(&letter, &sheet_settings(Some(1), Some(number), sides, 0), papers);
+    let paper = |size: (u32, u32), custom: bool| DriverSheet { size: Some(size), custom, landscape: None };
+    assert_eq!(sheet(256, None), paper((100_000, 150_000), false), "by its number alone");
+    assert_eq!(sheet(256, Some(LETTER)), paper((100_000, 150_000), false), "the sides are those of the paper before it");
+    assert_eq!(sheet(256, Some((1001, 1500))), paper((100_100, 150_000), true));
+    // The width stays as it was and is also that of the paper chosen from the list.
+    let width_alone = |number| sheet_settings(Some(1), Some(number), Some((1000, 0)), 0);
+    assert_eq!(crate::dev_mode::changed_sheet(&width_alone(1), &width_alone(256), papers), paper((100_000, 150_000), false), "one side left");
+    // A side of zero is no side: the list gives it.
+    assert_eq!(sheet(256, Some((1001, 0))), paper((100_100, 150_000), true), "a width alone");
+    assert_eq!(sheet(256, Some((0, 1501))), paper((100_000, 150_100), true), "a length alone");
+    for number in [257, 258] {
+        assert_eq!(sheet(number, Some((2101, 2970))), paper((210_100, 297_000), true), "{number} is listed without a whole size");
+    }
+    assert_eq!(sheet(700, Some((2101, 2970))), paper((210_100, 297_000), false), "a number the driver doesn't list");
 }
 
 #[trial]

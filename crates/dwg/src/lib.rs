@@ -5806,6 +5806,7 @@ mod tests {
     #[cfg(any(target_os = "macos", windows))]
     fn the_limits_follow_the_free_memory_of_this_system() {
         if set_memory().is_some() {
+            eprintln!("SKIPPED: {MEMORY_ENV} sets the free memory");
             return;
         }
         assert!(matches!(LimitOptions::for_machine().memory(), FreeMemory::Read(_)));

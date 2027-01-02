@@ -36,6 +36,12 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
     v.push((Format::Jpeg, encode(&synth(19, 13, ChannelLayout::Cmyk, SampleType::U8, 1, 0.3), Format::Jpeg, &EncodeOptions::default()).unwrap()));
     v.push((Format::Ico, ico(1, &indexed_png(1, 1, &[10, 20, 30]).unwrap())));
     v.push((Format::Ico, ico(1, &cut_palette_png(1, 1).unwrap())));
+    // JPEG 2000 is read-only. Its decoder panics on the third file in a build with overflow checks.
+    #[cfg(feature = "jp2")]
+    {
+        use crate::jp2_memory::{opacity_after_254_colors, palette_file, uneven_levels};
+        v.extend([palette_file(1), uneven_levels(5), opacity_after_254_colors()].map(|file| (Format::Jp2, file)));
+    }
     v
 }
 

@@ -27,9 +27,11 @@ pub(crate) enum Input {
     Press,
     /// The keys held and whether a key arrived (`keys::input::down`, `keyed`).
     Keys,
-    /// The platform and window facts (`EnvView::shell`), the window's focus (`WindowHost::focused`) and the viewport's
-    /// safe rect (`areas::safe_rect`): its content rect and the visible part of its monitor.
+    /// The platform and window facts, including the window's focus (`WindowHost::focused`).
     Shell,
+    /// The visible part of the viewport's content rect (`areas::safe_rect`). Moving a window across
+    /// a monitor edge or resizing it need not change its focus or frame.
+    SafeRect,
     /// The keyboard layout (`EnvView::keyboard_layout`).
     Keyboard,
     /// The system's caret blink (`Animate::blink`).
@@ -61,12 +63,13 @@ pub(crate) enum Input {
 }
 
 impl Input {
-    pub(crate) const ALL: [Input; 17] = [
+    pub(crate) const ALL: [Input; 18] = [
         Input::Modifiers,
         Input::Pointer,
         Input::Press,
         Input::Keys,
         Input::Shell,
+        Input::SafeRect,
         Input::Keyboard,
         Input::Caret,
         Input::Keymap,
@@ -136,9 +139,8 @@ pub(crate) fn bump_in(ctx: &Context, viewport: egui::ViewportId, input: Input) {
     PerViewport::<Generations>::with(ctx, viewport, |generations| generations.gens[input as usize] += 1);
 }
 
-/// Notes the value `input` has now in the running viewport, and moves its generation when it differs from the last
-/// one noted.
-pub(crate) fn observe<T: PartialEq + Send + Sync + 'static>(ctx: &Context, input: Input, value: T) {
+/// Notes the value of `input` in the running viewport and returns its generation, advanced if the value changed.
+pub(crate) fn observe<T: PartialEq + Send + Sync + 'static>(ctx: &Context, input: Input, value: T) -> u64 {
     with(ctx, |generations| {
         let slot = &mut generations.last[input as usize];
         if slot.as_ref().and_then(|last| last.downcast_ref::<T>()) != Some(&value) {
@@ -147,35 +149,42 @@ pub(crate) fn observe<T: PartialEq + Send + Sync + 'static>(ctx: &Context, input
             }
             *slot = Some(Box::new(value));
         }
-    });
+        generations.gens[input as usize]
+    })
 }
 
-/// The generation `input` has now. The inputs a pass can change while views run (keys, drag, focus, open layers, toast
-/// queues) are observed here, and so are the events sent to the focus, which the key stage counts; the pointer, its
-/// presses and the modifiers by the pointer's begin hook, the window facts, the layout and the caret blink where the frame's
-/// root env is built, the keymap by the command board, the requests by each request.
-pub(crate) fn generation(ctx: &Context, input: Input) -> u64 {
-    match input {
+/// Observes the inputs that can change while views run. The others already have their current
+/// generations in the viewport's table, maintained by the input hooks, root env and request queues.
+fn live_generation(ctx: &Context, input: Input) -> Option<u64> {
+    Some(match input {
         Input::Keys => observe(ctx, input, crate::runtime::keys::keys_state(ctx)),
         Input::Sent => observe(ctx, input, crate::runtime::keys::sent(ctx)),
         Input::Drag => observe(ctx, input, crate::runtime::drag::state(ctx)),
         Input::Focus => observe(ctx, input, crate::runtime::focus::focus_state(ctx)),
         Input::Overlays => observe(ctx, input, crate::runtime::overlay::open_state(ctx)),
         Input::Toasts => observe(ctx, input, crate::runtime::toast::queued(ctx)),
-        Input::Keymap => return crate::runtime::commands::keymap_built(ctx),
-        Input::CapsOn | Input::CapsOff => return 0,
-        Input::Modifiers | Input::Pointer | Input::Press | Input::Requests | Input::Scroll => {}
-        Input::Shell | Input::Keyboard | Input::Caret => {}
-    }
-    with(ctx, |generations| generations.gens[input as usize])
+        Input::Keymap => crate::runtime::commands::keymap_built(ctx),
+        Input::CapsOn | Input::CapsOff => 0,
+        Input::Modifiers | Input::Pointer | Input::Press | Input::Requests | Input::Scroll => return None,
+        Input::Shell | Input::SafeRect | Input::Keyboard | Input::Caret => return None,
+    })
+}
+
+/// The generation of one input now.
+pub(crate) fn generation(ctx: &Context, input: Input) -> u64 {
+    live_generation(ctx, input).unwrap_or_else(|| with(ctx, |generations| generations.gens[input as usize]))
 }
 
 /// The generation of every input now, for a run that starts.
 pub(crate) fn seen(ctx: &Context) -> Seen {
-    let mut seen = Seen::default();
+    // Release the table borrow before querying other services in this viewport
+    let mut seen = with(ctx, |generations| generations.gens);
     for input in Input::ALL {
-        seen[input as usize] = generation(ctx, input);
+        if let Some(current) = live_generation(ctx, input) {
+            seen[input as usize] = current;
+        }
     }
+
     seen
 }
 

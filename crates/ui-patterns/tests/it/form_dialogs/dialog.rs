@@ -3,21 +3,22 @@
 //! labels and shown states, reopening under the same key, the
 //! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
+use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
-    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, set_param_field,
+    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, PreviewView, ResetFooter, ResetPick, set_param_field,
 };
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::PathKind;
-use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::sections::{DialogFooterLook, DialogRole, FooterButton};
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::value_drag::SliderScale;
@@ -647,6 +648,91 @@ fn holding_the_preview_box_compares_and_the_release_toggles_it() {
     assert_eq!(seen.get(), (true, true), "held: the preview stays on and the pane compares");
     fixture.release(&preview).settle();
     assert_eq!(seen.get(), (false, false), "the release turns the preview off");
+}
+
+/// The preview pane's rect and the zoom the zoom row shows before and after a press of its zoom-in button, in a
+/// previewing blur dialog laid out as `layout` that `shape` adds its preview settings to.
+fn preview_pane(layout: ParamLayout, shape: fn(ParamDialog<'_>) -> ParamDialog<'_>) -> (egui::Rect, String, String) {
+    let mut fixture = Fixture::new(move |ui| {
+        let picture = SizedTexture::new(TextureId::default(), vec2(640.0, 480.0));
+        let dialog = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).previews(true).preview(PreviewState::Ready(picture)).layout(layout);
+        shape(dialog).show(ui);
+    });
+    fixture.room(vec2(1200.0, 900.0)).settle();
+    let zoom = |fixture: &Fixture| {
+        let field = fixture.by_label("Zoom").expect("the dialog has a zoom row");
+        fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+    };
+    let pane = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Preview"))
+        .expect("the dialog has a preview pane")
+        .rect;
+    let opened = zoom(&fixture);
+    let zoom_in = fixture.by_label("Zoom in").expect("the zoom row has a zoom-in button");
+    fixture.click(&zoom_in).settle();
+    (pane, opened, zoom(&fixture))
+}
+
+// A dialog that gives its preview a size has a pane of that size in every layout with a well, whatever the dialog's
+// width; the view it opens the pane with carries the zoom it opens at and the levels the zoom buttons step through.
+#[trial]
+fn a_dialog_fixes_its_preview_size_and_names_the_view_it_opens_with() {
+    let side = 206.0;
+    for layout in [ParamLayout::Below, ParamLayout::Stacked, ParamLayout::Beside] {
+        let (plain, opened, stepped) = preview_pane(layout, |dialog| dialog);
+        let (sized, _, _) = preview_pane(layout, |dialog| dialog.preview_size(vec2(206.0, 206.0)));
+        assert!((sized.width() - side).abs() <= 0.5 && (sized.height() - side).abs() <= 0.5, "{layout:?}: the pane is the size given: {sized:?}");
+        assert!((plain.size() - sized.size()).length() > 1.0, "{layout:?}: without a size the pane takes the dialog's: {plain:?}");
+        let (capped, _, _) = preview_pane(layout, |dialog| dialog.preview_size(vec2(2000.0, 2000.0)));
+        assert!(capped.width() <= 1200.5 && capped.height() <= 900.5, "{layout:?}: a size past the window stops at the window: {capped:?}");
+        assert!(capped.width() > side && capped.height() > side, "{layout:?}: and is still the larger pane: {capped:?}");
+
+        let (_, named_opened, named_stepped) =
+            preview_pane(layout, |dialog| dialog.preview_view(PreviewView::default().zoom_levels([0.67, 1.0, 2.0, 3.0])));
+        assert_eq!(named_opened, opened, "{layout:?}: both open at the same zoom");
+        assert_ne!(named_stepped, stepped, "{layout:?}: the named levels step past the pane's own next level");
+        let (_, at_two, at_three) = preview_pane(layout, |dialog| {
+            dialog.preview_view(PreviewView::default().zoomed_to(2.0).zoom_levels([0.67, 1.0, 2.0, 3.0]).zoom_range(0.67..=3.0))
+        });
+        assert_eq!(at_two, named_stepped, "{layout:?}: the pane opens at the view's zoom, the level after 100 %");
+        assert_ne!(at_three, at_two, "{layout:?}: and steps on from there");
+    }
+}
+
+// A dialog that gets its picture and its view only after it opened with neither opens the pane with that view: the
+// passes without a pane keep no view of their own.
+#[trial]
+fn a_view_given_with_the_first_picture_opens_the_pane() {
+    let zooms = |late: bool| {
+        let ready = Rc::new(Cell::new(!late));
+        let seen = ready.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut dialog = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).previews(true);
+            if seen.get() {
+                let picture = SizedTexture::new(TextureId::default(), vec2(640.0, 480.0));
+                let view = PreviewView::default().zoomed_to(2.0).zoom_levels([0.67, 1.0, 2.0, 3.0]).zoom_range(0.67..=3.0);
+                dialog = dialog.preview(PreviewState::Ready(picture)).preview_view(view);
+            }
+            dialog.show(ui);
+        });
+        fixture.room(vec2(1200.0, 900.0)).settle();
+        ready.set(true);
+        fixture.idle(2);
+        fixture.settle();
+        let zoom = |fixture: &Fixture| {
+            let field = fixture.by_label("Zoom").expect("the dialog has a zoom row");
+            fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+        };
+        let opened = zoom(&fixture);
+        let zoom_in = fixture.by_label("Zoom in").expect("the zoom row has a zoom-in button");
+        fixture.click(&zoom_in).settle();
+        (opened, zoom(&fixture))
+    };
+    let (opened, stepped) = zooms(false);
+    assert_ne!(opened, stepped, "the zoom button steps the view");
+    assert_eq!(zooms(true), (opened, stepped), "a view that arrives with the picture opens the pane as one given from the start");
 }
 
 /// The rects of the radius slider, its number field, the Preview box and OK in a previewing blur dialog laid out as
@@ -1818,6 +1904,252 @@ fn alt_reset_restores_the_opening_values_with_the_reset_to_values_over_them() {
     assert!(fixture.by_label("Blur").is_some(), "Reset keeps the dialog open");
 }
 
+/// Editable parameter dialogs can opt into Reset and apply its reported values. Read-only and Close-only dialogs
+/// keep their closing buttons when Reset is requested.
+#[trial]
+fn the_reset_button_respects_footer_mode_and_reports_restored_values() {
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("radius", 9.0)])));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let (button, restored) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (shown, reported, asked, emitted) = (values.clone(), actions.clone(), button.clone(), restored.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.borrow().clone();
+        let out = ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::given(given))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", DialogRole::Other))])
+            .reset_button(asked.get())
+            .show(ui);
+        if let Some(values) = out.values {
+            emitted.set(values.number("radius"));
+            *shown.borrow_mut() = values;
+        }
+        reported.borrow_mut().extend(out.action);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Reset").is_none(), "no Reset button unless the dialog asks for it");
+    button.set(true);
+    fixture.idle(2);
+    assert_eq!(values.borrow().number("radius"), Some(9.0));
+
+    let reset = fixture.by_label("Reset").expect("the Reset button");
+    fixture.click(&reset).settle();
+    assert_eq!(values.borrow().number("radius"), Some(50.0), "Reset sets the reset_to value");
+    restored.set(None);
+    let reset = fixture.by_label("Reset").expect("Reset keeps the dialog open");
+    fixture.click(&reset).settle();
+    assert_eq!(restored.get(), Some(50.0), "Reset reports the restored value even when the binding already has it");
+    assert!(actions.borrow().is_empty(), "Reset reports no host action");
+    let copy = fixture.by_label("Copy").expect("Reset keeps the dialog open");
+    fixture.click(&copy).settle();
+    assert_eq!(*actions.borrow(), ["copy"], "the extra button keeps its id");
+
+    for (closing_label, expected) in [("OK", CloseReason::Activated), ("Close", CloseReason::Requested)] {
+        let closed = Rc::new(Cell::new(None));
+        let seen = closed.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let reason = if closing_label == "OK" {
+                ParamDialog::new("read-only", "Read-only blur", Param::parse_list(SPEC)).read_only(true).reset_button(true).show(ui).closed
+            } else {
+                FormDialog::<bool>::own("Close only").buttons(FormButtons::Close).reset_button(true).show(ui, |_, _, _| true).closed
+            };
+            if reason.is_some() {
+                seen.set(reason);
+            }
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Reset").is_none(), "the {closing_label}-only footer suppresses Reset");
+        let close = fixture.by_label(closing_label).expect("the closing button");
+        fixture.click(&close).settle();
+        assert_eq!(closed.get(), Some(expected));
+    }
+}
+
+/// The explicit Reset works while Alt is held. The Alt replacement is enabled when the body reports an edit.
+#[trial]
+fn the_explicit_reset_works_with_and_without_the_alt_replacement() {
+    for alt_resets in [false, true] {
+        let (draft, restores) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let (edited, cleared, counted) = (draft.clone(), draft.clone(), restores.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            FormDialog::<bool>::own("Body draft")
+                .automation_key("body_draft")
+                .alt_resets(alt_resets)
+                .reset_button(true)
+                .kept_edited(|_| edited.get())
+                .on_reset(|_| {
+                    cleared.set(false);
+                    counted.set(counted.get() + 1);
+                })
+                .show(ui, |_, _, _| true);
+        });
+        fixture.settle().hold(Modifiers::ALT).idle(2);
+        let resets = |fixture: &Fixture| {
+            fixture.by_role(Role::BUTTON).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Reset")).collect::<Vec<_>>()
+        };
+        let buttons = resets(&fixture);
+        assert_eq!(buttons.len(), if alt_resets { 2 } else { 1 });
+        let explicit =
+            buttons.iter().find(|target| fixture.tree().key_of(target.node) == Some("body_draft.reset_button")).expect("the explicit Reset");
+        assert!(!fixture.tree().is_disabled_key(explicit.node));
+        if alt_resets {
+            let alt = buttons.iter().find(|target| target.node != explicit.node).expect("the Alt replacement");
+            assert!(fixture.tree().is_disabled_key(alt.node));
+            fixture.click(alt).settle();
+            assert_eq!(restores.get(), 0, "the disabled Alt replacement does not restore");
+        } else {
+            assert!(fixture.by_label("Cancel").is_some());
+        }
+        fixture.click(explicit).settle();
+        assert_eq!(restores.get(), 1, "the explicit Reset restores with Alt held and no edits");
+
+        draft.set(true);
+        fixture.idle(2);
+        let reset =
+            resets(&fixture).into_iter().find(|target| (target.node == explicit.node) != alt_resets).expect("the available Reset for a body edit");
+        assert!(!fixture.tree().is_disabled_key(reset.node));
+        fixture.click(&reset).settle();
+        assert_eq!(restores.get(), 2);
+        assert!(!draft.get(), "Reset clears the body draft with the bound value unchanged");
+        assert!(fixture.by_label("Body draft").is_some(), "Reset keeps the form open");
+    }
+}
+
+/// Display order follows the row's start places and platform tie order or the column's last-button rule.
+/// The extra and Reset keep their pick classifications in each layout.
+#[trial]
+fn the_reset_button_follows_footer_placement_and_keeps_its_pick() {
+    for (place, ok_place, os) in [
+        (ButtonPlace::Foot, 0, Os::Linux),
+        (ButtonPlace::Foot, u8::MAX, Os::Linux),
+        (ButtonPlace::Foot, u8::MAX, Os::Mac),
+        (ButtonPlace::Foot, u8::MAX, Os::Windows),
+        (ButtonPlace::Side, 0, Os::Linux),
+    ] {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let extra = FooterButton::new("Copy", DialogRole::Other).start_place(2).last();
+            let footer = ResetFooter::new(ui, None, false).extra([extra.clone()]).reset_button(true);
+            let out =
+                FormDialog::<bool>::own("Placement").button_place(place).button_places(ok_place, 1).extra_buttons([extra]).reset_button(true).show(
+                    ui,
+                    |ui, _, _| {
+                        ui.label("A body wide enough to show all four footer buttons in one row.");
+                        true
+                    },
+                );
+            seen.borrow_mut().extend(footer.pick(out.picked));
+        });
+        fixture.room(vec2(900.0, 600.0)).os(os).root_value(DialogFooterLook::End).settle();
+        let button = |label| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+        let (ok, cancel, copy, reset) = (button("OK"), button("Cancel"), button("Copy"), button("Reset"));
+        if place == ButtonPlace::Side {
+            assert!(reset.rect.bottom() <= copy.rect.top(), "Copy is last in the side column");
+        } else {
+            assert!(cancel.rect.right() <= copy.rect.left() && copy.rect.right() <= reset.rect.left());
+            if ok_place == 0 {
+                assert!(ok.rect.right() <= cancel.rect.left());
+            } else if os == Os::Windows {
+                assert!(copy.rect.right() <= ok.rect.left() && ok.rect.right() <= reset.rect.left());
+            } else {
+                assert!(reset.rect.right() <= ok.rect.left(), "{os:?} puts OK after Reset at the same start place");
+            }
+        }
+        fixture.click(&copy).settle().click(&reset).settle();
+        assert_eq!(*picked.borrow(), [ResetPick::Extra(0), ResetPick::Reset]);
+    }
+}
+
+/// An unchanged form that shows Close keeps the Reset it was asked for beside it, and both keep their pick indexes. A
+/// reset to another value than the opening one is an edit, so OK and Cancel come back.
+#[trial]
+fn the_reset_button_stays_beside_close_in_an_unchanged_form() {
+    for resets in [false, true] {
+        let (value, picks, closed) = (Rc::new(Cell::new(true)), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(None)));
+        let (held, seen, ended) = (value.clone(), picks.clone(), closed.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut on = held.get();
+            let out = FormDialog::new("Properties", Bind::bound(&mut on))
+                .automation_key("properties")
+                .extra_buttons([FooterButton::new("Copy", DialogRole::Other)])
+                .reset_button(true)
+                .close_unchanged(true)
+                .reset_with(|_, _, _| false)
+                .show(ui, |_, _, _| true);
+            held.set(on);
+            seen.borrow_mut().extend(out.picked);
+            if out.closed.is_some() {
+                ended.set(out.closed);
+            }
+        });
+        fixture.settle();
+        let labels = |fixture: &Fixture| ["OK", "Cancel", "Copy", "Reset"].map(|label| fixture.by_label(label).is_some());
+        assert_eq!(labels(&fixture), [false, false, false, true], "unchanged: only Reset stays beside Close");
+        let close = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().key_of(target.node) == Some("properties.cancel"))
+            .expect("the footer's Close");
+        assert_eq!(fixture.tree().name_of(close.node), Some("Close"));
+        if resets {
+            let reset = fixture.by_label("Reset").expect("Reset beside Close");
+            fixture.click(&reset).settle();
+            assert!(!value.get(), "Reset sets its own value over the unchanged one");
+            assert_eq!(labels(&fixture), [true; 4], "the reset value differs from the opening one");
+            let reset = fixture.by_label("Reset").expect("Reset beside OK and Cancel");
+            fixture.click(&reset).settle();
+            assert_eq!(*picks.borrow(), [3, 3], "Reset has one pick index in both footers");
+            assert_eq!(closed.get(), None);
+        } else {
+            fixture.click(&close).settle();
+            assert_eq!(*picks.borrow(), [1], "Close answers as Cancel");
+            assert_eq!(closed.get(), Some(CloseReason::Requested));
+            assert!(value.get());
+        }
+    }
+}
+
+/// Both Reset buttons report the value the binding's check accepts, for a binding the form writes and for a given one: a
+/// replaced value is reported as the check leaves it, and a refused one is not reported.
+#[trial]
+fn a_reset_reports_the_value_the_check_accepts() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (alt, given) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (target, expected, left) in [(50, &[40][..], 40), (7, &[][..], 1), (20, &[20][..], 20)] {
+            let (value, reports) = (Rc::new(Cell::new(1_i32)), Rc::new(RefCell::new(Vec::new())));
+            let (held, seen) = (value.clone(), reports.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut number = held.get();
+                let bind = if given { Bind::given(number) } else { Bind::bound(&mut number) };
+                let bind = bind.check(|value| match *value {
+                    7 => Validity::Refuse(Message::new("Not seven")),
+                    over if over > 40 => Validity::Fix(40),
+                    _ => Validity::Ok,
+                });
+                let out =
+                    FormDialog::new("Checked", bind).reset_button(!alt).kept_edited(|_| true).reset_with(|_, _, _| target).show(ui, |_, _, _| true);
+                if let Some(reported) = out.value.filter(|_| given) {
+                    number = reported;
+                }
+                held.set(number);
+                seen.borrow_mut().extend(out.value);
+            });
+            fixture.settle();
+            if alt {
+                fixture.hold(Modifiers::ALT).idle(2);
+            }
+            reports.borrow_mut().clear();
+            let reset = fixture.by_label("Reset").expect("the Reset button");
+            fixture.click(&reset).settle();
+            assert_eq!(reports.borrow().as_slice(), expected, "alt {alt}, given {given}: the report of a reset to {target}");
+            assert_eq!(value.get(), left, "alt {alt}, given {given}: the value after a reset to {target}");
+        }
+    }
+}
+
 /// A blur dialog that previews, over `canvas`, whose pane centres on clicks when `centres`.
 fn locating(canvas: egui::Id, centres: bool) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |fields| blur(fields).previews(true).canvas(canvas).click_centres(centres)
@@ -2188,6 +2520,113 @@ fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
         matches!(answered, Some((DialogResult::Ok(ref result), _)) if result.fields.int("size") == Some(1)),
         "a second Enter answers OK with the closest value"
     );
+}
+
+/// A whole-pixel width that reports invalid entries beside a whole-only one that rounds (photocraft#26903).
+fn stroke(fields: &mut DialogFields) -> ParamDialog<'_> {
+    use craft_ui::runtime::env::LengthUnits;
+    let pixels = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let params = vec![
+        Param::new("width", "Width", ParamKind::number(Some(1.0), Some(250.0), 5.0, 1.0, 0)).length(pixels).strict_whole(),
+        Param::new("rounded", "Rounded", ParamKind::number(Some(1.0), Some(250.0), 5.0, 1.0, 0)).length(pixels).whole_only(),
+        // A strict row whose bare numbers are millimetres and whose alerts leave the unit out.
+        Param::new("spread", "Spread", ParamKind::number(Some(1.0), Some(250.0), 5.0, 1.0, 0))
+            .length(pixels.bare_in(UnitKind::Millimetres))
+            .strict_whole()
+            .alert_without_unit(),
+    ];
+    ParamDialog::new("stroke", "Stroke", params).values(Bind::bound(fields))
+}
+
+// A strict whole row cuts a typed fraction and puts the old value back for letters, each with the invalid-entry alert
+// over the whole-number range, and the committing Enter leaves the dialog open. A typed unit converts to whole pixels
+// with no alert, and a number past the range still gets the range alert. A whole-only row beside it keeps rounding
+// with the range alert.
+#[trial]
+fn a_strict_whole_row_reports_fractions_and_letters_as_invalid_entries() {
+    use craft_ui::dialog::{HostedAlert, StackDialog as _};
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "stroke", DialogFields::new(), stroke));
+    fixture.idle(6);
+    let enter = |fixture: &mut Fixture, label: &str, text: &str, key: Key| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(key, Modifiers::NONE).settle();
+    };
+    let number = |key: &str| on_dialog(&host, |dialog| dialog.fields().number(key)).flatten();
+    // The message of the alert the dialog holds; `None` when it holds none.
+    let alert = || {
+        let alert = on_dialog(&host, HostedParamDialog::take_range_alert).flatten()?;
+        let fields = HostedAlert::new(alert).json_fields()?;
+        fields["message"].as_str().map(str::to_owned)
+    };
+    let is_invalid = |message: &Option<String>| message.as_deref().is_some_and(|text| text.starts_with("Invalid numeric entry"));
+    let answered = || host.borrow_mut().take_keyed::<HostedParamDialog>().is_some();
+
+    enter(&mut fixture, "Width", "12.5", Key::Tab);
+    assert_eq!(number("width"), Some(12.0), "the fraction is cut, not rounded");
+    let cut = alert();
+    assert!(is_invalid(&cut), "the cut fraction is an invalid entry: {cut:?}");
+    let packed: String = cut.iter().flat_map(|text| text.split_whitespace()).collect();
+    assert!(packed.contains("integerbetween1") && packed.contains("and250"), "the alert names the whole-number range: {cut:?}");
+    assert_eq!(alert(), None, "the alert is taken once");
+
+    enter(&mut fixture, "Width", "abc", Key::Tab);
+    assert_eq!(number("width"), Some(12.0), "letters put the value back");
+    let letters = alert();
+    assert!(is_invalid(&letters), "letters are an invalid entry: {letters:?}");
+    let says = |message: &Option<String>, word: &str| message.as_deref().is_some_and(|text| text.contains(word));
+    assert!(says(&cut, "Closest") && says(&letters, "Previous"), "each alert says which value the field has: {cut:?}, {letters:?}");
+
+    for (typed, pixels) in [("1 cm", 28.0), ("4 cm", 113.0), ("3 in", 216.0), ("20 pt", 20.0)] {
+        enter(&mut fixture, "Width", typed, Key::Tab);
+        assert_eq!((number("width"), alert()), (Some(pixels), None), "{typed} converts to whole pixels with no alert");
+    }
+
+    enter(&mut fixture, "Width", "300", Key::Tab);
+    assert_eq!(number("width"), Some(250.0), "a number past the range is clamped");
+    let range = alert();
+    assert!(range.is_some() && !is_invalid(&range), "with the range alert: {range:?}");
+
+    enter(&mut fixture, "Rounded", "12.5", Key::Tab);
+    assert_eq!(number("rounded"), Some(13.0), "a whole-only row still rounds");
+    let rounded = alert();
+    assert!(rounded.is_some() && !is_invalid(&rounded), "with the range alert: {rounded:?}");
+    enter(&mut fixture, "Rounded", "abc", Key::Tab);
+    assert_eq!((number("rounded"), alert()), (Some(13.0), None), "and stays silent over letters");
+
+    for (typed, kept) in [("7.9", 7.0), ("abc", 7.0)] {
+        enter(&mut fixture, "Width", typed, Key::Enter);
+        assert!(!answered(), "Enter on {typed} answers nothing");
+        assert_eq!(number("width"), Some(kept), "the dialog stays open with {kept} for {typed}");
+        assert!(is_invalid(&alert()), "the open dialog holds the invalid-entry alert for {typed}");
+    }
+    // A number the row applied while it was typed does not outlive the letters typed after it.
+    for key in [Key::Enter, Key::Tab] {
+        let field = fixture.by_label("Width").expect("the Width field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("31").settle();
+        fixture.type_text("abc").key(key, Modifiers::NONE).settle();
+        assert_eq!(number("width"), Some(7.0), "the value from before the edit is back, not the 31 typed on the way ({key:?})");
+        assert!(is_invalid(&alert()), "with the invalid-entry alert ({key:?})");
+    }
+
+    // A bare number in a row whose bare numbers are another unit is converted like one typed with that unit, and the
+    // row's alert options word the invalid entry as they word its range.
+    enter(&mut fixture, "Spread", "10 mm", Key::Tab);
+    let named = (number("spread"), alert());
+    enter(&mut fixture, "Spread", "5 px", Key::Tab);
+    enter(&mut fixture, "Spread", "10", Key::Tab);
+    assert_eq!((number("spread"), alert()), named, "a bare 10 converts as 10 mm does");
+    assert_eq!(named.1, None, "with no alert");
+    enter(&mut fixture, "Spread", "12.5 px", Key::Tab);
+    let unitless = alert();
+    assert!(is_invalid(&unitless) && !says(&unitless, "px") && says(&cut, "px"), "the alert leaves the unit out: {unitless:?}, {cut:?}");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(answered(), "the next Enter answers OK");
 }
 
 /// Warp Text (photocraft#32429): a range row that alerts when empty beside one that does not.
@@ -2675,6 +3114,45 @@ fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste()
     assert_eq!((alerts.get(), answered.borrow().is_none()), (1, true), "a pasted fraction raises the alert");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
+}
+
+#[trial]
+fn a_whole_popup_row_can_ignore_typed_periods_and_letters_without_losing_the_decimal_comma() {
+    let row = Param::new("opacity", "Opacity", ParamKind::range(1.0, 1000.0, 100.0, Default::default()))
+        .decimals(0)
+        .step(1.0)
+        .popup_slider()
+        .whole_only()
+        .refuse_typed_period_and_letters();
+    let value = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    for (locale, input, paste, expected, warns) in [
+        ("en", "33.6", false, 336.0, false),
+        ("en", "3z4", false, 34.0, false),
+        ("de", "33,6", false, 34.0, true),
+        ("en", "33.6", true, 34.0, true),
+        ("en", "1001", false, 1000.0, true),
+    ] {
+        let (mut fixture, answered, alerts) = opacity_row(row.clone(), locale);
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the popup field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        if paste {
+            fixture.frame(vec![egui::Event::Paste(input.into())]);
+        } else {
+            for key in input.chars() {
+                fixture.type_text(&key.to_string()).settle();
+            }
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(alerts.get(), usize::from(warns), "{locale} {input:?}, paste={paste}");
+        if warns {
+            assert!(answered.borrow().is_none(), "Enter raises the alert without answering the dialog");
+            assert!(fixture.by_label("OK").is_some(), "the dialog stays open after the reported entry");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert_eq!(value(&answered), Some(expected), "{locale} {input:?}, paste={paste}");
+    }
 }
 
 // An inline range row takes no typed "." when it refuses one: 1.5 is 15. Without the option it rounds to 2.

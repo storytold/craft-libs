@@ -469,8 +469,10 @@ impl<'a> PageList<'a> {
         let words = env.words::<PageListWords>();
         let unlocked = |from: &[usize]| from.iter().copied().filter(|&row| rows.get(row).is_some_and(|r| !r.locked)).collect::<Vec<_>>();
         let deletable = unlocked(&picked.items);
-        // With several rows picked the field opens empty, so the typed name goes to all of them.
-        let several = (picked.items.len() > 1).then(|| picked.items.clone());
+        // With several rows picked the field opens empty, so the typed name goes to all of them. A row that the app
+        // removed and left in the pick is none of them.
+        let present: Vec<usize> = picked.items.iter().copied().filter(|&row| row < rows.len()).collect();
+        let several = (present.len() > 1).then_some(present);
         let columns = vec![ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::fill(1.0))];
         let events = RefCell::new(Vec::new());
         let list_id: RefCell<Option<Id>> = RefCell::new(None);

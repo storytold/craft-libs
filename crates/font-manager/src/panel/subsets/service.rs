@@ -612,9 +612,10 @@ fn sample_subset(index: &Index, family: &Family, file: &FontFile, instance: Inst
 }
 
 /// The characters of `text` that a subset has to draw: white space, controls and hidden characters show nothing. A
-/// hidden character that picks the form of its neighbours (a joiner, a variation selector) counts, as it needs its rules.
+/// hidden character that picks the form of its neighbours (a joiner, a variation selector, the Mongolian vowel separator)
+/// counts, as it needs its rules.
 fn glyph_chars(text: &str) -> impl Iterator<Item = char> + '_ {
-    let picks_form = |c| matches!(c, '\u{180B}'..='\u{180D}' | '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+    let picks_form = |c| matches!(c, '\u{180B}'..='\u{180F}' | '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
     text.chars().filter(move |c| !c.is_whitespace() && !c.is_control() && (!is_hidden(*c) || picks_form(*c)))
 }
 
@@ -681,6 +682,16 @@ impl Subsets {
         assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "e\u{301}")?, expected("o\u{301}óExampleé")?);
         for text in ["\u{301}", "e \u{301}"] {
             assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, text)?, fallback);
+        }
+
+        // The subset of the sample, "o\u{301}", also draws a selection with a word joiner. The Mongolian vowel separator
+        // and variation selectors pick the form of the letters beside them, by rules that this subset does not have.
+        subsets.sample_missing.clear();
+        subsets.fetching = true;
+        let selection = |text: &str| subsets.selection_key(&index, family, file, Instance::List, Some(text), false);
+        assert_eq!(selection("o\u{2060}\u{301}"), sample_subset(&index, family, file, Instance::List));
+        for picks_form in ['\u{180B}', '\u{180E}', '\u{180F}'] {
+            assert_eq!(selection(&format!("o{picks_form}\u{301}")), None, "{picks_form:?}");
         }
         Some(())
     }

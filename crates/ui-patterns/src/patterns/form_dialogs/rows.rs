@@ -88,6 +88,10 @@ pub struct ParamRowsOutput {
     pub listing: Option<ListingRequest>,
     /// A typed value a row clamped to its range, in the pass it committed: the host shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// An entry a row that asks for it ([`Param::strict_whole`]) took as invalid, in the pass the field let it go: a
+    /// typed fraction, with `typed` the number typed and `kept` the whole number it was cut to, or text that is no
+    /// number, with `typed` and `kept` the value the row has back. The host shows the invalid-entry alert.
+    pub invalid_entry: Option<RangeAlert>,
     /// A row that asks for it ([`Param::alert_when_empty`]) was left with its text emptied, in that pass; the row keeps
     /// its value. The dialog raises the alert when OK is what ended the edit.
     pub(crate) emptied: Option<RangeAlert>,
@@ -122,6 +126,7 @@ impl ParamRowsOutput {
             eyedropper,
             listing,
             out_of_range,
+            invalid_entry,
             emptied,
             events,
             unparsed,
@@ -140,6 +145,7 @@ impl ParamRowsOutput {
         self.eyedropper = eyedropper.or(self.eyedropper);
         self.listing = listing.or(self.listing);
         self.out_of_range = out_of_range.or(self.out_of_range);
+        self.invalid_entry = invalid_entry.or(self.invalid_entry);
         self.emptied = emptied.or(self.emptied);
         self.events.extend(events);
         self.unparsed |= unparsed;
@@ -494,6 +500,7 @@ impl<'a> ParamRows<'a> {
             eyedropper,
             listing,
             out_of_range,
+            invalid_entry: pass.invalid_entry.filter(|_| !read_only),
             emptied: pass.emptied.filter(|_| !read_only),
             events: pass.events,
             unparsed: pass.unparsed,
@@ -627,6 +634,8 @@ struct Pass<'p> {
     listing: Option<ListingRequest>,
     /// The range alert of the number row that clamped a typed value; one a pass is the most a user can cause.
     out_of_range: Option<RangeAlert>,
+    /// The invalid entry a row reported ([`ParamRowsOutput::invalid_entry`]).
+    invalid_entry: Option<RangeAlert>,
     /// What a row that alerts when empty was left with ([`ParamRowsOutput::emptied`]).
     emptied: Option<RangeAlert>,
     /// The id a custom row's button asked the host to act on.
@@ -913,6 +922,7 @@ impl<'p> Pass<'p> {
             eyedropper: None,
             listing: None,
             out_of_range: None,
+            invalid_entry: None,
             emptied: None,
             action: None,
             sampling: false,
@@ -967,6 +977,7 @@ impl<'p> Pass<'p> {
         self.eyedropper = None;
         self.listing = None;
         self.out_of_range = None;
+        self.invalid_entry = None;
         self.emptied = None;
         self.action = None;
         self.sampling = false;
@@ -1765,6 +1776,7 @@ impl<'p> Pass<'p> {
                 .popup_slider_place(if option.popup_slider_under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned })
                 .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
                 .snap_popup_slider(snaps)
+                .refuse_typed_period_and_letters(option.refuse_typed_period_and_letters)
                 .scrub_by_label();
                 if whole {
                     field = field.whole_only(true);
@@ -1859,7 +1871,7 @@ impl<'p> Pass<'p> {
         let typed_unit = lengths.zip(option.length()).map(|(now, own)| (in_field(now), in_field(own))).filter(|(now, own)| now != own);
         let step = match typed_unit {
             // A whole-only row steps by one where the unit's own step is a fraction.
-            Some((unit, _)) if option.whole_only() => unit.step().max(1.0),
+            Some((unit, _)) if option.whole_only() || option.strict_whole() => unit.step().max(1.0),
             Some((unit, _)) => unit.step(),
             None => step,
         };
@@ -1903,6 +1915,9 @@ impl<'p> Pass<'p> {
             if option.whole_only() {
                 field = field.whole_only(true);
             }
+            if option.strict_whole() {
+                field = field.invalid_fractions().invalid_entries();
+            }
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
@@ -1911,7 +1926,8 @@ impl<'p> Pass<'p> {
             }
             let shown = number_after_undo(ui, field).show(ui);
             // Only a number past the bounds is quiet: a fraction a whole-only row rounds is still reported.
-            let alert = shown.out_of_range.filter(|alert| !option.clamps_quietly() || alert.range.contains(&alert.typed)).map(|mut alert| {
+            // The row's alert options word either alert.
+            let worded = |mut alert: RangeAlert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
                 }
@@ -1920,12 +1936,19 @@ impl<'p> Pass<'p> {
                     alert.unit_kind = None;
                 }
                 alert
-            });
+            };
+            let alert = shown.out_of_range.filter(|alert| !option.clamps_quietly() || alert.range.contains(&alert.typed)).map(worded);
             self.alert(alert);
+            if let Some(alert) = shown.invalid_entry.filter(|_| option.strict_whole()) {
+                self.invalid_entry = Some(worded(alert));
+            }
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
-            // A display-clamped field can restore a stored value outside the shown range on cancel.
-            let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
+            // A display-clamped field can restore a stored value outside the shown range on cancel, and a strict row
+            // cancels an edit over text that is no number: the row takes the value the cancel put back, which a number
+            // applied while it was typed would otherwise outlive.
+            let lands = option.clamp_display() || option.strict_whole();
+            let value = if lands { shown.edit.events.landed() } else { shown.edit.value() };
             if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
             }
@@ -2069,7 +2092,11 @@ impl<'p> Pass<'p> {
             // a check box's text only there.
             Some(caption) if !line.bare && !line.compact => {
                 let mut shown = None;
-                Field::new(caption.clone()).id_salt(line.key).enabled(line.enabled).show(ui, |ui, _| {
+                let mut field = Field::new(caption.clone()).id_salt(line.key).enabled(line.enabled);
+                if let Some(tip) = line.param.tooltip_text() {
+                    field = field.tooltip(tip.clone());
+                }
+                field.show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| shown = Some(check().show(ui)));
                 });
                 let Some(shown) = shown else { return };
@@ -2294,7 +2321,11 @@ impl<'p> Pass<'p> {
             let caption = self.heading.as_deref() != Some(plain(&line.name).as_str());
             Row::new().wrap(true).show(ui, |ui, _| {
                 if caption {
-                    captioned(ui, line, head_caption(ui, &line.name)).show(ui);
+                    let caption = captioned(ui, line, head_caption(ui, &line.name));
+                    match line.param.tooltip_text() {
+                        Some(tip) => caption.tooltip(tip.without_stop(line.enabled)).show(ui),
+                        None => caption.show(ui),
+                    };
                 }
                 self.radio_group(ui, line, options, details, true);
             });
@@ -2341,8 +2372,12 @@ impl<'p> Pass<'p> {
                         if let Some(key) = &option_prefix {
                             radio = radio.automation_key(crate::runtime::access::part_key(key, id));
                         }
+                        // The options of a dimmed row cover the group, so each shows the row's tooltip in its place.
+                        let row_tip = line.param.tooltip_text().filter(|_| !line.enabled);
                         if let Some(reason) = line.param.disabled_reason(id) {
                             radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+                        } else if let Some(tip) = row_tip {
+                            radio = radio.tooltip(tip.without_stop(false));
                         }
                         if let Some(detail) = details.get(at) {
                             radio = radio.detail(detail.clone());

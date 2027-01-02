@@ -1493,7 +1493,7 @@ fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Sha
                 cuts.push((1.0, c.p3));
                 for (k, w) in cuts.windows(2).enumerate() {
                     let ((from, a), (to, b)) = (w[0], w[1]);
-                    let mut seg = [Seg { c: c.subsegment(from..to), line: false }];
+                    let mut seg = [Seg { c: crate::addons::pathtools::part(&c, from, to), line: false }];
                     crate::planar::pin_ends(&mut seg, a, b);
                     let [seg] = seg;
                     let seg = if line { Seg::line(a, b) } else { seg };
@@ -2648,6 +2648,28 @@ mod tests {
             let once = if path.closed { to(&square, true) } else { to(&there_and_back[..2], false) };
             let rest = crate::cut_out(&PathData::single(path), &once, false, 0.03).expect("one round");
             assert!((rest.length() - length * (1.0 - 1.0 / rounds)).abs() < 0.1, "{rest:?}");
+        }
+    }
+
+    /// A subpath whose anchor lies further from the piece than the tolerance is not the one to cut, also when the
+    /// insides of its curves run on the piece.
+    #[test]
+    fn cut_out_leaves_a_path_that_strays_from_the_piece_at_an_anchor() {
+        use craft_geom::Anchor;
+        let tol = 0.001;
+        let p = Point::new;
+        let line = |x0: f64, x1: f64| SubPath::polyline(&[p(x0, 0.0), p(x1, 0.0)], false);
+        for off in [0.0, 3.0 * tol] {
+            // A quarter, half and three quarters of the way along, its curves are within the tolerance.
+            let anchors = vec![
+                Anchor::with_handles(p(0.0, 0.0), p(0.0, 0.0), p(10.0 / 3.0, off / 9.0)),
+                Anchor::with_handles(p(10.0, off), p(20.0 / 3.0, -4.0 * off / 9.0), p(40.0 / 3.0, -4.0 * off / 9.0)),
+                Anchor::with_handles(p(20.0, 0.0), p(50.0 / 3.0, off / 9.0), p(20.0, 0.0)),
+                Anchor::corner(p(100.0, 0.0)),
+            ];
+            let path = PathData::new(vec![line(45.0, 55.0), SubPath::new(anchors, false)]);
+            let rest = crate::cut_out(&path, &line(0.0, 100.0), false, tol);
+            assert_eq!(rest, (off == 0.0).then(|| PathData::single(line(45.0, 55.0))), "{off} away");
         }
     }
 

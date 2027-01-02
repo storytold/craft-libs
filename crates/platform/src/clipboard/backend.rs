@@ -11,7 +11,7 @@ use super::convert::trim_cr;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::convert::uri_list;
 #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-use super::convert::{FILE_LIST_BYTES, parse_gnome_copied_files, parse_uri_list};
+use super::convert::{file_list_bytes, parse_gnome_copied_files, parse_uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
@@ -752,8 +752,8 @@ impl SystemClipboard {
             let files = unix_copied_files(
                 &mut self.offer,
                 limit,
-                |offer| offer::read_uri_list(offer, FILE_LIST_BYTES),
-                |offer| offer::read_gnome_copied_files(offer, FILE_LIST_BYTES),
+                |offer| offer::read_uri_list(offer, file_list_bytes(limit)),
+                |offer| offer::read_gnome_copied_files(offer, file_list_bytes(limit)),
                 |offer| offer::read_portal_files(offer, limit),
             )?;
             if files.is_some() {

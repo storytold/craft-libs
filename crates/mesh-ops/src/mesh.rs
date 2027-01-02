@@ -8,7 +8,7 @@ use std::ops::Range;
 use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
-use crate::exact::doubled_area;
+use crate::exact::{Expansion, doubled_area};
 use crate::{GeomError, Result};
 
 mod welded_face;
@@ -60,13 +60,19 @@ fn uv_key(uv: Vec2) -> [u32; 2] {
     uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() })
 }
 
-/// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
-/// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
+/// The centroid of a triangle's three UVs, from their exact sum rounded to f64: the centroid of
+/// finite UVs is finite even when their f32 sum would overflow, and it is the same for every
+/// corner order, also where large UVs cancel. Where rounding to f32 carries a component up to the
 /// next integer and the f32 just below it is still in the f64 centroid's tile, that value is used,
 /// so its floor (the UV tile) matches the f64 centroid's. [`Mesh::uv_tiles`] and the remapping
 /// callbacks both read this value, so they agree on each triangle's tile.
 fn uv_centroid(uvs: [Vec2; 3]) -> Vec2 {
-    let c = uvs.iter().map(Vec2::as_dvec2).sum::<DVec2>() / 3.0;
+    // An infinite term leaves NaN in an exact sum, so its plain sum is taken.
+    let sum = |[a, b, c]: [f32; 3]| {
+        let terms = [a, b, c].map(f64::from);
+        if terms.iter().all(|x| x.is_finite()) { Expansion::<3>::of(terms).value() } else { terms.iter().sum() }
+    };
+    let c = DVec2::new(sum(uvs.map(|uv| uv.x)), sum(uvs.map(|uv| uv.y))) / 3.0;
     let narrow = |x: f64| {
         let n = x as f32;
         let below = n.next_down();
@@ -4431,6 +4437,18 @@ pub(crate) mod tests {
         // A remap checks the mesh first, and such UVs are beyond the limit.
         assert!(m.map_material_uvs_with(0, |c, _| c).is_err());
         assert_eq!(m.uvs, vec![big; 4]);
+    }
+
+    #[test]
+    fn uv_centroids_keep_a_small_uv_where_large_ones_cancel() {
+        // The exact sum is 2.75, so the centroid lies in tile 0. An f64 sum gives 4 or 2.75 by the order.
+        let big = 2.0f32.powi(54);
+        let mut corners = [big, 2.75, -big].map(|u| Vec2::new(u, 0.5));
+        for turn in 0..3 {
+            corners.rotate_left(1);
+            assert_eq!(uv_centroid(corners).x, 2.75 / 3.0, "turned {turn} times");
+        }
+        assert_eq!(uv_centroid([f32::INFINITY, 0.0, 0.0].map(Vec2::splat)), Vec2::INFINITY);
     }
 
     #[test]

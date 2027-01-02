@@ -22,7 +22,7 @@ mod ui;
 
 pub use crate::runtime::env::PopupRegion;
 pub use container_open::{Popup, opened_from};
-pub(crate) use container_open::{opener_open, set_opener_open};
+pub(crate) use container_open::{opener_open, retire_closed_opener, set_opener_open};
 pub use host::paint_frame_layers;
 pub(crate) use host::{Layer, forget_layer, host, host_window, layer_motion};
 pub(crate) use opener::{LayerFloor, anchor_floor};

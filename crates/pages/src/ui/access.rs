@@ -344,7 +344,10 @@ fn emit(access: &mut Access, built: &AccessBuilder, at: AccessNode) {
             BlockRole::Paragraph => access.node(part, Role::PARAGRAPH),
             // Outline levels count from 1 to 9 and list levels from 0 to 8: a Heading 1 reaches a screen reader as level
             // 1, not 2 (WordCraft #3173).
-            BlockRole::Heading(level) => access.node(part, Role::HEADING).level(OutlineLevel::from_one(usize::from((*level).clamp(1, 9)))),
+            BlockRole::Heading(level) => {
+                let level = OutlineLevel::from_one(usize::from((*level).clamp(1, 9)));
+                access.node(part, Role::HEADING).level(level).read_by_text()
+            }
             BlockRole::ListItem { level, .. } => access.node(part, Role::LIST_ITEM).level(OutlineLevel::from_zero(usize::from((*level).min(8)))),
             BlockRole::Table => {
                 let sub = access.node(part, Role::TABLE);

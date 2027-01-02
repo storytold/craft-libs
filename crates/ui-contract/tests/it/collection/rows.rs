@@ -1,10 +1,11 @@
 //! The row trials: rows with focusable children, cell selection in a sheet, rows of measured heights and a lead that
 //! leaves the source.
 
-use super::kit::{Count, Dismissed, List, ROW_H, RowOut, Words};
+use super::kit::{Count, Dismissed, List, Marked, ROW_H, RowOut, Words};
+use crate::body::kept_axis::sideways;
 use craft_behavior::{
-    CancelReason, CanvasTransform, CellAt, CellRange, CellSelection, ColumnKey, DisplayOrder, EditEvent, EditEvents, GestureId, ItemSource, Mixed,
-    PartKey, PressPhase, ScrollPos, Selection, SelectionModel as _, Sense, SheetLayout, SizeHint, SpanLayout, keyed,
+    CancelReason, CanvasTransform, CellAt, CellRange, CellSelection, CellSpace, ColumnKey, DisplayOrder, EditEvent, EditEvents, GestureId,
+    ItemSource, LineIndex, Mixed, PartKey, PressPhase, ScrollPos, Selection, SelectionModel as _, Sense, SheetLayout, SizeHint, SpanLayout, keyed,
 };
 use craft_keymap::Mods;
 use craft_ui::contract::{
@@ -13,7 +14,7 @@ use craft_ui::contract::{
     ShowContainer as _, cancel_rename, commit_rename, request_rename, reset_scroll, scroll_position,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
-use craft_ui::style::StyleCx;
+use craft_ui::style::{Flags, StyleCx};
 use craft_ui::testing::contract::take_reveal;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on, is_focused};
 use craft_ui::testing::layout::{Block, in_region};
@@ -22,7 +23,7 @@ use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Places that differ by less are the same place: the rounding of the layout.
 const SAME: f32 = 0.5;
@@ -45,6 +46,7 @@ struct Log {
     events: RefCell<Vec<CollectionEvent<usize, Dismissed>>>,
     id: Cell<Option<Id>>,
     part_phases: RefCell<Vec<PressPhase>>,
+    selected_cells: RefCell<Vec<CellAt<usize>>>,
 }
 
 impl Log {
@@ -80,12 +82,13 @@ struct ProbeRow {
     children: bool,
     tall: bool,
     drag_part: bool,
+    cells: Vec<Rect>,
     log: &'static Log,
 }
 
 impl ProbeRow {
     fn new(key: usize, log: &'static Log) -> Self {
-        ProbeRow { common: Common::new(), key, children: false, tall: false, drag_part: false, log }
+        ProbeRow { common: Common::new(), key, children: false, tall: false, drag_part: false, cells: Vec::new(), log }
     }
 
     fn children(mut self) -> Self {
@@ -118,6 +121,9 @@ impl Component for ProbeRow {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        for (column, rect) in self.cells.iter().enumerate() {
+            cx.part(PartKey::CELL.at(column as u64), *rect);
+        }
         if self.drag_part {
             cx.part(CHILD_A, rect).sense(Sense::CLICK | Sense::DRAG).focusable();
         }
@@ -129,6 +135,11 @@ impl Component for ProbeRow {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        for column in 0..self.cells.len() {
+            if cx.part_state(PartKey::CELL.at(column as u64)).flags.contains(Flags::SELECTED) {
+                self.log.selected_cells.borrow_mut().push(CellAt::new(self.key, column as u32));
+            }
+        }
         if self.drag_part {
             self.log.part_phases.borrow_mut().push(cx.part(CHILD_A).press.phase);
         }
@@ -245,6 +256,8 @@ struct Probe<'a> {
     suggests: Option<&'a Cell<bool>>,
     /// The row the app asks the list to show (`Collection::reveal`).
     reveal: Option<usize>,
+    reveal_column: Option<usize>,
+    column_total: usize,
 }
 
 impl<'a> Probe<'a> {
@@ -263,6 +276,8 @@ impl<'a> Probe<'a> {
             room_rows: false,
             suggests: None,
             reveal: None,
+            reveal_column: None,
+            column_total: 0,
         }
     }
 
@@ -336,7 +351,8 @@ impl Collection for Probe<'_> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
-        if self.auto { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) }
+        let layout = if self.auto { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) };
+        layout.columns(COLUMNS[..self.column_total].iter().map(|key| (ColumnKey::new(key), CELL_W)).collect())
     }
 
     fn item_layout_in_room(
@@ -352,6 +368,10 @@ impl Collection for Probe<'_> {
 
     fn reveal(&self) -> Option<&usize> {
         self.reveal.as_ref()
+    }
+
+    fn reveal_column(&self) -> Option<usize> {
+        self.reveal_column
     }
 
     fn can_rename_section(&self, _: &usize) -> bool {
@@ -445,6 +465,13 @@ struct Sheet<'a> {
     selection: Option<Bind<'a, CellSelection<usize>>>,
     scroll: Option<Bind<'a, ScrollPos>>,
     frozen_rows: u32,
+    /// How many of `COLUMNS` the sheet has.
+    column_total: usize,
+    merges: &'a [CellRange<u32>],
+    /// The cells that the sheet lets the user select.
+    unlocked: &'a dyn Fn(CellAt<u32>) -> bool,
+    /// The position of a row that the sheet hides.
+    hidden_row: Option<u32>,
     /// A focusable part in the rows' space, from the sheet's top left corner.
     note: Option<Rect>,
 }
@@ -463,6 +490,10 @@ impl<'a> Sheet<'a> {
             selection: None,
             scroll: None,
             frozen_rows: 0,
+            column_total: COLUMNS.len(),
+            merges: &[],
+            unlocked: &|_| true,
+            hidden_row: None,
             note: None,
         }
     }
@@ -476,6 +507,18 @@ impl<'a> Sheet<'a> {
     fn frozen_rows(mut self, count: u32, scroll: Bind<'a, ScrollPos>) -> Self {
         self.frozen_rows = count;
         self.scroll = Some(scroll);
+        self
+    }
+
+    /// The sheet has only the first `count` of `COLUMNS`.
+    fn column_total(mut self, count: usize) -> Self {
+        self.column_total = count;
+        self
+    }
+
+    /// The merged cells, by position.
+    fn merges(mut self, merges: &'a [CellRange<u32>]) -> Self {
+        self.merges = merges;
         self
     }
 }
@@ -520,8 +563,16 @@ impl Collection for Sheet<'_> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
-        let columns = COLUMNS.iter().map(|key| (ColumnKey::new(key), CELL_W)).collect();
+        if let Some(row) = self.hidden_row {
+            let rows = LineIndex::new(&BTreeMap::from([(row, 0.0)]), ROW_H, source.len() as u32);
+            return SheetLayout::lines(rows, LineIndex::uniform(CELL_W, self.column_total as u32));
+        }
+        let columns = COLUMNS[..self.column_total].iter().map(|key| (ColumnKey::new(key), CELL_W)).collect();
         SheetLayout::new(source, ROW_H, columns).frozen(1).frozen_rows(self.frozen_rows)
+    }
+
+    fn cell_space<'s>(&'s self, space: CellSpace<'s, usize>) -> CellSpace<'s, usize> {
+        space.merges(self.merges).selectable(self.unlocked)
     }
 }
 
@@ -1018,6 +1069,147 @@ fn focus_list(frames: &mut Frames, log: &Log, show: &mut impl FnMut(&mut Ui)) {
     frames.idle(2, &mut *show);
 }
 
+/// A focused sheet whose rows, columns, merged cells and selection a trial changes between passes.
+struct SheetRig {
+    frames: Frames,
+    log: &'static Log,
+    rows: Vec<usize>,
+    columns: usize,
+    merges: Vec<CellRange<u32>>,
+    selection: CellSelection<usize>,
+    /// Whether the host keeps the selection that the sheet reports.
+    keeps: bool,
+    /// The row the host binds the keyboard lead to.
+    bound: Option<usize>,
+    view: Vec2,
+    rtl: bool,
+    /// Whether the scroll bar has a gutter of its own beside the cells.
+    docked: bool,
+    /// Let a secondary click pick cells and move the keyboard lead.
+    secondary_picks: bool,
+    /// The position of a hidden row. The sheet has no frozen column then.
+    hidden_row: Option<u32>,
+    /// The cells that the last pass showed, each with its whole rect.
+    shown: Vec<(CellAt<usize>, Rect)>,
+    /// The part of the first shown row that no gutter cuts.
+    clear: Rect,
+}
+
+impl SheetRig {
+    fn new(rows: std::ops::Range<usize>, active: CellAt<usize>) -> Self {
+        let frames = Frames::new();
+        craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+        let (log, selection) = (Log::new(), CellSelection::cell(active));
+        let mut rig = SheetRig {
+            frames,
+            log,
+            rows: rows.collect(),
+            columns: COLUMNS.len(),
+            merges: Vec::new(),
+            selection,
+            keeps: true,
+            bound: None,
+            view: VIEW,
+            rtl: false,
+            docked: false,
+            secondary_picks: false,
+            hidden_row: None,
+            shown: Vec::new(),
+            clear: Rect::NOTHING,
+        };
+        rig.idle(3);
+        request(&rig.frames.ctx, FocusTarget::Id(log.id()));
+        rig.idle(2);
+        rig
+    }
+
+    /// A sheet of 60 rows with `active` active whose view cuts off the fourth column and the tenth row, read from the
+    /// right with `rtl`.
+    fn cut_off(active: CellAt<usize>, rtl: bool) -> Self {
+        let mut rig = SheetRig::new(0..60, active);
+        let direction = if rtl { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
+        rig.frames.root(craft_ui::runtime::env::RootEnv::default().direction(direction));
+        (rig.view, rig.rtl) = (Vec2::new(3.7 * CELL_W, 9.5 * ROW_H), rtl);
+        rig.idle(2);
+        rig
+    }
+
+    fn pass(&mut self, events: Vec<egui::Event>) {
+        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, hidden_row, shown, clear, .. } =
+            self;
+        let (log, source): (&'static Log, _) = (*log, keyed(rows, |row| *row));
+        log.selected_cells.borrow_mut().clear();
+        frames.frame(events, |ui| {
+            shown.clear();
+            let mut held = selection.clone();
+            in_region(ui, Rect::from_min_size(ORIGIN, *view), |ui| {
+                let mut sheet = Sheet::new().column_total(*columns).merges(merges.as_slice()).selection(Bind::bound(&mut held)).id_salt("sheet");
+                sheet.hidden_row = *hidden_row;
+                if bound.is_some() {
+                    sheet.items = sheet.items.keyboard_lead(*bound);
+                }
+                if *docked {
+                    sheet.items = sheet.items.docked_bar(true);
+                }
+                if *secondary_picks {
+                    sheet.items = sheet.items.primary_picks(false).menu_moves_lead(true);
+                }
+                let out = sheet.show_items(ui, &source, &mut |key, item| {
+                    let mut row = ProbeRow::new(*key, log);
+                    row.cells = item.cells().iter().map(|(_, rect)| *rect).collect();
+                    shown.extend(item.cells().iter().map(|(column, rect)| {
+                        let named = |at: &u32| *column == ColumnKey::new(COLUMNS[*at as usize]) || *column == ColumnKey::index(*at);
+                        (CellAt::new(*key, (0..COLUMNS.len() as u32).find(named).expect("a column of the sheet")), *rect)
+                    }));
+                    row
+                });
+                *clear = out.shown.first().map_or(Rect::NOTHING, |row| row.visible_rect);
+                log.take(out);
+            });
+            if *keeps {
+                *selection = held;
+            }
+        });
+    }
+
+    /// How far the last pass scrolled the cells beside the frozen column, across in the reading direction.
+    fn scrolled(&self) -> Vec2 {
+        let (cell, rect) = self.shown.iter().find(|(cell, _)| cell.column > 0).expect("a column beside the frozen one shows");
+        let view = Rect::from_min_size(ORIGIN, self.view);
+        let start = if self.rtl { view.right() - rect.right() } else { rect.left() - view.left() };
+        Vec2::new(cell.column as f32 * CELL_W - start, cell.row as f32 * ROW_H - (rect.top() - view.top()))
+    }
+
+    /// A click at `at`, from the top of the view and across from where a row starts.
+    fn click(&mut self, at: Vec2) {
+        let at = ORIGIN + Vec2::new(if self.rtl { self.view.x - at.x } else { at.x }, at.y);
+        for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+            self.pass(vec![event]);
+        }
+        self.idle(1);
+    }
+
+    fn idle(&mut self, passes: usize) {
+        for _ in 0..passes {
+            self.pass(Vec::new());
+        }
+    }
+
+    fn press(&mut self, key: Key, mods: Modifiers) {
+        self.pass(vec![input::key_press(key, mods)]);
+        self.pass(vec![craft_ui::testing::focus::key_release(key, mods)]);
+    }
+
+    /// The host selects `cell` alone.
+    fn select(&mut self, cell: CellAt<usize>) {
+        self.selection = CellSelection::cell(cell);
+    }
+
+    fn active(&self) -> CellAt<usize> {
+        self.selection.active().copied().expect("a cell is active")
+    }
+}
+
 /// 17.5: Forward enters a row's first child and moves on through them, Back returns to the row from the first,
 /// Up, Down and Escape leave the children for the row, and the collection stays the one egui focus.
 #[trial]
@@ -1088,6 +1280,635 @@ fn shift_arrows_extend_a_cell_selection_in_a_sheet() {
         ([CellRange::cells(CellAt::new(0, 0), CellAt::new(0, 0))].as_slice(), Some(&0), Some(0)),
         "a plain arrow after an extend steps from the active cell, and the lead stays with it"
     );
+}
+
+/// 17.7: the lead of a sheet goes with the active cell of the host's selection, so a page key goes on from that cell. A
+/// lead that Ctrl+arrow moved alone stays where it went.
+#[trial]
+fn the_lead_of_a_sheet_goes_with_the_active_cell() {
+    let mut rig = SheetRig::new(0..60, CellAt::new(1, 5));
+    rig.press(Key::PageDown, Modifiers::NONE);
+    let page = rig.active().row - 1;
+    assert!(page > 1, "premise: a page has several rows");
+    assert_eq!(rig.active().column, 5, "from the cell that was active at the first pass");
+    rig.select(CellAt::new(3, 4));
+    rig.press(Key::PageDown, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(3 + page, 4), "from the cell the host made active");
+    rig.press(Key::ArrowDown, Modifiers::COMMAND);
+    rig.idle(2);
+    assert_eq!(rig.active(), CellAt::new(3 + page, 4), "premise: Ctrl+Down moved the lead alone");
+    rig.press(Key::PageDown, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(4 + 2 * page, 4), "from the row the lead went to alone");
+
+    rig.select(CellAt::new(3, 4));
+    rig.keeps = false;
+    rig.press(Key::ArrowDown, Modifiers::NONE);
+    rig.keeps = true;
+    rig.press(Key::PageDown, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(3 + page, 4), "from the cell that stayed active when the host kept its selection");
+
+    let (all, active) = (rig.rows.clone(), CellAt::new(20, 2));
+    for (before, row) in [(active, "left and came back"), (CellAt::new(0, 0), "came after the host had made the cell active")] {
+        rig.select(before);
+        rig.idle(1);
+        rig.rows.retain(|row| *row != active.row);
+        rig.idle(1);
+        rig.select(active);
+        rig.idle(1);
+        rig.rows.clone_from(&all);
+        rig.press(Key::PageDown, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(active.row + page, active.column), "from the active cell, whose row {row}");
+    }
+}
+
+/// 17.7: the lead of a sheet that loses the lead's column goes to the last column, and to the first cell of a merged cell
+/// that is there. It goes back when the column does. A lead that the host binds stays in its row.
+#[trial]
+fn the_lead_of_a_sheet_goes_to_the_last_column_left() {
+    let merged = [CellRange::cells(CellAt::new(12, 1), CellAt::new(13, 2))];
+    let cases = [
+        ([].as_slice(), None, 3, CellAt::new(13, 2)),
+        (merged.as_slice(), None, 3, CellAt::new(12, 1)),
+        (merged.as_slice(), None, COLUMNS.len(), CellAt::new(13, 5)),
+        (merged.as_slice(), Some(13), 3, CellAt::new(13, 2)),
+        (merged.as_slice(), Some(13), COLUMNS.len(), CellAt::new(13, 5)),
+    ];
+    for (merges, bound, columns, lead) in cases {
+        let mut rig = SheetRig::new(0..60, CellAt::new(0, 5));
+        rig.press(Key::PageDown, Modifiers::NONE);
+        let page = rig.active().row;
+        rig.select(CellAt::new(13, 5));
+        rig.bound = bound;
+        rig.idle(1);
+        (rig.columns, rig.merges) = (3, merges.to_vec());
+        rig.idle(1);
+        rig.columns = columns;
+        rig.press(Key::PageDown, Modifiers::NONE);
+        let what = format!("{} merged cells, a lead bound to {bound:?} and {columns} columns", merges.len());
+        assert_eq!(rig.active(), CellAt::new(lead.row + page, lead.column), "{what}");
+    }
+}
+
+/// 17.7: a selected cell whose column a sheet lost shows as selected in the last column, and in its own column when that
+/// comes back. The host's selection stays as it is.
+#[trial]
+fn a_selected_cell_shows_in_the_last_column_left() {
+    let mut rig = SheetRig::new(0..8, CellAt::new(1, 5));
+    let stored = rig.selection.clone();
+    for (columns, shown) in [(6, CellAt::new(1, 5)), (3, CellAt::new(1, 2)), (6, CellAt::new(1, 5))] {
+        rig.columns = columns;
+        rig.idle(2);
+        let selected = rig.log.selected_cells.borrow();
+        assert!(!selected.is_empty() && selected.iter().all(|cell| *cell == shown), "{selected:?} with {columns} columns");
+        assert_eq!(rig.selection, stored, "with {columns} columns");
+    }
+    rig.columns = 3;
+    rig.idle(2);
+    let row = rig.log.rect(1);
+    let shown = Pos2::new(row.left() + 2.5 * CELL_W, row.center().y);
+    rig.frames.hold(Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
+    rig.pass(vec![pointer::moved(shown)]);
+    rig.pass(vec![pointer::press(shown)]);
+    rig.pass(vec![pointer::release(shown)]);
+    rig.frames.hold(Modifiers::NONE);
+    rig.idle(2);
+    assert!(rig.log.selected_cells.borrow().is_empty(), "Ctrl+click takes out the cell shown as selected");
+}
+
+/// 17.7: after the row of the active cell left a sheet, an arrow starts at the lead's cell in the row now in its place.
+/// At the edge of the sheet, where no step is left, it selects the lead's cell and scrolls to it.
+#[trial]
+fn an_arrow_goes_on_after_the_row_of_the_active_cell_left() {
+    let cases = [
+        (4, Modifiers::NONE, CellRange::cells(CellAt::new(6, 1), CellAt::new(6, 1))),
+        (4, Modifiers::SHIFT, CellRange::cells(CellAt::new(5, 1), CellAt::new(6, 1))),
+        (7, Modifiers::NONE, CellRange::cells(CellAt::new(6, 1), CellAt::new(6, 1))),
+        (7, Modifiers::SHIFT, CellRange::cells(CellAt::new(6, 1), CellAt::new(6, 1))),
+    ];
+    for (left, mods, range) in cases {
+        let mut rig = SheetRig::new(0..8, CellAt::new(left, 1));
+        rig.rows.retain(|row| *row != left);
+        rig.idle(2);
+        assert_eq!(rig.active(), CellAt::new(left, 1), "premise: the selection is the host's");
+        rig.press(Key::ArrowDown, mods);
+        assert_eq!((rig.selection.ranges(), rig.active()), ([range.clone()].as_slice(), CellAt::new(range.first, 1)), "row {left} left, {mods:?}");
+    }
+    let mut rig = SheetRig::new(0..60, CellAt::new(59, 1));
+    rig.rows.pop();
+    rig.idle(2);
+    assert_eq!(rig.scrolled(), Vec2::ZERO, "premise: the last row is below the view");
+    rig.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(58, 1), "the last row that is left");
+    assert!((rig.scrolled().y - (59.0 * ROW_H - rig.view.y)).abs() < SAME, "the view ends with the last row: {:?}", rig.scrolled());
+    // Every row left, and the lead with them, before other rows came.
+    let mut rig = SheetRig::new(0..8, CellAt::new(4, 1));
+    rig.rows.clear();
+    rig.idle(2);
+    rig.rows = (10..18).collect();
+    rig.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(10, 1), "the first row");
+}
+
+/// 17.7: an arrow scrolls a sheet sideways by what shows the active cell whole beside the frozen column, in both reading
+/// directions. A cell that shows whole scrolls nothing, and neither does a frozen one.
+#[trial]
+fn an_arrow_scrolls_a_sheet_sideways_to_the_active_cell() {
+    for rtl in [false, true] {
+        let (forward, back) = if rtl { (Key::ArrowLeft, Key::ArrowRight) } else { (Key::ArrowRight, Key::ArrowLeft) };
+        let mut rig = SheetRig::cut_off(CellAt::new(1, 0), rtl);
+        let mut offset = 0.0_f32;
+        for (key, column) in (1..6).map(|column| (forward, column)).chain((0..5).rev().map(|column| (back, column))) {
+            rig.press(key, Modifiers::NONE);
+            assert_eq!(rig.active(), CellAt::new(1, column), "right to left {rtl}");
+            if column > 0 {
+                let start = column as f32 * CELL_W;
+                offset = offset.clamp(start + CELL_W - rig.view.x, start - CELL_W);
+            }
+            let scrolled = rig.scrolled();
+            assert!((scrolled - Vec2::new(offset, 0.0)).length() < SAME, "{key:?} to column {column}: {scrolled:?}, not {offset}");
+        }
+    }
+}
+
+/// 17.7: an arrow scrolls the active cell clear of a docked scroll bar, which cuts the cells under it.
+#[trial]
+fn an_arrow_shows_a_cell_clear_of_a_docked_bar() {
+    let across = |docked: bool| {
+        let mut rig = SheetRig::cut_off(CellAt::new(1, 2), false);
+        rig.docked = docked;
+        rig.idle(2);
+        rig.press(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(1, 3), "docked {docked}");
+        rig.scrolled().x
+    };
+    let (floating, docked) = (across(false), across(true));
+    assert!((floating - 0.3 * CELL_W).abs() < SAME, "{floating}");
+    assert!(docked > floating + 1.0 && docked < CELL_W, "scrolled {docked} beside the docked bar and {floating} without it");
+}
+
+/// 17.7: the wheel and an arrow scroll the last column of a sheet until it is clear of a docked scroll bar, and it stays
+/// there. An arrow does so in both reading directions, and also when the columns fit the view and only the gutter cuts
+/// them.
+#[trial]
+fn the_last_column_scrolls_clear_of_a_docked_bar() {
+    let last = COLUMNS.len() as u32 - 1;
+    for (rtl, columns_in_view, wheel) in [(false, 3.7, false), (true, 3.7, false), (false, 6.0, false), (true, 6.0, false), (false, 3.7, true)] {
+        let what = format!("right to left {rtl}, {columns_in_view} columns in view, by the wheel {wheel}");
+        let mut rig = SheetRig::cut_off(CellAt::new(1, if wheel { 1 } else { last - 1 }), rtl);
+        (rig.docked, rig.view.x) = (true, columns_in_view * CELL_W);
+        rig.idle(2);
+        if wheel {
+            rig.pass(vec![pointer::moved(Rect::from_min_size(ORIGIN, rig.view).center())]);
+            rig.pass(vec![sideways(-1000.0)]);
+            rig.idle(60);
+        } else {
+            rig.press(if rtl { Key::ArrowLeft } else { Key::ArrowRight }, Modifiers::NONE);
+            rig.idle(3);
+            assert_eq!(rig.active(), CellAt::new(1, last), "{what}");
+        }
+        let (_, cell) = rig.shown.iter().find(|(cell, _)| cell.column == last).unwrap_or_else(|| panic!("{what}: the last column shows"));
+        assert!(rig.clear.width() < rig.view.x - 1.0, "premise: {what}: the gutter cuts the rows: {:?}", rig.clear);
+        let (end, edge) = if rtl { (cell.left(), rig.clear.left()) } else { (cell.right(), rig.clear.right()) };
+        assert!((end - edge).abs() < SAME, "{what}: the last column ends at {end}, and the gutter starts at {edge}");
+    }
+}
+
+/// A revealed cell shows clear of a docked scroll bar that appears only when the revealed row is measured.
+#[trial]
+fn a_cell_reveal_clears_the_gutter_that_appears_after_measuring() {
+    let log = Log::new();
+    let source = Count(3);
+    let view = Rect::from_min_size(ORIGIN, Vec2::new(3.7 * CELL_W, 3.5 * ROW_H));
+    let column = 3;
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), |ui| {
+        // The initial offset leaves row 0 out of the layout's measurement pass.
+        let mut scroll = ScrollPos { x: 0.0, y: f64::from(2.0 * ROW_H) };
+        in_region(ui, view, |ui| {
+            let mut list = Probe::new(SelectMode::Cells).auto().scrolled(Bind::bound(&mut scroll)).id_salt("reveal-auto-cell");
+            list.items = list.items.docked_bar(true);
+            list.column_total = COLUMNS.len();
+            list.reveal = Some(0);
+            list.reveal_column = Some(column);
+            let out = list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log).tall_when(*key == 0));
+            let row = out.shown.iter().find(|row| row.key == 0).expect("the revealed row is shown in the first pass");
+            let (_, cell) = row.cells.iter().find(|(key, _)| *key == ColumnKey::new(COLUMNS[column])).expect("the revealed column is shown");
+            assert!(row.rect.height() > ROW_H && row.visible_rect.right() < view.right() - SAME, "measuring the tall row adds a gutter");
+            assert!(cell.right() <= row.visible_rect.right() + SAME, "{cell:?} is clipped by the gutter in {:?}", row.visible_rect);
+        });
+    });
+}
+
+/// 17.7: a part of a merged cell that a range holds shows as selected after Ctrl+click takes out a cell outside the merged
+/// cell, though no range holds the first part.
+#[trial]
+fn an_unrelated_toggle_keeps_the_selected_part_of_a_merge() {
+    let mut rig = SheetRig::new(0..4, CellAt::new(0, 1));
+    rig.merges = vec![CellRange::cells(CellAt::new(0, 0), CellAt::new(0, 1))];
+    rig.selection = CellSelection::range(CellRange::cells(CellAt::new(0, 1), CellAt::new(3, 1)));
+    rig.idle(2);
+    let covered = CellAt::new(0, 1);
+    assert!(rig.log.selected_cells.borrow().contains(&covered));
+
+    rig.frames.hold(Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
+    rig.click(Vec2::new(1.5 * CELL_W, 1.5 * ROW_H));
+    assert_eq!(rig.selection.toggled(), [CellAt::new(1, 1)]);
+    assert!(rig.log.selected_cells.borrow().contains(&covered), "the column still selects the covered cell");
+}
+
+/// 17.7: a secondary click on the last part of a selected merged cell leaves the lead at the first one.
+#[trial]
+fn a_secondary_release_keeps_the_lead_at_the_start_of_a_merge() {
+    let first = CellAt::new(0, 0);
+    let mut rig = SheetRig::new(0..60, first);
+    rig.merges = vec![CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 1))];
+    rig.selection = CellSelection::range(CellRange::cells(first, CellAt::new(1, 1)));
+    rig.secondary_picks = true;
+    rig.idle(2);
+    let point = ORIGIN + Vec2::new(1.5 * CELL_W, 1.5 * ROW_H);
+    rig.pass(vec![pointer::moved(point)]);
+    rig.log.events.borrow_mut().clear();
+    rig.pass(vec![pointer::secondary(point, true)]);
+    rig.pass(vec![pointer::secondary(point, false)]);
+    assert!(rig.log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))));
+    assert_eq!(rig.log.leads(), [first.row], "the lead is on the first part");
+}
+
+/// 17.7: a press of either button on a merged cell whose first row is hidden moves the lead to the row that it hits.
+#[trial]
+fn a_press_leaves_the_lead_on_a_row_that_shows() {
+    check_lead_on_a_shown_row(|at| [pointer::press(at), pointer::release(at)]);
+    check_lead_on_a_shown_row(|at| [pointer::secondary(at, true), pointer::secondary(at, false)]);
+}
+
+/// Checks the lead after `click` at the shown part of a merged cell whose first row is hidden.
+fn check_lead_on_a_shown_row(click: fn(Pos2) -> [egui::Event; 2]) {
+    let (log, source) = (Log::new(), Count(8));
+    let merges = [CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 1))];
+    let selection = RefCell::new(CellSelection::range(CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 1))));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut sheet = Sheet::new().merges(&merges).selection(Bind::bound(&mut held)).id_salt("sheet");
+            sheet.hidden_row = Some(0);
+            sheet.items = sheet.items.menu_moves_lead(true);
+            log.take(sheet.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let point = Pos2::new(ORIGIN.x + 1.5 * CELL_W, log.rect(1).center().y);
+    for event in std::iter::once(pointer::moved(point)).chain(click(point)) {
+        frames.frame(vec![event], &mut show);
+    }
+    assert_eq!(log.leads().last(), Some(&1));
+}
+
+/// 17.7: the lead stays on the first part of a merged cell that shows after the press on it, so a key goes on from there.
+/// It follows a selection that the host changes afterwards.
+#[trial]
+fn the_lead_stays_on_the_shown_part_of_a_merged_cell() {
+    let pressed = || {
+        let mut rig = SheetRig::new(0..8, CellAt::new(5, 4));
+        (rig.hidden_row, rig.merges) = (Some(0), vec![CellRange::cells(CellAt::new(0, 0), CellAt::new(2, 1))]);
+        rig.idle(2);
+        rig.click(Vec2::new(1.5 * CELL_W, 1.5 * ROW_H));
+        rig.idle(2);
+        assert_eq!(rig.active(), CellAt::new(0, 0), "premise: the press in row 2 selected the merged cell");
+        assert_eq!(rig.log.leads().last(), Some(&1), "the lead is on the first row that shows");
+        rig
+    };
+    let mut rig = pressed();
+    rig.press(Key::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(rig.log.leads().last(), Some(&2), "Ctrl+Down moves the lead alone from row 1");
+    let mut rig = pressed();
+    rig.press(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(1, 2), "Right leaves the merged cell along a row that shows");
+    let mut rig = pressed();
+    rig.select(CellAt::new(4, 2));
+    rig.press(Key::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(rig.log.leads().last(), Some(&5), "the lead went to the cell that the host selected");
+}
+
+/// 17.7: a click on a part of a merged cell that the view cuts off scrolls by what shows the merged cell whole. One that
+/// does not fit the view stays where it is while the clicked part shows, and so does one that starts in a frozen column.
+#[trial]
+fn a_click_on_a_part_of_a_merged_cell_shows_all_that_fits() {
+    let (top, right, low) = (CellAt::new(0, 0), CellAt::new(1, 4), CellAt::new(20, 1));
+    for rtl in [false, true] {
+        let forward = if rtl { Key::ArrowLeft } else { Key::ArrowRight };
+        for (what, start, key, merge, click, scrolled) in [
+            ("the last column is cut", top, None, ((3, 2), (3, 3)), (2.5, 3.5), (0.3, 0.0)),
+            ("the first column is cut", right, Some(forward), ((3, 3), (3, 4)), (2.2, 3.5), (2.0, 0.0)),
+            ("wider than the view", top, None, ((3, 1), (3, 5)), (2.5, 3.5), (0.0, 0.0)),
+            ("from the frozen column", right, Some(forward), ((3, 0), (3, 1)), (0.5, 3.5), (2.3, 0.0)),
+            ("the last row is cut", top, None, ((8, 1), (9, 1)), (1.5, 8.5), (0.0, 0.5)),
+            ("the first row is cut", low, Some(Key::ArrowDown), ((12, 1), (14, 1)), (1.5, 1.0), (0.0, 12.0)),
+            ("higher than the view", top, None, ((2, 1), (20, 1)), (1.5, 4.5), (0.0, 0.0)),
+        ] {
+            let mut rig = SheetRig::cut_off(start, rtl);
+            if let Some(key) = key {
+                rig.press(key, Modifiers::NONE);
+            }
+            let ((first_row, first_column), (last_row, last_column)) = merge;
+            let first = CellAt::new(first_row, first_column);
+            rig.merges = vec![CellRange::cells(first, CellAt::new(last_row, last_column))];
+            rig.idle(1);
+            rig.click(Vec2::new(click.0 * CELL_W, click.1 * ROW_H));
+            assert_eq!(rig.active(), CellAt::new(first_row as usize, first_column), "{what}, right to left {rtl}");
+            let wanted = Vec2::new(scrolled.0 * CELL_W, scrolled.1 * ROW_H);
+            assert!((rig.scrolled() - wanted).length() < SAME, "{what}, right to left {rtl}: {:?}, not {wanted:?}", rig.scrolled());
+        }
+    }
+}
+
+/// 17.7: a press on any part of a merged cell leaves the lead at its first cell, where Page Down starts. Ctrl+click takes
+/// every part out of what the sheet shows as selected, and puts them back.
+#[trial]
+fn a_press_on_a_part_of_a_merged_cell_acts_on_all_of_it() {
+    let first = CellAt::new(1, 1);
+    let page = {
+        let mut rig = SheetRig::new(0..60, CellAt::new(0, 5));
+        rig.press(Key::PageDown, Modifiers::NONE);
+        rig.active().row
+    };
+    let mut rig = SheetRig::new(0..60, first);
+    rig.merges = vec![CellRange::cells(CellAt::new(1, 1), CellAt::new(2, 2))];
+    rig.select(first);
+    rig.idle(2);
+    let part = Vec2::new(2.5 * CELL_W, 2.5 * ROW_H);
+    let parts = BTreeSet::from([(1, 1), (1, 2), (2, 1), (2, 2)]);
+    for (held, wanted) in [(false, parts.clone()), (true, BTreeSet::new()), (true, parts)] {
+        if held {
+            rig.frames.hold(Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
+        }
+        rig.click(part);
+        rig.frames.hold(Modifiers::NONE);
+        rig.idle(2);
+        assert_eq!(rig.active(), first, "Ctrl held {held}");
+        let selected: BTreeSet<_> = rig.log.selected_cells.borrow().iter().map(|cell| (cell.row, cell.column)).collect();
+        assert_eq!(selected, wanted, "Ctrl held {held}: the parts that show as selected");
+    }
+    rig.press(Key::PageDown, Modifiers::NONE);
+    assert_eq!(rig.active(), CellAt::new(first.row + page, first.column), "Page Down from the merged cell");
+}
+
+/// A reveal moves the lead of a list that selects rows to the row it names, also when the list keeps its selection as
+/// cells.
+#[trial]
+fn a_reveal_moves_the_lead_of_a_list_whose_selection_holds_cells() {
+    let (log, source) = (Log::new(), Count(40));
+    let (selection, reveal) = (RefCell::new(CellSelection::cell(CellAt::new(0, 0))), Cell::new(None));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut list = Probe::new(SelectMode::Multi).id_salt("list");
+            list.selection = Some(Bind::bound(&mut held));
+            list.reveal = reveal.get();
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    focus_list(&mut frames, log, &mut show);
+    reveal.set(Some(5));
+    frames.idle(1, &mut show);
+    reveal.set(None);
+    press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    assert_eq!(selection.borrow().lead(), Some(&6), "Down after a reveal of row 5");
+}
+
+/// 17.7: where a whole column has no room beside the frozen one, an arrow shows the column of the active cell from its
+/// start. A view that the frozen column fills does not scroll.
+#[trial]
+fn an_arrow_shows_a_column_that_is_wider_than_the_room_from_its_start() {
+    for (width, scrolled) in [(1.6, 2.0), (0.8, 0.0)] {
+        let mut rig = SheetRig::cut_off(CellAt::new(1, 0), false);
+        let wide = std::mem::replace(&mut rig.view.x, width * CELL_W);
+        rig.idle(1);
+        for _ in 0..3 {
+            rig.press(Key::ArrowRight, Modifiers::NONE);
+        }
+        assert_eq!(rig.active(), CellAt::new(1, 3), "in a view of {width} columns");
+        // A wide view shows where the narrow one scrolled the cells.
+        rig.view.x = wide;
+        rig.idle(1);
+        assert!((rig.scrolled() - Vec2::new(scrolled * CELL_W, 0.0)).length() < SAME, "{:?} in a view of {width} columns", rig.scrolled());
+    }
+}
+
+/// 17.7: a click on a cell that the view cuts off scrolls it into the view, both ways, and it stays under the pointer. A
+/// click on a cell that shows whole and one on a frozen cell scroll nothing.
+#[trial]
+fn a_click_on_a_cut_off_cell_shows_it_whole() {
+    for rtl in [false, true] {
+        let mut rig = SheetRig::cut_off(CellAt::new(0, 0), rtl);
+        let cut_off = Vec2::new(3.1 * CELL_W, 9.2 * ROW_H);
+        let shown = Vec2::new(0.3 * CELL_W, 0.5 * ROW_H);
+        for (at, cell, scrolled) in [
+            (Vec2::new(2.5 * CELL_W, 0.5 * ROW_H), CellAt::new(0, 2), Vec2::ZERO),
+            (cut_off, CellAt::new(9, 3), shown),
+            (cut_off, CellAt::new(9, 3), shown),
+            (Vec2::new(0.5 * CELL_W, 5.0 * ROW_H), CellAt::new(5, 0), shown),
+            (Vec2::new(1.2 * CELL_W, 5.0 * ROW_H), CellAt::new(5, 1), Vec2::new(0.0, shown.y)),
+        ] {
+            rig.click(at);
+            assert_eq!(rig.active(), cell, "a click at {at:?}, right to left {rtl}");
+            assert!((rig.scrolled() - scrolled).length() < SAME, "a click at {at:?} scrolls to {:?}, not {scrolled:?}", rig.scrolled());
+        }
+    }
+}
+
+/// 17.7: Shift+arrow scrolls to the end of the range that it moves. A range of whole rows that grows down stays where it
+/// is across, and a range of whole columns that grows sideways stays where it is from top to bottom.
+#[trial]
+fn an_extended_range_scrolls_to_the_end_that_moves() {
+    let range = |from: (usize, u32), to: (usize, u32)| CellRange::cells(CellAt::new(from.0, from.1), CellAt::new(to.0, to.1));
+    let (row, column) = (range((8, 0), (8, 5)), range((0, 2), (59, 2)));
+    for (name, extended, key, scrolled) in [
+        ("a cell, across", range((1, 2), (1, 2)), Key::ArrowRight, Vec2::new(0.3 * CELL_W, 0.0)),
+        ("a cell, down", range((8, 1), (8, 1)), Key::ArrowDown, Vec2::new(0.0, 0.5 * ROW_H)),
+        ("whole rows, down", row.clone(), Key::ArrowDown, Vec2::new(0.0, 0.5 * ROW_H)),
+        ("whole rows, across", row, Key::ArrowLeft, Vec2::new(1.3 * CELL_W, 0.0)),
+        ("whole columns, across", column.clone(), Key::ArrowRight, Vec2::new(0.3 * CELL_W, 0.0)),
+        ("whole columns, up", column, Key::ArrowUp, Vec2::new(0.0, 49.5 * ROW_H)),
+    ] {
+        let mut rig = SheetRig::cut_off(CellAt::new(0, 0), false);
+        rig.selection = CellSelection::range(extended.clone());
+        rig.idle(2);
+        let active = rig.active();
+        assert_eq!(rig.scrolled(), Vec2::ZERO, "premise: {name}");
+        rig.press(key, Modifiers::SHIFT);
+        assert!(rig.selection.ranges() != [extended] && rig.active() == active, "premise: the range grew or shrank: {name}");
+        assert!((rig.scrolled() - scrolled).length() < SAME, "{name}: scrolled {:?}, not {scrolled:?}", rig.scrolled());
+    }
+}
+
+/// 17.7: an arrow in a sheet goes over a disabled row, a section header and a cell that the sheet itself locks. A press on
+/// a merged cell that starts in the disabled row selects nothing.
+#[trial]
+fn no_cell_of_a_disabled_row_or_a_header_becomes_active() {
+    for stops in [false, true] {
+        check_rows_passed_by(stops);
+    }
+}
+
+/// Checks the rows that the arrows visit, with a section header that other moves stop on when `stops`.
+fn check_rows_passed_by(stops: bool) {
+    let (log, rows) = (Log::new(), Marked { len: 8, disabled: vec![2], headers: vec![5], stops });
+    let merges = [CellRange::cells(CellAt::new(2, 3), CellAt::new(3, 3))];
+    let unlocked = |cell| cell != CellAt::new(4, 1);
+    let selection = RefCell::new(CellSelection::cell(CellAt::new(1, 1)));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut sheet = Sheet::new().merges(&merges).selection(Bind::bound(&mut held)).id_salt("sheet");
+            sheet.unlocked = &unlocked;
+            log.take(sheet.show_items(ui, &rows, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    focus_list(&mut frames, log, &mut show);
+    let mut visited = Vec::new();
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::ArrowUp, Key::ArrowUp] {
+        press(&mut frames, key, Modifiers::NONE, &mut show);
+        visited.extend(selection.borrow().active().map(|cell| cell.row));
+    }
+    assert_eq!(visited, [3, 6, 7, 6, 3, 1], "a header that moves stop on: {stops}");
+    let before = selection.borrow().clone();
+    let merged = Pos2::new(ORIGIN.x + 3.5 * CELL_W, log.rect(3).center().y);
+    for event in [pointer::moved(merged), pointer::press(merged), pointer::release(merged)] {
+        frames.frame(vec![event], &mut show);
+    }
+    assert_eq!(*selection.borrow(), before, "a press on the part of the merged cell in the enabled row");
+}
+
+/// A sheet of 40 rows that has the focus, in a body that scrolls around it.
+struct SheetInBody {
+    frames: Frames,
+    log: &'static Log,
+    owner: Id,
+    sheet: Id,
+    selection: CellSelection<usize>,
+    /// The size of the body.
+    body: Vec2,
+    /// The width of the sheet, and how far it is scrolled across itself.
+    across: (f32, f32),
+    /// Whether the sheet shows ten rows and scrolls the others itself. Otherwise it shows them all.
+    scrolls: bool,
+}
+
+impl SheetInBody {
+    /// The height of what lies above the sheet.
+    const ABOVE: f32 = 60.0;
+
+    fn new(selection: CellSelection<usize>, body: Vec2, across: (f32, f32), scrolls: bool) -> Self {
+        let (owner, sheet) = (Id::unique("body around a wide sheet"), Id::unique("wide sheet"));
+        let mut rig = SheetInBody { frames: Frames::new(), log: Log::new(), owner, sheet, selection, body, across, scrolls };
+        rig.idle(3);
+        request(&rig.frames.ctx, FocusTarget::Id(sheet));
+        rig.idle(3);
+        assert!(is_focused(&rig.frames.ctx, sheet), "the sheet has the focus");
+        rig
+    }
+
+    fn pass(&mut self, events: Vec<egui::Event>) {
+        let SheetInBody { frames, log, owner, sheet, selection, body, across: (width, offset), scrolls } = self;
+        let (log, source): (&'static Log, _) = (*log, Count(40));
+        let height = if *scrolls { VIEW.y } else { source.0 as f32 * ROW_H };
+        frames.frame(events, |ui| {
+            let (mut held, mut scroll) = (selection.clone(), ScrollPos { x: f64::from(*offset), y: 0.0 });
+            in_region(ui, Rect::from_min_size(ORIGIN, *body), |ui| {
+                let props = ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill).scroll(Scroll::both());
+                Slab::new(props).id(*owner).show(ui, |ui, _| {
+                    Block::new(Vec2::new(*width, Self::ABOVE)).show(ui);
+                    let at = Rect::from_min_size(ui.cursor().min, Vec2::new(*width, height));
+                    in_region(ui, at, |ui| {
+                        let mut cells = Sheet::new().selection(Bind::bound(&mut held)).id(*sheet);
+                        if *scrolls {
+                            // A sheet with a row count of its own scrolls its rows itself in a scrolling body.
+                            cells = cells.frozen_rows(0, Bind::bound(&mut scroll));
+                            cells.items = cells.items.max_rows(10);
+                        }
+                        log.take(cells.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+                    });
+                    Block::new(Vec2::new(*width, VIEW.y + 400.0)).show(ui);
+                });
+            });
+            *selection = held;
+        });
+    }
+
+    fn idle(&mut self, passes: usize) {
+        for _ in 0..passes {
+            self.pass(Vec::new());
+        }
+    }
+
+    fn press(&mut self, key: Key, mods: Modifiers) {
+        self.pass(vec![input::key_press(key, mods)]);
+        self.pass(vec![craft_ui::testing::focus::key_release(key, mods)]);
+    }
+
+    /// How far the body is scrolled.
+    fn scrolled(&self) -> ScrollPos {
+        scroll_position(&self.frames.ctx, self.owner)
+    }
+}
+
+/// A body that scrolls around a focused sheet shows the sheet's active cell: after an arrow went to a cell beside the
+/// body's view, and when the body gets narrower. It shows the row of an active cell that the sheet itself scrolled out.
+#[trial]
+fn a_body_scrolls_to_the_active_cell_of_the_sheet_in_it() {
+    const WIDE: Vec2 = Vec2::new(VIEW.x + 60.0, SheetInBody::ABOVE + VIEW.y + 20.0);
+    let narrow = Vec2::new(3.7 * CELL_W, WIDE.y);
+    let short = Vec2::new(WIDE.x, SheetInBody::ABOVE - 20.0);
+    let (whole, scrolled_out) = ((VIEW.x, 0.0), (narrow.x, 2.0 * CELL_W));
+    for (name, across, scrolls, body, column, key, smaller) in [
+        ("an arrow", whole, true, narrow, 3, Some(Key::ArrowRight), narrow),
+        ("an arrow in a sheet that shows all rows", whole, false, narrow, 3, Some(Key::ArrowRight), narrow),
+        ("a narrower body", whole, true, WIDE, 4, None, narrow),
+        ("a shorter body, the cell scrolled out", scrolled_out, true, WIDE, 1, None, short),
+    ] {
+        let mut rig = SheetInBody::new(CellSelection::cell(CellAt::new(1, column)), body, across, scrolls);
+        let before = rig.scrolled();
+        if let Some(key) = key {
+            rig.press(key, Modifiers::NONE);
+        }
+        rig.body = smaller;
+        rig.idle(10);
+        let after = rig.scrolled();
+        let active = rig.selection.active().copied().expect("a cell is active");
+        if across == scrolled_out {
+            let row = SheetInBody::ABOVE + ROW_H - after.y as f32;
+            assert!(before.y == 0.0 && row >= -SAME && row + ROW_H <= smaller.y + SAME, "{name}: the body shows the row: {after:?}");
+        } else {
+            let start = active.column as f32 * CELL_W - after.x as f32;
+            assert!(after.x > before.x && start >= -SAME && start + CELL_W <= smaller.x + SAME, "{name}: the body shows the cell: {after:?}");
+        }
+    }
+}
+
+/// A body that scrolls around a sheet moves only sideways to the column that Shift+arrow adds to a range of whole columns,
+/// whether the sheet scrolls its rows itself or shows them all.
+#[trial]
+fn a_body_scrolls_only_sideways_to_a_column_of_the_sheet_in_it() {
+    let body = Vec2::new(3.7 * CELL_W, SheetInBody::ABOVE + VIEW.y + 20.0);
+    let column = CellRange::cells(CellAt::new(0, 2), CellAt::new(39, 2));
+    for scrolls in [true, false] {
+        let mut rig = SheetInBody::new(CellSelection::range(column.clone()), body, (VIEW.x, 0.0), scrolls);
+        assert_eq!(rig.scrolled(), ScrollPos::default(), "premise: the body shows the column, the sheet scrolls: {scrolls}");
+        rig.press(Key::ArrowRight, Modifiers::SHIFT);
+        rig.idle(10);
+        let after = rig.scrolled();
+        let start = 3.0 * CELL_W - after.x as f32;
+        assert!(start >= -SAME && start + CELL_W <= body.x + SAME, "the body shows the column added: {after:?}, the sheet scrolls: {scrolls}");
+        assert_eq!(after.y, 0.0, "the sheet scrolls: {scrolls}");
+    }
 }
 
 /// 17.3, I1: rows of different measured heights place one under the other and a press finds the row under it.

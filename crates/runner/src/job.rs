@@ -67,6 +67,21 @@ impl<T> Slot<T> {
             on_change();
         }
     }
+
+    /// End the job as canceled, without a call of `on_change`, unless it has ended. The worker is told and the outcome
+    /// is set under one lock: a worker that already knows of it cannot end the job in another way first.
+    fn cancel(&self) {
+        {
+            let mut state = self.lock();
+            state.on_change = None;
+            self.canceled.store(true, Ordering::SeqCst);
+            if !state.status.is_ended() {
+                state.status = JobStatus::Canceled;
+                state.outcome = Some(Err(RunnerError::Canceled));
+            }
+        }
+        self.ended.notify_all();
+    }
 }
 
 /// Work that was handed to the runner. Look at it when the app draws; no method but [`Job::wait`]
@@ -109,9 +124,7 @@ impl<T> Job<T> {
     /// already received takes effect even if the app cancels the job. This does not call
     /// [`RunnerOptions::on_change`](crate::RunnerOptions::on_change).
     pub fn cancel(&self) {
-        self.mute();
-        self.slot.canceled.store(true, Ordering::SeqCst);
-        self.slot.change(JobStatus::Canceled, Some(Err(RunnerError::Canceled)));
+        self.slot.cancel();
     }
 
     pub(crate) fn without_cancel_on_drop(mut self) -> Self {

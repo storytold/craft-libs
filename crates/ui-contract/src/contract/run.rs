@@ -127,6 +127,9 @@ pub(crate) trait ShapeHooks<C: Component> {
     /// Where steps 6 to 16 run.
     fn host(&mut self, comp: &C, at: HostCx<'_>) -> Box<dyn Host>;
 
+    /// The component is inert in this pass, so `host` is not asked: a layer it showed before is hidden.
+    fn unhosted(&self, _comp: &C, _ctx: &Context, _id: Id) {}
+
     /// The host asked the component to close after its passes (a dismissal rule of the layer fired).
     fn dismissed(&mut self, _comp: &mut C, _cx: &mut Cx<'_, C>, _why: CloseReason) {}
 
@@ -234,6 +237,9 @@ pub(crate) trait ShapeHooks<C: Component> {
     fn pad(&self, _comp: &C, _tokens: &UiTokens) -> f32 {
         0.0
     }
+
+    /// Takes the shared looks the shape measures and draws with, right after step 2 and from the same style context.
+    fn shared_looks(&mut self, _scx: &StyleCx<'_>) {}
 
     /// What the shape adds to the content size at step 5, before padding and `min_size`. `place` is the env the parent
     /// `ui`'s children are placed under.
@@ -565,6 +571,8 @@ pub(crate) trait Erased {
     fn facts(&self) -> TypeFacts;
     fn inert(&self) -> bool;
     fn common(&self) -> &Common;
+    /// A measure outside the component's show begins in `env` ([`note_measured`](super::note_measured)).
+    fn note_measured(&mut self, env: &Env);
     /// Moves `Common` out of the component (step 1).
     fn take_common(&mut self) -> Common;
     /// The variant asked for (or the type's default in `env`, or the style's first) and the variant the type accepts
@@ -616,6 +624,7 @@ pub(crate) trait Erased {
     fn extent(&mut self, ui: &Ui, place: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2;
     fn pad(&self, tokens: &UiTokens) -> f32;
     fn host(&mut self, at: HostCx<'_>) -> Box<dyn Host>;
+    fn unhosted(&self, ctx: &Context, id: Id);
     fn record(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id);
 }
 
@@ -1100,6 +1109,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     // A host can place the pass at a rect or in a room of its own, away from the flow of the parent.
     p.p.core().flow_gap = env.flow_gap().filter(|_| matches!(host_at.unwrap_or(p.at), ShowAt::Flow));
     let shown_clip = ui.clip_rect();
+    #[cfg(feature = "suite")]
+    let drawing = crate::testing::suite::adjusted::drawn::open(ui, p.resolved.id);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
         let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
@@ -1112,6 +1123,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
         content_step(p, ui, env, &h);
         paint_over_step(p, ui, env, &h);
         report_steps(p, ui, env, &h);
+        #[cfg(feature = "suite")]
+        note_drawing(p, ui, &h, drawing);
         if let Some(installed) = installed {
             Env::restore(ui.ctx(), installed);
         }
@@ -1123,6 +1136,22 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     if let Some(ctx) = scope {
         focus::pop_scope(&ctx);
     }
+}
+
+/// Notes what the component drew, for the suite's check of adjusted looks.
+#[cfg(feature = "suite")]
+#[inline(never)]
+fn note_drawing(p: &Pass<'_, '_, '_>, ui: &Ui, h: &HostStep, drawing: Option<crate::testing::suite::adjusted::drawn::Open>) {
+    use crate::testing::suite::adjusted::drawn;
+    if drawing.is_none() {
+        return;
+    }
+    let padding = steps::padding(p.p.padding(h.rect), p.resolved.pad);
+    let (name, style, on_canvas) = (p.facts.name, p.style.as_any().type_id(), p.facts.canvas_control);
+    // A container's measure is held to its room, and the rest is its overflow.
+    let asked = p.measured.max(p.uncapped) + Vec2::new(p.p.overflow(), 0.0);
+    let ended = drawn::Ended { name, style, on_canvas, rect: h.rect, asked, padding, rtl: h.rtl };
+    drawn::close(drawing, ui, ended);
 }
 
 /// Opens the component's focus scope, outside a sizing pass. Returns the context to close it with.
@@ -1188,14 +1217,14 @@ fn held_scroll_moves(
         for index in [super::cx::THUMB, super::cx::THUMB_START, super::cx::THUMB_END] {
             match results.get(&(decl.key, Some(index))).map(|result| result.press.phase) {
                 Some(craft_behavior::PressPhase::Down { .. }) => {
-                    *slot = Some(super::cx::HeldScroll { key: decl.key, range: decl.span.visible.clone() })
+                    *slot = Some(super::cx::HeldScroll { key: decl.key, range: decl.span.visible.clone(), past: 0.0 })
                 }
                 Some(craft_behavior::PressPhase::Release { .. } | craft_behavior::PressPhase::Cancel { .. }) => ended = true,
                 _ => {}
             }
         }
     }
-    let moves = super::cx::scroll_moves(decls, results, slot.as_ref());
+    let moves = super::cx::scroll_moves(decls, results, slot.as_mut());
     if ended {
         *slot = None;
     }
@@ -1292,6 +1321,18 @@ fn register_own_wheel(e: &mut dyn ErasedPass<'_>, ui: &mut Ui, env: &Env, facts:
     steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
 }
 
+/// Records what of the component `id` is a control that takes no press now (`pointer::record_idle_control`): the
+/// component itself where it is `idle`, and each inactive one of its `parts` that takes none, such as a disabled item of
+/// a toolbar.
+fn record_idle_controls(ctx: &Context, id: Id, idle: bool, parts: &[sensing::PartDecl]) {
+    if idle {
+        crate::runtime::pointer::record_idle_control(ctx, id);
+    }
+    for part in parts.iter().filter(|part| part.inactive && !part.sense.takes_press()) {
+        crate::runtime::pointer::record_idle_control(ctx, access::sub_node_id(id, part.part_ref()));
+    }
+}
+
 /// Steps 6 to 8b: place, parts, sense and the text part. `None` when the pass stops before 8b: a sizing pass, or an
 /// inert component.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
@@ -1371,8 +1412,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();
     let enabled = resolved.enabled && !inert;
-    if !inert && !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS)) {
-        crate::runtime::pointer::record_idle_control(&ctx, id);
+    if !inert {
+        let idle = !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS));
+        record_idle_controls(&ctx, id, idle, decls);
     }
     // A control that draws only its mark senses over its own label too: indicator, gap and label are one target.
     let label = if facts.labelled_after && !inert { scope::claim(&ctx) } else { None };
@@ -1671,10 +1713,20 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
     e.content_env(&mut h.values);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if bar_rule.is_none() && e.shape() != ShapeKind::Item {
-        steps::paint_focus(ui, e.core_ref(), p.style);
+    if bar_rule.is_none() && !rings_after_content(e, p.style) {
+        steps::paint_focus(ui, env, e.core_ref(), p.style);
     }
     ui.set_clip_rect(h.inside);
+}
+
+/// Whether the focus ring goes over the content: a collection's, and that of a container's own part, which the band of
+/// its header would cover.
+fn rings_after_content(e: &dyn ErasedPass<'_>, style: &dyn StyleView) -> bool {
+    match e.shape() {
+        ShapeKind::Item => true,
+        ShapeKind::Body => steps::ringed_part(e.core_ref(), style).is_some(),
+        _ => false,
+    }
 }
 
 /// Step 14, content: a body's regions or a collection's rows.
@@ -1727,8 +1779,8 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
         let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
         steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
     }
-    if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
-        steps::paint_focus(ui, e.core_ref(), p.style);
+    if rings_after_content(e, p.style) && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+        steps::paint_focus(ui, env, e.core_ref(), p.style);
     }
     // Every member of the root's arena has joined: its widgets take their senses.
     if h.member.is_none() {
@@ -2127,9 +2179,9 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
     Room { room, in_flow, fill_body, shrink, cap, dropped }
 }
 
+// Keep locals off the recursive caller's stack at opt-level 2
 /// Step 5's extent: a sizing pass measures the shape from its content; in a real pass a body or item shape takes
 /// what its measuring run found. A body's children run here, in its measuring run.
-// Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
 #[inline(never)]
 fn extent_step(
     t: &mut dyn Erased,
@@ -2139,15 +2191,22 @@ fn extent_step(
     stage: &mut MemoryStage,
 ) -> Vec2 {
     let (ctx, facts, shape, sizing, id) = (&begun.ctx, &begun.facts, begun.shape, begun.sizing, begun.id);
+
+    // A leaf has no child extent to measure before measure_step
+    if sizing && shape == ShapeKind::Leaf {
+        return Vec2::ZERO;
+    }
+
     let env = begun.env();
-    // A body root with parts steps its press machine before its measuring run, so the body reads this pass's part
-    // presses in both runs (`BodyCx::part_press`) and its host reads them before it places the body. Step 8 finds the
-    // outcome. A member of another arena senses at step 8. A root its host shows on a layer of its own (not in flow)
-    // senses in its own arena: its steps 6 to 16 run in the layer's env, which is outside its opener's arena.
+
+    // A layer has its own arena outside its opener
     let own_arena = t.arena() || facts.text() || env.arena.is_none() || !t.in_flow();
+
+    // Both runs must read the same part presses
     if !sizing && shape == ShapeKind::Body && (facts.parts || t.declares_parts()) && own_arena {
         sensing::sense_early(ctx, id, resolved.enabled);
     }
+
     let scx = steps::style_cx(ctx, &begun.env, &begun.step1);
     if sizing || matches!(shape, ShapeKind::Body | ShapeKind::Item) {
         let measuring = Measuring { ui, at, width: None, place: &begun.place, env, scx: &scx, resolved, command: begun.step1.command.clone(), mixed };
@@ -2516,8 +2575,15 @@ fn run_passes(
     core.pointer_group = Some(env.sweep_group.unwrap_or_else(|| ui.scope_id()));
     core.faded = begun.facts.faded && !resolved.enabled;
     // 6 to 16, in the host's `Ui`, once per call of the host.
-    let mut host: Box<dyn Host> =
-        if begun.inert { Box::new(Inline) } else { t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size }) };
+    let mut host: Box<dyn Host> = if begun.inert {
+        // The host of its shape does not run, so nothing else ends the layer it showed in the pass before.
+        if !begun.sizing {
+            t.unhosted(&begun.ctx, id);
+        }
+        Box::new(Inline)
+    } else {
+        t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size })
+    };
     let mut real = false;
     t.with_cx(&mut core, &*begun.style, &mut |e| {
         real = passes(e, &mut *host, ui, (at, tip.take()), (begun, resolved, sizes));
@@ -2622,6 +2688,7 @@ pub(super) fn measure_shape(
 ) -> Vec2 {
     // The one walk of a measure: what follows reads the place from it.
     let place = Env::of(ui);
+    t.note_measured(&place);
     let facts = t.facts();
     let env = match under {
         Some(under) => super::cx::child_env(&place, under),

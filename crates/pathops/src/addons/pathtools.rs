@@ -50,6 +50,7 @@ pub use shared_edge::{
 pub use slide::{MAX_SLIDE, slide_anchor, slide_stops, slide_t_at};
 pub use tangent_circle::{Circle, MAX_TANGENT_CIRCLE_SEGMENTS, MAX_TANGENT_CIRCLES, TangentCircleError, tangent_circle_segments, tangent_circles};
 pub use tangents::{Coincide, MAX_TANGENT_SEGMENTS, Outline, OutlineError, Tangent, TangentKind, common_tangents};
+pub(crate) use trim::part;
 pub use trim::{Span, slice, span_at, spans, without_spans};
 
 pub use tangent_circle::{SegmentCircle, circles_of_radius, circles_through};

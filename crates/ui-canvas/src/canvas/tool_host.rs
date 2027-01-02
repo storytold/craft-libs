@@ -18,8 +18,9 @@
 //!    inside the canvas takes its own keys before they are routed here. Enter and Escape carry Alt and Shift
 //!    (`ToolContext::mods`). While nothing in the window has focus, the arrows, Enter and Escape are offered too, so a
 //!    tool holding a gesture or a pending edit commits and cancels before the canvas is clicked; one the tool leaves
-//!    goes on to the scopes around it. A focused field or control keeps its own Enter and Escape. A session control
-//!    shown in the canvas body (a crop frame, a transform box: `KeyUse::session`) takes these keys first.
+//!    goes on to the scopes around it. A focused field or control keeps its own Enter and Escape, and so does a modal
+//!    layer open over the canvas, a dialog that keeps the canvas usable included. A session control shown in the canvas
+//!    body (a crop frame, a transform box: `KeyUse::session`) takes these keys first.
 //! 5. The deletes and the plain keys are the app's unless the tool claims them ([`CanvasTool::claims`]). The host
 //!    reads the claims at the end of every pass, after the pointer events and keys, and holds the claimed chords from
 //!    the app's shortcuts in the next pass, while the canvas or nothing in the window has focus and no modal layer is
@@ -101,7 +102,7 @@ use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
 use crate::canvas_controls::{paint_lines, paint_measures};
 use crate::contract::ghost::ReadoutCorner;
-use crate::contract::{Component, Meta as _, Tooltip, tooltip};
+use crate::contract::{Tooltip, style_of, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
 use crate::runtime::commands::{self, CommandSet, FirePhase, FireSource};
@@ -113,7 +114,7 @@ use crate::runtime::pointer::{self, PointerFrame};
 use crate::runtime::sampler::{self, CanvasGesture};
 use crate::runtime::windows::{InjectedPointer, WindowHost};
 use crate::runtime::{cursor, drag, frame, keys, lock_keys};
-use crate::style::{DataColor, StyleCx, resolve_style};
+use crate::style::{DataColor, StyleCx};
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo;
 use craft_behavior::{
@@ -1487,7 +1488,7 @@ fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[Sn
         return;
     }
     let content = ContentPainterCx::new(ui.painter().clone(), env, env.ink);
-    let style = resolve_style(&host_style(ui, env), SmartGuides::new(&[], &[]).style_key(), ui.ctx(), <SmartGuides<'static> as Component>::style);
+    let style = style_of(&host_style(ui, env), &SmartGuides::new(&[], &[]));
     paint_lines(&content, &space, &smart, &style, color);
     paint_measures(&content, &space, measures, &style, color, &env.units());
 }
@@ -2381,10 +2382,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
     }
 
     /// The keys the canvas holds: intents routed to it while it has focus, the arrows, Enter and Escape while nothing
-    /// in the window has focus, and the chords the tool claimed at the end of the last pass. A session control in the
-    /// canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts on before this runs. The Escape
-    /// of the focused canvas reaches the tool once, through the window's intents (`with_canvas_window_intents` offers the
-    /// focused document canvas's Escape); one the tool leaves stays the canvas's, for the scopes around it.
+    /// in the window has focus and no modal layer covers the canvas, and the chords the tool claimed at the end of the
+    /// last pass. A session control in the canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts
+    /// on before this runs. The Escape of the focused canvas reaches the tool once, through the window's intents
+    /// (`with_canvas_window_intents` offers the focused document canvas's Escape); one the tool leaves stays the
+    /// canvas's, for the scopes around it.
     fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool) {
         keys::with_canvas_window_intents(ctx, rtl, |window| {
             let mut taken = self.offer(window, take_nudge);

@@ -30,8 +30,17 @@ mod linux {
     use std::path::{Path, PathBuf};
 
     use super::CACHE;
-    use crate::libs::{elf_machine, found_for, found_in, ldconfig_has, ldconfig_paths, loadable, search_dirs};
+    use crate::libs::{elf_machine, found_for, found_in, ldconfig_has, ldconfig_paths, loadable, search_dirs, system_dirs};
     use crate::temp::TempDir;
+
+    /// What [`elf_machine`] gives for this build. When it does not list the processor, this prints that the test is skipped.
+    fn listed_machine() -> Option<(u16, u8)> {
+        let machine = elf_machine();
+        if machine.is_none() {
+            eprintln!("SKIPPED: `elf_machine` does not list {}", std::env::consts::ARCH);
+        }
+        machine
+    }
 
     fn cache_tag() -> &'static str {
         if cfg!(all(target_arch = "x86_64", target_pointer_width = "32")) {
@@ -113,7 +122,7 @@ mod linux {
 
     #[test]
     fn cache_paths_keep_non_utf8_bytes() {
-        let Some((machine, class)) = elf_machine() else { return };
+        let Some((machine, class)) = listed_machine() else { return };
         let dir = TempDir::new("craft-libs-bytes").unwrap();
         let folder = dir.path().join(OsStr::from_bytes(b"lib\xff"));
         std::fs::create_dir_all(&folder).unwrap();
@@ -184,10 +193,21 @@ mod linux {
     }
 
     #[test]
+    fn a_build_with_32_bit_pointers_on_x86_64_searches_the_x32_folders() {
+        let paths = |dirs: [&str; 7]| dirs.map(PathBuf::from).to_vec();
+        let x32 = paths(["/app/lib", "/usr/lib/x86_64-linux-gnux32", "/lib/x86_64-linux-gnux32", "/usr/libx32", "/libx32", "/usr/lib", "/lib"]);
+        assert_eq!(system_dirs("x86_64", 32), x32);
+        let x64 = paths(["/app/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64", "/usr/lib", "/lib"]);
+        assert_eq!(system_dirs("x86_64", 64), x64);
+        assert_eq!(system_dirs("mips", 32), ["/app/lib", "/usr/lib", "/lib"].map(PathBuf::from));
+        assert_eq!(system_dirs("powerpc64", 64), ["/app/lib", "/usr/lib64", "/lib64", "/usr/lib", "/lib"].map(PathBuf::from));
+    }
+
+    #[test]
     fn multiarch_folders_match_the_target() {
         let dirs = search_dirs(None, None);
         for (triplet, matches_target) in [
-            ("x86_64-linux-gnu", cfg!(target_arch = "x86_64")),
+            ("x86_64-linux-gnu", cfg!(all(target_arch = "x86_64", target_pointer_width = "64"))),
             ("aarch64-linux-gnu", cfg!(target_arch = "aarch64")),
             ("i386-linux-gnu", cfg!(target_arch = "x86")),
             ("arm-linux-gnueabihf", cfg!(target_arch = "arm")),
@@ -201,7 +221,7 @@ mod linux {
 
     #[test]
     fn hardware_capability_cache_entries_require_a_plain_entry() {
-        let Some((machine, class)) = elf_machine() else { return };
+        let Some((machine, class)) = listed_machine() else { return };
         let dir = TempDir::new("craft-libs-hwcaps").unwrap();
         let optimized = dir.path().join("glibc-hwcaps/x86-64-v3/libfound.so.1");
         std::fs::create_dir_all(optimized.parent().unwrap()).unwrap();
@@ -250,7 +270,7 @@ mod linux {
 
     #[test]
     fn a_library_counts_when_the_cache_lists_it_or_a_folder_holds_it() {
-        let Some((machine, class)) = elf_machine() else { return };
+        let Some((machine, class)) = listed_machine() else { return };
         let dir = TempDir::new("craft-libs-found").unwrap();
         let lib = dir.path().join("libfound.so.1");
         std::fs::write(&lib, elf(class, machine)).unwrap();

@@ -1839,7 +1839,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                 return;
             }
             scan.scopes.push(HashMap::new());
-            scan.bind_pattern(&e.pat);
+            scan.bind_pattern(&e.pat, Some(&Value::other()));
             scan.visit_block(&e.body);
             scan.scopes.pop();
         });
@@ -2095,7 +2095,8 @@ impl Scan<'_> {
     }
 
     /// Declares the locals of a `let` or of a parameter. `value` is `None` when the check does not track it.
-    /// Reads through tuples and slices; the names of other patterns keep what an outer local holds.
+    /// Reads through tuples, slices, `Some(..)` and `Ok(..)`; the names of other patterns are not tracked. A local with
+    /// the type of an instant whose value holds no reading is not tracked, as a parameter of that type is not.
     fn bind_let(&mut self, pat: &Pat, value: Option<Value>) {
         let (elems, slice) = match pat {
             Pat::Ident(p) => {
@@ -2107,12 +2108,20 @@ impl Scan<'_> {
                 }
                 return;
             }
-            Pat::Type(p) => return self.bind_let(&p.pat, value),
+            Pat::Type(p) => {
+                let value = value.filter(|value| value.clock != Clocks::OTHER || !is_instant(&p.ty));
+                return self.bind_let(&p.pat, value);
+            }
             Pat::Paren(p) => return self.bind_let(&p.pat, value),
             Pat::Reference(p) => return self.bind_let(&p.pat, value),
+            // The name gets what `unwrap()` would give.
+            Pat::TupleStruct(p) if p.elems.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
+                let held = value.map(|value| value.unwrapped()).filter(Value::tracked);
+                return self.bind_let(&p.elems[0], held);
+            }
             Pat::Tuple(p) => (&p.elems, false),
             Pat::Slice(p) => (&p.elems, true),
-            _ => return,
+            _ => return self.bind_pattern(pat, None),
         };
         let rest = elems.iter().position(is_rest);
         for (i, elem) in elems.iter().enumerate() {
@@ -2121,18 +2130,19 @@ impl Scan<'_> {
         }
     }
 
-    fn bind_pattern(&mut self, pattern: &Pat) {
-        struct Bindings<'a>(&'a mut Scope);
+    /// Declares every name of `pattern` with `value`, which is `None` when the check does not track it.
+    fn bind_pattern(&mut self, pattern: &Pat, value: Option<&Value>) {
+        struct Bindings<'a>(&'a mut Scope, Option<&'a Value>);
         impl<'ast> Visit<'ast> for Bindings<'_> {
             fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.0.insert(pat.ident.to_string(), Some(Value::other()));
+                self.0.insert(pat.ident.to_string(), self.1.cloned());
                 visit::visit_pat_ident(self, pat);
             }
 
             fn visit_expr(&mut self, _: &'ast Expr) {}
         }
         if let Some(scope) = self.scopes.last_mut() {
-            Bindings(scope).visit_pat(pattern);
+            Bindings(scope, value).visit_pat(pattern);
         }
     }
 
@@ -2183,7 +2193,7 @@ impl Scan<'_> {
                 let failed = (self.live && constant_bool(expr) != Some(true)).then(|| self.scopes.clone());
                 self.live &= constant_bool(expr) != Some(false);
                 if let Expr::Let(e) = expr {
-                    self.bind_pattern(&e.pat);
+                    self.bind_pattern(&e.pat, Some(&Value::other()));
                 }
                 failed
             }
@@ -2300,7 +2310,7 @@ impl Scan<'_> {
             self.scopes = before;
             self.live = true;
             self.scopes.push(HashMap::new());
-            self.bind_pattern(&arm.pat);
+            self.bind_pattern(&arm.pat, Some(&Value::other()));
             if let Some((_, guard)) = &arm.guard
                 && let Some(mut failed) = self.visit_condition(guard)
             {
@@ -2755,6 +2765,11 @@ fn is_rest(pat: &Pat) -> bool {
         Pat::Ident(p) => p.subpat.as_ref().is_some_and(|(_, pat)| is_rest(pat)),
         _ => false,
     }
+}
+
+/// Whether `ty` is an instant of a clock, by its name.
+fn is_instant(ty: &Type) -> bool {
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|last| last.ident == "Instant" || last.ident == "SystemTime"))
 }
 
 /// Whether a function with this return type can return a time: an instant, a duration or a number, also inside a

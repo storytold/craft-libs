@@ -8,8 +8,9 @@ use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
     TextureStoreOptions,
 };
-use craft_ui::testing::{Frames, hold_job_wakes, trial, wake_after_cleanup};
-use egui::{Color32, ColorImage, Context};
+use craft_ui::testing::{Fixture, Frames, hold_job_wakes, trial, wake_after_cleanup};
+use egui::epaint::ClippedShape;
+use egui::{Color32, ColorImage, Context, FullOutput, TextureId};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,6 +44,63 @@ fn frame(frames: &mut Frames, run: impl FnOnce()) {
             run();
         }
     });
+}
+
+/// Recorded paint as a renderer gets it: whether it has the image of the font texture, and the shapes.
+fn rendered(paint: Option<FullOutput>) -> (bool, Vec<ClippedShape>) {
+    let mut paint = paint.expect("the frames record their paint");
+    let font = paint.textures_delta.set.contains_key(&TextureId::default());
+    paint.textures_delta.clear();
+    (font, paint.shapes)
+}
+
+/// A frame whose shapes a test reads stays recorded with the textures it needs, as one that nobody reads.
+#[trial]
+fn reading_the_shapes_of_a_frame_keeps_the_recorded_paint() {
+    let recorded = || {
+        let mut fixture = Fixture::new(|ui| {
+            ui.label("Recorded");
+        });
+        fixture.record_paint().frame(Vec::new());
+        fixture
+    };
+    let wanted = rendered(recorded().frame(Vec::new()).take_paint());
+    assert!(wanted.0 && !wanted.1.is_empty(), "the frames paint a text with the font texture");
+    type Read = (&'static str, fn(&mut Fixture) -> usize);
+    let reads: [Read; 3] = [
+        ("frame_shapes", |fixture| fixture.frame_shapes().len()),
+        ("frame_shapes_with", |fixture| fixture.frame_shapes_with(Vec::new()).len()),
+        ("frame_clipped_shapes", |fixture| fixture.frame_clipped_shapes().len()),
+    ];
+    for (name, read) in reads {
+        let mut fixture = recorded();
+        assert!(read(&mut fixture) > 0, "{name}");
+        assert!(rendered(fixture.take_paint()) == wanted, "{name} keeps the paint");
+    }
+
+    let mut frames = Frames::new();
+    let dot = egui::Shape::circle_filled(egui::pos2(20.0, 20.0), 5.0, egui::Color32::RED);
+    frames.record_paint();
+    frames.frame(Vec::new(), |ui| {
+        ui.label("Recorded");
+    });
+    let read = frames.frame_shapes(|ui| {
+        ui.painter().add(dot.clone());
+    });
+    assert!(read.contains(&dot));
+    let (font, shapes) = rendered(frames.take_paint());
+    assert!(font, "Frames::frame_shapes keeps the textures of the frame before");
+    assert!(shapes.iter().any(|clipped| clipped.shape == dot), "Frames::frame_shapes records its frame");
+}
+
+/// Reading the shapes of a frame does not start a recording.
+#[trial]
+fn reading_the_shapes_of_a_frame_records_nothing_for_later() {
+    let mut fixture = Fixture::new(|ui| {
+        ui.label("Not recorded");
+    });
+    assert!(!fixture.frame_clipped_shapes().is_empty());
+    assert!(fixture.frame(Vec::new()).take_paint().is_none());
 }
 
 /// A page whose picture fails is not made again on every frame that shows it: the store keeps the failure for the
@@ -1272,4 +1330,119 @@ fn retiring_unread_results_allows_the_same_key_and_revision_to_be_requested_agai
     });
     jobs.run_all();
     assert_eq!(runs.load(Ordering::Relaxed), 2);
+}
+
+/// Rounding the cell is independent of the fit: `Fill` defaults to rounded bounds like every
+/// other fit, and only `exact_bounds` keeps a fractional rect. The detail path relies on that
+/// opt-out to stay on its base picture's mapping without changing any other thumbnail caller.
+#[trial]
+fn exact_bounds_keeps_a_fractional_fill_while_default_fits_round() {
+    use craft_behavior::PixelSize;
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::primitives::textures::{CachedTexture, ThumbFit, ThumbPaint};
+    use craft_ui::runtime::env::{Env, with_env};
+    use egui::emath::GuiRounding as _;
+    use egui::{Rect, Shape, TextureId, pos2};
+
+    let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
+    let ppp = 2.0;
+    let drawn = |fit: ThumbFit, exact: bool| {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(ppp);
+        let shapes = frames.frame_shapes(|ui| {
+            with_env(
+                ui,
+                |_| {},
+                |ui| {
+                    let env = Env::of(ui);
+                    let cx = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                    let thumbs = Thumbnails::<u32>::in_context(ui.ctx(), "exact-bounds", ThumbnailOptions::new());
+                    let state = TextureState::Ready(CachedTexture::unpacked(TextureId::User(9001), PixelSize::new(100, 50)));
+                    let paint = ThumbPaint::default().fit(fit).exact_bounds(exact).checker(false);
+                    assert!(thumbs.paint(&cx, rect, &state, &paint));
+                },
+            );
+        });
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) if mesh.texture_id == TextureId::User(9001) => {
+                    Some(mesh.vertices.iter().fold(Rect::NOTHING, |bounds, v| bounds.union(Rect::from_pos(v.pos))))
+                }
+                _ => None,
+            })
+            .expect("the picture is painted")
+    };
+    let rounded = rect.round_to_pixels(ppp);
+    let near = |a: Rect, b: Rect| a.min.distance(b.min) < 0.01 && a.max.distance(b.max) < 0.01;
+    assert!(near(drawn(ThumbFit::Fill, false), rounded), "default Fill rounds its bounds");
+    assert!(near(drawn(ThumbFit::Cover, false), rounded), "Cover rounds its bounds");
+    assert!(near(drawn(ThumbFit::Contain, false), rounded), "Contain rounds its bounds");
+    assert!(near(drawn(ThumbFit::Fill, true), rect), "exact_bounds keeps the fractional Fill rect");
+    assert!(near(drawn(ThumbFit::Contain, true), rect), "exact_bounds keeps the fractional Contain rect");
+}
+
+/// `paper_overscan` grows an unpacked picture's quad and uv together, a device pixel a side, so the mapping inside the
+/// rect is unchanged. A packed picture grows its quad only: its uv stays in its atlas cell, also for the cell at the
+/// page's origin.
+#[trial]
+fn paper_overscan_grows_the_uv_of_an_unpacked_picture_only() {
+    use craft_behavior::PixelSize;
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::primitives::textures::{CachedTexture, ThumbFit, ThumbPaint};
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::style::DataColor;
+    use egui::{Rect, Shape, TextureId, pos2};
+
+    let id = TextureId::User(9002);
+    // Whole device pixels at 2x, so pixel rounding moves nothing.
+    let rect = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 70.0));
+    let ppp = 2.0;
+    // The painted quad and the uv it samples.
+    let drawn = |texture: CachedTexture, overscan: bool| {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(ppp);
+        let shapes = frames.frame_shapes(|ui| {
+            with_env(
+                ui,
+                |_| {},
+                |ui| {
+                    let env = Env::of(ui);
+                    let cx = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                    let thumbs = Thumbnails::<u32>::in_context(ui.ctx(), "overscan", ThumbnailOptions::new());
+                    let paint = ThumbPaint::default().fit(ThumbFit::Fill).paper(DataColor::new(Color32::WHITE)).paper_overscan(overscan);
+                    assert!(thumbs.paint(&cx, rect, &TextureState::Ready(texture), &paint));
+                },
+            );
+        });
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) if mesh.texture_id == id => Some(
+                    mesh.vertices
+                        .iter()
+                        .fold((Rect::NOTHING, Rect::NOTHING), |(quad, uv), v| (quad.union(Rect::from_pos(v.pos)), uv.union(Rect::from_pos(v.uv)))),
+                ),
+                _ => None,
+            })
+            .expect("the picture is painted")
+    };
+    let near = |a: Rect, b: Rect| a.min.distance(b.min) < 0.0001 && a.max.distance(b.max) < 0.0001;
+    let unpacked = CachedTexture::unpacked(id, PixelSize::new(100, 50));
+    let grown = rect.expand(1.0 / ppp);
+
+    let (quad, uv) = drawn(unpacked, false);
+    assert!(near(quad, rect) && near(uv, unpacked.uv()), "no overscan: {quad:?} {uv:?}");
+
+    // Half a point of growth on a 100 x 50 point rect is 0.005 and 0.01 of the picture.
+    let (quad, uv) = drawn(unpacked, true);
+    assert!(near(quad, grown) && near(uv, Rect::from_min_max(pos2(-0.005, -0.01), pos2(1.005, 1.01))), "unpacked: {quad:?} {uv:?}");
+
+    for origin in [[0, 0], [64, 32]] {
+        let mut packed = unpacked;
+        packed.page = PixelSize::new(256, 256);
+        packed.origin = origin;
+        let (quad, uv) = drawn(packed, true);
+        assert!(near(quad, grown) && near(uv, packed.uv()), "packed at {origin:?}: {quad:?} {uv:?}");
+    }
 }

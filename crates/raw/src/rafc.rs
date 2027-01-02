@@ -893,13 +893,20 @@ mod differential {
     /// decoded sensor samples are compared with the hash recorded from the decoder before the optimisation.
     #[test]
     fn optional_cc0_samples_decode_as_recorded() {
-        let Some(directory) = std::env::var_os("LIGHTCRAFT_RAF_CORPUS") else { return };
+        let Some(directory) = std::env::var_os("LIGHTCRAFT_RAF_CORPUS") else {
+            eprintln!("SKIPPED: set LIGHTCRAFT_RAF_CORPUS to the folder of the files in docs/raf-corpus.sha256");
+            return;
+        };
         let list = include_str!("../docs/raf-corpus.sha256");
+        let mut checked = 0;
         for line in list.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
             let mut columns = line.split_whitespace();
             let (Some(digest), Some(path)) = (columns.next(), columns.next()) else { panic!("bad corpus row {line:?}") };
             let name = path.rsplit('/').next().unwrap();
-            let Ok(bytes) = std::fs::read(std::path::Path::new(&directory).join(name)) else { continue };
+            let Ok(bytes) = std::fs::read(std::path::Path::new(&directory).join(name)) else {
+                eprintln!("skipped {name}: not in LIGHTCRAFT_RAF_CORPUS");
+                continue;
+            };
             let sha = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
             assert_eq!(sha, digest, "{name}: not the published file");
             let Some(&(_, expected)) = RECORDED.iter().find(|(n, _)| *n == name) else { panic!("{name}: no recorded hash") };
@@ -907,7 +914,9 @@ mod differential {
             let crate::RawData::U16(data) = &image.data else { panic!("{name}: not 16-bit samples") };
             let hash = data.iter().flat_map(|v| v.to_le_bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
             assert_eq!(hash, expected, "{name}");
+            checked += 1;
         }
+        assert!(checked > 0, "LIGHTCRAFT_RAF_CORPUS holds none of the listed files");
     }
 
     /// FNV-1a over the little-endian decoded samples, recorded from `upstream/main` before the change.
