@@ -86,9 +86,10 @@ fn inserts_across(nav: NavShape) -> bool {
     !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. })
 }
 
-/// Resolves a row drop's geometry independently of the collection and its key type.
+/// Resolves a row drop's geometry independently of the collection and its key type. `across`: the items stand side by
+/// side.
 fn drop_spot(
-    layout: &dyn ItemLayout,
+    (layout, across): (&dyn ItemLayout, bool),
     outline: &dyn craft_behavior::NavOutline,
     section_stop: &dyn Fn(usize) -> bool,
     xf: Option<crate::runtime::egui::areas::LayerMap>,
@@ -99,7 +100,6 @@ fn drop_spot(
     let to_screen = |point: Pos2| xf.map_or(point, |map| map.to_screen(point));
     let nav = layout.nav();
     let hit = layout.drop_hit(logical_point(layout, rect, rtl, at), offset);
-    let across = inserts_across(nav);
     // With no item under the pointer, a point after the last item in reading order is over the last item. Across a
     // row-wise layout that is beyond the last item's end edge on its row, or below its row.
     let past = hit.is_none() && {
@@ -808,6 +808,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         rect.contains(at).then_some(Spot { over: 0, insert: 0, parent: None, mark: DropMark::Into(self.on_screen_rect(rect)) })
     }
 
+    /// Whether a drop lands before or after an item along x. One row that the collection scrolls along keeps that with a
+    /// single item in it, whose layout has the shape of a column.
+    fn across(&self, layout: &C::ItemLayout) -> bool {
+        self.along_row || inserts_across(layout.nav())
+    }
+
     /// Where a drop at `at` (the collection's layer space) lands, `None` outside the rows. `groups` is set for a tree
     /// whose reorder rule lets items land inside groups.
     fn spot(&self, layout: &C::ItemLayout, rect: Rect, offset: ScrollPos, rtl: bool, groups: Option<TreeDrop>, at: Pos2) -> Option<Spot> {
@@ -815,7 +821,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return None;
         }
         let outline = Outline::new(&*self.source);
-        drop_spot(layout, &outline, &|at| self.source.section_stop(at), self.xf, (rect, offset, rtl), groups, at)
+        drop_spot((layout, self.across(layout)), &outline, &|at| self.source.section_stop(at), self.xf, (rect, offset, rtl), groups, at)
     }
 
     /// The nearest gap between row `grabbed` and its siblings.
@@ -878,7 +884,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && comp.drops().iter().any(|kind| matches!(kind.place(), DropPlace::Onto) && kind.payload() == std::any::TypeId::of::<ListDrag<C::Key>>())
         {
             let row = self.screen(layout, rect, spot.over, offset, rtl);
-            let (axis, point) = if inserts_across(layout.nav()) { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
+            let (axis, point) = if self.across(layout) { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
             if row.contains(at) && axis.shrink(axis.span() * reorder::GROUP_EDGE).contains(point) {
                 return None;
             }

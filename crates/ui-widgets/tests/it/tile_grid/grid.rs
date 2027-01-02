@@ -1647,3 +1647,68 @@ fn a_reveal_along_one_row_asks_for_the_pass_that_places_its_bar() {
     assert!(fixture.by_label("Tile 500").is_some(), "the tile is revealed in the pass that asks for it");
     assert!(fixture.ctx().has_requested_repaint(), "and the bar's part follows in the next");
 }
+
+/// The space after a card of one row belongs to that card for a drop, also when it is wider than the card, and at any
+/// scroll position. A plain hit has none there.
+#[craft_ui::testing::trial]
+fn the_space_after_a_card_of_one_row_is_that_cards_whatever_its_width() {
+    use craft_behavior::{ItemLayout as _, ScrollPos};
+    use craft_ui::tile_grid::GridLayout;
+    let keys: Vec<usize> = (0..4).collect();
+    let source = keyed(&keys, |key| *key);
+    for (gap, inset) in [(20.0, 0.0), (20.0, 6.0), (4.0, 0.0), (0.0, 3.0)] {
+        let layout = GridLayout::row(&source, inset, Vec2::new(10.0, 10.0), gap);
+        for scrolled in [0.0, 7.0, 31.0] {
+            let offset = ScrollPos { x: scrolled, y: 0.0 };
+            for tenth in 0..1400 {
+                let content = tenth as f32 / 10.0 + 0.05;
+                let point = egui::pos2(content - scrolled as f32, inset + 5.0);
+                let along = content - inset;
+                let (card, into) = ((along / (10.0 + gap)).floor(), along.rem_euclid(10.0 + gap));
+                let expected = (0.0..4.0).contains(&card).then_some(card as usize);
+                let case = format!("{content} of a row with gap {gap}, inset {inset}, scrolled {scrolled}");
+                assert_eq!(layout.drop_hit(point, offset), expected, "{case}");
+                assert_eq!(layout.hit(point, offset), expected.filter(|_| into < 10.0), "{case}");
+            }
+            assert_eq!(layout.drop_hit(egui::pos2(inset + 15.0 - scrolled as f32, inset + 11.0), offset), None, "below the row");
+        }
+    }
+}
+
+/// A drop between the tiles of one row lands before or after a tile by the half of its width the pointer is over, with a
+/// single tile in the row too. A wrapped grid one tile wide goes by the height.
+#[craft_ui::testing::trial]
+fn a_drop_beside_the_only_tile_of_one_row_goes_by_its_width() {
+    use craft_ui::contract::{DropAt, DropKind, DropPlace, OsFiles, PendingDrop};
+    for (one_row, count) in [(true, 1), (true, 2), (false, 1)] {
+        for (right, lower) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (pending, tile) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(Rect::NOTHING)));
+            let (held, shown) = (pending.clone(), tile.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let keys: Vec<usize> = (0..count).collect();
+                let source = keyed(&keys, |key| *key);
+                let between = DropKind::new(DropPlace::Between, |_: &OsFiles, _: &DropAt<usize>| true);
+                let grid = TileGrid::new("Strip").one_row(one_row).takes_drop(between);
+                let out = grid.show_items(ui, &source, &mut |key, icx| {
+                    if *key == 0 {
+                        shown.set(icx.rect);
+                    }
+                    Tile::new(format!("Tile {key}"))
+                });
+                *held.borrow_mut() = out.response.pending_drop;
+            });
+            // The wrapped grid has room for one column.
+            fixture.room(Vec2::new(if one_row { 600.0 } else { 150.0 }, 300.0)).settle();
+            let quarter = tile.get().size() / 4.0;
+            let by = Vec2::new(if right { quarter.x } else { -quarter.x }, if lower { quarter.y } else { -quarter.y });
+            fixture.hover_files(&["page.pdf"]);
+            fixture.frame(vec![pointer::moved(tile.get().center() + by)]).idle(2);
+            let insert = match &*pending.borrow() {
+                Some(PendingDrop::Drop(DropAt::Gap { insert, .. })) => Some(*insert),
+                _ => None,
+            };
+            let after = if one_row { right } else { lower };
+            assert_eq!(insert, Some(usize::from(after)), "one row: {one_row}, {count} tiles, right: {right}, lower: {lower}");
+        }
+    }
+}
