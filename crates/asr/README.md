@@ -61,10 +61,13 @@ recognizer.finish()?;
   never shipped. Capture devices and worker threads stay with the app. It needs only
   `candle-core` and `candle-nn`: see [One Whisper engine](#one-whisper-engine).
 - `download`: the HTTPS transport for model files.
+- `capture`: `Capture` opens the default or named microphone through cpal, converts its samples
+  to bounded interleaved audio and reports terminal stream errors; native targets only. The
+  recognizer stays independent of the device.
 
 `transcribe` builds without `candle`; only `transcribe::whisper` needs it, and
 `transcribe::available()` says whether this build can transcribe. wasm builds use neither
-feature.
+feature and have no `capture` module.
 
 ## One Whisper engine
 
