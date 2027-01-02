@@ -431,6 +431,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
   window lands on.
 
+### craft-ui: groups of a dock column stay within the most height of their panels
+
+- A group of a dock column or a floating window grows no taller than the most height of its panels (`PanelSpec::limits`)
+  while another open group can take the room. Groups that were never resized used to get even shares, so two groups with
+  most heights of 100 and 400 got 250 each in a window 500 high. When every open group is at its most height, the last
+  one still fills the column.
+- The divider between two groups stops where a group is at its most height. A height saved over the most height counts as
+  that height. Columns whose panels set no most height are laid out as before.
+- `GroupSize::most` is new: the most height of a group in `group_heights`, or `None` for no limit.
+- `DockColumn::view_height` is new: the height of the view a column with `saved_height_floors` scrolls in. A divider then
+  stops where it stays at the release.
+
 ### craft-ui: windows stay within the monitor they are on, also at an interface zoom
 
 - A floating OS window of a `DockArea` that its content sizes (`PanelSpec::float_fits_content`, or a toolbar with steps)

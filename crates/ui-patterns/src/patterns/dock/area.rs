@@ -5261,6 +5261,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let shown = DockColumn::new(name.clone(), dock, column, &spec)
                     .id(column_id)
                     .saved_height_floors(scrolling)
+                    .view_height(cell.height())
                     .source_key(&source_key)
                     .source_hint(&source_hint)
                     .edge(edge)

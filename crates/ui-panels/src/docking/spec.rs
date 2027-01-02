@@ -279,7 +279,10 @@ pub struct PanelSpec {
     /// Body size limits. The heights are those of the room under the group's tab strip: the panel's own
     /// [`strip`](Self::strip) and [`footer`](Self::footer) are inside them, and the tab strip and a floating window's
     /// title row come on top. A docked group, a floating window and a flyout are no lower than that where the room around
-    /// them allows it. A tool rail alone in a compact floating window whose title band is its grip takes its measured
+    /// them allows it. The most height of a group of a dock column or a floating window is the tallest maximum of its
+    /// panels; a group with a panel that has no maximum has none, whichever tab is active. Only the last open group grows
+    /// past its most height: where every open group of the column is at its own, and during a drag of a divider in a
+    /// column that scrolls. A tool rail alone in a compact floating window whose title band is its grip takes its measured
     /// height, even below the panel's least height.
     pub limits: SizeLimits,
     /// Padding around a dock group's panel body. Defaults to [`Pad::Regular`]. Document and

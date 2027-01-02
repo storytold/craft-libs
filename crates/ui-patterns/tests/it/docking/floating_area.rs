@@ -44,8 +44,11 @@ const THIN: usize = 11;
 /// Panels laid out in steps of 100 points: one in the dock's group, and one the host shows in its own view.
 const STEPPED: usize = 12;
 const HOSTED: usize = 13;
+/// A panel with a higher most height than `CAPPED`.
+const ROOMY: usize = 14;
 const TALL_LEAST: f32 = 100.0;
 const CAPPED_MOST: f32 = 120.0;
+const ROOMY_MOST: f32 = 240.0;
 const THIN_CONTENT: Vec2 = Vec2::new(200.0, 1.0);
 const WIDE_LINE: &str = "A row of controls laid out once, wider than its rect";
 const NARROW_LINE: &str = "One";
@@ -68,6 +71,7 @@ impl PanelSpecs<usize> for FloatingSpecs {
             WIDE | NARROW => spec.float_fits_content(),
             TALL => spec.limits(SizeLimits::at_least(Vec2::new(0.0, TALL_LEAST))).body_pad(Pad::None),
             CAPPED => spec.limits(SizeLimits::at_most(Vec2::new(SizeLimits::BOUND, CAPPED_MOST))).body_pad(Pad::None),
+            ROOMY => spec.limits(SizeLimits::at_most(Vec2::new(SizeLimits::BOUND, ROOMY_MOST))).body_pad(Pad::None),
             THIN => spec.float_fits_content().body_pad(Pad::None),
             STEPPED | HOSTED => spec.grid(DockGrid::new(100.0, 100.0, 4)).body_pad(Pad::None),
             _ => spec,
@@ -374,14 +378,18 @@ fn a_low_window_at_the_foot_of_its_area_opens_whole_inside_it() {
 
 /// The most height of a floating window holds every group of its column as its least height does: a drag of its bottom
 /// edge stops where the panel with a most height shows all of it, also under a minimized group whose panel has none. An
-/// open group whose panel has no most height takes the window's away.
+/// open group whose panel has no most height takes the window's away, and takes the room the other group leaves at its
+/// own most height.
 #[trial]
 fn a_floating_window_at_its_most_height_shows_the_whole_most_body_of_its_panel() {
     type MostOf = fn(&DockSizes) -> Option<f32>;
-    let cases: [(&str, Vec<Group<usize>>, MostOf); 3] = [
+    let cases: [(&str, Vec<Group<usize>>, MostOf); 4] = [
         ("one panel", vec![group_with(&[CAPPED], |_| {})], |sizes| Some(sizes.open_strip() + CAPPED_MOST)),
         ("under a minimized group", vec![group_with(&[WINDOW], |group| group.minimized = true), group_with(&[CAPPED], |_| {})], |sizes| {
             Some(sizes.strip + sizes.open_strip() + CAPPED_MOST)
+        }),
+        ("over a group with a higher one", vec![group_with(&[CAPPED], |_| {}), group_with(&[ROOMY], |_| {})], |sizes| {
+            Some(2.0 * sizes.open_strip() + CAPPED_MOST + ROOMY_MOST)
         }),
         ("over an open group without a most height", vec![group_with(&[CAPPED], |_| {}), group_with(&[WINDOW], |_| {})], |_| None),
     ];
@@ -393,10 +401,8 @@ fn a_floating_window_at_its_most_height_shows_the_whole_most_body_of_its_panel()
         bed.drag_bottom(LOW_AT.min, 500.0);
         let (window, body, height) = (bed.window(LOW_AT.min), bed.body(CAPPED), most.unwrap_or(grown));
         assert!((window.height() - height).abs() <= SLACK, "{name}: the window grows to {height}: {window:?}");
-        if most.is_some() {
-            assert!((body.height() - CAPPED_MOST).abs() <= SLACK, "{name}: the body has its most height: {body:?} in {window:?}");
-            assert!(window.expand(SLACK).contains_rect(body), "{name}: the whole body shows: {body:?} in {window:?}");
-        }
+        assert!((body.height() - CAPPED_MOST).abs() <= SLACK, "{name}: the body has its most height: {body:?} in {window:?}");
+        assert!(window.expand(SLACK).contains_rect(body), "{name}: the whole body shows: {body:?} in {window:?}");
     }
 }
 

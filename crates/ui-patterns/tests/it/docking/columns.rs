@@ -61,6 +61,71 @@ fn only_the_last_open_group_fills_the_column() {
     assert_eq!(sum(&heights), ROOM, "the column is filled");
 }
 
+/// A group stays within its most height while another open group can take the room: the groups that share the room split
+/// what it leaves, then the groups at their default height grow, then those with a saved height. Where every open group
+/// is at its most height the last one fills the column. A most height under the minimum counts as the minimum, and one
+/// that is not a number as none.
+#[trial]
+fn a_group_stays_within_its_most_height_while_another_can_take_the_room() {
+    let capped = |most: f32| {
+        let mut group = open(MIN);
+        group.most = Some(most);
+        group
+    };
+    let saved = |height: f32, mut group: GroupSize| {
+        group.saved = Some(height);
+        group
+    };
+    let asks = |heights: DockHeights, mut group: GroupSize| {
+        group.content = Some(heights);
+        group
+    };
+    let mut minimized = capped(100.0);
+    minimized.minimized = true;
+    let roomy = DockHeights::new(250.0).compact(100.0);
+    let cases: [(&str, Vec<GroupSize>, f32, Vec<f32>); 19] = [
+        ("alone", vec![capped(100.0)], ROOM, vec![ROOM]),
+        ("a default height that is not a number", vec![asks(DockHeights::new(f32::NAN), open(MIN)), open(MIN)], ROOM, vec![MIN, ROOM - MIN]),
+        (
+            "the nearest of two saved heights grows",
+            vec![saved(110.0, open(MIN)), saved(110.0, open(MIN)), capped(100.0)],
+            ROOM,
+            vec![110.0, 190.0, 100.0],
+        ),
+        ("less room than the minimums", vec![capped(100.0), capped(400.0)], 80.0, vec![MIN, MIN]),
+        (
+            "the nearest of two default heights grows",
+            vec![asks(DockHeights::new(110.0), open(MIN)), asks(DockHeights::new(110.0), open(MIN)), capped(100.0)],
+            ROOM,
+            vec![110.0, 190.0, 100.0],
+        ),
+        ("both at their most heights", vec![capped(100.0), capped(400.0)], 500.0, vec![100.0, 400.0]),
+        ("the lower one is last", vec![capped(400.0), capped(100.0)], 500.0, vec![400.0, 100.0]),
+        ("less room", vec![capped(100.0), capped(400.0)], ROOM, vec![100.0, 300.0]),
+        ("an even share under both", vec![capped(100.0), capped(400.0)], 150.0, vec![75.0, 75.0]),
+        ("more room than both take", vec![capped(100.0), capped(100.0)], ROOM, vec![100.0, 300.0]),
+        ("beside a tall minimum", vec![capped(100.0), open(300.0), open(MIN)], 520.0, vec![100.0, 300.0, 120.0]),
+        ("a default height grows", vec![asks(DockHeights::new(150.0), open(MIN)), capped(100.0)], ROOM, vec![300.0, 100.0]),
+        (
+            "a default height grows before a saved one",
+            vec![asks(DockHeights::new(110.0), capped(120.0)), saved(80.0, open(MIN)), capped(100.0)],
+            ROOM,
+            vec![120.0, 180.0, 100.0],
+        ),
+        ("a saved height over the most height", vec![saved(300.0, capped(100.0)), open(MIN)], ROOM, vec![100.0, 300.0]),
+        ("a default height over the most height", vec![asks(roomy, capped(150.0)), open(MIN)], ROOM, vec![150.0, 250.0]),
+        ("a fill height over the most height", vec![asks(roomy, open(MIN)), asks(roomy.fill(200.0), capped(120.0))], ROOM, vec![280.0, 120.0]),
+        ("a most height under the minimum", vec![capped(10.0), open(MIN)], ROOM, vec![MIN, ROOM - MIN]),
+        ("a most height that is not a number", vec![capped(f32::NAN), open(MIN)], ROOM, vec![200.0, 200.0]),
+        ("under a minimized group", vec![minimized, capped(100.0), open(MIN)], ROOM, vec![STRIP, 100.0, 280.0]),
+    ];
+    for (name, groups, room, expected) in cases {
+        let heights = group_heights(&groups, STRIP, room);
+        let near = heights.len() == expected.len() && heights.iter().zip(&expected).all(|(got, height)| (got - height).abs() < 0.01);
+        assert!(near, "{name}: the heights are {expected:?}: {heights:?}");
+    }
+}
+
 /// Canvas 1 beside an end dock: column A holds panel 2 (200 to 400 wide), column B panel 3 (at least 150), and
 /// column C, iconic, panel 4.
 fn end_dock_layout() -> Layout<u32> {
