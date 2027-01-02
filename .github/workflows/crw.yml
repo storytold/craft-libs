@@ -36,13 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
@@ -58,7 +58,7 @@ jobs:
       actions: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -74,7 +74,7 @@ jobs:
         run: >-
           python3 scripts/package-changed.py craft-crw 'HEAD^1'
           scripts/fetch-crw-samples.py scripts/fetch-stored-files.py .github/workflows/crw.yml
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         if: steps.decoder.outputs.changed != 'false'
         with:
           toolchain: stable
