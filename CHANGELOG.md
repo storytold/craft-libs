@@ -19,6 +19,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Source::System` or `Source::App`. `Catalog::store_changed` compares the folders of such fonts too.
 - New: `craft_font_os_windows::directwrite_font_files(check)`.
 
+### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
+
+- A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
+  held, the Done button reads "Remember" (new word `saveForWeb.remember`). Picking it reports the current settings and
+  keeps the dialog open; it writes no file. Hosts that do not opt in see no change: Done keeps its label and Alt + Done
+  closes the dialog as before.
+- `HostedSaveForWeb::take_remembered` hands the reported settings to the host once, and `SaveForWebOutput::remembered`
+  carries them for a host that shows `SaveForWebDialog` itself. Both are a `SaveForWebResult` with no path, so the host
+  stores them as it does Done's result.
+- After Remember, Reset returns to the remembered settings instead of the opening ones, and is enabled only while the
+  settings differ from them.
+- New `FormDialog::edited_with` lets the body's owner decide whether the values count as edited, in place of the
+  comparison with the opening values. Without it nothing changes.
+- The automation field `remember` (`true`) does what the button does; a dialog without `remember_button` refuses it as an
+  unknown field.
+
+### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
+
+- `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on
+  `Prompt`, draws it large. `Icon::extent` takes the same value.
+- The side is the new token `size.dialog.message_icon`: 36 points in the comfortable size set and 32 in compact. A size
+  set file without it loads with 36.
+- `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
+  name it. No consumer that could be searched uses `DialogSizes`.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
@@ -247,6 +272,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
   `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
 - A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
+### craft-platform: a single document opened from Finder reaches the app
+
+- On macOS the `apple-events` listener now accepts a single file sent directly as well as a list of files.
+  The listener is built on `craft-appkit`'s handlers, not on `fmv-macos-events`; its public API is unchanged.
+- The listener no longer registers for GetURL, so it no longer discards links. An app with its own URL schemes
+  registers its own GetURL handler; before, the listener took those links from it.
+- A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
+  file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
+  The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
+- A bookmark also opens only when the file Foundation resolved it to matches the identity recorded in the bookmark.
+  Bookmarks that explicitly record `NSURLFileResourceIdentifierKey` are verified against that identifier; standard
+  Finder, Dock, and LaunchServices bookmarks omit that key and are verified by matching volume UUID, creation date,
+  and refusing stale path fallbacks. A bookmark recording no verifiable identity is refused.
+- An open request naming more than 4096 items is refused whole, with an error (`-50`) in its Apple event reply. Other
+  refusals are silent and send no reply error.
+- A second listener in one process hears nothing and reports no error; the first keeps its events.
+- Dropping the listener removes the process's open-documents and quit handlers even if another handler has since set
+  them. macOS offers no way to check which handler is set, so hold the listener until the event loop returns.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 

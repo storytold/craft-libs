@@ -4,16 +4,15 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
 };
 use super::options::{apply_preset, held_blur, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
-    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, LEAST_PERCENT, MAX_PERCENT, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS,
+    WebInput, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent, web_link,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
-use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
@@ -103,6 +102,9 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The settings the last Remember stored, until the host takes them.
+    remembered: Option<SaveForWebResult>,
+    remember_button: bool,
 }
 
 impl HostedSaveForWeb {
@@ -152,6 +154,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn optimize(mut self) -> Self {
         self.optimize = true;
+        self
+    }
+
+    /// Holding Alt turns Done into Remember, which keeps the dialog open and hands the settings to
+    /// [`take_remembered`](HostedSaveForWeb::take_remembered); automation's `remember` field does the same. For a host
+    /// that stores those settings. Without it Done stays Done whatever the Alt state.
+    #[must_use]
+    pub fn remember_button(mut self) -> Self {
+        self.remember_button = true;
         self
     }
 
@@ -270,6 +281,13 @@ impl HostedSaveForWeb {
         self.optimize_forget = true;
     }
 
+    /// The settings Remember (Done while Alt is held, in a dialog with
+    /// [`remember_button`](HostedSaveForWeb::remember_button)) stored since the last call, with no path, once: the dialog stays
+    /// open, and the host remembers them as it does Done's result, writing no file.
+    pub fn take_remembered(&mut self) -> Option<SaveForWebResult> {
+        self.remembered.take()
+    }
+
     /// The options as the user left them.
     pub fn current(&self) -> &SaveForWebOptions {
         &self.options
@@ -330,6 +348,8 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            remembered: None,
+            remember_button: false,
         }
     }
 
@@ -413,9 +433,11 @@ impl HostedSaveForWeb {
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field changes the palette's reduction.
+    /// Drops the edits of the generated table when the field changes the palette's reduction and clears the preset pick.
+    /// The dialog's next pass also needs to see the move, since a second change can undo it in the settings.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
-        if self.options.reduction() != before {
+        if reduction_drops_edits(before, self.options.reduction()) {
+            self.inputs.push(WebInput::ReductionMoved);
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
@@ -505,6 +527,8 @@ impl StackDialog for HostedSaveForWeb {
         let size = self.options.output_size(self.size);
         map.insert("width".into(), size.width.into());
         map.insert("height".into(), size.height.into());
+        // The percent the Percent row shows: a size set by percent is written at the percent that fits the side limit.
+        map.insert("percent".into(), shown_percent(&self.options, size, self.size).into());
         map.insert("__constrain".into(), self.options.constrain_proportions.into());
         map.insert("view".to_owned(), serde_json::to_value(self.view).ok()?);
         map.insert("frame".to_owned(), Value::from(self.frame));
@@ -602,6 +626,14 @@ impl StackDialog for HostedSaveForWeb {
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
                 Ok(())
             }
+            // Remember, as Done while Alt is held: the dialog stays open and the host takes the settings.
+            "remember" if self.remember_button => {
+                if value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.inputs.push(WebInput::Remember);
+                Ok(())
+            }
             "outputSettingsOpen" if self.output_settings => {
                 if value != Value::Bool(true) {
                     return Err(rejected());
@@ -642,7 +674,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             "width" | "height" => {
                 let pixels = value.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 if field == "width" {
                     link.set_width(pixels);
@@ -654,13 +686,15 @@ impl StackDialog for HostedSaveForWeb {
             }
             "__constrain" => {
                 let constrain = value.as_bool().ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 self.options.constrain(&mut link, constrain);
                 Ok(())
             }
             "percent" => {
                 set_serde_field(&mut self.options, field, value.clone())?;
+                // Held to the Percent row's range, as a typed percent is.
+                self.options.percent = self.options.percent.clamp(LEAST_PERCENT, MAX_PERCENT);
                 self.options.size = None;
                 Ok(())
             }
@@ -695,6 +729,10 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             _ => {
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
+                    return Err(rejected());
+                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
@@ -791,6 +829,7 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                remember_button: self.remember_button,
                 foreground: self.foreground,
                 background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
@@ -821,6 +860,9 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        if let Some(remembered) = shown.remembered.take() {
+            self.remembered = Some(remembered);
+        }
         if !measuring
             && !self.variant_pending
             && shown.closed.is_none()

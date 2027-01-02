@@ -12,7 +12,7 @@ use craft_ui::dialog::{
     HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{IconExtent, Text};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
@@ -519,6 +519,135 @@ fn a_hosted_alert_answers_ok_however_it_closes_and_opens_again() {
         fixture.key(key, egui::Modifiers::NONE).idle(4);
         assert!(host.borrow().is_empty(), "{key:?} closes the alert");
         assert_eq!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(())), "{key:?} answers OK");
+    }
+}
+
+/// The alert reserves the requested room for a warning icon beside its accessible message.
+#[trial]
+fn an_alert_can_show_a_large_warning_icon_beside_its_message() {
+    let offset = |size: IconExtent| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ =
+                Alert::new("Invalid entry", "Use a number.").icon(craft_behavior::IconId::new("info")).icon_tone(Tone::Warn).icon_size(size).show(ui);
+        });
+        fixture.settle();
+        let at = |text: &str| fixture.texts().iter().find(|run| run.text == text).expect("painted text").rect.left();
+        assert!(fixture.by_label("Use a number.").is_some());
+        at("Use a number.") - at("Invalid entry")
+    };
+    assert!(offset(IconExtent::Message) > offset(IconExtent::Control), "the large step gives the icon more room than the default");
+}
+
+/// With plain dismissal keys, Enter on a focused control that takes it acts on that control and does not accept the
+/// alert.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_leaves_enter_to_a_focused_control() {
+    use egui::Key;
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let on_header = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()) == Some("More");
+    for _ in 0..6 {
+        if on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(on_header(&fixture), "Tab reaches the details header");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!host.borrow().is_empty(), "Enter on the header leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter opens the details");
+}
+
+/// With plain dismissal keys, a Tab and the Enter after it in one input batch reach the control Tab focused.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_gives_enter_after_tab_in_one_batch_to_the_focused_control() {
+    use egui::{Event, Key};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let press = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    // Shift+Tab takes focus from OK back to the details header.
+    let shifted = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT };
+    fixture.frame(vec![shifted(Key::Tab, true), shifted(Key::Tab, false), press(Key::Enter, true), press(Key::Enter, false)]);
+    fixture.idle(4);
+    assert!(!host.borrow().is_empty(), "Enter after Tab leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter after Tab in the same batch opens the details");
+}
+
+/// With plain dismissal keys, a plain Enter read in the frame that applies a focus request made between passes reaches
+/// the control the request focuses.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_gives_enter_after_a_pending_focus_request_to_the_focused_control() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use egui::{Event, Key};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let on_header = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()) == Some("More");
+    for _ in 0..6 {
+        if on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(on_header(&fixture), "Tab reaches the details header");
+    let (header, part) = fixture.focused_stop().expect("the header holds focus");
+    let target = part.map_or(FocusTarget::Id(header), |part| FocusTarget::Part(header, part));
+    // Focus leaves the header, then a request between passes brings it back in the frame that reads the Enter.
+    for _ in 0..6 {
+        if !on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(!on_header(&fixture), "focus has left the details header");
+    request(fixture.ctx(), target);
+    let press = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![press(true), press(false)]);
+    fixture.idle(4);
+    assert!(!host.borrow().is_empty(), "Enter after the request leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter after the request opens the details");
+}
+
+/// An alert opened by a keyboard action can wait for a new, plain Enter press.
+#[trial]
+fn an_alert_can_require_plain_dismissal_keys() {
+    use egui::{Event, Key, Modifiers};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    for accept in [Key::Enter, Key::Escape, Key::Space] {
+        host.borrow_mut().open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").plain_dismissal_keys(true)));
+        fixture.idle(6);
+        for key in [Key::Enter, Key::Escape] {
+            for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND] {
+                fixture.key(key, modifiers).idle(2);
+                assert!(!host.borrow().is_empty(), "modified {key:?} leaves the alert open: {modifiers:?}");
+            }
+            let held = |pressed| Event::Key { key, physical_key: None, pressed, repeat: pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![held(true), held(false)]);
+            fixture.idle(2);
+            assert!(!host.borrow().is_empty(), "a held {key:?} does not acknowledge a new alert");
+        }
+        fixture.key(accept, Modifiers::NONE).idle(3);
+        assert_eq!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(())), "plain {accept:?} acknowledges it");
     }
 }
 
