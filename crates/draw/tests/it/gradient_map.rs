@@ -139,12 +139,18 @@ fn dialog_arrow_picks_live_stays_open_and_enter_or_escape_only_closes_the_picker
     fixture.click(&preset).settle();
     assert_eq!(host.borrow().value.stops.color[0].color, Srgba::rgb(0.0, 0.0, 1.0));
     assert!(!craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    let kept = host.borrow().value.clone();
+    let edits_before_enter = host.borrow().edits.len();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
-    let kept = host.borrow().value.clone();
+    assert_eq!(host.borrow().edits.len(), edits_before_enter, "Enter closes the picker without emitting an edit");
+    assert_eq!(host.borrow().value, kept);
     fixture.click(&arrow).settle();
+    assert!(!craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    let edits_before_escape = host.borrow().edits.len();
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    assert_eq!(host.borrow().edits.len(), edits_before_escape, "Escape closes the picker without emitting an edit");
     assert_eq!(host.borrow().value, kept);
     assert_eq!(host.borrow().edit_requests, 0, "the arrow never opens the editor");
 }
