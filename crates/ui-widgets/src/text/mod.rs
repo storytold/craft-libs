@@ -9,6 +9,7 @@ pub(crate) mod hex;
 pub(crate) mod linked;
 pub(crate) mod number;
 pub(crate) mod selectable_text;
+pub(crate) mod text_block;
 pub(crate) mod text_field;
 pub(crate) mod word_run;
 mod words;
@@ -27,6 +28,7 @@ pub use number::{
     StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
+pub use text_block::{TextBlock, TextBlockOutput};
 pub use text_field::TextField;
 pub use word_run::{RunWord, WordRange, WordRun, WordRunOutput, WordRunStyle, WordState};
 pub use words::TextWords;

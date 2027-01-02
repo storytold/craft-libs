@@ -20,5 +20,6 @@ craft_ui::words! {
         invalid_closest_number: template "textField.invalidClosestNumber" = "Invalid numeric entry. A number between {low} and {high} is required. Closest value inserted.";
         restored_number: template "textField.restoredNumber" = "Invalid numeric entry. A number between {low} and {high} is required. Restored last valid value.";
         range_end: template "textField.rangeEnd" = "{n} {unit}";
+        copy: "textBlock.copy" = "Copy";
     }
 }

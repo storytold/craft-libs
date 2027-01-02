@@ -10,6 +10,8 @@ pub(crate) struct PartsStep {
     pub decls: Decls,
     pub rovings: Vec<Roving>,
     pub scrolls: Vec<crate::contract::cx::ScrollDecl>,
+    /// How far the region of `PartsCx::scroll_view` still scrolls each way.
+    pub wheel_room: Option<craft_behavior::WheelRoom>,
     pub text: crate::contract::text::TextStep,
 }
 
