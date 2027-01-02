@@ -41,6 +41,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
 - Git keeps the line endings of the files in `vendor` as committed on every system.
 
+### craft-ui: a progress bar can show its value inside
+
+- `Progress::value_inside("5 / 12")` shows the text inside the bar. The bar then stands a control high, with a control's
+  corners. A screen reader speaks the text as the bar's value in place of the percentage.
+- The text is in the ink of the track over the unfilled part and in a second ink over the filled part. Both reach the
+  text minimum of the theme's contrast, and the fill reaches the non-text minimum on the track.
+- `ProgressStyle` has the new fields `text`, `text_on_fill` and `text_inset`. A bar without the text looks as before.
+
 ### craft-ui: one Escape closes the layer over a list that selects several rows
 
 - Escape in a list, a table or a tile grid that selects several items closes the popover, flyout, menu or modal dialog
