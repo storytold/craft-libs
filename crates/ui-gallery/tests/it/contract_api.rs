@@ -212,6 +212,23 @@ mod past_private {
     use super::base::*;
     impl Corner { pub fn past_a_private_type() {} }
 }
+mod facade {
+    pub use super::base as nested;
+}
+mod through_facade {
+    impl crate::facade::nested::Corner { pub fn by_reexported_module() {} }
+}
+mod left {
+    mod bucket { pub struct Corner; }
+}
+mod right {
+    pub mod bucket { pub use crate::base::Corner; }
+}
+mod by_bucket {
+    use super::left::*;
+    use super::right::*;
+    impl bucket::Corner { pub fn past_a_private_module() {} }
+}
 pub mod twin {
     /// A twin.
     pub struct Corner;
@@ -226,6 +243,19 @@ pub mod unseen {
         impl Row { pub fn of_an_included_file() {} }
     }
 }
+mod generated {
+    shape!(Edge);
+}
+mod by_name_before_glob {
+    use super::base::*;
+    use super::generated::Edge;
+    impl Edge { pub fn of_a_generated_edge() {} }
+}
+#[doc(hidden)]
+pub mod internal {
+    pub struct Helper;
+}
+impl internal::Helper { pub fn of_a_hidden_module() {} }
 mod nothing_public {
     impl Nowhere { fn not_public() {} }
 }
@@ -251,6 +281,8 @@ fn a_type_is_listed_with_its_impls_of_other_modules_unless_it_is_marked_hidden()
         "  - `pub fn by_module_alias()`.",
         "  - `pub fn by_marked_import()`.",
         "  - `pub fn past_a_private_type()`.",
+        "  - `pub fn by_reexported_module()`.",
+        "  - `pub fn past_a_private_module()`.",
         "- `craft_behavior::Edge`: `pub struct Edge`. An edge.",
         "  - `pub fn beside_it()`.",
         "- `craft_behavior::twin::Corner`: `pub struct Corner`. A twin.",

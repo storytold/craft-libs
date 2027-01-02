@@ -20,9 +20,9 @@ use std::any::TypeId;
 /// whole pixels.
 const PUT_BACK_REACH: f32 = 1.0;
 
-/// Asks each pass of a running primary press to hold the pointer: hidden at the drag priority, with endless motion, and
-/// back at the press point. The request is applied once per frame by the frame's input stage and ends when no press asks
-/// for it.
+/// Asks each pass of a running primary press to hold the pointer, which has no effect in a browser: hidden at the drag
+/// priority, with endless motion, and back at the press point. The request is applied once per frame by the frame's input
+/// stage and ends when no press asks for it.
 pub fn hold_pointer(ctx: &Context) {
     if !measure::effect(ctx, "pointer_hold::hold_pointer") {
         return;

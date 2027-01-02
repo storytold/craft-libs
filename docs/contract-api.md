@@ -5906,7 +5906,7 @@ A running primary press that holds the pointer: hidden, with endless motion, put
 
 - `craft_ui::runtime::pointer_hold::PointerHold`: `pub enum PointerHold { Free, Locked, PutBack, PutBackFolded }`. How the platform holds the pointer during a hold.
   - `pub fn of(shell: &ShellInfo) -> PointerHold`. The hold the platform of `shell` takes.
-- `craft_ui::runtime::pointer_hold::hold_pointer`: `pub fn hold_pointer(ctx: &Context)`. Asks each pass of a running primary press to hold the pointer: hidden at the drag priority, with endless motion, and back at the press point.
+- `craft_ui::runtime::pointer_hold::hold_pointer`: `pub fn hold_pointer(ctx: &Context)`. Asks each pass of a running primary press to hold the pointer, which has no effect in a browser: hidden at the drag priority, with endless motion, and back at the press point.
 
 ## `craft_ui::runtime::requests`
 

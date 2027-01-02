@@ -72,7 +72,15 @@ struct Reexport {
     glob: bool,
     /// A `#[doc(hidden)]` re-export: followed to resolve names, never listed.
     hidden: bool,
-    /// A `use` without a visibility, which only its module and the modules below it see.
+}
+
+/// One name, or one glob, of a `use` declaration, public or not: followed to find the type of an impl.
+struct Import {
+    alias: String,
+    /// The path as written.
+    path: Vec<String>,
+    glob: bool,
+    /// Declared without a visibility, so only its module and the modules below it see it.
     private: bool,
 }
 
@@ -82,8 +90,9 @@ struct Module {
     reachable: bool,
     defs: Vec<Def>,
     reexports: Vec<Reexport>,
-    /// The `use` declarations that are not `pub`: followed to find the type of an impl, never listed.
-    imports: Vec<Reexport>,
+    imports: Vec<Import>,
+    /// Each module declared here, also one marked `#[doc(hidden)]`, which is not read, and whether it is private.
+    submodules: BTreeMap<String, bool>,
     /// The names in the macro calls of the module, which may declare types that the parser does not see.
     called: BTreeSet<String>,
     /// The module includes another file, which may declare any type.
@@ -433,6 +442,14 @@ fn attrs_of(item: &Item) -> &[Attribute] {
     }
 }
 
+/// The name that the page lists the crate `name` under, or `None` for a crate that is not parsed.
+fn listed_crate(name: &str) -> Option<&str> {
+    if UI_CRATES.contains(&name) {
+        return Some("craft_ui");
+    }
+    CRATES.iter().any(|(listed, _)| *listed == name).then_some(name)
+}
+
 /// Where `use` paths that start with `crate`, `self`, `super` or a sibling name start from.
 fn absolute(path: &[String], here: &str, known: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
     let here_parts: Vec<String> = here.split("::").map(str::to_owned).collect();
@@ -441,8 +458,7 @@ fn absolute(path: &[String], here: &str, known: &dyn Fn(&str) -> bool) -> Option
         "crate" => here_parts.first().cloned().into_iter().collect(),
         "self" => here_parts,
         "super" => here_parts.get(..here_parts.len().saturating_sub(1))?.to_vec(),
-        other if CRATES.iter().any(|(name, _)| *name == other) => vec![other.to_owned()],
-        other if UI_CRATES.contains(&other) => vec!["craft_ui".to_owned()],
+        other if let Some(listed) = listed_crate(other) => vec![listed.to_owned()],
         _ => {
             let mut relative = here_parts.clone();
             relative.extend(path.iter().cloned());
@@ -545,12 +561,18 @@ impl Walker<'_> {
             defs: Vec::new(),
             reexports: Vec::new(),
             imports: Vec::new(),
+            submodules: BTreeMap::new(),
             called: BTreeSet::new(),
             includes: false,
             children: Vec::new(),
         };
         let mut pending: Vec<PendingModule> = Vec::new();
         for item in items {
+            if let Item::Mod(declared) = item
+                && !is_test_only(&declared.attrs)
+            {
+                entry.submodules.insert(declared.ident.to_string(), matches!(declared.vis, Visibility::Inherited));
+            }
             if is_hidden(attrs_of(item))
                 && !matches!(
                     item,
@@ -643,20 +665,34 @@ impl Walker<'_> {
     }
 
     fn uses(import: &ItemUse, entry: &mut Module) {
-        let public = is_public(&import.vis);
-        if !public && is_test_only(&import.attrs) {
-            return;
-        }
         let hidden = is_hidden(&import.attrs);
         let private = matches!(import.vis, Visibility::Inherited);
-        let uses = if public { &mut entry.reexports } else { &mut entry.imports };
+        // A path that starts with `::` names another crate.
+        let followed = import.leading_colon.is_none() && !is_test_only(&import.attrs);
         let mut found = Vec::new();
         collect_use(&import.tree, &mut Vec::new(), &mut found);
         for (path, alias, glob) in found {
-            let written = path.join("::");
-            // The target resolves once every module is parsed.
-            uses.push(Reexport { alias, target: Some(path), written, glob, hidden, private });
+            if followed {
+                entry.imports.push(Import { alias: alias.clone(), path: path.clone(), glob, private });
+            }
+            if is_public(&import.vis) {
+                let written = path.join("::");
+                // The target resolves once every module is parsed.
+                entry.reexports.push(Reexport { alias, target: Some(path), written, glob, hidden });
+            }
         }
+    }
+}
+
+/// The steps of a search for a name: the module that looks, the module it looks in and the name.
+type Tried = BTreeSet<[String; 3]>;
+
+impl Module {
+    /// Whether the module declares a type or a module called `name`, a private one only when the code that looks is
+    /// `inside` the module.
+    fn declares(&self, name: &str, inside: bool) -> bool {
+        self.defs.iter().any(|def| def.is_type && def.name == name && (inside || !def.private))
+            || self.submodules.get(name).is_some_and(|private| inside || !private)
     }
 }
 
@@ -666,7 +702,7 @@ impl Tree {
         for key in declared.clone() {
             let known = |path: &str| declared.iter().any(|module| module == path);
             if let Some(module) = self.modules.get_mut(&key) {
-                for export in module.reexports.iter_mut().chain(&mut module.imports) {
+                for export in &mut module.reexports {
                     let Some(path) = export.target.take() else { continue };
                     export.target = absolute(&path, &key, &known);
                 }
@@ -675,68 +711,91 @@ impl Tree {
     }
 
     /// Gives each type the members of its impls, which any module of the crate may hold. Adds a message for each impl with
-    /// public members whose type is not found, unless a macro call or an included file may declare it.
+    /// public members whose type is not found. A type without a parsed declaration takes none: one that a macro call or
+    /// an included file may declare, or one in a module marked `#[doc(hidden)]`.
     fn attach_impls(&mut self) {
         let impls = std::mem::take(&mut self.impls);
         for imp in impls.into_iter().filter(|imp| !imp.members.is_empty()) {
-            let place = self.type_of(&imp, false);
-            let def = place.and_then(|(module, name)| self.modules.get_mut(&module)?.defs.iter_mut().find(|def| def.is_type && def.name == name));
-            if let Some(def) = def {
-                def.members.extend(imp.members);
-            } else if self.type_of(&imp, true).is_none() {
+            let Some((module, name)) = self.resolve(&imp.module, &imp.type_path, &mut BTreeSet::new()) else {
                 self.unread.push(format!("the type {} of an impl in {} is not found", imp.type_path.join("::"), imp.module));
+                continue;
+            };
+            if let Some(def) = self.modules.get_mut(&module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == name)) {
+                def.members.extend(imp.members);
             }
         }
     }
 
-    /// The module that declares the type of `imp`, and the type's name there. With `unseen`, also a module that may
-    /// declare it in a macro call or an included file.
-    fn type_of(&self, imp: &Impl, unseen: bool) -> Option<(String, String)> {
-        let here = imp.module.as_str();
-        let (name, parents) = imp.type_path.split_last()?;
-        let module = match parents.split_first() {
-            None => here.to_owned(),
-            Some((first, below)) => {
-                let known = |path: &str| self.modules.contains_key(path);
-                let written = absolute(parents, here, &known).map(|path| path.join("::")).filter(|path| known(path));
-                // The path may also start with the name under which the module imports another module.
-                written.or_else(|| {
-                    let (parent, original) = self.home(here, here, first, unseen, &mut BTreeSet::new())?;
-                    Some(below.iter().fold(format!("{parent}::{original}"), |path, segment| format!("{path}::{segment}")))
-                })?
+    /// The module that declares the type or module that `path` names in the module `from`, and its name there.
+    fn resolve(&self, from: &str, path: &[String], tried: &mut Tried) -> Option<(String, String)> {
+        let (name, parents) = path.split_last()?;
+        let module = self.module_at(from, parents, tried)?;
+        self.home(from, &module, name, tried)
+    }
+
+    /// The module that `path` names in the module `from`, which is `from` itself for an empty path.
+    fn module_at(&self, from: &str, path: &[String], tried: &mut Tried) -> Option<String> {
+        let rooted = path.first().is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super") || listed_crate(first).is_some());
+        let start = if rooted { 1 + path.iter().skip(1).take_while(|segment| *segment == "super").count() } else { 0 };
+        let mut module = if rooted { absolute(&path[..start], from, &|_| false)?.join("::") } else { from.to_owned() };
+        for segment in &path[start..] {
+            // What lies below a module that is not read is not known.
+            if !self.modules.contains_key(&module) {
+                break;
             }
-        };
-        self.home(here, &module, name, unseen, &mut BTreeSet::new())
+            let (parent, name) = self.home(from, &module, segment, tried)?;
+            if !self.modules.get(&parent)?.submodules.contains_key(&name) {
+                return None;
+            }
+            module = format!("{parent}::{name}");
+        }
+        Some(module)
     }
 
     /// The module that declares the type or module that code in the module `here` finds as `name` in `module`, and the
-    /// name it has there. With `unseen`, a macro call that has the name, or an included file, counts as its declaration.
-    /// `seen` holds the modules and names already tried, which ends a circle of `use` declarations.
-    fn home(&self, here: &str, module: &str, name: &str, unseen: bool, seen: &mut BTreeSet<(String, String)>) -> Option<(String, String)> {
-        let entry = self.modules.get(module)?;
-        let place = (module.to_owned(), name.to_owned());
-        if !seen.insert(place.clone()) {
+    /// name it has there. `tried` ends a circle of `use` declarations.
+    fn home(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Option<(String, String)> {
+        let step = [here, module, name].map(str::to_owned);
+        if !tried.insert(step.clone()) {
             return None;
         }
+        let found = self.search(here, module, name, tried);
+        if found.is_some() {
+            tried.remove(&step);
+        }
+        found
+    }
+
+    /// The search of [`Self::home`]: the declarations of `module`, then the names it imports one by one, then its macro
+    /// calls and included files, which may declare `name`, and last its globs.
+    fn search(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Option<(String, String)> {
+        let place = (module.to_owned(), name.to_owned());
+        let Some(entry) = self.modules.get(module) else { return Some(place) };
         let inside = here.strip_prefix(module).is_some_and(|below| below.is_empty() || below.starts_with("::"));
-        let declared = entry.defs.iter().any(|def| def.is_type && def.name == name && (inside || !def.private));
-        if declared || self.modules.contains_key(&format!("{module}::{name}")) {
+        if entry.declares(name, inside) {
             return Some(place);
         }
-        let uses = || entry.reexports.iter().chain(&entry.imports).filter(move |import| inside || !import.private);
-        // A name that is imported by itself goes before the same name of a glob.
-        let named: Vec<&Reexport> = uses().filter(|import| !import.glob && import.alias == name).collect();
-        for import in &named {
-            if let Some((original, parent)) = import.target.as_ref().and_then(|target| target.split_last())
-                && let Some(found) = self.home(here, &parent.join("::"), original, unseen, seen)
-            {
+        let uses = || entry.imports.iter().filter(move |import| inside || !import.private);
+        let mut imported = false;
+        for import in uses().filter(|import| !import.glob && import.alias == name) {
+            imported = true;
+            if let Some(found) = self.resolve(module, &import.path, tried) {
                 return Some(found);
             }
         }
-        if unseen && named.is_empty() && (entry.includes || entry.called.contains(name)) {
+        if !imported && (entry.includes || entry.called.contains(name)) {
             return Some(place);
         }
-        uses().filter(|import| import.glob).find_map(|import| self.home(here, &import.target.as_ref()?.join("::"), name, unseen, seen))
+        let mut unparsed = None;
+        for import in uses().filter(|import| import.glob) {
+            let Some(from) = self.module_at(module, &import.path, tried) else { continue };
+            let Some(found) = self.home(module, &from, name, tried) else { continue };
+            if self.modules.get(&found.0).is_some_and(|entry| entry.declares(&found.1, true)) {
+                return Some(found);
+            }
+            unparsed.get_or_insert(found);
+        }
+        unparsed
     }
 
     fn def(&self, module: &str, name: &str, depth: usize) -> Option<(String, &Def)> {
@@ -903,6 +962,7 @@ fn listing(root: &Path) -> Result<String, Vec<String>> {
     let (child, file) = LAYOUT_COMPONENTS;
     if let Some(ui) = tree.modules.get_mut("craft_ui") {
         ui.children.push(child.to_owned());
+        ui.submodules.insert(child.to_owned(), false);
     }
     let path = root.join(file);
     Walker { tree: &mut tree }.file(&path, folder_of(&path), &format!("craft_ui::{child}"), true);
