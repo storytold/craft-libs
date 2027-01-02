@@ -1,6 +1,7 @@
 use crate::CMapResolverFn;
 use crate::context::{
-    Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, hold_content,
+    Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, has_no_area,
+    hold_content,
 };
 use crate::device::{Device, TextShow};
 use crate::font::glyph_simulator::GlyphSimulator;
@@ -9,6 +10,7 @@ use crate::font::{
     Encoding, Glyph, Type3Glyph, UNITS_PER_EM, numbered_glyph_name_at_its_code,
     numbered_names_name_their_codes, read_to_unicode,
 };
+use crate::interpret::path::has_missing_pattern;
 use crate::interpret::state::TextState;
 use crate::soft_mask::SoftMask;
 use crate::util::RectExt;
@@ -305,9 +307,25 @@ impl<'a> Type3<'a> {
         };
 
         // PdfCraft patch: context clips and shading bounds are in device space; FontBBox is in glyph space.
+        // Craft patch (glyph bounds): "If all four elements of the rectangle are zero, no assumptions
+        // shall be made about glyph sizes based on the font bounding box" (ISO 32000-2 Table 110), so
+        // such a glyph has the bounds of the clip where it was shown, moved to where it is drawn. So has
+        // one whose box has no area on the device for another reason: a path that is collapsed to a line
+        // is still painted. Where that clip is empty, no glyph shows.
+        let box_bounds = root_transform.transform_rect_bbox(self.font_bbox);
+        let bounds = if has_no_area(glyph.clip_bounds) {
+            Rect::ZERO
+        } else if !has_no_area(box_bounds) {
+            box_bounds
+        } else if glyph.state.ctm.determinant() == 0.0 {
+            // A matrix without an inverse: the clip can't be moved.
+            glyph.clip_bounds
+        } else {
+            (transform * glyph.state.ctm.inverse()).transform_rect_bbox(glyph.clip_bounds)
+        };
         let mut context = Context::new_with(
             state.ctm,
-            root_transform.transform_rect_bbox(self.font_bbox),
+            bounds,
             &glyph.cache,
             glyph.xref,
             glyph.settings.clone(),
@@ -323,7 +341,8 @@ impl<'a> Type3<'a> {
         );
 
         if is_shape_glyph {
-            context.inherits_type3_soft_mask = true;
+            context.in_uncolored_type3_glyph = true;
+            context.text_pattern_missing = has_missing_pattern(&glyph.state.graphics_state, false);
             let mut device = Type3ShapeGlyphDevice::new(device, paint.clone(), text);
             interpret(iter, &resources, &mut context, &mut device);
         } else {

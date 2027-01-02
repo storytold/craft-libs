@@ -1,7 +1,7 @@
 use crate::color::{Color, ColorSpace, InkUse, Plate, device_cmyk_to_gray};
 use crate::context::{Context, path_as_rect};
 use crate::device::Device;
-use crate::interpret::state::PaintData;
+use crate::interpret::state::{GraphicsState, PaintData};
 use crate::pattern::Pattern;
 use crate::util::{BezPathExt, Float32Ext};
 use crate::{BlendMode, FillRule, Paint, PathDrawMode, StrokeProps};
@@ -320,9 +320,13 @@ pub(crate) fn fill_path_impl<'a>(
         return;
     }
 
+    let path = path.unwrap_or(context.path());
+    if path.is_empty() {
+        return;
+    }
     let base_transform = context.get().ctm;
 
-    let paint = get_paint(context, false);
+    let paint = get_shape_paint(context, false);
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
     device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
@@ -380,10 +384,7 @@ pub(crate) fn fill_path_impl<'a>(
         };
     };
 
-    match path {
-        None => draw(context.path()),
-        Some(path) => draw(path),
-    };
+    draw(path);
 }
 
 pub(crate) fn stroke_path_impl<'a>(
@@ -403,8 +404,6 @@ pub(crate) fn stroke_path_impl<'a>(
     device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
     // Craft patch (flatten): tell the device the overprint parameters.
     set_overprint(context, device);
-    let paint = get_paint(context, true);
-
     // PdfCraft patch (61): see `resolve_degenerate_subpaths`.
     let path = resolve_degenerate_subpaths(
         path.unwrap_or(context.path()),
@@ -412,9 +411,10 @@ pub(crate) fn stroke_path_impl<'a>(
         stroke_props.line_width,
     );
     let path = path.as_ref();
-    if path.elements().is_empty() {
+    if path.is_empty() {
         return;
     }
+    let paint = get_shape_paint(context, true);
     let draw_mode = PathDrawMode::Stroke(stroke_props);
 
     if let Some(rect) = path_as_rect(path) {
@@ -503,7 +503,45 @@ fn degenerate_point(sub: &[PathEl]) -> Option<Point> {
         });
     degenerate.then_some(*start)
 }
+
+/// The paint for a fill or a stroke. Craft patch (external streams): a pattern that is missing because
+/// its cell is in another file is reported, unless the clip is empty, so that nothing would show.
 pub(crate) fn get_paint<'a>(context: &Context<'a>, is_stroke: bool) -> Paint<'a> {
+    report_missing_pattern(context, has_missing_pattern(&context.get().graphics_state, is_stroke));
+    get_unreported_paint(context, is_stroke)
+}
+
+/// [`get_paint`] for a path or a stencil. In an uncolored Type 3 glyph the device paints it with the
+/// paint of the text, so a missing pattern of the text is reported in place of the glyph's own.
+pub(crate) fn get_shape_paint<'a>(context: &Context<'a>, is_stroke: bool) -> Paint<'a> {
+    if context.in_uncolored_type3_glyph {
+        report_missing_pattern(context, context.text_pattern_missing);
+        get_unreported_paint(context, is_stroke)
+    } else {
+        get_paint(context, is_stroke)
+    }
+}
+
+fn report_missing_pattern(context: &Context<'_>, is_missing: bool) {
+    if is_missing && !context.clip_is_empty() {
+        crate::context::note_content_left_out();
+    }
+}
+
+/// Craft patch (external streams): whether a fill or stroke pattern keeps its cell in another file.
+pub(crate) fn has_missing_pattern(gs: &GraphicsState<'_>, is_stroke: bool) -> bool {
+    let (space, pattern, external) = if is_stroke {
+        (&gs.stroke_cs, &gs.stroke_pattern, gs.stroke_pattern_external)
+    } else {
+        (&gs.none_stroke_cs, &gs.non_stroke_pattern, gs.non_stroke_pattern_external)
+    };
+    external && pattern.is_none() && space.is_pattern()
+}
+
+/// Craft patch (external streams): [`get_paint`] without the report of a missing pattern, for what may
+/// not be painted with it: invisible text, an image that covers no area, and Type 3 text, whose
+/// uncolored glyphs report the pattern when they paint a shape (see [`get_shape_paint`]).
+pub(crate) fn get_unreported_paint<'a>(context: &Context<'a>, is_stroke: bool) -> Paint<'a> {
     let data = if is_stroke {
         context.get().stroke_data()
     } else {

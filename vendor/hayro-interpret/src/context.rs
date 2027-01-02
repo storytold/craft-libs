@@ -104,6 +104,17 @@ pub(crate) fn decode_content<'a>(stream: &Stream<'a>) -> Option<DecodedContent<'
     Some(DecodedContent { data, held })
 }
 
+/// Craft patch (external streams): records that the page lacks content the reader has no data for,
+/// which is reported like content past the budget.
+pub(crate) fn note_content_left_out() {
+    CONTENT_TRUNCATED.with(|truncated| truncated.set(true));
+}
+
+/// Whether nothing shows through a clip with the bounds `clip`.
+pub(crate) fn has_no_area(clip: Rect) -> bool {
+    clip.x1 <= clip.x0 || clip.y1 <= clip.y0
+}
+
 /// PdfCraft patch (87): what is left of this page's [`MAX_PAGE_CONTENT`].
 pub(crate) fn content_left() -> usize {
     CONTENT_LEFT.with(core::cell::Cell::get)
@@ -324,8 +335,11 @@ pub struct Context<'a> {
     /// Craft patch (alpha is shape): the `AIS` at entry to page or nested content. The cells of the
     /// tiling patterns it sets start with it, whatever it sets itself (ISO 32000-2 §8.7.3.1).
     pub(crate) stream_alpha_is_shape: bool,
-    /// An uncolored Type 3 glyph uses the soft mask of the text that draws it.
-    pub(crate) inherits_type3_soft_mask: bool,
+    /// An uncolored Type 3 glyph uses the paint and soft mask of the text that draws it.
+    pub(crate) in_uncolored_type3_glyph: bool,
+    /// Craft patch (external streams): whether that text has no paint because the cell of its pattern
+    /// is in another file, which is reported when the glyph paints a shape.
+    pub(crate) text_pattern_missing: bool,
     // PdfCraft patch (63).
     /// This is the content of a luminosity soft mask whose group colour space is `/DeviceCMYK`,
     /// so a `/DeviceCMYK` fill or stroke colour paints as its gray (ISO 32000-2 §11.5.3,
@@ -420,7 +434,8 @@ impl<'a> Context<'a> {
             stream_floor: 0,
             marked_content_floor: 0,
             stream_alpha_is_shape: false,
-            inherits_type3_soft_mask: false,
+            in_uncolored_type3_glyph: false,
+            text_pattern_missing: false,
             luminosity_in_device_cmyk: false,
         }
     }
@@ -511,6 +526,11 @@ impl<'a> Context<'a> {
 
             Rect::new(0.0, 0.0, 1.0, 1.0)
         })
+    }
+
+    /// Whether the clips in force have no area in common, so that nothing shows.
+    pub(crate) fn clip_is_empty(&self) -> bool {
+        has_no_area(self.bbox())
     }
 
     fn push_bbox(&mut self, bbox: Rect) {

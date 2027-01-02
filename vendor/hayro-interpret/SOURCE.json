@@ -200,7 +200,7 @@
       "path": "src/context.rs",
       "source_sha256": "dc2be553958ee3f5e5e644a77a0301723bae9ca027a352c13b9caaf549cc0e56",
       "source_git_blob": "d6772baa15ebb95d3ba2d1f54ce5c250ad1e8137",
-      "sha256": "2d777eef1208cf48180ef178939d8b8f3028f65c6ffb5f59e8a1fd909428950d"
+      "sha256": "bb228d92b59207a35ab5300b0595a3dcc52fe650a052a905e45e34fb36bd985f"
     },
     {
       "path": "src/convert.rs",
@@ -302,7 +302,7 @@
       "path": "src/font/mod.rs",
       "source_sha256": "7e6411927d91205ca76c6b59f9d737cd1104d066f8cfcc0a87f481016ef30313",
       "source_git_blob": "7c8c8d086d59139df791cdb6952506473ec4b5a7",
-      "sha256": "90d28bdf90960d85c0c1c6495f32188cdc10221c113279d2ddc28b7558dc4b97"
+      "sha256": "26e715cbefed36d44622b2e1cb0c1f66793d474559e3886f3555c17d079b160a"
     },
     {
       "path": "src/font/outline.rs",
@@ -332,7 +332,7 @@
       "path": "src/font/type3.rs",
       "source_sha256": "bc33784f0dd3e599028b28b3696b9e4380cbff08f4c4e6299dee51f8df5eb08f",
       "source_git_blob": "c0e0d0b2df8f38183b8e23e9e8f644c0b81d0529",
-      "sha256": "650dae02fbcbedbaaa1a0641ffa071ca5c2e50b26b22fb74944f154e201b41cf"
+      "sha256": "16451020362e89a9a591b2462fb60cd579cfd65aacedbd49e40076875f3aeed7"
     },
     {
       "path": "src/function/mod.rs",
@@ -374,25 +374,25 @@
       "path": "src/interpret/mod.rs",
       "source_sha256": "2b002323055bc19aa497e92c81ad8e06dc60ee03686cad89366df4ac7c7a06b2",
       "source_git_blob": "fe08fc284ba7c914d1414b68a5a346674a6f910f",
-      "sha256": "4ae015bd10c7aa2a4c43783742031987fad60103f1a1d18ad75e34a219e2e754"
+      "sha256": "e35926a857cdf31837e88836d991cd650cd9232890e11c315984419292d8ef67"
     },
     {
       "path": "src/interpret/path.rs",
       "source_sha256": "a5defbc4b883b262662f7e7474a00ec1f97dbef8c03b8669859f624f5d02344b",
       "source_git_blob": "838ea099f11d918d6e333e32503368be864689f8",
-      "sha256": "3c2d01a420e648ebbd85e469ddfc758377062622153a335f7356d8528b5cc322"
+      "sha256": "aaaf717b20e3b713925795f353303497eb10db7b57fd9e80cc64af14fd1f667a"
     },
     {
       "path": "src/interpret/state.rs",
       "source_sha256": "dce778291b13f6df83c8c13aee22f60edd033ec9f7d89309ef148d46d3ba9814",
       "source_git_blob": "95b773fb5cc434ab8db362d00e4e5180a8b740c9",
-      "sha256": "9d8488b139ce57a7c318531a57b4f584f08742b8fed140104488971f91aff4e4"
+      "sha256": "7b4be0afc75ef0bc39b4108a174740ed58f22044f00868e9c4067bbc96573aa8"
     },
     {
       "path": "src/interpret/text.rs",
       "source_sha256": "35eafa80147aea635bdef127c33ace20e1695e11e87c7bfe1e035c886806ff30",
       "source_git_blob": "ddec0400ea7a639c14769ac9ee7e137d000b3efd",
-      "sha256": "25d36c23eda402a77eaa569b3d1ee2f11b9467b2801dac63d6b635489435c533"
+      "sha256": "eb7a135a899f4f0cdb145eced73fdde6d1725371aa28b5143df0579696dd07ae"
     },
     {
       "path": "src/jpx_opacity_tests.rs",
@@ -452,7 +452,7 @@
       "path": "src/soft_mask.rs",
       "source_sha256": "6cd9c59c0cff580879c1f06ff40f3537c04b719bdb3ea59008fa1ab7559db5dd",
       "source_git_blob": "4d97d565b53c820fa927fbba8c3dda6acead7f34",
-      "sha256": "7a10045f53382708b64f2e9dc46ee8bab0feaf964e2cbdfed3b39735baf2a701"
+      "sha256": "71d1aa53e279a8132852179dc5229bf369e2b6f0d6fa6a5d089312d30310c8a0"
     },
     {
       "path": "src/text_operator_tests.rs",
@@ -470,13 +470,13 @@
       "path": "src/util.rs",
       "source_sha256": "236c0316abe8aa2ddd37b71f04ebd2ec35fb6a03db8476c3a78fb33b8c953718",
       "source_git_blob": "d39b450b8d72cbc91848b9072694a7020c1927c8",
-      "sha256": "236c0316abe8aa2ddd37b71f04ebd2ec35fb6a03db8476c3a78fb33b8c953718"
+      "sha256": "29c715cd4644fb95fa2dcbd1680cee7e9724c3dfd3cc4f14e07394b708ee4036"
     },
     {
       "path": "src/x_object.rs",
       "source_sha256": "e1c51e96a335c32c122011b2d05c5020c36a33c2c73342ba173c28a3e2fe0219",
       "source_git_blob": "21b134ce8cd9604399cd0776febf923d69c02673",
-      "sha256": "4519ef2a35361b5aaef58e2321077ab7f324c016de878a06cc2883da505d80b2"
+      "sha256": "93e52ebfe1f412847ab4e1fd75d813830e92f5bc3aa2568aba8a0477a63e8e9e"
     }
   ],
   "compatibility_reference": {

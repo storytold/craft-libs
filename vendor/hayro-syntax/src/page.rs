@@ -15,7 +15,7 @@ use crate::transform::Transform;
 use crate::util::FloatExt;
 use crate::xref::XRef;
 use crate::filter::{FlateState, MAX_DECODED_STREAM};
-use crate::object::stream::Incremental;
+use crate::object::stream::{ExternalStream, Incremental};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeSet, VecDeque};
@@ -361,10 +361,11 @@ impl<'a> ContentReader<'a> {
                 }
                 Incremental::Whole => {
                     let limit = left.min(stream.dict().ctx().decode_limits().max_decoded_stream());
-                    let Ok(data) = stream.decoded_raw_within(raw, limit) else {
+                    let Ok((data, incomplete)) = stream.decoded_raw_within(raw, limit) else {
                         truncated = true;
                         continue;
                     };
+                    truncated |= incomplete;
                     let mut data = data.into_owned();
                     // Whole-stream decoders may stop at the requested limit without exposing
                     // completion. Treat reaching it as incomplete rather than certifying a prefix.
@@ -431,7 +432,8 @@ impl<'a> ContentReader<'a> {
         self.materialized
     }
 
-    /// Whether a stream was omitted, failed to decode, or reached a content budget.
+    /// Whether a stream was omitted, failed to decode, keeps its data in another file, or reached a
+    /// content budget.
     /// This reports known incomplete input; it does not certify rendering fidelity.
     pub fn truncated(&self) -> bool {
         self.truncated
@@ -553,12 +555,41 @@ impl<'a> Page<'a> {
         if let Some(stream) = self.inner.get::<Stream<'a>>(CONTENTS) {
             ContentReader::new(vec![stream], false, cap)
         } else if let Some(array) = self.inner.get::<Array<'a>>(CONTENTS) {
-            ContentReader::new(array.iter::<Stream<'a>>().collect(), true, cap)
+            let mut external = false;
+            let streams = self
+                .array_streams(&array)
+                .filter_map(|stream| {
+                    external |= stream.is_none();
+                    stream
+                })
+                .collect();
+            let mut reader = ContentReader::new(streams, true, cap);
+            reader.truncated |= external;
+            reader
         } else {
             warn!("contents entry of page was neither stream nor array of streams");
 
-            ContentReader::empty()
+            let mut reader = ContentReader::empty();
+            reader.truncated = self.inner.external_stream(CONTENTS).is_some();
+            reader
         }
+    }
+
+    /// Craft patch (external streams): the streams of `array`, a `/Contents` array, each read when it
+    /// is asked for, with `None` for one that keeps its data in another file. Any other item that is
+    /// not a stream ends the list, as it ends `Array::iter`.
+    fn array_streams(&self, array: &Array<'a>) -> impl Iterator<Item = Option<Stream<'a>>> {
+        let ctx = self.ctx.clone();
+        array.raw_iter().map_while(move |item| match item {
+            MaybeRef::Ref(r) => {
+                let stream = ctx.xref().get_with::<Stream<'a>>(r.into(), &ctx);
+                if stream.is_none() {
+                    ctx.xref().get_with::<ExternalStream<'a>>(r.into(), &ctx)?;
+                }
+                Some(stream)
+            }
+            MaybeRef::NotRef(object) => object.into_stream().map(Some),
+        })
     }
 
     /// Return the decoded content stream of the page.
@@ -577,13 +608,18 @@ impl<'a> Page<'a> {
                 } else if let Some(array) = self.inner.get::<Array<'_>>(CONTENTS) {
                     let mut collected = vec![];
 
-                    for stream in array.iter::<Stream<'_>>() {
+                    let mut streams = self.array_streams(&array).flatten();
+                    loop {
                         // PdfCraft patch: the streams share one `MAX_DECODED_STREAM` (an array
-                        // naming one inflating stream twenty times decoded 5 GB).
+                        // naming one inflating stream twenty times decoded 5 GB). No stream is
+                        // looked for once it is used up.
                         let left = MAX_DECODED_STREAM.saturating_sub(collected.len());
                         if left == 0 {
                             break;
                         }
+                        let Some(stream) = streams.next() else {
+                            break;
+                        };
                         let Ok(data) = stream.decoded_within(left) else {
                             continue;
                         };
@@ -872,16 +908,45 @@ impl<'a> Resources<'a> {
             .or_else(|| self.parent.as_ref().and_then(|p| p.get_font(name)))
     }
 
+    /// Craft patch (external streams): the parent to look `name` up in when `own`, a dictionary of this
+    /// scope, gives nothing to read for it. None when `own` names a stream that keeps its data in
+    /// another file, which hides an entry of the parent as a stream in this file does.
+    fn parent_without_external(&self, name: &Name<'_>, own: &Dict<'a>) -> Option<&Self> {
+        self.parent().filter(|_| own.external_stream(name.deref()).is_none())
+    }
+
     /// Get a pattern by name.
     pub fn get_pattern(&self, name: &Name<'_>) -> Option<Object<'a>> {
         self.get_resource::<Object<'_>>(name, &self.patterns)
-            .or_else(|| self.parent.as_ref().and_then(|p| p.get_pattern(name)))
+            .or_else(|| self.parent_without_external(name, &self.patterns)?.get_pattern(name))
+    }
+
+    /// Craft patch (external streams): the dictionary of the pattern `name`, if it is a stream that
+    /// keeps its data in another file, for which [`Self::get_pattern`] returns `None`.
+    pub fn external_pattern(&self, name: &Name<'_>) -> Option<Dict<'a>> {
+        if self.get_resource::<Object<'_>>(name, &self.patterns).is_some() {
+            return None;
+        }
+        self.patterns
+            .external_stream(name.deref())
+            .or_else(|| self.parent.as_ref().and_then(|p| p.external_pattern(name)))
+    }
+
+    /// Craft patch (external streams): the dictionary of the x object `name`, if it keeps its data in
+    /// another file, for which [`Self::get_x_object`] returns `None`.
+    pub fn external_x_object(&self, name: &Name<'_>) -> Option<Dict<'a>> {
+        if self.get_resource::<Stream<'_>>(name, &self.x_objects).is_some() {
+            return None;
+        }
+        self.x_objects
+            .external_stream(name.deref())
+            .or_else(|| self.parent.as_ref().and_then(|p| p.external_x_object(name)))
     }
 
     /// Get an x object by name.
     pub fn get_x_object(&self, name: &Name<'_>) -> Option<Stream<'a>> {
         self.get_resource::<Stream<'_>>(name, &self.x_objects)
-            .or_else(|| self.parent.as_ref().and_then(|p| p.get_x_object(name)))
+            .or_else(|| self.parent_without_external(name, &self.x_objects)?.get_x_object(name))
     }
 
     /// Get a shading by name.
@@ -1203,6 +1268,44 @@ mod resources_scope_tests {
             assert!(own.parent().is_none());
         }
     }
+
+    /// Craft patch (external streams): a stream in another file hides the parent's entry of the same
+    /// name, as a stream in this file does. A dictionary with an `/F` entry is not such a stream.
+    #[test]
+    fn a_stream_in_another_file_hides_the_entry_of_the_parent() {
+        let pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+            2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+            3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] \
+            /Here << /XObject << /X 4 0 R >> /Pattern << /X 4 0 R >> >> \
+            /Elsewhere << /XObject << /X 5 0 R >> /Pattern << /X 5 0 R >> >> \
+            /Plain << /XObject << /X 6 0 R >> >> /Without << >> >> endobj\n\
+            4 0 obj << /Length 1 >> stream\nq\nendstream endobj\n\
+            5 0 obj << /F (art.bin) /Length 0 >> stream\n\nendstream endobj\n\
+            6 0 obj << /F (art.bin) >> endobj\n\
+            trailer << /Root 1 0 R >>\n%%EOF\n"
+            .to_vec();
+        let doc = crate::Pdf::new(pdf).expect("parses");
+        let page = doc.pages().first().expect("one page");
+        let name = Name::from_bytes(b"/X").unwrap();
+        for (own, parent, found, external) in [
+            ("Here", "Without", true, false),
+            ("Elsewhere", "Without", false, true),
+            ("Elsewhere", "Here", false, true),
+            ("Here", "Elsewhere", true, false),
+            ("Without", "Here", true, false),
+            ("Without", "Elsewhere", false, true),
+        ] {
+            let scope = |key: &str| page.raw().get::<Dict<'_>>(key).expect("resources");
+            let outer = Resources::new(scope(parent), None, &page.ctx);
+            let inner = Resources::from_parent(scope(own), outer);
+            assert_eq!(inner.get_x_object(&name).is_some(), found, "{own} in {parent}");
+            assert_eq!(inner.get_pattern(&name).is_some(), found, "{own} in {parent}");
+            assert_eq!(inner.external_x_object(&name).is_some(), external, "{own} in {parent}");
+            assert_eq!(inner.external_pattern(&name).is_some(), external, "{own} in {parent}");
+        }
+        let plain = Resources::new(page.raw().get::<Dict<'_>>("Plain").expect("resources"), None, &page.ctx);
+        assert!(plain.get_x_object(&name).is_none() && plain.external_x_object(&name).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1453,6 +1556,105 @@ mod content_reader_tests {
         let (out, incomplete) = read_content(fractional.to_vec(), 4096, 7);
         assert!(out.is_empty());
         assert!(incomplete, "a fractional length is not a declared empty stream");
+    }
+
+    /// Craft patch (external streams, ISO 32000-2 §7.3.8.2): content that `/F` says is in another file is
+    /// missing from the page, whatever its filters and the bytes between `stream` and `endstream`.
+    #[test]
+    fn content_in_another_file_is_incomplete() {
+        for (data, dict) in [
+            (&b""[..], "/F (page.bin)"),
+            (b"", "/F (page.bin) /FFilter /FlateDecode"),
+            (b"", "/F (page.bin) /Filter /FlateDecode"),
+            (b"", "/F << /Type /Filespec /F (page.bin) >>"),
+            (b"q Q", "/F (page.bin)"),
+        ] {
+            let (out, incomplete) = read_content(page_pdf(data, dict), 4096, 7);
+            assert!(out.is_empty(), "{dict}");
+            assert!(incomplete, "{dict}");
+        }
+        // A null entry is the same as none (§7.3.7).
+        assert_eq!(read_content(page_pdf(b"q Q", "/F null"), 4096, 7), (b"q Q".to_vec(), false));
+    }
+
+    /// Craft patch (external streams): an `/F` entry that names a stream, which names the next one, is
+    /// not followed, so a long chain takes no stack.
+    #[test]
+    fn a_chain_of_streams_in_other_files_is_not_followed() {
+        let dicts: Vec<String> = (0..3000).map(|index| format!("/F {} 0 R", 5 + index)).collect();
+        let streams: Vec<(&[u8], &str)> = dicts.iter().map(|dict| (&b"q"[..], dict.as_str())).collect();
+        assert_eq!(read_content(page_pdf_array(&streams, &[0]), 4096, 7), (Vec::new(), true));
+    }
+
+    /// Craft patch (external streams): a dictionary without stream data ends the list, as any other
+    /// item that is not a stream does, although it has an `/F` entry.
+    #[test]
+    fn a_file_specification_in_the_content_array_ends_the_list() {
+        let pdf = String::from_utf8(page_pdf_array(&[(b"q", ""), (b"Q", "")], &[0, 2, 1])).expect("text");
+        for after in ["", "streaming", "stream"] {
+            let item = format!("6 0 obj << /Type /Filespec /F (page.bin) >> {after} endobj\ntrailer");
+            let pdf = pdf.replace("trailer", &item);
+            assert_eq!(read_content(pdf.into_bytes(), 4096, 7), (b"q ".to_vec(), false), "{after}");
+        }
+    }
+
+    #[test]
+    fn an_array_with_content_in_another_file_keeps_its_other_streams() {
+        let streams: [(&[u8], &str); 3] = [(b"q", ""), (b"", "/F (page.bin)"), (b"Q", "")];
+        for (refs, expected) in [(&[0, 1, 2][..], &b"q Q "[..]), (&[1, 0, 2], b"q Q "), (&[0, 2, 1], b"q Q "), (&[1], b"")] {
+            let pdf = page_pdf_array(&streams, refs);
+            assert_eq!(read_content(pdf.clone(), 4096, 7), (expected.to_vec(), true), "{refs:?}");
+            let doc = Pdf::new(pdf).expect("parses");
+            assert_eq!(doc.pages().first().expect("one page").page_stream(), Some(expected), "{refs:?}");
+        }
+        assert_eq!(read_content(page_pdf_array(&streams, &[0, 2]), 4096, 7), (b"q Q ".to_vec(), false));
+    }
+
+    /// Craft patch (cut content): a Flate stream that is decoded whole, for its predictor or for a
+    /// filter before it, is complete only with its final block, as one that is decoded in pieces is.
+    #[test]
+    fn flate_content_decoded_whole_without_its_final_block_is_incomplete() {
+        let predictor = "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 1 >>";
+        let chain = "/Filter [/ASCIIHexDecode /FlateDecode]";
+        let hex = |data: &[u8]| (data.iter().map(|byte| format!("{byte:02x}")).collect::<String>() + ">").into_bytes();
+        let cut = |mut data: Vec<u8>| {
+            data[2] &= !1; // The flag of the final block.
+            data.truncate(data.len() - 4); // The checksum.
+            data
+        };
+        // Each row of the predicted data is a tag and one byte.
+        let (rows, plain) = (stored_zlib(b"\0q\0 \0Q"), stored_zlib(b"q Q"));
+        for (data, dict, incomplete) in [
+            (rows.clone(), predictor, false),
+            (cut(rows.clone()), predictor, true),
+            (hex(&plain), chain, false),
+            (hex(&cut(plain)), chain, true),
+            // The end marker of the later filter shows that nothing is missing.
+            (cut(stored_zlib(b"712051>")), "/Filter [/FlateDecode /ASCIIHexDecode]", false),
+        ] {
+            assert_eq!(read_content(page_pdf(&data, dict), 4096, 7), (b"q Q".to_vec(), incomplete), "{dict}");
+        }
+
+        // More data than the check of the final block compares at a time.
+        let long = [&b"q "[..], &b" ".repeat(200_000), b"Q"].concat();
+        for (data, incomplete) in [(stored_zlib(&long), false), (stored_zlib(&long)[..150_000].to_vec(), true)] {
+            let (out, truncated) = read_content(page_pdf(&hex(&data), chain), 1 << 20, 4096);
+            assert!(long.starts_with(&out) && out.len() > 100_000);
+            assert_eq!((out.len() < long.len(), truncated), (incomplete, incomplete));
+        }
+
+        // No data under a `/Length` of five bytes.
+        let empty = String::from_utf8(page_pdf(b"", predictor)).expect("text").replace("/Length 0", "/Length 5");
+        assert!(empty.contains("/Length 5"));
+        assert_eq!(read_content(empty.into_bytes(), 4096, 7), (Vec::new(), true));
+
+        // The document's limit cuts the rows, and the tags that the predictor drops hide it.
+        let limits = crate::DecodeLimits::default().with_max_decoded_stream(4);
+        let doc = Pdf::new_with_limits(page_pdf(&rows, predictor), limits).expect("parses");
+        let mut content = doc.pages().first().expect("one page").content_reader();
+        let mut out = Vec::new();
+        while content.read_into(&mut out, 7) > 0 {}
+        assert_eq!((out, content.truncated()), (b"q ".to_vec(), true));
     }
 
     #[test]

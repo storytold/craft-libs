@@ -89,6 +89,14 @@ impl<'a> Dict<'a> {
         Reader::new(&self.data()[offset..]).read_with_context::<ObjRef>(self.ctx())
     }
 
+    /// Craft patch (external streams): the dictionary of the stream that `key` names, if the stream
+    /// keeps its data in another file. Such a stream is not read: `get` returns `None` for it. A
+    /// dictionary that is not a stream is none, whatever its `/F` entry.
+    pub fn external_stream(&self, key: impl AsRef<[u8]>) -> Option<Dict<'a>> {
+        self.get::<crate::object::stream::ExternalStream<'a>>(key)
+            .map(|stream| stream.0)
+    }
+
     /// Returns an iterator over all keys in the dictionary.
     pub fn keys(&self) -> impl Iterator<Item = Name<'a>> + '_ {
         self.offsets()
