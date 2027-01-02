@@ -10,28 +10,35 @@ use crate::rails::RailDensity;
 use crate::runtime::frame::{self, PassStep, PerViewport, Stamped, Stored};
 use crate::style::{RuleKind, RuleWidth, StyleCx};
 use craft_behavior::DockSide;
-use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node, ZoneSize, node_at, zones};
+use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node, ZoneSize, Zones, node_at, zones};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::fmt::Debug;
+use std::hash::Hash;
 
-pub use craft_behavior::dock::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION};
+pub use craft_behavior::dock::SIDE_ZONE_DEPTH_SHARE;
 
 /// The sizes of a dock's drop bands and zones and of the windows it floats, resolved from the theme's tokens.
 /// A dock's component style calls [`Self::style`] from `Component::style`, so the sizes are cached with it.
+/// They follow the tokens: an `Adjust` of a tab or a button leaves the dock's headers and rail columns as they are, and a
+/// `TokenAdjust` changes the dock and what it holds. Two styles count beside the tokens, because the dock sizes its
+/// windows and groups before it shows them: [`title_row`](Self::title_row) and
+/// [`titled_row`](Self::titled_row) follow an `Adjust` of [`TitleRowStyle`](crate::sections::TitleRowStyle), and [`strip_gap`](Self::strip_gap) and the rule and room under a
+/// window's title row follow one of [`ContainerStyle`](crate::contract::ContainerStyle).
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct DockSizes {
-    /// Depth of a group's side zones with `DockConfig::side_edge_zones` (the rail width).
+    /// The least depth of a frame's side zones with `DockConfig::side_edge_zones` ([`ZoneRule::Frame`], the rail width).
     pub zone_depth: f32,
     /// Width of the band along the layout's outer edge that splits at the root (the standard control height).
     pub edge_band: f32,
     /// Width of the outer edge band with `DockConfig::side_edge_zones` (the least hit size).
     pub side_edge_band: f32,
-    /// Height of the band centred on the seam between two stacked groups in a dock column (the standard control
-    /// height).
+    /// Depth of the side zones of a group in a column or beside a canvas ([`ZoneRule`]), and twice the height of the band
+    /// over the seam between two stacked groups in a column (the standard control height).
     pub seam_band: f32,
-    /// Width of the band centred on each edge of a dock column, where a drop makes a new column (the standard
-    /// control height).
+    /// Width of the band along each edge of a dock column, where a drop makes a new column (the standard control
+    /// height). It lies half on each side of an expanded column's edge, and reaches [`reach`](Self::reach) over the icons
+    /// of a collapsed one.
     pub column_edge_band: f32,
     /// Width of the band along the docked area's start and end edges, and inside an empty dock, that makes a new
     /// dock (the standard control height).
@@ -54,13 +61,24 @@ pub struct DockSizes {
     pub least_pane: f32,
     /// The height of a group's tab strip or section title row (the panel header height), which every group height includes.
     pub strip: f32,
+    /// The room between that strip and the body of an open group (`ContainerStyle::header_gap` of a dock group), which
+    /// the height of every open group includes ([`open_strip`](Self::open_strip)).
+    pub strip_gap: f32,
     /// The height of a column bar (`size.bar.column`).
     pub bar: f32,
     /// The height of a floating window's title row, which is the bar of the column the window holds.
     pub title_row: f32,
+    /// [`title_row`](Self::title_row) of a window that names itself ([`FloatingGroup::titled`](super::FloatingGroup::titled)).
+    pub titled_row: f32,
     /// The divider rule a floating window draws under its title row, which the container lays out in a band of its
     /// own: the rule's width in whole physical pixels on the window's display ([`Self::pixels_per_point`]).
     pub title_rule: RuleWidth,
+    /// Whether that rule is drawn (`ContainerStyle::header_rule` of a floating window).
+    pub title_ruled: bool,
+    /// The room between the title row and its rule (`ContainerStyle::header_lead` of a floating window).
+    pub title_lead: f32,
+    /// The room between the title row, or its rule, and the body (`ContainerStyle::header_gap` of a floating window).
+    pub title_gap: f32,
     /// The display scale the sizes that depend on it are for: the running window's, or with [`Self::at_scale`] an OS
     /// window's own.
     pub pixels_per_point: f32,
@@ -89,6 +107,11 @@ pub struct DockSizes {
     pub dense_rail_first: f32,
     /// [`rail_step`](Self::rail_step) with the buttons of a dense rail ([`RailDensity::Dense`]).
     pub dense_rail_step: f32,
+    /// The side of the button in [`rail_first`](Self::rail_first) and [`rail_step`](Self::rail_step), which a scaled rail
+    /// ([`RailDensity::scaled`]) enlarges.
+    pub rail_button: f32,
+    /// [`rail_button`](Self::rail_button) of a dense rail ([`RailDensity::Dense`]).
+    pub dense_rail_button: f32,
     /// The inset of a docked column shown as a card ([`column_cards`](Self::column_cards)) on its top and bottom, and
     /// on its outer side at the dock's window edge: `space.gap.stack`.
     pub card: f32,
@@ -129,6 +152,42 @@ pub enum CardInset {
     Gutter,
 }
 
+/// What stands beside a docked column on one side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ColumnBeside {
+    /// No column: the window's edge, or what the dock stands beside.
+    #[default]
+    Nothing,
+    /// Another column, with how far the band along the shared edge reaches into it ([`DockSizes::edge_reach`]).
+    Column(f32),
+    /// The other part of the same column, its rail or what stands beside the rail: no new column goes between the two, so
+    /// the edge takes no drop.
+    OwnPart,
+}
+
+/// What stands beside a docked column on its two sides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct ColumnsBeside {
+    /// Before the column in reading order.
+    pub start: ColumnBeside,
+    /// After it.
+    pub end: ColumnBeside,
+}
+
+impl ColumnsBeside {
+    /// What stands before and after a column in reading order.
+    pub fn new(start: ColumnBeside, end: ColumnBeside) -> Self {
+        ColumnsBeside { start, end }
+    }
+}
+
+/// The room a container's look gives: none where it is unset, negative or not finite, as the container lays it out.
+fn room_of(value: Option<f32>) -> f32 {
+    value.filter(|room| room.is_finite()).unwrap_or(0.0).max(0.0)
+}
+
 impl DockSizes {
     /// The sizes in the root scope's style, for code outside a style pass:
     /// `StyleCx::with_root(ctx, DockSizes::style)`.
@@ -147,9 +206,13 @@ impl DockSizes {
         let size = &cx.tokens.size;
         let rail = |density: RailDensity| {
             let button = density.button(cx.tokens);
-            (button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
+            (button, button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
         };
-        let ((rail_first, rail_step), (dense_rail_first, dense_rail_step)) = (rail(RailDensity::Regular), rail(RailDensity::Dense));
+        let (rail_button, rail_first, rail_step) = rail(RailDensity::Regular);
+        let (dense_rail_button, dense_rail_first, dense_rail_step) = rail(RailDensity::Dense);
+        // The window lays its title row out as a container does, so its chrome counts what that style sets.
+        let window = cx.container_style::<super::FloatingGroupStyle>();
+        let group = cx.container_style::<super::DockGroupStyle>();
         DockSizes {
             zone_depth: size.rail.width,
             edge_band: size.control.md,
@@ -164,9 +227,14 @@ impl DockSizes {
             strip_reach: size.hit.target,
             least_pane: size.pane.least,
             strip: size.panel_header,
+            strip_gap: room_of(group.header_gap),
             bar: size.bar.column,
-            title_row: super::floating::title_row(cx.tokens),
-            title_rule: cx.rule(RuleKind::Divider).width,
+            title_row: super::floating::title_row(cx, false),
+            titled_row: super::floating::title_row(cx, true),
+            title_rule: window.rule.map_or_else(|| cx.rule(RuleKind::Divider).width, |rule| rule.width),
+            title_ruled: window.header_rule,
+            title_lead: room_of(window.header_lead),
+            title_gap: room_of(window.header_gap),
             pixels_per_point: cx.frame_ctx().pixels_per_point(),
             top_band: crate::contract::grip_band(cx.tokens),
             least: size.panel_header,
@@ -179,11 +247,19 @@ impl DockSizes {
             rail_step,
             dense_rail_first,
             dense_rail_step,
+            rail_button,
+            dense_rail_button,
             card: cx.tokens.space.gap.stack,
             card_gutter: cx.tokens.space.gap.tight,
             column_cards: ColumnCards::None,
             grip: super::group::grip_strip(cx),
         }
+    }
+
+    /// The height above the body of an open group: its tab strip and the room under it. A minimized group is as high as
+    /// its [`strip`](Self::strip).
+    pub fn open_strip(&self) -> f32 {
+        self.strip + self.strip_gap
     }
 
     /// The height above a floating window's body: its title row, the rule under it and, for a window in the app
@@ -193,16 +269,27 @@ impl DockSizes {
     }
 
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
-    /// (`FloatingGroup::grip`) draws no rule and keeps no band for one.
+    /// (`FloatingGroup::grip`) and a compact one (`FloatingGroup::compact`) draw no rule and keep no band for one.
     pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
-        let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
-        self.title_row + rule + if in_app { self.top_band } else { 0.0 }
+        let width = if ruled && self.title_ruled { room_of(Some(self.title_rule.points(self.pixels_per_point))) } else { 0.0 };
+        // As in the container, a rule without a width has no room before it either.
+        let rule = if width > 0.0 { self.title_lead + width } else { 0.0 };
+        self.title_row + rule + self.title_gap + if in_app { self.top_band } else { 0.0 }
     }
 
     /// The sizes for a window on a display of `pixels_per_point`: an OS window lays out at its own monitor's scale.
     #[must_use]
     pub fn at_scale(mut self, pixels_per_point: f32) -> Self {
         self.pixels_per_point = pixels_per_point;
+        self
+    }
+
+    /// The sizes for a window that names itself (`on`), whose title row is [`titled_row`](Self::titled_row) high.
+    #[must_use]
+    pub fn titled(mut self, on: bool) -> Self {
+        if on {
+            self.title_row = self.titled_row;
+        }
         self
     }
 
@@ -227,6 +314,13 @@ impl DockSizes {
         }
         let (lo, hi) = self.width_bounds(column, spec);
         column.width.unwrap_or(self.column).clamp(lo, hi)
+    }
+
+    /// How far the band along an edge of a dock column `width` wide reaches into the column: half the band over an
+    /// expanded column, [`reach`](Self::reach) over the icons of a collapsed one, and at most a quarter of either.
+    pub fn edge_reach(&self, iconic: bool, width: f32) -> f32 {
+        let reach = if iconic { self.reach } else { self.column_edge_band * 0.5 };
+        reach.min(width * SIDE_ZONE_DEPTH_SHARE)
     }
 
     /// The inset on the outer side of the card of `column`, a dock's docked column `at` from the window edge inwards:
@@ -359,7 +453,7 @@ impl<P: Clone> crate::runtime::Shift for DockSpot<P> {
 }
 
 /// Where a drop would land. A group is named by an anchor: any panel in it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DockSpot<P> {
     /// A tab insertion in the group of `anchor`, before the tab at `index` (the tab count for the end). The hit
@@ -397,6 +491,14 @@ pub enum DockSpot<P> {
         /// The column's side.
         side: DockSide,
     },
+    /// The boundary between the canvas and the row of panels under it: a new row between them, as wide as the canvas.
+    #[non_exhaustive]
+    Row {
+        /// The canvas panel above the boundary.
+        canvas: P,
+        /// A panel of the row below it.
+        below: P,
+    },
     /// A new dock along the docked area's start or end edge.
     NewDock(DockSide),
     /// A rect that takes no drop and hides the spots registered before it, such as a canvas that takes none.
@@ -424,7 +526,12 @@ impl<P> DockSpot<P> {
         DockSpot::Column { anchor, side }
     }
 
-    /// Which spot wins where rects overlap: the outer bands, then seams and columns, then a tab strip, then the
+    /// The boundary between `canvas` and the row of `below` under it.
+    pub const fn row(canvas: P, below: P) -> Self {
+        DockSpot::Row { canvas, below }
+    }
+
+    /// Which spot wins where rects overlap: the outer bands, then seams, rows and columns, then a tab strip, then the
     /// sides of a group, then its middle. Over a tab strip a band takes the drop only near its line
     /// ([`DockTargets::register_band`]), so the strip keeps the rest of its height.
     const fn priority(&self) -> u8 {
@@ -433,7 +540,7 @@ impl<P> DockSpot<P> {
             DockSpot::Group { side: DockSide::Center, .. } => 1,
             DockSpot::Group { .. } => 2,
             DockSpot::Tab { .. } => 3,
-            DockSpot::Seam { .. } | DockSpot::Column { .. } => 4,
+            DockSpot::Seam { .. } | DockSpot::Row { .. } | DockSpot::Column { .. } => 4,
             DockSpot::Edge(_) | DockSpot::NewDock(_) => 5,
         }
     }
@@ -444,7 +551,7 @@ impl<P> DockSpot<P> {
     /// `rect` is the rect the spot applies to: the group's rect for [`DockSpot::Group`]; the rect it registered with
     /// (`DockTargets::register_in`, else its hit rect) for the others. A group's middle marks the group as the region
     /// the panels join; a side of it marks a line along that edge of the group (mirrored under `rtl`). A tab insertion
-    /// marks a line across the hit rect's start edge. A band (edge, seam, column, new dock) marks a line along its
+    /// marks a line across the hit rect's start edge. A band (edge, seam, row, column, new dock) marks a line along its
     /// middle.
     pub fn mark(&self, rect: Rect, rtl: bool) -> Option<DropMark> {
         let (start, end) = if rtl { (rect.right(), rect.left()) } else { (rect.left(), rect.right()) };
@@ -460,7 +567,7 @@ impl<P> DockSpot<P> {
                 _ => DropMark::region(rect),
             }),
             DockSpot::Tab { .. } => self.tab_line(rect, rtl).map(|[from, to]| DropMark::line(from, to)),
-            DockSpot::Edge(_) | DockSpot::Seam { .. } | DockSpot::Column { .. } | DockSpot::NewDock(_) => {
+            DockSpot::Edge(_) | DockSpot::Seam { .. } | DockSpot::Row { .. } | DockSpot::Column { .. } | DockSpot::NewDock(_) => {
                 let centre = rect.center();
                 Some(if rect.width() <= rect.height() { across(centre.x) } else { along(centre.y) })
             }
@@ -474,23 +581,31 @@ impl<P> DockSpot<P> {
     }
 }
 
-/// How a group's body divides into side zones.
+/// How a group's body divides into side zones, by where the group is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ZoneRule {
-    /// Zones `DockSizes::zone_depth` deep, at most `SIDE_ZONE_DEPTH_SHARE` of the body's smaller side.
-    Depth,
-    /// Zones `SIDE_ZONE_FRACTION` of the body's width (start, end) and height (top, bottom).
-    Fraction,
+    /// In a docked column: `DockSizes::seam_band` at the start and end, for a new column, and at the bottom, for a group
+    /// below. What lies over the tabs (the group above, the column's bar) takes the drop for a group above.
+    Column,
+    /// In a floating window, which is one column with nothing beside it: `DockSizes::seam_band` at the bottom.
+    Window,
+    /// In the docked tree beside a canvas: `DockSizes::seam_band` along all four edges.
+    Row,
+    /// Where every panel is a frame (`DockConfig::side_edge_zones`): along all four edges, a fifth of the body's smaller
+    /// side deep, from `DockSizes::zone_depth` up to twice that.
+    Frame,
 }
 
 impl ZoneRule {
     /// The zones of `body`, the part of a group below its tab strip, by [`craft_behavior::dock::zones`]: `Start` is
     /// on the right when `rtl`.
-    pub fn zones(self, body: Rect, sizes: &DockSizes, rtl: bool) -> [(DockSide, Rect); 5] {
+    pub fn zones(self, body: Rect, sizes: &DockSizes, rtl: bool) -> Zones {
         let size = match self {
-            ZoneRule::Depth => ZoneSize::Depth(sizes.zone_depth),
-            ZoneRule::Fraction => ZoneSize::Fraction,
+            ZoneRule::Column => ZoneSize::Column(sizes.seam_band),
+            ZoneRule::Window => ZoneSize::Foot(sizes.seam_band),
+            ZoneRule::Row => ZoneSize::Depth(sizes.seam_band),
+            ZoneRule::Frame => ZoneSize::Frame(sizes.zone_depth),
         };
         zones(body, size, rtl)
     }
@@ -505,6 +620,70 @@ struct Target<P> {
     applies: Rect,
     /// The part of `rect` where the spot takes a drop over a tab strip: all of it, except for a band.
     over_strip: Rect,
+    /// The drop line of a band ([`DockTargets::register_band`]), a rect without thickness, within the view it
+    /// registered in.
+    line: Option<Rect>,
+    /// The zones of the group's body, for a side of a group that takes drops in its zone of them
+    /// ([`DockTargets::register_zones`]).
+    zones: Option<Zones>,
+    /// The view the spot registered in ([`DockTargets::register_clip`]).
+    view: Option<Rect>,
+}
+
+impl<P> Target<P> {
+    /// Whether a drop at `at` lands on the spot, whatever lies over it.
+    fn holds(&self, at: Pos2) -> bool {
+        let in_zone = |zones: &Zones| matches!(&self.spot, DockSpot::Group { side, .. } if zones.side_at(at) == Some(*side));
+        self.rect.contains(at) && self.zones.as_ref().is_none_or(in_zone)
+    }
+}
+
+/// What a drop at a place lands on ([`DockTargets::landing`]).
+pub(crate) struct Landing<P> {
+    pub(crate) spot: DockSpot<P>,
+    /// The rect the spot's mark applies to (see [`DockSpot::mark`]).
+    pub(crate) applies: Rect,
+    /// The drop line of a band ([`DockTargets::register_band`]).
+    pub(crate) line: Option<Rect>,
+    /// The spot is a zone of a group's body ([`DockTargets::register_zones`]).
+    pub(crate) in_zones: bool,
+    /// The place the drag session keeps while the dock would take the drop (`DropTarget::place`).
+    pub(crate) place: Id,
+}
+
+impl<P: Clone + Hash> Landing<P> {
+    fn of(dock: Id, target: &Target<P>) -> Self {
+        let place = dock.with(egui::util::hash(&target.spot));
+        Landing { spot: target.spot.clone(), applies: target.applies, line: target.line, in_zones: target.zones.is_some(), place }
+    }
+}
+
+/// How far past the border of the spot under the pointer a drag keeps it, so a hand at rest on the border does not switch
+/// between two.
+const HOLD: f32 = 4.0;
+
+/// How many places around the pointer tell whether the held spot is within [`HOLD`].
+const AROUND: usize = 64;
+
+/// What a dock lays out under its drop spots, as the ground a drop that no spot takes falls on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum Ground {
+    /// A canvas, or room that no panel fills: the drop floats there.
+    Open,
+    /// Panels that lie over a canvas.
+    Panels,
+}
+
+/// The ground has no place of its own: a replay at another place keeps it.
+impl crate::runtime::Shift for Ground {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        *self
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        *self
+    }
 }
 
 /// The spots of one dock in one pass with their hit rects, and the room the dock laid its panels out in. Spots are
@@ -520,11 +699,13 @@ pub struct DockTargets<P> {
     clip: Option<Rect>,
     /// The columns that show icons, which a drag's name stays off ([`Self::register_icons`]).
     icons: Vec<Rect>,
+    /// The open ground in the room and the panels over it ([`Self::register_ground`]).
+    ground: Vec<(Ground, Rect)>,
 }
 
 impl<P> Default for DockTargets<P> {
     fn default() -> Self {
-        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None, icons: Vec::new() }
+        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None, icons: Vec::new(), ground: Vec::new() }
     }
 }
 
@@ -561,16 +742,23 @@ impl<P: Clone> DockTargets<P> {
         DockTargets::default()
     }
 
-    /// Adds `spot`, taking drops over `rect`, over a tab strip only in `over_strip`, and marked against `applies`.
-    /// An empty or non-finite `rect` takes none. Inside a view ([`Self::register_clip`]) the spot takes drops only
-    /// where the view shows it.
-    fn add(&mut self, spot: DockSpot<P>, rect: Rect, applies: Rect, over_strip: Rect) {
-        let (rect, over_strip) = match self.clip {
-            Some(clip) => (rect.intersect(clip), over_strip.intersect(clip)),
-            None => (rect, over_strip),
+    /// Adds `target`. One with an empty or non-finite `rect` takes no drops. Inside a view ([`Self::register_clip`]) the
+    /// spot takes drops only where the view shows it, and a band's drop line keeps only the part the view shows (none
+    /// where none shows).
+    fn add(&mut self, target: Target<P>) {
+        let Target { rect, over_strip, line, .. } = target;
+        let (rect, over_strip, line) = match self.clip {
+            Some(clip) => {
+                // A line has no thickness, so it is kept while its bounds are not inverted and it keeps some length:
+                // `is_positive` needs an area, and drops every line.
+                let shown = |line: &Rect| line.is_finite() && line.min.x <= line.max.x && line.min.y <= line.max.y && line.size().max_elem() > 0.0;
+                let line = line.map(|line| line.intersect(clip)).filter(shown);
+                (rect.intersect(clip), over_strip.intersect(clip), line)
+            }
+            None => (rect, over_strip, line),
         };
         if rect.is_finite() && rect.is_positive() {
-            self.targets.push(Target { spot, rect, applies, over_strip });
+            self.targets.push(Target { rect, over_strip, line, view: self.clip, ..target });
         }
     }
 
@@ -579,8 +767,8 @@ impl<P: Clone> DockTargets<P> {
     /// that takes no drop registers after what lies under it, with the rect its mark applies to. Where a tab strip
     /// ([`DockSpot::Tab`]) holds `at`, a band holds it only near its line. `None` where no spot holds `at` and where
     /// the winner is `Blocked`.
-    fn at(&self, at: Pos2) -> Option<(DockSpot<P>, Rect)> {
-        let hits: Vec<(usize, &Target<P>)> = self.targets.iter().enumerate().filter(|(_, target)| target.rect.contains(at)).collect();
+    fn at(&self, at: Pos2) -> Option<&Target<P>> {
+        let hits: Vec<(usize, &Target<P>)> = self.targets.iter().enumerate().filter(|(_, target)| target.holds(at)).collect();
         let hidden_below = hits.iter().rev().find(|(_, target)| matches!(target.spot, DockSpot::Blocked)).map(|(order, _)| *order);
         let shown: Vec<(usize, &Target<P>)> = hits.into_iter().filter(|(order, _)| hidden_below.is_none_or(|blocked| *order >= blocked)).collect();
         let on_strip = shown.iter().any(|(_, target)| matches!(target.spot, DockSpot::Tab { .. }));
@@ -588,10 +776,13 @@ impl<P: Clone> DockTargets<P> {
             .into_iter()
             .filter(|(_, target)| !on_strip || target.over_strip.contains(at))
             .max_by_key(|(order, target)| (target.spot.priority(), *order))?;
-        match &winner.1.spot {
-            DockSpot::Blocked => None,
-            spot => Some((spot.clone(), winner.1.applies)),
-        }
+        (!matches!(winner.1.spot, DockSpot::Blocked)).then_some(winner.1)
+    }
+
+    /// Whether panels lie under `at`, or a boundary between them: the room, but for its open ground.
+    fn panels_at(&self, at: Pos2) -> bool {
+        let on = |wanted: Ground| self.ground.iter().any(|(ground, rect)| *ground == wanted && rect.contains(at));
+        self.room.is_some_and(|room| room.contains(at)) && (on(Ground::Panels) || !on(Ground::Open))
     }
 }
 
@@ -655,7 +846,46 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// and an app's own `DropTarget<PanelDrag>` in a panel body, and between docks, by layer order and
     /// registration order.
     pub fn resolve(ctx: &Context, dock: Id, at: Pos2) -> Option<(DockSpot<P>, Rect)> {
-        Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| targets.at(at))).flatten()
+        Self::before(ctx, dock, |targets| targets.at(at).map(|target| (target.spot.clone(), target.applies)))
+    }
+
+    /// What a drop at `at` lands on in the dock `dock`, by the spots `resolve` reads: the spot whose place
+    /// ([`Landing::place`]) is `held` until `at` is more than [`HOLD`] past its border, else the spot at `at`.
+    pub(crate) fn landing(ctx: &Context, dock: Id, at: Pos2, held: Option<Id>) -> Option<Landing<P>>
+    where
+        P: Hash,
+    {
+        Self::before(ctx, dock, |targets| {
+            let landing = |at: Pos2| targets.at(at).map(|target| Landing::of(dock, target));
+            let here = landing(at);
+            let held = held.filter(|held| here.as_ref().is_none_or(|here| here.place != *held));
+            // The held spot is within reach where a place that far from the pointer lands on it. Another spot may lie over part
+            // of it, so its rect does not tell. Past a corner, this many places let go of it at most 0.2 early.
+            let near = held.and_then(|held| {
+                let around = (0..AROUND).map(|step| at + HOLD * Vec2::angled(step as f32 * std::f32::consts::TAU / AROUND as f32));
+                around.filter_map(landing).find(|landing| landing.place == held)
+            });
+            near.or(here)
+        })
+    }
+
+    /// Whether panels of the dock `dock`, or a boundary between them, lie under `at`, by the room and the ground of the
+    /// previous pass ([`Self::register_ground`]). `false` over open ground, outside the room and where no room is
+    /// registered.
+    pub(crate) fn over_panels(ctx: &Context, dock: Id, at: Pos2) -> bool {
+        Self::before(ctx, dock, |targets| targets.panels_at(at).then_some(())).is_some()
+    }
+
+    /// The drop line along the `side` of the column whose panels `in_column` names, by the bands of the previous pass
+    /// ([`Self::register_band`]).
+    pub(crate) fn column_line(ctx: &Context, dock: Id, side: DockSide, in_column: impl Fn(&P) -> bool) -> Option<Rect> {
+        let of_side = |spot: &DockSpot<P>| matches!(spot, DockSpot::Column { anchor, side: at } if *at == side && in_column(anchor));
+        Self::before(ctx, dock, |targets| targets.targets.iter().find(|target| of_side(&target.spot)).and_then(|target| target.line))
+    }
+
+    /// What `f` reads from the registry of the dock `dock` in the previous pass.
+    fn before<R>(ctx: &Context, dock: Id, f: impl FnOnce(&DockTargets<P>) -> Option<R>) -> Option<R> {
+        Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| f(targets))).flatten()
     }
 
     /// The union of the column of icons of the dock `dock` that `at` lies on and every adjoining registered column,
@@ -707,9 +937,24 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// The component id of the group that holds the panel keyed `panel`, in any dock: among the groups shown so far in
     /// this pass, else among the previous pass's. `None` outside a pass and where no group shows the panel.
     pub(crate) fn group_holding(ctx: &Context, panel: PanelKey) -> Option<Id> {
+        Self::group_among(ctx, panel, |_| true)
+    }
+
+    /// The panel behind the shown one whose tab menu is open in the group of the dock `dock` that holds the panel keyed
+    /// `panel` ([`DockGroup::behind_menu`](super::DockGroup::behind_menu)). The menu's rows read that panel, so a
+    /// memoized view over the group keys on its version too. `None` outside a pass, where no group of `dock` holds
+    /// `panel` and where no such menu is open.
+    #[doc(hidden)]
+    pub fn menu_behind(ctx: &Context, dock: Id, panel: PanelKey) -> Option<PanelKey> {
+        super::group::menu_behind(ctx, Self::group_among(ctx, panel, |id| id == dock)?)
+    }
+
+    /// [`Self::group_holding`], among the docks `of` accepts.
+    fn group_among(ctx: &Context, panel: PanelKey, of: impl Fn(Id) -> bool) -> Option<Id> {
         let holding = |registries: &[(Id, DockTargets<P>)]| {
             registries
                 .iter()
+                .filter(|(dock, _)| of(*dock))
                 .flat_map(|(_, targets)| targets.groups.iter())
                 .rev()
                 .find(|group| group.panels.members.contains(&panel))
@@ -719,15 +964,59 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     }
 
     /// The rect of a group in the dock `dock` as the previous pass showed it, by the side spots it registered (a
-    /// [`DockSpot::Group`] applies to its group's rect); `in_group` tells the group's panels. `None` outside a pass
-    /// and for a group that registered no side spots, such as a minimized one.
+    /// group's middle applies to its rect); `in_group` tells the group's panels. `None` outside a pass and for a group
+    /// that registered no middle, such as a minimized one.
     pub(crate) fn group_rect(ctx: &Context, dock: Id, in_group: impl Fn(&P) -> bool) -> Option<Rect> {
         Self::with_pass(ctx, |pass| {
             let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
             targets.targets.iter().find_map(|target| match &target.spot {
-                DockSpot::Group { anchor, .. } if in_group(anchor) => Some(target.applies),
+                DockSpot::Group { anchor, side: DockSide::Center } if in_group(anchor) => Some(target.applies),
                 _ => None,
             })
+        })
+        .flatten()
+    }
+
+    /// The zones of the body of a group in the dock `dock` as the previous pass showed it, with the view they show in when
+    /// the group is in one ([`Self::register_clip`]). `None` outside a pass and for a group without zones, such as a
+    /// minimized one.
+    pub(crate) fn zones_of(ctx: &Context, dock: Id, in_group: impl Fn(&P) -> bool) -> Option<(Zones, Option<Rect>)> {
+        Self::before(ctx, dock, |targets| {
+            targets.targets.iter().find_map(|target| match &target.spot {
+                DockSpot::Group { anchor, .. } if in_group(anchor) => target.zones.map(|zones| (zones, target.view)),
+                _ => None,
+            })
+        })
+    }
+
+    /// Where the tabs shown in `strip` end in reading direction, by the insertion spots the group's tabs registered in the
+    /// previous pass. `None` for a `strip` that is the boundary beside one tab, and where no tab shows.
+    pub(crate) fn tabs_end(ctx: &Context, dock: Id, strip: Rect, rtl: bool, in_group: impl Fn(&P) -> bool) -> Option<f32> {
+        if !strip.is_positive() {
+            return None;
+        }
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            let boundaries = targets.targets.iter().filter_map(|target| match &target.spot {
+                DockSpot::Tab { anchor, .. } if in_group(anchor) && !target.applies.is_positive() => Some(target.applies.left()),
+                _ => None,
+            });
+            boundaries.filter(|x| strip.x_range().contains(*x)).reduce(if rtl { f32::min } else { f32::max })
+        })
+        .flatten()
+    }
+
+    /// The tab strip of a group in the dock `dock` as the previous pass showed it, by the tab spots it registered: the
+    /// widest rect one applies to (the spots at single tabs apply to the boundary beside the tab). `None` outside a
+    /// pass and for a group without a strip, such as one in a column of icons.
+    pub(crate) fn strip_rect(ctx: &Context, dock: Id, in_group: impl Fn(&P) -> bool) -> Option<Rect> {
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            let strips = targets.targets.iter().filter_map(|target| match &target.spot {
+                DockSpot::Tab { anchor, .. } if in_group(anchor) => Some(target.applies),
+                _ => None,
+            });
+            strips.filter(|strip| strip.is_positive()).max_by(|a, b| a.width().total_cmp(&b.width()))
         })
         .flatten()
     }
@@ -756,7 +1045,33 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
                 Self::register_in(ctx, *dock, spot.clone(), *hit, *applies);
             },
         );
-        Self::with_dock(ctx, dock, |targets| targets.add(spot, hit, applies, hit));
+        Self::with_dock(ctx, dock, |targets| targets.add(Target { spot, rect: hit, applies, over_strip: hit, line: None, zones: None, view: None }));
+    }
+
+    /// Registers the sides and the middle of the group of `anchor` in the zones `zones` of its body, each with its mark
+    /// drawn against `applies`, the group's rect.
+    pub fn register_zones(ctx: &Context, dock: Id, anchor: P, zones: Zones, applies: Rect) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_target") {
+            return;
+        }
+        let middle = DockSpot::group(anchor, DockSide::Center);
+        Self::journal(
+            ctx,
+            || (dock, middle.clone(), zones, applies),
+            |ctx, (dock, middle, zones, applies)| {
+                if let DockSpot::Group { anchor, .. } = middle {
+                    Self::register_zones(ctx, *dock, anchor.clone(), *zones, *applies);
+                }
+            },
+        );
+        let DockSpot::Group { anchor, .. } = middle else { return };
+        Self::with_dock(ctx, dock, |targets| {
+            for side in [DockSide::Start, DockSide::End, DockSide::Top, DockSide::Bottom, DockSide::Center] {
+                let rect = zones.rect(side);
+                let spot = DockSpot::group(anchor.clone(), side);
+                targets.add(Target { spot, rect, applies, over_strip: rect, line: None, zones: Some(zones), view: None });
+            }
+        });
     }
 
     /// Registers a band `spot` (an edge, seam, column edge or new dock) over `band`, whose drop line is `line`: over a
@@ -774,7 +1089,9 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
             },
         );
         let near = line.expand(reach).intersect(band);
-        Self::with_dock(ctx, dock, |targets| targets.add(spot, band, band, near));
+        Self::with_dock(ctx, dock, |targets| {
+            targets.add(Target { spot, rect: band, applies: band, over_strip: near, line: Some(line), zones: None, view: None });
+        });
     }
 
     /// Registers `room`, the rect the dock `dock` lays its panels out in this pass: the docked tree's rect for a dock
@@ -786,6 +1103,16 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         }
         Self::journal(ctx, || (dock, room), |ctx, &(dock, room)| Self::register_room(ctx, dock, room));
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
+    }
+
+    /// Registers `rect` as `ground` of the dock `dock`: open ground in its room, or panels over it. A drop that no spot takes
+    /// floats over bare open ground; anywhere else in the room it leaves the layout as it is.
+    pub fn register_ground(ctx: &Context, dock: Id, ground: Ground, rect: Rect) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_target") {
+            return;
+        }
+        Self::journal(ctx, || (dock, ground, rect), |ctx, &(dock, ground, rect)| Self::register_ground(ctx, dock, ground, rect));
+        Self::with_dock(ctx, dock, |targets| targets.ground.push((ground, rect)));
     }
 
     /// Registers `column`, the rect of a column of the dock `dock` that shows icons (a collapsed column, a tool rail): a
@@ -869,6 +1196,9 @@ pub struct GroupDrag<P> {
     /// The size of the group, window or column where the drag started, which a float of it takes; `None` where
     /// that size is not the unit's own (an iconic column's cells).
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`](super::FloatSpace::fitted)),
+    /// which it takes instead of `source`; `None` for a unit whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The size of the icons the drag started on, for a unit dragged out of a collapsed column
     /// ([`start_icon_drag`](super::start_icon_drag)): a float of it lands collapsed, its strip under the pointer.
     pub strip: Option<Vec2>,
@@ -884,4 +1214,12 @@ pub struct GroupDrag<P> {
     /// window that took over a panel's drag ([`FloatingGroup::continue_move`](super::FloatingGroup::continue_move))
     /// docks as that drag would.
     pub title_row: bool,
+}
+
+impl<P> GroupDrag<P> {
+    /// Whether the drag started in the dock area `dock`. Areas that share a panel type see each other's drags.
+    #[doc(hidden)]
+    pub fn started_in(&self, dock: egui::Id) -> bool {
+        self.started.is_some_and(|started| started.dock == dock)
+    }
 }

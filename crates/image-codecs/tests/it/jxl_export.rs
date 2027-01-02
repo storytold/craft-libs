@@ -46,6 +46,7 @@ fn jpeg_xl_encoding_is_deterministic_and_converts_float_to_integer() {
 #[cfg(feature = "jxl-encode")]
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test reads its own files with a decoder of its own")]
 fn jpeg_xl_decodes_losslessly_with_independent_decoder() {
     use jxl_oxide::JxlImage;
 
@@ -91,6 +92,7 @@ fn jpeg_xl_decodes_losslessly_with_independent_decoder() {
 #[cfg(feature = "jxl-encode")]
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test reads its own files with a decoder of its own")]
 fn jpeg_xl_preserves_sixteen_bit_alpha_across_dimension_header_sizes() {
     use jxl_oxide::JxlImage;
 
@@ -110,6 +112,60 @@ fn jpeg_xl_preserves_sixteen_bit_alpha_across_dimension_header_sizes() {
         let mut output = vec![0u16; samples.len()];
         assert_eq!(stream.write_to_buffer(&mut output), samples.len());
         assert_eq!(output, samples, "width={width}");
+    }
+}
+
+#[cfg(feature = "jxl-encode")]
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[expect(clippy::disallowed_methods, reason = "the test reads its own files with a decoder of its own")]
+fn jpeg_xl_keeps_grain_beside_long_blank_runs() {
+    use jxl_oxide::JxlImage;
+
+    // Grain gives the run symbols long codes, and the blank area gives the runs large lengths.
+    let (width, height, grain) = (1536u32, 1024u32, 768u32);
+    for (layout, sample) in [
+        (ChannelLayout::Rgb, SampleType::U8),
+        (ChannelLayout::Rgba, SampleType::U8),
+        (ChannelLayout::Rgb, SampleType::U16),
+        (ChannelLayout::Rgba, SampleType::U16),
+    ] {
+        let deep = sample == SampleType::U16;
+        let mut state = 0x2545_f491u32;
+        let mut expected = Vec::with_capacity(width as usize * height as usize * layout.channels());
+        for y in 0..height {
+            for x in 0..width {
+                for _ in 0..layout.channels() {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    expected.push(match (x < grain && y < grain, deep) {
+                        (true, false) => (96 + (state >> 26) as u16) * 257,
+                        (true, true) => 24576 + (state >> 18) as u16,
+                        (false, _) => u16::MAX,
+                    });
+                }
+            }
+        }
+        let input = if deep {
+            Image::from_u16(width, height, layout, &expected).unwrap()
+        } else {
+            Image::from_u8(width, height, layout, expected.iter().map(|v| (v / 257) as u8).collect()).unwrap()
+        };
+        let encoded = encode(&input, Format::Jxl, &EncodeOptions::default()).unwrap();
+        let decoder = JxlImage::builder().read(&encoded[..]).unwrap();
+        let render = decoder.render_frame(0).unwrap();
+        let mut stream = render.stream();
+        assert_eq!(stream.channels() as usize, layout.channels(), "{layout:?} {sample:?}");
+        let mut output = vec![0u16; expected.len()];
+        assert_eq!(stream.write_to_buffer(&mut output), expected.len(), "{layout:?} {sample:?}");
+        assert!(output == expected, "the decoded pixels differ: {layout:?} {sample:?}");
+        #[cfg(feature = "jxl")]
+        {
+            let image = decode(&encoded).unwrap();
+            assert_eq!((image.layout(), image.sample_type()), (layout, sample));
+            assert!(image.data() == input.data(), "the imported pixels differ: {layout:?} {sample:?}");
+        }
     }
 }
 

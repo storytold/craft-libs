@@ -24,7 +24,7 @@
 //! ```
 
 use craft_behavior::kurbo::Point;
-use craft_behavior::{CancelReason, Cursor, CursorIcon, IconId, PaintedCursor, PointerButton};
+use craft_behavior::{CancelReason, Cursor, CursorIcon, IconId, PointerButton};
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::ToggleButton;
@@ -36,11 +36,10 @@ use craft_ui::runtime::requests::EyedropperRequest;
 use craft_ui::style::{DataColor, SurfaceKind, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
+use super::eyedropper::eyedropper_cursor;
+
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-
-/// The pipette icon's tip, in the icon's own 24-unit box.
-const HOTSPOT: [f32; 2] = [2.0, 22.0];
 
 /// What a dropper samples into: the colour itself, or one of a levels dialog's three points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -185,7 +184,8 @@ impl<'a> DropperTool<'a> {
         self.mode == DropperMode::Pick && self.ended
     }
 
-    /// Whether the user cancelled since the last call: Escape, or a pick-mode secondary or off-document press.
+    /// Whether the user cancelled since the last call: Escape, or a pick-mode secondary or off-document press. An Escape
+    /// pressed while a modal dialog covers the canvas is the dialog's and does not count, unless it ends a press.
     pub fn cancelled(&mut self) -> bool {
         std::mem::take(&mut self.cancelled)
     }
@@ -324,7 +324,7 @@ impl CanvasTool for DropperTool<'_> {
         if self.mode == DropperMode::Pick {
             return Cursor::System(if self.hover.is_some_and(|(_, color)| color.is_some()) { CursorIcon::Crosshair } else { CursorIcon::NotAllowed });
         }
-        PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
+        eyedropper_cursor().into()
     }
 
     fn takes(&self, button: PointerButton, _: Mods) -> bool {

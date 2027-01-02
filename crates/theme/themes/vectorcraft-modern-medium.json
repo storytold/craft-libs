@@ -17,14 +17,14 @@
     }
   },
   "light": {
-    "accent.solid": "#d9472f",
+    "accent.indicator": "#d9472f",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#a9b0bc",
+    "line.button_edge": "#8a93a2",
     "line.control_edge": "#9aa2b0",
     "line.divider": "#bcc3ce",
     "line.grip": "#7d8594",
-    "line.outline": "#8a93a2",
     "overlay.cursor": "#ffffff",
     "seeds": {
       "accent": "#d9472f",
@@ -46,14 +46,14 @@
     "text.normal": "#1b1f27"
   },
   "dark": {
-    "accent.solid": "#f06a52",
+    "accent.indicator": "#f06a52",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#11141a",
+    "line.button_edge": "#5a6476",
     "line.control_edge": "#3a414e",
     "line.divider": "#323946",
     "line.grip": "#626b7a",
-    "line.outline": "#5a6476",
     "overlay.cursor": "#ffffff",
     "state.hover": "#353c49",
     "state.pressed": "#633f3e",
@@ -73,24 +73,40 @@
   "apps": {
     "materialcraft": {
       "light": {
+        "accent.indicator": "#0e7489",
+        "accent.indicator_hover": "#0c6878",
+        "accent.indicator_pressed": "#0a5b69",
         "accent.soft": "#e8eff3",
-        "accent.solid": "#0e7489",
-        "accent.hover": "#0c6878",
-        "accent.pressed": "#0a5b69",
         "accent.text": "#0b6273",
         "state.pressed": "#a4c0cb",
         "state.selected": "#acc4cf",
         "state.text_selection": "#0e74898c"
       },
       "dark": {
+        "accent.indicator": "#4cc6de",
+        "accent.indicator_hover": "#6dd2e6",
+        "accent.indicator_pressed": "#3cb4cb",
         "accent.soft": "#24444f",
-        "accent.solid": "#4cc6de",
-        "accent.hover": "#6dd2e6",
-        "accent.pressed": "#3cb4cb",
         "accent.text": "#4cc6de",
         "state.pressed": "#284c59",
         "state.selected": "#30515e",
         "state.text_selection": "#4cc6de8c"
+      }
+    },
+    "texturecraft": {
+      "light": {
+        "status.bad.solid": "#e0554a",
+        "status.warn.solid": "#e0b040",
+        "surface.canvas": "#272b31",
+        "text.faint": "#444953",
+        "text.muted": "#353a46"
+      },
+      "dark": {
+        "status.bad.solid": "#e0554a",
+        "status.warn.solid": "#e0b040",
+        "surface.canvas": "#272b31",
+        "text.faint": "#b9bfca",
+        "text.muted": "#d1d6de"
       }
     }
   }

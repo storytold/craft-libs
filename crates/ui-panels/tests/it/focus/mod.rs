@@ -2,8 +2,11 @@
 
 pub(crate) mod dialog_open;
 pub(crate) mod dialog_tab;
+pub(crate) mod dock_header;
 pub(crate) mod keys;
+pub(crate) mod pane_titles;
 pub(crate) mod press;
+pub(crate) mod release;
 pub(crate) mod rings;
 pub(crate) mod roving;
 pub(crate) mod scopes;

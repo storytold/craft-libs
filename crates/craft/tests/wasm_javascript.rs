@@ -11,7 +11,7 @@ const JAVASCRIPT: &[&str] = &["wasm-bindgen", "js-sys", "web-sys", "web-time"];
 /// Normal dependencies and their resolved features for this Wasm configuration.
 fn wasm_tree(features: &str) -> String {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let manifest = common::workspace_root().join("crates/craft/Cargo.toml");
+    let manifest = common::crates_dir().join("craft/Cargo.toml");
     let mut command = Command::new(cargo);
     command.args(["tree", "--locked", "-p", "craft", "--target", "wasm32-unknown-unknown", "-e", "normal", "--prefix", "none"]);
     command.args(["--format", "{p}|{f}"]).arg("--manifest-path").arg(&manifest);

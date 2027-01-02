@@ -1,5 +1,5 @@
-//! Test helpers for crates that open a [`SettingsStore`](crate::SettingsStore): one in-memory
-//! [`SettingsFiles`] and the store's retry schedule.
+//! Test helpers for crates that open a [`SettingsStore`](crate::SettingsStore) or keep data in browser storage: an
+//! in-memory [`SettingsFiles`], in-memory browser [`Items`] and the store's retry schedule.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use crate::files::SettingsFiles;
+use crate::files::{Items, SettingsFiles};
 pub use crate::store::retry_delay;
 
 /// Settings files held in memory, for tests that open the store with
@@ -91,5 +91,62 @@ impl SettingsFiles for MemoryFiles {
     fn check_writable(&self, dir: &Path) -> io::Result<()> {
         let _ = dir;
         Ok(())
+    }
+}
+
+/// Browser storage [`Items`] held in memory. Clones share the items, so two clones stand for two tabs of one site.
+/// [`with_quota`](Self::with_quota) stands for the browser's limit: a write that would take the keys and values over
+/// it fails with `QuotaExceeded`, as localStorage's does.
+#[derive(Clone, Debug, Default)]
+pub struct MemoryItems {
+    items: std::sync::Arc<Mutex<BTreeMap<String, String>>>,
+    quota: Option<usize>,
+}
+
+impl MemoryItems {
+    /// No items and no quota.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// No items; writes fail past `quota` bytes of keys and values.
+    pub fn with_quota(quota: usize) -> Self {
+        Self { quota: Some(quota), ..Self::default() }
+    }
+
+    /// Every item, by key.
+    pub fn all(&self) -> BTreeMap<String, String> {
+        self.items().clone()
+    }
+
+    fn items(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Items for MemoryItems {
+    fn get(&self, key: &str) -> io::Result<Option<String>> {
+        Ok(self.items().get(key).cloned())
+    }
+
+    fn set(&self, key: &str, value: &str) -> io::Result<()> {
+        let mut items = self.items();
+        if let Some(quota) = self.quota {
+            let others: usize = items.iter().filter(|(k, _)| *k != key).map(|(k, v)| k.len() + v.len()).sum();
+            if others + key.len() + value.len() > quota {
+                return Err(io::Error::new(io::ErrorKind::QuotaExceeded, "the browser's storage for this site is full"));
+            }
+        }
+        items.insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn remove(&self, key: &str) -> io::Result<()> {
+        self.items().remove(key);
+        Ok(())
+    }
+
+    fn keys(&self, prefix: &str) -> io::Result<Vec<String>> {
+        Ok(self.items().keys().filter(|k| k.starts_with(prefix)).cloned().collect())
     }
 }

@@ -1,0 +1,18 @@
+[package]
+name = "craft-objects"
+description = "The craft-objects clipboard payload: vector objects, text, images and their resources, copied from one Craft app and pasted into another."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-document-bundle = { workspace = true }
+craft-geom = { workspace = true }
+kurbo = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }

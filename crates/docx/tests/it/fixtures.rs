@@ -2797,6 +2797,39 @@ fn an_unqualified_date_utc_is_not_a_tracked_change_utc_time() {
     assert!(!xml.contains("dateUtc="), "{xml}");
 }
 
+/// The dates of tracked changes, comments, date controls and the core properties are read and
+/// saved as the file spells them: with an offset, short, impossible, past the year 9999 or no
+/// date at all.
+#[test]
+fn dates_are_read_and_saved_as_the_file_spells_them() {
+    let dates = ["2026-03-29T01:30:00+05:30", "2026-3-5", "2026-02-30T25:61:00Z", "12026-01-01T00:00:00Z", "yesterday"];
+    let mut body = String::new();
+    let mut comments = String::new();
+    for (i, date) in dates.iter().enumerate() {
+        let id = i + 1;
+        body += &format!(
+            r#"<w:p><w:ins w:id="{id}" w:author="Ada" w:date="{date}"><w:r><w:t>New</w:t></w:r></w:ins><w:r><w:commentReference w:id="{id}"/></w:r><w:sdt><w:sdtPr><w:id w:val="{id}"/><w:date w:fullDate="{date}"><w:dateFormat w:val="d.M.yyyy"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>Day</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+        );
+        comments += &format!(r#"<w:comment w:id="{id}" w:author="Ada" w:date="{date}"><w:p><w:r><w:t>Look</w:t></w:r></w:p></w:comment>"#);
+    }
+    let comments = format!("<w:comments {W_NS}>{comments}</w:comments>");
+    let mut d = craft_docx::read(&docx(&body, &[("rId1", "comments", "comments.xml")], &[("word/comments.xml", &comments)])).unwrap();
+    assert_eq!(d.revisions.iter().map(|r| r.date.as_str()).collect::<Vec<_>>(), dates);
+    assert_eq!(d.comments.values().map(|c| c.date.as_str()).collect::<Vec<_>>(), dates);
+    for date in dates {
+        d.core.created = date.to_string();
+        d.core.modified = date.to_string();
+        let out = craft_docx::write(&d).unwrap();
+        let files = unzip(&out);
+        let xml = text(&files, "word/document.xml");
+        assert_eq!(attr_values(&xml, "w:ins", "w:date"), dates);
+        assert_eq!(attr_values(&xml, "w:date", "w:fullDate"), dates);
+        assert_eq!(attr_values(&text(&files, "word/comments.xml"), "w:comment", "w:date"), dates);
+        let again = craft_docx::read(&out).unwrap();
+        assert_eq!((again.core.created.as_str(), again.core.modified.as_str()), (date, date));
+    }
+}
+
 /// A document's own footnote separators and continuation notice are kept (ECMA-376 §17.11), and
 /// written back as Word numbers them: -1, 0 and 1, the notes after them.
 #[test]

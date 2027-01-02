@@ -1,0 +1,419 @@
+{
+ "schema": 1,
+ "version": "1.3",
+ "source": "artcraft-fonts",
+ "commit": "8976270d994f80c0ad88cd8a84e081cd65bce4f1",
+ "source_info": {
+  "id": "artcraft-fonts",
+  "name": "ArtCraft Fonts",
+  "homepage": "https://fonts.artcraft.build",
+  "curated": true,
+  "file_urls": [
+   "https://fonts.artcraft.build/v1/files/{sha256}",
+   "https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}",
+   "https://raw.githubusercontent.com/{repo}/{ref}/{path}"
+  ]
+ },
+ "languages": [
+  {
+   "id": "aa_Latn",
+   "name": "Afar",
+   "autonym": "Qafar",
+   "script": "Latn",
+   "population": 2119662,
+   "historical": false
+  }
+ ],
+ "scripts": [
+  {
+   "id": "Latn",
+   "name": "Latin"
+  }
+ ],
+ "samples": {},
+ "families": [
+  {
+   "family": "Aboreto",
+   "source": "artcraft-fonts",
+   "designer": "Dominik Jáger",
+   "categories": [],
+   "subsets": [],
+   "languages": [
+    0
+   ],
+   "scripts": [
+    "Latn"
+   ],
+   "license": "OFL",
+   "license_spdx": "OFL-1.1",
+   "license_path": null,
+   "license_file": {
+    "path": "OFL.txt",
+    "size": 4383,
+    "sha256": "da0971c73aa1773b791926b81530f3cec50c94031912f162a320263488805ef8",
+    "file_urls": [
+     "https://fonts.artcraft.build/v1/licences/{sha256}",
+     "https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}",
+     "https://raw.githubusercontent.com/{repo}/{ref}/{path}"
+    ]
+   },
+   "tags": [],
+   "copyright": "Copyright 2022 The Aboreto Project Authors (https://github.com/domija/Aboreto)",
+   "reserved_names": [],
+   "extra_files": [
+    {
+     "path": "CONTRIBUTORS.txt",
+     "size": 552,
+     "sha256": "f79a02c8f68759164cc8268086f163bf66bf1be17ae5cf54611814b248925323",
+     "kind": "authors",
+     "file_urls": [
+      "https://fonts.artcraft.build/v1/licences/{sha256}",
+      "https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}",
+      "https://raw.githubusercontent.com/{repo}/{ref}/{path}"
+     ]
+    }
+   ],
+   "upstream": "https://github.com/domija/Aboreto",
+   "repo": "domija/Aboreto",
+   "ref": "fddd5a6c537a59949b4d9ea697ea76916cf255da",
+   "sample_script": "Latn",
+   "files": [
+    {
+     "path": "fonts/ttf/Aboreto-Regular.ttf",
+     "size": 48356,
+     "sha256": "fc702d535857fa2bda802647b9d55f82a07502d4acdfd95b47279b3bf479eaa1",
+     "style": "normal",
+     "weight": 400,
+     "axes": [],
+     "postscript": [
+      "Aboreto-Regular"
+     ]
+    },
+    {
+     "path": "fonts/variable/Aboreto[wght].ttf",
+     "size": 37068,
+     "sha256": "a5e963e72dfb242a9ea683fedb9d12bec43461f56c7fc20992a30cbc4a682e5d",
+     "style": "normal",
+     "weight": 400,
+     "axes": [
+      {
+       "tag": "wght",
+       "min": 400.0,
+       "max": 400.0
+      }
+     ],
+     "postscript": [
+      "Aboreto-Regular",
+      "AboretoRegular-Regular"
+     ],
+     "instances": [
+      {
+       "name": "Regular",
+       "coordinates": {
+        "wght": 400.0
+       }
+      }
+     ],
+     "list_instance": 0
+    }
+   ]
+  },
+  {
+   "family": "Adwaita Mono",
+   "source": "artcraft-fonts",
+   "designer": "Belleve Invis",
+   "categories": [
+    "MONOSPACE"
+   ],
+   "subsets": [],
+   "languages": [
+    0
+   ],
+   "scripts": [
+    "Latn"
+   ],
+   "license": "OFL",
+   "license_spdx": "OFL-1.1",
+   "license_path": null,
+   "license_file": {
+    "path": "LICENSE",
+    "size": 4554,
+    "sha256": "459687971d21c53923c1d1c9c062ec273a7ea03226b36195b79ec6af7d98dc81",
+    "file_urls": [
+     "https://fonts.artcraft.build/v1/licences/{sha256}",
+     "https://gitlab.gnome.org/GNOME/adwaita-fonts/-/raw/0c79765f2bef25b38902fd8497616ac28185254c/{path}"
+    ]
+   },
+   "tags": [
+    "Monospace"
+   ],
+   "copyright": "Copyright 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net).",
+   "reserved_names": [],
+   "upstream": "https://gitlab.gnome.org/GNOME/adwaita-fonts",
+   "file_urls": [
+    "https://fonts.artcraft.build/v1/files/{sha256}",
+    "https://gitlab.gnome.org/GNOME/adwaita-fonts/-/raw/0c79765f2bef25b38902fd8497616ac28185254c/{path}"
+   ],
+   "sample_script": "Latn",
+   "files": [
+    {
+     "path": "mono/AdwaitaMono-Bold.ttf",
+     "size": 1416196,
+     "sha256": "9963c9a54805dd29cd803aa5f816c9f7c74c7bdae015467a485ae729868d2325",
+     "style": "normal",
+     "weight": 700,
+     "axes": [],
+     "postscript": [
+      "Adwaita-Mono-Bold"
+     ]
+    },
+    {
+     "path": "mono/AdwaitaMono-BoldItalic.ttf",
+     "size": 1503200,
+     "sha256": "7108404fc597fa8586b822c6d03b676caad353be1bc4a89adfab77084663a04e",
+     "style": "italic",
+     "weight": 700,
+     "axes": [],
+     "postscript": [
+      "Adwaita-Mono-Bold-Italic"
+     ]
+    }
+   ]
+  },
+  {
+   "family": "Cascadia Code NF",
+   "source": "artcraft-fonts",
+   "designer": "Aaron Bell",
+   "categories": [
+    "MONOSPACE"
+   ],
+   "subsets": [],
+   "languages": [
+    0
+   ],
+   "scripts": [
+    "Latn"
+   ],
+   "license": "OFL",
+   "license_spdx": "OFL-1.1",
+   "license_path": null,
+   "license_file": {
+    "path": "LICENSE",
+    "size": 4489,
+    "sha256": "51882cd3cdba4e16f220f44ddb08a635c38c44ea6e0975db2574f4be6f958238",
+    "file_urls": [
+     "https://fonts.artcraft.build/v1/licences/{sha256}"
+    ],
+    "archive": {
+     "url": "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip",
+     "sha256": "e67a68ee3386db63f48b9054bd196ea752bc6a4ebb4df35adce6733da50c8474",
+     "member": "LICENSE"
+    }
+   },
+   "tags": [
+    "Monospace"
+   ],
+   "copyright": "© 2021 Microsoft Corporation. All Rights Reserved.",
+   "reserved_names": [
+    "Cascadia Code"
+   ],
+   "extra_files": [
+    {
+     "path": "FONTLOG.txt",
+     "size": 4763,
+     "sha256": "cd45778399b5cc801afdac460de2a480bb6dcfb4513a7a6ce70db7a8570ea1c3",
+     "kind": "fontlog",
+     "file_urls": [
+      "https://fonts.artcraft.build/v1/licences/{sha256}"
+     ],
+     "archive": {
+      "url": "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip",
+      "sha256": "e67a68ee3386db63f48b9054bd196ea752bc6a4ebb4df35adce6733da50c8474",
+      "member": "FONTLOG.txt"
+     }
+    }
+   ],
+   "upstream": "https://github.com/microsoft/cascadia-code",
+   "repo": "microsoft/cascadia-code",
+   "ref": "v2407.24",
+   "file_urls": [
+    "https://fonts.artcraft.build/v1/files/{sha256}"
+   ],
+   "sample_script": "Latn",
+   "files": [
+    {
+     "path": "ttf/CascadiaCodeNF.ttf",
+     "size": 2548236,
+     "sha256": "16d00fae9fc289cda8c9ee4c578ccb4d410f3fa54ec0e5a3901c059b0248a970",
+     "style": "normal",
+     "weight": 400,
+     "axes": [
+      {
+       "tag": "wght",
+       "min": 200.0,
+       "max": 700.0
+      }
+     ],
+     "postscript": [
+      "CascadiaCodeNF-Regular"
+     ],
+     "instances": [
+      {
+       "name": "ExtraLight",
+       "coordinates": {
+        "wght": 200.0
+       }
+      },
+      {
+       "name": "Light",
+       "coordinates": {
+        "wght": 300.0
+       }
+      },
+      {
+       "name": "SemiLight",
+       "coordinates": {
+        "wght": 350.0
+       }
+      },
+      {
+       "name": "Regular",
+       "coordinates": {
+        "wght": 400.0
+       }
+      },
+      {
+       "name": "SemiBold",
+       "coordinates": {
+        "wght": 600.0
+       }
+      },
+      {
+       "name": "Bold",
+       "coordinates": {
+        "wght": 700.0
+       }
+      }
+     ],
+     "list_instance": 3,
+     "archive": {
+      "url": "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip",
+      "sha256": "e67a68ee3386db63f48b9054bd196ea752bc6a4ebb4df35adce6733da50c8474",
+      "member": "ttf/CascadiaCodeNF.ttf"
+     }
+    },
+    {
+     "path": "ttf/CascadiaCodeNFItalic.ttf",
+     "size": 2352780,
+     "sha256": "95fb04b5aaae44c4cb698cfd1b62bddc44e899845f3c494c342d2b0bbf19572e",
+     "style": "italic",
+     "weight": 400,
+     "axes": [
+      {
+       "tag": "wght",
+       "min": 200.0,
+       "max": 700.0
+      }
+     ],
+     "postscript": [
+      "CascadiaCodeNF-Italic"
+     ],
+     "instances": [
+      {
+       "name": "ExtraLight Italic",
+       "coordinates": {
+        "wght": 200.0
+       }
+      },
+      {
+       "name": "Light Italic",
+       "coordinates": {
+        "wght": 300.0
+       }
+      },
+      {
+       "name": "SemiLight Italic",
+       "coordinates": {
+        "wght": 350.0
+       }
+      },
+      {
+       "name": "Italic",
+       "coordinates": {
+        "wght": 400.0
+       }
+      },
+      {
+       "name": "SemiBold Italic",
+       "coordinates": {
+        "wght": 600.0
+       }
+      },
+      {
+       "name": "Bold Italic",
+       "coordinates": {
+        "wght": 700.0
+       }
+      }
+     ],
+     "list_instance": 3,
+     "archive": {
+      "url": "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip",
+      "sha256": "e67a68ee3386db63f48b9054bd196ea752bc6a4ebb4df35adce6733da50c8474",
+      "member": "ttf/CascadiaCodeNFItalic.ttf"
+     }
+    }
+   ]
+  },
+  {
+   "family": "Agave",
+   "source": "artcraft-fonts",
+   "designer": "type agaric",
+   "categories": [
+    "MONOSPACE"
+   ],
+   "subsets": [],
+   "languages": [
+    0
+   ],
+   "scripts": [
+    "Latn"
+   ],
+   "license": "MIT",
+   "license_spdx": "MIT",
+   "license_path": null,
+   "license_file": {
+    "path": "LICENSE",
+    "size": 1062,
+    "sha256": "9e5320dfcdb88e3db1abb4c91c82e32b02d73486295630d21e40b337b55859e3",
+    "file_urls": [
+     "https://fonts.artcraft.build/v1/licences/{sha256}",
+     "https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}",
+     "https://raw.githubusercontent.com/{repo}/{ref}/{path}"
+    ]
+   },
+   "tags": [
+    "Monospace"
+   ],
+   "copyright": "(c) 2013-2021 type agaric <agaric@protonmail.com> Programming ligatures added from FiraCode FiraCode Copyright (c) 2014, The Fira Code Project Authors (https://github.com/tonsky/FiraCode)",
+   "reserved_names": [],
+   "upstream": "https://github.com/pavel/agave-code",
+   "repo": "pavel/agave-code",
+   "ref": "98fbcb1d20524087e2fc77c250a7945cb8fef889",
+   "sample_script": "Latn",
+   "files": [
+    {
+     "path": "AgaveCode.ttf",
+     "size": 282680,
+     "sha256": "f1127e7807e5615ed20e036f65d91f2de692dd3b36e6dfb4b26395f223f8051d",
+     "style": "normal",
+     "weight": 400,
+     "axes": [],
+     "postscript": [
+      "AgaveCode"
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -43,6 +43,51 @@ impl FileFilter {
     }
 }
 
+/// A button of the app's own that a picker offers beside its OK and Cancel (a Save As that hands over to Save a
+/// Copy). A press ends the pick: it answers [`Picked::Cancelled`], and [`Files::take_action`] tells which button and
+/// what the picker held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PickAction {
+    /// The button's label, in the app's language.
+    pub label: String,
+    /// What the button's tooltip says, in the app's language.
+    pub tooltip: Option<String>,
+}
+
+impl PickAction {
+    /// A button labelled `label`, with no tooltip.
+    pub fn new(label: impl Into<String>) -> Self {
+        Self { label: label.into(), tooltip: None }
+    }
+
+    /// Sets the tooltip.
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+}
+
+/// The press of one of a request's [`PickAction`]s, read with [`Files::take_action`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PickedAction {
+    /// The index of the button in the request's [`actions`](PickRequest::actions).
+    pub index: usize,
+    /// The name a Save picker held, as typed; empty for other picks.
+    pub file_name: String,
+    /// The index in the request's `filters` of the type the picker held (the only filter when there is one, shown or
+    /// not); `None` for "All files" or a request without filters.
+    pub file_type: Option<usize>,
+}
+
+impl PickedAction {
+    /// The press of button `index` while the picker held `file_name` and the type `file_type`.
+    pub fn new(index: usize, file_name: impl Into<String>, file_type: Option<usize>) -> Self {
+        Self { index, file_name: file_name.into(), file_type }
+    }
+}
+
 /// One picker request. Built with the builder methods and handed to [`Files::pick`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickRequest {
@@ -72,6 +117,13 @@ pub struct PickRequest {
     pub save_as: bool,
     /// The browser answers in [`Files::take_handles`] with files it holds and has not read; native services ignore it.
     pub by_reference: bool,
+    /// The app's own buttons beside OK and Cancel. The system's file dialogs cannot show them, so a service with an
+    /// in-app chooser shows a request that has any there; a service without one ignores them. The chooser reaches only
+    /// the folders the process can read and write, so in a sandbox it offers fewer places than the system's dialog.
+    pub actions: Vec<PickAction>,
+    /// A note the picker shows to the user, in the app's language (where the other file types are). Like
+    /// [`actions`](PickRequest::actions), it makes a service with an in-app chooser show the request there.
+    pub info: Option<String>,
 }
 
 /// A file the browser holds (picked by reference or dropped): its name and size, with no bytes read. `key` indexes the
@@ -101,6 +153,8 @@ impl PickRequest {
             fallback: false,
             save_as: false,
             by_reference: false,
+            actions: Vec::new(),
+            info: None,
         }
     }
 
@@ -178,6 +232,24 @@ impl PickRequest {
     pub fn by_reference(mut self) -> Self {
         self.by_reference = true;
         self
+    }
+
+    /// Adds one of the app's own buttons; see [`PickRequest::actions`].
+    pub fn action(mut self, action: PickAction) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    /// Sets the note the picker shows; see [`PickRequest::info`].
+    pub fn info(mut self, info: impl Into<String>) -> Self {
+        self.info = Some(info.into());
+        self
+    }
+
+    /// Whether a service with an in-app chooser shows this request there instead of the system's file dialog: it
+    /// asks for the chooser, or carries buttons or a note with text the system's dialogs cannot show.
+    pub fn wants_chooser(&self) -> bool {
+        self.fallback || !self.actions.is_empty() || self.info.as_deref().is_some_and(|info| !info.trim().is_empty())
     }
 }
 
@@ -331,6 +403,14 @@ pub trait Files: Send + Sync {
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
+    /// [`take_answer`](Files::take_answer), and whether nobody was asked about replacing a file at the path of a
+    /// [`Picked::Saved`] answer whose file the app writes. Mostly no file was there, but a service that never asks
+    /// answers `true` also for a path where it found one. An app creates such a file without replacing one or following
+    /// a link (`craft_atomic::WriteOptions::write_new_no_follow`), and asks when that fails with `AlreadyExists`.
+    /// A service that cannot tell keeps the default, which answers `false`.
+    fn take_answer_unasked(&self, id: PickId) -> Option<(Picked, bool)> {
+        self.take_answer(id).map(|picked| (picked, false))
+    }
     /// The files a [`by_reference`](PickRequest::by_reference) pick of ticket `id` chose, held by the browser and not
     /// read, once they have come; they are removed. Such a pick that chose files answers here and never in
     /// [`take_answer`](Files::take_answer); one that chose nothing, or failed, answers there as any pick does. A
@@ -391,6 +471,14 @@ pub trait Files: Send + Sync {
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
         let _ = picked;
         Err(FileError::Unsupported)
+    }
+    /// Which of pick `id`'s [`PickAction`]s ended it, once, after [`take_answer`](Files::take_answer) answered
+    /// [`Picked::Cancelled`]; `None` for a pick no action ended, and from a service that shows no actions. The service
+    /// keeps an unread press until this or [`forget`](Files::forget) takes it, so an app that sets actions calls one of
+    /// them for every such pick.
+    fn take_action(&self, id: PickId) -> Option<PickedAction> {
+        let _ = id;
+        None
     }
 }
 
@@ -501,6 +589,10 @@ struct ScriptState {
     held: bool,
     /// A Save is answered with the suggested name in the suggested folder.
     save_suggested: bool,
+    /// Save answers whose file the app writes are ones nobody was asked about ([`Files::take_answer_unasked`]).
+    unasked: bool,
+    /// The picks in `answered` that nobody was asked about.
+    unasked_answers: HashSet<PickId>,
     /// Picks report `sheet: true` in [`PendingPick`].
     sheets: bool,
     /// Picks the test has not answered yet, oldest first.
@@ -519,21 +611,38 @@ struct ScriptState {
     hosted: bool,
     /// Picks answered by reference ([`ScriptedFiles::answer_handles`]), for [`Files::take_handles`].
     handles: HashMap<PickId, Vec<FileHandle>>,
+    /// Picks ended by an action press ([`ScriptedFiles::press_action`]), for [`Files::take_action`].
+    actions: HashMap<PickId, PickedAction>,
 }
 
 impl ScriptState {
-    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write.
-    fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
-        if let Some(bytes) = self.saves.remove(&id)
-            && let Picked::Saved { path, .. } = &picked
-        {
-            self.files.insert(path.clone(), bytes);
-            self.written.push(path.clone());
+    /// Keeps `bytes` at `path` and lists the write, unless `path` refuses writes.
+    fn store(&mut self, path: &Path, bytes: impl Into<Vec<u8>>) -> Result<(), FileError> {
+        if self.refused.contains(path) {
+            return Err(FileError::PermissionDenied(path.to_owned()));
         }
+        self.files.insert(path.to_owned(), bytes.into());
+        self.written.push(path.to_owned());
+        Ok(())
+    }
+
+    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write. A save
+    /// to a path that refuses writes answers `Failed`.
+    fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
+        let bytes = self.saves.remove(&id);
+        let app_writes = bytes.is_none();
+        let stored = match (bytes, &picked) {
+            (Some(bytes), Picked::Saved { path, .. }) => self.store(path, bytes),
+            _ => Ok(()),
+        };
+        let picked = stored.map_or_else(|e| Picked::Failed(e.to_string()), |()| picked);
         let picked = match picked {
             Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             picked => picked,
         };
+        if self.unasked && app_writes && matches!(picked, Picked::Saved { .. }) {
+            self.unasked_answers.insert(id);
+        }
         self.answered.push(PickAnswer { id, request, picked });
     }
 }
@@ -568,6 +677,14 @@ impl ScriptedFiles {
         self
     }
 
+    /// The Save panels find no file at the names they answer: [`Files::take_answer_unasked`] gives `true` with each
+    /// [`Picked::Saved`] answer of a pick, whose file the app writes. [`Files::save`] writes its own file and keeps
+    /// `false`.
+    pub fn saving_unasked(self) -> Self {
+        self.state().unasked = true;
+        self
+    }
+
     /// Scripted picks report `sheet: on`.
     pub fn sheets(self, on: bool) -> Self {
         self.state().sheets = on;
@@ -594,8 +711,9 @@ impl ScriptedFiles {
         self
     }
 
-    /// Refuses every write to `path`: [`Files::write`] returns [`FileError::PermissionDenied`] for it and keeps the
-    /// bytes it had. Other paths write as before.
+    /// Refuses every write to `path`: [`Files::write`] returns [`FileError::PermissionDenied`] for it, a
+    /// [`save`](Files::save) that chooses it answers [`Picked::Failed`] with that error's message, and the path keeps
+    /// the bytes it had. Other paths write as before.
     #[must_use]
     pub fn failing_writes(self, path: impl Into<PathBuf>) -> Self {
         self.state().refused.insert(path.into());
@@ -632,6 +750,20 @@ impl ScriptedFiles {
         let mut state = self.state();
         let (id, _) = state.open.pop()?;
         state.handles.insert(id, handles);
+        Some(id)
+    }
+
+    /// Ends the newest open pick with a press of one of its [`PickAction`]s, as a user who pressed that button: the
+    /// pick answers [`Picked::Cancelled`] and [`Files::take_action`] gives `action`. Its ticket, or `None` when none is
+    /// open or that pick has no action at `action.index`: the pick then stays open, as no picker can report such a press.
+    pub fn press_action(&self, action: PickedAction) -> Option<PickId> {
+        let mut state = self.state();
+        if state.open.last().is_none_or(|(_, request)| action.index >= request.actions.len()) {
+            return None;
+        }
+        let (id, request) = state.open.pop()?;
+        state.actions.insert(id, action);
+        state.settle(id, request, Picked::Cancelled);
         Some(id)
     }
 
@@ -695,21 +827,32 @@ impl Files for ScriptedFiles {
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.take_answer_unasked(id).map(|(picked, _)| picked)
+    }
+
+    fn take_answer_unasked(&self, id: PickId) -> Option<(Picked, bool)> {
         let mut state = self.state();
         let at = state.answered.iter().position(|a| a.id == id)?;
-        Some(state.answered.remove(at).picked)
+        let unasked = state.unasked_answers.remove(&id);
+        Some((state.answered.remove(at).picked, unasked))
     }
 
     fn forget(&self, id: PickId) {
         let mut state = self.state();
         state.answered.retain(|a| a.id != id);
+        state.unasked_answers.remove(&id);
         state.open.retain(|(open, _)| *open != id);
         state.saves.remove(&id);
         state.handles.remove(&id);
+        state.actions.remove(&id);
     }
 
     fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
         self.state().handles.remove(&id)
+    }
+
+    fn take_action(&self, id: PickId) -> Option<PickedAction> {
+        self.state().actions.remove(&id)
     }
 
     fn pending_pick(&self) -> Option<PendingPick> {
@@ -723,13 +866,7 @@ impl Files for ScriptedFiles {
 
     // Kept in memory whatever the intent; no page takes the bytes.
     fn write(&self, path: &Path, bytes: &[u8], _intent: WriteIntent) -> Result<bool, FileError> {
-        let mut state = self.state();
-        if state.refused.contains(path) {
-            return Err(FileError::PermissionDenied(path.to_owned()));
-        }
-        state.files.insert(path.to_owned(), bytes.to_vec());
-        state.written.push(path.to_owned());
-        Ok(false)
+        self.state().store(path, bytes).map(|()| false)
     }
 
     fn exists(&self, path: &Path) -> bool {

@@ -60,7 +60,7 @@ pub fn missing_glyphs<'a>(stack: &Stack, family: &FontRef, samples: impl IntoIte
     for sample in samples {
         let mut seen = Vec::new();
         for c in sample.text.chars().filter(|c| draws(*c)) {
-            if !seen.contains(&c) && !probe.has(family, c) {
+            if !seen.contains(&c) && !stack.packed_maps(family, c) && !probe.has(family, c) {
                 seen.push(c);
                 missing.push(Missing {
                     language: sample.language.to_owned(),

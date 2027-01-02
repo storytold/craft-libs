@@ -7,7 +7,7 @@ use crate::report::Finding;
 
 use super::Cx;
 use super::sites::summarize;
-use super::types::{flat_items, self_name};
+use super::types::{file_items, self_name};
 
 pub const ID: &str = "contract/entry";
 
@@ -22,7 +22,7 @@ pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     if !matches!(cx.scope.layer(cx.path), Some(5 | 6)) {
         return;
     }
-    for item in flat_items(&cx.file.items) {
+    for item in file_items(cx.file) {
         match item {
             Item::Impl(imp) if imp.trait_.is_none() => {
                 let Some(owner) = self_name(imp) else { continue };

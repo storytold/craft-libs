@@ -5,8 +5,9 @@ use crate::io::{Reader, WriteExt};
 
 /// Maximum width/height accepted by the parser (PSB limit).
 pub const MAX_DIMENSION: u32 = 300_000;
-/// Maximum number of channels accepted (spec: 1..=56).
-pub const MAX_CHANNELS: u16 = 56;
+/// Maximum number of stored channels accepted: the 56 a document can have (spec: 1..=56) and, beside them,
+/// the merged image's transparency, which files with 56 channels and transparency store as a 57th.
+pub const MAX_CHANNELS: u16 = 57;
 
 /// File format version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,7 +112,7 @@ pub struct Header {
     pub version: Version,
     /// Reserved bytes (spec: must be zero). Preserved for exact round-trip.
     pub reserved: [u8; 6],
-    /// Number of channels in the merged image, including alpha channels (1..=56).
+    /// Number of channels in the merged image, including its transparency and the alpha channels (1..=[`MAX_CHANNELS`]).
     pub channels: u16,
     /// Height in pixels.
     pub height: u32,
@@ -129,7 +130,8 @@ impl Header {
         Header { version, reserved: [0; 6], channels, height, width, depth, color_mode }
     }
 
-    /// Bytes per row of one channel plane.
+    /// Bytes per row of one channel plane. For unsupported depths, counts whole bytes per sample
+    /// with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width as usize, self.depth)
     }
@@ -158,7 +160,7 @@ impl Header {
     /// Checks the header against spec constraints and safety limits.
     pub fn validate(&self) -> Result<()> {
         if self.channels == 0 || self.channels > MAX_CHANNELS {
-            return Err(PsdError::invalid(format!("channel count {} out of range 1..=56", self.channels)));
+            return Err(PsdError::invalid(format!("channel count {} out of range 1..={MAX_CHANNELS}", self.channels)));
         }
         if self.width == 0 || self.height == 0 {
             return Err(PsdError::invalid(format!("image dimensions {}x{} must be at least 1x1", self.width, self.height)));
@@ -166,10 +168,7 @@ impl Header {
         if self.width > MAX_DIMENSION || self.height > MAX_DIMENSION {
             return Err(PsdError::LimitExceeded("image dimensions exceed 300000"));
         }
-        if !matches!(self.depth, 1 | 8 | 16 | 32) {
-            return Err(PsdError::invalid(format!("unsupported bit depth {}", self.depth)));
-        }
-        Ok(())
+        check_depth(self.depth)
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
@@ -184,11 +183,22 @@ impl Header {
     }
 }
 
-/// Bytes per row for `width` samples at `depth` bits.
+/// An error unless `depth` is a sample size that the format has: 1, 8, 16 or 32 bits.
+pub(crate) fn check_depth(depth: u16) -> Result<()> {
+    if matches!(depth, 1 | 8 | 16 | 32) { Ok(()) } else { Err(PsdError::invalid(format!("unsupported bit depth {depth}"))) }
+}
+
+/// Bytes per row for `width` samples at `depth` bits. Depth 1 packs bits into bytes. Other depths
+/// count whole bytes per sample, with a minimum of one. [`crate::compression::PlaneLayout::total_bytes`]
+/// refuses depths other than 1, 8, 16 or 32.
 pub fn row_bytes(width: usize, depth: u16) -> usize {
+    checked_row_bytes(width, depth).unwrap_or(usize::MAX)
+}
+
+pub(crate) fn checked_row_bytes(width: usize, depth: u16) -> Option<usize> {
     match depth {
-        1 => width.div_ceil(8),
-        d => width.saturating_mul(usize::from(d / 8).max(1)),
+        1 => Some(width.div_ceil(8)),
+        d => width.checked_mul(usize::from(d / 8).max(1)),
     }
 }
 
@@ -232,12 +242,19 @@ mod tests {
             Header::new(Version::Psd, 1, 0, 1, 8, ColorMode::Rgb),
             Header::new(Version::Psb, 0, 0, 1, 8, ColorMode::Rgb),
             Header::new(Version::Psd, 1, 1, 0, 8, ColorMode::Rgb),
-            Header::new(Version::Psd, 1, 1, 57, 8, ColorMode::Rgb),
+            Header::new(Version::Psd, 1, 1, 58, 8, ColorMode::Rgb),
             Header::new(Version::Psd, 1, 1, 3, 12, ColorMode::Rgb),
         ] {
             let b = bytes(&h);
             assert!(Header::read(&mut Reader::new(&b)).is_err(), "{h:?}");
         }
+    }
+
+    /// 56 channels and the merged transparency.
+    #[test]
+    fn full_document_with_transparency_is_accepted() {
+        let h = Header::new(Version::Psd, 1, 1, 57, 8, ColorMode::Rgb);
+        assert_eq!(Header::read(&mut Reader::new(&bytes(&h))).unwrap(), h);
     }
 
     #[test]

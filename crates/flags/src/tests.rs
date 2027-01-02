@@ -89,6 +89,9 @@ fn ids_are_checked() {
 mod file {
     use super::super::*;
     use crate::store;
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
 
     #[test]
     fn set_creates_the_file_and_keeps_what_else_is_in_it() {
@@ -141,6 +144,46 @@ mod file {
         let named = store::load_from(Some(missing.clone()), true, None);
         assert!(named.problems.iter().any(|p| p.contains("does not exist")), "{:?}", named.problems);
         assert!(store::load_from(Some(missing), false, None).problems.is_empty(), "the usual file not existing yet is normal");
+    }
+
+    /// The real file system with every folder flush failing.
+    struct NoDirSync;
+
+    impl craft_atomic::AtomicFs for NoDirSync {
+        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &File) -> io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> io::Result<()> {
+            Err(io::Error::other("folder flush failed"))
+        }
+        fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+            craft_atomic::RealFs.set_group(file, gid)
+        }
+    }
+
+    #[test]
+    fn a_flag_in_a_folder_that_cannot_be_flushed_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        store::set_with(&NoDirSync, &path, "AI-MCP", true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(Flags::from_parts(Some(&text), None).enabled(&AI_MCP), "{text}");
     }
 
     #[test]

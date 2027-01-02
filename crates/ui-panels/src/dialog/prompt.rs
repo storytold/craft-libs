@@ -4,7 +4,7 @@ use super::frame::DialogOutput;
 use super::modal::Dialog;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::display::{Icon, Shade, Text};
+use crate::display::{Icon, IconExtent, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::IconSpec;
@@ -90,17 +90,14 @@ pub(super) fn buttons(env: &Env, replies: Vec<Reply>) -> Vec<FooterButton> {
         .collect()
 }
 
-/// Adds the "Apply to All" box (`label`) under `prompt`'s message while `remaining`, the documents still asked about
-/// this one included, is above one. `hosted` is the dialog's own field on the dialog host; without one the box keeps
-/// its state in memory. `ticked` starts at the hosted state and holds the box's state once the prompt is shown.
-pub(super) fn apply_to_all<'a>(prompt: Prompt<'a>, label: Label, remaining: usize, hosted: Option<&'a mut bool>, ticked: &'a mut bool) -> Prompt<'a> {
-    if remaining <= 1 {
-        return prompt;
-    }
+/// Adds the "Apply to All" box (`label`) under `prompt`'s message. `hosted` is the dialog's own field on the dialog host;
+/// without one the box keeps its state in memory. `ticked` starts at the hosted state and holds the box's state once the
+/// prompt is shown. `enabled` is off while the prompt's answers wait, so the box cannot change an answer already given.
+pub(super) fn apply_to_all<'a>(prompt: Prompt<'a>, label: Label, hosted: Option<&'a mut bool>, ticked: &'a mut bool, enabled: bool) -> Prompt<'a> {
     let mut hosted = hosted;
     prompt.extras(move |ui| {
         let bind = hosted.as_mut().map_or_else(Bind::kept, |value| Bind::bound(&mut **value));
-        if let Some(Mixed::Same(shown)) = Checkbox::new(bind).label(label.clone()).show(ui).shown {
+        if let Some(Mixed::Same(shown)) = Checkbox::new(bind).enabled(enabled).label(label.clone()).show(ui).shown {
             *ticked = *shown;
         }
     })
@@ -221,8 +218,8 @@ pub enum PromptLook {
     Message,
 }
 
-/// A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras
-/// and one footer button per answer. [`PromptLook`] sets its layout.
+/// A modal question with a message, optional extras and one footer button per answer. It opens centred and
+/// moves by its title band. [`PromptLook`] sets its layout.
 ///
 /// - Answers: `FooterButton`s with a `DialogRole` each, placed in the platform's order. A bare letter given with
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and
@@ -238,9 +235,16 @@ pub struct Prompt<'a> {
     message: Label,
     answers: Vec<FooterButton>,
     extras: Extras<'a>,
-    /// An icon of the catalog beside the message, in the accent tone.
+    /// An icon of the catalog beside the message, in the tone `icon_tone` gives (accent by default).
     #[prop]
     icon: Option<IconId>,
+    /// The colour of the message icon. Defaults to the accent tone.
+    #[prop]
+    icon_tone: Tone,
+    /// The message icon's side: the icon side of the scope's control size by default, or `IconExtent::Message` for a
+    /// large warning beside the message.
+    #[prop]
+    icon_size: IconExtent,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -289,6 +293,8 @@ impl<'a> Prompt<'a> {
             answers: Vec::new(),
             extras: Extras::default(),
             icon: None,
+            icon_tone: Tone::Accent,
+            icon_size: IconExtent::Control,
             open: None,
             escape: None,
             close_on_escape: true,
@@ -386,6 +392,8 @@ impl<'a> Prompt<'a> {
             answers,
             extras,
             icon,
+            icon_tone,
+            icon_size,
             open,
             escape,
             close_on_escape,
@@ -468,7 +476,7 @@ impl<'a> Prompt<'a> {
                     match &icon {
                         Some(icon) => {
                             Row::new().show(ui, |ui, _| {
-                                Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
+                                Icon::new(IconSpec::svg(icon.clone())).tone(icon_tone).extent(icon_size).show(ui);
                                 Text::new(message.clone()).show(ui);
                             });
                         }

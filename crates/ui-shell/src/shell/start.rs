@@ -12,7 +12,7 @@ use crate::buttons::{Button, ControlPlace, Link};
 use crate::choice::Segmented;
 use crate::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, Entry, Gap, NoValue, Outcome, Pad, PadEdges, Pattern, Props, Remember as _, RowAlign, Scroll,
-    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked, pad_of,
 };
 use crate::display::{Divider, Icon, Shade, Text};
 use crate::layout_components::{Row, Stack};
@@ -25,7 +25,7 @@ use crate::runtime::commands::{self, CommandRef, FireSource};
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
-use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
+use crate::style::{ComponentStyle, Corners, DataColor, Metrics, StyleCx, StyleKey, SurfaceKind, SurroundLook, TypeRole, resolve_style, rgba_color};
 use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid, TileMark};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
@@ -56,9 +56,12 @@ const HOME_DROP_ICON: f32 = 34.0;
 // design: allow[literal-size/vec2](the desktop Home page's outer margins are larger than any spacing token)
 const HOME_DESKTOP_INSET: Vec2 = vec2(36.0, 54.0);
 const HOME_DROP_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-drop", home_drop_look);
+/// The drop card of a Home page that stands on the start page surface (`StartScreen::on_start_page`).
+const HOME_DROP_PAGE_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-drop-page", home_drop_page_look);
 /// New and Open on the desktop Home page: the control radius, not the pill of dialog buttons.
 const HOME_NEW_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-new", home_new_look);
 const HOME_OPEN_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-open", home_open_look);
+const HOME_OPEN_PAGE_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-open-page", home_open_page_look);
 /// A row of the Home rail (Home, Learn, the community links): no edge or fill at rest, muted ink that turns normal
 /// under the pointer. The selected row keeps normal ink and an accent bar at its leading edge.
 const HOME_ROW_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-row", home_row_look);
@@ -139,7 +142,7 @@ pub enum StartAction {
 }
 
 /// How far a [`StartLayout::Greeting`] page stands from its room's edges, app-wide. An app sets it once at its root
-/// (`RootEnv::values`); the default is `Regular`.
+/// (`RootEnv::values`), or sets [`StartScreenStyle::page_pad`]; the default is `Regular`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -153,8 +156,45 @@ pub enum GreetingInset {
     PageMargin,
 }
 
+/// The room a [`StartScreen`] leaves round its parts, in points on each side along each axis, at least 0. An app changes it with an
+/// `Adjust`, for the whole app or in the area it shows the screen in; it runs on the look of the layout shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct StartScreenStyle {
+    /// Between the page and the edges of its room, inside what scrolls. [`GreetingInset`] chooses what a greeting page
+    /// starts from. A Column page takes the room below its column only as far as the view leaves it.
+    pub page_pad: Vec2,
+    /// Round the rail of New, Open and the links beside the page.
+    pub rail_pad: Vec2,
+}
+
+impl ComponentStyle for StartScreenStyle {
+    fn metrics(&self) -> Metrics {
+        Metrics::new()
+    }
+
+    crate::__open_style_fields!(page_pad rail_pad);
+}
+
+/// The layout the style is for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StartScreenStyleKey(StartLayout);
+
+impl StyleKey for StartScreenStyleKey {}
+
+fn start_screen_style(cx: &StyleCx<'_>, StartScreenStyleKey(layout): StartScreenStyleKey) -> StartScreenStyle {
+    let regular = Vec2::splat(pad_of(cx.tokens, Pad::Regular));
+    let page_pad = match (layout, cx.env::<GreetingInset>()) {
+        (StartLayout::Column, _) => vec2(pad_of(cx.tokens, Pad::Page), cx.tokens.size.page.margin),
+        (StartLayout::Greeting, GreetingInset::PageMargin) => Vec2::splat(pad_of(cx.tokens, Pad::PageMargin)),
+        (StartLayout::Greeting, GreetingInset::Roomy) => Vec2::splat(pad_of(cx.tokens, Pad::Roomy)),
+        _ => regular,
+    };
+    StartScreenStyle { page_pad, rail_pad: regular }
+}
+
 /// How the start screen is laid out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum StartLayout {
     /// The recent files and templates as a gallery.
@@ -431,6 +471,12 @@ pub struct StartScreen<'a> {
     /// the picture. By default a card shows the whole name.
     #[prop(flag)]
     recent_type_badges: bool,
+    /// The page stands on the start page surface (`surface.page`) in every layout, not on the canvas surround: for an
+    /// app whose start page keeps its own grey when its pasteboard grey changes. The theme's pattern lies over it except
+    /// in a [`StartLayout::Column`] page, which is a solid fill. By default only a Column page stands on the page
+    /// surface.
+    #[prop(flag)]
+    on_start_page: bool,
     /// PdfCraft's section look: the Recent, Pinned Folders and Templates headings in the heading strength and quiet,
     /// a ghost Pin Folder button, and a Clear button among Recent's controls that reports
     /// [`StartAction::ClearRecent`]. By default the sections keep their plain titles and buttons and Recent has no
@@ -539,6 +585,7 @@ impl<'a> StartScreen<'a> {
             recent_rows: RecentRows::default(),
             recent_icon: None,
             recent_type_badges: false,
+            on_start_page: false,
             heading_sections: false,
             pinned_first: false,
             sections: Vec::new(),
@@ -636,6 +683,8 @@ pub(super) struct Page<'p> {
     pub(super) recent_icon: Option<&'p IconId>,
     /// A recent card shows its name without the extension and the extension as a badge.
     pub(super) recent_type_badges: bool,
+    /// Home stands on the start page surface (`StartScreen::on_start_page`), not the canvas surround.
+    pub(super) on_start_page: bool,
 }
 
 impl<'p> Page<'p> {
@@ -795,6 +844,7 @@ impl StartScreen<'_> {
             recent_rows,
             recent_icon,
             recent_type_badges,
+            on_start_page,
             heading_sections,
             pinned_first,
             sections,
@@ -824,20 +874,30 @@ impl StartScreen<'_> {
             recent_rows,
             recent_icon: recent_icon.as_ref(),
             recent_type_badges,
+            on_start_page,
             actions: &actions,
         };
         let view = RefCell::new(view);
         let sort = RefCell::new(sort);
 
         let room = ui.available_rect_before_wrap();
-        // The page's surround is square; a Column page stands on the page surface.
+        // The page's surround is square; a Column page stands on the page surface, and so does any page `on_start_page`
+        // asks for, under the surround's pattern.
         if layout == StartLayout::Column {
             ui.painter().rect_filled(room, CornerRadius::ZERO, rgba_color(env.tokens.color.surface.page));
         } else {
-            paint_surround(ui.painter(), CheckerArea::Rect(room, CornerRadius::ZERO), &SurroundLook::of(&env.tokens).shown(env.canvas_pattern));
+            let mut look = SurroundLook::of(&env.tokens);
+            if on_start_page {
+                look.fill = rgba_color(env.tokens.color.surface.page);
+            }
+            paint_surround(ui.painter(), CheckerArea::Rect(room, CornerRadius::ZERO), &look.shown(env.canvas_pattern));
         }
 
-        let rail_stack = || Stack::new().gap(Gap::Tight).pad(Pad::Regular).label(words.start_links.clone());
+        // The home page stands in its room as the gallery does, whatever the layout.
+        let place = StartScreenStyleKey(if home.is_some() && layout != StartLayout::Column { StartLayout::Gallery } else { layout });
+        let StartScreenStyle { page_pad, rail_pad } = *resolve_style(&StyleCx::of_env(ui.ctx(), &env), place, ui.ctx(), start_screen_style);
+        let (page_pad, rail_pad) = (page_pad.max(Vec2::ZERO), rail_pad.max(Vec2::ZERO));
+        let rail_stack = || Stack::new().gap(Gap::Tight).pad_points(rail_pad).label(words.start_links.clone());
         let rail_body = |ui: &mut Ui| {
             new_and_open(&page, ui, Sizing::Content);
             if offers_new || offers_open {
@@ -845,17 +905,10 @@ impl StartScreen<'_> {
             }
             link_items(ui, links, false);
         };
-        // A Greeting page stands the padding its app's `GreetingInset` asks from the room's edges (the regular padding
-        // by default); the gallery keeps the regular padding of a body beside its rail.
-        let page_pad = match (layout, env.get::<GreetingInset>()) {
-            (StartLayout::Greeting, GreetingInset::PageMargin) => Pad::PageMargin,
-            (StartLayout::Greeting, GreetingInset::Roomy) => Pad::Roomy,
-            _ => Pad::Regular,
-        };
-        let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();
+        let page_stack = || Stack::new().gap(Gap::Section).pad_points(page_pad).fill_width();
         // The page stack fills its room, so its own measure is the room. The least width is that of the same body in a
         // content-sized column, where a fill-width child only follows the column.
-        let page_content = || Stack::new().gap(Gap::Section).pad(page_pad);
+        let page_content = || Stack::new().gap(Gap::Section).pad_points(page_pad);
         // The host's sections at `place`, each one child of the page, so they stand one section gap apart.
         let host_sections = |ui: &mut Ui, place: StartPlace| {
             for (_, body) in sections.iter().filter(|(held, _)| *held == place) {
@@ -929,10 +982,11 @@ impl StartScreen<'_> {
         };
 
         if layout == StartLayout::Column {
-            let PageSizes { column, margin, .. } = env.tokens.size.page;
-            // The page senses its own surface for the empty-room double click, as the other layouts do. The page margin
-            // stands beside the column; `size.page.margin` above it and below it.
-            let page_stack = Stack::new().fill().pad(Pad::Page).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
+            let PageSizes { column, .. } = env.tokens.size.page;
+            let margin = page_pad.y;
+            // The page senses its own surface for the empty-room double click, as the other layouts do. The page's
+            // padding stands beside the column, above it and below it.
+            let page_stack = Stack::new().fill().pad_points(page_pad).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
             // The page pads only its sides, so its view is as high as its room.
             let view_height = room.height();
             let shown = page_stack.show(ui, |ui, cx| {
@@ -988,7 +1042,7 @@ impl StartScreen<'_> {
         }
 
         if let Some(home) = home {
-            let response = home.show(ui, &page, links, |ui, cx, center, wide| page_body(ui, cx, true, Some((center, wide))));
+            let response = home.show(ui, &page, links, (page_pad, rail_pad), |ui, cx, center, wide| page_body(ui, cx, true, Some((center, wide))));
             return StartOutput { response, actions: actions.into_inner() };
         }
 
@@ -997,8 +1051,8 @@ impl StartScreen<'_> {
         // lists the links after the sections. That is the sections' natural width (`Proposal::Ideal`), not their least,
         // where a wrapping line counts as its longest word.
         let rail = !links.is_empty() && {
-            let rail_width = rail_stack().measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
-            let sections_width = page_content().measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
+            let rail_width = rail_stack().with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
+            let sections_width = page_content().with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
             ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_width
         };
 
@@ -1022,7 +1076,16 @@ impl StartScreen<'_> {
 }
 
 impl HomeLayout<'_> {
-    fn show(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], mut sections: impl FnMut(&mut Ui, &mut BodyCx<'_>, f32, bool)) -> Response {
+    /// Shows the page with `pads` round the page and the rail (`StartScreenStyle`).
+    fn show(
+        &self,
+        ui: &mut Ui,
+        page: &Page<'_>,
+        links: &[StartLink],
+        pads: (Vec2, Vec2),
+        mut sections: impl FnMut(&mut Ui, &mut BodyCx<'_>, f32, bool),
+    ) -> Response {
+        let (page_pad, rail_pad) = pads;
         // Keep the opening gesture on the fixed surface, outside the two independent scrolling regions.
         Stack::new()
             .fill()
@@ -1035,13 +1098,13 @@ impl HomeLayout<'_> {
                 let wide = room.width() >= HOME_BREAKPOINT;
                 let rtl = page.env.direction.is_rtl();
                 let gap = if wide { Gap::CardRow } else { Gap::Section };
-                let stack = || Stack::new().id_salt("home-page").fill().pad(Pad::Regular).gap(gap).scroll(Scroll::vertical());
+                let stack = || Stack::new().id_salt("home-page").fill().pad_points(page_pad).gap(gap).scroll(Scroll::vertical());
                 let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>, middle: f32| {
                     if !wide {
                         let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui));
                     }
                     let _ = Text::new(self.title.clone()).role(TypeRole::Heading).show(ui);
-                    home_divider(ui);
+                    home_divider(ui, page.on_start_page);
                     sections(ui, cx, middle, wide);
                     if !wide {
                         home_links(ui, page, "home-nav", links, Gap::Tight);
@@ -1054,13 +1117,13 @@ impl HomeLayout<'_> {
                     room
                 } else {
                     let width = if wide { home_columns(room.with_max_y(room.top()), rtl).1.width() } else { room.width().min(HOME_COMPACT_WIDTH) };
-                    let height = stack().measure_in(ui, Proposal::Width(width), |ui, cx| body(ui, cx, room.top())).y;
+                    let height = stack().with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, cx| body(ui, cx, room.top())).y;
                     let inset = if wide { 2.0 * HOME_DESKTOP_INSET.y } else { 0.0 };
                     Rect::from_min_size(room.min, vec2(room.width(), height + inset))
                 };
                 let content = if wide {
                     let (rail, content) = home_columns(room, rtl);
-                    self.rail(ui, page, links, rail);
+                    self.rail(ui, page, links, (rail, rail_pad));
                     content
                 } else {
                     Rect::from_center_size(room.center(), vec2(room.width().min(HOME_COMPACT_WIDTH), room.height()))
@@ -1073,24 +1136,25 @@ impl HomeLayout<'_> {
             .output
     }
 
-    fn rail(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], rect: Rect) {
-        let stack = || Stack::new().id_salt("home-rail").pad(Pad::Regular).gap(Gap::Section);
+    fn rail(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], (rect, pad): (Rect, Vec2)) {
+        let stack = || Stack::new().id_salt("home-rail").pad_points(pad).gap(Gap::Section);
         let top = |ui: &mut Ui| {
             let _ = Stack::new().id_salt("home-actions").gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                 home_new_and_open(page, ui);
             });
-            home_divider(ui);
+            home_divider(ui, page.on_start_page);
             home_links(ui, page, "home-nav", links, Gap::Section);
         };
         let footer = |ui: &mut Ui| {
             if !self.footer_links.is_empty() {
-                home_divider(ui);
+                home_divider(ui, page.on_start_page);
                 home_links(ui, page, "home-footer", self.footer_links, Gap::Section);
             }
         };
         // A short window scrolls the entire rail so the fixed footer cannot crowd the opening buttons out.
         let footer_fits = !self.footer_links.is_empty()
             && stack()
+                .with_changes(ui)
                 .measure_in(ui, Proposal::Ideal, |ui, _| {
                     top(ui);
                     footer(ui);
@@ -1132,21 +1196,23 @@ fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink
     }
 }
 
-fn home_divider(ui: &mut Ui) {
+fn home_divider(ui: &mut Ui, on_start_page: bool) {
     let env = Env::of(ui);
     let style = StyleCx::of_env(ui.ctx(), &env);
     let mut look = style.rule(RuleKind::Divider);
-    look.color = style.color(home_edge(&env.tokens)).egui();
+    look.color = style.color(home_edge(&env.tokens, on_start_page)).egui();
     let scale = ui.ctx().pixels_per_point();
     let room = ui.available_rect_before_wrap();
     let line = Rect::from_min_size(room.min, vec2(room.width(), look.width.points(scale)));
     let _ = Stack::new().show_at_taking_room(ui, line, |ui, _| ui.painter().extend(Rule::edge(&look, line, RectSide::Top, scale)));
 }
 
-/// Panel dividers can match the canvas surround exactly, so use existing muted ink on that surround.
-fn home_edge(tokens: &Tokens) -> Rgba {
+/// Panel dividers can match the surface Home stands on exactly (the canvas surround, or with `on_start_page` the start
+/// page's), so use existing muted ink on that surface. The other surface is not painted and does not count.
+fn home_edge(tokens: &Tokens, on_start_page: bool) -> Rgba {
     let color = &tokens.color;
-    if color.line.divider == color.surface.canvas { color.text.faint } else { color.line.divider }
+    let surface = if on_start_page { color.surface.page } else { color.surface.canvas };
+    if color.line.divider == surface { color.text.faint } else { color.line.divider }
 }
 
 fn home_new_look(tokens: &Tokens) -> VariantLook {
@@ -1155,6 +1221,10 @@ fn home_new_look(tokens: &Tokens) -> VariantLook {
 
 fn home_open_look(tokens: &Tokens) -> VariantLook {
     home_drop_look(tokens)
+}
+
+fn home_open_page_look(tokens: &Tokens) -> VariantLook {
+    home_drop_page_look(tokens)
 }
 
 fn home_row_look(tokens: &Tokens) -> VariantLook {
@@ -1177,7 +1247,8 @@ fn home_new_and_open(page: &Page<'_>, ui: &mut Ui) {
         }
     }
     if page.offers_open {
-        let open = Button::new(page.open_label()).id_salt("open").variant(Variant::Custom(HOME_OPEN_LOOK)).sizing(Sizing::FillWidth);
+        let look = if page.on_start_page { HOME_OPEN_PAGE_LOOK } else { HOME_OPEN_LOOK };
+        let open = Button::new(page.open_label()).id_salt("open").variant(Variant::Custom(look)).sizing(Sizing::FillWidth);
         if clicked(&open.show(ui)) {
             page.push(StartAction::Open);
         }
@@ -1216,7 +1287,7 @@ fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
 fn home_selected_bar(ui: &mut Ui, row: Rect) {
     let env = Env::of(ui);
     let style = StyleCx::of_env(ui.ctx(), &env);
-    // The accent mark's look: `accent.solid`, `stroke.thick` wide.
+    // The accent mark's look: `accent.indicator`, `stroke.thick` wide.
     let look = style.rule(RuleKind::DropMark);
     let scale = ui.ctx().pixels_per_point();
     let bar = Rect::from_center_size(row.center(), vec2(row.width(), env.tokens.size.icon.md.min(row.height())));
@@ -1225,9 +1296,17 @@ fn home_selected_bar(ui: &mut Ui, row: Rect) {
 }
 
 fn home_drop_look(tokens: &Tokens) -> VariantLook {
+    home_edged_look(tokens, false)
+}
+
+fn home_drop_page_look(tokens: &Tokens) -> VariantLook {
+    home_edged_look(tokens, true)
+}
+
+fn home_edged_look(tokens: &Tokens, on_start_page: bool) -> VariantLook {
     let mut look = Variant::SECONDARY.resolve(tokens).radius(RadiusStep::Control);
     if let Some(edge) = &mut look.edge {
-        edge.rest = home_edge(tokens);
+        edge.rest = home_edge(tokens, on_start_page);
     }
     look
 }
@@ -1240,7 +1319,8 @@ fn home_drop(page: &Page<'_>, ui: &mut Ui, hint: &Label, center: f32, wide: bool
     let left = room.center().x - width / 2.0;
     let card = Rect::from_min_max(pos2(left, top), pos2(left + width, slot.bottom()));
     let _ = Stack::new().id_salt("home-drop").show_at_taking_room(ui, slot, |ui, _| {
-        if clicked(&Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(HOME_DROP_LOOK)).show_at(ui, card)) {
+        let look = if page.on_start_page { HOME_DROP_PAGE_LOOK } else { HOME_DROP_LOOK };
+        if clicked(&Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(look)).show_at(ui, card)) {
             page.push(StartAction::Open);
         }
         let tokens = &page.env.tokens;

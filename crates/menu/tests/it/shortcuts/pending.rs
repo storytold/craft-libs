@@ -1,6 +1,6 @@
 //! `CellEdit::Pending`: a chord pressed into a row's shortcut cell waits there until it is accepted.
 
-use craft_keymap::{CommandRef, Platform};
+use craft_keymap::{CommandRef, ForeignSet, ImportOptions, Platform};
 use craft_menu::shortcuts::{CellEdit, ConflictMode};
 use craft_ui::contract::Role;
 use craft_ui::testing::pointer::{moved, press, release};
@@ -60,6 +60,24 @@ fn escape_puts_the_cell_back_and_keeps_the_dialog_open() {
     assert_eq!(rig.bindings("file.save"), original);
     assert!(rig.is_open());
     assert!(!rig.shared.borrow().state.is_recording());
+}
+
+/// Escape closes an import review while the chord underneath it keeps waiting for Accept.
+#[trial]
+fn escape_closes_the_review_before_the_waiting_chord() {
+    let mut rig = rig();
+    press_into_save(&mut rig, Modifiers::SHIFT, Key::F8);
+    assert!(says(&rig, NOTE));
+    rig.review(ForeignSet::default(), ImportOptions::default());
+    assert!(rig.has("Cancel Import"));
+    assert!(!says(&rig, NOTE));
+
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(!rig.has("Cancel Import"));
+    assert!(says(&rig, NOTE));
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.save"), ["Shift+F8"]);
 }
 
 #[trial]
@@ -329,9 +347,11 @@ fn the_stored_key_rule_changes_the_chord_before_it_is_checked() {
     let mut rig = Rig::tuned(Platform::Windows, |options| {
         options.cell_edit = CellEdit::Pending;
         options.stored_key = Some(Box::new(|def, mut binding| {
-            let mods = &mut binding.trigger.chord.mods;
-            if matches!(def.kind, craft_keymap::CommandKind::Tool { .. }) && mods.shift && !mods.cmd && !mods.ctrl && !mods.alt {
-                mods.shift = false;
+            if let craft_keymap::Trigger::Keys { chord, .. } = &mut binding.trigger {
+                let mods = &mut chord.mods;
+                if matches!(def.kind, craft_keymap::CommandKind::Tool { .. }) && mods.shift && !mods.cmd && !mods.ctrl && !mods.alt {
+                    mods.shift = false;
+                }
             }
             binding
         }));
@@ -349,4 +369,31 @@ fn the_stored_key_rule_changes_the_chord_before_it_is_checked() {
     rig.press(Modifiers::SHIFT, Key::F11);
     rig.click("Accept");
     assert_eq!(rig.bindings("file.save"), ["Shift+F11"], "a command that is not a tool keeps the chord as pressed");
+}
+
+/// The app's conflict note goes under the conflict message of a chord other commands hold, and a rule that returns
+/// nothing leaves the message as it was.
+#[trial]
+fn the_conflict_note_goes_under_the_conflict_message() {
+    const CONFLICT_NOTE: &str = "the app's note on a key in use";
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.conflict_note = Some(Box::new(|def, _| (def.command.id == "file.export").then(|| CONFLICT_NOTE.to_owned())));
+    });
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    assert!(says(&rig, "is used by Save") && says(&rig, CONFLICT_NOTE), "the conflict is still named, and the note is shown");
+    // The accessible name joins lines with a space, so the painted text says where the note starts: on a line of its
+    // own, after the conflict message.
+    let painted: Vec<String> = rig.fixture.texts().iter().map(|run| run.text.clone()).filter(|text| text.contains(CONFLICT_NOTE)).collect();
+    let under = painted.iter().any(|text| {
+        text.find("is used by Save").zip(text.find(CONFLICT_NOTE)).is_some_and(|(used, note)| used < note && text[used..note].contains('\n'))
+    });
+    assert!(under, "the note starts on a new line under the conflict message: {painted:?}");
+    rig.press(Modifiers::NONE, Key::Escape);
+
+    rig.click("Save: Ctrl+S");
+    rig.press(Modifiers::COMMAND, Key::E);
+    assert!(says(&rig, "is used by"), "the conflict is named");
+    assert!(!says(&rig, CONFLICT_NOTE), "a rule that returns nothing adds nothing");
 }

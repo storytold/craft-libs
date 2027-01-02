@@ -14,9 +14,9 @@ use craft_keymap::{Key, Mods};
 use craft_theme::Rgba;
 use craft_ui::canvas::{CanvasTool, NUDGE, NUDGE_FAR, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::path_runs;
-use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, ToolIcon};
+use craft_ui::primitives::{Dashes, Draw, HandleShape, PaintShape, StrokeWidth, ToolIcon};
 use craft_ui::style::{HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Vec2};
+use egui::{Pos2, Vec2};
 
 /// The side of the box a tool icon is drawn on; an icon's hotspot is in these units.
 pub(super) const ICON_BOX: f32 = 24.0;
@@ -110,7 +110,7 @@ impl PenStyle {
         PenStyle {
             line,
             handle: cx.handle(),
-            selected: cx.color(tokens.color.accent.solid),
+            selected: cx.color(tokens.color.overlay.line),
             halo: cx.color(tokens.color.overlay.halo),
             halo_width: tokens.stroke.thin,
             dash: tokens.stroke.dash,
@@ -132,8 +132,9 @@ pub(super) enum Kind {
     /// ⌥ on a shown handle ([`shown_handles`]): a drag moves the handle of `side` of the anchor at `knot` alone, by the
     /// pointer's travel: `grip` is the handle's end less the press point, so the handle does not jump to the pointer.
     Grab { knot: usize, side: HandleSide, grip: DocVec },
-    /// Curvature mode: a drag moves the anchor at this index.
-    Move(usize),
+    /// Curvature mode: a drag moves the anchor at `knot`; `grip` is the anchor less the press point, zero but for an
+    /// anchor a ⇧ press placed off the pointer, so that anchor follows the pointer's travel without jumping to it.
+    Move { knot: usize, grip: DocVec },
 }
 
 impl Kind {
@@ -142,7 +143,7 @@ impl Kind {
     fn knot(self, n: usize) -> usize {
         match self {
             Kind::Close => 0,
-            Kind::Grab { knot, .. } | Kind::Move(knot) => knot,
+            Kind::Grab { knot, .. } | Kind::Move { knot, .. } => knot,
             Kind::Pull | Kind::Retract => n.saturating_sub(1),
         }
     }
@@ -168,6 +169,9 @@ pub(super) struct Drag {
     pub(super) moved: bool,
     /// The in handle as the last pass left it: ⌥ keeps it there while the out handle of a pulled anchor follows.
     pub(super) in_ctrl: Point,
+    /// Whether the last pass without Space left the handles of a pulled anchor ([`Kind::Pull`]) a pair. Space moves them
+    /// as they are, and ⌥ held with it makes the anchor a corner only while it is held.
+    pub(super) pair: bool,
     /// A close with the Pen ([`PenMode::Pen`]), `None` for every other press: the first anchor as the press found it,
     /// and its out handle as the last pass left it, which ⌥ keeps there. Space moves both with the anchor.
     pub(super) first: Option<(Knot, Point)>,
@@ -185,18 +189,21 @@ struct Run {
 ///
 /// - Pointer, with the Pen ([`PenMode::Pen`]): a click adds a corner anchor (⇧ on the nearest 45° ray from the last
 ///   one); a drag pulls out symmetric handles (⇧ at 45°); ⌥ during the drag breaks the pair, so only the out handle
-///   follows; Space moves the pulled anchor with its handles. A press on the last anchor retracts its out handle and a drag sets it alone; ⌥ on one of its handles
-///   grabs that handle alone. A press on the first anchor closes the path on release. A click there retracts that
-///   anchor's in handle, so the closing segment has no handle at it, and makes it a corner; a drag pulls the in handle
-///   out opposite the pointer while the out handle keeps its length and turns only on a smooth anchor (the first
-///   segment of a path that starts at a corner keeps its shape); while ⌥ is held the anchor is a corner and the out
-///   handle stays where it is; Space moves the anchor with its handles. A close press interrupted before the drag
-///   passes the click slop leaves the first anchor as it was. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
+///   follows; Space moves the pulled anchor with its handles, and with ⌥ held too the anchor is a corner. A press on the
+///   last anchor retracts its out handle and a drag sets it alone; ⌥ on one of its handles grabs that handle alone. A
+///   press on the first anchor closes the path on release. A click there retracts that anchor's in handle, so the
+///   closing segment has no handle at it, and makes it a corner; a drag pulls the in handle out opposite the pointer
+///   while the out handle keeps its length and turns only on a smooth anchor (the first segment of a path that starts
+///   at a corner keeps its shape); while ⌥ is held the anchor is a corner and the out handle stays where it is; Space
+///   moves the anchor with its handles. A close press interrupted before the drag passes the click slop leaves the
+///   first anchor as it was. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
 ///   [`PenEvent::Resumed`].
 /// - Keys while an open-shape draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
 ///   draft, and the host's Undo does the same through [`remove_last`](Self::remove_last), except on a
-///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. Each ending is [`PenEvent::Finished`].
+///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. In Curvature mode the two keys remove the anchor
+///   the last press placed or took, and the curve is solved again through the rest. Each ending is
+///   [`PenEvent::Finished`].
 /// - Look: the path so far, a dashed rubber band (with Path Options' Rubber Band) that is the segment a click would
 ///   add: it leaves the last anchor along its out handle and ends where the click puts the anchor (snapped, ⇧ as the
 ///   press), or on the first anchor with the closing segment, and none shows where a click adds no segment (the last
@@ -209,10 +216,13 @@ struct Run {
 ///   follows the pointer while the button is down (past the click slop); a press on the first anchor of 3 or more
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
-///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
-///   end point resumes it. Hover: with Path Options' Rubber Band on (off by default), with two or more anchors a
-///   dashed preview of the curve the next click makes, with one a dashed line; none with it off, and none while the
-///   pointer is over an anchor a press only grabs.
+///   [`kept`](Self::kept)). Alt alone places, toggles, moves or inserts a corner while drawing a fresh curve. ⇧ alone
+///   puts a new anchor where a Pen ⇧-click would, on a 45° ray from the last anchor, and a drag from there moves it by
+///   the pointer's travel.
+///   The keys and the gesture are the Pen's, and a press on an open path's end point resumes it. Hover: with Path Options'
+///   Rubber Band on (off by default), one anchor previews a dashed line and larger drafts preview the next click's
+///   curve or edit, including Alt corner edits; no preview while it is off or over an anchor a press only grabs.
+///   The arrow keys move the anchor the last press placed or took, with its handles and without a reflow.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
 /// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes
@@ -243,6 +253,13 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
+    /// The index of the anchor the last Curvature press appended with ⇧, which ⇧ may have put off the pointer: the
+    /// next press of a double click takes it. `None` after any other press, once it is dragged, and once the draft is
+    /// replaced or ends.
+    pub(super) shift_appended: Option<usize>,
+    /// Curvature mode: the anchor the last press placed or took, which shows filled, the arrow keys move and Backspace
+    /// and Delete remove. `None` is the last anchor.
+    pub(super) picked: Option<usize>,
     /// Whether the draft is open or closed by the host's rule.
     pub(super) shape: PenShape,
 }
@@ -295,6 +312,8 @@ impl PenTool {
             drag: None,
             events: Vec::new(),
             kept: 0,
+            shift_appended: None,
+            picked: None,
             shape: PenShape::default(),
         }
     }
@@ -334,6 +353,7 @@ impl PenTool {
         let host_ended = draft.is_none_or(|draft| draft.knots.is_empty()) && self.run.is_some() && self.drag.is_none();
         if self.run.is_none() || host_ended {
             self.run = None;
+            self.shift_appended = None;
             match draft.filter(|draft| !draft.knots.is_empty()) {
                 Some(draft) => {
                     self.shown = draft.clone();
@@ -345,6 +365,7 @@ impl PenTool {
                     self.resume = false;
                 }
             }
+            self.picked = None;
         }
         self
     }
@@ -369,10 +390,14 @@ impl PenTool {
     }
 
     /// Replaces the draft with `draft`: one `Update`, beginning a run when none is open. False, and nothing
-    /// changes, while a press is down.
+    /// changes, while a press is down. With another number of anchors the last one is the selected one again.
     pub fn replace(&mut self, draft: &EditSubpath) -> bool {
         if self.drag.is_some() {
             return false;
+        }
+        self.shift_appended = None;
+        if draft.knots.len() != self.shown.knots.len() {
+            self.picked = None;
         }
         self.change(draft.clone());
         true
@@ -380,6 +405,9 @@ impl PenTool {
 
     /// The Pen or the Curvature Pen; [`PenMode::Pen`] by default.
     pub fn mode(&mut self, mode: PenMode) -> &mut Self {
+        if self.mode != mode {
+            self.picked = None;
+        }
         self.mode = mode;
         self
     }
@@ -432,17 +460,29 @@ impl PenTool {
         true
     }
 
-    /// Whether Backspace, Delete and the host's Undo remove the draft's last anchor now.
+    /// Whether Backspace and Delete (the selected anchor) and the host's Undo (the last one) remove an anchor now.
     fn takes_back(&self) -> bool {
         !self.foreign && !self.shown.knots.is_empty() && self.drag.is_none()
     }
 
-    /// The ordinary Pen can nudge a newly drawn anchor after the pointer is released.
-    fn nudges_last(&self) -> bool {
-        self.sensing && self.mode == PenMode::Pen && self.takes_back() && self.shown.knots.len() > self.kept && !self.shown.closed
+    /// The anchor the arrow keys move after the pointer is released: the Pen's newest one, in Curvature mode the one
+    /// the last press placed or took. Never one of the path the draft resumed ([`kept`](Self::kept)).
+    fn nudged(&self) -> Option<usize> {
+        if !self.sensing || !self.takes_back() || self.shown.closed {
+            return None;
+        }
+        let last = self.shown.knots.len().checked_sub(1)?;
+        let knot = match self.mode {
+            PenMode::Pen => last,
+            PenMode::Curvature => self.selected_anchor(),
+            PenMode::Corners => return None,
+        };
+        (self.kept..=last).contains(&knot).then_some(knot)
     }
 
-    fn nudge_last(&mut self, direction: Vec2, shift: bool, cx: &ToolContext<'_>) -> bool {
+    /// Moves the anchor at `knot` with its handles. In Curvature mode too the curve is not solved again: the other
+    /// anchors keep their handles.
+    fn nudge(&mut self, knot: usize, direction: Vec2, shift: bool, cx: &ToolContext<'_>) -> bool {
         let Some(space) = cx.space() else { return false };
         let doc = space.view.unmap_vec(direction);
         let length = doc.hypot();
@@ -452,7 +492,7 @@ impl PenTool {
         let step = if shift { NUDGE_FAR } else { NUDGE };
         let by = doc / length * step;
         let mut draft = self.shown.clone();
-        let Some(knot) = draft.knots.last_mut() else { return false };
+        let Some(knot) = draft.knots.get_mut(knot) else { return false };
         knot.anchor += by;
         knot.in_ctrl += by;
         knot.out_ctrl += by;
@@ -469,7 +509,8 @@ impl PenTool {
     /// anchor of a draft that can close (2 or more anchors with the Pen, 3 or more in Curvature mode).
     pub fn closes(&self, cx: &ToolContext<'_>) -> bool {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
-        self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
+        let alt_corner = self.mode == PenMode::Curvature && self.alt_corner(&self.shown, pointer.mods);
+        self.sensing && self.drag.is_none() && !alt_corner && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
     /// Whether a press at the pointer would grab a handle: sensing, the Pen, ⌥ held without ⌘ (the Pen does not take a ⌘
@@ -545,6 +586,8 @@ impl PenTool {
         self.drag = None;
         self.resume = false;
         self.kept = 0;
+        self.shift_appended = None;
+        self.picked = None;
         self.foreign = false;
     }
 
@@ -578,7 +621,28 @@ impl PenTool {
         self.finish(end);
     }
 
+    /// The index of the anchor of the draft that shows filled. Backspace and Delete remove it only for a
+    /// [`PenDraft::Own`] draft with no press down; for a [`PenDraft::Foreign`] one they leave it. `None` with no draft.
+    /// A click on an anchor in Curvature mode changes it and nothing else, so a host that caches the canvas keys on it.
+    pub fn selected(&self) -> Option<usize> {
+        (!self.shown.knots.is_empty()).then(|| self.selected_anchor())
+    }
+
+    /// The anchor that shows filled and that Backspace and Delete remove: the one the last press placed or took in
+    /// Curvature mode, else the draft's last one. Never one of the path the draft resumed ([`kept`](Self::kept)),
+    /// unless it is the last.
+    pub(super) fn selected_anchor(&self) -> usize {
+        let last = self.shown.knots.len().saturating_sub(1);
+        self.picked.filter(|knot| self.mode == PenMode::Curvature && (self.kept..=last).contains(knot)).unwrap_or(last)
+    }
+
+    /// Takes back the draft's last anchor: the host's Undo.
     fn remove_last_anchor(&mut self, reason: CancelReason) {
+        self.remove_anchor(self.shown.knots.len().saturating_sub(1), reason);
+    }
+
+    /// Removes the draft's anchor at `knot`; the only one ends the draft.
+    fn remove_anchor(&mut self, knot: usize, reason: CancelReason) {
         if self.kept > 0 && self.shown.knots.len() <= self.kept {
             // Undo never eats the anchors of the path the draft resumed.
             self.drop_run(reason);
@@ -590,9 +654,10 @@ impl PenTool {
             return;
         }
         let mut draft = self.shown.clone();
-        draft.knots.pop();
+        draft.remove_knot(knot);
+        self.picked = None;
         if self.mode == PenMode::Curvature {
-            // Removing the last anchor changes the curve through the rest.
+            // Removing an anchor changes the curve through the rest.
             draft.reflow_kept(self.kept);
         }
         self.change(draft);
@@ -604,6 +669,7 @@ impl PenTool {
     /// A press at screen point `pos`; `at` is its document point as the canvas snaps it, where a new anchor goes.
     /// `reach` is how far from an anchor or end point the press takes it, `handle_reach` how far from a handle's end.
     fn press_pen(&mut self, pos: Pos2, at: Point, mods: Mods, view: &CanvasView, reach: f32, handle_reach: f32) -> ToolAction {
+        self.shift_appended = None;
         let mut draft = self.shown.clone();
         // Auto Add/Delete takes the press whole: one Update, no drag, nothing added.
         if let Some(edit) = self.auto_edit(&draft, pos, mods, view, reach) {
@@ -647,10 +713,10 @@ impl PenTool {
                 k.smooth = false;
                 k.in_ctrl
             }
-            Kind::Close | Kind::Grab { .. } | Kind::Move(_) => draft.knots[knot].in_ctrl,
+            Kind::Close | Kind::Grab { .. } | Kind::Move { .. } => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
-        self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, first });
+        self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, pair: false, first });
         ToolAction::Claimed
     }
 
@@ -714,12 +780,17 @@ impl PenTool {
         if drag.moved {
             let mut draft = self.shown.clone();
             match drag.kind {
-                Kind::Move(index) => {
+                Kind::Move { knot: index, .. } => {
+                    self.shift_appended = None;
+                    let alt_corner = self.mode == PenMode::Curvature && self.alt_corner(&draft, mods);
                     if let Some(k) = draft.knots.get_mut(index) {
                         let by = to - k.anchor;
                         k.anchor += by;
                         k.in_ctrl += by;
                         k.out_ctrl += by;
+                        if alt_corner && k.smooth {
+                            *k = Knot::corner(k.anchor);
+                        }
                         draft.reflow_kept(self.kept);
                         self.change(draft);
                     }
@@ -739,6 +810,8 @@ impl PenTool {
                                 start.out_ctrl += by;
                                 *out += by;
                                 k.smooth = start.smooth && !mods.alt;
+                            } else if kind == Kind::Pull {
+                                k.smooth = drag.pair && !mods.alt;
                             }
                         } else if let Some(first) = &mut drag.first {
                             close_pull(k, first, to, mods);
@@ -746,6 +819,7 @@ impl PenTool {
                             // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
                             // last one; only a grabbed handle moves.
                             pull(k, kind, to, mods, &mut drag.in_ctrl);
+                            drag.pair = k.smooth;
                         }
                         self.change(draft);
                     }
@@ -757,11 +831,12 @@ impl PenTool {
     }
 
     /// Where the held part goes for the pointer at screen point `pos`: the document point as the canvas snaps it; for a
-    /// grabbed handle its end (the point plus the grip) as the canvas snaps it, so the end lands on a snap target.
+    /// grabbed handle its end, and for a Curvature anchor its place (each the point plus the grip), as the canvas snaps
+    /// it, so the end or the anchor lands on a snap target.
     fn target(&self, pos: Pos2, view: &CanvasView, cx: &ToolContext<'_>) -> Point {
         let at = view.to_doc(pos);
         match self.drag {
-            Some(Drag { kind: Kind::Grab { grip, .. }, .. }) => cx.snap(at + grip),
+            Some(Drag { kind: Kind::Grab { grip, .. } | Kind::Move { grip, .. }, .. }) => cx.snap(at + grip),
             _ => cx.snap(at),
         }
     }
@@ -813,7 +888,7 @@ fn grabbed_handle(draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView,
 
 /// The anchor a Pen click at the snapped document point `at` adds after `draft`'s last anchor: `at`, or with ⇧ and a
 /// last anchor where [`shift_clicked_anchor`] puts it.
-fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
+pub(super) fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
     match draft.knots.last() {
         Some(last) if mods.shift => shift_clicked_anchor(last.anchor, at),
         _ => at,
@@ -860,7 +935,7 @@ fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point)
             knot.in_ctrl = knot.anchor + v;
             knot.smooth = false;
         }
-        Kind::Close | Kind::Move(_) => {}
+        Kind::Close | Kind::Move { .. } => {}
     }
 }
 
@@ -973,11 +1048,11 @@ impl CanvasTool for PenTool {
                 true
             }
             ToolKey::Delete { .. } if self.takes_back() => {
-                self.remove_last_anchor(CancelReason::UndoDuringGesture);
+                self.remove_anchor(self.selected_anchor(), CancelReason::UndoDuringGesture);
                 true
             }
-            ToolKey::Nudge { direction, mods, .. } if self.nudges_last() && !mods.alt && !mods.cmd && !mods.ctrl => {
-                self.nudge_last(*direction, mods.shift, cx)
+            ToolKey::Nudge { direction, mods, .. } if !mods.alt && !mods.cmd && !mods.ctrl => {
+                self.nudged().is_some_and(|knot| self.nudge(knot, *direction, mods.shift, cx))
             }
             _ => false,
         }
@@ -985,7 +1060,7 @@ impl CanvasTool for PenTool {
 
     fn claims(&self) -> ToolClaims {
         let claims = if self.takes_back() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE };
-        if self.nudges_last() { claims.nudges() } else { claims }
+        if self.nudged().is_some() { claims.nudges() } else { claims }
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -1005,10 +1080,15 @@ impl CanvasTool for PenTool {
     }
 
     /// The pen with its badge; under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the
-    /// plain crosshair, as the anchor tools and the Freeform Pen show.
+    /// plain crosshair, as the anchor tools and the Freeform Pen show. While ⌘ is held with no draft open it is Direct
+    /// Selection's hollow arrow, whose press that is (the Pen does not take it, [`takes`](CanvasTool::takes)); ⌘⌥ and
+    /// ⌘ with an open draft keep the pen.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         if cx.precise() {
             return Cursor::Painted(PaintedCursor::Crosshair);
+        }
+        if cx.mods.cmd && !cx.mods.alt && self.shown.knots.is_empty() {
+            return Cursor::Painted(PaintedCursor::arrow(true));
         }
         let icon = match self.mode {
             PenMode::Pen | PenMode::Corners => ToolIcon::Pen,
@@ -1031,12 +1111,18 @@ impl CanvasTool for PenTool {
         let words = cx.words::<PenWords>();
         let (units, rulers) = (cx.units(), space.rulers());
         let mut bounds = DocRect::from_points(self.shown.knots[0].anchor, self.shown.knots[0].anchor);
-        let description = if self.nudges_last() { &words.nudge_description } else { &words.description };
+        let description = match self.nudged() {
+            Some(_) if self.mode == PenMode::Curvature => &words.nudge_picked_description,
+            Some(_) => &words.nudge_description,
+            None => &words.description,
+        };
         let mut access = ToolAccess::new(words.group.as_str()).description(description.as_str());
         for (i, knot) in self.shown.knots.iter().enumerate() {
             bounds = bounds.union_pt(knot.anchor);
             let at = knot.anchor;
             let value = format!("{}, {}", rulers.x.format_value(&units, at.x, rulers.zero.x), rulers.y.format_value(&units, at.y, rulers.zero.y));
+            let selected = self.mode == PenMode::Curvature && !self.foreign && i == self.selected_anchor();
+            let value = if selected { words.selected.fill(&[("at", &value)]) } else { value };
             access = access.anchor(ToolAnchor::new(Self::knot_name(&words, i + 1, n), at).description(value));
         }
         Some(access.bounds(bounds))
@@ -1090,23 +1176,23 @@ impl PenTool {
             draw.stroke(&line, StrokeWidth::Thin, look.line);
         }
 
-        paint_anchors(draw, look, view, draft);
+        paint_anchors(draw, look, view, draft, n - 1);
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
                 let at = view.to_screen(last.handle(side));
-                draw.fill(&PaintShape::Circle(at, halo_side(look) / 2.0), look.halo);
-                let end = PaintShape::Circle(at, look.handle.side / 2.0);
+                draw.fill(&look.handle.outline(HandleShape::Circle, at, halo_side(look)), look.halo);
+                let end = look.handle.outline(HandleShape::Circle, at, look.handle.side);
                 draw.fill(&end, look.handle.fill.off.rest);
-                draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
+                draw.stroke(&end, look.handle.rim(), look.handle.stroke);
             }
         }
 
         if let Some(knot) = before {
             let at = view.to_screen(knot.out_ctrl);
-            draw.fill(&PaintShape::Circle(at, halo_side(look) / 2.0), look.halo);
-            let end = PaintShape::Circle(at, look.handle.side / 2.0);
+            draw.fill(&look.handle.outline(HandleShape::Circle, at, halo_side(look)), look.halo);
+            let end = look.handle.outline(HandleShape::Circle, at, look.handle.side);
             draw.fill(&end, look.handle.fill.off.rest);
-            draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
+            draw.stroke(&end, look.handle.rim(), look.handle.stroke);
         }
         if let Some(pointer) = pointer
             && self.closes_at(draft, pointer, view, reach(cx))
@@ -1139,25 +1225,24 @@ fn segment_line(view: &CanvasView, [from, out, arrive, to]: [Point; 4]) -> Vec<P
     path_runs(view, &path).into_iter().flat_map(|(run, _)| run).collect()
 }
 
-/// The anchors as squares, the last one filled.
-pub(super) fn paint_anchors(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView, draft: &EditSubpath) {
-    let n = draft.knots.len();
+/// The anchors as squares, the one at `selected` filled.
+pub(super) fn paint_anchors(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView, draft: &EditSubpath, selected: usize) {
     for (i, knot) in draft.knots.iter().enumerate() {
-        let fill = if i + 1 == n { look.selected } else { look.handle.fill.off.rest };
+        let fill = if i == selected { look.selected } else { look.handle.fill.off.rest };
         square(draw, look, view.to_screen(knot.anchor), fill);
     }
 }
 
 /// The side of an anchor's or a handle end's halo: the mark, its rim and the ring around it.
 fn halo_side(look: &PenStyle) -> f32 {
-    look.handle.side + look.handle.stroke_width + 2.0 * look.halo_width
+    super::bezier::halo_side(&look.handle, look.handle.stroke_width, look.halo_width)
 }
 
 fn square(draw: &Draw<'_>, look: &PenStyle, at: Pos2, fill: StyleColor) {
-    draw.fill(&PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(halo_side(look))), CornerRadius::ZERO), look.halo);
-    let shape = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(look.handle.side)), CornerRadius::ZERO);
+    draw.fill(&look.handle.outline(HandleShape::Square, at, halo_side(look)), look.halo);
+    let shape = look.handle.outline(HandleShape::Square, at, look.handle.side);
     draw.fill(&shape, fill);
-    draw.stroke(&shape, StrokeWidth::Thin, look.handle.stroke);
+    draw.stroke(&shape, look.handle.rim(), look.handle.stroke);
 }
 
 /// The first anchor filled: a press here closes the path (the pointer carries the close badge).

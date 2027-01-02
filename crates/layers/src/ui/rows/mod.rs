@@ -13,7 +13,7 @@ use craft_ui::layout_components::{Grid, Row};
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Id, Response, Ui};
 
 use super::tree::{LayerProperties, LockKind};
@@ -33,6 +33,8 @@ pub enum LayerPropertyEdit {
     Opacity(EditEvent<f64>),
     /// Fill, 0 to 100, as Opacity.
     Fill(EditEvent<f64>),
+    /// A typed Opacity or Fill value was held to its range. The host shows its range alert.
+    OutOfRange(RangeAlert),
     /// A lock button: the lock `kind` asks to be `on`.
     #[non_exhaustive]
     Lock {
@@ -68,10 +70,14 @@ craft_ui::words! {
         no_layer: "blendRows.noLayer" = "No layer is selected";
         /// Why the blend mode, Opacity and Fill are disabled on the Background.
         background: "blendRows.background" = "The Background layer has no blend mode, opacity or fill";
+        /// Why the blend mode, Opacity and Fill are disabled on a layer with Lock all on.
+        locked: "blendRows.locked" = "Lock all is on for this layer";
         /// Why a host has temporarily disabled a control.
         unavailable: "blendRows.unavailable" = "This control is unavailable";
         /// Why the lock buttons are disabled in a document that takes no locks.
         locks_unavailable: "blendRows.locksUnavailable" = "Locks are not available in this color mode";
+        /// Why a lock button is disabled on a layer of a kind the lock does not apply to.
+        lock_not_applicable: "blendRows.lockNotApplicable" = "This lock does not apply to this kind of layer";
     }
 }
 
@@ -86,8 +92,9 @@ craft_ui::words! {
 ///   all shows the other four on and disabled.
 /// - **Caption**: a drag on the "Opacity" or "Fill" caption scrubs its field.
 /// - **States**: with no properties the rows show Normal, 100 %, unlocked, all disabled with a
-///   reason. With `editable` false (the Background) the select, Opacity and Fill are disabled with
-///   a reason; the locks stay. With `locks_enabled` false the five lock buttons are disabled with a reason.
+///   reason. With `editable` false (the Background, a layer with Lock all on) the select, Opacity and Fill are disabled with
+///   a reason; the locks stay. With `locks_enabled` false the five lock buttons are disabled with a reason,
+///   and each lock in `locks_not_applicable` has its button disabled with a reason.
 ///   The host can disable Fill alone with [`Self::fill_enabled`], or the Lock caption and buttons with [`Self::lock_buttons_enabled`].
 /// - **Values**: the app passes its value back each pass; a field shows the value it is given.
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
@@ -108,6 +115,9 @@ pub struct BlendRows<'a> {
     /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
     #[prop(vis = "pub(super)")]
     background_percent_hover_only: bool,
+    /// The active layer is the Background, whose own reason comes before Lock all's, also with other layers selected.
+    #[prop(vis = "pub(super)")]
+    background: bool,
     /// Whether the controls can be edited while their values remain visible. Defaults to true.
     #[prop]
     enabled: bool,
@@ -147,6 +157,7 @@ impl<'a> BlendRows<'a> {
             blend_modes,
             locks: true,
             background_percent_hover_only: false,
+            background: false,
             enabled: true,
             lock_buttons_enabled: true,
             fill_enabled: true,
@@ -155,23 +166,28 @@ impl<'a> BlendRows<'a> {
 
     /// Draws the rows over the available width.
     pub fn show(self, ui: &mut Ui) -> BlendRowsOutput {
-        let Self { properties, blend_modes, locks, background_percent_hover_only, enabled, lock_buttons_enabled, fill_enabled } = self;
+        let Self { properties, blend_modes, locks, background_percent_hover_only, background, enabled, lock_buttons_enabled, fill_enabled } = self;
         let words = Env::of(ui).words::<BlendRowsWords>();
         let fallback = LayerProperties::new("normal");
         let live = properties.is_some();
         let props = properties.unwrap_or(&fallback);
         let editable = live && props.editable;
+        // The host greyed the controls of a layer with Lock all on; the Background keeps its own reason.
+        let locked = live && !editable && props.locks.all && !background;
         let no_layer = words.no_layer.clone();
         let unavailable = if !live {
             no_layer.clone()
         } else if !enabled {
             words.unavailable.clone()
+        } else if locked {
+            words.locked.clone()
         } else {
             words.background.clone()
         };
         let percent_tooltip = |caption: &Label| {
-            if background_percent_hover_only && !editable {
-                // A disabled-text reason keeps an editor focusable. The Background values only need a hover explanation.
+            if (background_percent_hover_only || locked) && !editable {
+                // A disabled-text reason keeps an editor focusable. The Background's and a locked layer's values only
+                // need a hover explanation.
                 TooltipSpec::new(unavailable.clone())
             } else {
                 TooltipSpec::new(caption.clone()).disabled_text(unavailable.clone())
@@ -196,8 +212,9 @@ impl<'a> BlendRows<'a> {
                 .show(ui);
             events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
             let caption = words.opacity.clone();
-            let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption));
+            let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption), props.whole_percentages);
             events.extend(field.edits.into_iter().map(LayerPropertyEdit::Opacity));
+            events.extend(field.alert.map(LayerPropertyEdit::OutOfRange));
             opacity = Some((field.id, field.left_by_tab));
             if !locks {
                 return;
@@ -213,8 +230,15 @@ impl<'a> BlendRows<'a> {
                                 let held = props.locks;
                                 let included = kind != LockKind::All && held.all;
                                 let unavailable = live && !props.locks_enabled;
-                                let reason = if unavailable {
+                                let not_taken = if unavailable {
                                     Some(&words.locks_unavailable)
+                                } else if live && props.locks_not_applicable.get(kind) {
+                                    Some(&words.lock_not_applicable)
+                                } else {
+                                    None
+                                };
+                                let reason = if not_taken.is_some() {
+                                    not_taken
                                 } else if included {
                                     Some(&words.all_included)
                                 } else if kind == LockKind::Transparency && held.pixels {
@@ -230,8 +254,9 @@ impl<'a> BlendRows<'a> {
                                     .size(ControlSize::Sm)
                                     .enabled(live && lock_buttons_enabled && reason.is_none())
                                     .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
-                                // Where the document takes no locks a screen reader hears why, not only the tooltip.
-                                let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
+                                // Where the document or the layer does not take the lock a screen reader hears why, not
+                                // only the tooltip.
+                                let button = if let Some(why) = not_taken { button.description(why.as_str()) } else { button };
                                 let button = button.show(ui);
                                 if let Some(on) = button.value() {
                                     events.push(LayerPropertyEdit::Lock { kind, on: *on });
@@ -247,8 +272,9 @@ impl<'a> BlendRows<'a> {
             } else {
                 TooltipSpec::new(caption.clone()).disabled_text(words.unavailable.clone())
             };
-            let field = percent_field(ui, &caption, props.fill, editable && fill_enabled, tooltip);
+            let field = percent_field(ui, &caption, props.fill, editable && fill_enabled, tooltip, props.whole_percentages);
             events.extend(field.edits.into_iter().map(LayerPropertyEdit::Fill));
+            events.extend(field.alert.map(LayerPropertyEdit::OutOfRange));
             fill = Some((field.id, field.left_by_tab));
         });
         // Tab and Shift+Tab off one of the two fields go to the other, not to the next stop in the panel. A group or a
@@ -269,36 +295,79 @@ impl<'a> BlendRows<'a> {
 struct PercentField {
     /// The field's edits of this pass.
     edits: EditEvents<f64>,
+    /// The attempted value and the value retained by the field.
+    alert: Option<RangeAlert>,
     /// The field, for a focus request.
     id: Id,
     /// Tab or Shift+Tab moved the focus off the field in this pass.
     left_by_tab: bool,
 }
 
-/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it. It shows and commits whole percents ("70%"),
-/// as the reference application's Opacity and Fill do: a typed fraction rounds to the nearest whole percent, and a
-/// double-click, which selects a word, selects the whole value (photocraft#19893).
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> PercentField {
-    let mut out = PercentField { edits: EditEvents::new(), id: Id::NULL, left_by_tab: false };
+/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it.
+/// Whole-percentage rejection is opt-in; otherwise typed fractions keep the normal commit rounding.
+/// A double-click selects the whole value (photocraft#19893).
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec, whole: bool) -> PercentField {
+    let mut out = PercentField { edits: EditEvents::new(), alert: None, id: Id::NULL, left_by_tab: false };
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-        let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
-            .range(0.0..=100.0)
-            .unit_kind(UnitKind::Percent)
+        // Deferring typed whole percentages keeps rejected fractions out of the host's provisional edits and History.
+        let field = percent_base(caption, value, enabled, tooltip.clone())
+            .whole_only(whole)
+            .snap_typed(whole)
+            .reject_fractional_typing(whole)
             .commit_decimals(0)
             .commit_typed(true)
             // A typed letter never reaches the text, as in the reference application; typed arithmetic still reads.
             .refuse_letters(true)
             .pointer_caret_on_focus(true)
-            .popup_slider(0.0..=100.0)
-            .scrub_by_label()
-            .enabled(enabled)
-            .tooltip(tooltip.clone())
+            .popup_slider(PERCENT)
             .show(ui);
+        let mut alert = field.out_of_range;
+        if whole
+            && let Some(alert) = alert.as_mut()
+            && alert.typed.fract() != 0.0
+        {
+            alert.kept = value;
+        }
         out = PercentField {
-            id: field.response.id,
+            alert,
+            id: field.edit.response.id,
             left_by_tab: field.edit.left_by_tab.is_some(),
-            edits: field.edit.events.map(|typed| typed.unwrap_or(value)),
+            edits: percent_events(field.edit.events, value),
         };
     });
     out
+}
+
+/// The range of a percent field and of its pop-up slider.
+pub(crate) const PERCENT: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+
+/// The 0 to 100 % field `percent_field` shows, without its pop-up slider or its whole-percent commit: a field a drag
+/// on it scrubs, named `name`, with `reason`, if any, as its disabled tooltip, for a host that places it itself
+/// (`BlendPair`).
+pub(crate) fn percent_number(name: &Label, value: f64, enabled: bool, reason: Option<&Label>) -> NumberField<'static> {
+    let tip = TooltipSpec::new(name.clone());
+    percent_base(
+        name,
+        value,
+        enabled,
+        match reason {
+            Some(reason) => tip.disabled_text(reason.clone()),
+            None => tip,
+        },
+    )
+}
+
+/// The 0 to 100 % field a drag on it scrubs, named `name`, with `tooltip`: what every percent field of the rows shares.
+fn percent_base(name: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> NumberField<'static> {
+    NumberField::new(name.clone(), Bind::given(Some(value)))
+        .range(PERCENT)
+        .unit_kind(UnitKind::Percent)
+        .scrub_by_label()
+        .enabled(enabled)
+        .tooltip(tooltip)
+}
+
+/// The percent field's edits as values: a cleared field keeps `value`.
+pub(crate) fn percent_events(events: EditEvents<Option<f64>>, value: f64) -> EditEvents<f64> {
+    events.map(|typed| typed.unwrap_or(value))
 }

@@ -57,6 +57,13 @@ pub trait ItemLayout {
         true
     }
 
+    /// How many of the source's `len` entries, from the first, are items: fewer for a layout that cuts the rest off (a
+    /// table with a row cap), whose `shown` is false for the rest. The keys move among these, and an item reports this
+    /// number as the size of its set.
+    fn item_count(&self, len: usize) -> usize {
+        len
+    }
+
     /// The cells of item `at`, with their rects.
     fn cells(&self, _at: usize, _offset: ScrollPos, _out: &mut Vec<(ColumnKey, Rect)>) {}
 
@@ -106,6 +113,11 @@ pub trait ItemLayout {
     /// Whether item `at` is as tall as it measures itself.
     fn is_auto(&self, _at: usize) -> bool {
         false
+    }
+
+    /// Identifies the sizing settings that affect cached auto-item heights.
+    fn height_cache_key(&self) -> Option<u64> {
+        None
     }
 
     /// Takes the measured heights of the auto items: `heights(at)` is `None` before the item's first measure.
@@ -851,6 +863,8 @@ pub struct TileLayout {
     pub tile: Vec2,
     /// The space between tiles, on both axes.
     pub gap: f32,
+    /// The space between the rows of tiles where it is not `gap`.
+    pub row_gap: Option<f32>,
     /// Number of tiles.
     pub count: usize,
     /// The width the tiles wrap in.
@@ -859,12 +873,31 @@ pub struct TileLayout {
     pub fixed_columns: Option<usize>,
     /// The number of tiles the content keeps height for, when there are fewer.
     pub room_for: usize,
+    /// Where the arrows go at the row ends and at the first and last rows.
+    pub nav: TileNav,
+}
+
+/// How the arrows move over a [`TileLayout`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TileNav {
+    /// Left and Right wrap to the row before or after: tiles read as one flowing list.
+    #[default]
+    Wrapped,
+    /// The arrows stop at the row ends and at the first and last rows: a fixed grid such as a pad bank.
+    Bounded,
 }
 
 impl TileLayout {
     /// One tile of `tile` per entry of `source`, `gap` apart, wrapping at `width`.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, tile: Vec2, gap: f32) -> Self {
-        Self { tile, gap, count: source.len(), width, fixed_columns: None, room_for: 0 }
+        Self { tile, gap, row_gap: None, count: source.len(), width, fixed_columns: None, room_for: 0, nav: TileNav::Wrapped }
+    }
+
+    /// The rows of tiles `gap` apart (at least 0), whatever the space between the tiles of a row.
+    pub fn row_gap(mut self, gap: f32) -> Self {
+        self.row_gap = Some(gap.max(0.0));
+        self
     }
 
     /// Keeps the content as tall as the rows of `tiles` tiles, so it does not grow while a shorter list fills up.
@@ -876,6 +909,12 @@ impl TileLayout {
     /// Exactly `columns` tiles per row, whatever the width (a user setting; at least one).
     pub fn in_columns(mut self, columns: usize) -> Self {
         self.fixed_columns = Some(columns.max(1));
+        self
+    }
+
+    /// How the arrows move over the tiles.
+    pub fn nav(mut self, nav: TileNav) -> Self {
+        self.nav = nav;
         self
     }
 
@@ -892,14 +931,14 @@ impl TileLayout {
     }
 
     fn pitch(&self) -> Vec2 {
-        Vec2::new(self.tile.x + self.gap, self.tile.y + self.gap)
+        Vec2::new(self.tile.x + self.gap, self.tile.y + self.row_gap.unwrap_or(self.gap))
     }
 }
 
 impl ItemLayout for TileLayout {
     fn content_size(&self) -> ScrollPos {
         let rows = self.count.max(self.room_for).div_ceil(self.columns()) as f64;
-        let height = if rows == 0.0 { 0.0 } else { rows * f64::from(self.pitch().y) - f64::from(self.gap) };
+        let height = if rows == 0.0 { 0.0 } else { rows * f64::from(self.pitch().y) - f64::from(self.row_gap.unwrap_or(self.gap)) };
         ScrollPos { x: f64::from(self.width), y: height }
     }
 
@@ -932,7 +971,10 @@ impl ItemLayout for TileLayout {
     }
 
     fn nav(&self) -> NavShape {
-        NavShape::wrapped_grid(self.columns())
+        match self.nav {
+            TileNav::Wrapped => NavShape::wrapped_grid(self.columns()),
+            TileNav::Bounded => NavShape::bounded_grid(self.columns()),
+        }
     }
 }
 

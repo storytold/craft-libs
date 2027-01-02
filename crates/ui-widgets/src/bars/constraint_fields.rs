@@ -106,6 +106,9 @@ impl Outcome for ConstraintFieldsOutput {
 ///   and Height.
 /// - `enabled(false)` greys every cell (Photoshop greys them for the Single Row and Single Column
 ///   Marquee).
+/// - Opt-ins for a bar that differs: [`aspect_ratio_label`](Self::aspect_ratio_label) names the ratio style "Fixed
+///   Aspect Ratio", [`swap(false)`](Self::swap) leaves the swap button out and [`blank_normal`](Self::blank_normal)
+///   shows Width and Height empty in Normal.
 /// - [`unavailable`](Self::unavailable) shows a disabled Normal style and empty sides when a size
 ///   constraint does not apply. The bound setting is retained for tools that use it.
 /// - Keyboard: each cell is its own Tab stop in the bar's order; right to left the cells follow the bar's reading
@@ -117,6 +120,9 @@ pub struct ConstraintFields<'a> {
     size_units: Option<SizeUnits<'a>>,
     enabled: bool,
     unavailable: bool,
+    aspect_ratio_label: bool,
+    swap: bool,
+    blank_normal: bool,
 }
 
 impl<'a> ConstraintFields<'a> {
@@ -138,7 +144,15 @@ impl<'a> ConstraintFields<'a> {
 
     /// The cells over the host's `constraint`.
     pub fn new(constraint: Bind<'a, Constraint>) -> Self {
-        ConstraintFields { constraint, size_units: None, enabled: true, unavailable: false }
+        ConstraintFields {
+            constraint,
+            size_units: None,
+            enabled: true,
+            unavailable: false,
+            aspect_ratio_label: false,
+            swap: true,
+            blank_normal: false,
+        }
     }
 
     /// Whether the cells take input; true by default.
@@ -150,6 +164,26 @@ impl<'a> ConstraintFields<'a> {
     /// Show unavailable size controls without displaying or changing the bound constraint.
     pub fn unavailable(mut self) -> Self {
         self.unavailable = true;
+        self
+    }
+
+    /// Names the ratio style "Fixed Aspect Ratio" in place of "Fixed Ratio" (a slice tool's bar); off by default.
+    pub fn aspect_ratio_label(mut self, on: bool) -> Self {
+        self.aspect_ratio_label = on;
+        self
+    }
+
+    /// Whether the swap button stands between Width and Height; true by default. Without it the cells are Style,
+    /// Width and Height.
+    pub fn swap(mut self, on: bool) -> Self {
+        self.swap = on;
+        self
+    }
+
+    /// Shows Width and Height empty, in place of 1 and 1, while the style is Normal; off by default. They are greyed
+    /// either way.
+    pub fn blank_normal(mut self, on: bool) -> Self {
+        self.blank_normal = on;
         self
     }
 
@@ -173,7 +207,7 @@ impl<'a> ConstraintFields<'a> {
 
     /// Adds the cells to the bar's row `ui`.
     pub fn show(self, ui: &mut Ui) -> ConstraintFieldsOutput {
-        let ConstraintFields { mut constraint, size_units, enabled, unavailable } = self;
+        let ConstraintFields { mut constraint, size_units, enabled, unavailable, aspect_ratio_label, swap, blank_normal } = self;
         let enabled = enabled && !unavailable;
         let env = Env::of(ui);
         let words = env.words::<BarWords>();
@@ -191,9 +225,10 @@ impl<'a> ConstraintFields<'a> {
                 }
             };
             let mut now = before;
+            let ratio = if aspect_ratio_label { &words.constraint_fixed_aspect_ratio } else { &words.constraint_fixed_ratio };
             let styles = [
                 Entry::new(StyleChoice::Normal, words.constraint_normal.clone()),
-                Entry::new(StyleChoice::FixedRatio, words.constraint_fixed_ratio.clone()),
+                Entry::new(StyleChoice::FixedRatio, ratio.clone()),
                 Entry::new(StyleChoice::FixedSize, words.constraint_fixed_size.clone()),
             ];
             let styles = if unavailable { &styles[..1] } else { &styles[..] };
@@ -209,6 +244,7 @@ impl<'a> ConstraintFields<'a> {
             let (width, height) = match (unavailable, before) {
                 (true, _) => (None, None),
                 (false, Constraint::Ratio(w, h) | Constraint::Size(w, h)) => (Some(w), Some(h)),
+                _ if blank_normal => (None, None),
                 _ => (Some(1.0), Some(1.0)),
             };
             let cells = Cells { size_units, points_per_inch };
@@ -216,13 +252,15 @@ impl<'a> ConstraintFields<'a> {
             if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut width_unit_picked) {
                 now = with_side(before, edit, true);
             }
-            let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).enabled(enabled && !free).show(ui);
-            if clicked(&swap) {
-                now = match before {
-                    Constraint::Ratio(w, h) => Constraint::Ratio(h, w),
-                    Constraint::Size(w, h) => Constraint::Size(h, w),
-                    other => other,
-                };
+            if swap {
+                let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).enabled(enabled && !free).show(ui);
+                if clicked(&swap) {
+                    now = match before {
+                        Constraint::Ratio(w, h) => Constraint::Ratio(h, w),
+                        Constraint::Size(w, h) => Constraint::Size(h, w),
+                        other => other,
+                    };
+                }
             }
             let height_cell = Cell { key: "height", caption: &words.constraint_height, first: false, enabled: enabled && !free };
             if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut height_unit_picked) {

@@ -2,7 +2,7 @@
 
 Embeds the optional [craft-fonts](https://github.com/storytold/craft-fonts) faces from an app's
 `build.rs`, and defines `EmbeddedFace`, the plain data type of the generated table. No
-dependencies without the `subset` feature, and no egui, so crates below the UI layer (text engines,
+dependencies without the `subset` and `packed` features, and no egui, so crates below the UI layer (text engines,
 exporters) can use it.
 
 Apps never list craft-fonts in `Cargo.toml`: Cargo would fetch the font repository for every
@@ -164,6 +164,32 @@ let written = if craft_fonts_build::target_is_wasm() {
 
 The crate includes the table as `&[ServedFace]` on wasm and `&[EmbeddedFace]` elsewhere. craft-ui's
 README shows a whole eframe web app, Trunk copy included.
+
+## Faces stored deflated
+
+`Embed::pack()` (feature `packed`, on both the dependency and the build-dependency) stores the
+selected faces deflated and writes a table of `PackedFace`s in place of `EmbeddedFace`s. The table
+needs `PackedFace` and `PackedFont` in scope:
+
+```rust
+use craft_fonts_build::{PackedFace, PackedFont};
+
+pub static CRAFT_FONTS: &[PackedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
+```
+
+- `face.font.bytes()` unpacks the font file the first time and returns that one copy to every
+  caller, on any thread, until the process ends. It returns an `UnpackError` when the stored data is
+  damaged.
+- `face.font.metadata()` is an uncompressed font file with the face's names, line metrics, axes and
+  character map. Its tables of outlines, layout and glyph metrics are present and empty. A font
+  collection (`.ttc`), and a file whose table directory can't be split, are stored whole and
+  uncompressed, and `metadata()` returns the whole file.
+- `face.described()` is an `EmbeddedFace` without bytes, for its names and script tags.
+- craft-ui's `fonts::UiFonts::packed_faces` unpacks a face when the interface needs it, and
+  craft-font-catalog's `Catalog::add_unpacked_later` lists it for font pickers.
+
+`pack_file(font, out_dir)` packs one font file of the app's own and returns the source of a
+`PackedFont` expression.
 
 ## Interface faces
 

@@ -15,17 +15,18 @@ use crate::geometry::connector::Routing;
 /// The colours and diameters the connector paints with, from the theme: the same at every size, as
 /// the connector sits on the document. Look source: FigCraft.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ConnectorLook {
+#[non_exhaustive]
+pub struct ConnectorLook {
     /// The route and the rings.
-    pub(crate) line: StyleColor,
+    pub line: StyleColor,
     /// The handles' and attach points' fill.
-    pub(crate) fill: StyleColor,
+    pub fill: StyleColor,
     /// An attach point's diameter.
-    pub(crate) attach: f32,
+    pub attach: f32,
     /// The diameter of the attach point an end would glue to.
-    pub(crate) attach_active: f32,
+    pub attach_active: f32,
     /// A handle's diameter.
-    pub(crate) handle: f32,
+    pub handle: f32,
 }
 
 impl ConnectorLook {
@@ -33,7 +34,7 @@ impl ConnectorLook {
     pub(crate) fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
         ConnectorLook {
-            line: cx.color(tokens.color.accent.solid),
+            line: cx.color(tokens.color.overlay.line),
             fill: cx.color(tokens.color.overlay.handle_fill),
             attach: tokens.size.handle.sm,
             attach_active: tokens.size.handle.md,

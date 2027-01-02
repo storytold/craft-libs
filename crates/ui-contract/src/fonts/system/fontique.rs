@@ -20,9 +20,12 @@ pub(super) struct Index {
 
 static INDEX: Shared<Index> = Shared::new(build, ui_face::index_built);
 
+/// The index of the installed fonts. fontique 0.11's fontconfig backend panics when fontconfig has
+/// no font, so the index is empty then.
 fn build() -> Index {
+    let system_fonts = craft_font_os_fontconfig::has_fonts() != Some(false);
     Index {
-        collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }),
+        collection: Collection::new(CollectionOptions { shared: false, system_fonts }),
         source_cache: SourceCache::new(SourceCacheOptions::default()),
     }
 }

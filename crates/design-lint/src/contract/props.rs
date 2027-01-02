@@ -7,7 +7,7 @@ use syn::{Expr, ImplItem, ImplItemFn, Item, ItemImpl, ItemStruct, Stmt, Type};
 use crate::report::Finding;
 
 use super::Cx;
-use super::types::{derives, flat_items, self_name};
+use super::types::{derives, file_items, self_name};
 
 /// An inherent builder method named like a `Props` setter.
 pub const RESERVED: &str = "props/reserved-setter";
@@ -32,7 +32,7 @@ const WRAPPERS: [&str; 10] = ["Some", "into", "to_owned", "to_string", "Into", "
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     let component_layer = matches!(cx.scope.layer(cx.path), Some(5..=8));
-    for item in flat_items(&cx.file.items) {
+    for item in file_items(cx.file) {
         match item {
             Item::Impl(imp) if imp.trait_.is_none() && component_layer && builds_props(cx, imp) => setters(cx, imp, out),
             Item::Enum(e) if component_layer => size_variants(cx, e, out),

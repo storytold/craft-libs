@@ -10,6 +10,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// new path. Never overwrites: a name that exists gets a `-<n>` suffix.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    let target = aside_path(path)?;
+    std::fs::rename(path, &target)?;
+    Ok(target)
+}
+
+/// The first free name that [`move_aside`] can give the file at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn aside_path(path: &Path) -> io::Result<PathBuf> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("config");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("toml");
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -25,7 +33,6 @@ pub fn move_aside(path: &Path) -> io::Result<PathBuf> {
             }
             continue;
         }
-        std::fs::rename(path, &target)?;
         return Ok(target);
     }
 }

@@ -8,7 +8,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
 
 use super::words::BrushSettingsWords;
@@ -64,6 +64,9 @@ pub struct DynamicControlRowOutput {
     /// The edit events of the Fade steps field in this pass (whole steps, 1 to 9999), as the row also wrote them
     /// to its binding; empty while the field is hidden or unedited. A host files them under one history key.
     pub steps: EditEvents<f64>,
+    /// A step count typed outside 1 to 9999 and clamped, in the pass it committed; never for a step or a scrub. The
+    /// host shows the range alert.
+    pub steps_out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for DynamicControlRowOutput {
@@ -127,6 +130,7 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
         let entries: Vec<Entry<C>> = controls.iter().map(|entry| Entry::new(entry.value.clone(), Label::from(entry.label.clone()))).collect();
         let mut curve_toggled = false;
         let mut steps_events = EditEvents::new();
+        let mut steps_out_of_range = None;
         let shown = Field::new(words.control.clone()).show(ui, |ui, _| {
             Row::new().show(ui, |ui, cx| {
                 let held = match current.reborrow().read(cx) {
@@ -154,6 +158,7 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                         fade_steps.reborrow().write(cx, &event);
                         steps_events.push(event);
                     }
+                    steps_out_of_range = field.out_of_range.or(steps_out_of_range.take());
                 }
                 if curve {
                     let lit = curve_open || curve_shaped;
@@ -165,6 +170,6 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                 }
             })
         });
-        DynamicControlRowOutput { response: shown.output, curve_toggled, steps: steps_events }
+        DynamicControlRowOutput { response: shown.output, curve_toggled, steps: steps_events, steps_out_of_range }
     }
 }

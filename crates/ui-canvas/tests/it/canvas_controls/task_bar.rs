@@ -238,6 +238,43 @@ fn a_selection_bar_hangs_above_its_anchor_flips_below_without_room_and_cannot_be
     let flipped = picked(&pick);
     assert!(flipped.rect.top() >= flipped.bounds.bottom() - SLACK, "below the anchor {:?} with no room above: {:?}", flipped.bounds, flipped.rect);
     assert!(flipped.area.expand(SLACK).contains_rect(flipped.rect), "inside the canvas {:?}: {:?}", flipped.area, flipped.rect);
+
+    *pick.borrow_mut() = picked(&new_pick(TaskBarDismiss::Close, false));
+    fixture.settle();
+    let back = picked(&pick);
+    assert!(back.rect.bottom() <= back.bounds.top() + SLACK, "above an anchor {:?} with room there: {:?}", back.bounds, back.rect);
+}
+
+/// A bar that stays open while its anchor changes takes its side by the new anchor: above one with no room below it, and
+/// under the next one that has the room, also when that one leaves room above it as well. A drag then leaves the bar
+/// where it was dropped.
+#[trial]
+fn an_open_bar_hangs_under_each_anchor_that_has_room_below() {
+    for fixed in [false, true] {
+        let scene = scene();
+        let mut fixture = fixture(&scene, fixed);
+        // A frame in the middle of the canvas, with room for the bar on both sides.
+        let middle = || frame(DocVec::new(0.0, 80.0));
+        for (anchor, below) in [(low_frame(), false), (middle(), true), (low_frame(), false), (middle(), true)] {
+            scene.borrow_mut().anchor = anchor;
+            fixture.settle();
+            let shown = seen(&scene);
+            assert!(shown.rect.is_positive(), "fixed {fixed}: the bar shows: {:?}", shown.rect);
+            let at = format!("fixed {fixed}: anchor {:?}, bar {:?}", shown.bounds, shown.rect);
+            assert_eq!(centred_under_anchor(&shown), below, "{at}");
+            assert_eq!(shown.rect.bottom() <= shown.bounds.top() + SLACK, !below, "{at}");
+            let above = shown.bounds.top() - shown.area.top();
+            assert!(above > 1.5 * shown.rect.height(), "{at}: precondition, the bar also has room above its anchor in {:?}", shown.area);
+        }
+        if fixed {
+            continue;
+        }
+        let before = seen(&scene);
+        let (grip, by) = (fixture.by_label("Move bar").expect("the grip is named"), Vec2::new(-60.0, 20.0));
+        fixture.drag(&grip, by).settle();
+        let dropped = seen(&scene);
+        assert!((dropped.rect.min - (before.rect.min + by)).length() < 2.0 * SLACK, "dropped at {:?} from {:?}", dropped.rect, before.rect);
+    }
 }
 
 #[trial]
@@ -336,7 +373,7 @@ fn the_task_bar_follows_its_anchor_until_moved_and_stays_inside_the_area() {
     assert!(inside_area(&far), "a place far outside comes back inside {:?}: {:?}", far.area, far.rect);
 }
 
-/// The More menu lists Hide, Pin and Reset, then the host's rows in the order given; a submenu opens.
+/// The More menu lists Hide, Reset and Pin, then the host's rows in the order given; a submenu opens.
 #[trial]
 fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let scene = scene();
@@ -349,7 +386,7 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     fixture.settle();
     let more = fixture.by_label("More options").expect("the bar has its More button");
     fixture.click(&more).settle();
-    let tops: Vec<f32> = ["Hide bar", "Pin bar position", "Reset bar position", "Undo", "Arrange"]
+    let tops: Vec<f32> = ["Hide bar", "Reset bar position", "Pin bar position", "Undo", "Arrange"]
         .into_iter()
         .map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the More menu lists {label}")).rect.top())
         .collect();

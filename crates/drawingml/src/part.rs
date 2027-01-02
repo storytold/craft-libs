@@ -68,6 +68,12 @@ pub trait Sink {
     fn media_linked(&self, id: MediaId) -> bool;
     /// The item's file name.
     fn media_name(&self, id: MediaId) -> Option<String>;
+    /// The relationships a picture's `a:blip` needs: the `r:embed` target, and the vector for
+    /// `asvg:svgBlip` when the item is an SVG written the way PowerPoint writes one (a raster part
+    /// as the fallback, the vector in the extension). `None` when there is no such item.
+    fn blip_rels(&mut self, id: MediaId) -> Option<(String, Option<String>)> {
+        Some((self.media_rel(id, "image")?, None))
+    }
     /// A relationship to the part of that slide, in a presentation.
     fn slide_rel(&mut self, _slide: SlideId) -> Option<String> {
         None
@@ -364,5 +370,24 @@ mod tests {
         let mut w = craft_xml::Writer::new();
         crate::write::list_style(&mut w, &mut Part::new(), "p:defaultTextStyle", &ListStyle { default_level: None, ..ls });
         assert!(!w.finish().contains("defPPr"));
+    }
+
+    /// Both are extensions of the blip, which holds one extension list: a second one is invalid,
+    /// and the reader takes the first.
+    #[test]
+    fn a_picture_with_an_svg_and_an_artistic_effect_keeps_both() {
+        let artistic = Some(crate::style::Artistic { effect: "artisticBlur".into(), original: MediaId(7) });
+        let pf = PictureFill { media: MediaId(99), svg: Some(MediaId(7)), artistic, ..Default::default() };
+        let mut part = Part::new();
+        let mut w = craft_xml::Writer::new();
+        crate::write::blip_fill(&mut w, &mut part, "a:blipFill", &pf);
+        let xml = w.finish();
+        assert_eq!(xml.matches("<a:extLst>").count(), 1, "{xml}");
+        for n in 1..=part.written.len() {
+            part.rels.insert(format!("rId{n}"), ("ppt/media/image1.png".into(), false));
+        }
+        let el = parse(xml.replacen("<a:blipFill", r#"<a:blipFill xmlns:a="A" xmlns:r="R""#, 1).as_bytes()).unwrap();
+        let back = crate::read::blip_fill(&mut part, &el).unwrap();
+        assert_eq!((back.svg, back.artistic), (pf.svg, pf.artistic));
     }
 }

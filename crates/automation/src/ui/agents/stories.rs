@@ -14,7 +14,7 @@ fn draft() -> SettingsDraft {
 }
 
 fn status(port: Option<u16>, problem: Option<LinkProblem>) -> AgentLinkStatus {
-    AgentLinkStatus { port, launch_flags: false, problem }
+    AgentLinkStatus { port, problem, ..AgentLinkStatus::default() }
 }
 
 #[story(AgentsPage<'static>, covers = [Default], drive = Drive::Never)]
