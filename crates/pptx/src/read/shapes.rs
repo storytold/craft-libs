@@ -19,6 +19,8 @@ use super::{Imp, Part, Src, dml};
 pub const MAX_KEPT_ID: u32 = 1 << 30;
 const MAX_TREE_DEPTH: usize = 32;
 const MAX_SHAPES: usize = 20_000;
+/// Most bytes of parts drawn over charts that a presentation decodes, a part counted each time.
+const MAX_OVERLAY_BYTES: usize = 64 << 20;
 
 /// Shape id bookkeeping for one part.
 #[derive(Default)]
@@ -29,6 +31,8 @@ pub struct IdCtx {
     /// Always allocate new ids (shapes pulled in from other parts).
     pub fresh: bool,
     pub count: usize,
+    /// Shapes were left out for being too many or too deep.
+    pub cut: bool,
 }
 
 impl IdCtx {
@@ -59,11 +63,13 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
     let mut out = vec![];
     if depth > MAX_TREE_DEPTH {
         log::warn!("pptx: group nesting too deep in {}", part.name);
+        ctx.cut = true;
         return out;
     }
     for e in tree.elements() {
         if ctx.count >= MAX_SHAPES {
             log::warn!("pptx: too many shapes in {}", part.name);
+            ctx.cut = true;
             break;
         }
         let s = match e.local() {
@@ -468,12 +474,16 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
             && let Some(chart) = super::chart::frame_chart(imp, part, c.attr_local("r:id").unwrap_or(""), uri)
         {
             s.kind = ShapeKind::Chart(Box::new(chart));
+            s.drawing = drawn_on_chart(imp, part, c.attr_local("r:id").unwrap_or(""), &s, depth).map(Box::new);
             return s;
         }
         if uri.ends_with("/diagram")
             && let Some(g) = smartart(imp, part, gd, &s, depth)
         {
             return g;
+        }
+        if uri.ends_with("/diagram") {
+            s.drawing = drawn_diagram(imp, part, gd, &s, depth).map(Box::new);
         }
     }
     // Something we don't model: keep its XML and show a preview picture when it has one.
@@ -627,6 +637,132 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
         }
     }
     Some(g)
+}
+
+/// Take the pictures and the graphics out of `e`, those in its groups too.
+fn without_pictures(e: &mut El, depth: usize) {
+    if depth > MAX_TREE_DEPTH {
+        return;
+    }
+    e.children.retain(|n| !matches!(n, craft_xml::Node::El(e) if e.is(Local("pic")) || e.is(Local("graphicFrame"))));
+    e.elements_mut().filter(|e| e.is(Local("grpSp"))).for_each(|e| without_pictures(e, depth + 1));
+}
+
+/// Leave `s` and the shapes in it without the id of a shape of the presentation.
+fn clear_ids(s: &mut Shape) {
+    s.id = ShapeId(0);
+    s.children_mut().into_iter().flatten().for_each(clear_ids);
+}
+
+/// What was drawn over a chart (`c:userShapes`): text boxes, arrows and other shapes in a part of
+/// their own, each between two points of the chart. A group for showing only, as big as `frame`;
+/// the part itself is kept with the chart. Pictures are left out.
+fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: usize) -> Option<Shape> {
+    let x = frame.xfrm?;
+    if depth > 8 {
+        return None;
+    }
+    let chart = part.rels.by_id(rid).filter(|r| !r.external)?.target.clone();
+    let name = imp.pkg.rels(&chart).all("chartUserShapes").find(|r| !r.external)?.target.clone();
+    let bytes = imp.overlay_bytes.saturating_add(imp.pkg.get(&name)?.len());
+    if bytes > MAX_OVERLAY_BYTES || imp.overlay_shapes >= MAX_SHAPES {
+        imp.overlay_cut = true;
+        return None;
+    }
+    imp.overlay_bytes = bytes;
+    let mut doc = imp.pkg.xml(&name)?;
+    xmlx::resolve_mc(&mut doc.root);
+    let over = Part::new(imp.pkg, &name, &doc);
+    // The limit on shapes is for all the charts together.
+    let mut sub = IdCtx { fresh: true, count: imp.overlay_shapes, ..Default::default() };
+    let mut children = vec![];
+    let at = |a: &El, end: &str| {
+        let e = a.child(Local(end))?;
+        let get = |n: &str| e.child(Local(n))?.deep_text().trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        Some((get("x")? * x.w, get("y")? * x.h))
+    };
+    for a in doc.root.elements().take(MAX_SHAPES) {
+        let Some(from) = at(a, "from") else { continue };
+        let ext = || {
+            let e = a.child(Local("ext"))?;
+            let get = |n: &str| e.attr_local(n)?.parse::<f64>().ok().map(|v| v / 12700.0);
+            Some((from.0 + get("cx")?, from.1 + get("cy")?))
+        };
+        let Some(to) = at(a, "to").or_else(ext) else {
+            continue;
+        };
+        if ![from.0, from.1, to.0, to.1].iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let mut one = a.clone();
+        without_pictures(&mut one, 0);
+        // Many charts can show one part: its text counts each time. What has none still fits.
+        if !one.find_all(Local("txBody")).all(|t| imp.drawn.show(t)) {
+            continue;
+        }
+        for mut s in sp_tree(imp, &over, &mut sub, &one, depth + 1) {
+            let turned = s.xfrm.unwrap_or_default();
+            let (w, h) = (to.0 - from.0, to.1 - from.1);
+            // A shape lying on its side is anchored by the room it takes that way.
+            let side = ((turned.rot / 90.0).round() as i64).rem_euclid(2) == 1;
+            let (own_w, own_h) = if side { (h, w) } else { (w, h) };
+            let (cx, cy) = (from.0 + w / 2.0, from.1 + h / 2.0);
+            s.xfrm = Some(Xfrm { x: cx - own_w / 2.0, y: cy - own_h / 2.0, w: own_w, h: own_h, ..turned });
+            // Not a shape of the slide, and the same each time it is read.
+            clear_ids(&mut s);
+            children.push(s);
+        }
+    }
+    imp.overlay_shapes = sub.count;
+    imp.overlay_cut |= sub.cut;
+    if children.is_empty() {
+        return None;
+    }
+    let kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
+    Some(Shape { name: frame.name.clone(), xfrm: frame.xfrm, kind, ..Default::default() })
+}
+
+/// SmartArt without a drawing part: the shapes its layout gives, as a group.
+fn drawn_diagram(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) -> Option<Shape> {
+    if depth > 8 {
+        return None;
+    }
+    let rel_ids = gd.child(Local("relIds"))?;
+    let target = |id: &str| part.rels.by_id(rel_ids.attr_local(id).unwrap_or("")).filter(|r| !r.external).map(|r| r.target.clone());
+    let data_name = target("r:dm")?;
+    let data = imp.pkg.xml(&data_name)?;
+    let layout = imp.pkg.xml(&target("r:lo")?)?;
+    let colours = target("r:cs").and_then(|t| imp.pkg.xml(&t));
+    let styles = target("r:qs").and_then(|t| imp.pkg.xml(&t));
+    let x = frame.xfrm?;
+    let (tree, level) =
+        super::diagram::tree(&data.root, &layout.root, colours.as_ref().map(|d| &d.root), styles.as_ref().map(|d| &d.root), (x.w, x.h), &imp.drawn);
+    // Its pictures are those of the data part.
+    let dpart = Part::new(imp.pkg, &data_name, &data);
+    let mut sub = IdCtx { fresh: true, ..Default::default() };
+    let shapes = sp_tree(imp, &dpart, &mut sub, &tree, depth + 1);
+    let mut children = Vec::with_capacity(shapes.len());
+    for (mut s, level) in shapes.into_iter().zip(level) {
+        let mut beside = None;
+        if level && let Some(b) = s.xfrm {
+            // The text area of the turned shape, with the text level in it.
+            let a = text_area(&s.geom, b.w, b.h);
+            let c = b.affine() * a.center();
+            let side = ((b.rot / 90.0).round() as i64).rem_euclid(2) == 1;
+            let (w, h) = if side { (a.height(), a.width()) } else { (a.width(), a.height()) };
+            let t = Xfrm { rot: -b.rot, ..Xfrm::new(c.x - w / 2.0, c.y - h / 2.0, w, h) };
+            beside = text_on_rect(imp, &mut sub, &mut s, t);
+        }
+        children.push(s);
+        children.extend(beside);
+    }
+    if children.is_empty() {
+        return None;
+    }
+    // Not shapes of the file, and the same each time it is read.
+    children.iter_mut().for_each(clear_ids);
+    let kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
+    Some(Shape { name: frame.name.clone(), xfrm: frame.xfrm, kind, ..Default::default() })
 }
 
 /// A SmartArt drawing shape (`dsp:sp`) keeps its text rectangle in `dsp:txXfrm`, apart from the

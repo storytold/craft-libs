@@ -571,7 +571,7 @@ fn typeface(e: &El) -> Option<String> {
 
 pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
     let mut p = RunProps {
-        lang: r.attr_local("lang").map(String::from),
+        lang: r.attr_local("lang").map(|lang| lang.chars().take(256).collect()),
         alt_lang: r.attr_local("altLang").map(|lang| lang.chars().take(256).collect()),
         size: r.attr_local("sz").and_then(value::to_f64).map(|s| (s / 100.0).clamp(1.0, 4000.0)),
         bold: r.attr_local("b").and_then(value::to_bool),
