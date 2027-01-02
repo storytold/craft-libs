@@ -3,6 +3,9 @@
 //! Callers map their page and color models to these neutral records. This module owns PDF object
 //! layout, image streams, ICC/Separation resources, page labels, marks, xref and trailer syntax.
 
+/// One flattened page as a PDF/X-1a, PDF/X-3 or PDF/X-4 file.
+#[path = "raster_pdfx.rs"]
+pub mod pdfx;
 /// Multi-image 8/16-bit print pages with per-image ICC resources and explicit byte budgets.
 #[path = "raster_print.rs"]
 pub mod print;
