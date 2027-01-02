@@ -40,7 +40,7 @@ impl std::fmt::Display for LutError {
 
 impl std::error::Error for LutError {}
 
-fn err<T>(msg: impl Into<String>) -> Result<T, LutError> {
+pub(crate) fn err<T>(msg: impl Into<String>) -> Result<T, LutError> {
     Err(LutError(msg.into()))
 }
 

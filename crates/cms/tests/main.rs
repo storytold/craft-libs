@@ -5,6 +5,7 @@ mod cms;
 mod constructors;
 mod fogra39;
 mod gpu_matrix_shaper;
+mod hald;
 mod named;
 mod output_profile;
 mod profile_id;

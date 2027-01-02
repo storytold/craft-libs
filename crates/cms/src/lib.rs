@@ -14,6 +14,7 @@
 //!   characterization data, which it embeds unmodified.
 //! * [`NamedColors`] reads a named-colour profile's spot colours and converts them into a
 //!   destination profile.
+//! * [`hald`] writes identity Hald charts and reads a graded one back as a LUT.
 //! * [`Lut3d`] samples a display transform into a 3D texture for the GPU canvas.
 //! * [`GpuMatrixShaper`] preserves near-black precision for separable RGB display transforms.
 //! * [`proof`] soft-proofs colors on CMYK and RGB devices and simulates color vision deficiencies.
@@ -30,6 +31,7 @@ pub mod convert;
 pub mod curve;
 pub mod gamut;
 mod gpu_matrix_shaper;
+pub mod hald;
 pub mod lab_f32;
 pub mod lut3d;
 pub mod lutfile;

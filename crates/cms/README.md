@@ -42,6 +42,8 @@ Buffers are checked once per call, before any pixel is written.
   description (a HEIF `nclx` box, a video stream).
 * `lutfile::parse(name, bytes)` / `lutfile::write_cube(&lut)`: `.cube`, `.3dl` and `.look` LUT
   files; `lutfile::builtin(id)` returns generated looks (`lutfile::BUILTIN`).
+* `hald::identity_chart::<u8>(8)?` / `hald::read_chart(title, width, height, &rgb)?`: a Hald chart to
+  grade in another app, and the 3D LUT of the graded chart. The samples are RGB code values, unconverted.
 * `Profile::to_bytes()`: original bytes of parsed profiles (byte-exact), or an ICC v4.3 encoding
   with its profile ID set.
 * `profile_id(bytes)`: the MD5 profile ID of any profile, to check a stored one.
