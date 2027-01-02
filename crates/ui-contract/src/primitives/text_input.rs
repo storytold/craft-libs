@@ -151,8 +151,13 @@ pub struct TextOptions {
     /// Apply a pending draft before an Up or Down key step only, as `commit_before_step` does before every step: Page
     /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open.
     pub commit_before_arrow_step: bool,
+    /// Apply a pending draft before a press on one of `step_parts` or the start of a scrub only, as `commit_before_step`
+    /// does before every step. A press on the handle of a stepped drag (`ValueDrag::is_stepped`) applies it whatever these
+    /// options say.
+    pub commit_before_press_step: bool,
     /// The parts of the component whose press steps the value (a number field's step halves): with
-    /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
+    /// `commit_before_step` or `commit_before_press_step`, a press that goes down on one applies a pending draft first, as a
+    /// step key does.
     pub step_parts: &'static [PartKey],
     /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
     /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
@@ -344,6 +349,7 @@ impl Default for TextOptions {
             commit_on: &[],
             commit_before_step: false,
             commit_before_arrow_step: false,
+            commit_before_press_step: false,
             step_parts: &[],
             refuse_keys: false,
             enabled: true,

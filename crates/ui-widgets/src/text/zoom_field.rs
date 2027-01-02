@@ -29,6 +29,8 @@ const MESSAGE_DECIMALS: usize = 2;
 /// - With [`ZoomField::clamp_out_of_range`] on, an entry outside the zoom range, zero and negative ones included,
 ///   applies the nearest end when it is committed and reports [`InvalidZoom`] with the "A number between" message.
 ///   While it is typed it stays a draft, so the `0` of `0.25` keeps the view.
+/// - Where the app drags number fields by handles (`ScrubDrags::Handle`), the `%` is a handle, as the side label is with
+///   [`ZoomField::scrub`], and a drag doubles the zoom for each 100 points.
 #[derive(crate::contract::Pattern)]
 pub struct ZoomField {
     label: Label,
@@ -209,6 +211,8 @@ impl ZoomField {
             .codec(codec)
             .unit_kind(UnitKind::Percent)
             .zoom_typing()
+            .scrub_by_unit()
+            .scrub_doubles()
             .enabled(self.enabled && self.zoom.is_some());
         if let Some(range) = range.clone() {
             field = field.range(range);

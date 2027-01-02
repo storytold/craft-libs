@@ -11,7 +11,7 @@ use std::ops::RangeInclusive;
 
 /// The least decimals a step that keeps the value's own is rounded to: few enough to drop the binary noise of a sum
 /// (0.1 + 0.2). A step or scaled step with more decimals rounds to those instead, up to `MAX_KEPT_DECIMALS`.
-const KEPT_DECIMALS: usize = 9;
+pub(super) const KEPT_DECIMALS: usize = 9;
 
 /// The most decimals a field shows, and so the most a step that keeps the value's own is rounded to.
 const MAX_KEPT_DECIMALS: usize = 12;

@@ -1,11 +1,11 @@
 //! Stories of `NumberField`.
 
 use super::{NamedOr, NumberFace, NumberField, NumberFit, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Validity};
+use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Validity};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
-use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
+use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, ScrubDrags, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use crate::text::FieldLook;
 use craft_behavior::{Mixed, NumberCodec, Reader};
@@ -232,6 +232,44 @@ fn hold_up(fixture: &mut Fixture) {
 #[story(NumberField<'static>, covers = [], drive = Drive::Custom(hold_up))]
 fn number_field_step_arrows_held(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("held", Some(SIZE))).step_arrows(StepArrows::Leading).show(ui).edit.into()
+}
+
+/// The way the story drags the zoom's sign.
+const SIGN_DRAG: egui::Vec2 = egui::Vec2::new(40.0, 0.0);
+
+/// Drags the zoom's sign to the right.
+fn drag_sign(fixture: &mut Fixture) {
+    fixture.settle();
+    let sign = fixture.texts().iter().find(|text| text.text == "%").map(|text| text.rect.center());
+    if let Some(at) = sign {
+        fixture.drag_at(at, SIGN_DRAG);
+    }
+}
+
+/// Fields dragged by their handles (`ScrubDrags::Handle`): the side label of a width, whose up arrow is dimmed at the end
+/// of the range, and the sign of a zoom, which a drag doubles for each 100 points.
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(drag_sign), title = "Handles")]
+fn number_field_handles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ScrubDrags::Handle);
+        },
+        |ui| {
+            let out = FieldGroup::new("Handles").show(ui, |ui, _| {
+                row("Width").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                    let field = NumberField::new("Width", data.bind("handle_width", Some(*RANGE.end()))).range(RANGE);
+                    field.step_arrows(StepArrows::Leading).scrub_by_label().show(ui);
+                });
+                let zoom = row("Zoom").show(ui, |ui, _| {
+                    let field = NumberField::new("Zoom", data.bind("handle_zoom", Some(100.0))).unit("%").range(1.0..=6400.0);
+                    field.scrub_by_unit().scrub_doubles().show(ui).edit
+                });
+                zoom.inner
+            });
+            out.inner.flatten().map(StoryOutput::from).unwrap_or_default()
+        },
+    )
 }
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Never)]

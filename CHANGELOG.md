@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui: a press stays in place while the pointer is outside the window
+
+- A pass without a pointer position leaves an open press where the pointer last was. Such a pass used to report the press
+  at (0, 0), so a dragged value jumped until the pointer moved again.
+- The `delta` of a drag covers the way the pointer made while it was away, in the pass that brings it back.
+- `PassInput::unplaced` is new.
+
+### craft-behavior, craft-ui: number fields can drag by a handle, in steps
+
+- `ScrubDrags::Handle` is a new value of the root setting. Number fields then drag by their side label
+  (`NumberField::scrub_by_label`) or their unit (the new `NumberField::scrub_by_unit`), and a drag on the number selects
+  text. The pointer is a hand that moves freely. Each 2 points are one step of the field, ten with Shift and a tenth with
+  Alt where the field shows it. The value turns with the pointer at the ends of the range.
+- Under it, the press of a step arrow is one edit until its release, and an arrow at its end of the range is dimmed. A
+  value the host rounds on its way is the one the arrow goes on from and commits. A mixed value takes neither a drag nor an
+  arrow.
+- A typed draft applies when the handle or the arrow is pressed. The arrows of a field with `applies_on_commit` step the
+  draft instead. A readout has no drag on its body under this setting, only by a handle.
+- `NumberField::scrub_doubles` makes such a drag double the value for each 100 points. `ZoomField` asks for it, and its
+  `%` is a handle.
+- `ValueDrag::steps`, `ValueDrag::doubles`, `ValueDrag::keeps_decimals`, `ValueDrag::is_stepped` and
+  `DragModifiers::without_fine` are new, and so are `TextOptions::commit_before_press_step`, `Scrub::stepped_write` and
+  `Cx::follow_host`.
+- Nothing changes for an app that does not set `ScrubDrags::Handle`.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

@@ -23,6 +23,7 @@ pub(crate) mod number_bar_keys;
 pub(crate) mod number_click_keys;
 pub(crate) mod number_derived;
 pub(crate) mod number_dialog_steps;
+pub(crate) mod number_handles;
 pub(crate) mod number_length;
 pub(crate) mod number_look;
 pub(crate) mod number_on_commit;

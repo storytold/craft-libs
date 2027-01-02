@@ -15,7 +15,7 @@ use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, Dra
 fn scrub_sources(core: &CxCore<'_>) -> (bool, bool) {
     match core.env.get::<ScrubDrags>() {
         ScrubDrags::FieldAndLabel => (true, true),
-        ScrubDrags::LabelOnly => (true, false),
+        ScrubDrags::LabelOnly | ScrubDrags::Handle => (true, false),
         _ => (false, false),
     }
 }
@@ -56,6 +56,14 @@ pub(crate) fn scrub_drag_started(scrub: Option<&ScrubSources<'_>>, core: &CxCore
     scrub
         .and_then(|scrub| press_of(scrub, core))
         .is_some_and(|(press, _)| matches!(press.phase, craft_behavior::PressPhase::DragStart { .. }) && !scrub_press_blocked(core, press))
+}
+
+/// Whether a press on the handle of a stepped drag went down in this pass, or its drag starts in it: the typed draft
+/// applies then, so the drag counts from the typed value. A drag starts in a later pass than its press goes down.
+pub(crate) fn handle_pressed(scrub: Option<&ScrubSources<'_>>, core: &CxCore<'_>) -> bool {
+    scrub.and_then(|scrub| press_of(scrub, core)).is_some_and(|(press, drag)| {
+        drag.is_stepped() && matches!(press.phase, PressPhase::Down { .. } | PressPhase::DragStart { .. }) && !scrub_press_blocked(core, press)
+    })
 }
 
 /// The value a label scrub started from.
@@ -218,6 +226,20 @@ fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<Pres
 #[derive(Clone, Default)]
 struct ScrubSegments(DragSegments);
 
+/// The value the segments of a stepped drag's press within slop began at.
+#[derive(Clone, Default)]
+struct HeldStart(f64);
+
+/// Drops the segments of a stepped drag that began at another value than `start`: the value changed under the press, and
+/// the drag counts its whole travel from the value it finds.
+fn drop_stale_segments(core: &mut CxCore<'_>, start: f64) {
+    let id = core.id;
+    let held = &mut core.memory.shown::<HeldStart>(sub(id, "scrub_held_start")).0;
+    if std::mem::replace(held, start) != start {
+        *core.memory.shown::<ScrubSegments>(sub(id, "scrub_segments")) = ScrubSegments::default();
+    }
+}
+
 /// Clears the segments of an ended press so a new press that skips `Down` starts fresh.
 fn clear_ended_scrub_segments(core: &mut CxCore<'_>, phase: PressPhase) {
     if matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
@@ -354,6 +376,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         }
         return;
     }
+    let single = v.is_single();
     let Some((scrub, core)) = v.kept_scrub() else { return };
     let (label_on, field_on) = scrub_sources(core);
     let by_label = scrub.by_label && label_on;
@@ -365,8 +388,14 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     let part_drag = scrub.parts.iter().find_map(|(part, drag)| core.results.get(&(part.key, part.index))?.hovered.then_some(drag));
     let field_hovered = scrub.on_field && field_on && !core.text_takes_pointer && core.response.hovered();
     let label_hovered = label.is_some_and(|(_, hovered)| hovered);
-    if let Some(drag) = part_drag.or((field_hovered || label_hovered).then_some(scrub.drag)) {
-        let icon = if drag.travel_axis() == Axis::Y { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal };
+    // A mixed value has no number for steps to count from, so a stepped drag leaves it alone.
+    let takes = |drag: &ValueDrag| single || !drag.is_stepped();
+    if let Some(drag) = part_drag.or((field_hovered || label_hovered).then_some(scrub.drag)).filter(|drag| takes(drag)) {
+        let icon = match drag.travel_axis() {
+            _ if drag.is_stepped() => CursorIcon::Grab,
+            Axis::Y => CursorIcon::ResizeVertical,
+            _ => CursorIcon::ResizeHorizontal,
+        };
         crate::runtime::cursor::request(&core.ctx, Cursor::System(icon), CursorPriority::Part);
     }
     let press = v.scrub_press();
@@ -379,6 +408,15 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         clear_ended_scrub_segments(v.core(), press.phase);
         return;
     }
+    let stepped = drag.is_stepped();
+    // A stepped drag that a host's change or a mixed value stopped stays stopped until the next press.
+    if stepped && !running && (!single || matches!(press.phase, PressPhase::Drag { .. })) {
+        clear_ended_scrub_segments(v.core(), press.phase);
+        return;
+    }
+    if stepped && press.phase.button_down() {
+        crate::runtime::cursor::request(&v.core().ctx, Cursor::System(CursorIcon::Grabbing), CursorPriority::Drag);
+    }
     let core = v.core();
     let start_id = sub(core.id, "scrub_start");
     let rtl = core.env.direction().is_rtl() && !core.resolved.ltr_axis;
@@ -390,11 +428,17 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         PressPhase::Held { .. } => {
             let start = v.scrub_start();
             let core = v.core();
+            if stepped {
+                drop_stale_segments(core, start);
+            }
             drag.hold_segments(start, &press, rtl, &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0);
         }
         PressPhase::DragStart { .. } => {
             let start = v.scrub_start();
             let core = v.core();
+            if stepped {
+                drop_stale_segments(core, start);
+            }
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             if drag.holds_pointer() {
                 hold_pointer(&core.ctx);
@@ -408,7 +452,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(segments);
             v.begin();
             if let Some(next) = first {
-                v.scrub_to(start, next);
+                v.scrub_to(start, next, stepped);
             }
         }
         PressPhase::Drag { .. } => {
@@ -418,7 +462,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
             if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
-                v.scrub_to(start, next);
+                v.scrub_to(start, next, stepped);
             }
         }
         PressPhase::Release { .. } if running => {
@@ -427,7 +471,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
             if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
-                v.scrub_to(start, next);
+                v.scrub_to(start, next, stepped);
             }
             v.commit();
         }

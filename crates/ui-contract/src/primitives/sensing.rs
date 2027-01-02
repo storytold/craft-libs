@@ -1298,13 +1298,14 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
     let outcome = with_arena(ctx, arena, pass_nr, |state| {
         // A press open when the pass began, on another arena, takes the hover from this one.
         let others_press = captured && state.machine.target().is_none();
-        let pos = pos.unwrap_or(Pos2::ZERO);
         let mut input = PassInput::new(
             &pass_pointer.events,
             slop,
-            pos,
+            pos.unwrap_or(Pos2::ZERO),
             pass_pointer.primary_down || buttons.intersects(craft_behavior::Buttons::MIDDLE | craft_behavior::Buttons::SECONDARY),
         )
+        // Outside the window an open press stays where the pointer last was.
+        .unplaced(pos.is_none())
         .delta(delta)
         .cancel(cancel);
         if let Some(time) = time {

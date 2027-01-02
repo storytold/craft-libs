@@ -1047,6 +1047,7 @@ fn prepare(
         .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
         // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
         || super::steps::scrub_drag_started(scrub, core);
+    let handle_press = super::steps::handle_pressed(scrub, core);
     let caret_at = (arrived_before && !access_selected && !select_all)
         .then(|| clicked_caret(&ctx, decl, state.pressed_at.or(frame.pos), core.visible))
         .flatten();
@@ -1099,6 +1100,7 @@ fn prepare(
             caret_at,
             drag_select,
             step_press,
+            handle_press,
             ink,
             intents: &mut core.intents,
             list_open,

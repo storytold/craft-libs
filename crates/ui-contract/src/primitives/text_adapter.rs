@@ -327,6 +327,9 @@ pub(crate) struct AdapterIn<'a> {
     pub drag_select: Option<(Pos2, Option<Pos2>)>,
     /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
     pub step_press: bool,
+    /// A press on the handle of the component's stepped drag went down, or its drag started, in this pass
+    /// (`steps::handle_pressed`).
+    pub handle_press: bool,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -1498,11 +1501,12 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
     // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
     let other_steps = || {
-        input.options.commit_before_step
-            && (input.step_press || {
-                let mut intents = input.intents.clone();
-                std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
-            })
+        (input.options.commit_before_press_step && input.step_press)
+            || (input.options.commit_before_step
+                && (input.step_press || {
+                    let mut intents = input.intents.clone();
+                    std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
+                }))
     };
     // A field that steps its draft itself (`steps_draft`) keeps the draft unapplied under every step source.
     let stepped = shown.focused
@@ -1512,6 +1516,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && state.preedit.is_none()
         && state.draft.is_some()
         && (key_steps() || wheel_steps() || other_steps());
+    // A press on a drag's handle ends the typing as leaving the field does, whatever the field does with a draft under its
+    // other steps: a press on the side label takes the focus, one on a handle in the field leaves it there.
+    let handled = input.handle_press && shown.focused && !input.read_only && state.preedit.is_none();
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;
@@ -1529,9 +1536,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         if input.options.multiline() {
             input.intents.take(Intent::SubmitForce);
         }
-    } else if separated || (stepped && state.end.is_none()) {
+    } else if separated || (stepped && !handled && state.end.is_none()) {
         state.end = Some(End::Separator);
-    } else if shown.lost_focus && !input.held && state.draft.is_some() && state.end.is_none() {
+    } else if (handled || (shown.lost_focus && !input.held)) && state.draft.is_some() && state.end.is_none() {
         state.end = Some(End::Blur);
     }
     state.focused = shown.focused || input.held;

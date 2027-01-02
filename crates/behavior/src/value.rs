@@ -600,6 +600,12 @@ pub struct Gesture<V> {
     /// The running gesture is a wheel run (`Cx::wheel_run`); cleared when the gesture ends.
     #[doc(hidden)]
     pub wheel: bool,
+    /// The gesture goes on from the value the host makes of an update (`Cx::follow_host`); cleared when the gesture ends.
+    #[doc(hidden)]
+    pub follows_host: bool,
+    /// The last apply step reported an update that the host has not answered: no pass has read the binding since.
+    #[doc(hidden)]
+    pub awaits_host: bool,
     /// The child gesture a composite adopted and the id its own gesture took for it, until the child ends its gesture. A
     /// child gesture that outlives the composite's changes nothing, also while the composite runs another gesture.
     #[doc(hidden)]
@@ -651,6 +657,8 @@ impl<V> Default for Gesture<V> {
             cancel_seen: 0,
             watched: false,
             wheel: false,
+            follows_host: false,
+            awaits_host: false,
             adopted: None,
             note: None,
         }

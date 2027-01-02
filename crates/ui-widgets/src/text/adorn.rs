@@ -214,16 +214,21 @@ impl Adornment {
             Kind::Button(part, icon, name) => {
                 ui.face(*part, IconButton::new(Self::spec(icon, None)).label(name.clone()).focusable(false).size(ControlSize::Sm))
             }
-            Kind::Steps(..) => {
-                for (glyph, (_, half)) in [&UP_GLYPH, &DOWN_GLYPH].into_iter().zip(self.halves(rect).into_iter().flatten()) {
-                    ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
-                }
-            }
+            Kind::Steps(..) => self.paint_steps(ui, rect, [color; 2]),
             Kind::Text { .. } => {
                 if let Some(run) = self.run() {
                     ui.draw().text_on_line_at(rect, &run.color(color), line, scale);
                 }
             }
+        }
+    }
+
+    /// Paints a step strip in `rect` with its up and its down half each in its own colour; nothing for any other
+    /// adornment.
+    pub(crate) fn paint_steps(&self, ui: &mut PaintUi<'_>, rect: Rect, colors: [StyleColor; 2]) {
+        let halves = self.halves(rect).into_iter().flatten();
+        for ((glyph, color), (_, half)) in [&UP_GLYPH, &DOWN_GLYPH].into_iter().zip(colors).zip(halves) {
+            ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
         }
     }
 }

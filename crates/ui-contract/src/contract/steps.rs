@@ -33,7 +33,7 @@ pub(crate) use id::{claim_id, draft, id, keeping_ids};
 pub use label::scrub_press_blocked;
 #[cfg(feature = "testing")]
 pub(crate) use label::scrub_seen_presses;
-pub(crate) use label::{block_edit_target_scrub, block_held_scrub, click_blocked, scrub_by_label, scrub_drag_started};
+pub(crate) use label::{block_edit_target_scrub, block_held_scrub, click_blocked, handle_pressed, scrub_by_label, scrub_drag_started};
 pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padded, padding, whole};
 #[cfg(feature = "suite")]
 pub(crate) use paint::next_shape;
