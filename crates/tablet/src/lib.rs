@@ -57,6 +57,8 @@ pub mod egui;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod pen;
+#[cfg(any(all(windows, feature = "wintab", feature = "egui"), test))]
+mod pen_path;
 mod w3c;
 pub mod wayland;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
