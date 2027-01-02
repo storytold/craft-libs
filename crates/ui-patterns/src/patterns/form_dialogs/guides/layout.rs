@@ -290,6 +290,8 @@ fn axis_edges(start: f64, end: f64, count: u64, fixed: f64, gap: f64, center: bo
     if count == 0 {
         return Ok(());
     }
+    // Gaps below two document pixels do not separate the guides or consume space.
+    let gap = if gap < 2.0 { 0.0 } else { gap };
     let available = end - start;
     let n = count as f64;
     let size = if fixed > 0.0 { fixed } else { (available - (n - 1.0) * gap) / n };
