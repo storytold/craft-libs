@@ -320,7 +320,7 @@
       "path": "src/font/true_type.rs",
       "source_sha256": "278fed0cddcc43cc7d616200dcefb45720db9d560f54e41a82c281c3163b411d",
       "source_git_blob": "b36266985942b4d7e2970f9edf7329c4edbcfa11",
-      "sha256": "47234aa45834b47b77f18d8db6d924543da828e90397b43b7dbe29eaf3a00299"
+      "sha256": "f3a3be1a55a119cd3f2673e19b07ffa2819fae1948c4ba8eb296ea520116f135"
     },
     {
       "path": "src/font/type1.rs",

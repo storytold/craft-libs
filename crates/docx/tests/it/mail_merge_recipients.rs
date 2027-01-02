@@ -151,7 +151,7 @@ fn recipient_relationships_follow_emitted_settings_through_aliases_and_native_re
                         &craft_docx::write_as_with_options(
                             &doc,
                             craft_docx::Flavor::Document,
-                            craft_docx::WriteOptions { discard_unusable_mail_merge: true },
+                            craft_docx::WriteOptions { discard_unusable_mail_merge: true, ..Default::default() },
                         )
                         .unwrap(),
                     );
@@ -215,7 +215,7 @@ fn native_recipient_modes_match_import_acceptance() {
                 let saved = result.unwrap();
                 assert_eq!(unzip(&saved)["word/recipientData.xml"], original["word/recipientData.xml"]);
                 let reopened = craft_docx::read(&saved).unwrap();
-                assert!(craft_docx::write(&reopened).is_ok());
+                craft_docx::write(&reopened).unwrap();
             } else {
                 assert!(result.unwrap_err().to_string().contains("mail merge"), "{kind}: {mode:?}");
             }
@@ -578,8 +578,8 @@ fn discarding_unusable_mail_merge_drops_recipient_part_and_keeps_template() {
     change(&mut input, "word/_rels/settings.xml.rels", "Id=\"source\"", "Id=\"unusedSource\"");
     let doc = craft_docx::read(&zip(&input)).unwrap();
     assert!(matches!(craft_docx::write(&doc), Err(craft_docx::DocxError::MailMerge(_))));
-    let bytes = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, craft_docx::WriteOptions { discard_unusable_mail_merge: true })
-        .unwrap();
+    let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true, ..Default::default() };
+    let bytes = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap();
     let output = unzip(&bytes);
     assert!(!output.keys().any(|name| name.contains("recipientData")));
     let settings = String::from_utf8_lossy(&output["word/settings.xml"]);
