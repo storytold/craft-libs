@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::style::{ColorRef, Fill, Line};
+use crate::theme::TypefaceAttrs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -486,6 +487,18 @@ pub struct RunProps {
     pub font_ea: Option<String>,
     pub font_cs: Option<String>,
     pub font_sym: Option<String>,
+    /// The `panose`, `pitchFamily` and `charset` the file gives `font`; `None` = it gives none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_attrs: Option<Box<TypefaceAttrs>>,
+    /// The same for `font_ea`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_ea_attrs: Option<Box<TypefaceAttrs>>,
+    /// The same for `font_cs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_cs_attrs: Option<Box<TypefaceAttrs>>,
+    /// The same for `font_sym`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_sym_attrs: Option<Box<TypefaceAttrs>>,
     /// Size in points.
     pub size: Option<f64>,
     pub bold: Option<bool>,
@@ -541,6 +554,11 @@ impl RunProps {
         macro_rules! take {
             ($($f:ident),*) => { $( if self.$f.is_none() { self.$f.clone_from(&p.$f); } )* };
         }
+        // A typeface's attributes come with it, never on their own.
+        macro_rules! take_attrs {
+            ($($f:ident => $a:ident),*) => { $( if self.$f.is_none() { self.$a.clone_from(&p.$a); } )* };
+        }
+        take_attrs!(font => font_attrs, font_ea => font_ea_attrs, font_cs => font_cs_attrs, font_sym => font_sym_attrs);
         take!(
             font,
             font_ea,

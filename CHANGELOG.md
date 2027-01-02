@@ -1986,6 +1986,12 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-drawingml: a run's typefaces keep `panose`, `pitchFamily` and `charset`
+
+- Reading a run and writing it back used to keep only the typeface name of `a:latin`, `a:ea`, `a:cs` and `a:sym`.
+  `RunProps` has four new fields, `font_attrs`, `font_ea_attrs`, `font_cs_attrs` and `font_sym_attrs`, so code that
+  copies run properties field by field needs to copy them too.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
