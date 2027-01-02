@@ -105,6 +105,8 @@ struct AreaText {
     has_value: bool,
     text: String,
     chars: usize,
+    /// The text ends in a space that was XML white space, which a paragraph's end drops (§6.1.2).
+    xml_space_end: bool,
     /// How many paragraphs the reader is inside, and how many it has started.
     open: usize,
     started: usize,
@@ -112,6 +114,7 @@ struct AreaText {
 
 impl AreaText {
     fn push(&mut self, c: char) {
+        self.xml_space_end = false;
         if self.chars < MAX_VALUE {
             self.text.push(c);
             self.chars += 1;
@@ -141,6 +144,9 @@ impl AreaText {
     fn end(&mut self, q: &str) {
         if matches!(q, "text:p" | "text:h") {
             self.open = self.open.saturating_sub(1);
+            if std::mem::take(&mut self.xml_space_end) && self.text.pop().is_some() {
+                self.chars -= 1;
+            }
         }
     }
 
@@ -153,7 +159,9 @@ impl AreaText {
             if !matches!(c, ' ' | '\t' | '\r' | '\n') {
                 self.push(c);
             } else if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
+                let before = self.chars;
                 self.push(' ');
+                self.xml_space_end = self.chars > before;
             }
         }
     }
@@ -301,7 +309,7 @@ impl FormsReader {
             }
             c.tag = name;
             c.title = get(a, "form:label").map(capped).unwrap_or_default();
-            self.area = AreaText { has_value: get(a, "form:current-value").is_some_and(|v| !v.is_empty()), ..AreaText::default() };
+            self.area = AreaText { has_value: get(a, "form:current-value").is_some(), ..AreaText::default() };
             self.open = Some((id, c, vec![text]));
         }
         true
