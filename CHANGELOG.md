@@ -2183,6 +2183,22 @@ Each is off, or as before, unless the app sets it.
   process ended.
 - `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
+### craft-imaging, craft-ui-canvas: RAW Develop's zoom list has twelve levels
+
+- The list under the preview goes from 6.25 % to 1600 %, with 33.33, 66.67, 300 and 800 % among them. The other
+  full-window tools keep their six.
+- New `FullWindowZoomBar::levels` names the levels of the list.
+
+### craft-imaging, craft-ui-canvas: a click in RAW Develop's preview switches between Fit and the last zoom
+
+- A click with the Zoom tool, or a double click with the Hand tool, shows the detail at the point clicked, at 100 % or
+  the zoom last used; the next one shows the whole picture. Alt+click still goes one level out, and a drag still zooms.
+- A click while the zoom still moves keeps the detail on screen at the pointer.
+- `FullWindowView` fits with the canvas's own margin, so with a theme that sets `space.inset.fit` a fitted view stays
+  fitted.
+- New `FullWindowView::toggle_fit` does the switch for any full-window workspace, and `toggle_fit_from` does it for a
+  click its canvas took in the same pass.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

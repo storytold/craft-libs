@@ -422,6 +422,47 @@ fn show_before_keeps_the_before_picture_until_pressed_again() {
 }
 
 #[trial]
+fn the_100_percent_and_show_before_buttons_stay_on_screen_beside_the_filmstrip_in_a_small_window() {
+    for width in [1100.0, 1400.0] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        let room = Vec2::new(width, 760.0);
+        fixture.room(room);
+        let items: Vec<RawFilmItem> = ["a.NEF", "b.NEF", "c.NEF"].into_iter().map(RawFilmItem::new).collect();
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw).filmstrip(items, 0)), Source::new()));
+        fixture.idle(10);
+        let window = Rect::from_min_size(pos2(0.0, 0.0), room);
+        let fields = |host: &Rc<RefCell<DialogHost>>| {
+            host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.workspace().json_fields(&**hosted.source())).unwrap_or_default()
+        };
+        for label in ["100%", "Show Before"] {
+            let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button at {width}"));
+            assert!(button.rect.is_positive() && window.contains_rect(button.rect), "{label} is on screen at {width}: {:?}", button.rect);
+            fixture.click(&button).idle(6);
+        }
+        let now = fields(&host);
+        assert!(now["view"].as_f64().is_some_and(|percent| (percent - 100.0).abs() < 0.01), "the 100% button works at {width}: {}", now["view"]);
+        assert_eq!(now["showBefore"].as_bool(), Some(true), "and Show Before at {width}");
+    }
+}
+
+#[trial]
+fn the_100_percent_button_under_the_preview_leaves_fit_for_actual_pixels() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::new()));
+    fixture.idle(10);
+    let view = || {
+        let fields = host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.workspace().json_fields(&**hosted.source()));
+        fields.and_then(|fields| fields.get("view").cloned()).unwrap_or_default()
+    };
+    assert_eq!(view(), "fit");
+    let button = fixture.by_label("100%").expect("the 100% button under the preview");
+    fixture.click(&button).idle(6);
+    assert!(view().as_f64().is_some_and(|percent| (percent - 100.0).abs() < 0.01), "one picture pixel per screen pixel: {}", view());
+}
+
+#[trial]
 fn a_sampler_reads_the_picture_on_show() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));

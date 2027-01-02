@@ -21,7 +21,7 @@ pub(crate) mod canvas_navigation {
     const STILL: f64 = 0.5;
 
     /// An image larger than the canvas.
-    struct Grey;
+    pub(crate) struct Grey;
 
     impl RasterSource for Grey {
         fn size(&self) -> PixelSize {
@@ -601,5 +601,116 @@ pub(crate) mod title {
         let lights = craft_window::policy::MacInset::default().leading;
         assert!(native < lights, "with a native frame the title starts at the dialog's own inset");
         assert!(inset >= lights, "with the traffic lights over the content the title starts after them ({inset} < {lights})");
+    }
+}
+
+pub(crate) mod toggle_fit {
+    use craft_behavior::{PixelSize, ZoomScheme};
+    use craft_ui::contract::Bind;
+    use craft_ui::dialog::{FullWindowCanvas, FullWindowView};
+    use craft_ui::testing::{Fixture, trial};
+    use egui::{Rect, Vec2, pos2};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::canvas_navigation::Grey;
+
+    /// The switch between fit and 100 % keeps the image point under the pointer, so the detail pointed at is the one
+    /// that shows.
+    #[trial]
+    fn toggle_fit_zooms_at_the_point_and_back_to_the_fit() {
+        let rect = Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(900.0, 600.0));
+        for ppp in [1.0, 2.0] {
+            let mut view = FullWindowView::new().settled(rect, PixelSize::new(6000, 4000), ppp, &ZoomScheme::PHOTOSHOP);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            let (fitted, at) = (view, pos2(300.0, 250.0));
+            let point = view.view().to_doc(at);
+            view.toggle_fit(at);
+            assert!(!view.is_fit() && (view.zoom_percent() - 100.0).abs() < 1e-6, "100 % of the image's pixels at {ppp} pixels per point");
+            assert!((view.view().to_doc(at) - point).hypot() < 1.0, "the point stays under the pointer");
+            view.toggle_fit(at);
+            assert!(view.is_fit(), "and back to the fit");
+            assert!((view.zoom_percent() - fitted.zoom_percent()).abs() < 1e-9);
+
+            view.set_device_zoom(2.0);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            view.toggle_fit(at);
+            assert!((view.zoom_percent() - 200.0).abs() < 1e-6, "the zoom last left for the fit");
+        }
+    }
+
+    /// A fitted image that is only panned (with overscroll) ends the fit but is no zoom to go back to: the switch still
+    /// goes to the zoom chosen before, also when the canvas was resized since.
+    #[trial]
+    fn a_pan_of_the_fitted_image_keeps_the_zoom_last_left() {
+        let (size, scheme, at) = (PixelSize::new(6000, 4000), ZoomScheme::PHOTOSHOP, pos2(300.0, 250.0));
+        for resized in [false, true] {
+            let rect = Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(900.0, 600.0));
+            let mut view = FullWindowView::new().settled(rect, size, 1.0, &scheme);
+            view.set_device_zoom(2.0);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            let mut panned = view.view();
+            panned.center.x += 120.0;
+            view = view.took(panned);
+            assert!(!view.is_fit(), "the pan ends the fit");
+            if resized {
+                view = view.settled(Rect::from_min_size(rect.min, Vec2::new(500.0, 700.0)), size, 1.0, &scheme);
+            }
+            view.toggle_fit(at);
+            assert!(view.is_fit(), "the first switch fits the image again");
+            view.toggle_fit(at);
+            assert!((view.zoom_percent() - 200.0).abs() < 1e-6, "resized {resized}: 200 % again, not {}", view.zoom_percent());
+        }
+    }
+
+    /// A click in the pass that resizes the canvas, or moves it to a screen of another density, zooms at the point that
+    /// pass shows under the pointer.
+    #[trial]
+    fn a_click_in_the_pass_of_a_resize_zooms_on_the_new_canvas() {
+        let (size, scheme) = (PixelSize::new(6000, 4000), ZoomScheme::PHOTOSHOP);
+        let fitted = |rect, ppp| {
+            let mut view = FullWindowView::new().settled(rect, size, ppp, &scheme);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            view
+        };
+        let found = fitted(Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(900.0, 600.0)), 1.0);
+        let shown = fitted(Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(500.0, 700.0)), 2.0);
+        let (mut view, at) = (shown, pos2(300.0, 250.0));
+        view.toggle_fit_from(&found, None, at);
+        assert_eq!(view.view().rect, shown.view().rect);
+        assert!((view.zoom_percent() - 100.0).abs() < 1e-6, "100 % at the new density: {}", view.zoom_percent());
+        assert!((view.view().to_doc(at) - shown.view().to_doc(at)).hypot() < 1.0, "the point shown stays under the pointer");
+    }
+
+    /// A theme that leaves another room around a fitted image keeps the fit a fit: the canvas and its view agree on it, and
+    /// two switches come back to the zoom left.
+    #[trial]
+    fn a_fit_with_the_themes_own_margin_switches_to_the_zoom_last_left() {
+        for margin in [None, Some(0.0), Some(60.0)] {
+            let mut sizes = craft_theme::AppSizes::default();
+            if let Some(margin) = margin {
+                sizes.all.insert("space.inset.fit".to_owned(), craft_theme::SizeValue::Number(margin));
+            }
+            let mut root = craft_ui::runtime::env::RootEnv::default();
+            root.sizes = std::sync::Arc::new(sizes);
+            let view = Rc::new(RefCell::new(FullWindowView::new()));
+            let shown = Rc::clone(&view);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = FullWindowCanvas::new(Bind::bound(&mut *shown.borrow_mut()), &Grey).show(ui);
+            });
+            fixture.root(root).settle();
+            let fitted = *view.borrow();
+            assert!(fitted.is_fit(), "{margin:?}: the canvas fits the image");
+
+            view.borrow_mut().set_device_zoom(2.0);
+            fixture.settle();
+            let at = fitted.view().rect.center();
+            view.borrow_mut().toggle_fit(at);
+            assert!((view.borrow().zoom_percent() - fitted.zoom_percent()).abs() < 1e-6, "{margin:?}: the fit the canvas shows, at once");
+            fixture.settle();
+            assert!(view.borrow().is_fit(), "{margin:?}: and it stays the fit");
+            view.borrow_mut().toggle_fit(at);
+            assert!((view.borrow().zoom_percent() - 200.0).abs() < 1e-6, "{margin:?}: back to the zoom left");
+        }
     }
 }

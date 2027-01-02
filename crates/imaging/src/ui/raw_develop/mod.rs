@@ -38,8 +38,8 @@ use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Sel
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
-use craft_ui::buttons::ToggleButton;
-use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
+use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool, easing_view};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
@@ -80,6 +80,10 @@ use grid::Mark;
 const SCOPE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.scope");
 /// The saved slot of how the raws are browsed (grid view, sort, filmstrip orientation and what its tiles show).
 const BROWSE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.browse");
+
+/// The zooms the list under the preview offers after Fit in View (1 = 100 %): close steps below 100 %, for a whole raw,
+/// and up to 1600 %, for single pixels.
+const ZOOM_LEVELS: [f64; 12] = [0.0625, 0.125, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0, 2.0, 3.0, 4.0, 8.0, 16.0];
 
 /// The saved slot of the settings Apply Previous Settings applies: those of the raw last opened or finished with Done.
 const PREVIOUS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.previous");
@@ -388,6 +392,9 @@ enum Action {
 }
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
+///
+/// A click on the picture with the Zoom tool, or a double click with the Hand tool, switches between Fit in View and the
+/// last other zoom, 100 % at first, at the point clicked. Alt+click with the Zoom tool goes one level out.
 ///
 /// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
 /// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
@@ -1436,6 +1443,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
                 let mut canvas_id = None;
+                let mut zoom_at = None;
                 // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
@@ -1484,12 +1492,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             });
                         }
                         body.show(ui, |ui, _| {
-                            Row::new().fill_width().show(ui, |ui, _| {
-                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
+                            // The buttons go on a line of their own where the preview is too narrow for them beside
+                            // the zoom bar, as it is next to the filmstrip in a small window.
+                            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).levels(&ZOOM_LEVELS).progress(progress);
                                 if let Some(note) = note.clone() {
                                     bar = bar.note(note);
                                 }
                                 bar.show(ui);
+                                Button::command(ViewCommands::ActualPixels).size(ControlSize::Sm).show(ui);
                                 ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
                             });
                             if show_strip && browse.borrow().filter_bar {
@@ -1533,6 +1544,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 };
                                 marks.show_at(ui, rect);
                             };
+                            let found = view;
                             let canvas = FullWindowCanvas::new(Bind::bound(&mut view), raster).navigation(navigation).controls(controls);
                             let canvas = match checkerboard {
                                 Some(checker) => canvas.checkerboard(checker),
@@ -1560,11 +1572,24 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     canvas.tool(&mut pass).show(ui)
                                 }
                             };
+                            let toggles = match tool {
+                                RawTool::Hand => out.response.double_clicked(),
+                                RawTool::Zoom => out.tool.zoom_step.is_some_and(|step| !step.out),
+                                RawTool::Sampler => false,
+                            };
+                            if toggles && let Some(at) = out.response.interact_pointer_pos() {
+                                let shown = easing_view(ui.ctx(), out.response.id);
+                                zoom_at = Some((found, shown, at));
+                            }
                             canvas_id = Some(out.response.id);
                             hover = out.hover.map(|point| [point.x, point.y]);
                         });
                     });
                 });
+                if let Some((found, shown, at)) = zoom_at {
+                    // From the view the click found: it takes the place of the Zoom tool's own step.
+                    view.toggle_fit_from(&found, shown, at);
+                }
                 w.view = view;
                 w.canvas = canvas_id;
                 w.hover = hover;

@@ -5,7 +5,7 @@ use crate::canvas::{ViewCommands, ViewFit, ViewTarget};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PixelSize, ZoomScheme};
-use egui::Rect;
+use egui::{Pos2, Rect};
 
 /// Zooms closer than this are the same zoom (a round trip through points per unit and back differs in the last
 /// bits).
@@ -31,11 +31,17 @@ const FIT_MAX: f64 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FullWindowView {
     fit: bool,
+    /// The device zoom last left for the fit: what [`toggle_fit`](Self::toggle_fit) goes back to.
+    level: f64,
+    /// The fitted device zoom a pan ended the fit at: the image moved, but no other zoom was chosen.
+    panned: Option<f64>,
     policy: ViewFit,
     view: CanvasView,
     size: Size,
     pixels_per_point: f32,
     scheme: ZoomScheme,
+    /// The room the canvas leaves around a fitted image, in points; `None` before a canvas has shown the view.
+    margin: Option<f64>,
 }
 
 impl Default for FullWindowView {
@@ -49,11 +55,14 @@ impl FullWindowView {
     pub fn new() -> Self {
         Self {
             fit: true,
+            level: 1.0,
+            panned: None,
             policy: ViewFit::Editor,
             view: CanvasView::new(Rect::ZERO, Point::ZERO, 1.0),
             size: Size::ZERO,
             pixels_per_point: 1.0,
             scheme: ZoomScheme::PHOTOSHOP,
+            margin: None,
         }
     }
 
@@ -100,9 +109,21 @@ impl FullWindowView {
         self
     }
 
-    /// What the view commands act on: the image, fitted by the view's policy (an editor fit up to 4×, `FIT_MAX`).
+    /// The view on a canvas whose theme leaves `margin` points around a fitted image (`space.inset.fit`).
+    #[must_use]
+    pub(crate) fn with_margin(mut self, margin: f64) -> Self {
+        self.margin = Some(margin);
+        self
+    }
+
+    /// What the view commands act on: the image, fitted by the view's policy (an editor fit up to 4×, `FIT_MAX`) with
+    /// the margin of the canvas that showed it.
     pub fn target(&self) -> ViewTarget {
-        ViewTarget::new(self.size).fit_ceiling(FIT_MAX).fit(self.policy)
+        let target = ViewTarget::new(self.size).fit_ceiling(FIT_MAX).fit(self.policy);
+        match self.margin {
+            Some(margin) => target.fit_margin(margin),
+            None => target,
+        }
     }
 
     /// The view after the canvas reported `next` this pass (a wheel zoom, a pan, a tool); a change of the zoom or the
@@ -112,9 +133,9 @@ impl FullWindowView {
         if self.fit {
             let mut fitted = next;
             ViewCommands::FitOnScreen.apply(&mut fitted, &self.target(), None, self.pixels_per_point, &self.scheme);
-            self.fit = (next.zoom - fitted.zoom).abs() < SAME
-                && (next.center.x - fitted.center.x).abs() < SAME
-                && (next.center.y - fitted.center.y).abs() < SAME;
+            let zoomed = (next.zoom - fitted.zoom).abs() >= SAME;
+            self.fit = !zoomed && (next.center.x - fitted.center.x).abs() < SAME && (next.center.y - fitted.center.y).abs() < SAME;
+            self.panned = (!self.fit && !zoomed).then(|| zoom::device(&next, self.pixels_per_point));
         }
         self.view = next;
         self
@@ -137,6 +158,45 @@ impl FullWindowView {
         changed
     }
 
+    /// Switches between the fitted image and the zoom last left for it, 100 % at first, at `at`, a screen point, which
+    /// keeps the image point under it: what a click of a Zoom tool or a double click on the image does. A view at any
+    /// other zoom, or panned, goes back to the fitted image; a pan alone leaves no zoom to come back to.
+    pub fn toggle_fit(&mut self, at: Pos2) {
+        self.toggle_fit_showing(None, at);
+    }
+
+    /// [`toggle_fit`](Self::toggle_fit) for a click this pass's canvas took: the view the canvas found switches, in
+    /// place of what the canvas made of the click (the Zoom tool's own step), on the rect, image size, pixel scale
+    /// and fit margin the canvas settled this view on. `shown` is the view on screen while a zoom eases
+    /// ([`easing_view`](crate::canvas::easing_view)): the image point it shows at `at` stays there.
+    pub fn toggle_fit_from(&mut self, found: &FullWindowView, shown: Option<CanvasView>, at: Pos2) {
+        let settled = *self;
+        *self = FullWindowView {
+            size: settled.size,
+            pixels_per_point: settled.pixels_per_point,
+            scheme: settled.scheme,
+            margin: settled.margin,
+            ..*found
+        };
+        self.view.rect = settled.view.rect;
+        if self.fit {
+            let target = self.target();
+            ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
+        }
+        self.toggle_fit_showing(shown, at);
+    }
+
+    fn toggle_fit_showing(&mut self, shown: Option<CanvasView>, at: Pos2) {
+        if self.fit {
+            let point = shown.unwrap_or(self.view).to_doc(at);
+            let device = self.scheme.clamp(self.level, self.size);
+            zoom::anchor(&mut self.view, at, point, device, self.pixels_per_point);
+            self.fit = false;
+        } else {
+            self.apply(ViewCommands::FitOnScreen);
+        }
+    }
+
     /// Applies a view command: the zoom commands (zoom in and out, fit on screen, 100 %), as
     /// [`ViewCommands::apply`] runs them on the image. The rest (fill screen, the other zooms and the rotations) leave
     /// the view as it is. Returns whether the view changed. Fit on screen refits on the rect and image size of the last
@@ -154,6 +214,13 @@ impl FullWindowView {
                 self.fit = true;
                 let target = self.target();
                 ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
+                // A view left at the fitted zoom, panned or not, is no other zoom to go back to.
+                let left = before.device_zoom();
+                let same = |zoom: f64| (left - zoom).abs() < SAME;
+                if !before.fit && !same(self.device_zoom()) && !self.panned.is_some_and(same) {
+                    self.level = left;
+                }
+                self.panned = None;
                 *self != before
             }
             ViewCommands::ActualPixels => {
