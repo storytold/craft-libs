@@ -73,7 +73,9 @@ pub use visual_order::{VisualGlyph, visual_order};
 pub use watch::Watch;
 
 /// The font files the platform lists outside its font folders ([`font_dirs`]): the font service's
-/// (with the `system` feature) and, on Windows, the full paths the registry lists. Sorted, without
+/// and the font store's (with the `system` feature) and, on Windows, the full paths the registry
+/// lists. On Windows a file of the store with a font file's extension is listed without being
+/// opened, so it can be one that is no font. The store is walked to a limited depth. Sorted, without
 /// repeats. For an app that scans the folders with its own catalog; a [`Catalog`] reads these
 /// itself. `refresh` asks the font service again instead of reusing its last list.
 pub fn listed_font_files(refresh: bool) -> Vec<std::path::PathBuf> {

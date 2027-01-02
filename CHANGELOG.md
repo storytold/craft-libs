@@ -9,11 +9,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A catalog's scan and `listed_font_files` take the files of the installed fonts from DirectWrite's font set. Before,
   DirectWrite opened every installed font for it at each launch, also with a saved font list. If DirectWrite gives no
   such list, the files are looked up as before.
-- On Windows a scan no longer builds the collection of `system::collection()`. The first call of `collection()` builds
-  it, and `system::generation()` is 0 until then. An app that wants it ready calls `collection()` on a background thread.
-- `listed_font_files` on Windows gives every file of the font store that has a font file's extension, without opening it.
+- On Windows a scan no longer builds the collection of `system::collection()`, unless DirectWrite gives no such list.
+  The first call of `collection()` builds it, and `system::generation()` is 0 until then. An app that wants it ready
+  calls `collection()` on a background thread.
+- `listed_font_files` on Windows gives the files of the font store that have a font file's extension without opening
+  them. As before, the store is walked to a limited depth.
 - On every system, a font that the font service or a lister names inside the font store has `Source::Store`, also in a
-  folder deeper than the scan walks. Before, such a font had `Source::System`.
+  folder deeper than the scan walks, and when a system or app folder holds it too. Before, such a font had
+  `Source::System` or `Source::App`. `Catalog::store_changed` compares the folders of such fonts too.
 - New: `craft_font_os_windows::directwrite_font_files(check)`.
 
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region

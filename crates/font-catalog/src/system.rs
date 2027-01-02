@@ -437,7 +437,8 @@ mod imp {
         }
 
         /// A launch, in a process of its own, with a saved font list and the same fonts as the last
-        /// one. The catalog reads the faces of no font it lists, and the listing opens no store file,
+        /// one. The saved list has every font that the first launch read whole. The second launch
+        /// reads the faces of no font in the list, and the listing opens no store file,
         /// looks up no family and builds no collection. The files that Windows opens, for GDI's list
         /// among others, are not counted.
         #[cfg(windows)]
@@ -451,8 +452,11 @@ mod imp {
             }
             // An hour later, when the font just written has settled.
             crate::saved::AHEAD.set(3_600_000_000_000);
+            let list = root.join("list");
+            let saved_list = || crate::saved::SavedList::parse(&crate::saved::read(&list).unwrap()).unwrap();
+            let last_list = (!first).then(saved_list);
             let catalog = crate::Catalog::new(FontEnv::from_process()).with_font_service(true);
-            catalog.set_saved_list_dir(Some(root.join("list")));
+            catalog.set_saved_list_dir(Some(list.clone()));
             catalog.rescan();
             let read: HashSet<PathBuf> = std::mem::take(&mut *crate::scan::FILES_READ.lock().unwrap()).into_iter().collect();
             let fonts: std::collections::BTreeSet<PathBuf> = catalog.scanned_faces().into_iter().filter_map(|f| f.path).collect();
@@ -461,10 +465,15 @@ mod imp {
             if first {
                 assert!(fonts.contains(&stored) && fonts.len() > 1, "{} fonts", fonts.len());
                 assert!(fonts.iter().all(|f| read.contains(f)), "the first launch reads every font");
+                let mut saved = saved_list();
+                let left_out: HashSet<PathBuf> = fonts.iter().filter(|f| saved.take(f).is_none()).cloned().collect();
+                let partly_read = catalog.files_not_read_whole();
+                assert!(!left_out.contains(&stored) && left_out.is_subset(&partly_read), "{left_out:?}, {partly_read:?}");
                 std::fs::write(&last, listed).unwrap();
             } else {
                 assert_eq!(listed, std::fs::read_to_string(&last).unwrap());
-                let again: Vec<_> = fonts.iter().filter(|f| read.contains(*f)).collect();
+                let mut saved = last_list.unwrap();
+                let again: Vec<_> = fonts.iter().filter(|f| saved.take(f).is_some() && read.contains(*f)).collect();
                 assert!(again.is_empty(), "{again:?}");
             }
         }
@@ -856,7 +865,8 @@ pub fn collection() -> fontique::Collection {
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
 /// Counts the builds of [`collection`]: 0 before the first, and from then on one more after each
-/// rescan that asked the font service again. On Windows a catalog's scan alone builds none.
+/// rescan that asked the font service again. On Windows a catalog's scan alone builds none, unless
+/// DirectWrite gives no list of its fonts' files.
 pub fn generation() -> u64 {
     imp::generation()
 }
