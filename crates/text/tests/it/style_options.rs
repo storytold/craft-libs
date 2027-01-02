@@ -1,5 +1,6 @@
-//! The style options editor: a row left out of the style takes no input, and its check includes it; as the page of a
-//! dialog it leaves the title and the close button to the dialog, and keeps the Enter that ends an edit.
+//! The style options editor: a row left out of the style takes no input, and its check includes it; the paragraph
+//! space fields take negative values; as the page of a dialog it leaves the title and the close button to the
+//! dialog, and keeps the Enter that ends an edit.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -1004,5 +1005,47 @@ fn the_opentype_boxes_stand_in_two_columns_and_report_their_tag() {
             fixture.click(&check).idle(4);
             assert_eq!(*on.borrow(), ticked, "{name}");
         }
+    }
+}
+
+#[trial]
+fn space_before_and_after_take_negative_values_down_to_the_indent_limit() {
+    let spaces = [(StyleAttribute::SpaceBefore, "Add space before paragraph"), (StyleAttribute::SpaceAfter, "Add space after paragraph")];
+    for (attribute, field) in spaces {
+        assert_eq!(committed(attribute, field, "-50"), -50.0, "{field} takes a negative value");
+        for typed in ["-2000", "2000"] {
+            let indent = committed(StyleAttribute::StartIndent, "Indent left margin", typed);
+            assert_eq!(committed(attribute, field, typed), indent, "{field} stops {typed} where the indent does");
+        }
+    }
+}
+
+/// The points the paragraph row of `attribute` commits when `typed` is entered in its field, labelled `field`.
+fn committed(attribute: StyleAttribute, field: &str, typed: &str) -> f32 {
+    let paragraph = ParagraphValues { start_indent: Some(0.0), space_before: Some(0.0), space_after: Some(0.0), ..ParagraphValues::default() };
+    let mut values = StyleOptionValues::new("Body", CharacterValues::default());
+    values.paragraph = Some(paragraph);
+    values.included = vec![attribute];
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextStyleOptions::new("Style Options", &values, &[attribute], &[], &[]).show(ui);
+        sink.borrow_mut().extend(out.edits);
+    });
+    fixture.idle(10);
+
+    let found = fixture.by_label(field).unwrap_or_else(|| panic!("{field} is shown"));
+    fixture.click(&found).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+    // Only a commit or a set counts: a proposal can still be cancelled.
+    let last = edits.borrow().iter().rev().find_map(|edit| match edit {
+        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.clone()),
+        _ => None,
+    });
+    match (attribute, last) {
+        (StyleAttribute::StartIndent, Some(StyleOptionsChange::Paragraph(ParagraphChange::StartIndent(points))))
+        | (StyleAttribute::SpaceBefore, Some(StyleOptionsChange::Paragraph(ParagraphChange::SpaceBefore(points))))
+        | (StyleAttribute::SpaceAfter, Some(StyleOptionsChange::Paragraph(ParagraphChange::SpaceAfter(points)))) => points,
+        (_, other) => panic!("{field} commits {typed}: {other:?}"),
     }
 }

@@ -57,9 +57,9 @@ pub enum DirectionRow {
     Hidden,
 }
 
-/// The range of the indent fields, points.
+/// The range of the indent fields, and of the space fields in the Paragraph panel and a style's options, points.
 pub(super) const INDENT_RANGE: RangeInclusive<f64> = -1296.0..=1296.0;
-/// The range of the space fields, points.
+/// The range of the space fields of the Format Text controls, points.
 pub(super) const SPACE_RANGE: RangeInclusive<f64> = 0.0..=1296.0;
 
 /// Paragraph alignment, in Photoshop's button order.
@@ -320,7 +320,7 @@ impl<'a> ParagraphControls<'a> {
                 let event = lengths.reported_row(ui, first, look(), &mut alerts);
                 edits.extend(number_change(event, ParagraphChange::FirstLineIndent));
             });
-            // These two also take negative values, unlike the Format Text controls and the style options (SPACE_RANGE).
+            // These two also take negative values, as in the style options, unlike the Format Text controls (SPACE_RANGE).
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let before = LengthRow {
                     label: words.space_before.clone(),

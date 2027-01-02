@@ -24,7 +24,7 @@ use craft_ui::style::TypeRole;
 use craft_ui::text::{NumberEnter, NumberPick, RangeAlert, TextField};
 use egui::{Response, Ui};
 
-use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
+use super::paragraph::INDENT_RANGE;
 use super::rows::{
     LeadingField, LengthRow, Lengths, OrBlank, PlainRow, RowAlerts, RowLook, RowMode, Toggle, at_decimals, dressed_select_row, family_field,
     hidden_side, leading_menu, leading_row, mark, mixed, named_leading_row, named_style_leading_row, number_change, number_presets, plain,
@@ -765,7 +765,7 @@ impl<'a> TextStyleOptions<'a> {
                             label: pw.space_before.clone(),
                             side: text_side(&pw.space_before),
                             value: paragraph.space_before,
-                            range: SPACE_RANGE,
+                            range: INDENT_RANGE,
                             presets: &[],
                             disabled: None,
                         };
@@ -778,7 +778,7 @@ impl<'a> TextStyleOptions<'a> {
                             label: pw.space_after.clone(),
                             side: text_side(&pw.space_after),
                             value: paragraph.space_after,
-                            range: SPACE_RANGE,
+                            range: INDENT_RANGE,
                             presets: &[],
                             disabled: None,
                         };
