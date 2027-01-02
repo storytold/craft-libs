@@ -46,8 +46,8 @@ pub use paragraph::{
     DirectionRow, ParagraphChange, ParagraphControls, ParagraphControlsOutput, ParagraphDirection, ParagraphValues, ParagraphWords, TextAlign,
 };
 pub use paragraph_dialog::{
-    AsianTypography, LineBreakOptions, LineSpacing, ParagraphAlign, ParagraphAnswer, ParagraphDialog, ParagraphDialogWords, ParagraphFormat,
-    ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
+    AsianTypography, IndentKind, LineBreakOptions, LineSpacing, ParagraphAlign, ParagraphAnswer, ParagraphDialog, ParagraphDialogWords,
+    ParagraphFormat, ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
     LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed,

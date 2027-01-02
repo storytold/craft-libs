@@ -39,6 +39,7 @@ craft_ui::words! {
         hyphens: unit "units.hyphens" = "{n} hyphens";
         minutes: unit "units.minutes" = "{n} min";
         columns: unit "units.columns" = "{n} col";
+        characters: unit "units.characters" = "{n} ch";
         frames: unit "units.frames" = "{n} fr";
         frames_per_second: unit "units.framesPerSecond" = "{n} fps";
         decibels: unit "units.decibels" = "{n} dB";
@@ -61,6 +62,7 @@ craft_ui::words! {
         pixels_per_centimetre_name: "units.pixelsPerCentimetreName" = "Pixels/Centimetre";
         minutes_name: "units.minutesName" = "Minutes";
         columns_name: "units.columnsName" = "Columns";
+        characters_name: "units.charactersName" = "Characters";
         lines_per_inch_name: "units.linesPerInchName" = "Lines/Inch";
         lines_per_centimetre_name: "units.linesPerCentimetreName" = "Lines/Centimetre";
         feet_name: "units.feetName" = "Feet";
@@ -218,6 +220,8 @@ pub enum UnitKind {
     LinesPerInch,
     /// `{n} lpcm`: a halftone screen's frequency.
     LinesPerCentimetre,
+    /// `{n} ch`: characters, one being the paragraph's font size (East Asian indents).
+    Characters,
     /// `{n} ft`.
     Feet,
     /// `{n} ft`: the Feet & Inches unit of a document. Its numbers are feet, written and read as [`Feet`](Self::Feet)
@@ -256,13 +260,19 @@ impl UnitKind {
     /// Ha), which a typed number still reads.
     pub const LENGTHS: [UnitKind; 5] = [UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points, UnitKind::Picas];
 
+    /// The tag [`reader_over`](Units::reader_over) gives this kind in a [`Reader`](craft_behavior::Reader).
+    #[doc(hidden)]
+    pub fn tag(self) -> u32 {
+        Self::ALL.iter().position(|other| *other == self).unwrap_or(0) as u32
+    }
+
     /// The kind a [`Reader`](craft_behavior::Reader) tag names: the tags `reader_over` registers are indexes of `ALL`.
     #[doc(hidden)]
     pub fn from_tag(tag: u32) -> Option<UnitKind> {
         Self::ALL.get(tag as usize).copied()
     }
 
-    const ALL: [UnitKind; 29] = [
+    const ALL: [UnitKind; 30] = [
         UnitKind::Pixels,
         UnitKind::Percent,
         UnitKind::Degrees,
@@ -278,6 +288,7 @@ impl UnitKind {
         UnitKind::Columns,
         UnitKind::LinesPerInch,
         UnitKind::LinesPerCentimetre,
+        UnitKind::Characters,
         UnitKind::Feet,
         UnitKind::FeetInches,
         UnitKind::Yards,
@@ -310,6 +321,7 @@ impl UnitKind {
             | UnitKind::PixelsPerCentimetre
             | UnitKind::LinesPerInch
             | UnitKind::LinesPerCentimetre
+            | UnitKind::Characters
             | UnitKind::PerInch => 0..=2,
             UnitKind::Inches | UnitKind::Columns => 0..=3,
         }
@@ -322,6 +334,7 @@ impl UnitKind {
             UnitKind::Times
             | UnitKind::Inches
             | UnitKind::Centimetres
+            | UnitKind::Characters
             | UnitKind::Feet
             | UnitKind::FeetInches
             | UnitKind::Yards
@@ -628,6 +641,7 @@ impl Units {
             UnitKind::Columns => words.columns.as_str(),
             UnitKind::LinesPerInch => words.lines_per_inch.as_str(),
             UnitKind::LinesPerCentimetre => words.lines_per_centimetre.as_str(),
+            UnitKind::Characters => words.characters.as_str(),
             UnitKind::Feet | UnitKind::FeetInches => words.feet.as_str(),
             UnitKind::Yards => words.yards.as_str(),
             UnitKind::Metres => words.metres.as_str(),
@@ -663,6 +677,7 @@ impl Units {
             UnitKind::Columns => &words.columns_name,
             UnitKind::LinesPerInch => &words.lines_per_inch_name,
             UnitKind::LinesPerCentimetre => &words.lines_per_centimetre_name,
+            UnitKind::Characters => &words.characters_name,
             UnitKind::Feet => &words.feet_name,
             UnitKind::FeetInches => &words.feet_inches_name,
             UnitKind::Yards => &words.yards_name,
