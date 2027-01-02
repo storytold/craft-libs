@@ -586,17 +586,44 @@ fn a_driver_that_keeps_color_can_only_print_grayscale_when_the_pages_are_gray() 
     let color = asked.replace("psk:Monochrome", "psk:Color");
     let dropped = without(&asked, "PageOutputColor");
     let offers_grey = capabilities_xml(true, COLOR, COLLATE);
-    assert!(!verify_chosen_grey(&asked, &offers_grey, &gray).unwrap());
-    assert!(!verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray).unwrap());
+    assert!(!verify_chosen_grey(&asked, &offers_grey, &gray, true).unwrap());
+    assert!(!verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray, true).unwrap());
     for xml in [&color, &dropped] {
-        assert!(verify_chosen_grey(xml, &offers_grey, &gray).unwrap());
-        let refused = verify_chosen_grey(xml, &offers_grey, &unprepared);
+        assert!(verify_chosen_grey(xml, &offers_grey, &gray, true).unwrap());
+        let refused = verify_chosen_grey(xml, &offers_grey, &unprepared, true);
         assert!(matches!(&refused, Err(Error::Spool(m)) if m.contains("nothing was sent")), "{refused:?}");
         assert!(verify_job_options(xml, &gray, 3, offered(&offers_grey)).is_ok());
         assert!(verify_job_options(xml, &unprepared, 3, offered(&offers_grey)).is_err());
-        assert!(!verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray).unwrap());
-        assert!(!verify_chosen_grey(xml, &offers_grey, &Job::default()).unwrap());
+        assert!(!verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray, true).unwrap());
+        assert!(!verify_chosen_grey(xml, &offers_grey, &Job::default(), true).unwrap());
+        // Without the rewrites nothing is refused for the dropped request: the job prints in the
+        // colour the driver kept and says nothing was made grey.
+        assert!(!verify_chosen_grey(xml, &offers_grey, &unprepared, false).unwrap());
+        grey_note(xml, &offers_grey, &unprepared, false).unwrap();
+        assert!(grey_note(xml, &offers_grey, &unprepared, true).is_err(), "with the rewrites it is refused");
     }
+}
+
+/// Without the `pdf-rewrite` feature a grayscale job is never refused for the colour its driver
+/// keeps, whether or not it has saved driver settings and whether or not it asks for grey. Only a
+/// ticket that names colour gets the colour note; a job that asks for no grey gets none.
+#[trial]
+fn without_the_rewrites_a_grayscale_job_is_never_refused_for_its_colour() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let offers_grey = capabilities_xml(true, COLOR, COLLATE);
+    let color = ticket_xml(&gray, false).replace("psk:Monochrome", "psk:Color");
+    let dropped = without(&ticket_xml(&gray, false), "PageOutputColor");
+    // Saved settings that keep colour, the request for grey dropped: noted, not refused.
+    assert_eq!(grey_note(&color, &offers_grey, &gray, false).unwrap(), GreyNote::ColorPages);
+    verify_job_options_for(&color, &gray, 1, Offered::default(), false).unwrap();
+    // A driver ticket that names no colour is not refused and makes no colour claim.
+    assert_eq!(grey_note(&dropped, &offers_grey, &gray, false).unwrap(), GreyNote::Quiet);
+    verify_job_options_for(&dropped, &gray, 1, offered(&offers_grey), false).unwrap();
+    // No grey request (saved settings only): nothing is refused and nothing is noted.
+    let plain = Job::default();
+    assert_eq!(grey_note(&color, &offers_grey, &plain, false).unwrap(), GreyNote::Quiet);
+    verify_job_options_for(&color, &plain, 1, Offered::default(), false).unwrap();
+    verify_job_options_for(&color, &plain, 1, Offered::default(), true).unwrap();
 }
 
 /// A `name` with more than 255 spaces around its `=`, and an `xsi` attribute with a name over
@@ -894,4 +921,133 @@ fn the_ticket_asks_the_driver_for_no_scaling() {
         assert_eq!(xml.matches("PageScaling").count(), 1, "{scaling:?}: one scaling feature");
         assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
     }
+}
+
+/// Without the PDF rewrites a grayscale job whose pages stay in colour is not refused when the
+/// driver keeps colour: it prints in colour and the receipt says so. With the rewrites the same
+/// job is refused, as before. Grey pages, a driver that prints grey and a job that does not ask
+/// for grayscale get no colour note.
+#[trial]
+fn without_the_rewrites_a_colour_job_is_noted_not_refused() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let offers_grey = capabilities_xml(true, COLOR, COLLATE);
+    let color = ticket_xml(&gray, false).replace("psk:Monochrome", "psk:Color");
+    assert_eq!(grey_note(&color, &offers_grey, &gray, false).unwrap(), GreyNote::ColorPages);
+    assert!(grey_note(&color, &offers_grey, &gray, true).is_err(), "with the rewrites it is refused");
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    assert_eq!(grey_note(&color, &offers_grey, &grey_pages, false).unwrap(), GreyNote::GreyPagesColorMode);
+    assert_eq!(grey_note(&ticket_xml(&gray, false), &offers_grey, &gray, false).unwrap(), GreyNote::Quiet, "the driver prints grey");
+    assert_eq!(grey_note(&color, &offers_grey, &Job::default(), false).unwrap(), GreyNote::Quiet, "colour asked");
+    // A job with no saved driver settings gets the same note: the colour check needs no chosen settings.
+    assert_eq!(unconverted_colour(&color, &gray, false, Offered::default()).unwrap(), Some(GreyNote::ColorPages));
+    assert_eq!(unconverted_colour(&color, &gray, true, Offered::default()).unwrap(), None);
+    // A monochrome-only printer cannot print in colour, with or without the colour option in the ticket.
+    let monochrome_only = Offered { color: Some(false), ..Offered::default() };
+    assert_eq!(unconverted_colour(&color, &gray, false, monochrome_only).unwrap(), None, "a monochrome-only printer");
+    let no_colour_option = without(&color, "PageOutputColor");
+    assert_eq!(unconverted_colour(&no_colour_option, &gray, false, monochrome_only).unwrap(), None, "and a ticket with no colour");
+    // With the offers unknown and no colour named by the final ticket, nothing is claimed: the receipt
+    // says colour only when the driver's output names it (a ticket without the option may be monochrome).
+    assert_eq!(unconverted_colour(&no_colour_option, &gray, false, Offered::default()).unwrap(), None, "no colour named");
+    // A monochrome ticket on a driver whose offers could not be read is not reported as colour either.
+    assert_eq!(unconverted_colour(&ticket_xml(&gray, false), &gray, false, Offered::default()).unwrap(), None, "monochrome output, offers unknown");
+    // The same ticket on a monochrome-only driver that offers grey prints grey: without the rewrites it
+    // is neither noted nor refused, with them the driver's dropped grey is refused as before.
+    let mono_caps = capabilities_xml(true, &["psk:Monochrome"], COLLATE);
+    assert_eq!(grey_note(&no_colour_option, &mono_caps, &gray, false).unwrap(), GreyNote::Quiet, "a monochrome-only printer");
+    assert!(grey_note(&no_colour_option, &mono_caps, &gray, true).is_err(), "with the rewrites it is refused");
+    // The refusal itself is the build's: the same colour ticket for a grayscale job is accepted
+    // without the rewrites and refused with them, whatever the driver offers.
+    verify_job_options_for(&color, &gray, 1, Offered::default(), false).unwrap();
+    assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), true).is_err(), "with the rewrites it is refused");
+    // The receipt says the pages stayed in colour; a job with nothing to say adds nothing.
+    assert!(GreyNote::ColorPages.receipt().contains("in color"));
+    assert!(GreyNote::Quiet.receipt().is_empty());
+}
+
+/// The receipt's colour is the colour the driver's final ticket prints, in both directions, whatever
+/// the job asked. A monochrome job printed in colour is noted without the rewrites and refused with
+/// them; grey pages printed in colour are noted; a monochrome DEVMODE for a job that asked for colour
+/// is refused, so no receipt claims a colour the driver did not print.
+#[trial]
+fn the_receipt_follows_the_colour_that_prints() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    let colour = Job { options: vec![("print-color-mode".to_owned(), "color".to_owned())], ..Job::default() };
+    let offers = Offered { color: Some(true), grey: Some(true), ..Offered::default() };
+    let colour_pages = ticket_xml(&gray, false).replace("psk:Monochrome", "psk:Color");
+    let grey_output = ticket_xml(&gray, false);
+    // A monochrome job whose driver printed colour: noted without the rewrites, refused with them.
+    assert_eq!(printed_note(&colour_pages, &gray, false, offers).unwrap(), GreyNote::ColorPages);
+    assert!(verify_job_options_for(&colour_pages, &gray, 1, Offered::default(), true).is_err());
+    // Grey pages the driver printed in colour: the colour-mode note, in either build.
+    assert_eq!(printed_note(&colour_pages, &grey_pages, true, offers).unwrap(), GreyNote::GreyPagesColorMode);
+    assert_eq!(printed_note(&colour_pages, &grey_pages, false, offers).unwrap(), GreyNote::GreyPagesColorMode);
+    // The driver's final output is grey: nothing to say, whatever the build.
+    assert_eq!(printed_note(&grey_output, &gray, false, offers).unwrap(), GreyNote::Quiet, "the driver printed grey");
+    assert_eq!(printed_note(&grey_output, &grey_pages, false, offers).unwrap(), GreyNote::Quiet, "grey pages, grey output");
+    // A colour job whose driver printed monochrome is refused in either build; nothing reaches the receipt.
+    assert!(verify_job_options_for(&grey_output, &colour, 1, Offered::default(), false).is_err(), "colour asked, monochrome printed");
+    assert!(verify_job_options_for(&grey_output, &colour, 1, Offered::default(), true).is_err(), "colour asked, monochrome printed");
+    // A colour job whose driver printed colour is not noted.
+    assert_eq!(printed_note(&ticket_xml(&colour, false), &colour, false, offers).unwrap(), GreyNote::Quiet, "colour asked and printed");
+}
+
+/// The note states the colour the final settings or ticket name, in both builds: a monochrome result
+/// is not noted, colour is noted as colour, and a colour that is not named is said to be unknown
+/// rather than assumed grey or colour.
+#[trial]
+fn the_note_states_the_colour_the_final_settings_name() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    let colour = Job { options: vec![("print-color-mode".to_owned(), "color".to_owned())], ..Job::default() };
+    for rewrites in [false, true] {
+        assert_eq!(grey_receipt(&gray, Some(true), rewrites), GreyNote::Quiet, "monochrome printed");
+        assert_eq!(grey_receipt(&grey_pages, Some(true), rewrites), GreyNote::Quiet, "grey pages, monochrome printed");
+        assert_eq!(grey_receipt(&grey_pages, Some(false), rewrites), GreyNote::GreyPagesColorMode, "grey pages, colour printed");
+        assert_eq!(grey_receipt(&grey_pages, None, rewrites), GreyNote::GreyPagesUnknown, "grey pages, colour unnamed");
+        // A colour request whose colour does not print is refused before a receipt; it has no note.
+        assert_eq!(grey_receipt(&colour, Some(false), rewrites), GreyNote::Quiet, "colour asked and printed");
+        assert_eq!(grey_receipt(&colour, None, rewrites), GreyNote::Quiet, "colour asked, colour unnamed");
+    }
+    assert_eq!(grey_receipt(&gray, Some(false), false), GreyNote::ColorPages, "grey asked, colour printed, no rewrites");
+    assert_eq!(grey_receipt(&gray, None, false), GreyNote::ColorUnknown, "grey asked, colour unnamed, no rewrites");
+    assert_eq!(
+        grey_receipt(&gray, Some(false), true),
+        GreyNote::GreyPagesColorMode,
+        "not reached with the rewrites (refused earlier); the text stays true anyway"
+    );
+    // The PDF route reads the same states from the final ticket, and a monochrome-only printer is
+    // never noted as printing colour.
+    let offers = Offered { color: Some(true), grey: Some(true), ..Offered::default() };
+    let mono_only = Offered { color: Some(false), ..Offered::default() };
+    let colour_pages = ticket_xml(&gray, false).replace("psk:Monochrome", "psk:Color");
+    let no_colour = without(&ticket_xml(&gray, false), "PageOutputColor");
+    assert_eq!(printed_note(&colour_pages, &gray, false, mono_only).unwrap(), GreyNote::Quiet, "monochrome-only printer");
+    assert_eq!(printed_note(&no_colour, &gray, false, offers).unwrap(), GreyNote::ColorUnknown, "grey asked, colour unnamed");
+    assert_eq!(printed_note(&no_colour, &grey_pages, false, offers).unwrap(), GreyNote::GreyPagesUnknown, "grey pages, colour unnamed");
+    // Pre-grey pages on a monochrome-only printer: the final ticket's colour is read, never hidden.
+    assert_eq!(printed_note(&no_colour, &grey_pages, false, mono_only).unwrap(), GreyNote::GreyPagesUnknown, "grey pages, colour unnamed");
+    assert_eq!(
+        printed_note(&colour_pages, &grey_pages, false, mono_only).unwrap(),
+        GreyNote::GreyPagesColorMode,
+        "grey pages, colour printed, monochrome-only printer"
+    );
+    assert_eq!(printed_note(&ticket_xml(&gray, false), &grey_pages, false, mono_only).unwrap(), GreyNote::Quiet, "grey pages, monochrome printed");
+    // A driver that does not offer grey still has its final colour read for pre-grey pages.
+    let no_grey = Offered { color: Some(true), grey: None, ..Offered::default() };
+    assert_eq!(
+        printed_note(&colour_pages, &grey_pages, false, no_grey).unwrap(),
+        GreyNote::GreyPagesColorMode,
+        "grey pages, no grey offer, colour printed"
+    );
+    assert_eq!(
+        printed_note(&no_colour, &grey_pages, false, no_grey).unwrap(),
+        GreyNote::GreyPagesUnknown,
+        "grey pages, no grey offer, colour unnamed"
+    );
+    assert_eq!(printed_note(&colour_pages, &grey_pages, false, offers).unwrap(), GreyNote::GreyPagesColorMode, "grey pages, colour printed");
+    assert_eq!(colour_state(&colour_pages).unwrap(), Some(false));
+    assert_eq!(colour_state(&no_colour).unwrap(), None);
+    assert_eq!(colour_state(&ticket_xml(&gray, false)).unwrap(), Some(true));
 }

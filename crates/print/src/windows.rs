@@ -521,7 +521,7 @@ fn driver_ticket(
     form: Option<&WindowsPaperForm>,
     sheet: (f64, f64),
     landscape: bool,
-) -> Result<(PrintTicket, (u32, u32), bool), Error> {
+) -> Result<(PrintTicket, (u32, u32), ticket::GreyNote), Error> {
     let chosen = chosen_settings(device, job)?;
     let chosen_xml = chosen.as_ref().map(|chosen| chosen.get_xml().to_vec());
     let capabilities_xml = {
@@ -617,13 +617,13 @@ fn driver_ticket(
     }
     let paper = ticket::verify_ticket(xml, wanted, landscape)?;
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
-    let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
+    let grey_note = if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
-        ticket::verify_chosen_grey(xml, capabilities_xml, job)?
+        ticket::grey_note(xml, capabilities_xml, job, cfg!(feature = "pdf-rewrite"))?
     } else {
-        false
+        ticket::unconverted_colour(xml, job, cfg!(feature = "pdf-rewrite"), ticket::offered(capabilities_xml))?.unwrap_or(ticket::GreyNote::Quiet)
     };
-    Ok((validated, paper, neutral_content_only))
+    Ok((validated, paper, grey_note))
 }
 
 /// The ticket with the driver's vendor namespaces under the prefixes the driver declares them with
@@ -704,9 +704,17 @@ pub(crate) fn submit_observing(
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
         cancel.check_cancelled()?;
+        if !cfg!(feature = "pdf-rewrite") {
+            log::warn!(
+                "print: this build has no pdf-rewrite feature; the PDF prints as it is, without grayscale conversion, font renaming or image tiles"
+            );
+        }
         let resolved = job_with_queue_default(&device, job);
         let job = resolved.as_ref();
+        #[cfg(feature = "pdf-rewrite")]
         let (grey_pdf, grey_job) = crate::grayscale::prepare(pdf, job, count);
+        #[cfg(not(feature = "pdf-rewrite"))]
+        let (grey_pdf, grey_job) = (Cow::Borrowed(pdf), Cow::Borrowed(job));
         let grey_sheets = match &grey_pdf {
             Cow::Owned(bytes) => sheets::read(bytes).ok().filter(|s| s.sheets.len() == count && s.check_print_annotations().is_ok()),
             Cow::Borrowed(_) => None,
@@ -715,7 +723,7 @@ pub(crate) fn submit_observing(
             (Cow::Owned(_), None) => (pdf, job, read),
             _ => (grey_pdf.as_ref(), grey_job.as_ref(), grey_sheets.as_ref().unwrap_or(read)),
         };
-        let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, form, first, landscape)?;
+        let (mut ticket, mut paper, mut grey_note) = driver_ticket(&device, job, form, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
         let mut keep_one_job = false;
@@ -735,7 +743,7 @@ pub(crate) fn submit_observing(
             keep_one_job = job.copies > 1 && offered.software_copies;
             if ticket::arranges_copies(xml, job, count, offered) {
                 let single = Job { copies: 1, ..job.clone() };
-                (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, form, first, landscape)?;
+                (ticket, paper, grey_note) = driver_ticket(&device, &single, form, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 ticket_job = Cow::Owned(single);
@@ -753,7 +761,7 @@ pub(crate) fn submit_observing(
             }
         }
         if route == Route::Gdi {
-            verify_dev_mode(&device, &ticket, &ticket_job, count, paper, landscape, offers)?;
+            grey_note = verify_dev_mode(&device, &ticket, &ticket_job, count, paper, landscape, offers)?;
         }
         let (fit, paper) = match job.scaling {
             Scaling::Exact => (Fit::Exact, first),
@@ -776,8 +784,12 @@ pub(crate) fn submit_observing(
         if updated.is_none() && !edits.is_empty() {
             updated = Some(read.update(&edits)?);
         }
+        #[cfg(feature = "pdf-rewrite")]
         let tiled_pdf = crate::image_tiles::spool_copy(updated.as_deref().unwrap_or(pdf), cancel)?;
+        #[cfg(feature = "pdf-rewrite")]
         let spool_pdf = crate::font_names::spool_copy(&tiled_pdf);
+        #[cfg(not(feature = "pdf-rewrite"))]
+        let spool_pdf = Cow::Borrowed(updated.as_deref().unwrap_or(pdf));
         // The last point before anything reaches the spooler. Until then the job may wait on a
         // driver (a sleeping printer can hold one for long), its own or another job's holding the
         // provider, and a job cancelled meanwhile stops here and is never sent. winprint converts
@@ -878,10 +890,10 @@ pub(crate) fn submit_observing(
                 accepted = latest.or(accepted);
             }
         }
-        Ok((repeat, jobs, neutral_content_only, accepted))
+        Ok((repeat, jobs, grey_note, accepted))
     });
     drop(dir);
-    let (repeat, jobs, neutral_content_only, accepted) = result?;
+    let (repeat, jobs, grey_note, accepted) = result?;
     let mut message = match (repeat, jobs) {
         (Some(repeat), _) => {
             let order = if repeat.collate { "collated" } else { "uncollated" };
@@ -893,9 +905,7 @@ pub(crate) fn submit_observing(
     if route == Route::Gdi {
         message.push_str(" as bitmaps through GDI");
     }
-    if neutral_content_only {
-        message.push_str(windows_route::COLOR_MODE_KEPT);
-    }
+    message.push_str(grey_note.receipt());
     Ok(Receipt { message, ..accepted.unwrap_or_else(|| Receipt::message(String::new())) })
 }
 
@@ -1006,7 +1016,8 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 /// the copies, collation, sides and color of `job` ([`ticket::verify_job_options`]). `paper` is the
 /// size the ticket confirmed, in micrometres, and `offers` the driver's offers when they have been
 /// read; they are read here when the strict check fails. A conversion that fails or drops an option
-/// is refused before anything is sent.
+/// is refused before anything is sent. The returned note is the colour the DEVMODE prints
+/// ([`ticket::printed_note`]), so the receipt reports the driver's result in both directions.
 fn verify_dev_mode(
     device: &PrinterDevice,
     ticket: &PrintTicket,
@@ -1015,7 +1026,7 @@ fn verify_dev_mode(
     paper: (u32, u32),
     landscape: bool,
     offers: Option<ticket::Offered>,
-) -> Result<(), Error> {
+) -> Result<ticket::GreyNote, Error> {
     let converted = {
         let _provider = print_ticket_provider();
         let dev_mode = ticket.to_dev_mode(device).map_err(spool_error)?;
@@ -1023,10 +1034,12 @@ fn verify_dev_mode(
     };
     let xml = std::str::from_utf8(converted.get_xml()).map_err(spool_error)?;
     ticket::verify_ticket(xml, Some(paper), landscape)?;
-    if ticket::verify_job_options(xml, job, pages, offers.unwrap_or_default()).is_err() {
-        ticket::verify_job_options(xml, job, pages, offers.unwrap_or_else(|| driver_offers(device)))?;
+    let rewrites = cfg!(feature = "pdf-rewrite");
+    if ticket::verify_job_options_for(xml, job, pages, offers.unwrap_or_default(), rewrites).is_err() {
+        ticket::verify_job_options_for(xml, job, pages, offers.unwrap_or_else(|| driver_offers(device)), rewrites)?;
     }
-    Ok(())
+    // The receipt's colour is the DEVMODE's, in both builds, not the ticket's before the conversion.
+    ticket::printed_note(xml, job, rewrites, offers.unwrap_or_else(|| driver_offers(device)))
 }
 
 /// Where a GDI route job stood when `error` ended it. A render error is counted as inside the

@@ -255,6 +255,14 @@ fn gray_option_in(root: roxmltree::Node<'_, '_>) -> bool {
         .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
 }
 
+/// Whether the ticket's PageOutputColor option names colour output (`psk:Color`).
+fn colour_option_in(root: roxmltree::Node<'_, '_>) -> bool {
+    root.children()
+        .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageOutputColor"))
+        .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
+        .is_some_and(|n| named(n, "Color"))
+}
+
 /// Read the driver's standard output mode without inferring it from rendered page colors.
 pub(crate) fn ticket_is_grey(xml: &str) -> Result<bool, Error> {
     Ok(gray_option_in(crate::xml::parse(xml).map_err(spool_error)?.root_element()))
@@ -262,18 +270,129 @@ pub(crate) fn ticket_is_grey(xml: &str) -> Result<bool, Error> {
 
 /// A checked grayscale request can rely on page content only when the caller supplied gray pages
 /// and the driver won't retain its grayscale setting. Report that case to the caller, since the
-/// driver still controls toner and accounting. Otherwise dropping a supported request is an error.
-pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<bool, Error> {
+/// driver still controls toner and accounting. Otherwise, with the `rewrites` (the `pdf-rewrite`
+/// feature), dropping a supported request is an error; without them the pages are not converted,
+/// so the job prints in the colour the driver kept and `false` says nothing was made grey.
+pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job, rewrites: bool) -> Result<bool, Error> {
     if !job.grayscale || offered(capabilities_xml).grey != Some(true) || ticket_is_grey(validated)? {
         return Ok(false);
     }
     if job.grey_pages {
         Ok(true)
-    } else {
+    } else if rewrites {
         Err(spool_error(
             "the printer's driver kept the colour chosen in its dialog over this job's grayscale; nothing was sent (choose grey in the printer's Properties, or turn grayscale off)",
         ))
+    } else {
+        Ok(false)
     }
+}
+
+/// What the driver's grayscale choice came to, for a job that asks for grayscale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GreyNote {
+    /// Nothing to say: the job does not ask for grayscale, or the driver prints grey.
+    Quiet,
+    /// The pages are grey already, and the driver kept its colour mode.
+    GreyPagesColorMode,
+    /// The pages stay in colour because this build does not convert them, and the driver kept
+    /// its colour mode too.
+    ColorPages,
+    /// The pages were grey already, and the driver's final colour mode cannot be read, so the
+    /// colour that prints is unknown. Nothing is claimed either way.
+    GreyPagesUnknown,
+    /// The driver's final colour mode cannot be read for a job whose pages this build does not
+    /// convert, so the colour that prints is unknown. Nothing is claimed either way.
+    ColorUnknown,
+}
+
+impl GreyNote {
+    /// The text that ends the receipt of the job for this note.
+    pub(crate) fn receipt(self) -> &'static str {
+        match self {
+            GreyNote::Quiet => "",
+            GreyNote::GreyPagesColorMode => crate::windows_route::COLOR_MODE_KEPT,
+            GreyNote::ColorPages => crate::windows_route::PAGES_IN_COLOR,
+            GreyNote::GreyPagesUnknown => crate::windows_route::GREY_PAGES_COLOR_UNKNOWN,
+            GreyNote::ColorUnknown => crate::windows_route::COLOR_UNKNOWN,
+        }
+    }
+}
+
+/// The receipt's note for a job, given the colour its final driver settings or ticket print:
+/// `grey` is `Some(true)` for monochrome, `Some(false)` for colour, and `None` when the driver does
+/// not name one. Only a grayscale request gets a note, and the note says what the driver's final
+/// output shows: a monochrome result is not noted, colour is noted as colour, and an unnamed colour
+/// is said to be unknown, never assumed to be grey or colour. `rewrites` says whether this build
+/// converts the pages (the `pdf-rewrite` feature). With the rewrites a colour result is refused
+/// before a receipt is made, so the colour notes here describe builds without them.
+pub(crate) fn grey_receipt(job: &Job, grey: Option<bool>, rewrites: bool) -> GreyNote {
+    match (job.grayscale, grey, job.grey_pages) {
+        (false, _, _) | (true, Some(true), _) => GreyNote::Quiet,
+        (true, Some(false), true) => GreyNote::GreyPagesColorMode,
+        (true, Some(false), false) if rewrites => GreyNote::GreyPagesColorMode,
+        (true, Some(false), false) => GreyNote::ColorPages,
+        (true, None, true) => GreyNote::GreyPagesUnknown,
+        (true, None, false) => GreyNote::ColorUnknown,
+    }
+}
+
+/// Whether the ticket's PageOutputColor option names monochrome (`Some(true)`) or colour
+/// (`Some(false)`); `None` when it names neither.
+pub(crate) fn colour_state(xml: &str) -> Result<Option<bool>, Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    let root = document.root_element();
+    Ok(if gray_option_in(root) {
+        Some(true)
+    } else if colour_option_in(root) {
+        Some(false)
+    } else {
+        None
+    })
+}
+
+/// The grayscale note of a driver's `validated` ticket for `job`. `rewrites` says whether this
+/// build converts the pages (the `pdf-rewrite` feature). Without it a job that asks for grayscale
+/// with pages in colour is printed in colour and noted, not refused: the driver's own monochrome
+/// request is all that is left.
+pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewrites: bool) -> Result<GreyNote, Error> {
+    let offered = offered(capabilities_xml);
+    if let Some(note) = unconverted_colour(validated, job, rewrites, offered)? {
+        return Ok(note);
+    }
+    if !verify_chosen_grey(validated, capabilities_xml, job, rewrites)? {
+        return Ok(GreyNote::Quiet);
+    }
+    // Grey pages the ticket does not name as monochrome: colour if it names colour, else unknown.
+    Ok(if colour_state(validated)? == Some(false) { GreyNote::GreyPagesColorMode } else { GreyNote::GreyPagesUnknown })
+}
+
+/// The note for a job whose colour pages this build does not convert: a grayscale job, without
+/// grey pages, whose driver ticket positively names colour output. Needs no chosen driver
+/// settings, so a job that has none gets the note too. `None` when the build converts the pages
+/// (`rewrites`), when the printer is monochrome-only (`offered.color == Some(false)`: its pages
+/// cannot be in colour), and when the final ticket names no colour: the receipt only claims the
+/// colour the driver's own output shows, never one it could only have assumed (an unknown offer,
+/// or a ticket without a colour option).
+pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool, offered: Offered) -> Result<Option<GreyNote>, Error> {
+    let monochrome_only = offered.color == Some(false);
+    let names_colour = colour_option_in(crate::xml::parse(validated).map_err(spool_error)?.root_element());
+    Ok((!rewrites && !monochrome_only && job.grayscale && !job.grey_pages && names_colour).then_some(GreyNote::ColorPages))
+}
+
+/// The receipt's note for the colour that actually prints, read from the driver's final ticket or
+/// DEVMODE `xml`, never from the job's request. A colour job whose output is monochrome is refused
+/// by [`verify_job_options_for`] before this is read, so the note only ever describes a job that
+/// printed the colour it asked for or was left in colour by a build without the rewrites.
+pub(crate) fn printed_note(xml: &str, job: &Job, rewrites: bool, offered: Offered) -> Result<GreyNote, Error> {
+    // A monochrome-only printer cannot print a grayscale request in colour, so its receipt says
+    // nothing. Pre-grey pages are not exempt: whatever colour the final ticket names is read and
+    // surfaced, even when the driver does not offer grey.
+    let monochrome_only = offered.color == Some(false);
+    if !job.grayscale || (monochrome_only && !job.grey_pages) {
+        return Ok(GreyNote::Quiet);
+    }
+    Ok(grey_receipt(job, colour_state(xml)?, rewrites))
 }
 
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
@@ -719,6 +838,13 @@ pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bo
 /// if both appear, both must match. The exception is an explicit one-sided request when the
 /// driver is known to have no duplex feature. Malformed XML and unretained options are errors.
 pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Offered) -> Result<(), Error> {
+    verify_job_options_for(xml, job, pages, offered, cfg!(feature = "pdf-rewrite"))
+}
+
+/// [`verify_job_options`] for a build that converts the pages when `rewrites` is set. Without
+/// the rewrites a driver that drops a grayscale request is not a refusal: the job prints in colour
+/// and [`unconverted_colour`] notes it.
+pub(crate) fn verify_job_options_for(xml: &str, job: &Job, pages: usize, offered: Offered, rewrites: bool) -> Result<(), Error> {
     let document = crate::xml::parse(xml).map_err(spool_error)?;
     let root = document.root_element();
     let option = |name: &str| {
@@ -751,7 +877,9 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
     // Pages the caller has already made grey print grey whatever the driver does with colour, so
     // grey on the driver is best-effort: a driver with no grey option (Microsoft Print to PDF), or
     // only a vendor's own (storytold/pdfcraft#5806), still prints.
-    if job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
+    // Without the `pdf-rewrite` feature the pages are not converted, so a driver that drops the
+    // request prints in colour, noted by `grey_note`, rather than refusing the job.
+    if rewrites && job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
         return Err(refused("grayscale"));
     }
     if job.output_color() == Some(OutputColor::Color) && !option("PageOutputColor").is_some_and(|n| named(n, "Color")) {

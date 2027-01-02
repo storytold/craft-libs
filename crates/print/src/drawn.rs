@@ -20,7 +20,7 @@
 use crate::sheets::{self, Fit, Repeat, SAME};
 use crate::submission::{Failure, Outcome};
 #[cfg(any(test, windows))]
-use crate::windows_route::{COLOR_MODE_KEPT, GdiStage, gdi_failure, unnumbered_page};
+use crate::windows_route::{GdiStage, gdi_failure, unnumbered_page};
 use crate::{Cancel, Error, Job, rgb};
 #[cfg(any(test, windows))]
 use crate::{Duplex, OutputColor, Scaling, dev_mode, submission::JobId, submission::Receipt};
@@ -162,9 +162,19 @@ fn draw(
             };
             rgb::Document::start_checked(&start, check)
         };
-        draw_on(&Queue(&printer), &printer, pdf, job, painter, cancel, start, &mut |sent, total| {
-            let _ = sender.send((sent, total));
-        })
+        draw_on(
+            &Queue(&printer),
+            &printer,
+            pdf,
+            job,
+            painter,
+            cancel,
+            start,
+            &mut |sent, total| {
+                let _ = sender.send((sent, total));
+            },
+            cfg!(feature = "pdf-rewrite"),
+        )
     })
 }
 
@@ -185,8 +195,9 @@ fn draw_on<P: Pages>(
     cancel: &Cancel,
     start: impl FnOnce(&Ready, Check<'_>) -> rgb::Result<P>,
     progress: &mut dyn FnMut(usize, usize),
+    rewrites: bool,
 ) -> Outcome {
-    let ready = prepare(pdf, job, printer, driver)?;
+    let ready = prepare(pdf, job, printer, driver, rewrites)?;
     painter.open(&ready.pdf)?;
     cancel.check_cancelled()?;
     // The driver completes the settings again when the job's page is made, and can change the color
@@ -194,7 +205,7 @@ fn draw_on<P: Pages>(
     let grey = std::cell::Cell::new(dev_mode::grey(&ready.settings));
     let check = |settings: &rgb::DevMode, page: &rgb::Page| {
         let refused = |message: &str| rgb::PrintError::Invalid(message.to_owned());
-        keeps(job, settings).map_err(refused)?;
+        keeps(job, settings, rewrites).map_err(refused)?;
         // A shrunk sheet was placed inside the margins.
         let (now, then) = (page.printable, ready.page.printable);
         let margins = job.scaling == Scaling::Exact || same_paper((now.0, now.1), (then.0, then.1)) && same_paper((now.2, now.3), (then.2, then.3));
@@ -210,9 +221,9 @@ fn draw_on<P: Pages>(
     };
     let document = start(&ready, &check).map_err(not_sent)?;
     let mut receipt = send(document, &ready, painter, progress)?;
-    if job.grayscale && grey.get() != Some(true) {
-        receipt.message.push_str(COLOR_MODE_KEPT);
-    }
+    // The note follows the colour the final DEVMODE prints, not the request: a monochrome result is
+    // not noted, and a colour or unnamed one is.
+    receipt.message.push_str(crate::ticket::grey_receipt(job, grey.get(), rewrites).receipt());
     Ok(receipt)
 }
 
@@ -245,7 +256,7 @@ fn copy_sides(job: &Job, settings: &rgb::DevMode, driver: &impl Driver) -> Resul
 /// Whether the driver's `settings` keep what `job` asks for: its sides and color, at full size.
 /// The error says what they do not keep.
 #[cfg(any(test, windows))]
-fn keeps(job: &Job, settings: &rgb::DevMode) -> Result<(), &'static str> {
+fn keeps(job: &Job, settings: &rgb::DevMode, rewrites: bool) -> Result<(), &'static str> {
     // A driver without two-sided printing leaves the setting out.
     let kept = match (job.duplex, dev_mode::declared_duplex(settings)) {
         (_, Err(_)) => false,
@@ -257,8 +268,10 @@ fn keeps(job: &Job, settings: &rgb::DevMode) -> Result<(), &'static str> {
         return Err("the printer's driver did not keep the job's two-sided setting; nothing was sent");
     }
     let grey = dev_mode::grey(settings);
+    // Without the `pdf-rewrite` feature the pages are not converted: a driver that keeps colour
+    // prints the job in colour, which the receipt reports, rather than refusing it.
     match job.output_color() {
-        Some(OutputColor::Monochrome) if !job.grey_pages && grey != Some(true) => {
+        Some(OutputColor::Monochrome) if rewrites && !job.grey_pages && grey != Some(true) => {
             Err("the printer's driver did not keep the job's grayscale setting; nothing was sent")
         }
         Some(OutputColor::Color) if grey != Some(false) => Err("the printer's driver did not keep the job's color setting; nothing was sent"),
@@ -328,7 +341,7 @@ struct Ready {
 
 /// Settles the job's settings with the driver of `printer` and fits the sheets to its paper.
 #[cfg(any(test, windows))]
-fn prepare(pdf: &[u8], job: &Job, printer: &str, driver: &impl Driver) -> Result<Ready, Failure> {
+fn prepare(pdf: &[u8], job: &Job, printer: &str, driver: &impl Driver, rewrites: bool) -> Result<Ready, Failure> {
     let refuse = |e: Error| Failure::not_submitted(e.to_string());
     let read = sheets::read(pdf).map_err(refuse)?;
     // As on the other routes: the painter need not know which annotations print.
@@ -348,7 +361,7 @@ fn prepare(pdf: &[u8], job: &Job, printer: &str, driver: &impl Driver) -> Result
     if let Some(color) = job.output_color() {
         settings = dev_mode::with_color(&settings, color);
     }
-    let (settings, page) = on_paper(&settings, first, job, driver)?;
+    let (settings, page) = on_paper(&settings, first, job, driver, rewrites)?;
     let two_sided = copy_sides(job, &settings, driver).map_err(Failure::not_submitted)?;
     let fit = match job.scaling {
         Scaling::Exact => Fit::Exact,
@@ -382,7 +395,13 @@ fn same_paper(a: (f64, f64), b: (f64, f64)) -> bool {
 /// `size`, and their page. Without one, shrink-to-fit takes the user's own paper, turned the job's
 /// way when the driver can, and an exact job is refused.
 #[cfg(any(test, windows))]
-fn on_paper(settings: &rgb::DevMode, size: (f64, f64), job: &Job, driver: &impl Driver) -> Result<(rgb::DevMode, rgb::Page), Failure> {
+fn on_paper(
+    settings: &rgb::DevMode,
+    size: (f64, f64),
+    job: &Job,
+    driver: &impl Driver,
+    rewrites: bool,
+) -> Result<(rgb::DevMode, rgb::Page), Failure> {
     let landscape = size.0 > size.1 + SAME;
     let shrink = job.scaling == Scaling::ShrinkToFit;
     let mut own = None;
@@ -407,7 +426,7 @@ fn on_paper(settings: &rgb::DevMode, size: (f64, f64), job: &Job, driver: &impl 
                 if !same && !users {
                     continue;
                 }
-                if let Err(message) = keeps(job, &merged) {
+                if let Err(message) = keeps(job, &merged, rewrites) {
                     dropped = dropped.or(Some(message));
                 } else if same {
                     return Ok((merged, page));

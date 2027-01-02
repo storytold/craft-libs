@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: the Windows PDF rewrites are opt-in (`pdf-rewrite`)
+
+- The Windows PDF path's rewrites (the grayscale spool copy, the print-only renaming of embedded fonts and the image
+  tiles) now need the new `pdf-rewrite` feature of `craft-print`, which is off by default. It pulls in `craft-pdf`
+  (`content`) and `craft-jpeg` only for consumers that enable it, so they stay out of every other graph.
+- A Windows app that depends on `craft-print` directly and wants the rewrites adds `features = ["pdf-rewrite"]` to
+  its `craft-print` dependency. The `craft` facade's `print` feature enables it, so facade consumers see no change;
+  the facade also gets `print-pdf-rewrite`.
+- Without the feature a Windows job prints the PDF as it is. The driver's grayscale request still applies, the job is
+  not refused, and the receipt says the pages stayed in colour when the driver kept colour mode.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

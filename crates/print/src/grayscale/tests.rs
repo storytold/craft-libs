@@ -153,3 +153,14 @@ fn bypasses_color_and_caller_prepared_jobs_and_borrows_already_gray_pages() {
     assert!(matches!(bytes, Cow::Borrowed(_)));
     assert!(prepared.grey_pages);
 }
+
+/// Empty and malformed input is printed as it is: no panic, and the bytes and the job come back unchanged.
+#[trial]
+fn empty_and_malformed_input_is_printed_as_it_is() {
+    let job = Job { grayscale: true, ..Job::default() };
+    for bytes in [&b""[..], &b"not a pdf"[..], &b"%PDF-1.4\n%garbage"[..]] {
+        let (pdf, out_job) = prepare(bytes, &job, 1);
+        assert!(matches!(pdf, Cow::Borrowed(b) if b == bytes));
+        assert!(matches!(out_job, Cow::Borrowed(_)));
+    }
+}

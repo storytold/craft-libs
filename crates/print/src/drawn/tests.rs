@@ -3,6 +3,7 @@
 use super::*;
 use crate::DriverSettings;
 use crate::submission::NativeStatus;
+use crate::windows_route::{COLOR_MODE_KEPT, COLOR_UNKNOWN, GREY_PAGES_COLOR_UNKNOWN, PAGES_IN_COLOR};
 use craft_ui::testing::trial;
 
 const LETTER: (f64, f64) = (612.0, 792.0);
@@ -147,7 +148,7 @@ impl Driver for Engraver {
 }
 
 fn ready(sheets: &[(f64, f64)], job: &Job, driver: &Engraver) -> Result<Ready, Failure> {
-    prepare(&pdf(sheets), job, "Engraver", driver)
+    prepare(&pdf(sheets), job, "Engraver", driver, true)
 }
 
 fn refusal(result: Result<Ready, Failure>) -> String {
@@ -210,7 +211,7 @@ fn every_paper_of_the_sheets_size_is_tried_before_the_job_is_refused() {
 #[trial]
 fn annotations_that_print_differently_than_they_show_are_refused() {
     let hidden = pdf_with(&[LETTER], "/Annots [<< /Type /Annot /F 2 >>]");
-    let message = refusal(prepare(&hidden, &Job::default(), "Engraver", &ENGRAVER));
+    let message = refusal(prepare(&hidden, &Job::default(), "Engraver", &ENGRAVER, true));
     assert!(message.contains("annotation"), "{message}");
 }
 
@@ -221,7 +222,7 @@ fn shrink_to_fit_puts_a_larger_sheet_on_the_users_paper() {
     let ready = ready(&[(3000.0, 2000.0)], &job, &fixed).unwrap();
     let read = sheets::read(&ready.pdf).unwrap();
     assert_eq!(read.sheets[0].size(), (1728.0, 864.0));
-    let message = refusal(prepare(&pdf(&[(3000.0, 2000.0)]), &job, "Engraver", &Engraver { margin: 432.0, ..fixed }));
+    let message = refusal(prepare(&pdf(&[(3000.0, 2000.0)]), &job, "Engraver", &Engraver { margin: 432.0, ..fixed }, true));
     assert!(message.contains("no room"), "{message}");
 }
 
@@ -426,7 +427,7 @@ fn copies_are_refused_when_the_driver_joins_them_in_its_last_settings() {
             check(&settings, &ENGRAVER.page(&settings)?).map(|()| document)
         };
         let job = Job { copies, ..Job::default() };
-        let outcome = draw_on(&ENGRAVER, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {});
+        let outcome = draw_on(&ENGRAVER, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {}, true);
         (outcome.map(|receipt| receipt.job_id), log.pages.len())
     };
     let refused = |message: &str| (Err(not_sent(rgb::PrintError::Invalid(message.to_owned()))), 0);
@@ -492,7 +493,7 @@ fn a_job_starts_only_with_the_settings_the_driver_accepted() {
             let settings = last(&ready.settings);
             check(&settings, &ENGRAVER.page(&settings)?).map(|()| document)
         };
-        let outcome = draw_on(&ENGRAVER, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(painter), cancel, start, &mut |_, _| {});
+        let outcome = draw_on(&ENGRAVER, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(painter), cancel, start, &mut |_, _| {}, true);
         (outcome, log.pages.len())
     };
     let same = |settings: &rgb::DevMode| settings.clone();
@@ -533,7 +534,7 @@ fn a_job_starts_only_with_the_settings_the_driver_accepted() {
             check(&settings, &Engraver { margin, ..ENGRAVER }.page(&settings)?)?;
             panic!("the job started");
         };
-        draw_on(&two_sided, "Engraver", &pdf(&[LETTER]), job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {})
+        draw_on(&two_sided, "Engraver", &pdf(&[LETTER]), job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {}, true)
     };
     refused(changed(&Job { copies: 2, ..Job::default() }, &simplex, ENGRAVER.margin), 0, "paper, margins or sides");
     refused(changed(&Job { scaling: Scaling::ShrinkToFit, ..Job::default() }, &same, 50.0), 0, "paper, margins or sides");
@@ -546,16 +547,63 @@ fn grey_pages_in_a_drivers_color_mode_say_so_in_the_receipt() {
         let mut log = Log::default();
         let document = Job7 { log: &mut log, fails_at: None, end_error: None };
         let driver = Engraver { forced: Some((0x800, 92, mode)), ..ENGRAVER };
-        let outcome = draw_on(&driver, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), |_, _| Ok(document), &mut |_, _| {});
+        let outcome =
+            draw_on(&driver, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), |_, _| Ok(document), &mut |_, _| {}, true);
         assert_eq!(outcome.unwrap().message.ends_with(COLOR_MODE_KEPT), noted);
     }
 }
 
 #[trial]
-fn the_receipt_names_the_color_mode_the_job_started_with() {
-    let job = Job { grayscale: true, grey_pages: true, ..Job::default() };
-    // `dmColor` as the driver accepted it and as it completed it last, `None` when it left it out.
-    for (accepted, last, noted) in [(1, Some(2), true), (2, Some(1), false), (1, None, true), (1, Some(1), false), (2, Some(2), true)] {
+fn a_dropped_grayscale_request_is_refused_only_with_the_rewrites() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let colour = settings(0x800, &[(92, 2)]);
+    let mono = settings(0x800, &[(92, 1)]);
+    // Without the `pdf-rewrite` feature the colour the driver keeps prints and the receipt says so.
+    assert_eq!(keeps(&gray, &colour, false), Ok(()), "no rewrites: the job is not refused for its colour");
+    assert!(keeps(&gray, &colour, true).is_err(), "with the rewrites a colour that stays is refused");
+    assert_eq!(keeps(&gray, &mono, true), Ok(()), "a driver that keeps grey");
+    // Grey pages are grey already, and a job with no grey request is not refused for colour either.
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    assert_eq!(keeps(&grey_pages, &colour, true), Ok(()), "grey pages");
+    assert_eq!(keeps(&Job::default(), &colour, true), Ok(()), "no grey request");
+}
+
+#[trial]
+fn the_receipt_follows_the_colour_the_driver_printed() {
+    // The receipt's note is read from the DEVMODE the driver finally printed with, not the request.
+    // `accepted` is dmColor as the driver accepted it, `last` as it completed it (`None` when it left
+    // dmColor out). A refused row starts nothing. Each row runs with the `pdf-rewrite` feature on
+    // and off (`rewrites`), whatever this build compiles, so both builds' receipts are tested.
+    let gray = Job { grayscale: true, ..Job::default() };
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    let mut colour = Job::default();
+    colour.set_output_color(Some(OutputColor::Color));
+    let cases: [(bool, &Job, i16, Option<i16>, Option<&str>); 22] = [
+        (true, &grey_pages, 1, Some(2), Some(COLOR_MODE_KEPT)),
+        (true, &grey_pages, 2, Some(1), Some("")),
+        (true, &grey_pages, 1, None, Some(GREY_PAGES_COLOR_UNKNOWN)),
+        (true, &grey_pages, 1, Some(1), Some("")),
+        (true, &grey_pages, 2, Some(2), Some(COLOR_MODE_KEPT)),
+        (true, &gray, 1, Some(1), Some("")),
+        (true, &gray, 1, Some(2), None),
+        (true, &gray, 1, None, None),
+        (true, &colour, 2, Some(2), Some("")),
+        (true, &colour, 2, Some(1), None),
+        (true, &colour, 2, None, None),
+        (false, &grey_pages, 1, Some(2), Some(COLOR_MODE_KEPT)),
+        (false, &grey_pages, 2, Some(1), Some("")),
+        (false, &grey_pages, 1, None, Some(GREY_PAGES_COLOR_UNKNOWN)),
+        (false, &grey_pages, 1, Some(1), Some("")),
+        (false, &grey_pages, 2, Some(2), Some(COLOR_MODE_KEPT)),
+        (false, &gray, 1, Some(1), Some("")),
+        (false, &gray, 1, Some(2), Some(PAGES_IN_COLOR)),
+        (false, &gray, 1, None, Some(COLOR_UNKNOWN)),
+        (false, &colour, 2, Some(2), Some("")),
+        (false, &colour, 2, Some(1), None),
+        (false, &colour, 2, None, None),
+    ];
+    let notes = [COLOR_MODE_KEPT, GREY_PAGES_COLOR_UNKNOWN, COLOR_UNKNOWN, PAGES_IN_COLOR];
+    for (rewrites, job, accepted, last, expected) in cases {
         let mut log = Log::default();
         let document = Job7 { log: &mut log, fails_at: None, end_error: None };
         let driver = Engraver { forced: Some((0x800, 92, accepted)), ..ENGRAVER };
@@ -568,8 +616,18 @@ fn the_receipt_names_the_color_mode_the_job_started_with() {
             let settings = rgb::DevMode::from_bytes(bytes)?;
             check(&settings, &ENGRAVER.page(&settings)?).map(|()| document)
         };
-        let outcome = draw_on(&driver, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {});
-        assert_eq!(outcome.unwrap().message.ends_with(COLOR_MODE_KEPT), noted, "{accepted} then {last:?}");
+        let outcome = draw_on(&driver, "Engraver", &pdf(&[LETTER]), job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {}, rewrites);
+        let case = format!("rewrites {rewrites}, {accepted} then {last:?}");
+        match expected {
+            Some(note) => {
+                let message = outcome.unwrap_or_else(|e| panic!("{case}: refused: {e}")).message;
+                assert!(message.ends_with(note), "{case}: {message}");
+                if note.is_empty() {
+                    assert!(!notes.iter().any(|n| message.ends_with(n)), "{case}: no note expected: {message}");
+                }
+            }
+            None => assert!(outcome.is_err(), "{case}: the driver's colour is refused, not noted"),
+        }
     }
 }
 

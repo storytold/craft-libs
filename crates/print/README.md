@@ -130,6 +130,11 @@ captured output.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
+The PDF rewrites of the Windows path (the grayscale spool copy, the font renaming and the image tiling below) need
+the `pdf-rewrite` feature, which is off by default. Without it a Windows PDF job prints the PDF as it is: the driver's
+grayscale request still applies, the job is not refused, and the receipt says so when the driver's output names colour, or says the colour is unknown when its output names neither.
+Direct `craft-print` consumers enable `pdf-rewrite` to keep the rewrites; the `craft` facade's `print` feature does.
+
 Windows PDF jobs briefly use a file in a private temporary folder (random name, this user's only),
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal
@@ -146,7 +151,9 @@ downsampling threshold before renaming embedded fonts. It keeps the original sam
 and dimensions. Unsupported codecs, incompatible masks, resource-dependent colour spaces,
 and jobs beyond the preparation limits keep their original images.
 
-For grayscale jobs, Windows can use a grayscale PDF spool copy prepared by craft-print.
+With the `pdf-rewrite` feature, a grayscale job on Windows can use a grayscale PDF spool copy
+prepared by craft-print. Without it there is no copy: the PDF prints as it is, and only the
+driver's monochrome request applies, so colour may remain; the receipt says so when the driver's output names colour, and says the colour is unknown when it names neither.
 The conversion covers device RGB and CMYK drawing operators, nested forms, and plain
 8-bit device RGB images in uncompressed or Flate streams. The job still requests grayscale
 from the driver. If a sheet uses paint the conversion cannot verify, such as a custom colour
@@ -245,9 +252,10 @@ Native Windows PDF submission checks the driver's validated copy count and expli
 simplex/duplex and grayscale requests before sending. Collation must be retained when both
 the page count and copy count exceed one. A driver that offers one of these options and drops
 or changes it is refused; select supported options or flatten grayscale into the print-ready
-page content. A queue with no duplex feature accepts simplex. A queue with no colour feature
-accepts grayscale. When the driver exposes no collation control for several pages, prints fewer
-copies than the job asks for, or drops the copy count, craft-print sets the ticket to one copy
+page content. A dropped grayscale request is refused only with the `pdf-rewrite` feature; without
+it the job prints in the colour the driver keeps, and the receipt says so. A queue with no duplex
+feature accepts simplex. A queue with no colour feature accepts grayscale. When the driver exposes
+no collation control for several pages, prints fewer copies than the job asks for, or drops the copy count, craft-print sets the ticket to one copy
 and arranges the copies itself. Collated copies repeat the document. Uncollated copies
 repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
 blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
@@ -280,8 +288,10 @@ are its pages per sheet, binding (booklets included) and poster features. Its tw
 is removed when `duplex` is `Some`, and its color when grayscale is on. A grayscale job's dialog
 opens on grey (the grey option the driver lists, and a monochrome DEVMODE), and its settings
 are converted with their public color (`dmColor`) set to monochrome, so a vendor's own color
-mode kept in them cannot print the job in color; a driver that offers grey and still returns the
-job's ticket in color is refused, even when the pages were already made grey (`grey_pages`).
+mode kept in them cannot print the job in color; with the `pdf-rewrite` feature a driver that offers
+grey and still returns the job's ticket in color is refused, unless the pages were already made
+grey (`grey_pages`). Without the feature the job prints in the colour the driver keeps, and the
+receipt says so.
 The dialog does not open on the job's two-sided choice, so when the job later leaves that choice
 open, the dialog's settings decide it; grey kept in the dialog does the same once grayscale is
 off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings

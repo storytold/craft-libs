@@ -5132,6 +5132,7 @@ dependencies = [
  "craft-jpeg",
  "craft-pdf 0.1.0",
  "craft-plist",
+ "craft-print",
  "craft-testkit",
  "craft-theme",
  "craft-ui",
