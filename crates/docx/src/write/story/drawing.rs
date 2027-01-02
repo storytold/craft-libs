@@ -1,7 +1,7 @@
 use super::object::ink_name;
 use super::{
-    AltText, Anchor, Fill, Float, GradientFlip, GradientKind, InlineObject, PartRels, PathShape, Rgb, ShapeEffects, ShapeKind, W, Wrap, Writer, emu,
-    n, rt,
+    AltText, Anchor, Fill, Float, GradientFlip, GradientKind, InlineObject, MAX_DEPTH, PartRels, PathShape, Rgb, ShapeEffects, ShapeKind, W, Wrap,
+    Writer, emu, n, rt,
 };
 
 pub(super) struct DrawingInfo<'a> {
@@ -93,6 +93,8 @@ impl Writer<'_> {
         depth: usize,
     ) -> Option<std::ops::Range<usize>> {
         let InlineObject::Shape { kind, w: sw, h: sh, fill, stroke, stroke_width, story, effects, float, freeform, extra } = o else { return None };
+        // Taken first, so it never carries over to another shape (or one inside this box).
+        let box_del = self.box_del.take();
         let geom = freeform.as_deref().filter(|_| *kind == ShapeKind::Freeform);
         w.open("wps:wsp", &[]);
         if let Some(id) = member.id {
@@ -221,7 +223,10 @@ impl Writer<'_> {
             let start = w.s.len();
             w.open("w:txbxContent", &[]);
             if self.written_boxes.insert(id) {
-                let blocks = part.blocks.clone();
+                let blocks = match box_del {
+                    Some(del) => deleted_blocks(&part.blocks, del, 0),
+                    None => part.blocks.clone(),
+                };
                 self.blocks(w, &blocks, rels, false, depth + 1);
             } else {
                 w.empty("w:p", &[]);
@@ -266,12 +271,12 @@ impl Writer<'_> {
 
     /// A `w:drawing` holding `graphic` (an `a:graphic`) in a frame of the object's size and place.
     pub(super) fn graphic_frame(&mut self, w: &mut W, info: DrawingInfo<'_>, graphic: &crate::xml::El) {
-        let inline = info.float.wrap == Wrap::Inline;
+        let float = info.float;
         w.open("w:drawing", &[]);
         self.drawing_open(w, info);
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.raw(&graphic.to_xml());
-        w.close(if inline { "wp:inline" } else { "wp:anchor" });
+        close_frame(w, float);
         w.close("w:drawing");
     }
 
@@ -371,6 +376,78 @@ impl Writer<'_> {
         }
         nv_props(w, "wp:docPr", (docpr, name), alt, &float.alt, float.hidden, link);
     }
+}
+
+/// Close a drawing's frame (`wp:inline` or `wp:anchor`), an anchored one after its relative size
+/// (`wp14:sizeRelH`, `wp14:sizeRelV`), which follows its graphic.
+pub(super) fn close_frame(w: &mut W, float: &Float) {
+    if float.wrap == Wrap::Inline {
+        w.close("wp:inline");
+        return;
+    }
+    for (tag, share, rel) in [("wp14:sizeRelH", "wp14:pctWidth", float.rel_w), ("wp14:sizeRelV", "wp14:pctHeight", float.rel_h)] {
+        if let Some(rel) = rel {
+            w.open(tag, &[("relativeFrom", rel.from.ooxml())]);
+            w.leaf(share, &[], &rel.pct.to_string());
+            w.close(tag);
+        }
+    }
+    w.close("wp:anchor");
+}
+
+/// The blocks of a text box whose shape is deleted, with every run deleted by `del`: the box goes
+/// with its anchor, so its text is written in `w:del` / `w:delText`, where readers
+/// look for deleted text. Runs already deleted keep their own revision (a move source stays `w:moveFrom` / `w:t`).
+fn deleted_blocks(blocks: &[std::sync::Arc<craft_wordmodel::Block>], del: u32, depth: usize) -> craft_wordmodel::Blocks {
+    // Cells can hold the same Arc<Block> (a shared child table at every level would
+    // otherwise be re-transformed once per referencing cell, exponentially up to the
+    // depth cap): memoize by Arc identity and depth for this one call, so each shared
+    // block transforms once per depth and the output keeps the shared references.
+    let mut memo = std::collections::HashMap::new();
+    deleted_blocks_memo(blocks, del, depth, &mut memo)
+}
+
+fn deleted_blocks_memo(
+    blocks: &[std::sync::Arc<craft_wordmodel::Block>],
+    del: u32,
+    depth: usize,
+    memo: &mut std::collections::HashMap<(usize, usize), std::sync::Arc<craft_wordmodel::Block>>,
+) -> craft_wordmodel::Blocks {
+    use craft_wordmodel::Block;
+    blocks
+        .iter()
+        .map(|b| {
+            let key = (std::sync::Arc::as_ptr(b) as usize, depth);
+            if let Some(hit) = memo.get(&key) {
+                return hit.clone();
+            }
+            let out = match &**b {
+                Block::Para(p) => {
+                    let mut p = p.clone();
+                    let len = p.len();
+                    let _ = p.format(0, len, &|c| {
+                        if c.del.is_none() {
+                            c.del = Some(del);
+                        }
+                    });
+                    if p.mark.del.is_none() {
+                        p.mark.del = Some(del);
+                    }
+                    std::sync::Arc::new(Block::Para(p))
+                }
+                Block::Table(t) if depth < MAX_DEPTH => {
+                    let mut t = t.clone();
+                    for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                        c.blocks = deleted_blocks_memo(&c.blocks, del, depth + 1, memo);
+                    }
+                    std::sync::Arc::new(Block::Table(t))
+                }
+                Block::Table(_) => b.clone(),
+            };
+            memo.insert(key, out.clone());
+            out
+        })
+        .collect()
 }
 
 /// A shape's `cNvPr`/`docPr` name: ink is "Ink <pen> <id>" (and "#<order>" when its drawing
@@ -648,5 +725,66 @@ pub(super) fn write_fill(w: &mut W, f: Option<&Fill>) {
             }
             w.close("a:gradFill");
         }
+    }
+}
+
+#[cfg(test)]
+mod deleted_blocks_tests {
+    use super::deleted_blocks;
+    use craft_wordmodel::{Block, Paragraph, Table, para_block};
+    use std::sync::Arc;
+
+    #[test]
+    fn shared_blocks_are_transformed_once_and_stay_shared() {
+        // Two cells holding the SAME inner table Arc: the transformed output must hold
+        // one shared Arc for both (transformed once), with the leaf text marked deleted.
+        let leaf = para_block(Paragraph::with_text("leaf", Default::default()));
+        let mut inner = Table::new(1, 1, 50.0);
+        inner.rows[0].cells[0].blocks = vec![leaf];
+        let inner = Arc::new(Block::Table(inner));
+        let mut outer = Table::new(1, 2, 100.0);
+        outer.rows[0].cells[0].blocks = vec![inner.clone()];
+        outer.rows[0].cells[1].blocks = vec![inner];
+        let out = deleted_blocks(&[Arc::new(Block::Table(outer))], 7, 0);
+        let outer = out[0].as_table().unwrap();
+        let a = &outer.rows[0].cells[0].blocks[0];
+        let b = &outer.rows[0].cells[1].blocks[0];
+        assert!(Arc::ptr_eq(a, b), "shared inner table was transformed more than once");
+        let inner = a.as_table().unwrap();
+        let para = inner.rows[0].cells[0].blocks[0].as_para().unwrap();
+        assert_eq!(para.props_at(0).del, Some(7));
+    }
+
+    #[test]
+    fn paragraph_marks_are_marked_deleted_with_their_runs() {
+        // The mark is part of the paragraph: a deleted box deletes the marks too (an empty
+        // paragraph has nothing else to delete). A mark already carrying its own revision
+        // keeps it, like a run that is already deleted.
+        let plain = para_block(Paragraph::with_text("leaf", Default::default()));
+        let empty = para_block(Paragraph::with_text("", Default::default()));
+        let mut own = Paragraph::with_text("own", Default::default());
+        own.mark.del = Some(3);
+        let own = para_block(own);
+        let out = deleted_blocks(&[plain, empty, own], 7, 0);
+        assert_eq!(out[0].as_para().unwrap().mark.del, Some(7));
+        assert_eq!(out[1].as_para().unwrap().mark.del, Some(7));
+        assert_eq!(out[2].as_para().unwrap().mark.del, Some(3));
+    }
+
+    #[test]
+    fn tables_nested_as_deep_as_the_writer_goes_are_marked_deleted() {
+        // Nest the leaf paragraph in as many tables as the writer writes (the reader keeps 24).
+        let mut block = para_block(Paragraph::with_text("leaf", Default::default()));
+        for _ in 0..super::MAX_DEPTH {
+            let mut t = Table::new(1, 1, 50.0);
+            t.rows[0].cells[0].blocks = vec![block];
+            block = Arc::new(Block::Table(t));
+        }
+        let out = deleted_blocks(&[block], 7, 0);
+        let mut cur = &out[0];
+        while let Some(t) = cur.as_table() {
+            cur = &t.rows[0].cells[0].blocks[0];
+        }
+        assert_eq!(cur.as_para().unwrap().props_at(0).del, Some(7));
     }
 }

@@ -19,8 +19,10 @@ pub(crate) mod stories;
 /// The style of a dock root: the docking sizes of its drop bands, columns, groups and floating windows. Colours,
 /// surfaces and shapes belong to the parts the pattern assembles.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(closed = "the columns, groups and windows of the dock each read the same sizes from the tokens; a `TokenAdjust` changes them all")]
 #[non_exhaustive]
 pub struct DockRootStyle {
+    /// Unused: the root fills its room.
     #[style(metrics)]
     metrics: Metrics,
     /// The docking sizes: bands, zones, least extents and the float window.
@@ -79,7 +81,7 @@ impl<'a, T: 'static> DockRoot<'a, T> {
     pub fn new(take_drop: impl for<'b, 'c> FnMut(&'b mut Cx<'c, DockRoot<'a, T>>) -> Option<T> + 'a) -> Self {
         DockRoot {
             common: Common::new(),
-            props: ContainerProps::new().mount(Mount::Pane(ShellPane::new("dock-root"))).sizing(Sizing::Fill).pad(Pad::None),
+            props: ContainerProps::new().mount(Mount::Pane(ShellPane::new("dock-root"))).sizing(Sizing::Fill).pad(Pad::None).fixed_extent(),
             take_drop: Box::new(take_drop),
             dropped: None,
             shows: None,

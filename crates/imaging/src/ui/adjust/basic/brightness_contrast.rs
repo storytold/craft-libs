@@ -1,8 +1,10 @@
 //! Brightness/Contrast: its value and editor.
 
+use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, EditResponse, Pattern, Props as _, Remember as _, Show as _};
+use craft_ui::contract::{Bind, EditResponse, Pattern, Props as _, Remember as _, Show as _, clicked};
 use craft_ui::runtime::env::Label;
+use craft_ui::value_drag::SliderScale;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
@@ -18,6 +20,17 @@ const UNCLIPPED_BRIGHTNESS_MIN: f64 = -100.0;
 /// Contrast's lowest value, and with Use Legacy.
 const CONTRAST_MIN: f64 = -50.0;
 const LEGACY_CONTRAST_MIN: f64 = -100.0;
+
+/// Position a zero-neutral adjustment track with its neutral at the midpoint while keeping model values unchanged.
+fn neutral_center_position(value: f64, min: f64, max: f64) -> f64 {
+    if value <= 0.0 { 0.5 * (value - min) / -min } else { 0.5 + 0.5 * value / max }
+}
+/// Inverse of [`neutral_center_position`].
+fn neutral_center_value_at(position: f64, min: f64, max: f64) -> f64 {
+    if position <= 0.5 { min + position * 2.0 * -min } else { (position - 0.5) * 2.0 * max }
+}
+
+const CENTER_NEUTRAL_SCALE: SliderScale = SliderScale::custom(neutral_center_position, neutral_center_value_at);
 
 /// A Brightness/Contrast value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -64,12 +77,13 @@ pub struct BrightnessContrastEditor<'a> {
     value: Bind<'a, BrightnessContrast>,
     context: AdjustContext,
     clip_to_sdr: bool,
+    center_contrast_neutral: bool,
 }
 
 impl<'a> BrightnessContrastEditor<'a> {
     /// The editor named `label` of `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, BrightnessContrast>) -> Self {
-        Self { label: label.into(), value, context: AdjustContext::dialog(true), clip_to_sdr: false }
+        Self { label: label.into(), value, context: AdjustContext::dialog(true), clip_to_sdr: false, center_contrast_neutral: false }
     }
 
     /// Dialog or Properties panel; a dialog by default.
@@ -84,11 +98,31 @@ impl<'a> BrightnessContrastEditor<'a> {
         self
     }
 
+    /// Centers zero on the Contrast slider track without changing its displayed or stored values.
+    ///
+    /// Off by default so existing adjustment editors keep their current track mapping. Use this where the host's
+    /// contrast control should give equal track space to decreases and increases.
+    pub fn center_contrast_neutral(mut self) -> Self {
+        self.center_contrast_neutral = true;
+        self
+    }
+
     /// Shows the editor and returns this pass's edit of the `BrightnessContrast`.
     pub fn show(self, ui: &mut Ui) -> EditResponse<BrightnessContrast> {
-        let BrightnessContrastEditor { label, mut value, context, clip_to_sdr } = self;
+        self.show_editor(ui, false).0
+    }
+
+    /// Shows the editor with an Auto button and returns its edit and whether Auto was pressed.
+    /// The host computes the image-dependent values. Auto is disabled while Clip to SDR is off.
+    pub fn show_with_auto(self, ui: &mut Ui) -> (EditResponse<BrightnessContrast>, bool) {
+        self.show_editor(ui, true)
+    }
+
+    fn show_editor(self, ui: &mut Ui, offer_auto: bool) -> (EditResponse<BrightnessContrast>, bool) {
+        let BrightnessContrastEditor { label, mut value, context, clip_to_sdr, center_contrast_neutral } = self;
         let words = words(ui);
         let mut edit = None;
+        let mut auto = false;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             // Clip to SDR starts on each time the editor is shown anew, though its memory outlives a
@@ -103,7 +137,12 @@ impl<'a> BrightnessContrastEditor<'a> {
             let contrast = AdjustField::new("contrast", words.contrast.clone(), lowest..=100.0, 0.0).unreadable_as(0.0);
             let mut run = Run::start(&mut value, context, now, cx.memory::<BrightnessMemory>().began);
             run.slider_row(ui, cx, &brightness, now.brightness, |now, x| BrightnessContrast { brightness: x, ..*now });
-            run.slider_row(ui, cx, &contrast, now.contrast, |now, x| BrightnessContrast { contrast: x, ..*now });
+            let set_contrast = |now: &BrightnessContrast, x| BrightnessContrast { contrast: x, ..*now };
+            if center_contrast_neutral {
+                run.slider_row_scaled(ui, cx, &contrast, now.contrast, CENTER_NEUTRAL_SCALE, set_contrast);
+            } else {
+                run.slider_row(ui, cx, &contrast, now.contrast, set_contrast);
+            }
             let legacy = Checkbox::new(Bind::given(now.legacy)).label(words.use_legacy.clone()).show(ui);
             // Turning Use Legacy on or off puts a value outside the new range back in it in the same `Set`.
             run.push(cx, legacy, |now, legacy| BrightnessContrast {
@@ -124,9 +163,13 @@ impl<'a> BrightnessContrastEditor<'a> {
                     }
                 }
             }
+            if offer_auto {
+                let available = !clip_to_sdr || !cx.memory::<BrightnessMemory>().unclipped;
+                auto = clicked(&Button::new(words.auto.clone()).enabled(available).id_salt("auto").show(ui));
+            }
             cx.memory::<BrightnessMemory>().began = run.began();
             edit = Some(run.finish());
         });
-        lifted(edit, shown.output)
+        (lifted(edit, shown.output), auto)
     }
 }

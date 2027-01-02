@@ -248,6 +248,9 @@ impl Body<'_> {
         self.note = n.outer.take().map(|o| *o);
         self.tables.truncate(n.tables);
         self.cells.truncate(n.cells);
+        self.cell_repeat.truncate(n.cells);
+        self.cell_styled.truncate(n.cells);
+        self.cell_behind.truncate(n.cells);
         self.formulas.truncate(n.cells);
         self.cell_tops.truncate(n.cells);
         self.lists_saved.truncate(n.lists_saved);
@@ -367,14 +370,15 @@ impl Body<'_> {
 mod tests {
     use crate::text::{Body, Pages, Styles, events};
 
-    /// The cell stacks after reading `xml`: (cells, formulas, cell tops).
-    fn stacks_after(xml: &str) -> (usize, usize, usize) {
+    /// The cell stacks after reading `xml`: cells, repeats, styles, backgrounds, formulas and
+    /// cell tops.
+    fn stacks_after(xml: &str) -> (usize, usize, usize, usize, usize, usize) {
         let (styles, pages) = (Styles::default(), Pages::default());
         let mut none = |_: &str| None;
         let mut b = Body::new(&styles, &pages, &mut none);
         b.in_text = true;
         events(xml.as_bytes(), |ev| b.feed(ev));
-        (b.cells.len(), b.formulas.len(), b.cell_tops.len())
+        (b.cells.len(), b.cell_repeat.len(), b.cell_styled.len(), b.cell_behind.len(), b.formulas.len(), b.cell_tops.len())
     }
 
     /// A formula cell a note or a deletion leaves open (malformed) goes with it: nothing of it is
@@ -386,10 +390,10 @@ mod tests {
         let in_note = format!(
             "<office:text><table:table><table:table-row><table:table-cell><text:p>a<text:note text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body>{open_cell}</text:note-body></text:note></text:p></table:table-cell></table:table-row></table:table></office:text>"
         );
-        assert_eq!(stacks_after(&in_note), (0, 0, 0));
+        assert_eq!(stacks_after(&in_note), (0, 0, 0, 0, 0, 0));
         let in_deletion = format!(
             "<office:text><text:tracked-changes><text:changed-region text:id=\"c1\"><text:deletion><office:change-info><dc:creator>A</dc:creator></office:change-info>{open_cell}</text:deletion></text:changed-region></text:tracked-changes><text:p>b</text:p></office:text>"
         );
-        assert_eq!(stacks_after(&in_deletion), (0, 0, 0));
+        assert_eq!(stacks_after(&in_deletion), (0, 0, 0, 0, 0, 0));
     }
 }

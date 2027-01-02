@@ -155,6 +155,7 @@ impl<'a> Identify<'a> {
         for target in [0.0, 1.0] {
             let mut previous = start.l;
             let mut l = start.l;
+            #[expect(clippy::while_float, reason = "each turn moves a lightness, 0 to 1, by SCAN and ends on `target` itself")]
             while l != target {
                 l = if target > l { (l + SCAN).min(target) } else { (l - SCAN).max(target) };
                 let s = score(l);

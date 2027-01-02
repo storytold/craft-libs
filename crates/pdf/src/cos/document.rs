@@ -13,12 +13,14 @@ use crate::cos::CosError;
 use crate::cos::object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream};
 use crate::cos::parser::{EndstreamIndex, Lexer, is_whitespace, parse_indirect, parse_indirect_shared};
 
+mod limits;
 mod objects;
 mod open;
 mod reader;
 mod state;
 mod xref;
 
+pub use limits::OpenLimits;
 pub use objects::DECODE_PARMS_KEYS;
 pub(crate) use objects::Held;
 #[cfg(test)]
@@ -51,6 +53,8 @@ pub struct Document {
     repair_log: Arc<Vec<String>>,
     /// See [`Self::rebuilt_unlinked_update`].
     unlinked_update: bool,
+    /// See [`Self::rebuilt_at_limit`].
+    rebuilt_at_limit: bool,
     /// See [`Self::rebuilt_with_unsettled_generations`].
     unsettled_generations: bool,
     /// What loading each file object gave, a failure as well: a damaged object is otherwise
@@ -64,7 +68,7 @@ pub struct Document {
     /// What `/JBIG2Globals` streams of the file decode to, by object number: the images of a scan
     /// share them, and each would otherwise decode them again (see `Document::jbig2_globals`).
     jbig2_globals: Arc<Mutex<HashMap<u32, Arc<Vec<u8>>>>>,
-    stream_limit: usize,
+    limits: OpenLimits,
     overlay: BTreeMap<u32, Slot>,
     next_num: u32,
     /// Position of the `%PDF-` header (some files have junk before it).
@@ -76,6 +80,13 @@ pub struct Document {
     encrypt_num: Option<u32>,
     /// What that dictionary and `/ID` refer to, which the key comes from, and so is as stored.
     encrypt_members: Arc<HashSet<u32>>,
+    /// The objects of the file a file specification's `/EF` refers to, read only when `/EFF` and
+    /// `/StmF` differ (see `Document::embedded_file_streams`).
+    embedded_files: Arc<HashSet<u32>>,
+    /// Set only on the private reader of `Document::embedded_file_streams`: the object streams of
+    /// the file, the only streams whose data that scan needs decrypted. A load leaves the data of
+    /// every other stream as stored.
+    structure_only: Option<Arc<HashSet<u32>>>,
     /// Object numbers a scan of the file didn't find: the file doesn't change, so it never will.
     unfound: Arc<Mutex<HashSet<u32>>>,
     /// Encryption was added, changed or removed since opening: only a full save can apply it.

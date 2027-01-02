@@ -33,13 +33,16 @@ pub use craft_font_catalog;
 pub use craft_font_catalog::{Catalog, FaceInfo, FontEnv, Source};
 #[cfg(feature = "ui")]
 pub use panel::{
-    CATALOGS, FontSources, FontSourcesOutput, FontsBrowseWords, FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView,
-    FontsPanelWords, Options, Preset, ShowFilter, SourceCount, Tab, install_interface_fonts,
+    CATALOGS, ConsentAnswersStyle, FamilyCardStyle, FamilyCardsStyle, FiltersButtonStyle, FontSampleStyle, FontSources, FontSourcesOutput,
+    FontStyleListStyle, FontStyleRowStyle, FontsBrowseWords, FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView,
+    FontsPanelWords, Options, Preset, SampleWellStyle, ShowFilter, SourceCount, Tab, install_interface_fonts,
 };
 
 /// The registered stories and trials of this crate.
 #[cfg(feature = "screen-testing")]
 pub mod testing {
+    #[cfg(all(feature = "suite", not(target_arch = "wasm32")))]
+    pub use crate::panel::subsets::selected_subset_after_trim;
 
     #[cfg(feature = "suite")]
     craft_ui::registry!();

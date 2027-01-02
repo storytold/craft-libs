@@ -5,10 +5,12 @@ use super::*;
 use crate as spool;
 use crate::cups::{self as ipp, Server};
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+use craft_testkit::port::ReservedPort;
 use craft_ui::testing::trial;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -430,11 +432,8 @@ fn a_server_that_answers_is_reachable_and_silence_is_not() {
     assert!(ipp::reachable(&fake.server), "a loopback port that accepts connections is reachable");
     let absent = Server::Unix("/nonexistent/craft-print-test.sock".into());
     assert!(!ipp::reachable(&absent), "a socket nothing listens on is not reachable");
-    let addr = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
-    assert!(!ipp::reachable(&Server::Tcp(addr)), "a port nothing listens on is not reachable");
+    let closed = ReservedPort::new().unwrap();
+    assert!(!ipp::reachable(&Server::Tcp((Ipv4Addr::LOCALHOST, closed.port()).into())), "a port nothing listens on is not reachable");
 }
 
 #[trial]
@@ -755,7 +754,7 @@ fn stalled_unix_peer_still_fails_within_the_absolute_read_deadline() {
     assert_eq!(client.read_timeout().unwrap(), Some(Duration::from_millis(80)), "the socket waits only for the time left");
 }
 
-#[test]
+#[trial]
 fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     let mut body = vec![1, 1, 0, 0, 0, 0, 0, 1];
     for index in 0..257 {
@@ -777,7 +776,7 @@ fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     }
 }
 
-#[test]
+#[trial]
 fn fleet_discovery_keeps_absolute_resource_limits() {
     for limit in [0, MAX_DISCOVERY_QUEUES + 1, usize::MAX] {
         assert!(queues_at_with_limit(&[], false, limit).is_err());

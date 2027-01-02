@@ -234,13 +234,26 @@ where
                         // A narrow ActualText span around a base and its combining mark can
                         // look like a word break to positional extractors. Include one adjacent
                         // standalone letter while keeping its separate drawing operation.
-                        if count == 2
+                        let letter_continues = count == 2
                             && !self.reversed
                             && !next_incompatible
                             && prev_range.end == next_range.start
                             && self.slice.get(count + 1).is_none_or(|glyph| glyph.text_range() != next_range)
-                            && self.continues_latin_word(&prev_range, &next_range, next)
-                        {
+                            && self.continues_latin_word(&prev_range, &next_range, next);
+
+                        // PDFium can discard a space between two replacement spans. Include a
+                        // directly adjacent space before another multi-glyph cluster in this
+                        // span's text, while keeping the space's original drawing operation.
+                        let space_continues = !letter_continues
+                            && !self.reversed
+                            && !next_incompatible
+                            && prev_range.end == next_range.start
+                            && &self.text[next_range.clone()] == " "
+                            && matches!(self.slice.get(count + 1..), Some([first, second, ..])
+                                if first.text_range().start == next_range.end
+                                    && first.text_range() == second.text_range());
+
+                        if letter_continues || space_continues {
                             prev_range = next_range;
                             count += 1;
                             has_trailing_glyph = true;
@@ -512,5 +525,37 @@ fn check_text_span_prop(
         *do_text_span = true;
     } else if codepoints.is_none() {
         pdf_font.set_codepoints(pdf_glyph, text.to_string(), glyph.location());
+    }
+}
+
+/// Add the glyphs of a run inside a replacement text to the font, and map those that have no
+/// codepoints yet to their own text, for readers that ignore the replacement.
+///
+/// The first glyph of a cluster gets the mapping, and the others only with
+/// `requires_codepoints`, as in [`GlyphSpanner`]. A glyph with an empty range is left without
+/// one, so that a use of it outside the replacement can still set it.
+pub(crate) fn map_replaced_glyphs(
+    glyphs: &[impl Glyph],
+    text: &str,
+    requires_codepoints: bool,
+    context_color: rgb::Color,
+    font_container: &mut FontContainer,
+) {
+    let mut previous_range = None;
+    for glyph in glyphs {
+        let (identifier, pdf_glyph) =
+            font_container.add_glyph(ColoredGlyph::new(glyph.glyph_id(), context_color));
+        let pdf_font = font_container.get_from_identifier_mut(identifier).unwrap();
+
+        let range = glyph.text_range();
+        let first = previous_range.as_ref() != Some(&range);
+        if !range.is_empty()
+            && (first || requires_codepoints)
+            && pdf_font.get_codepoints(pdf_glyph).is_none()
+        {
+            let codepoints = text[range.clone()].to_string();
+            pdf_font.set_codepoints(pdf_glyph, codepoints, glyph.location());
+        }
+        previous_range = Some(range);
     }
 }

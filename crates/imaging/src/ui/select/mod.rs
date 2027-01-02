@@ -180,7 +180,7 @@ pub enum SelectPhase {
     #[default]
     Idle,
     /// A marquee being dragged: the rectangle the release would select (whole pixels), `None` while the drag is still
-    /// a click.
+    /// a click or has no area.
     #[non_exhaustive]
     Marquee {
         /// The pixel rectangle.

@@ -47,7 +47,8 @@ pub fn to_json(records: &[StepRecord]) -> Value {
     json!({ "schema": SCHEMA, "steps": steps })
 }
 
-/// Writes the report of `records` to `path`, replacing any earlier report atomically.
+/// Writes the report of `records` to `path`, replacing any earlier report atomically. A report that is in place counts
+/// as written: when only its folder cannot be flushed, a warning is printed.
 pub fn write(path: &Path, records: &[StepRecord]) -> io::Result<()> {
     write_custom(&RealFs, RenameRetry::platform(), path, records)
 }
@@ -55,7 +56,7 @@ pub fn write(path: &Path, records: &[StepRecord]) -> io::Result<()> {
 fn write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, records: &[StepRecord]) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(&to_json(records)).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    craft_atomic::atomic_write_custom(fs, retry, path, &bytes)
+    crate::accept_unflushed(craft_atomic::atomic_write_custom(fs, retry, path, &bytes))
 }
 
 #[cfg(test)]
@@ -144,6 +145,15 @@ mod tests {
         assert!(write_custom(&FailingRename, no_retry, &path, &records).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), written);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a staging file was left behind");
+    }
+
+    #[test]
+    fn a_report_in_a_folder_that_cannot_be_flushed_is_written() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("ci.json");
+        write_custom(&crate::NoDirSync, RenameRetry::platform(), &path, &[]).unwrap();
+        let report: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(report, json!({ "schema": 1, "steps": [] }));
     }
 
     #[test]

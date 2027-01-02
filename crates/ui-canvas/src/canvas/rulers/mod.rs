@@ -16,19 +16,19 @@ use crate::contract::{
     PaintUi, PartsCx, Pointer as _, Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::menu::Menu;
-use crate::primitives::{PaintShape, RectSide, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
-use crate::runtime::env::{Label, UnitKind};
+use crate::primitives::{PaintShape, RectSide, RulerFace, StrokeWidth, TextLayout, TextRun, Tick, TickEdge, TickRank};
+use crate::runtime::env::{EnvView, Label, UnitKind};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole};
-use craft_behavior::geometry::{across_axis, coordinate_across, motion_across};
+use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use craft_behavior::geometry::{SnapKinds, across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
-    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense,
-    resize_cursor,
+    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Insets, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits,
+    Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_theme::Stateful;
+use craft_theme::{Stateful, TypeTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
@@ -131,34 +131,104 @@ impl RulerMargins {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RulersStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the strips lie along the edges of the whole canvas")]
     metrics: Metrics,
-    /// The strips' thickness and the corner's side.
+    /// The strips' thickness and the corner's side, which a larger size of the labels deepens (`depth`).
+    #[style(closed = "the canvas places its view inside strips as thick as the same tokens make them; a `TokenAdjust` changes both")]
     thickness: f32,
-    /// Between a tick and its label, and above a horizontal label.
-    pad: f32,
-    /// How far a vertical label's next character sits below the one before: the label role's size.
-    pitch: f32,
+    /// How wide an upright number is across the left strip; 0 for stacked numbers.
+    #[style(closed = "it is a part of `thickness`, which a larger size of the labels grows with")]
+    across: f32,
+    /// Whether the strips are tall or slim: the scope's [`RulerStrip`].
+    #[style(closed = "the strips are as thick as the same value makes them; an app sets `RulerStrip` at its root")]
+    strip: RulerStrip,
+    /// Between a tick and its label.
+    pub pad: f32,
+    /// Above a horizontal label of the edge face, in a slim strip at most what the label and the short tick under it
+    /// leave.
+    pub above: f32,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// How the left strip writes its numbers: the scope's [`RulerNumbers`].
-    numbers: RulerNumbers,
+    pub numbers: RulerNumbers,
     /// Whether a locked zero point's corner shows its "+": the scope's [`LockedZeroMark`].
-    locked_mark: LockedZeroMark,
+    pub locked_mark: LockedZeroMark,
     /// The strips and the corner.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The well: the edge face's margin bands, the centred face's bar.
-    well: StyleColor,
+    pub well: StyleColor,
     /// The centred face's margin bands, shaded as the desk round the page.
-    shade: StyleColor,
-    label: TextLook,
-    marker: StyleColor,
+    pub shade: StyleColor,
+    /// The numbers along the strips. A larger size of them deepens the strips.
+    pub label: TextLook,
+    /// The lines on the strips that follow the pointer, and the corner's "+": `text.normal`.
+    pub marker: StyleColor,
     /// The zero point's cross hairs over the view.
-    cross: StyleColor,
+    pub cross: StyleColor,
     /// The halo under the cross hairs, so they read on the paper, the pasteboard and any art.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The side of the "+" the corner shows to mark the draggable zero point.
-    origin_mark: f32,
+    pub origin_mark: f32,
+}
+
+impl RulersStyle {
+    /// The strips' thickness and the corner's side: `thickness`, deeper by what a larger size of the labels adds to the
+    /// digits' height, or to an upright number across the left strip.
+    #[doc(hidden)]
+    pub fn depth(&self, sizes: &TypeTokens) -> f32 {
+        let own = sizes.get(LABEL_ROLE).size;
+        let larger = if own > 0.0 { self.label.size(sizes) / own - 1.0 } else { 0.0 };
+        if larger > 0.0 { (self.thickness + larger * own.max(self.across)).ceil() } else { self.thickness }
+    }
+
+    /// The room above a horizontal label of `size` points of the edge face in a strip `depth` deep.
+    fn above(&self, tokens: &UiTokens, depth: f32, size: f32) -> f32 {
+        match self.strip {
+            RulerStrip::Tall => self.above,
+            RulerStrip::Slim => (depth - divider_past_digits(tokens) - size - TickRank::Minor.length(0.0)).max(0.0).min(self.above),
+        }
+    }
+
+    /// The room the line `layout` leaves above and below the label's `size`, which a slim strip has no room for: a
+    /// label there stands with it outside its box. 0 in a tall strip.
+    fn leading(&self, layout: &TextLayout, size: f32) -> f32 {
+        match self.strip {
+            RulerStrip::Tall => 0.0,
+            RulerStrip::Slim => ((layout.size().y - size) / 2.0).max(0.0),
+        }
+    }
+
+    /// Where the characters `layouts` of a stacked number stand in the left strip `strip`, whose marks sit in `bar`, for
+    /// the labelled tick at `at` with `room` to the next one: centered one under the next at the label's `size`, closer
+    /// where the number would not fit in `room` otherwise.
+    fn stack(&self, layouts: Vec<TextLayout>, size: f32, strip: Rect, bar: Rect, at: f32, room: f32) -> Vec<(Pos2, TextLayout)> {
+        let below = layouts.len().saturating_sub(1).max(1) as f32;
+        let leading = layouts.last().map_or(0.0, |layout| self.leading(layout, size));
+        let last = layouts.last().map_or(0.0, |layout| layout.size().y - 2.0 * leading);
+        let pitch = if self.pad + below * size + last < room {
+            size
+        } else {
+            // A number set closer keeps the pad before the next tick too.
+            ((room - 2.0 * self.pad - last) / below).clamp(size * PITCH_LEAST, size)
+        };
+        let top = match self.face {
+            RulerFace::Edge => at + self.pad - leading,
+            RulerFace::Centred => at - pitch * layouts.len() as f32 / 2.0 - leading,
+        };
+        let middle = match (self.face, self.strip) {
+            (RulerFace::Edge, RulerStrip::Tall) => strip.center().x,
+            // Clear of the short ticks, which take up more of a slim strip.
+            (RulerFace::Edge, RulerStrip::Slim) => (strip.left() + bar.right() - TickRank::Minor.length(0.0)) / 2.0,
+            (RulerFace::Centred, _) => bar.center().x,
+        };
+        layouts
+            .into_iter()
+            .enumerate()
+            .map(|(index, layout)| (Pos2::new(middle - layout.size().x / 2.0, top + index as f32 * pitch), layout))
+            .collect()
+    }
 }
 
 /// How the left ruler writes its numbers, app-wide. An app sets it once at its root (`RootEnv::values`).
@@ -187,26 +257,97 @@ pub enum LockedZeroMark {
     Hidden,
 }
 
+/// How thick the rulers' strips are, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RulerStrip {
+    /// A body line tall, for an app whose text or page ruler lies along the strips ([`Rulers::strips`]): the markers on
+    /// it have room to be drawn and pressed.
+    #[default]
+    Tall,
+    /// As thin as the numbers and the short ticks under them allow, for a drawing canvas, whose strips carry no
+    /// markers. The numbers keep their size.
+    Slim,
+}
+
 /// The type role of the tick labels.
 const LABEL_ROLE: TypeRole = TypeRole::Caption;
+
+/// The least distance between the characters of a stacked number, as a share of the label role's size: digits are
+/// shorter than their role's size, so they stay apart.
+const PITCH_LEAST: f32 = 0.8;
+
+/// The width of a divider a slim strip holds without growing, in points: digits leave that much of their role's size.
+const DIVIDER_HELD: f32 = 1.0;
 
 /// The widest number an upright left strip writes whole: hundreds read whole, and a thousand's last digit is cut at the
 /// strip's edge.
 const UPRIGHT_SAMPLE: &str = "888";
 
-/// A strip is a body line tall plus the gap above its tick labels, and no thinner than a small icon: taller than the
-/// labels need, so that the markers on a text ruler along it are easy to hit. Upright numbers read across the left
-/// strip, so there it is also as thick as an upright number and the gap before it; the two strips stay one thickness,
-/// so the corner stays square.
+/// The width of the divider along a strip's inner edge past `DIVIDER_HELD`: the thickness an app's wider divider adds to
+/// a slim strip.
+fn divider_past_digits(tokens: &UiTokens) -> f32 {
+    (tokens.stroke.thin - DIVIDER_HELD).max(0.0)
+}
+
+/// How wide an upright number is; 0 for stacked numbers. A laid-out label is a whole number of points wide.
+fn across(cx: &StyleCx<'_>) -> f32 {
+    match cx.env::<RulerNumbers>() {
+        RulerNumbers::Stacked => 0.0,
+        RulerNumbers::Upright => cx.text_width(LABEL_ROLE, UPRIGHT_SAMPLE).ceil(),
+    }
+}
+
+/// A tall strip is a body line tall plus the gap above its tick labels, and no thinner than a small icon: taller than the
+/// labels need, so that the markers on a text ruler along it are easy to hit. A slim strip is the label role's size and a
+/// short tick, rounded up to a whole point and no thinner than a press target, and what a wide divider adds. Upright
+/// numbers read across the left strip, so there it is also as thick as an upright number and the gap before it; the two
+/// strips stay one thickness, so the corner stays square.
 fn thickness(cx: &StyleCx<'_>) -> f32 {
     let tokens = cx.tokens;
     let gap = tokens.space.gap.tight;
-    let across = match cx.env::<RulerNumbers>() {
-        RulerNumbers::Stacked => 0.0,
-        // A laid-out label is a whole number of points wide.
-        RulerNumbers::Upright => cx.text_width(LABEL_ROLE, UPRIGHT_SAMPLE).ceil() + gap,
+    let across = match across(cx) {
+        across if across > 0.0 => across + gap,
+        none => none,
     };
-    tokens.size.icon.sm.max(tokens.typography.get(TypeRole::Body).line_height + gap).max(across)
+    let deep = match cx.env::<RulerStrip>() {
+        RulerStrip::Tall => tokens.size.icon.sm.max(tokens.typography.get(TypeRole::Body).line_height + gap),
+        RulerStrip::Slim => {
+            let minor = TickRank::Minor.length(0.0);
+            (tokens.typography.get(LABEL_ROLE).size + minor).ceil().max(tokens.size.hit.target) + divider_past_digits(tokens)
+        }
+    };
+    deep.max(across)
+}
+
+/// The marks of `marks` beside the numbers in `numbers` (screen boxes) of a strip along `edge` of `bar`: a mark
+/// between two labelled ones that runs into a number is shortened to a short tick, and left out when that runs into it
+/// too. A labelled mark stays: its number sits beside it. `margin` holds half the painted width and half a pixel for
+/// snapping, across the line. Top numbers give way to the minor ticks below them, whose depth holds no digit.
+fn beside_edge_numbers(bar: Rect, edge: TickEdge, marks: Vec<Tick>, numbers: &[Rect], margin: f32) -> Vec<Tick> {
+    let across = if edge.horizontal() { Vec2::new(margin, 0.0) } else { Vec2::new(0.0, margin) };
+    let clear = |mark: &Tick| {
+        let (from, to) = mark.span(bar, edge, RulerFace::Edge);
+        let line = Rect::from_two_pos(from, to).expand2(across);
+        !numbers.iter().any(|number| {
+            let mut number = *number;
+            if edge.horizontal() {
+                number.max.y = number.max.y.min(bar.bottom() - TickRank::Minor.length(0.0));
+            }
+            number.intersect(line).is_positive()
+        })
+    };
+    marks
+        .into_iter()
+        .filter_map(|mark| {
+            if mark.rank == TickRank::Major || clear(&mark) {
+                return Some(mark);
+            }
+            let short = Tick::new(mark.at, TickRank::Minor);
+            clear(&short).then_some(short)
+        })
+        .collect()
 }
 
 /// The top strip, the left strip and the corner inside `rect`.
@@ -222,9 +363,23 @@ fn round_zero(p: Point) -> Point {
     Point::new(round(p.x), round(p.y))
 }
 
+/// The app's own snapping of the zero point ([`Rulers::origin_snap`]): from the document point where a corner drag would
+/// put it, and the view on screen, to the document point to use.
+pub type OriginSnap<'a> = &'a dyn Fn(Point, &CanvasView) -> Point;
+
 /// The place the units menu hangs from.
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
+
+/// The press of a strip and whether a double press placed a guide when it began, kept so that a change of
+/// [`Rulers::double_press_guide`] while the button is down neither starts that press's guide nor drops its end.
+#[derive(Clone, Copy, Default)]
+struct StripPress {
+    /// The press's time and click count. Its origin is left out: a transform around the canvas that changes while the
+    /// button is down moves it.
+    press: (f64, u32),
+    places_guide: bool,
+}
 
 /// What a units menu row does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -246,14 +401,16 @@ enum MenuRow {
 ///   ([`ruler_guide`](super::ruler_guide)), one on the left ruler a vertical guide; Alt turns it, Shift snaps it to the ticks, and a release over a ruler or off the document reports no
 ///   position, which removes the guide.
 /// - The corner shows a "+" that marks the zero point. A drag out of the corner moves the zero point: cross hairs show
-///   where it lands, Shift snaps to the ticks (otherwise the canvas's [`Snap`]), dropped back on the corner it stays,
-///   Esc cancels. A double click
+///   where it lands, Shift snaps to the ticks (otherwise the canvas's [`Snap`]), [`origin_snap`](Rulers::origin_snap)
+///   adds the app's own snapping, dropped back on the corner it stays, Esc cancels. A double click
 ///   on the corner and the menu's Reset Zero Point put the zero point back at the document's origin, one edit through the zero bind. The arrow keys move the focused corner. [`origin_locked`](Rulers::origin_locked)
 ///   turns the drag and the reset off.
 /// - A secondary click on a strip or the corner, or the Menu key or Shift+F10 on the focused corner, opens the units
 ///   menu when [`units`](Rulers::units) lists units, and reports [`RulersOutput::context`] either way;
 ///   [`corner_menu`](Rulers::corner_menu) `false` leaves the corner out. [`arrow_pointer`](Rulers::arrow_pointer)
 ///   keeps the default arrow over the strips and the corner. The menu's rows are also the [`RulerCommands`].
+/// - A double press on a strip places a guide at once. With [`double_press_guide`](Rulers::double_press_guide) `false`
+///   it reports the strip in [`RulersOutput::double_pressed`] instead, for an app that opens its ruler settings from it.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control, content_painter, overlay)]
 pub struct Rulers<'a> {
@@ -282,16 +439,35 @@ pub struct Rulers<'a> {
     /// across each strip and cross hairs over the corner.
     #[prop]
     arrow_pointer: bool,
+    /// Whether a double press on a strip places a guide at once. On by default; off, it reports the strip in
+    /// [`RulersOutput::double_pressed`] and that press places no guide, also when it goes on as a drag.
+    /// A press keeps the value it began with.
+    #[prop]
+    double_press_guide: bool,
+    /// The app's own snapping of the zero point, for an app whose snap targets are not a [`Snap`]'s. Each step of a
+    /// corner drag, its release too, passes the document point where the zero point would land (after Shift's ticks or
+    /// the canvas's [`Snap`]) with the view on screen in this pass, whose zoom gives the app's snap distance, and takes
+    /// the point this gives. The cross hairs, the readout, the ticks and [`RulersOutput::zero`] have that point in the
+    /// same pass, while the body's [`CanvasSpace`] still has the zero point the pass began with. It is asked before
+    /// the body is shown, only while the drag's edit is open and not while the pointer is over the corner, where the
+    /// zero point goes back to its start. If the point or its screen position is not finite, the zero point lands
+    /// where it would without the app's snapping.
+    #[prop]
+    origin_snap: Option<OriginSnap<'a>>,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
     #[style_key]
     #[prop]
     face: Option<RulerFace>,
     /// The canvas's space and snap in this pass, which the canvas hands to the rulers it shows.
     space: Option<CanvasSpace>,
+    /// The depth of the strips the canvas leaves for the rulers it shows; `None` for rulers shown on their own, which
+    /// take their style's.
+    strips: Option<f32>,
     snap: Option<Snap>,
     guide: Option<GuideDrag>,
     picked: Option<UnitKind>,
     context: Option<RulerPart>,
+    double_pressed: Option<RulerPart>,
     /// Keys the top strip (the x axis' ruler) for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     top_key: Option<Arc<str>>,
@@ -319,12 +495,16 @@ impl<'a> Rulers<'a> {
             units: None,
             corner_menu: true,
             arrow_pointer: false,
+            double_press_guide: true,
+            origin_snap: None,
             face: None,
             space: None,
+            strips: None,
             snap: None,
             guide: None,
             picked: None,
             context: None,
+            double_pressed: None,
             top_key: None,
             left_key: None,
             unit_scale: (1.0, 1.0),
@@ -345,7 +525,7 @@ impl<'a> Rulers<'a> {
 
     /// The part of the canvas's rect `full` inside the strips: where the view lies.
     pub fn content_rect(cx: &StyleCx<'_>, full: Rect) -> Rect {
-        Self::content_rect_of(full, thickness(cx))
+        Self::content_rect_of(full, Self::shown_depth(cx))
     }
 
     /// The top strip, the left strip and the corner where they meet inside the canvas's rect `full`, each as thick as
@@ -353,7 +533,15 @@ impl<'a> Rulers<'a> {
     pub fn strips(ui: &egui::Ui, full: Rect) -> (Rect, Rect, Rect) {
         let env = crate::runtime::env::Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
-        strips(full, thickness(&cx))
+        strips(full, Self::shown_depth(&cx))
+    }
+
+    /// The depth of the rulers' strips in the scope of `cx`, in their style as the app left it.
+    fn shown_depth(cx: &StyleCx<'_>) -> f32 {
+        if !cx.adjusts::<RulersStyle>() {
+            return thickness(cx);
+        }
+        cx.adjusted_style(Rulers::style(cx, RulersStyleKey { face: None })).depth(&cx.tokens.typography)
     }
 
     /// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
@@ -392,8 +580,10 @@ impl<'a> Rulers<'a> {
         value.copied().unwrap_or(Point::ZERO)
     }
 
-    /// The canvas's space and snap of this pass: the canvas shows the rulers and hands them over.
-    pub(super) fn on_canvas(mut self, space: Option<CanvasSpace>, snap: Option<Snap>) -> Self {
+    /// The canvas's space and snap of this pass, and the `strips` it leaves: the canvas shows the rulers and hands
+    /// them over.
+    pub(super) fn on_canvas(mut self, space: Option<CanvasSpace>, snap: Option<Snap>, strips: Insets) -> Self {
+        self.strips = Some(strips.start);
         self.space = space;
         self.snap = snap;
         self
@@ -404,29 +594,61 @@ impl<'a> Rulers<'a> {
         self.space.map(|space| self.counted(&space)).unwrap_or_default()
     }
 
-    /// Where the zero point lands for the pointer at `pos`: on the nearest tick of the rulers with Shift, else where
-    /// the canvas's snap puts it.
-    fn landing(&self, space: &CanvasSpace, pos: Pos2, mods: Mods, zero: Point) -> Point {
+    /// The depth of the strips: what the canvas leaves for them, or the style's.
+    fn depth(&self, style: &RulersStyle, env: &EnvView<'_>) -> f32 {
+        self.strips.unwrap_or_else(|| style.depth(env.type_sizes()))
+    }
+
+    /// Where the zero point lands for the pointer at `pos`: with Shift on the nearest tick of the rulers counting from
+    /// `start`, where the drag began, else where the canvas's snap puts it, then where
+    /// [`origin_snap`](Self::origin_snap) moves that point.
+    fn landing(&self, space: &CanvasSpace, pos: Pos2, mods: Mods, start: Point) -> Point {
         let doc = space.view.to_doc(pos);
         let rulers = self.counted(space);
         let snap = self.snap.as_ref();
         let (x, y) = if mods.shift {
             (
-                rulers.x.units.snap_to_tick(doc.x, zero.x, space.view.zoom_x(), LABEL_STEP_MIN),
-                rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom, LABEL_STEP_MIN),
+                rulers.x.units.snap_to_tick(doc.x, start.x, space.view.zoom_x(), LABEL_STEP_MIN),
+                rulers.y.units.snap_to_tick(doc.y, start.y, space.view.zoom, LABEL_STEP_MIN),
             )
         } else if let Some(snap) = snap {
-            (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
+            let at = snap.apply_point(doc, mods, SnapKinds::ALL);
+            (at.x, at.y)
         } else {
             (doc.x, doc.y)
         };
-        round_zero(Point::new(x, y))
+        let at = round_zero(Point::new(x, y));
+        self.origin_snap
+            .map(|snap| snap(at, &space.view))
+            .filter(|snapped| snapped.is_finite() && space.view.to_screen(*snapped).is_finite())
+            .unwrap_or(at)
+    }
+
+    /// Whether a double press on the strip `part` places a guide: as asked when its press began, through its release or
+    /// cancel.
+    fn places_guide(&self, part: RulerPart, cx: &mut Cx<'_, Self>) -> bool {
+        let Some(start) = cx.part(part.part()).press.phase.start() else {
+            return self.double_press_guide;
+        };
+        let press = (start.time, start.clicks);
+        let slot = cx.press_slot::<StripPress>();
+        match *slot {
+            Some(held) if held.press == press => held.places_guide,
+            _ => {
+                *slot = Some(StripPress { press, places_guide: self.double_press_guide });
+                self.double_press_guide
+            }
+        }
     }
 
     /// The guide a drag from `part` reports in this pass, if it runs one.
-    fn drag_out(&self, part: RulerPart, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
+    /// `places_guide` is [`double_press_guide`](Self::double_press_guide) as the press began.
+    fn drag_out(&self, part: RulerPart, places_guide: bool, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
         let press = cx.part(part.part()).press;
         let start = press.phase.start().filter(|start| start.button == PointerButton::Primary)?;
+        if !places_guide && start.clicks >= 2 {
+            return None;
+        }
         let (phase, pos) = match press.phase {
             PressPhase::DragStart { pos, .. } => (GesturePhase::Begin, pos),
             PressPhase::Drag { pos, .. } => (GesturePhase::Update, pos),
@@ -439,7 +661,7 @@ impl<'a> Rulers<'a> {
         // PLAN: a double press lies on the strip itself, outside `content`; the guides' bounds decide whether it lands.
         let at = (phase != GesturePhase::Cancel && (press.double_pressed() || content.contains(pos))).then(|| {
             let across = coordinate_across(along, space.view.to_doc(pos));
-            if press.mods.shift {
+            if press.mods.shift && self.snap.as_ref().is_none_or(|snap| snap.options().on) {
                 let (text, _) = self.counted(space).across(along);
                 let (origin, zoom) = match along {
                     Axis::X => (zero.y, space.view.zoom),
@@ -483,11 +705,15 @@ impl Component for Rulers<'_> {
 
     fn style(cx: &StyleCx<'_>, key: RulersStyleKey) -> RulersStyle {
         let c = &cx.tokens.color;
+        let strip = cx.env::<RulerStrip>();
+        let pad = cx.tokens.space.gap.tight;
         RulersStyle {
             metrics: Metrics::new(),
             thickness: thickness(cx),
-            pad: cx.tokens.space.gap.tight,
-            pitch: cx.tokens.typography.get(LABEL_ROLE).size,
+            across: across(cx),
+            strip,
+            pad,
+            above: pad,
             face: key.face.unwrap_or(RulerFace::of(cx.set())),
             numbers: cx.env::<RulerNumbers>(),
             locked_mark: cx.env::<LockedZeroMark>(),
@@ -503,7 +729,7 @@ impl Component for Rulers<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.thickness)
+        Vec2::splat(self.depth(cx.style, &cx.env))
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Point>> {
@@ -513,12 +739,14 @@ impl Component for Rulers<'_> {
     /// The strips and the corner: parts at handle priority. The corner is a Tab stop that the arrow keys move; a
     /// strip's keyboard path is the guide dialog.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let (top, left, corner) = strips(rect, cx.style.thickness);
+        let (top, left, corner) = strips(rect, self.depth(cx.style, &cx.env));
         let space = self.space;
         let handle = HitPriority::new(HitLevel::Handle, 0);
         for (part, strip) in [(RulerPart::Horizontal, top), (RulerPart::Vertical, left)] {
             let declared = cx.part(part.part(), strip).priority(handle).pointer_only("the New Guide... command places a guide by number");
             if self.interactive {
+                // A drag begins a guide under the pointer, so a long hold starts none: a slow click at the strip's edge
+                // would place one.
                 let declared = declared.sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK);
                 if let Some(space) = space.filter(|_| !self.arrow_pointer) {
                     declared.cursor(resize_cursor(&space.view, motion_across(part.guide_along())));
@@ -527,6 +755,7 @@ impl Component for Rulers<'_> {
         }
         let declared = cx.part(CORNER, corner).priority(handle);
         if self.interactive {
+            // A drag puts the zero point under the pointer, so a long hold starts none.
             let sense = if self.origin_locked {
                 Sense::CLICK | Sense::CONTEXT_CLICK
             } else {
@@ -547,14 +776,18 @@ impl Component for Rulers<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(space) = self.space else { return };
-        let (_, _, corner) = strips(cx.rect, cx.style.thickness);
-        let content = Rulers::content_rect_of(cx.rect, cx.style.thickness);
+        let (_, _, corner) = strips(cx.rect, self.depth(cx.style, &cx.env));
+        let content = Rulers::content_rect_of(cx.rect, self.depth(cx.style, &cx.env));
         let zero = Self::zero_of(cx.value());
         let popup = cx.popup("menu");
 
         for part in [RulerPart::Horizontal, RulerPart::Vertical] {
-            if let Some(drag) = self.drag_out(part, cx, &space, zero, content) {
+            let places_guide = self.places_guide(part, cx);
+            if let Some(drag) = self.drag_out(part, places_guide, cx, &space, zero, content) {
                 self.guide = Some(drag);
+            }
+            if !places_guide && cx.part(part.part()).press.double_pressed() {
+                self.double_pressed = Some(part);
             }
         }
 
@@ -563,18 +796,18 @@ impl Component for Rulers<'_> {
         if started.is_some() && !self.origin_locked {
             // Every step of the drag proposes where it lands, its start and its release too: a drag of one move lands.
             // A release lands only while the drag's edit is open: a cancelled drag stays cancelled.
-            let land = |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, zero) };
+            let land = |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, start) };
+            if matches!(press.phase, PressPhase::DragStart { .. }) {
+                *cx.press_slot::<Point>() = Some(zero);
+                cx.begin();
+            }
+            let open = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
             match press.phase {
-                PressPhase::DragStart { pos, .. } => {
-                    *cx.press_slot::<Point>() = Some(zero);
-                    cx.begin();
-                    cx.propose(land(pos, zero));
-                }
-                PressPhase::Drag { pos, .. } => {
+                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } if open => {
                     let start = cx.press_slot::<Point>().unwrap_or(zero);
                     cx.propose(land(pos, start));
                 }
-                PressPhase::Release { pos, click: false, .. } if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => {
+                PressPhase::Release { pos, click: false, .. } if open => {
                     let start = cx.press_slot::<Point>().unwrap_or(zero);
                     cx.propose(land(pos, start));
                     cx.commit();
@@ -592,7 +825,15 @@ impl Component for Rulers<'_> {
             && let Some((direction, mods)) = cx.intents().take_nudge()
         {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            cx.set(round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step)));
+            let mut at = round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step));
+            // The axis the key does not move keeps its exact value, as `origin_snap` may have put it on a target.
+            if direction.x == 0.0 {
+                at.x = zero.x;
+            }
+            if direction.y == 0.0 {
+                at.y = zero.y;
+            }
+            cx.set(at);
         }
 
         // Without the corner's menu the corner still senses the secondary click and takes the Menu key and Shift+F10,
@@ -641,7 +882,7 @@ impl Component for Rulers<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let (top, left, corner) = strips(cx.rect, style.thickness);
+        let (top, left, corner) = strips(cx.rect, self.depth(cx.style, &cx.env));
         let zero = Self::zero_of(cx.value());
         let space = self.space;
         let rect = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
@@ -729,6 +970,8 @@ impl Component for Rulers<'_> {
         let numbers = cx.env.units();
         let label = &style.label;
         let color = cx.resolve(&label.color);
+        let size = label.size(&ui.env.tokens.typography);
+        let above = style.above(&ui.env.tokens, self.depth(cx.style, &cx.env), size);
         // A label is painted where the strip shows it: it overlaps the strip and stays inside the rulers' rect, so a
         // label that hangs off an end of the strip is left out. The centred face numbers no margin band.
         let shows = |strip: Rect, text: Rect| text.intersects(strip) && cx.rect.contains_rect(text);
@@ -741,22 +984,19 @@ impl Component for Rulers<'_> {
             let origin = if vertical { bar.top() } else { bar.left() };
             let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin, tick.rank)).collect();
             let fits = |label: Rect| (if vertical { label.height() } else { label.width() }) + style.pad < room;
-            // The edge face keeps every tick, so a stacked vertical number is also left out where a shorter tick runs
-            // into its column (a half-unit tick between the "1" and the "0" of 10), which would cut it in two.
-            let crossed = |column: Rect| {
-                face == RulerFace::Edge
-                    && marks.iter().any(|mark| {
-                        let (from, to) = mark.span(bar, edge, face);
-                        Rect::from_two_pos(from, to).intersects(column)
-                    })
-            };
+            // The box a laid-out label takes: its line, without the leading a slim strip leaves out.
+            let boxed_at =
+                |min: Pos2, layout: &TextLayout| Rect::from_min_size(min, layout.size()).shrink2(Vec2::new(0.0, style.leading(layout, size)));
             let mut galleys = Vec::new();
+            // The top numbers and the whole columns of the stacked numbers: a tick between two characters cuts a
+            // number as one through a character does. Upright left numbers keep every tick.
+            let mut columns = Vec::new();
             let stacked = vertical && style.numbers == RulerNumbers::Stacked;
             for (tick, at) in ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major) {
                 let text = text_of(part).tick_label(&numbers, tick.value, tick.step);
                 if vertical && !stacked {
                     // Upright: the number reads across the strip just below its tick, cut at the strip's edge.
-                    let layout = draw.layout(&TextRun::new(text).role(label.role).color(color), f32::INFINITY);
+                    let layout = draw.layout(&TextRun::new(text).look(label).color(color), f32::INFINITY);
                     let boxed = match face {
                         RulerFace::Edge => Rect::from_min_size(Pos2::new(strip.left() + style.pad, at + style.pad), layout.size()),
                         RulerFace::Centred => Rect::from_center_size(Pos2::new(bar.center().x, *at), layout.size()),
@@ -771,49 +1011,41 @@ impl Component for Rulers<'_> {
                 } else if vertical {
                     // One character per line, centred in the strip: a narrow "1" lines up with a "0".
                     let layouts: Vec<_> =
-                        text.chars().map(|ch| draw.layout(&TextRun::new(ch.to_string()).role(label.role).color(color), f32::INFINITY)).collect();
-                    let mut y = match face {
-                        RulerFace::Edge => at + style.pad,
-                        RulerFace::Centred => at - style.pitch * layouts.len() as f32 / 2.0,
-                    };
-                    let middle = match face {
-                        RulerFace::Edge => strip.center().x,
-                        RulerFace::Centred => bar.center().x,
-                    };
-                    let placed: Vec<_> = layouts
-                        .into_iter()
-                        .map(|layout| {
-                            let at = Pos2::new(middle - layout.size().x / 2.0, y);
-                            y += style.pitch;
-                            (at, layout)
-                        })
-                        .collect();
-                    let column = placed.iter().fold(Rect::NOTHING, |all, (at, layout)| all.union(Rect::from_min_size(*at, layout.size())));
-                    if !fits(column) || crossed(column) {
+                        text.chars().map(|ch| draw.layout(&TextRun::new(ch.to_string()).look(label).color(color), f32::INFINITY)).collect();
+                    let placed = style.stack(layouts, size, strip, bar, *at, room);
+                    let column = placed.iter().fold(Rect::NOTHING, |all, (at, layout)| all.union(boxed_at(*at, layout)));
+                    if !fits(column) {
                         continue;
                     }
                     if face == RulerFace::Centred && (!shows(strip, column) || bands.iter().any(|band| band.intersects(column))) {
                         continue;
                     }
+                    columns.push(column);
                     for (at, layout) in placed {
-                        if shows(strip, Rect::from_min_size(at, layout.size())) {
+                        if shows(strip, boxed_at(at, &layout)) {
                             galleys.push((at, layout));
                         }
                     }
                 } else {
-                    let layout = draw.layout(&TextRun::new(text).role(label.role).color(color), f32::INFINITY);
-                    let boxed = match face {
-                        RulerFace::Edge => Rect::from_min_size(Pos2::new(at + style.pad, strip.top() + style.pad), layout.size()),
-                        RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()),
+                    let layout = draw.layout(&TextRun::new(text).look(label).color(color), f32::INFINITY);
+                    let min = match face {
+                        RulerFace::Edge => Pos2::new(at + style.pad, strip.top() + above - style.leading(&layout, size)),
+                        RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()).min,
                     };
+                    let boxed = boxed_at(min, &layout);
                     let clear = face == RulerFace::Edge || !bands.iter().any(|band| band.intersects(boxed));
                     if shows(strip, boxed) && clear && fits(boxed) {
-                        galleys.push((boxed.min, layout));
+                        columns.push(boxed);
+                        galleys.push((min, layout));
                     }
                 }
             }
-            let boxes: Vec<Rect> = galleys.iter().map(|(at, layout)| Rect::from_min_size(*at, layout.size())).collect();
-            let marks = face.beside_numbers(edge, origin, marks, &boxes, style.pad);
+            let marks = if face == RulerFace::Edge {
+                beside_edge_numbers(bar, edge, marks, &columns, (band + 1.0 / painter.pixels_per_point()) / 2.0)
+            } else {
+                let boxes: Vec<Rect> = galleys.iter().map(|(at, layout)| boxed_at(*at, layout)).collect();
+                face.beside_numbers(edge, origin, marks, &boxes, style.pad)
+            };
             painter.ticks(bar, edge, face, &marks);
             if vertical && !stacked {
                 draw.clipped(strip, |draw| {
@@ -863,8 +1095,8 @@ impl Component for Rulers<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> RulersOutput {
         let zero = cx.edit_response();
-        let content = Rulers::content_rect_of(cx.rect, cx.style.thickness);
-        RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, content }
+        let content = Rulers::content_rect_of(cx.rect, self.depth(cx.style, &cx.env));
+        RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, double_pressed: self.double_pressed, content }
     }
 }
 
@@ -883,13 +1115,16 @@ pub struct RulersOutput {
     pub zero: EditResponse<Point>,
     /// The guide a drag from a strip is placing in this pass. The app forwards it to the guides control; it ends
     /// with a `Commit` or a `Cancel`, and a position of `None` removes the guide. A double press on a strip reports
-    /// one in phase `Commit` without a `Begin` before it.
+    /// one in phase `Commit` without a `Begin` before it, unless [`Rulers::double_press_guide`] is off.
     pub guide: Option<GuideDrag>,
     /// A unit picked from the rulers' own menu ([`Rulers::units`]): the app keeps it as the ruler unit.
     pub unit_picked: Option<UnitKind>,
     /// A strip or the corner was clicked with the secondary button, or the focused corner asked for its menu (the Menu
     /// key, Shift+F10).
     pub context: Option<RulerPart>,
+    /// The strip that was double pressed in this pass, with [`Rulers::double_press_guide`] off. Never the corner, whose
+    /// double click resets [`zero`](Self::zero).
+    pub double_pressed: Option<RulerPart>,
     content: Rect,
 }
 

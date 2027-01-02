@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 const PIXEL: &str = "Filter for pixel layers";
 const LINKED: &str = "Filter for smart objects linked locally";
+const LIBRARY: &str = "Filter for smart objects linked in library";
 
 fn rig(mode: Mode, by: FilterBy) -> (Fixture, Rc<RefCell<LayerFilter>>) {
     let mut initial = LayerFilter::default();
@@ -63,9 +64,9 @@ fn kind_filter_paints_neutral_pressed_and_selected_plates_in_both_modes() {
         assert_eq!(paint(&mut fixture, PIXEL, vec![]), (Color32::TRANSPARENT, Stroke::NONE), "off has no box");
 
         // Hover matches this bar's dropdown, rather than the generic ghost toggle's accent style.
-        let dropdown = fixture.by_label("Filter type").expect("filter dropdown");
+        let dropdown = fixture.by_label("Kind filter type").expect("filter dropdown");
         fixture.frame(vec![moved(dropdown.rect.center())]).advance(1.0).settle();
-        let dropdown_hover = paint(&mut fixture, "Filter type", vec![]);
+        let dropdown_hover = paint(&mut fixture, "Kind filter type", vec![]);
         fixture.frame(vec![moved(pixel.rect.center())]).advance(1.0).settle();
         assert_eq!(paint(&mut fixture, PIXEL, vec![]), dropdown_hover);
 
@@ -92,7 +93,16 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             FilterBy::Kind,
             vec![PIXEL, "Filter for adjustment layers", "Filter for type layers", "Filter for shape layers", "Filter for smart objects"],
         ),
-        (FilterBy::SmartObject, vec![LINKED, "Filter for linked smart objects that are missing", "Filter for embedded smart objects"]),
+        (
+            FilterBy::SmartObject,
+            vec![
+                LIBRARY,
+                LINKED,
+                "Filter for linked smart objects that are out of date",
+                "Filter for linked smart objects that are missing",
+                "Filter for embedded smart objects",
+            ],
+        ),
     ] {
         let (mut fixture, filter) = rig(Mode::Dark, by);
         let slots: Vec<_> = names.iter().map(|name| fixture.by_label(name).expect("filter slot").rect).collect();
@@ -100,6 +110,9 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             let [left, right] = pair else { unreachable!("windows of two") };
             assert!((right.left() - left.right()).abs() < 0.1, "adjacent filter slots touch");
             assert_eq!(left.size(), right.size(), "slots retain one pitch");
+        }
+        for slot in &slots {
+            assert!(slot.width() >= 24.0 && slot.height() >= 24.0, "a touching slot is at least the 24 x 24 minimum target: {slot:?}");
         }
         let first = slots.first().expect("at least one slot");
         let outside = Pos2::new(700.0, 500.0);
@@ -113,7 +126,7 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
         fixture.frame(vec![moved(first.center())]).frame(vec![press(first.center())]).frame(vec![release(first.center())]).settle();
         match by {
             FilterBy::Kind => assert_eq!(filter.borrow().kinds, [FilterKind::Pixel]),
-            FilterBy::SmartObject => assert_eq!(filter.borrow().smart, [SmartKind::Linked]),
+            FilterBy::SmartObject => assert_eq!(filter.borrow().smart, [SmartKind::Library]),
             _ => unreachable!("only the two filter button rows"),
         }
     }

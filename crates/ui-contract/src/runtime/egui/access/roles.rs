@@ -17,6 +17,10 @@ impl Role {
     pub const LINK: Role = Role::Node(accesskit::Role::Link);
     /// A grouping of controls.
     pub const GROUP: Role = Role::Node(accesskit::Role::Group);
+    /// A node assistive technology passes over, reporting its parts and children in its place: for a component whose
+    /// parts belong to a group around it (an unlabelled lane in a labelled row), where `Role::None` would drop the parts
+    /// with the node.
+    pub const PASS_THROUGH: Role = Role::Node(accesskit::Role::GenericContainer);
     /// A radio group.
     pub const RADIO_GROUP: Role = Role::Node(accesskit::Role::RadioGroup);
     /// A list.

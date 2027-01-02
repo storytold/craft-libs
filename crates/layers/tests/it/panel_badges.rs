@@ -102,3 +102,55 @@ fn a_frame_holding_a_video_is_named_a_frame() {
     let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
     assert!(said.contains("frame") && !said.contains("video"), "{said:?}");
 }
+
+/// The filled triangles painted wholly inside the bottom corner of `thumb` where a badge sits.
+fn corner_triangles(shapes: &[Shape], thumb: Rect) -> usize {
+    let corner = Rect::from_min_max(thumb.max - Vec2::splat(thumb.width().min(thumb.height()) * 0.9), thumb.max).expand(0.5);
+    shapes
+        .iter()
+        .filter(|shape| match shape {
+            Shape::Path(p) => p.closed && p.points.len() == 3 && p.fill.a() > 0 && p.points.iter().all(|at| corner.contains(*at)),
+            _ => false,
+        })
+        .count()
+}
+
+/// A type layer set in a font that is not installed carries a warning triangle in its thumbnail's corner, which a
+/// type layer in an installed font does not, at every thumbnail size; and its row says the font is missing, so the
+/// badge is not told by colour alone (photocraft#18326).
+#[trial]
+fn a_missing_font_type_layer_shows_a_warning_triangle_and_says_the_font_is_missing() {
+    let layer = |name: &str, badge: Option<ThumbBadge>| {
+        let mut info = LayerInfo::new(name, LayerKind::Text);
+        info.thumb_badge = badge;
+        info
+    };
+    let layers = [layer("Installed", None), layer("Missing", Some(ThumbBadge::MissingFont))];
+    for size in [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large] {
+        let mut tree = FakeLayers::default();
+        for info in &layers {
+            tree.add(None, info.clone(), false);
+        }
+        let tree = Tracked::new(tree);
+        let mut settings = LayersSettings::default();
+        settings.options.thumbnail_size = size;
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).settings(&settings).show(ui);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        let seen: Vec<(usize, String)> = layers
+            .iter()
+            .map(|info| {
+                let row = fixture.by_label(&info.name).unwrap_or_else(|| panic!("no row named {:?}", info.name));
+                let thumb = testing::thumb_rect(fixture.ctx(), row.node.into(), info, LayerPart::Pixels).expect("the layer's thumbnail");
+                (corner_triangles(&shapes, thumb), fixture.tree().description_of(row.node).unwrap_or_default().to_owned())
+            })
+            .collect();
+        let [(installed, installed_said), (missing, missing_said)] = &seen[..] else { unreachable!() };
+        assert!(*missing > *installed, "{size:?}: the missing font's thumbnail has a triangle the other has not ({missing} vs {installed})");
+        assert!(missing_said.contains("font missing") && missing_said.contains("type layer"), "{size:?}: {missing_said:?}");
+        assert!(!installed_said.contains("font missing"), "{size:?}: {installed_said:?}");
+    }
+}

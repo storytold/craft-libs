@@ -17,6 +17,8 @@
 use heic_rs::grid::Mosaic;
 use heic_rs::hevc::{ChromaFormat, Frame};
 
+use crate::{Error, Sample, zeroed};
+
 /// The coded pictures one image is made of.
 pub enum Planes<'a> {
     Picture(&'a Frame),
@@ -164,21 +166,21 @@ fn chroma_at(planes: &Planes<'_>, cr: bool, y: usize, w: usize, mode: Upsampling
 }
 
 /// Converts `planes` to interleaved 16-bit RGB, or RGBA with room left for alpha (filled with
-/// 65535 here). `None` when the planes can't supply a row they promised (a malformed grid).
-pub fn to_rgb16(planes: &Planes<'_>, signal: Signal, alpha: bool, mode: Upsampling) -> Option<Vec<u16>> {
+/// 65535 here). [`Error::Malformed`] when the planes can't supply a row they promised (a malformed
+/// grid), and [`Error::Limit`] when there is no memory for the result.
+pub fn to_rgb16<T: Sample>(planes: &Planes<'_>, signal: Signal, alpha: bool, mode: Upsampling) -> Result<Vec<T>, Error> {
+    let malformed = || Error::Malformed("the decoded pictures don't cover the image".into());
     let (w, h) = planes.size();
     let ch = if alpha { 4 } else { 3 };
     let bd = u32::from(planes.bit_depth());
     if !(8..=16).contains(&bd) || w == 0 || h == 0 {
-        return None;
+        return Err(malformed());
     }
     // The default caller limit is 2²8 pixels, at most four channels per pixel, so the largest
     // legitimate `w·h·ch` is 2²30 samples. Anything more is a malformed or hostile canvas the
     // decode path would have refused before calling here (CodeRabbit #48): refuse rather than
     // ask for a multi-gigabuffer (or worse, over usize).
-    if w.checked_mul(h)?.checked_mul(ch)? > 1 << 30 {
-        return None;
-    }
+    let len = w.checked_mul(h).and_then(|n| n.checked_mul(ch)).filter(|&n| n <= 1 << 30).ok_or_else(malformed)?;
     let max = ((1u32 << bd) - 1) as f32;
     let half = (1u32 << (bd - 1)) as f32;
     let scale = (1u32 << (bd - 8)) as f32;
@@ -189,8 +191,8 @@ pub fn to_rgb16(planes: &Planes<'_>, signal: Signal, alpha: bool, mode: Upsampli
     let mono = planes.chroma() == ChromaFormat::Monochrome;
     let cw = planes.chroma_width();
 
-    let mut out = vec![0u16; w.checked_mul(h)?.checked_mul(ch)?];
-    let row = |y: usize, dst: &mut [u16]| -> Option<()> {
+    let mut out = zeroed::<T>(len)?;
+    let row = |y: usize, dst: &mut [T]| -> Option<()> {
         let mut luma = vec![0u16; w];
         planes.luma_row(y, &mut luma)?;
         let (cb, cr) = if mono {
@@ -220,10 +222,10 @@ pub fn to_rgb16(planes: &Planes<'_>, signal: Signal, alpha: bool, mode: Upsampli
                 }
             };
             for (o, c) in px.iter_mut().zip(rgb) {
-                *o = (c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+                *o = T::from_u16((c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
             }
             if alpha && let Some(a) = px.get_mut(3) {
-                *a = u16::MAX;
+                *a = T::from_u16(u16::MAX);
             }
         }
         Some(())
@@ -236,7 +238,7 @@ pub fn to_rgb16(planes: &Planes<'_>, signal: Signal, alpha: bool, mode: Upsampli
     };
     #[cfg(target_arch = "wasm32")]
     let ok = out.chunks_mut(row_len).enumerate().all(|(y, dst)| row(y, dst).is_some());
-    ok.then_some(out)
+    if ok { Ok(out) } else { Err(malformed()) }
 }
 
 /// Writes an alpha picture's luma, full range, into channel 3 of `rgba`.
@@ -246,7 +248,7 @@ pub fn to_rgb16(planes: &Planes<'_>, signal: Signal, alpha: bool, mode: Upsampli
 /// coded larger than its `ispe` (see [`crate::orient::to_declared`]); its top-left `width`
 /// columns are the ones that line up, so the rest of each row is skipped rather than shifting
 /// the alpha across the picture.
-pub fn put_alpha(planes: &Planes<'_>, rgba: &mut [u16], width: usize) -> Option<()> {
+pub fn put_alpha<T: Sample>(planes: &Planes<'_>, rgba: &mut [T], width: usize) -> Option<()> {
     let (w, h) = planes.size();
     if width == 0 || w < width || !rgba.len().is_multiple_of(width * 4) || h < rgba.len() / (width * 4) {
         return None;
@@ -257,7 +259,7 @@ pub fn put_alpha(planes: &Planes<'_>, rgba: &mut [u16], width: usize) -> Option<
         planes.luma_row(y, &mut luma)?;
         for (px, &a) in row.as_chunks_mut::<4>().0.iter_mut().zip(&luma[..width]) {
             let v = (f32::from(a) / max).clamp(0.0, 1.0);
-            px[3] = (v * 65535.0 + 0.5) as u16;
+            px[3] = T::from_u16((v * 65535.0 + 0.5) as u16);
         }
     }
     Some(())
@@ -337,7 +339,7 @@ mod tests {
     #[test]
     fn alpha_and_bad_planes() {
         let f = frame(2, 2, 8, ChromaFormat::Yuv420, 128, 128, 128);
-        let mut v = to_rgb16(&Planes::Picture(&f), Signal { matrix: 6, full_range: true }, true, Upsampling::Nearest).unwrap();
+        let mut v: Vec<u16> = to_rgb16(&Planes::Picture(&f), Signal { matrix: 6, full_range: true }, true, Upsampling::Nearest).unwrap();
         assert_eq!(v[3], 65535);
         put_alpha(&Planes::Picture(&frame(2, 2, 8, ChromaFormat::Monochrome, 51, 0, 0)), &mut v, 2).unwrap();
         assert_eq!(v[3], 51 * 257);
@@ -351,15 +353,15 @@ mod tests {
         assert!(put_alpha(&Planes::Picture(&frame(1, 2, 8, ChromaFormat::Monochrome, 51, 0, 0)), &mut v, 2).is_none());
         let mut short = frame(4, 4, 8, ChromaFormat::Yuv420, 128, 128, 128);
         short.y.truncate(5);
-        assert!(to_rgb16(&Planes::Picture(&short), Signal { matrix: 6, full_range: true }, false, Upsampling::Bilinear).is_none());
+        assert!(to_rgb16::<u16>(&Planes::Picture(&short), Signal { matrix: 6, full_range: true }, false, Upsampling::Bilinear).is_err());
         assert!(
-            to_rgb16(
+            to_rgb16::<u16>(
                 &Planes::Picture(&frame(2, 2, 7, ChromaFormat::Yuv420, 0, 0, 0)),
                 Signal { matrix: 6, full_range: true },
                 false,
                 Upsampling::Nearest
             )
-            .is_none()
+            .is_err()
         );
     }
 
@@ -379,6 +381,6 @@ mod tests {
             y_stride: 0,
             c_stride: 0,
         };
-        assert!(to_rgb16(&Planes::Picture(&f), Signal { matrix: 6, full_range: true }, false, Upsampling::Nearest).is_none());
+        assert!(to_rgb16::<u16>(&Planes::Picture(&f), Signal { matrix: 6, full_range: true }, false, Upsampling::Nearest).is_err());
     }
 }

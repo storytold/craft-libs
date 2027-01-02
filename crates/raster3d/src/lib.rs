@@ -46,6 +46,10 @@
 //! row at the color's size; an empty pixel holds infinity, `[0, 0, 0]` and [`NO_PART`]. The
 //! renderers without them do not allocate these planes.
 //!
+//! **Ray tracing.** With the `ray-trace` feature, `try_ray_trace` renders the same scene into the
+//! same [`Target`] by casting rays from the camera, and one ray per sample to each light instead
+//! of reading shadow maps.
+//!
 //! [`Camera::fit`] and [`Camera::fit_scene`] frame a box or a scene's drawn vertices from a view
 //! direction, and [`Camera::apply`] writes a camera's clip and view transforms into a scene.
 #![forbid(unsafe_code)]
@@ -53,6 +57,8 @@
 
 mod camera;
 mod raster;
+#[cfg(feature = "ray-trace")]
+mod ray;
 mod resolve;
 mod scene;
 mod shade;
@@ -63,6 +69,8 @@ use rayon::prelude::*;
 
 pub use camera::{Bounds, Camera, CameraError, FIT_FOV_Y, Projection};
 pub use raster::{AuxPlanes, AuxTarget, GUARD_BAND, Target, try_render, try_render_with_aux};
+#[cfg(feature = "ray-trace")]
+pub use ray::{MAX_RAY_SAMPLES, RayTraceOptions, try_ray_trace};
 pub use resolve::{AuxImage, Image, try_encode, try_render_cpu, try_render_cpu_with_aux, try_resolve, try_resolve_aux};
 pub use scene::{EnvInfo, Light, Material, NO_PART, Scene, ShadowMap, TexInfo, Vertex};
 pub use shade::{linear_to_srgb, sample, srgb_to_linear};
@@ -107,8 +115,9 @@ pub enum RenderError {
     BadClipPosition(usize),
     /// The clip or view transform, the eye or the camera direction is not finite, or (for the
     /// auxiliary outputs of a scene with a triangle) the upper-left 3 × 3 of the view transform,
-    /// which turns normals to view space, is singular.
-    #[error("the camera transform is not finite or cannot turn normals to view space")]
+    /// which turns normals to view space, is singular, or (for `try_ray_trace` of a scene with a
+    /// visible triangle) the clip transform, which gives the camera's rays, is singular.
+    #[error("the camera transform is not finite or cannot be inverted")]
     BadTransform,
     /// [`Scene::part_ids`] does not hold one ID per triangle (auxiliary outputs).
     #[error("the scene holds {found} part ids where {expected} triangles need one each")]
@@ -171,7 +180,8 @@ pub enum RenderError {
     /// [`Limits::max_work`]. Preparation stops at the first triangle past the limit. The search
     /// under discarded pixels reports `needed` as `limit + 1`. With the `parallel` feature, fallback
     /// and shadow-map work may be counted on several threads, within one triangle per thread.
-    /// `needed` is at least `limit + 1` and may be below the scene's total.
+    /// `needed` is at least `limit + 1` and may be below the scene's total. `try_ray_trace` returns
+    /// it for more steps than [`Limits::max_ray_work`].
     #[error("the render needs at least {needed} tests, over the limit of {limit}")]
     TooMuchWork { needed: u64, limit: u64 },
     /// A resolve factor is zero or does not divide both sides of the target.
@@ -191,6 +201,12 @@ pub enum RenderError {
     /// Memory for a target, an image, a shadow map or a working buffer could not be reserved.
     #[error("not enough memory for the render")]
     OutOfMemory,
+    /// A field (by name) of the `RayTraceOptions` of a `try_ray_trace` call is out of range.
+    #[error("the ray tracing option {0} is out of range")]
+    BadRayTraceOption(&'static str),
+    /// The progress callback of a `try_ray_trace` call asked it to stop.
+    #[error("the render was canceled")]
+    Canceled,
 }
 
 /// The default [`Limits::max_pixels`]: 2^24 raster pixels.
@@ -198,6 +214,10 @@ pub const MAX_RENDER_PIXELS: u64 = 1 << 24;
 
 /// The default [`Limits::max_work`]: 2^31 coverage tests, 128 full layers of the largest raster.
 pub const MAX_RENDER_WORK: u64 = 1 << 31;
+
+/// The default [`Limits::max_ray_work`]: 2^38 steps, 1024 for each of 16 samples of every pixel of
+/// the largest raster.
+pub const MAX_RAY_WORK: u64 = 1 << 38;
 
 /// The default [`Limits::max_triangles`]: 2^24 triangles.
 pub const MAX_RENDER_TRIANGLES: u64 = 1 << 24;
@@ -223,6 +243,9 @@ pub struct Limits {
     /// opaque pixels. Preparation counts every clipped triangle's bounding-box pixels plus one
     /// per clipped triangle. Default [`MAX_RENDER_WORK`].
     pub max_work: u64,
+    /// Most steps of `try_ray_trace`: rays, boxes of the triangle tree they open and triangles they
+    /// are tested on. Default [`MAX_RAY_WORK`].
+    pub max_ray_work: u64,
 }
 
 impl Default for Limits {
@@ -233,6 +256,7 @@ impl Default for Limits {
             max_vertices: MAX_RENDER_VERTICES,
             max_lights: 1024,
             max_work: MAX_RENDER_WORK,
+            max_ray_work: MAX_RAY_WORK,
         }
     }
 }

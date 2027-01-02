@@ -7,11 +7,11 @@
 //! | Kind | Direction | Fields |
 //! |---|---|---|
 //! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
-//! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs) |
+//! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs), `export?` (`true`: it saves copies separately) |
 //! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `fonts` | host → app | `indexes`: 1 to [`MAX_FONT_INDEXES`] entries, each `{bytes}` or `{url, sha256}` (see [`FontIndex`]) |
-//! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` |
+//! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` |
 //! | `saved` | host → app | `id` |
 //! | `dirty` | app → host | `dirty` |
 //! | `failed` | app → host | `error`, `id?` |
@@ -51,8 +51,10 @@
 //! itself and builds everywhere; `link` carries bounded app text between windows on every target,
 //! and `popup` (wasm32 only) connects windows over same-origin `postMessage`.
 //! `web` (wasm32 only) is the bridge an app's web shell calls, and
-//! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose writes go to the
-//! page through that bridge when one hosts the app and download otherwise.
+//! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose Save and Save As go to
+//! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) and other non-Save intents go
+//! to it only when the host advertised `export` in its `host` message, and download otherwise.
+//! In page mode, each newly mounted canvas needs its own `host` reply with `export: true`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -314,6 +316,47 @@ pub(crate) fn note_dirty(dirty: &Cell<Option<bool>>, next: bool, post: impl FnOn
     }
 }
 
+/// What a `save` message asks of the host, as `saveAs` and `export` say it.
+///
+/// | Kind | `saveAs` | `export` | The host |
+/// |---|---|---|---|
+/// | `Save` | `false` | `false` | writes the document's own file |
+/// | `SaveAs` | `true` | `false` | stores a new file; the document is that file from now on |
+/// | `Export` | `false` | `true` | stores a separate file; the document keeps its own |
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SaveKind {
+    /// Save to the file the document already has.
+    Save,
+    /// Save to a new file, which the document becomes.
+    SaveAs,
+    /// A copy or export: a file of its own, the document stays with its file (Save a Copy, Export as PDF).
+    Export,
+}
+
+impl SaveKind {
+    /// The `saveAs` field: the document takes this file.
+    pub const fn save_as(self) -> bool {
+        matches!(self, Self::SaveAs)
+    }
+
+    /// The `export` field: this file is not the document.
+    pub const fn export(self) -> bool {
+        matches!(self, Self::Export)
+    }
+
+    /// Whether a host that has (or has not) advertised export support can be sent this kind: a copy needs the host's
+    /// `export` support, so without it the app downloads the copy; Save and Save As always go to a connected page.
+    pub const fn deliverable(self, host_exports: bool) -> bool {
+        !self.export() || host_exports
+    }
+
+    /// The kind a `saveAs` flag alone says, for callers that cannot tell an export.
+    pub const fn from_save_as(save_as: bool) -> Self {
+        if save_as { Self::SaveAs } else { Self::Save }
+    }
+}
+
 /// Hands the host's messages to the app's handler one at a time. A page host dispatches its events
 /// synchronously, so it can answer while the handler runs (a `saved` for the `save` the handler
 /// just posted): that message waits here and is handled as soon as the running call returns, never
@@ -345,6 +388,28 @@ impl<M, F: FnMut(M)> Inbox<M, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_kinds_set_save_as_and_export_apart() {
+        let flags = |kind: SaveKind| (kind.save_as(), kind.export());
+        assert_eq!(flags(SaveKind::Save), (false, false));
+        assert_eq!(flags(SaveKind::SaveAs), (true, false));
+        assert_eq!(flags(SaveKind::Export), (false, true), "a copy is never a Save As: the document keeps its file");
+        assert_eq!(SaveKind::from_save_as(true), SaveKind::SaveAs);
+        assert_eq!(SaveKind::from_save_as(false), SaveKind::Save);
+    }
+
+    /// The one native check of the copy/export truth table: it runs in every `cargo test`, while the wasm tests run
+    /// only in CI.
+    #[test]
+    fn a_copy_goes_to_the_page_only_when_the_host_exports() {
+        for exports in [false, true] {
+            assert!(SaveKind::Save.deliverable(exports));
+            assert!(SaveKind::SaveAs.deliverable(exports));
+        }
+        assert!(!SaveKind::Export.deliverable(false), "no advertised export: the copy downloads");
+        assert!(SaveKind::Export.deliverable(true));
+    }
 
     #[test]
     fn a_fonts_message_is_an_incoming_kind() {

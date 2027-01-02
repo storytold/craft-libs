@@ -24,6 +24,8 @@ use crate::ui::sweep::{SweepOut, sweep_events};
 
 /// The apply marker column: one cell is on, the applied comp's or the Last Document State row's.
 const APPLY: ColumnKey = ColumnKey::new("apply");
+/// The glyph the Apply column's narrow header shows in place of its name: the apply marker.
+const APPLY_ICON: &str = "check";
 /// The name column, the one a double click renames in.
 const NAME: ColumnKey = ColumnKey::new("name");
 const VISIBILITY: ColumnKey = ColumnKey::new("visibility");
@@ -249,12 +251,17 @@ pub(super) fn show_list(ui: &mut Ui, stack: &mut BodyCx<'_>, selected: &RefCell<
     let source = CompRows { comps: cx.comps, last_state: words.last_state.as_str(), last_state_applied: cx.last_state_applied };
 
     let mut columns = vec![
-        ColumnSpec::toggle(APPLY, words.apply.clone(), ToggleColumn::exclusive()),
+        ColumnSpec::toggle(APPLY, words.apply.clone(), ToggleColumn::exclusive()).header_icon(IconId::new(APPLY_ICON)).tip(words.apply.clone()),
         ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::fill(1.0)),
     ];
     for option in OPTIONS {
         let (name, _) = words_of(words, option);
-        columns.push(ColumnSpec::toggle(column_of(option), name.clone(), ToggleColumn::sweepable()).icon(IconId::new(icons_of(option).0)));
+        columns.push(
+            ColumnSpec::toggle(column_of(option), name.clone(), ToggleColumn::sweepable())
+                .icon(IconId::new(icons_of(option).0))
+                .header_icon(IconId::new(icons_of(option).0))
+                .tip(name.clone()),
+        );
     }
     // No `accepts` rule: a drop before Last Document State lands at index 0 and the row stays first, so every
     // spot is a drop target and `can_drag` keeps the fixed row out of the drag.

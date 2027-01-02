@@ -7,7 +7,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::sections::{FooterAction, FooterBar};
 use egui::Ui;
 
-use super::body::{Body, delete_event};
+use super::body::{Body, delete_event, delete_locked};
 use super::panel::{ActionSelection, ActionsEvent, ActionsPanelState};
 use crate::actions::ActionList;
 
@@ -29,7 +29,7 @@ const STOP: usize = 6;
 /// | Play selection | `play` | `Play { action, from }`: the selected action from 0, a selected step's action from that step, else the first action; `PlaySet(name)` for a selected set | some action or a selected set, not recording |
 /// | Create new set | `new_folder` | `NewSet` | not recording |
 /// | Create new action | `plus` | `BeginRecording { into: None }`; a row of the list dropped on it reports `Duplicate(row)` | not recording; a dropped row is accepted on the same rule |
-/// | Delete | `trash` | `Delete(selection)`; a row of the list dropped on it reports `Delete(row)` | a selection, and while recording only a step; a dropped row is accepted on the same rule |
+/// | Delete | `trash` | `Delete(selection)`; a row of the list dropped on it reports `Delete(row)` | a selection, and while recording only a step, or none when the host [locks Delete while recording](super::ActionsHost::locks_delete_while_recording); a dropped row is accepted on the same rule |
 /// | Button Mode | `toggle_right`, pressed | toggles `ActionsSettings::button_mode` in `state` | not recording |
 pub(super) fn show_footer(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState) -> Vec<ActionsEvent> {
     let Body { list, host, words, list_id, .. } = *body;
@@ -42,7 +42,8 @@ pub(super) fn show_footer(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanel
         Some(ActionSelection::Set(name)) => Some(name.clone()),
         _ => None,
     };
-    let delete = state.selected.as_ref().filter(|_| !playing).and_then(|selected| delete_event(selected, recording.is_some()));
+    let locked = delete_locked(host);
+    let delete = state.selected.as_ref().filter(|_| !playing).and_then(|selected| delete_event(selected, recording.is_some(), locked));
     let record_into = selected_action(state.selected.as_ref(), list);
     let icon = |name: &'static str| IconSpec::svg(IconId::new(name));
     let mut record = FooterAction::new(icon("circle"), words.record.clone()).enabled(hosted && !playing).pressed(recording.is_some());
@@ -52,7 +53,9 @@ pub(super) fn show_footer(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanel
     let actions = [
         FooterAction::new(icon("toggle_right"), words.button_mode.clone()).enabled(idle).pressed(state.settings.button_mode),
         FooterAction::new(icon("trash"), words.delete.clone()).enabled(delete.is_some()).takes_drops_disabled(true).accepts_drops(
-            move |drag: &ListDrag<ActionSelection>| !playing && drag.list == list_id && delete_event(&drag.grabbed, recording.is_some()).is_some(),
+            move |drag: &ListDrag<ActionSelection>| {
+                !playing && drag.list == list_id && delete_event(&drag.grabbed, recording.is_some(), locked).is_some()
+            },
         ),
         FooterAction::new(icon("plus"), words.new_action.clone())
             .enabled(hosted && idle)
@@ -90,7 +93,7 @@ pub(super) fn show_footer(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanel
         && dropped.index == DELETE
         && let Some(drag) = dropped.payload::<ListDrag<ActionSelection>>()
     {
-        events.extend(delete_event(&drag.grabbed, recording.is_some()));
+        events.extend(delete_event(&drag.grabbed, recording.is_some(), locked));
     }
     if let Some(dropped) = &out.dropped
         && dropped.index == NEW_ACTION

@@ -1,6 +1,7 @@
 //! `test/*`: where tests live, what they use, and what they assert (spec 22.2, 24.1).
 //!
-//! These rules look at test code, so a config that checks them sets `include-tests`.
+//! These rules look at test code, so a config that checks them sets `include-tests`. `test/harness` is a rule of
+//! `test-lint`, which reads every crate's tests.
 
 use proc_macro2::TokenTree;
 use quote::ToTokens as _;
@@ -18,8 +19,6 @@ use super::sites::{Kind, summarize};
 pub const LAYOUT: &str = "test/layout";
 /// `egui_kittest` used outside the testing kit.
 pub const KIT: &str = "test/kit";
-/// A `#[test]` in a `harness = false` target.
-pub const HARNESS: &str = "test/harness";
 /// A `#[cfg(test)]` module in an egui-linked crate.
 pub const CFG_TEST: &str = "test/cfg-test";
 /// A float literal asserted in a test that shows a component or reads tokens.
@@ -29,10 +28,6 @@ pub const IGNORED: &str = "test/ignored";
 
 /// Identifiers that mean a test shows a component or reads token values.
 const SHOWS: [&str; 8] = ["Fixture", "show", "Story", "story", "Tokens", "tokens", "by_label", "by_role"];
-
-fn is_unit_test(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|a| a.path().is_ident("test"))
-}
 
 fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| a.path().is_ident("test") || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
@@ -67,15 +62,6 @@ struct Walk<'c, 'a> {
 
 impl Walk<'_, '_> {
     fn function(&mut self, attrs: &[Attribute], ident: &syn::Ident, body: &syn::Block) {
-        if self.cx.scope.harness_free(self.cx.path) && is_unit_test(attrs) {
-            self.cx.flag_span(
-                self.out,
-                HARNESS,
-                HARNESS,
-                ident.span(),
-                format!("`#[test]` fn `{ident}` in a `harness = false` target is never run; register it as a trial"),
-            );
-        }
         if is_test_fn(attrs) && attrs.iter().any(|a| a.path().is_ident("ignore")) {
             self.cx.flag_span(
                 self.out,

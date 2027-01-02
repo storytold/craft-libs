@@ -14,23 +14,41 @@ use crate::sensor::Rgb32f;
 pub(crate) fn malvar(m: &Mosaic) -> Rgb32f {
     let (w, h) = (m.w, m.h);
     let mut out = Rgb32f::new(w, h);
-    par_rows(&mut out.data, w, |y, row| {
-        let colors = [m.cfa.color_at(0, y), m.cfa.color_at(1, y)];
-        let site = |x: usize| (colors[x & 1], colors[(x + 1) & 1] == 0);
+    par_rows(&mut out.data, w, |y, out| {
         let plane = |dy: isize| {
             let sy = reflect(y as isize + dy, h);
             &m.data[sy * w..(sy + 1) * w]
         };
-        let windows = |dy: isize| plane(dy).windows(5);
-        let inner = windows(-2).zip(windows(-1)).zip(windows(0)).zip(windows(1)).zip(windows(2));
-        for (i, (px, ((((a, b), c), d), e))) in row[2..w - 2].iter_mut().zip(inner).enumerate() {
-            *px = pixel(|dx, dy| [a, b, c, d, e][(dy + 2) as usize][(dx + 2) as usize], site(i + 2));
-        }
-        for x in [0, 1, w - 2, w - 1] {
-            row[x] = pixel(|dx, dy| m.get(x as isize + dx, y as isize + dy), site(x));
-        }
+        let rows = [plane(-2), plane(-1), plane(0), plane(1), plane(2)];
+        row(rows, [m.cfa.color_at(0, y), m.cfa.color_at(1, y)], 0, out, |rgb| rgb);
     });
     out
+}
+
+/// `finish` of the RGB of one row's columns from `x0` on, as many as `out` holds. `rows` are the mosaic's whole rows
+/// (at least 4 columns) from two above it to two below, and `colors` those of its even and odd columns.
+#[inline(always)]
+pub(crate) fn row<T>(rows: [&[f32]; 5], colors: [u8; 2], x0: usize, out: &mut [T], finish: impl Fn([f32; 3]) -> T) {
+    let w = rows[2].len();
+    let site = |x: usize| (colors[x & 1], colors[(x + 1) & 1] == 0);
+    let edge = |x: usize| pixel(|dx, dy| rows[(dy + 2) as usize][reflect(x as isize + dx, w)], site(x));
+    let x1 = x0 + out.len();
+    // the columns from `lo` to `hi` have filters that stay inside the row
+    let lo = x0.max(2).min(x1);
+    let hi = x1.min(w - 2).max(lo);
+    let (left, rest) = out.split_at_mut(lo - x0);
+    let (inner, right) = rest.split_at_mut(hi - lo);
+    for (x, o) in (x0..lo).zip(left).chain((hi..x1).zip(right)) {
+        *o = finish(edge(x));
+    }
+    if inner.is_empty() {
+        return;
+    }
+    let windows = |k: usize| rows[k][lo - 2..hi + 2].windows(5);
+    let around = windows(0).zip(windows(1)).zip(windows(2)).zip(windows(3)).zip(windows(4));
+    for (x, (o, ((((a, b), c), d), e))) in (lo..).zip(inner.iter_mut().zip(around)) {
+        *o = finish(pixel(|dx, dy| [a, b, c, d, e][(dy + 2) as usize][(dx + 2) as usize], site(x)));
+    }
 }
 
 /// One pixel from its 5 × 5 neighbourhood: `at(dx, dy)` is the mosaic at that offset, `own` the pixel's colour, and

@@ -42,6 +42,21 @@ fn ppd_media_preserves_the_driver_keys_dimensions_and_labels() {
 }
 
 #[trial]
+fn codes_in_a_paper_name_are_read() {
+    let catalog = parse_ppd_media(
+        "*PageSize Letter/Letter (8<2E>5<22> x 11<22>): \"\"\n*PaperDimension Letter/Letter (8<2E>5<22> x 11<22>): \"612 792\"\n\
+         *PageSize A5/Tama<F1>o A5: \"\"\n*PaperDimension A5: \"420 595\"\n",
+    );
+    assert_eq!(catalog.sizes.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Letter (8.5\" x 11\")", "Tamaño A5"]);
+
+    let catalog = parse_ppd_media(
+        "*PageSize photo<32>: \"\"\n*PaperDimension Photo<32>: \"288 432\"\n\
+         *PageSize card/<20>: \"\"\n*PaperDimension Card: \"360 504\"\n",
+    );
+    assert_eq!(catalog.sizes.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["photo<32>", "Card"]);
+}
+
+#[trial]
 fn lpoptions_only_keeps_page_choices_with_reliable_sizes() {
     let mut catalog = MediaCatalog::default();
     let default = lpoptions_media(

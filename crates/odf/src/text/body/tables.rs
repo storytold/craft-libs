@@ -82,6 +82,11 @@ pub(in crate::text) struct TableB {
     pub(in crate::text) row: Vec<Cell>,
     /// Covered cells still owed to the previous cell's column span.
     pub(in crate::text) hcover: usize,
+    /// Covered cells owed to spanning copies the cell budget left out: their placeholders are
+    /// discarded rather than kept as covered cells.
+    pub(in crate::text) hcover_omitted: usize,
+    /// The open row's `table:number-rows-repeated` (bounded).
+    pub(in crate::text) row_repeat: usize,
     /// Widths in points of the `table:table-column`s so far, 0 where the style gives none.
     pub(in crate::text) widths: Vec<f32>,
     /// Each column's share of the table (`style:rel-column-width`), 0 where the style gives none.

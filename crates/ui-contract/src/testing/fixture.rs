@@ -257,6 +257,17 @@ impl Fixture {
         self
     }
 
+    /// Every following frame takes its input from `app`, as an app's driver gives it (`embed::before_input`): `app`
+    /// gets what the runtime accumulated since the last frame and returns the frame's input, in place of the root
+    /// values, commands and host the fixture's own setters hold.
+    pub fn app_input(
+        &mut self,
+        app: impl FnMut(&egui::Context, crate::runtime::frame::FrameOutput) -> crate::runtime::frame::FrameInput + 'static,
+    ) -> &mut Self {
+        self.frames.app_input(app);
+        self
+    }
+
     /// The root values of every following frame, whole: the env an app's settings restore.
     pub fn root(&mut self, root: RootEnv) -> &mut Self {
         self.set_root(|held| *held = root)
@@ -282,8 +293,8 @@ impl Fixture {
         self
     }
 
-    /// What the frames painted since the last call, as a renderer takes it: the latest frame's shapes and every texture
-    /// change since. `None` unless [`Fixture::record_paint`] was called.
+    /// The last frame's shapes and the texture changes since the last call, without the images of textures freed before
+    /// the last frame. The ids of all freed textures are kept. `None` unless [`Fixture::record_paint`] was called.
     pub fn take_paint(&mut self) -> Option<fixture::FullOutput> {
         self.frames.take_paint()
     }
@@ -398,6 +409,18 @@ impl Fixture {
     /// (`WindowChrome::Integrated`), as the app's shell does.
     pub fn chrome(&mut self, chrome: craft_host::target::WindowChrome) -> &mut Self {
         crate::runtime::windows::set_chrome(&self.frames.ctx, chrome);
+        self
+    }
+
+    /// Files named `names` are dragged over the window from the OS until they drop or leave ([`Frames::hover_files`]).
+    pub fn hover_files(&mut self, names: &[&str]) -> &mut Self {
+        self.frames.hover_files(names);
+        self
+    }
+
+    /// The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
+    pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self {
+        self.frames.drop_with_bytes(name, bytes);
         self
     }
 
@@ -534,6 +557,16 @@ impl Fixture {
     /// One frame with no events; returns the shapes it painted, nested shapes flattened.
     pub fn frame_shapes(&mut self) -> Vec<egui::Shape> {
         self.frame_shapes_with(Vec::new())
+    }
+
+    /// What the latest frame painted, as egui got it, for a comparison with another frame. Empty unless
+    /// [`Fixture::record_paint`] was called.
+    #[cfg(feature = "suite")]
+    pub(crate) fn picture(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        self.frames.take_paint().map_or_else(Vec::new, |mut paint| {
+            paint.textures_delta.clear();
+            paint.shapes
+        })
     }
 
     /// One frame with no events; returns the shapes it painted, nested shapes flattened, each with the clip it paints under.
@@ -723,6 +756,13 @@ impl Fixture {
         self
     }
 
+    /// The modifiers the app holds down for the user in every following frame, as a tablet's express key does: every
+    /// press carries them, while egui's held keys do not.
+    pub fn latched(&mut self, mods: craft_keymap::Mods) -> &mut Self {
+        self.frames.latched(mods);
+        self
+    }
+
     /// The primary button going down or up at `pos`, with the modifiers [`Fixture::hold`] keeps.
     fn primary(&self, pos: Pos2, pressed: bool) -> egui::Event {
         injected::button(pos, egui::PointerButton::Primary, pressed, self.frames.held())
@@ -769,6 +809,18 @@ impl Fixture {
         self.frame(Vec::new())
     }
 
+    /// A slow, small drag: press at `from`, hold still past the longest click ([`MAX_CLICK_TIME`]), move by `by` in one
+    /// step and release. With no movement it is a slow click.
+    ///
+    /// [`MAX_CLICK_TIME`]: craft_behavior::press::MAX_CLICK_TIME
+    pub fn drag_slowly_at(&mut self, from: Pos2, by: Vec2) -> &mut Self {
+        self.frame(vec![super::pointer::moved(from)]);
+        self.frame(vec![self.primary(from, true)]);
+        self.advance(craft_behavior::press::MAX_CLICK_TIME * 2.0).idle(1);
+        self.frame(vec![super::pointer::moved(from + by)]);
+        self.release_at(from + by)
+    }
+
     /// Releases the button at `at`, then a frame with no input.
     pub fn release_at(&mut self, at: Pos2) -> &mut Self {
         self.frame(vec![self.primary(at, false)]);
@@ -783,7 +835,15 @@ impl Fixture {
         self.release_at(from + by)
     }
 
-    /// A key press and release with `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
+    /// Presses and releases a shortcut using the fixture's active platform, including any OS set by [`Fixture::os`].
+    pub fn chord(&mut self, chord: craft_keymap::Chord) -> &mut Self {
+        let (key, modifiers) = chord.to_egui_input(craft_keymap::egui::platform(self.ctx()));
+        self.key(key, modifiers)
+    }
+
+    /// A raw egui key press and release. Use [`Fixture::chord`] for a platform-aware shortcut.
+    ///
+    /// The event carries `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
     /// the modifiers `modifiers` adds go down in the press's frame, the key comes up in the next, and a last frame
     /// returns to the held ones when `modifiers` added any.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self {

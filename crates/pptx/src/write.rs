@@ -17,7 +17,8 @@ use craft_xml::{Local, Writer};
 use crate::text::{ListStyle, Paragraph, TextBody};
 use crate::theme::Theme;
 use crate::{
-    Background, Comment, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide, SlideId,
+    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide,
+    SlideId,
 };
 
 pub(crate) const NS_A: &str = craft_drawingml::ns::NS_A;
@@ -84,10 +85,19 @@ pub struct Exp<'a> {
     n_kept: u32,
     pub slide_parts: HashMap<SlideId, String>,
     pub table_styles: Vec<String>,
-    /// The ids in `table_styles`, for checking membership without a scan.
+    /// The ids in `table_style_set`, for checking membership without a scan.
     pub table_style_set: std::collections::HashSet<String>,
     placeholder: Option<String>,
+    /// Draws an SVG picture into a PNG, for the raster fallback PowerPoint keeps beside the
+    /// vector. The writer has no renderer of its own, so the caller supplies one.
+    raster: Option<Raster<'a>>,
+    /// The PNG part written for an SVG picture, by media id; `None` when the rasterizer declined.
+    svg_fallbacks: HashMap<MediaId, Option<String>>,
 }
+
+/// Draws an SVG picture into a PNG: the raster fallback PowerPoint keeps beside the vector, in
+/// `a:blip/@r:embed`, with `asvg:svgBlip` naming the vector.
+pub type Raster<'a> = &'a dyn Fn(&crate::MediaItem) -> Option<Vec<u8>>;
 
 /// A part being written: its name and relationships.
 pub struct Out {
@@ -116,6 +126,18 @@ impl Sink for Snk<'_, '_> {
     }
     fn placeholder_rel(&mut self) -> String {
         self.0.placeholder_rel(self.1)
+    }
+    fn blip_rels(&mut self, id: MediaId) -> Option<(String, Option<String>)> {
+        // An SVG picture is written the way PowerPoint writes one: the vector in `asvg:svgBlip`
+        // and a PNG fallback in `r:embed`, so a reader without SVG support still draws it.
+        if self.0.is_svg(id)
+            && let Some(part) = self.0.svg_png_part(id)
+            && let Some(svg_rid) = self.0.media_rel(self.1, id, "image")
+        {
+            let rid = self.1.rels.add("image", &craft_opc::relative(&self.1.name, &part), false);
+            return Some((rid, Some(svg_rid)));
+        }
+        self.0.media_rel(self.1, id, "image").map(|rid| (rid, None))
     }
     fn media_linked(&self, id: MediaId) -> bool {
         self.0.media(id).is_some_and(|m| m.data.is_empty() && m.link.is_some())
@@ -187,6 +209,14 @@ impl<'a> Exp<'a> {
         let p: &'a Presentation = self.p;
         self.media_at.get(&id).and_then(|&i| p.media.get(i))
     }
+    /// The content type a part is written with: the item's own, or the one its extension means
+    /// when it carries none.
+    fn content_type(m: &crate::MediaItem) -> String {
+        if !m.content_type.is_empty() && m.content_type.contains('/') {
+            return m.content_type.clone();
+        }
+        crate::mime_for(&format!("x.{}", ext_for(&m.content_type, &m.name, &m.data))).to_string()
+    }
     fn media_part(&mut self, id: MediaId) -> Option<String> {
         if let Some(p) = self.media_parts.get(&id) {
             return Some(p.clone());
@@ -196,11 +226,7 @@ impl<'a> Exp<'a> {
             return None;
         }
         let ext = ext_for(&m.content_type, &m.name, &m.data);
-        let ct = if m.content_type.is_empty() || !m.content_type.contains('/') {
-            crate::mime_for(&format!("x.{ext}")).to_string()
-        } else {
-            m.content_type.clone()
-        };
+        let ct = Self::content_type(m);
         let name = if ct.starts_with("image/") {
             self.n_image += 1;
             format!("ppt/media/image{}.{ext}", self.n_image)
@@ -210,6 +236,28 @@ impl<'a> Exp<'a> {
         };
         self.pkg.binary(&name, &ct, m.data.as_ref().clone());
         self.media_parts.insert(id, name.clone());
+        Some(name)
+    }
+    /// Is this item an SVG picture with bytes: written as a raster fallback plus the vector?
+    fn is_svg(&self, id: MediaId) -> bool {
+        self.media(id).is_some_and(|m| !m.data.is_empty() && Self::content_type(m) == "image/svg+xml")
+    }
+    /// The part written for an SVG picture's raster fallback, made once per media id. A
+    /// rasterizer that declines is remembered too, so a picture used twice is not drawn twice.
+    fn svg_png_part(&mut self, id: MediaId) -> Option<String> {
+        if let Some(part) = self.svg_fallbacks.get(&id) {
+            return part.clone();
+        }
+        let raster = self.raster;
+        let png = self.media(id).and_then(|m| raster?(m));
+        let Some(png) = png else {
+            self.svg_fallbacks.insert(id, None);
+            return None;
+        };
+        self.n_image += 1;
+        let name = format!("ppt/media/image{}.png", self.n_image);
+        self.pkg.binary(&name, "image/png", png);
+        self.svg_fallbacks.insert(id, Some(name.clone()));
         Some(name)
     }
     /// A relationship from `o` to a media item (embedded part, or external link).
@@ -562,7 +610,18 @@ fn sanitized<'p>(p: &'p Presentation, defaults: &dyn Defaults) -> std::borrow::C
     std::borrow::Cow::Owned(q)
 }
 
-pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Result<Vec<u8>, Error> {
+pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_export: CommentExport) -> Result<Vec<u8>, Error> {
+    export_with(p, defaults, main_ct, comment_export, None)
+}
+
+/// [`export`], with a rasterizer that gives an SVG picture its PNG fallback.
+pub fn export_with(
+    p: &Presentation,
+    defaults: &dyn Defaults,
+    main_ct: &str,
+    comment_export: CommentExport,
+    raster: Option<Raster<'_>>,
+) -> Result<Vec<u8>, Error> {
     let p = sanitized(p, defaults);
     let p: &Presentation = &p;
     let mut x = Exp {
@@ -588,6 +647,8 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
         table_styles: vec![],
         table_style_set: Default::default(),
         placeholder: None,
+        raster,
+        svg_fallbacks: HashMap::new(),
     };
     for (i, s) in p.slides.iter().enumerate() {
         x.slide_parts.insert(s.id, format!("ppt/slides/slide{}.xml", i + 1));
@@ -682,6 +743,7 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
     }
 
     // Comment authors.
+    let write_legacy_comments = comment_export == CommentExport::LegacyAndModern;
     let mut authors: Vec<(String, String, u32)> = vec![];
     let mut author_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut n_comments = 0u32;
@@ -707,15 +769,15 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
         let mut comment_rel = None;
         if !s.comments.is_empty() {
             n_comments += 1;
-            let cname = format!("ppt/comments/comment{n_comments}.xml");
-            so.rels.add("comments", &craft_opc::relative(&sname, &cname), false);
-            x.pkg.xml_part(&cname, CT_COMMENTS, comments_xml(&s.comments, &mut authors, &mut author_map));
-            // The modern threaded part next to the flattened legacy one:
-            // PowerPoint 2021+ and DeckCraft read replies and resolved state from it,
-            // older readers keep the legacy part.
+            // Keep the legacy filename as the threaded comment ID seed in either mode.
+            let legacy_name = format!("ppt/comments/comment{n_comments}.xml");
+            if write_legacy_comments {
+                so.rels.add("comments", &craft_opc::relative(&sname, &legacy_name), false);
+                x.pkg.xml_part(&legacy_name, CT_COMMENTS, comments_xml(&s.comments, &mut authors, &mut author_map));
+            }
             let mname = format!("ppt/comments/modernComment{n_comments}.xml");
             let rid = so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false);
-            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &cname, &mut authors, &mut author_map));
+            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &mut authors, &mut author_map));
             comment_rel = Some(rid);
         }
         let xml = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
@@ -724,15 +786,17 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
         slide_rids.push(pres.rels.add("slide", &craft_opc::relative("ppt/presentation.xml", &sname), false));
     }
     if !authors.is_empty() {
-        let name = "ppt/commentAuthors.xml";
-        let mut w = Writer::document();
-        root_open(&mut w, "p:cmAuthorLst", A::new());
-        for (i, (n, ini, last)) in authors.iter().enumerate() {
-            w.tag("p:cmAuthor").attr("id", i).attr("name", n).attr("initials", ini).attr("lastIdx", last).attr("clrIdx", i % 8).empty();
+        if write_legacy_comments {
+            let name = "ppt/commentAuthors.xml";
+            let mut w = Writer::document();
+            root_open(&mut w, "p:cmAuthorLst", A::new());
+            for (i, (n, ini, last)) in authors.iter().enumerate() {
+                w.tag("p:cmAuthor").attr("id", i).attr("name", n).attr("initials", ini).attr("lastIdx", last).attr("clrIdx", i % 8).empty();
+            }
+            w.close();
+            x.pkg.xml_part(name, CT_AUTHORS, w.into_bytes());
+            pres.rels.add("commentAuthors", "commentAuthors.xml", false);
         }
-        w.close();
-        x.pkg.xml_part(name, CT_AUTHORS, w.into_bytes());
-        pres.rels.add("commentAuthors", "commentAuthors.xml", false);
         // The modern authors part the threaded comments' authorId GUIDs point at.
         let mut w = Writer::document();
         w.tag("p188:authorLst").attr("xmlns:p188", NS_P188).open();
@@ -831,7 +895,11 @@ fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -
     let (dt, db, dother) = x.defaults.master_styles();
     let pick = |s: &crate::text::ListStyle, d: crate::text::ListStyle| if s.is_empty() { d } else { s.clone() };
     dml::list_style(&mut w, &mut Snk(x, o), "p:titleStyle", &pick(&m.title_style, dt));
-    dml::list_style(&mut w, &mut Snk(x, o), "p:bodyStyle", &pick(&m.body_style, db));
+    if !m.body_style.is_empty() || m.body_style_present == Some(true) {
+        dml::list_style(&mut w, &mut Snk(x, o), "p:bodyStyle", &m.body_style);
+    } else if m.body_style_present.is_none() {
+        dml::list_style(&mut w, &mut Snk(x, o), "p:bodyStyle", &db);
+    }
     dml::list_style(&mut w, &mut Snk(x, o), "p:otherStyle", &pick(&m.other_style, dother));
     w.close();
     ext_list(&mut w, ext_children(m.raw_ext.as_deref()).as_deref());

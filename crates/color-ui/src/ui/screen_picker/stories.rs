@@ -3,7 +3,8 @@
 use super::capture::{CaptureView, CaptureWindow};
 use super::{LOUPE_ZOOM, ScreenColorPicker, ScreenPick, Snapshot, StillCapture, capture};
 use craft_platform::screen::{Capture, ScreenImage};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Show as _, ShowContainer as _, clicked};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Rect, Ui, pos2, vec2};
@@ -13,6 +14,12 @@ use std::sync::{Arc, Mutex};
 fn monitor(origin: [i32; 2], size: [u32; 2], tag: u8) -> ScreenImage {
     let rgba = (0..size[1]).flat_map(|y| (0..size[0]).flat_map(move |x| [(x * 4) as u8, (y * 4) as u8, tag, 255])).collect();
     ScreenImage { origin, size, scale: 1.0, rgba: Arc::new(rgba), icc_profile: None, name: format!("monitor {tag}") }
+}
+
+/// The snapshot of the small monitor the capture stories show.
+#[expect(clippy::expect_used, reason = "`monitor` gives each of its pixels four bytes, which every snapshot accepts")]
+fn snapshot() -> Snapshot {
+    Snapshot::new(monitor([0, 0], [96, 72], 1)).ok().expect("a valid monitor")
 }
 
 /// The story's pick: story values are `Clone + PartialEq + Sync`, which `ScreenPick` is not.
@@ -48,13 +55,29 @@ fn screen_color_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     captures(ui, data)
 }
 
+/// A button that arms a pick: the eyedropper is then the pointer over the window, and the pointer leaving every window
+/// shows the capture windows of a small monitor.
+#[story(ScreenColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn screen_picker_armed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shared = data.value("pick", SharedPick(Arc::new(Mutex::new(ScreenPick::new())))).0.clone();
+    let mut pick = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let arm = Button::new("Arm").show(ui);
+    if clicked(&arm) {
+        pick.arm("story");
+    }
+    let image = monitor([0, 0], [96, 72], 1);
+    pick.tick_with(ui.ctx(), 1, &move || Box::new(StillCapture::new(Ok(Capture::Images(vec![image.clone()])))));
+    ScreenColorPicker::new(&mut pick, "Story").show(ui);
+    arm.into()
+}
+
 #[story(CaptureWindow, covers = [Default], drive = Drive::Never)]
 fn capture_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = data.value("open", true);
     if !*open {
         return StoryOutput::default();
     }
-    let image = Snapshot::new(monitor([0, 0], [96, 72], 1)).ok().expect("a valid monitor");
+    let image = snapshot();
     let [x, y, w, h] = capture::area(&image).cover();
     let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
     let hints = [Label::from("Click to pick"), Label::from("Scroll to zoom")];
@@ -71,7 +94,7 @@ fn capture_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(CaptureView<'static>, covers = [Default], drive = Drive::Never)]
 fn capture_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let image = Snapshot::new(monitor([0, 0], [96, 72], 1)).ok().expect("a valid monitor");
+    let image = snapshot();
     let hints = [Label::from("Click to pick"), Label::from("Scroll to zoom")];
     StoryOutput::from(CaptureView::new("monitor 1", &image, 1, LOUPE_ZOOM.1, hints).show(ui))
 }

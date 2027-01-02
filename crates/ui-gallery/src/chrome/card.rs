@@ -194,9 +194,10 @@ impl Card<'_> {
         let pad = if self.surface == Surface::Panel { Pad::Regular } else { Pad::None };
         // Its id comes from its key, not from its place: a change of the column count regroups the cards, and each
         // keeps its state and its stories' ids.
+        // A card fills its column and keeps its own content height so a taller neighbor does not extend its scroll bounds.
         let mut panel = Panel::new(self.title.to_owned())
             .id(craft_ui::testing::memory::global("gallery.card", &self.key))
-            .sizing(Sizing::Fill)
+            .sizing(Sizing::FillWidth)
             .command_scope(CardCommands::SCOPE)
             .selected(self.selected)
             .pickable()

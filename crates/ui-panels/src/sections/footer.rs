@@ -1,7 +1,7 @@
 //! `FooterBar` (16.4): the container that fills a container's footer region.
 
 use super::words::SectionWords;
-use crate::buttons::{Button, IconButton, PopupMark};
+use crate::buttons::{Button, DefaultRing, IconButton, PopupMark};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, DropTarget, LeastWidth, NoValue, Outcome,
     Pad, PaintUi, Pointer as _, PopupKind, Props as _, Role, RowAlign, Show as _, ShowContainer as _, Sizing, TooltipSpec, WordSetCx as _,
@@ -9,7 +9,7 @@ use crate::contract::{
 use crate::layout_components::Row;
 use crate::primitives::{IconSpec, RectSide};
 use crate::runtime::access::Name;
-use crate::runtime::env::{Env, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, InDialogButtonRow, Label, with_values};
 use crate::runtime::focus;
 use crate::runtime::frame;
 use crate::runtime::keys;
@@ -38,10 +38,11 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FooterBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Draws the rule along the top edge.
-    rule: bool,
+    pub rule: bool,
 }
 
 /// A footer region's content: its body is the caller's closure, and each member is its own Tab stop, in display order.
@@ -61,7 +62,9 @@ pub struct FooterBar {
     #[style_key]
     spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
-    /// default button (the first enabled `Accept` one) like a click on it.
+    /// default button (the first enabled `Accept` one) like a click on it. The default button shows the default ring
+    /// (`DefaultRing::Always`) while the focused part leaves Enter to it, so a theme that sets `line.default_edge` shows
+    /// which button Enter presses.
     #[prop(name = "enter_activates")]
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
@@ -276,8 +279,9 @@ impl FooterAction {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropActionStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop slot reports.
@@ -542,8 +546,11 @@ pub struct FooterButton {
     role: DialogRole,
     tag: Option<Id>,
     letter: Option<char>,
+    /// The bare letter presses nothing; only Alt with it does (`access_key`).
+    alt_only: bool,
     chord: Option<Chord>,
     enabled: bool,
+    shown: bool,
     disabled_reason: Option<Label>,
     tooltip: Option<Label>,
     stays_open: bool,
@@ -559,6 +566,10 @@ pub struct FooterButton {
     accented: bool,
     /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
     focus_without_enter: bool,
+    /// Enter and Escape count only when fresh and unmodified: a held or modified one is held back from the dialog. A
+    /// click on the button and Space on it as the focused control answer as before, and a focused control that takes
+    /// Enter keeps it.
+    plain_dismissal_keys: bool,
 }
 
 impl FooterButton {
@@ -593,8 +604,10 @@ impl FooterButton {
             role,
             tag: None,
             letter: None,
+            alt_only: false,
             chord: None,
             enabled: true,
+            shown: true,
             disabled_reason: None,
             tooltip: None,
             stays_open: false,
@@ -605,6 +618,7 @@ impl FooterButton {
             start_place: None,
             accented: false,
             focus_without_enter: false,
+            plain_dismissal_keys: false,
         }
     }
 
@@ -627,18 +641,25 @@ impl FooterButton {
 
     /// Stands the button at `place` in a row, counted from the start edge, on every OS whatever its role. A row whose
     /// buttons all have a place stands them by it; otherwise the places are ignored. A column ignores them. The
-    /// unsaved-changes question asks in one order everywhere with them; apps cannot set them.
+    /// unsaved-changes question asks in one order everywhere with them; an app's own prompt takes them through
+    /// `StandardPrompt::preserve_button_order`.
     #[must_use]
     pub(crate) const fn fixed_place(mut self, place: u8) -> Self {
         self.fixed_place = Some(place);
         self
     }
 
+    pub(crate) const fn plain_dismissal_keys(mut self, plain: bool) -> Self {
+        self.plain_dismissal_keys = plain;
+        self
+    }
+
     /// Initial focus lands on this button instead of the default one, and Enter activates no button of its footer,
     /// this one included, while its dialog is the top modal: a click, a letter or Space on the focused button answers.
-    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer.
+    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer. In a
+    /// [`Dialog`](crate::dialog::Dialog), set `initial_focus(Initial::Default)` with it.
     #[must_use]
-    pub(crate) const fn focus_without_enter(mut self) -> Self {
+    pub const fn focus_without_enter(mut self) -> Self {
         self.focus_without_enter = true;
         self
     }
@@ -665,12 +686,36 @@ impl FooterButton {
         self.tag
     }
 
+    /// Sets whether a generated dialog button appears after the body settles the footer.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    pub(crate) const fn is_shown(&self) -> bool {
+        self.shown
+    }
+
     /// The letter that activates the button while its dialog holds focus and no text part owns the keys. On Windows
     /// and Linux, Alt with the letter also activates it while its dialog is the top modal, whatever has the focus. The
     /// button reports the letter as its `access_key`.
     #[must_use]
     pub const fn letter(mut self, letter: char) -> Self {
         self.letter = Some(letter);
+        self.alt_only = false;
+        self
+    }
+
+    /// The letter that activates the button with Alt on Windows and Linux, as [`letter`](Self::letter) does, while the
+    /// bare letter does nothing: for a dialog whose fields take typed letters, or an answer a stray letter must not
+    /// give. The label underlines the letter while Alt is held. On macOS, where Option types characters, the button has
+    /// no letter.
+    #[must_use]
+    pub const fn access_key(mut self, letter: char) -> Self {
+        self.letter = Some(letter);
+        self.alt_only = true;
         self
     }
 
@@ -764,6 +809,13 @@ fn enter_reaches_footer(ctx: &Context) -> bool {
     })
 }
 
+/// Whether the focused stop sits inside the focus scope the footer being shown sits in and takes Enter itself
+/// (`KeyUse::takes_enter`: a push button, a field that submits), so Enter presses no default button of the footer.
+fn enter_taken_by_focus(ctx: &Context) -> bool {
+    focus::open_scope(ctx).is_some_and(|scope| focus::focus_in_scope(ctx, scope) == Some(true))
+        && focus::focused_rec(ctx).is_some_and(|rec| rec.stop.keys.takes_enter())
+}
+
 /// The seconds the enclosing footer has been shown in the focused window, which its buttons read to know whether they
 /// are armed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
@@ -775,11 +827,12 @@ impl EnvValue for ArmedFor {
     }
 }
 
-/// What a footer with armed buttons keeps between frames: the seconds it has been shown, the frame it last was, and
-/// the host's dialog it was shown for.
+/// What a footer with armed buttons keeps between frames: the seconds it has been shown, whether the time since its last
+/// pass counts, the frame it last was, and the host's dialog it was shown for.
 #[derive(Clone, Copy, Default)]
 struct Arming {
     shown: f64,
+    counting: bool,
     frame: Option<u64>,
     dialog: Option<Id>,
 }
@@ -814,15 +867,16 @@ enum Content {
 /// rank of the roles, whatever the fixed places.
 fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool, look: DialogFooterLook) -> Vec<usize> {
     let mut order = display_order(roles, windows, column);
+    order.retain(|&at| buttons[at].shown);
     if !column && matches!(look, DialogFooterLook::Start | DialogFooterLook::End) {
-        if buttons.iter().all(|button| button.start_place.is_some()) {
+        if order.iter().all(|&at| buttons[at].start_place.is_some()) {
             order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.start_place));
         } else {
             order.sort_by_key(|&at| roles[at].start_rank());
         }
         return order;
     }
-    if !column && buttons.iter().all(|button| button.fixed_place.is_some()) {
+    if !column && order.iter().all(|&at| buttons[at].fixed_place.is_some()) {
         order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.fixed_place));
     }
     order
@@ -831,24 +885,56 @@ fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, c
 /// The button Enter activates, the first live `Accept` one, and the button initial focus lands on: a live button marked
 /// `focus_without_enter`, else the Enter one. A footer with a button so marked has no Enter button.
 fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, Option<usize>) {
-    let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
-    let enter_at = if holds_enter { None } else { buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for)) };
-    let focus_at = buttons.iter().position(|button| button.focus_without_enter && button.live(armed_for)).or(enter_at);
+    let holds_enter = buttons.iter().any(|button| button.shown && button.focus_without_enter);
+    let enter_at = if holds_enter {
+        None
+    } else {
+        buttons.iter().position(|button| button.shown && button.role == DialogRole::Accept && button.live(armed_for))
+    };
+    let focus_at = buttons.iter().position(|button| button.shown && button.focus_without_enter && button.live(armed_for)).or(enter_at);
     (enter_at, focus_at)
 }
 
 /// Holds Enter with every combination of modifiers for the footer `owner` and drops it, so no button of the footer
 /// takes it, the focused one included: a chord matches its modifiers exactly, and a focused button takes Shift+Enter or
 /// Alt+Enter the key table leaves unbound, and Cmd+Enter (Ctrl+Enter off macOS) as a forced submit.
+///
+/// With `plain_dismissal_keys` it also holds and drops every modified Escape, and returns whether a fresh plain Enter
+/// (not a held, repeating one) arrived for the footer. The plain Enter is then held only when `leave_enter` is false:
+/// with `leave_enter` the focused control that takes Enter keeps it, and the result is `false`. A plain Enter that
+/// follows a Tab in the same input batch, or arrives while a focus request made between passes waits to move focus to another component, is not held
+/// either: the Tab or the request moves focus only after the batch is read, so that Enter is the control the focus
+/// lands on's (`keys::capture_unless_tabbed`). Without `plain_dismissal_keys` the plain Enter is held and dropped as the modified ones are, and the result is not used.
 // A capture lapses only when it is not renewed, so Enter stays held for one frame after the question closes, as the
 // footer's letter captures already are.
-fn hold_enter(ctx: &Context, owner: Id) {
+fn hold_enter(ctx: &Context, owner: Id, plain_dismissal_keys: bool, leave_enter: bool) -> bool {
+    let mut plain = false;
     for bits in 0..16_u8 {
         let mods = Mods { cmd: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, shift: bits & 8 != 0 };
         let enter = Chord::new(mods, Key::Enter);
-        keys::capture(ctx, owner, enter);
-        keys::take_claimed(ctx, owner, enter);
+        if bits == 0 && plain_dismissal_keys && leave_enter {
+            continue;
+        }
+        if bits == 0 && plain_dismissal_keys {
+            // Focus may move with a Tab earlier in the same input or a request waiting for this pass, so a plain Enter
+            // then is the focused control's.
+            keys::capture_unless_tabbed(ctx, owner, enter);
+        } else {
+            keys::capture(ctx, owner, enter);
+        }
+        if bits == 0 {
+            plain = keys::take_claimed_press(ctx, owner, enter);
+        } else {
+            keys::take_claimed(ctx, owner, enter);
+            // Plain Escape keeps its normal close reason and follows close_on_escape.
+            if plain_dismissal_keys {
+                let escape = Chord::new(mods, Key::Escape);
+                keys::capture(ctx, owner, escape);
+                keys::take_claimed(ctx, owner, escape);
+            }
+        }
     }
+    plain
 }
 
 /// The indexes of `roles` in display order: by role rank, and in the given order within a rank. A column puts
@@ -887,6 +973,11 @@ impl FooterBar {
             armed_for: 0.0,
             owner_key: None,
         }
+    }
+
+    pub(crate) fn button_gap(mut self, gap: crate::contract::Gap) -> Self {
+        self.props = self.props.body_gap(gap);
+        self
     }
 
     /// The members stay on one line in the bar and do not continue on a new line when they do not fit: a dialog's side
@@ -936,12 +1027,13 @@ impl FooterBar {
         self
     }
 
-    /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each at least
-    /// `size.dialog.button` wide (`size.dialog.side_button` in a column). Buttons that do not fit beside each other in
+    /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each as wide as the widest and
+    /// at least `size.dialog.button` wide (in a column, the column's width and at least `size.dialog.side_button`), so
+    /// a long label or translation widens every button, not just its own. Buttons that do not fit beside each other in
     /// the bar continue on a new line. Show it with `show_footer`.
     pub fn buttons(buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         let buttons: Vec<FooterButton> = buttons.into_iter().collect();
-        let arms = buttons.iter().filter_map(|button| button.armed_after).collect();
+        let arms = buttons.iter().filter(|button| button.shown).filter_map(|button| button.armed_after).collect();
         FooterBar { content: Content::Buttons(buttons), arms, ..FooterBar::body() }
     }
 
@@ -954,16 +1046,18 @@ impl FooterBar {
     /// placed there by [`at_start`](FooterBar::at_start), under the same rule: a preset panel's size slider, a filter
     /// dialog's Preview box. `leading` gets the bar's body context. Returns what `leading` returned on its last run.
     /// The end group moves below the leading controls when they cannot fit beside its wrapped members, or when its
-    /// wrapped members would take three lines or more beside them.
+    /// wrapped members would take three lines or more beside them. Dialog buttons that do not fit beside the leading
+    /// controls on one line, with the labels of those controls whole, also move below them when they fit one line there.
     pub fn show_footer_leading<R>(self, ui: &mut Ui, leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> (FooterOutput, Option<R>) {
         self.show_footer_with(ui, Some(leading))
     }
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
+        self = self.with_changes(ui);
         let content = std::mem::take(&mut self.content);
         let action_key = self.automation_key_ref().map(str::to_owned);
         let owner_key = self.owner_key.clone();
-        let (enter, column, start) = (self.enter, self.column, self.start);
+        let (enter, column, start, one_line) = (self.enter, self.column, self.start, self.one_line);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
         if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
             // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
@@ -976,12 +1070,16 @@ impl FooterBar {
             // held in the flow (`show_end_group`).
             self.props.layout = self.props.layout.clone().align(RowAlign::Start);
         }
-        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() && Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start
-        {
-            // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only where
-            // that runs out, not at the dialog's paragraph line.
-            self.props.layout = self.props.layout.clone().align(RowAlign::Start);
-            self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
+        if matches!(content, Content::Buttons(_)) && !column && leading.is_none() {
+            if Env::of(ui).get::<DialogFooterLook>() == DialogFooterLook::Start {
+                // The row of buttons stands at the start edge, across the width the dialog gives it: it wraps only
+                // where that runs out, not at the dialog's paragraph line.
+                self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+                self.props = self.props.wrap_width(crate::contract::WrapWidth::Room);
+            } else {
+                // Buttons on more lines end each line at the end edge, so the last one stands in the dialog's corner.
+                self.props.layout = self.props.layout.clone().align(RowAlign::EndEachLine);
+            }
         }
         if matches!(content, Content::Actions(_)) {
             if all_start {
@@ -989,13 +1087,13 @@ impl FooterBar {
                 self.props.layout = self.props.layout.clone().align(RowAlign::Start);
             } else if start == 0 && leading.is_none() {
                 // Actions that `at_start(0)` leaves all in the end group stay at the end edge.
-                self.props.layout = self.props.layout.clone().align(RowAlign::End);
+                self.props.layout = self.props.layout.clone().align(RowAlign::EndEachLine);
             }
         }
         let mut led = None;
         let probed = match &content {
             Content::Actions(actions) => start < actions.len() && (leading.is_some() || start > 0),
-            Content::Buttons(buttons) => leading.is_some() && !buttons.is_empty(),
+            Content::Buttons(buttons) => leading.is_some() && buttons.iter().any(|button| button.shown),
             Content::Body => false,
         };
         let mut body = |ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>| match &content {
@@ -1018,7 +1116,7 @@ impl FooterBar {
                     }
                     show_actions(ui, actions, 0..start, &mut shown, base, key);
                     if start < actions.len() {
-                        show_end_group(ui, bar, end, false, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
+                        show_end_group(ui, bar, end, None, |ui| show_actions(ui, actions, from_end(), &mut shown, base, key));
                     }
                 } else {
                     show_actions(ui, actions, from_end(), &mut shown, None, key);
@@ -1038,7 +1136,9 @@ impl FooterBar {
                 // button takes the focus without Enter (Cancel of the revert question): then Enter activates none.
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
-                let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
+                let holds_enter = buttons.iter().any(|button| button.shown && button.focus_without_enter);
+                let plain_dismissal_keys = default_at.is_some_and(|at| buttons[at].plain_dismissal_keys);
+                let taken = enter_taken_by_focus(&ctx);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
                 let footer_look = Env::of(ui).get::<DialogFooterLook>();
@@ -1049,6 +1149,7 @@ impl FooterBar {
                     let mut order = button_order(buttons, &roles, os == Os::Windows, column, footer_look);
                     // Stable: the buttons that stand last keep their order after the rest.
                     order.sort_by_key(|&at| column && buttons[at].last);
+                    let mut widgets: Vec<(usize, Button<'static>)> = Vec::with_capacity(order.len());
                     for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
@@ -1083,16 +1184,54 @@ impl FooterBar {
                         if let Some(tip) = tip {
                             widget = widget.tooltip(TooltipSpec::new(tip.clone()).disabled_text(tip));
                         }
-                        if let Some(letter) = button.letter {
+                        if let Some(letter) = button.letter.filter(|_| !button.alt_only || os != Os::Mac) {
                             widget = widget.access_key(letter.to_ascii_uppercase());
                         }
                         if focus_at == Some(at) {
                             widget = widget.default_stop();
                         }
+                        // The ring marks the button Enter presses now: a focused button that takes Enter shows it itself.
+                        let ring = if holds_enter {
+                            DefaultRing::Never
+                        } else if enter && default_at == Some(at) && !taken {
+                            DefaultRing::Always
+                        } else {
+                            DefaultRing::WhileFocused
+                        };
+                        widget = widget.default_ring(ring);
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
-                        let clicked = crate::contract::clicked(&widget.show(ui));
+                        widgets.push((at, widget.with_changes(ui)));
+                    }
+                    if !column && !one_line && widgets.len() > 1 {
+                        // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
+                        // the scope's words show it, so a long translation widens all of them. A column's buttons fill
+                        // the column instead, and side buttons standing in a row in a short window (`one_line`) keep their
+                        // own widths so that the row fits where it can. The measure is a run of its own (`measure::run`):
+                        // it joins no kept transcript of the body around the footer, so a real run does not check it
+                        // against what the button, shown with the widest one's room, answered there.
+                        let widest = crate::runtime::measure::run(ui.ctx(), || {
+                            widgets.iter_mut().map(|(at, widget)| (*at, widget.measure_in(ui, Proposal::Ideal).x)).fold(
+                                None,
+                                |widest: Option<(usize, f32)>, (at, width)| match widest {
+                                    Some((_, most)) if most >= width => widest,
+                                    _ => Some((at, width)),
+                                },
+                            )
+                        });
+                        if let Some((widest, _)) = widest {
+                            let room = buttons[widest].label.resolved(&Env::of(ui).words);
+                            widgets = widgets.into_iter().map(|(at, widget)| (at, widget.room_for(room.clone()))).collect();
+                        }
+                    }
+                    let mut button_ids = Vec::with_capacity(widgets.len());
+                    for (at, widget) in widgets {
+                        let button = &buttons[at];
+                        let live = button.live(armed_for);
+                        let response = widget.show(ui);
+                        button_ids.push(response.id);
+                        let clicked = crate::contract::clicked(&response);
                         if live && clicked {
                             shown.picked = Some(at);
                         }
@@ -1102,7 +1241,7 @@ impl FooterBar {
                         // Windows and Linux dialogs also take Alt with the letter, as their mnemonics do; on macOS Option
                         // with a letter types a character.
                         let key = button.letter.and_then(Key::from_char);
-                        let letter = key.map(Chord::plain).filter(|_| lettered);
+                        let letter = key.map(Chord::plain).filter(|_| lettered && !button.alt_only);
                         let alt = key.map(|key| Chord::new(Mods::ALT, key)).filter(|_| chorded && os != Os::Mac);
                         let modified = button.chord.filter(|_| chorded);
                         let chords = letter.into_iter().chain(alt).chain(modified);
@@ -1113,8 +1252,16 @@ impl FooterBar {
                             }
                         }
                     }
-                    if holds_enter && chorded && !measured && !ui.is_sizing_pass() {
-                        hold_enter(&ctx, owner);
+                    if (holds_enter || plain_dismissal_keys) && chorded && !measured && !ui.is_sizing_pass() {
+                        // A focused button of this footer takes Enter too, yet its answer is the footer's: only another
+                        // control that takes Enter keeps the key from the alert.
+                        let on_button =
+                            focus::focused_rec(&ctx).is_some_and(|rec| button_ids.contains(&rec.stop.id) || button_ids.contains(&rec.stop.root));
+                        let leave_enter = taken && !on_button;
+                        let pressed = hold_enter(&ctx, owner, plain_dismissal_keys, leave_enter);
+                        if plain_dismissal_keys && pressed && !leave_enter && shown.picked.is_none() && enter_reaches_footer(&ctx) {
+                            shown.picked = default_at;
+                        }
                     }
                 };
                 if let Some(leading) = leading.as_mut() {
@@ -1122,16 +1269,37 @@ impl FooterBar {
                     // the end edge and continue on a new line when they do not fit beside the leading controls at their
                     // least. The buttons take their ids from the bar, so they keep them when they wrap.
                     let base = Some(bar.id);
-                    let ran = run_leading(ui, bar, end, leading);
+                    let mut leading = |ui: &mut Ui, bar: &mut BodyCx<'_>| {
+                        let beside_buttons = |values: &mut AppValues| {
+                            values.set(InDialogButtonRow(!column));
+                        };
+                        with_values(ui, beside_buttons, |ui| leading(ui, bar))
+                    };
                     let probe = !matches!(end, EndGroup::Show { .. });
+                    let room = ui.max_rect().width();
+                    let mut width = |name: &str, proposal| {
+                        let line = Row::new().id(bar.id.with(name));
+                        line.with_changes(ui).measure_in(ui, proposal, |ui, _| drop(run_leading(ui, bar, end, &mut leading))).x
+                    };
+                    let widths = match end {
+                        EndGroup::Probe { .. } => {
+                            let whole = width("footer.leading_line", Proposal::Width(crate::contract::MAX_EXTENT));
+                            // The least only matters for controls that take more than one line of the bar.
+                            let least = if whole > room { width("footer.leading_least", Proposal::Min) } else { 0.0 };
+                            LeadingWidths { whole, least }
+                        }
+                        EndGroup::WrappedProbe(..) => LeadingWidths { whole: 0.0, least: width("footer.leading_least", Proposal::Min) },
+                        EndGroup::Show { .. } => LeadingWidths::default(),
+                    };
+                    let ran = run_leading(ui, bar, end, &mut leading);
                     if !probe {
                         led = Some(ran);
                     }
-                    show_end_group(ui, bar, end, true, |ui| place(ui, &mut shown, base, probe));
+                    show_end_group(ui, bar, end, Some(widths), |ui| place(ui, &mut shown, base, probe));
                 } else {
                     place(ui, &mut shown, None, false);
                 }
-                if enter && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
+                if enter && !plain_dismissal_keys && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
                     shown.picked = default_at.filter(|_| enter_reaches_footer(&ctx) && keys::take_submit(&ctx));
                 }
                 shown
@@ -1140,11 +1308,12 @@ impl FooterBar {
         // A bar with leading controls is first measured with its end group on one line, in this pass, to find whether
         // the group runs past the bar's line once the leading controls have narrowed; the bar then shows the group on
         // more lines if it does, in its measuring run and its real run alike.
-        let placement = if probed { self.end_group_runs_past(ui, |ui, bar, end| body(ui, bar, end)) } else { EndPlacement::default() };
+        let (placement, line) =
+            if probed { self.end_group_runs_past(ui, |ui, bar, end| body(ui, bar, end)) } else { (EndPlacement::default(), None) };
         if placement.below {
             self.props.layout = self.props.layout.clone().wrap(true);
         }
-        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps }));
+        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { placement, line }));
         let inner = shown.inner.unwrap_or_default();
         let mods = if inner.dropped.is_some() {
             crate::runtime::drag::drop_modifiers(ui.ctx())
@@ -1164,8 +1333,13 @@ impl FooterBar {
         (output, led)
     }
 
-    /// The probes measure the end group on one line and with wrapping after the leading controls narrow.
-    fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> EndPlacement {
+    /// The probes measure the end group on one line and with wrapping after the leading controls narrow. Returns the
+    /// placement they find and the group's size on one line.
+    fn end_group_runs_past(
+        &mut self,
+        ui: &Ui,
+        mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown,
+    ) -> (EndPlacement, Option<Vec2>) {
         let owner = self.next_id(ui);
         let mut room = crate::layout::room_in_flow(ui, owner, self.props.sizing);
         if !room.x.is_finite() {
@@ -1177,7 +1351,7 @@ impl FooterBar {
         }
         if !room.x.is_finite() {
             // Both rows wrap for minimum-width measurement or when there is no finite viewport width.
-            return EndPlacement { wraps: true, below: true };
+            return (EndPlacement { wraps: true, below: true }, None);
         }
         // The probes and the kept placements take their ids from the id the bar is shown under next, and the shown
         // placement goes with the bar's other shown state.
@@ -1201,12 +1375,12 @@ impl FooterBar {
         .id(id);
         // Each probe hands its answer forward inside its own measure, so a measure that serves again without running
         // the body, in this pass or a later one, brings back the answer it found.
-        let wraps_id = placement_id.with("wraps");
+        let (wraps_id, line_id) = (placement_id.with("wraps"), placement_id.with("line"));
         let ran_past = Cell::new(None);
         // The leading controls read the memory of the body of the bar shown under `owner`.
         let state = crate::runtime::memory::sub(owner, "body");
         probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
-            body(ui, bar, EndGroup::Probe(&ran_past, state));
+            body(ui, bar, EndGroup::Probe { ran_past: &ran_past, line_id, state });
             hand_forward(ui.ctx(), wraps_id, ran_past.get());
         });
         let ctx = ui.ctx();
@@ -1237,7 +1411,26 @@ impl FooterBar {
                 }
             }
         }
-        placement
+        let line = crate::runtime::layout_memory::width(ctx, line_id).zip(crate::runtime::layout_memory::width(ctx, line_id.with("height")));
+        (placement, line.map(Vec2::from))
+    }
+}
+
+/// The widths of the controls that lead a bar of dialog buttons, as a probe measures them.
+#[derive(Clone, Copy, Default)]
+struct LeadingWidths {
+    /// On one line with their labels whole; zero in the second probe, which does not use it.
+    whole: f32,
+    /// The least they narrow to. The probes give the bar its width, where a leading row that fills it takes the rest
+    /// of the line and hides that its controls need more. A bar in a dialog sized from its content shows that row at
+    /// the width of its controls. Zero where the controls fit one line of the bar.
+    least: f32,
+}
+
+impl LeadingWidths {
+    /// Whether the controls at their least leave less than `group`, and a gap, of a line of `room`.
+    fn leave_less_than(self, group: f32, gap: f32, room: f32) -> bool {
+        self.least > 0.0 && self.least + gap + group > room + 0.5
     }
 }
 
@@ -1246,18 +1439,29 @@ impl FooterBar {
 enum EndGroup<'a> {
     /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
     /// bar's line in the run is set here; a later run of the measure sets it again.
-    /// The id is the body id of the bar shown next, whose memory the leading controls read (`run_leading`).
-    Probe(&'a Cell<Option<bool>>, Id),
+    /// `state` is the body id of the bar shown next, whose memory the leading controls read (`run_leading`). The
+    /// group's size on one line goes forward through layout memory: its width under `line_id`, and its height under
+    /// `line_id.with("height")`.
+    Probe {
+        ran_past: &'a Cell<Option<bool>>,
+        line_id: Id,
+        state: Id,
+    },
     WrappedProbe(&'a Cell<Option<bool>>, Id),
-    /// The bar shown: the group continues on a new line when `wraps`.
+    /// The bar shown, with its group placed as the probes found. `line` is the group's size on one line as the probe
+    /// of this pass measured it.
     Show {
-        wraps: bool,
+        placement: EndPlacement,
+        line: Option<Vec2>,
     },
 }
 
+/// Where a bar shows its end group.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct EndPlacement {
+    /// The group continues on a new line where one line does not hold it.
     wraps: bool,
+    /// The group stands below the leading controls.
     below: bool,
 }
 
@@ -1300,7 +1504,7 @@ fn member_id(base: Id, at: usize) -> Id {
 /// next, so the controls show the state they show in its real run, while the probe keeps its own id, layout records
 /// and member ids. The probe is a measuring run, so its stage writes nothing back.
 fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading: &mut impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> R {
-    let (EndGroup::Probe(_, state) | EndGroup::WrappedProbe(_, state)) = end else {
+    let (EndGroup::Probe { state, .. } | EndGroup::WrappedProbe(_, state)) = end else {
         return leading(ui, bar);
     };
     let own = bar.read_memory_of(Some(state));
@@ -1313,21 +1517,36 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 ///
-/// With `held_apart`, a group on one line keeps the room between itself and the leading controls in the bar's flow in
-/// the real run, as wide as the line leaves past the group's width last pass: a bar its dialog sizes from its content gives a filling
-/// row no more than its own width, so without it the group and the leading controls would stand together at one edge.
-fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
+/// `apart` holds dialog buttons apart from the leading controls, whose widths it carries in the probes. With it, a
+/// group on one line does not fill: it stands in a place of the size the probe measured, and keeps the room between
+/// itself and the leading controls in the bar's flow in the real run, as wide as the line leaves past the group's
+/// one-line width. A bar its dialog sizes from its content gives a filling row no more than its own width,
+/// so without that room the group and the leading controls would stand together at one edge. The width is the probe's,
+/// not the one the group was last shown at: the room held before the group limits that one, so a group that grew would
+/// keep its old width and run past the bar's end. A group held apart that does not fit beside the leading controls goes
+/// below them when the bar's own line holds it, so dialog buttons stay together. It also goes there where the leading
+/// controls would have to shorten their labels beside it and fit a line of the bar whole; a message longer than that
+/// line wraps beside the buttons instead. Leading controls that take more than a line and cannot narrow enough to leave
+/// the group its room, such as a check box and a link in a row that wraps, move it below them as well.
+fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, apart: Option<LeadingWidths>, mut body: impl FnMut(&mut Ui)) {
+    let align = RowAlign::EndEachLine;
     match end {
-        EndGroup::Probe(ran_past, _) => {
+        EndGroup::Probe { ran_past, line_id, .. } => {
             let room = ui.max_rect();
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
+            crate::runtime::layout_memory::emit_width(ui.ctx(), line_id, line.x);
+            crate::runtime::layout_memory::emit_width(ui.ctx(), line_id.with("height"), line.y);
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
                 // Half a point: less than a pixel shows at any scale the box runs.
-                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                let gap = ui.spacing().item_spacing.x;
+                let shortens =
+                    apart.is_some_and(|LeadingWidths { whole, .. }| whole.max(line.x) <= room.width() && whole + gap + line.x > room.width() + 0.5);
+                ran_past.set(Some(past || shortens || apart.is_some_and(|leading| leading.leave_less_than(line.x, gap, room.width()))));
             }
         }
         EndGroup::WrappedProbe(ran_past, _) => {
@@ -1335,32 +1554,55 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             // A group wrapped beside the leading controls onto three lines or more stands narrower than its members in a
             // row, a column down the bar's end; below the leading controls it takes fewer lines.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
-            Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
+            // The group beside the leading controls is at least as wide as its widest button.
+            let widest = Row::new().id(bar.id.with("footer.end_least")).wrap(true).with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| body(ui)).x;
+            let gap = ui.spacing().item_spacing.x;
+            let no_room = apart.is_some_and(|leading| leading.leave_less_than(widest, gap, room.width()));
+            Row::new().fill_width().align(align).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();
-                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
-                ran_past.set(Some(past || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
+                let past = no_room || rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                let one_line_below = apart.is_some() && line.x <= room.width();
+                ran_past.set(Some(past || one_line_below || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
             });
         }
-        EndGroup::Show { wraps } => {
-            let width_id = crate::runtime::memory::sub(bar.id, "footer.end_width");
-            // Only the real run holds the room: a measuring run that held it would widen a dialog sized from its content
-            // to the room it was offered, pass after pass.
-            if held_apart && !wraps && !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()) {
-                let last = crate::runtime::memory::with_session(ui.ctx(), width_id, |width: &mut f32| *width);
-                let room = ui.max_rect().right() - ui.cursor().left();
+        EndGroup::Show { placement: EndPlacement { wraps, below }, line } => {
+            let real = !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx());
+            let whole = ui.max_rect().width();
+            // A group below the leading controls that fits one line stands at the bar's end edge. In a dialog sized
+            // from its content a filling row would take the group's own width, at the start edge.
+            if let Some(line) = line.filter(|line| line.x > 0.0 && line.x <= whole && ui.available_rect_before_wrap().width() < line.x)
+                && real
+                && below
+                && apart.is_some()
+            {
+                let rect = crate::layout::place_in_flow(ui, Vec2::new(whole, line.y));
+                let start = if Env::of(ui).direction.is_rtl() { rect.left() } else { rect.right() - line.x };
+                Row::new().align(align).show_at(ui, Rect::from_min_size(Pos2::new(start, rect.top()), line), |ui, _| body(ui));
+                return;
+            }
+            let row = Row::new().align(align).wrap(wraps);
+            let Some(line) = line.filter(|_| apart.is_some() && !wraps) else {
+                row.fill_width().show(ui, |ui, _| body(ui));
+                return;
+            };
+            // A group held apart on one line stands at its own size, as the probe placed it: a filling row would take
+            // the held room again. Only the real run holds the room: a measuring run that held it would widen a dialog
+            // sized from its content to the room it was offered, pass after pass.
+            if real {
+                // The room left on the line, in either direction of the row.
+                let room = ui.available_rect_before_wrap().width();
                 let gap = ui.spacing().item_spacing.x;
-                let apart = room - last - gap;
-                if room.is_finite() && last > 0.0 && apart > 0.5 {
+                let apart = room - line.x - gap;
+                if room.is_finite() && line.x > 0.0 && apart > 0.5 {
                     let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
                 }
             }
-            let shown = Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
-            if held_apart && !ui.is_sizing_pass() {
-                let width = shown.output.rect.width();
-                crate::runtime::memory::with_session(ui.ctx(), width_id, |held: &mut f32| *held = width);
-            }
+            // The group takes its place whatever the leading controls take: as a unit of the bar's row it would be
+            // counted in the room they leave, and a message that wraps leaves none while the row counts it.
+            let rect = crate::layout::place_in_flow(ui, line);
+            row.show_at(ui, rect, |ui, _| body(ui));
         }
     }
 }
@@ -1428,7 +1670,8 @@ impl Component for FooterBar {
 
     /// Counts the seconds the footer has been shown in the focused window, for the buttons with an `armed_after`. A
     /// pass adds its own elapsed time, which is zero on a frame's later passes; a pointer button, Enter or Space held
-    /// before every button armed holds the count.
+    /// before every button armed holds the count. An idle window draws no frames, so the time before a pass counts only
+    /// when the pass before it showed the footer in the focused window with nothing held and the focus stayed since.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(longest) = self.arms.iter().copied().reduce(f64::max) else { return };
         let ctx = cx.ctx.clone();
@@ -1436,21 +1679,26 @@ impl Component for FooterBar {
             return;
         }
         let Some(pass) = frame::running(&ctx) else { return };
-        let focused = WindowHost::of(&ctx).facts(pass.viewport).is_some_and(|facts| facts.focused);
+        let focused = WindowHost::of(&ctx).focused(pass.viewport);
         let held =
             !crate::runtime::pointer::frame(&ctx).buttons.is_empty() || keys::held(&ctx).iter().any(|key| matches!(key, Key::Enter | Key::Space));
         let dialog = crate::runtime::overlay::running_dialog(&ctx);
         let arming = cx.keep::<Arming>();
         // A host's next dialog shown in the same place with the same ids waits its own delay.
         let continues = arming.dialog == dialog && arming.frame.is_some_and(|last| pass.frame_nr == last || pass.frame_nr == last + 1);
-        if !(continues && focused) {
+        // A window that drew nothing while it was away reports the focus it lost and got back in one pass.
+        let lost_focus = crate::runtime::pointer::with_pass_pointer(&ctx, |pointer| pointer.focus_lost);
+        if !continues || !focused || lost_focus {
             arming.shown = 0.0;
+            arming.counting = false;
         }
         arming.frame = Some(pass.frame_nr);
         arming.dialog = dialog;
-        if focused && !(held && arming.shown < longest) {
+        let counts = focused && !(held && arming.shown < longest);
+        if counts && arming.counting {
             arming.shown += pass.elapsed;
         }
+        arming.counting = counts;
         self.armed_for = arming.shown;
         if let Some(next) = self.arms.iter().copied().filter(|seconds| *seconds > self.armed_for).reduce(f64::min) {
             frame::request_repaint_after(&ctx, next - self.armed_for);

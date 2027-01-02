@@ -20,7 +20,7 @@ mod texts;
 
 pub use draft::SettingsDraft;
 use draft::{insert, lookup, remove};
-pub use pages::{PageInfo, StandardPage};
+pub use pages::{PageInfo, PageSetting, StandardPage};
 pub use rules::{RuleKind, SettingRule};
 use texts::Texts;
 pub use texts::setting_label;

@@ -1,6 +1,6 @@
 //! Stories of `ColorPopover`.
 
-use super::ColorPopover;
+use super::{ColorPopover, ColorPopoverKind};
 use crate::ui::PickedColor;
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
@@ -17,6 +17,13 @@ fn picked() -> PickedColor {
 #[story(ColorPopover<'static>, covers = [Default], drive = Drive::Never)]
 fn closed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::from(ColorPopover::new("Fill colour", data.bind("color", picked())).show(ui))
+}
+
+/// The picker as a window: closed until a click on its well opens it beside the panel the well stands in, with a
+/// title to move it by, edges to resize it at and a Close button.
+#[story(ColorPopover<'static>, covers = [], drive = Drive::Never)]
+fn window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    StoryOutput::from(ColorPopover::new("Fill colour", data.bind("color", picked())).kind(ColorPopoverKind::Window).show(ui))
 }
 
 #[story(ColorPopover<'static>, covers = [], drive = Drive::Never)]

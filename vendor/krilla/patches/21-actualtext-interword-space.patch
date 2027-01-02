@@ -1,0 +1,34 @@
+diff --git a/src/text/group.rs b/src/text/group.rs
+index f272cf2..1bd8c8b 100644
+--- a/src/text/group.rs
++++ b/src/text/group.rs
+@@ -234,13 +234,26 @@ where
+                         // A narrow ActualText span around a base and its combining mark can
+                         // look like a word break to positional extractors. Include one adjacent
+                         // standalone letter while keeping its separate drawing operation.
+-                        if count == 2
++                        let letter_continues = count == 2
+                             && !self.reversed
+                             && !next_incompatible
+                             && prev_range.end == next_range.start
+                             && self.slice.get(count + 1).is_none_or(|glyph| glyph.text_range() != next_range)
+-                            && self.continues_latin_word(&prev_range, &next_range, next)
+-                        {
++                            && self.continues_latin_word(&prev_range, &next_range, next);
++
++                        // PDFium can discard a space between two replacement spans. Include a
++                        // directly adjacent space before another multi-glyph cluster in this
++                        // span's text, while keeping the space's original drawing operation.
++                        let space_continues = !letter_continues
++                            && !self.reversed
++                            && !next_incompatible
++                            && prev_range.end == next_range.start
++                            && &self.text[next_range.clone()] == " "
++                            && matches!(self.slice.get(count + 1..), Some([first, second, ..])
++                                if first.text_range().start == next_range.end
++                                    && first.text_range() == second.text_range());
++
++                        if letter_continues || space_continues {
+                             prev_range = next_range;
+                             count += 1;
+                             has_trailing_glyph = true;

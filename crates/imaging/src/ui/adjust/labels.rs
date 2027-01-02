@@ -25,6 +25,8 @@ craft_ui::words! {
         gray: "adjust.gray" = "Gray";
         /// The Levels panel's Auto button.
         auto: "adjust.auto" = "Auto";
+        /// The Levels panel's button that asks the host for its Auto options.
+        auto_options: "adjust.autoOptions" = "Options…";
         /// The Levels panel's group name (AccessKit) and Posterize's slider.
         levels: "adjust.levels" = "Levels";
         /// The Curves panel's group name (AccessKit).
@@ -38,6 +40,12 @@ craft_ui::words! {
         unavailable_mode: "adjust.unavailableMode" = "Unavailable in this color mode";
 
         // Curves.
+        show: "adjust.show" = "Show";
+        grid_quarters: "adjust.gridQuarters" = "4x4 grid";
+        grid_tenths: "adjust.gridTenths" = "10x10 grid";
+        channel_overlays: "adjust.channelOverlays" = "Channel Overlays";
+        baseline: "adjust.baseline" = "Baseline";
+        intersection_line: "adjust.intersectionLine" = "Intersection Line";
         edit_points: "adjust.editPoints" = "Edit points to modify the curve";
         draw_curve: "adjust.drawCurve" = "Draw to modify the curve";
         smooth: "adjust.smooth" = "Smooth";
@@ -55,6 +63,7 @@ craft_ui::words! {
         gamma_correction: "adjust.gammaCorrection" = "Gamma Correction";
         vibrance: "adjust.vibrance" = "Vibrance";
         saturation: "adjust.saturation" = "Saturation";
+        range_tip: template "adjust.rangeTip" = "Minimum: {min}, Maximum: {max}";
         threshold_level: "adjust.thresholdLevel" = "Threshold Level";
         histogram: "adjust.histogram" = "Histogram";
 
@@ -114,6 +123,9 @@ craft_ui::words! {
         color: "adjust.color" = "Color";
         filter_color: "adjust.filterColor" = "Filter Color";
         density: "adjust.density" = "Density";
+        /// Photo Filter's checkbox in the dialog, in sentence case as the reference application writes it there; Color
+        /// Balance and the Properties panel keep `preserve_luminosity`.
+        photo_filter_preserve_luminosity: "adjust.photoFilterPreserveLuminosity" = "Preserve luminosity";
         custom: "adjust.custom" = "Custom";
         warming_85: "adjust.warming85" = "Warming Filter (85)";
         warming_lba: "adjust.warmingLba" = "Warming Filter (LBA)";
@@ -129,6 +141,14 @@ craft_ui::words! {
         deep_emerald: "adjust.deepEmerald" = "Deep Emerald";
         deep_yellow: "adjust.deepYellow" = "Deep Yellow";
         underwater: "adjust.underwater" = "Underwater";
+        /// Photo Filter's words in the Properties panel, which writes its captions with a colon and names its swatch
+        /// after the adjustment; the dialog keeps `filter`, `color`, `density` and `filter_color`.
+        photo_filter_filter: "adjust.photoFilterFilter" = "Filter:";
+        photo_filter_color: "adjust.photoFilterColor" = "Color:";
+        photo_filter_density: "adjust.photoFilterDensity" = "Density:";
+        photo_filter_swatch: "adjust.photoFilterSwatch" = "Photo Filter Color";
+        /// The percent sign a Properties row writes after its number field.
+        percent_sign: "adjust.percentSign" = "%";
 
         // Channel Mixer.
         /// The Channel Mixer editor's group name (AccessKit).
@@ -160,5 +180,7 @@ craft_ui::words! {
         threshold: "adjust.threshold" = "Threshold";
         gradient_map: "adjust.gradientMap" = "Gradient Map";
         color_lookup: "adjust.colorLookup" = "Color Lookup";
+        /// The Adjustments panel's tooltip on a disabled button: the kind's title and why it can't be used now.
+        disabled_reason: template "adjust.disabledReason" = "{name}: {reason}";
     }
 }

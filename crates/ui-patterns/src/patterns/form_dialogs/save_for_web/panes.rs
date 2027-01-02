@@ -1,21 +1,164 @@
 //! The panes of Save for Web: the view tabs, the animation row, the zoom row and the preview panes with their captions.
 
 use super::{
-    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
+    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebPixel, WebSlice, WebVariant, WebView, ZOOM_RANGE,
     download_seconds, four_up_variants,
 };
-use crate::buttons::Button;
-use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use crate::buttons::{Button, ToggleButton};
+use crate::choice::{Segmented, Swatch};
+use crate::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::patterns::form_dialogs::{PreviewPane, PreviewState, PreviewView, PreviewZoom};
 use crate::pickers::Select;
 use crate::primitives::{ContentPainterCx, StrokeWidth, TextRun};
-use crate::runtime::env::{Label, Units};
+use crate::runtime::env::{Env, Label, Units};
 use crate::style::TypeRole;
-use craft_behavior::{CanvasTransform, PixelSize};
-use egui::{Pos2, Rect, Ui, Vec2};
+use craft_behavior::{CanvasTransform, IconId, PixelSize};
+use craft_theme::{Rgba, Srgba};
+use egui::{Pos2, Rect, Ui, Vec2, pos2};
+
+// Keep optional pane actions outside the public SaveForWebWords fields.
+craft_ui::words! {
+    /// The action that adopts an alternative preview's settings.
+    struct VariantWords {
+        /// `{pane}` is the name of the alternative preview to adopt.
+        use_variant: template "saveForWeb.useVariant" = "Use {pane} settings";
+    }
+}
+
+craft_ui::words! {
+    /// The tool strip at the dialog's left edge.
+    struct ToolWords {
+        hand: "saveForWeb.handTool" = "Hand Tool";
+        slice_select: "saveForWeb.sliceSelectTool" = "Slice Select Tool";
+        zoom: "saveForWeb.zoomTool" = "Zoom Tool";
+        eyedropper: "saveForWeb.eyedropperTool" = "Eyedropper Tool";
+        eyedropper_color: "saveForWeb.eyedropperColor" = "Eyedropper Color";
+        toggle_slices: "saveForWeb.toggleSlices" = "Toggle Slices Visibility";
+        /// `{name}`: the eyedropper colour's name; `{hex}`: the colour the host answered, as `#RRGGBB`. Announced when it
+        /// changes.
+        eyedropper_taken: template "saveForWeb.eyedropperTaken" = "{name}: {hex}";
+        /// The navigation hint while Zoom is active. `{alt}`: the key held with a click to zoom out; `{modifier}`: the key
+        /// held with the wheel to zoom.
+        zoom_hint: template "saveForWeb.zoomHint" =
+            "Click to zoom in · {alt}+click to zoom out · Arrows move the sample point, Space zooms there · Drag to pan · {modifier}+scroll to zoom";
+        /// The navigation hint while Eyedropper is active. `{modifier}`: the key held with the wheel to zoom.
+        eyedropper_hint: template "saveForWeb.eyedropperHint" =
+            "Click to sample a colour · Arrows move the sample point, Space samples there · Drag to pan · {modifier}+scroll to zoom";
+    }
+}
+
+/// The navigation hint of the tools that take the clicks, with no fitting by double click: `None` for Hand and Slice
+/// Select, whose hint is the dialog's own. `modifier` is the key held with the wheel to zoom and `alt` the key held with
+/// a click to zoom out, as the platform names them.
+pub(super) fn tool_hint(env: &Env, tool: WebTool, modifier: &str, alt: &str) -> Option<Label> {
+    let words = env.words::<ToolWords>();
+    match tool {
+        WebTool::Hand | WebTool::SliceSelect => None,
+        WebTool::Zoom => Some(Label::from(words.zoom_hint.fill(&[("alt", alt), ("modifier", modifier)]))),
+        WebTool::Eyedropper => Some(Label::from(words.eyedropper_hint.fill(&[("modifier", modifier)]))),
+    }
+}
+
+/// What a screen reader hears when the host answers an Eyedropper sample with the colour `color`: the colour's name and
+/// its hexadecimal value.
+pub(super) fn eyedropper_announcement(env: &Env, [r, g, b]: [u8; 3]) -> String {
+    let words = env.words::<ToolWords>();
+    words.eyedropper_taken.fill(&[("name", words.eyedropper_color.as_str()), ("hex", format!("#{r:02X}{g:02X}{b:02X}").as_str())])
+}
+
+/// The point of a picture of `picture` points an Eyedropper sample reports for the click at `point`: on the picture, with
+/// the right and bottom edges belonging to the last column and row, as the pixel readout reads them. `None` for a
+/// picture with no pixels.
+fn sample_point(point: Pos2, picture: Vec2) -> Option<Pos2> {
+    if !(picture.x > 0.0 && picture.y > 0.0) {
+        return None;
+    }
+    Some(pos2(point.x.clamp(0.0, picture.x.next_down()), point.y.clamp(0.0, picture.y.next_down())))
+}
+
+/// The tool a click or drag in a pane uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum WebTool {
+    /// A drag pans every pane; a click selects a slice, as without a strip.
+    #[default]
+    Hand,
+    /// A click selects a slice and Shift adds or removes it; a drag pans.
+    SliceSelect,
+    /// A click zooms in one step about the point clicked, Alt with it zooms out.
+    Zoom,
+    /// A click asks the host for the colour of the pixel clicked.
+    Eyedropper,
+}
+
+/// Opaque alpha of the eyedropper colour.
+const OPAQUE: u8 = 255;
+
+/// The tool strip: Hand, Slice Select, Zoom and Eyedropper (one of them active), the eyedropper colour, and Toggle
+/// Slices Visibility, which is disabled while the document has no slices. It runs down the left edge beside the panes,
+/// or, with `below` (the panes and settings stacked in a narrow window), as a line above them so it does not push the
+/// panes out of view.
+pub(super) fn tool_strip(ui: &mut Ui, live: &mut Live, has_slices: bool, below: bool) {
+    if below {
+        Row::new().wrap(true).gap(Gap::Tight).id_salt("tools").show(ui, |ui, _| tool_items(ui, live, has_slices));
+    } else {
+        Stack::new().gap(Gap::Tight).id_salt("tools").show(ui, |ui, _| tool_items(ui, live, has_slices));
+    }
+}
+
+/// The items of the tool strip.
+fn tool_items(ui: &mut Ui, live: &mut Live, has_slices: bool) {
+    let words = Env::of(ui).words::<ToolWords>();
+    let tools = [
+        (WebTool::Hand, &words.hand, "hand"),
+        (WebTool::SliceSelect, &words.slice_select, "slice_select"),
+        (WebTool::Zoom, &words.zoom, "zoom_in"),
+        (WebTool::Eyedropper, &words.eyedropper, "eyedropper"),
+    ];
+    for (tool, label, icon) in tools {
+        let button = ToggleButton::new(label.clone(), Bind::given(live.tool == tool)).icon(IconId::new(icon)).icon_only().id_salt(icon).show(ui);
+        // A click on the active tool keeps it: one tool is always active.
+        if button.value().copied() == Some(true) {
+            live.tool = tool;
+        }
+    }
+    let [r, g, b] = live.eyedropper;
+    let _ = Swatch::new(words.eyedropper_color.clone(), Srgba::from(Rgba([r, g, b, OPAQUE]))).id_salt("eyedropper-color").show(ui);
+    let shown = ToggleButton::new(words.toggle_slices.clone(), Bind::given(has_slices && !live.slices_hidden))
+        .icon(IconId::new("eye_off"))
+        .on_icon(IconId::new("eye"))
+        .icon_only()
+        .enabled(has_slices)
+        .id_salt("slices")
+        .show(ui);
+    if let Some(on) = shown.value().copied() {
+        live.slices_hidden = !on;
+    }
+}
+
+/// `view` one zoom step in, or out with `out`, with the point `point` of a picture of `picture` points kept where it is
+/// on screen. `offset` is how far the picture's centre lies from the well's centre, so the point lies at
+/// `offset + (point - picture / 2) * scale` from the well's centre before and after.
+fn zoomed_about(view: &PreviewView, point: Pos2, picture: Vec2, out: bool) -> PreviewView {
+    let mut stepped = if out { view.zoomed_out() } else { view.zoomed_in() };
+    let lever = point.to_vec2() - picture / 2.0;
+    let held = view.transform.offset + lever * view.transform.scale;
+    let scale = stepped.transform.scale;
+    stepped.transform = CanvasTransform::new(scale, held - lever * scale);
+    stepped
+}
+
+craft_ui::words! {
+    /// The readout of the encoded pixel under the pointer, below the panes.
+    struct ReadoutWords {
+        /// Red, green, blue and alpha (0 to 255), the colour as six hexadecimal digits and its colour table entry.
+        readout: template "saveForWeb.pixelReadout" = "R: {r}  G: {g}  B: {b}  Alpha: {alpha}  Hex: {hex}  Index: {index}";
+        /// A value of the readout while the pointer is not over an encoded picture.
+        no_value: "saveForWeb.pixelReadoutNone" = "--";
+    }
+}
 
 /// Whether the zoom row has Preview in Browser.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,6 +201,9 @@ pub(super) struct Panes<'p> {
     pub(super) browser: &'p BrowserPreview,
     /// The Download speed of the captions, in Kbps.
     pub(super) speed: f64,
+    /// How the pane grid takes its room: `Fill` for the height left below the zoom row, `FillWidth` for the height of
+    /// its panes in a body that scrolls as one.
+    pub(super) sizing: Sizing,
 }
 
 /// A click on a slice: its number and whether Shift was held (add to or remove from the selection).
@@ -73,12 +219,31 @@ struct Reported {
     moved: Option<PreviewView>,
     shown: Option<PreviewView>,
     clicked: Option<WebPane>,
+    variant: Option<VariantChoice>,
+    refit: bool,
     slice: Option<SliceClick>,
+    /// The pane and picture point an Eyedropper click landed on.
+    sample: Option<(WebPane, Pos2)>,
+    /// The encoded pane under the pointer and the point of its picture there.
+    hovered: Option<(usize, Pos2)>,
 }
 
-/// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice` and a press of Preview in
-/// Browser sets `browser`.
-pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) {
+pub(super) struct VariantChoice {
+    pub index: usize,
+    pub wait_for_refit: bool,
+}
+
+/// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice`, an Eyedropper click to
+/// `sample` and a press of Preview in Browser sets `browser`. A plain click on a ready 4-Up alternative or its Use
+/// settings button returns its variant index.
+pub(super) fn show(
+    ui: &mut Ui,
+    panes: &Panes<'_>,
+    live: &mut Live,
+    slice: &mut Option<SliceClick>,
+    sample: &mut Option<(WebPane, Pos2)>,
+    browser: &mut bool,
+) -> Option<VariantChoice> {
     let words = panes.words;
     let tabs = [
         Entry::new(WebView::Original, words.original.clone()),
@@ -91,7 +256,7 @@ pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut 
     }
     play_row(ui, panes, live);
     zoom_row(ui, panes, live, browser);
-    pane_grid(ui, panes, live, slice);
+    pane_grid(ui, panes, live, slice, sample)
 }
 
 /// Play or Pause and the frame readout, for an animation of two frames or more.
@@ -114,7 +279,7 @@ fn speed_label(words: &SaveForWebWords, units: &Units, kbps: f64) -> String {
     word.fill(&[("n", units.number(n, 0..=1).as_str())])
 }
 
-/// Fit, the zoom steps, 100%, the Download speed, the hint and Preview in Browser, over the one view the panes share.
+/// Preview controls for the view the panes share, and a separate line for the navigation hint.
 fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool) {
     let words = panes.words;
     Row::new().wrap(true).id_salt("zoom").show(ui, |ui, _| {
@@ -135,7 +300,6 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
         {
             live.speed = *kbps;
         }
-        Text::new(panes.hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         if !matches!(panes.browser, BrowserPreview::Hidden) {
             let mut button = Button::new(words.preview_browser.clone()).id_salt("browser");
             if let BrowserPreview::Unavailable(reason) = panes.browser {
@@ -146,16 +310,24 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
             }
         }
     });
+    Text::new(panes.hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
 }
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
-/// The rows share the height the dialog has below the zoom row, and scroll when they do not fit it.
-fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) {
+/// With [`Panes::sizing`] `Fill` the rows share the height the dialog has below the zoom row, and scroll when they do not
+/// fit it.
+fn pane_grid(
+    ui: &mut Ui,
+    panes: &Panes<'_>,
+    live: &mut Live,
+    slice: &mut Option<SliceClick>,
+    sample: &mut Option<(WebPane, Pos2)>,
+) -> Option<VariantChoice> {
     let list = live.view.panes();
     let mut reported = Reported::default();
-    Stack::new().fill().scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
+    Stack::new().sizing(panes.sizing).gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
         for (line, row) in list.chunks(2).enumerate() {
-            Row::new().fill().id_salt(line).show(ui, |ui, _| {
+            Row::new().fill().gap(Gap::Stack).id_salt(line).show(ui, |ui, _| {
                 for (at, pane) in row.iter().enumerate() {
                     one_pane(ui, panes, live, *pane, line * 2 + at, &mut reported);
                 }
@@ -164,9 +336,15 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     });
     if let Some(pane) = reported.clicked {
         live.selected = pane;
+        if let Some(pending) = &mut live.pending_variant {
+            pending.select_optimized = false;
+        }
     }
     if reported.slice.is_some() {
         *slice = reported.slice;
+    }
+    if reported.sample.is_some() {
+        *sample = reported.sample;
     }
     // In a measuring run the panes are not at their size, so what they fitted to it is not what they show.
     if !crate::runtime::measure::active(ui.ctx())
@@ -174,6 +352,39 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     {
         live.shared = view;
     }
+    if reported.refit {
+        live.pending_variant = None;
+    }
+    readout_row(ui, panes, reported.hovered);
+    reported.variant
+}
+
+/// The readout of the encoded pixel under the pointer: red, green, blue, alpha, hex and colour table entry, each `--`
+/// while the pointer is off every encoded picture (Original included) or the app gave no pixels for the pane. The
+/// entry is `--` for a format without a colour table.
+fn readout_row(ui: &mut Ui, panes: &Panes<'_>, hovered: Option<(usize, Pos2)>) {
+    let pixel = hovered.and_then(|(index, point)| pixel_under(panes, index, point));
+    let words = Env::of(ui).words::<ReadoutWords>();
+    let none = words.no_value.as_str().to_owned();
+    let channel = |at: usize| pixel.map_or_else(|| none.clone(), |pixel| pixel.rgba[at].to_string());
+    let hex = pixel.map_or_else(|| none.clone(), |WebPixel { rgba: [r, g, b, _], .. }| format!("{r:02X}{g:02X}{b:02X}"));
+    let index = pixel.and_then(|pixel| pixel.index).map_or_else(|| none.clone(), |index| index.to_string());
+    let text = words.readout.fill(&[
+        ("r", channel(0).as_str()),
+        ("g", channel(1).as_str()),
+        ("b", channel(2).as_str()),
+        ("alpha", channel(3).as_str()),
+        ("hex", hex.as_str()),
+        ("index", index.as_str()),
+    ]);
+    Text::new(Label::from(text)).role(TypeRole::Caption).id_salt("pixel-readout").show(ui);
+}
+
+/// The encoded pixel of pane `index` under `point` of its picture, from the pixels the app gave with it.
+fn pixel_under(panes: &Panes<'_>, index: usize, point: Pos2) -> Option<WebPixel> {
+    let variant = panes.pictures.variants.get(index)?.as_ref()?;
+    let texture = variant.picture.as_ref().ok()?;
+    variant.pixels.as_ref()?.under(point, texture.size)
 }
 
 /// One pane with its two caption lines.
@@ -185,23 +396,65 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         ("second", second.as_str()),
     ]));
     let state = state_of(panes, pane);
+    // Among four panes the one whose settings are the dialog's (Optimized, which a click on an alternative adopts into)
+    // is outlined; Original never is, though a click selects it.
     let shade = if live.selected == pane { Shade::Normal } else { Shade::Muted };
     Stack::new().fill().id_salt(at).show(ui, |ui, _| {
-        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared).click_centres(false).sizing(Sizing::Fill).id_salt("pane");
-        if !panes.slices.is_empty() {
+        // Zoom and Eyedropper take every click, a quick second one too, and Space on the focused pane.
+        let tool_clicks = matches!(live.tool, WebTool::Zoom | WebTool::Eyedropper);
+        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
+            .click_centres(false)
+            .tool_clicks(tool_clicks)
+            .report_hover(matches!(pane, WebPane::Encoded(_)))
+            .sizing(Sizing::Fill)
+            .id_salt("pane");
+        if live.view == WebView::FourUp {
+            preview = preview.selected(pane == WebPane::Encoded(0));
+        }
+        if !panes.slices.is_empty() && !live.slices_hidden {
             let (slices, chosen) = (panes.slices, panes.chosen);
             preview = preview.overlay(move |painter: &ContentPainterCx, view: CanvasTransform, picture: Rect| {
                 paint_slices(painter, view, picture, slices, chosen);
             });
         }
         let shown = preview.show(ui);
-        if clicked(&shown.response) {
-            reported.clicked = Some(pane);
+        reported.refit |= shown.double_clicked;
+        if let (WebPane::Encoded(index), Some(point)) = (pane, shown.hovered) {
+            reported.hovered = Some((index, point));
         }
-        if let Some(point) = shown.clicked
-            && let Some(number) = slice_at(panes.slices, point)
-        {
-            reported.slice = Some(SliceClick { number, add: crate::runtime::pointer::mods(ui.ctx()).shift });
+        let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
+        let add = mods.shift;
+        // Hidden slices take no clicks: a click must not select what the user cannot see.
+        let slices: &[WebSlice] = if live.slices_hidden { &[] } else { panes.slices };
+        let picture = match &state {
+            PreviewState::Ready(texture) => Some(texture.size),
+            _ => None,
+        };
+        if tool_clicks {
+            // These tools take the click; a drag still pans.
+            match (live.tool, shown.clicked, picture) {
+                (WebTool::Zoom, Some(point), Some(picture)) => reported.moved = Some(zoomed_about(&shown.shown, point, picture, mods.alt)),
+                (WebTool::Eyedropper, Some(point), Some(picture)) => {
+                    if let Some(point) = sample_point(point, picture) {
+                        reported.sample = Some((pane, point));
+                    }
+                }
+                _ => {}
+            }
+        } else if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+            let adopts = !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index);
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(slices, point, adopts)) {
+                reported.slice = Some(SliceClick { number: slice.number, add });
+            } else if adopts {
+                reported.variant = Some(VariantChoice { index, wait_for_refit: true });
+            }
+        } else {
+            if clicked(&shown.response) {
+                reported.clicked = Some(pane);
+            }
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(slices, point, false)) {
+                reported.slice = Some(SliceClick { number: slice.number, add });
+            }
         }
         if reported.moved.is_none() {
             reported.moved = shown.view;
@@ -209,14 +462,24 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         if shown.response.rect.is_positive() {
             reported.shown.get_or_insert(shown.shown);
         }
-        Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
-        Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        Stack::new().gap(Gap::Tight).id_salt("caption").show(ui, |ui, _| {
+            Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
+            Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        });
+        if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+            let title = pane_title(panes.words, pane);
+            let words = Env::of(ui).words::<VariantWords>();
+            let label = Label::from(words.use_variant.fill(&[("pane", title.as_str())]));
+            if clicked(&Button::new(label).enabled(variant_ready(panes, live, index)).id_salt("choose-variant").show(ui)) {
+                reported.variant = Some(VariantChoice { index, wait_for_refit: false });
+            }
+        }
     });
 }
 
-/// The number of the slice a click at `point` (in document pixels) hit: the one drawn last of those that hold it.
-fn slice_at(slices: &[WebSlice], point: Pos2) -> Option<u32> {
-    slices.iter().rev().find(|slice| slice.rect.contains(point)).map(|slice| slice.number)
+/// The topmost slice containing the document point, skipping generated slices when `explicit_only` is set.
+fn slice_at(slices: &[WebSlice], point: Pos2, explicit_only: bool) -> Option<&WebSlice> {
+    slices.iter().rev().find(|slice| (!explicit_only || !slice.automatic) && slice.rect.contains(point))
 }
 
 /// Outlines each slice over the picture with its number; a selected slice has the thicker outline. `picture` is the
@@ -238,6 +501,11 @@ fn paint_slices(painter: &ContentPainterCx<'_>, view: CanvasTransform, picture: 
             draw.galley(corner, &layout);
         });
     }
+}
+
+/// Whether the alternative has an encode for the current settings.
+fn variant_ready(panes: &Panes<'_>, live: &Live, index: usize) -> bool {
+    panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
 }
 
 /// The pane's name in the accessible tree.

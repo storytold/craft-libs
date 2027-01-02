@@ -21,11 +21,15 @@ pub(crate) mod named;
 pub(crate) mod picker;
 
 pub use crate::tile_grid::GroupHeads;
-pub use browser::{BrowserBand, BrowserTools, PresetBrowser, PresetDrop, PresetItemCommands, PresetMark, PresetReorder, RowItems};
+pub use browser::{
+    BrowserAfter, BrowserBand, BrowserTools, PresetBrowser, PresetDrop, PresetItemCommands, PresetMark, PresetReorder, RowBodyFn, RowItems,
+};
 pub use event::{PresetEvent, PresetOutput};
 pub use files::{PresetExport, PresetFileEvent, PresetFileFailure, PresetFileRequest, PresetFiles};
 pub use footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions, PresetFooterOutput};
-pub use manager::{HostedPresetManager, PresetManager, PresetManagerOutput, PresetManagerTaken};
+pub use manager::{
+    HostedPresetManager, PresetManager, PresetManagerEdit, PresetManagerItemPress, PresetManagerOutput, PresetManagerTaken, PresetManagerView,
+};
 pub use model::{
     CellShape, GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetKind, PresetLibrary, PresetListStyle,
     PresetNames, PresetRow, PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,

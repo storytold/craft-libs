@@ -1,7 +1,8 @@
 //! Stories of the ruler: frame, second and minute zoom with the marker strip above, a work area and cache bars, a
 //! playhead that differs across a selection, one the check refuses, and a monitor's ruler with and without In and Out.
 
-use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, SplitMarks, TimelineRuler, TimelineRulerResponse};
+use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, RulerSpan, SplitMarks, SweepSnap, TimelineRuler, TimelineRulerResponse};
+use crate::clips::SnapTargets;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
@@ -9,7 +10,9 @@ use crate::timecode::TimeFormat;
 use crate::ui::DragEvent;
 use crate::ui::markers::{MarkerEdit, MarkerNames, MarkerPlacement, MarkerStrip, RulerWithMarkers};
 use crate::ui::view::TimelineView;
+use crate::ui::view::stories::FixedMeter;
 use craft_behavior::Mixed;
+use craft_keymap::Mods;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::{Message, with_env};
@@ -104,6 +107,18 @@ fn split_marks() -> SplitMarks {
     SplitMarks { video_in: Some(secs(12.0)), audio_out: Some(secs(26.0)), ..SplitMarks::default() }
 }
 
+/// Moves `playhead` to the start of each marker of `markers` that `edits` reports pressed, by its flag or its end, as a
+/// host does.
+fn seek_to_pressed(edits: &[MarkerEdit], markers: &[Marker], playhead: &mut Tick) {
+    for edit in edits {
+        if let MarkerEdit::Pressed(id) = edit
+            && let Some(marker) = markers.iter().find(|marker| marker.id == *id)
+        {
+            *playhead = marker.start;
+        }
+    }
+}
+
 /// The marker strip above the ruler over `demo`, as the timeline panel stacks them.
 fn with_markers(ui: &mut Ui, demo: &mut Demo) -> StoryOutput {
     let Demo { view, playhead, work_area, render } = demo;
@@ -111,7 +126,7 @@ fn with_markers(ui: &mut Ui, demo: &mut Demo) -> StoryOutput {
     in_view(ui, view, |ui| {
         Stack::new()
             .show(ui, |ui, _| {
-                MarkerStrip::new("Markers", &markers).show(ui);
+                seek_to_pressed(&MarkerStrip::new("Markers", &markers).show(ui).edits, &markers, playhead);
                 ruler(Bind::bound(&mut *playhead), *work_area, render).show(ui)
             })
             .inner
@@ -135,7 +150,9 @@ fn markers_in_the_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 Stack::new()
                     .show(ui, |ui, _| {
                         let strip = MarkerStrip::new("Markers", &markers);
-                        RulerWithMarkers::new(strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).show(ui).1
+                        let (strip, shown) = RulerWithMarkers::new(strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).show(ui);
+                        seek_to_pressed(&strip.edits, &markers, playhead);
+                        shown
                     })
                     .inner
             })
@@ -168,14 +185,7 @@ fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tic
         Stack::new()
             .show(ui, |ui, _| {
                 if with_markers {
-                    // A press on a marker, its flag or its end, seeks to its start, as a host does.
-                    for edit in MarkerStrip::new("Markers", &markers).show(ui).edits {
-                        if let MarkerEdit::Pressed(id) = edit
-                            && let Some(marker) = markers.iter().find(|marker| marker.id == id)
-                        {
-                            *playhead = marker.start;
-                        }
-                    }
+                    seek_to_pressed(&MarkerStrip::new("Markers", &markers).show(ui).edits, &markers, playhead);
                 }
                 let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
                     .look(RulerLook::Monitor)
@@ -209,6 +219,14 @@ fn lane_header(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_view(ui, view, |ui| Some(ruler(Bind::bound(&mut *playhead), *work_area, render).look(RulerLook::Lane).show(ui)))
 }
 
+/// A music editor's ruler: one row of labels, the work area (a loop region) shaded across it between accent ends, and
+/// no ticks, render bar or split marks, though the ruler is given them.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Music")]
+fn music(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let Demo { view, playhead, work_area, render } = data.value("music", Demo::at(secs(4.0), SECOND_ZOOM));
+    in_view(ui, view, |ui| Some(ruler(Bind::bound(&mut *playhead), *work_area, render).look(RulerLook::Music).show(ui)))
+}
+
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, no marks")]
 fn monitor_without_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, whole_sequence(), (None, None), false, false)
@@ -234,6 +252,67 @@ fn monitor_with_in_out_and_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOu
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, zoomed")]
 fn monitor_zoomed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, TimeView::new(secs(10.0), FRAME_ZOOM), (Some(secs(11.0)), Some(secs(12.0))), false, false)
+}
+
+/// The state of the sweeps story: its view, playhead, work area and In and Out.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Swept {
+    view: TimeView,
+    playhead: Tick,
+    work_area: Option<TimeRange>,
+    in_out: (Option<Tick>, Option<Tick>),
+}
+
+/// The spans the sweeps story's ruler sweeps: Cmd/Ctrl+drag the work area (a loop region), Shift+drag In and Out (a
+/// time selection); a plain drag scrubs.
+const SWEEPS: [(Mods, RulerSpan); 2] = [(Mods::CMD, RulerSpan::WorkArea), (Mods::SHIFT, RulerSpan::InOut)];
+
+/// Cmd/Ctrl+drag sweeps the work area and Shift+drag the In/Out span to the nearest beat. A click with
+/// either clears its span. A plain drag scrubs to the start of each beat.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Sweeps")]
+fn sweeps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let state = data.value("sweeps", Swept { view: TimeView::new(Tick::ZERO, SECOND_ZOOM), playhead: secs(5.0), ..Swept::default() });
+    let Swept { view, playhead, work_area, in_out } = state;
+    in_view(ui, view, |ui| {
+        let mut targets = SnapTargets::new();
+        targets.grid(std::sync::Arc::new(FixedMeter::story()));
+        let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
+            .in_out(*in_out)
+            .sweeps(&SWEEPS)
+            .snap(&targets)
+            .sweep_snap(SweepSnap::Nearest);
+        let ruler = match *work_area {
+            Some(area) => ruler.work_area(area),
+            None => ruler,
+        };
+        let shown = ruler.show(ui);
+        if let Some(DragEvent::Begin(range) | DragEvent::Update(range) | DragEvent::Commit(range)) = shown.work_area.as_ref() {
+            *work_area = Some(*range);
+        }
+        if let Some(DragEvent::Begin(drag) | DragEvent::Update(drag) | DragEvent::Commit(drag)) = shown.in_out.as_ref() {
+            *in_out = (Some(drag.range.start), Some(drag.range.end() - RATE.frame_duration()));
+        }
+        match shown.sweep_click {
+            Some((RulerSpan::WorkArea, _)) => *work_area = None,
+            Some((RulerSpan::InOut, _)) => *in_out = (None, None),
+            _ => {}
+        }
+        Some(shown)
+    })
+}
+
+/// A ruler in a view with no playhead, as a music editor's pattern mode shows its song ruler: ticks and labels, no head
+/// and no line; a press still scrubs and reports its time.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "No playhead")]
+fn ruler_without_playhead(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let Demo { view, playhead, .. } = data.value("noPlayhead", Demo::at(Tick::ZERO, SECOND_ZOOM));
+    TimelineView::new("Time", Bind::bound(view), format(), secs(END_SECONDS))
+        .strip()
+        .follow(crate::clock::FollowMode::None, false, None)
+        .show(ui, |ui, _| TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).hide_playhead(true).show(ui))
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }
 
 #[story(TimelineRuler<'static>, covers = [Mixed])]

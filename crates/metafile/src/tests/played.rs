@@ -208,3 +208,17 @@ fn huge_counts_sizes_and_offsets_are_refused_not_allocated() {
     assert!(parse(&huge).unwrap().items.is_empty());
     assert!(parse(b"not a metafile").is_err());
 }
+
+/// STRETCHDIBITS with an operation that reads no bitmap (BLACKNESS, WHITENESS, PATCOPY and the
+/// inverted brush) fills the destination, which has to have a size.
+#[test]
+fn fills_without_a_bitmap_need_a_width_and_a_height() {
+    for rop in [0x0000_0042, 0x00FF_0062, 0x00F0_0021, 0x000F_0001] {
+        for (w, h, items) in [(0, 0, 0), (0, 10, 0), (10, 0, 0), (10, 10, 1), (-10, 10, 1)] {
+            let mut body = [0; 18];
+            [body[4], body[5], body[15], body[16], body[17]] = [20, 20, rop, w, h];
+            let p = parse(&hand_emf(100, 100, &[(81, le(&body))])).unwrap();
+            assert_eq!(p.items.len(), items, "operation {rop:#x}, {w} x {h}");
+        }
+    }
+}

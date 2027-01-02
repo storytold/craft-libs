@@ -1,0 +1,159 @@
+{
+  "board": {
+    "height_mm": 150.0,
+    "width_mm": 100.0
+  },
+  "grid": {
+    "spacing_mm": 5.0,
+    "subdivisions": 2,
+    "visible": true
+  },
+  "guides": [
+    {
+      "axis": "vertical",
+      "position_mm": 25.0
+    }
+  ],
+  "images": [
+    {
+      "height_mm": 10.0,
+      "height_px": 1,
+      "id": 3,
+      "name": "photo",
+      "png_base64": "AAAA",
+      "width_mm": 20.0,
+      "width_px": 2,
+      "x_mm": 5.0,
+      "y_mm": 60.0
+    }
+  ],
+  "kerf": {
+    "apply_to_exports": false,
+    "width_mm": 0.0
+  },
+  "layers": [
+    {
+      "members": [
+        1
+      ],
+      "name": "cut",
+      "visible": true
+    },
+    {
+      "members": [
+        2
+      ],
+      "name": "engrave",
+      "visible": true
+    }
+  ],
+  "next-shape-id": 4,
+  "operations": [
+    {
+      "id": 101,
+      "kind": "cut",
+      "members": [
+        1
+      ],
+      "name": "outline",
+      "settings": {
+        "deboss": false,
+        "focus_mm": 0.0,
+        "kerf_mm": 0.0,
+        "passes": 2,
+        "power": 90.0,
+        "punch_diameter_mm": null,
+        "speed_mm_per_min": 900.0,
+        "tabs": [],
+        "tip": null
+      },
+      "visible": true
+    },
+    {
+      "id": 102,
+      "kind": "engrave",
+      "members": [
+        2
+      ],
+      "name": "mark",
+      "settings": {
+        "deboss": false,
+        "focus_mm": 0.0,
+        "kerf_mm": 0.0,
+        "passes": 2,
+        "power": 35.0,
+        "punch_diameter_mm": null,
+        "speed_mm_per_min": 900.0,
+        "tabs": [],
+        "tip": null
+      },
+      "visible": true
+    }
+  ],
+  "shapes": [
+    {
+      "id": 1,
+      "path": [
+        {
+          "MoveTo": {
+            "x": 10.0,
+            "y": 10.0
+          }
+        },
+        {
+          "LineTo": {
+            "x": 40.0,
+            "y": 10.0
+          }
+        },
+        {
+          "LineTo": {
+            "x": 40.0,
+            "y": 30.0
+          }
+        },
+        {
+          "LineTo": {
+            "x": 10.0,
+            "y": 30.0
+          }
+        },
+        "ClosePath"
+      ]
+    },
+    {
+      "id": 2,
+      "path": [
+        {
+          "MoveTo": {
+            "x": 50.0,
+            "y": 40.0
+          }
+        },
+        {
+          "LineTo": {
+            "x": 80.0,
+            "y": 40.0
+          }
+        },
+        {
+          "LineTo": {
+            "x": 80.0,
+            "y": 60.0
+          }
+        },
+        {
+          "LineTo": {
+            "x": 50.0,
+            "y": 60.0
+          }
+        },
+        "ClosePath"
+      ]
+    }
+  ],
+  "stencilcraft": {
+    "name": "stencilcraft",
+    "version": 2
+  }
+}

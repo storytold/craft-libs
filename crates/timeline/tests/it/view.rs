@@ -1,5 +1,6 @@
 //! The time area: a jump of the playhead while stopped reveals it, zooming out stops where the whole span shows by
-//! every route, the wheel option swaps what the plain and the Cmd/Ctrl wheel scroll, and the bar's thumb ends zoom.
+//! every route, the wheel option swaps what the plain and the Cmd/Ctrl wheel scroll, the bar's thumb ends zoom, and a
+//! bar drag past an end and back shows at each x what it showed there before.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,6 +12,7 @@ use craft_ui::contract::{Bind, CommandSet, Props as _, Scroll, Show as _, ShowCo
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{CursorIcon, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 
@@ -27,6 +29,7 @@ struct Setup {
     end: Tick,
     points_per_second: f64,
     wheel: WheelScroll,
+    zoom_limit: u32,
     /// A scrolling pane of buttons over the top half of the time area.
     pane: bool,
     room: Vec2,
@@ -34,7 +37,14 @@ struct Setup {
 
 impl Setup {
     fn new(end_seconds: f64, points_per_second: f64) -> Self {
-        Setup { end: Tick::from_seconds_f64(end_seconds), points_per_second, wheel: WheelScroll::Tracks, pane: false, room: vec2(600.0, 200.0) }
+        Setup {
+            end: Tick::from_seconds_f64(end_seconds),
+            points_per_second,
+            wheel: WheelScroll::Tracks,
+            zoom_limit: 0,
+            pane: false,
+            room: vec2(600.0, 200.0),
+        }
     }
 }
 
@@ -60,6 +70,7 @@ fn rig(setup: Setup) -> Rig {
             .automation_key("time")
             .track_key("timeline.tracks")
             .wheel_scroll(setup.wheel)
+            .zoom_limit(setup.zoom_limit)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
                 if setup.pane {
@@ -85,6 +96,58 @@ fn a_keyed_view_names_its_time_area_above_its_scroll_bar() {
     assert_eq!((tracks.len(), bar.len()), (1, 1), "the time area takes the host's key, the bar its part key");
     let (tracks, bar) = (tree.bounds_of(tracks[0]).expect("tracks bounds"), tree.bounds_of(bar[0]).expect("bar bounds"));
     assert!(tracks.bottom() <= bar.top(), "the time area ({tracks:?}) stands above the bar ({bar:?})");
+}
+
+/// Assistive technology sets the bar's number, the start of the time in view, and the zoom stays.
+#[trial]
+fn a_set_value_request_on_the_time_scroll_bar_scrolls_the_view() {
+    let mut rig = rig(Setup::new(60.0, 40.0));
+    let bar = rig.fixture.by_label(BAR).expect("the bar is shown");
+    let most = *rig.fixture.tree().numeric_of(bar.node).expect("the bar has a range").range.end();
+    for (asked, expected) in [(12.0, 12.0), (-4.0, 0.0), (most * 2.0, most)] {
+        rig.fixture.access(AccessActionKind::SetValue(asked), &bar).settle();
+        let view = *rig.view.borrow();
+        assert!((view.start.seconds() - expected).abs() < 1e-3, "{asked}: {} s, expected {expected} s", view.start.seconds());
+        assert_eq!(view.points_per_second, 40.0);
+    }
+    let before = *rig.view.borrow();
+    let shown = rig.fixture.tree().numeric_of(bar.node).and_then(|number| number.value).expect("the bar has a position");
+    rig.fixture.access(AccessActionKind::SetValue(shown), &bar).settle();
+    assert_eq!(*rig.view.borrow(), before);
+}
+
+#[trial]
+fn a_request_on_a_scroll_bar_that_leaves_the_view_is_dropped() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+    let bar = Rc::new(Cell::new(true));
+    let (shown, show_bar) = (view.clone(), bar.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let timeline = TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(60.0));
+        let timeline = if show_bar.get() { timeline } else { timeline.strip() };
+        timeline.show(ui, |_, _| {});
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let target = fixture.by_label(BAR).expect("the bar is shown");
+    let before = *view.borrow();
+    bar.set(false);
+    fixture.access(AccessActionKind::SetValue(12.0), &target).settle();
+    assert!(fixture.by_label(BAR).is_none());
+    assert_eq!(*view.borrow(), before);
+}
+
+/// The end of the shortest thumb with grips zooms, also past the length a thumb without grips would have.
+#[trial]
+fn the_last_grip_of_the_shortest_zoom_thumb_zooms() {
+    let mut rig = rig(Setup::new(600.0, 400.0));
+    rig.fixture.root_value(craft_timeline::ui::TimelineLook::Video).root_value(craft_ui::style::ZoomEnds::Grips).settle();
+    let (bar, before) = (rig.bar(), rig.shown());
+    // The view stands at the start, and a thumb with grips is at least two and a half times as long as it is thick.
+    let grip = pos2(bar.left() + 2.25 * bar.height(), bar.center().y);
+    rig.fixture.drag_hold_at(grip, vec2(60.0, 0.0));
+    let after = rig.shown();
+    assert!(after.points_per_second < before.points_per_second, "the drag zooms out: {before:?} to {after:?}");
+    rig.fixture.release_at(grip);
 }
 
 /// With bar keys the bar's track takes the host's whole key in place of its part key, and its thumb is its own node
@@ -204,6 +267,40 @@ fn seconds(at: f64) -> Tick {
     Tick::from_seconds_f64(at)
 }
 
+/// A view whose `follow` has no playhead follows none: playing, a view the playhead would page on keeps its start; and
+/// its ruler with `hide_playhead` has no head to grab, where one with a playhead does.
+#[trial]
+fn a_view_with_no_playhead_follows_none_and_its_ruler_shows_no_head() {
+    use craft_timeline::ui::{RulerLook, TimelineRuler};
+    for playhead in [Some(seconds(50.0)), None] {
+        let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+        let shown = view.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut view = shown.borrow_mut();
+            let mut at = playhead.unwrap_or(Tick::ZERO);
+            TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(120.0))
+                .strip()
+                .follow(FollowMode::Page, true, playhead)
+                .show(ui, |ui, _| {
+                    // The monitor look's head is a part of its own, over In and Out marks that span the sequence.
+                    TimelineRuler::new("Ruler", Bind::bound(&mut at))
+                        .look(RulerLook::Monitor)
+                        .in_out((Some(Tick::ZERO), Some(seconds(110.0))))
+                        .playhead_key("ruler.head")
+                        .hide_playhead(playhead.is_none())
+                        .show(ui);
+                });
+        });
+        fixture.room(vec2(600.0, 80.0)).settle();
+        let start = view.borrow().start;
+        let heads = fixture.tree().find_key("ruler.head").len();
+        match playhead {
+            Some(_) => assert!(start > Tick::ZERO && heads == 1, "premise: a playhead past the view pages it ({start:?}) and has a head"),
+            None => assert!(start == Tick::ZERO && heads == 0, "no playhead: the view keeps its start ({start:?}) and the ruler has no head"),
+        }
+    }
+}
+
 /// Two zooms that are the same to rounding.
 fn same_zoom(a: f64, b: f64) -> bool {
     (a - b).abs() <= a.abs().max(b.abs()) * 1e-6
@@ -288,6 +385,24 @@ fn zooming_out_stops_where_the_whole_span_is_in_view() {
 }
 
 #[trial]
+fn a_sample_editor_can_wheel_past_the_usual_ceiling_and_back_without_losing_the_anchor() {
+    let rate = 48_000;
+    let mut editor = rig(Setup { zoom_limit: rate * 2, ..Setup::new(1.0, TimeView::MAX_ZOOM) });
+    let area = editor.area();
+    let at = area.center();
+    let anchor = editor.shown().time_at(at.x, area.left());
+    for _ in 0..4 {
+        editor.turn(at, 120.0, Modifiers::ALT);
+    }
+    let fine = editor.shown();
+    assert!(fine.points_per_second > f64::from(rate) && fine.points_per_second <= f64::from(rate * 2));
+    assert!((fine.x_of(anchor, area.left()) - at.x).abs() < 1.0);
+    editor.turn(at, -12.0, Modifiers::ALT);
+    let back = editor.shown();
+    assert!(back.points_per_second < fine.points_per_second && back.points_per_second > TimeView::MAX_ZOOM);
+}
+
+#[trial]
 fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_cmd() {
     const ROW: usize = 2;
     const DOWN: f32 = -12.0;
@@ -322,6 +437,10 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
         let before = rig.shown().points_per_second;
         rig.turn(over_area, DOWN, Modifiers::ALT);
         assert!(rig.shown().points_per_second < before, "{option:?}: Alt+wheel zooms");
+        let (before, row) = (rig.shown().points_per_second, rig.row_top(ROW));
+        rig.turn(over_pane, -DOWN, Modifiers::ALT);
+        assert!(rig.shown().points_per_second > before, "{option:?}: Alt+wheel zooms over the pane too");
+        assert_eq!(rig.row_top(ROW), row, "{option:?}: Alt+wheel scrolls no pane");
     }
 }
 
@@ -336,6 +455,7 @@ fn grips(rig: &mut Rig) -> (f32, f32) {
     let y = bar.center().y;
     let mut hits = Vec::new();
     let mut x = bar.left() + 0.5;
+    #[expect(clippy::while_float, reason = "one turn for each point of the bar's width")]
     while x < bar.right() {
         rig.fixture.frame(vec![pointer::moved(pos2(x, y))]);
         if resizes(rig.fixture.cursor_icon()) {
@@ -405,6 +525,128 @@ fn a_thumb_end_drag_zooms_about_the_other_end_and_escape_restores() {
     rig.fixture.release_at(pos2(last - width / 6.0, y));
     let restored = rig.shown();
     assert!(same_zoom(restored.points_per_second, held.points_per_second) && restored.start == held.start, "Escape restores {held:?}: {restored:?}");
+}
+
+/// Moves the held pointer along the bar from `from` to `to` at `y` in four passes, the last exactly at `to`, then a
+/// pass with the pointer still.
+fn walk(rig: &mut Rig, from: f32, to: f32, y: f32) {
+    for step in 1..=3 {
+        rig.fixture.frame(vec![pointer::moved(pos2(from + (to - from) * step as f32 / 4.0, y))]);
+    }
+    rig.fixture.frame(vec![pointer::moved(pos2(to, y))]);
+    rig.fixture.frame(Vec::new());
+}
+
+#[trial]
+fn a_thumb_drag_past_either_end_and_back_shows_the_same_start_at_the_same_x() {
+    let mut rig = thumb_rig();
+    let (bar, before) = (rig.bar(), rig.shown());
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    let x = grab + bar.width() / 6.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    walk(&mut rig, grab, x, y);
+    let at_x = rig.shown();
+    assert!(at_x.start > before.start, "the thumb drag scrolls: {before:?} to {at_x:?}");
+
+    // Past the end the view stops at the end; back at the same x it shows what it showed there.
+    let past_end = bar.right() + bar.width() / 4.0;
+    walk(&mut rig, x, past_end, y);
+    let at_end = rig.shown();
+    assert!(at_end.start > at_x.start, "past the end the view shows the end: {at_end:?}");
+    walk(&mut rig, past_end, x, y);
+    assert_eq!(rig.shown().start, at_x.start, "back from past the end, the thumb is where it was at the same x");
+
+    // The same past the start.
+    let past_start = bar.left() - bar.width() / 4.0;
+    walk(&mut rig, x, past_start, y);
+    assert_eq!(rig.shown().start, Tick::ZERO, "past the start the view shows the start");
+    walk(&mut rig, past_start, x, y);
+    assert_eq!(rig.shown().start, at_x.start, "back from past the start, the thumb is where it was at the same x");
+    rig.fixture.release_at(pos2(x, y));
+}
+
+#[trial]
+fn a_thumb_end_drag_past_its_limit_and_back_shows_the_same_zoom_at_the_same_x() {
+    for start_end in [false, true] {
+        let mut rig = thumb_rig();
+        let (bar, width) = (rig.bar(), rig.area().width());
+        let y = bar.center().y;
+        // The thumb starts mid-way, so that either end has room to move out.
+        rig.view.borrow_mut().start = Tick::from_seconds_f64(rig.seconds_shown().end);
+        rig.fixture.settle();
+        let (first, last) = grips(&mut rig);
+        let (grab, inward, outward) = if start_end { (first, width / 8.0, -width) } else { (last, -width / 8.0, width) };
+        let x = grab + inward;
+        rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+        rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+        walk(&mut rig, grab, x, y);
+        let (at_x, seen) = (rig.shown(), rig.seconds_shown());
+
+        // Far out the end stops; back at the same x the view is what it was there.
+        let far = if start_end { bar.left() } else { bar.right() } + outward;
+        walk(&mut rig, x, far, y);
+        assert!(rig.shown().points_per_second < at_x.points_per_second, "dragging the end out zooms out from {at_x:?}");
+        walk(&mut rig, far, x, y);
+        let back = rig.shown();
+        assert!(same_zoom(back.points_per_second, at_x.points_per_second), "back at the same x the zoom is {at_x:?}: {back:?}");
+        let now = rig.seconds_shown();
+        assert!((now.start - seen.start).abs() < 0.01 && (now.end - seen.end).abs() < 0.01, "back at the same x: {seen:?}, {now:?}");
+        rig.fixture.release_at(pos2(x, y));
+    }
+}
+
+#[trial]
+fn a_view_the_app_moves_during_a_thumb_drag_stays_and_the_drag_goes_on_from_it() {
+    let mut rig = thumb_rig();
+    let bar = rig.bar();
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    // Once with the pointer within the bar's reach and once past the end of it.
+    for x in [grab + bar.width() / 4.0, bar.right() + bar.width() / 4.0] {
+        walk(&mut rig, grab, x, y);
+        let dragged = rig.shown().start;
+        let elsewhere = Tick::from_seconds_f64(dragged.seconds() / 2.0);
+        rig.view.borrow_mut().start = elsewhere;
+        rig.fixture.frame(Vec::new()).frame(Vec::new());
+        assert_eq!(rig.shown().start, elsewhere, "at {x}: a still pointer leaves the app's view");
+        let back = x - 8.0;
+        walk(&mut rig, x, back, y);
+        let moved = rig.shown().start;
+        assert!(moved < elsewhere, "at {x}: the thumb goes on from where the app left it: {elsewhere:?} to {moved:?}");
+        walk(&mut rig, back, grab, y);
+    }
+    rig.fixture.release_at(pos2(grab, y));
+}
+
+/// On long content one point of the track is more seconds than a zoomed-in view shows.
+#[trial]
+fn a_zoomed_in_view_the_app_moves_stays_while_the_thumb_is_held_past_the_end() {
+    let mut rig = rig(Setup::new(3600.0, 60.0));
+    rig.view.borrow_mut().start = Tick::from_seconds_f64(1800.0);
+    rig.fixture.settle();
+    let bar = rig.bar();
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    let past_end = bar.right() + bar.width() / 4.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    walk(&mut rig, grab, past_end, y);
+    let shown = rig.seconds_shown();
+    // Half of what shows, and less than one point of the track.
+    let by = (shown.end - shown.start) / 2.0;
+    assert!(by < 3600.0 / f64::from(bar.width()), "one track point is more than {by} s");
+    let elsewhere = Tick::from_seconds_f64(shown.start - by);
+    rig.view.borrow_mut().start = elsewhere;
+    rig.fixture.frame(Vec::new()).frame(Vec::new());
+    assert_eq!(rig.shown().start, elsewhere, "a still pointer leaves the app's view");
+    rig.fixture.release_at(pos2(past_end, y));
 }
 
 #[trial]

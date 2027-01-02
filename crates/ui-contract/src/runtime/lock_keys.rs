@@ -4,6 +4,7 @@
 //! service asks it once in a pass, so everything in the pass reads the same answer. Injected input can hold the lock
 //! on or off in place of the platform (`WindowHost::set_caps_lock`).
 
+use crate::runtime::inputs::Input;
 use crate::runtime::memory::{global, with_session};
 use crate::runtime::windows::WindowHost;
 use egui::Context;
@@ -17,8 +18,9 @@ struct Reading {
 /// Whether Caps Lock is on in this pass: the state injected input holds, else the platform's.
 #[doc(hidden)]
 pub fn caps_lock(ctx: &Context) -> bool {
-    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
-    caps_on(ctx)
+    let on = caps_on(ctx);
+    crate::runtime::replay::note_input(ctx, if on { Input::CapsOn } else { Input::CapsOff });
+    on
 }
 
 /// `caps_lock` without noting the read.
@@ -33,4 +35,10 @@ pub(crate) fn caps_on(ctx: &Context) -> bool {
         }
         reading.caps
     })
+}
+
+/// Whether the platform has been asked for a lock state in this context.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) fn queried(ctx: &Context) -> bool {
+    crate::runtime::memory::MemoryStage::peek_session::<Reading>(ctx, global("craft-ui lock keys", ())).pass.is_some()
 }
