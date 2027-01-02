@@ -22,7 +22,7 @@ fn is_drawable(c: char) -> bool {
 
 /// Does the shaper hide `c` in a font with a space and no glyph for `c`? It hides the soft hyphen,
 /// the zero-width space, joiners, direction marks, variation selectors and most other characters
-/// that Unicode lists as default ignorable. It does not hide U+180F and the shorthand format controls.
+/// that Unicode lists as default ignorable. It does not hide the shorthand format controls.
 /// The result is also false for the tags of an emoji flag. The shaper hides them, but they tell which
 /// flag it is, so they need a font that has them.
 pub fn is_hidden(c: char) -> bool {
@@ -32,7 +32,7 @@ pub fn is_hidden(c: char) -> bool {
             | '\u{034F}'
             | '\u{061C}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180B}'..='\u{180E}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
@@ -201,8 +201,8 @@ mod tests {
     }
     #[test]
     fn a_character_the_shaper_hides_does_not_decide_the_face() {
-        let other = "az \u{34F}\u{180B}\u{180F}\u{200B}\u{200E}\u{2060}\u{E0067}";
-        for hidden in ['\u{34F}', '\u{180B}', '\u{200B}', '\u{200E}', '\u{2060}'] {
+        let other = "az \u{34F}\u{180B}\u{180F}\u{200B}\u{200E}\u{2060}\u{1BCA0}\u{E0067}";
+        for hidden in ['\u{34F}', '\u{180B}', '\u{180F}', '\u{200B}', '\u{200E}', '\u{2060}'] {
             assert_eq!(chosen("a", other, &format!("a{hidden}")), "a", "{hidden:?} beside a letter");
             assert_eq!(chosen("a ", other, &hidden.to_string()), "a ", "{hidden:?} alone in a face with a space");
             assert_eq!(chosen("a", other, &hidden.to_string()), other, "{hidden:?} alone in a face without a space");
@@ -210,7 +210,7 @@ mod tests {
         }
         assert_eq!(chosen("a", "z\u{180B}", "z\u{180B}"), "z\u{180B}", "the letter leads to the fallback");
         assert_eq!(chosen("a", "z", "\u{34F}z"), "z", "a hidden character is not looked up beside a letter");
-        assert_eq!(chosen("a ", other, "a\u{180F}"), other, "the shaper shows U+180F");
+        assert_eq!(chosen("a ", other, "a\u{1BCA0}"), other, "the shaper shows U+1BCA0");
         assert_eq!(chosen("a ", other, "a\u{E0067}"), other, "a tag tells which flag it is");
     }
     /// A shin and its dot are drawn with a presentation form in a font whose rules compose the two.

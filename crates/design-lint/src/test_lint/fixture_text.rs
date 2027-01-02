@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -14,6 +14,7 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Item, ItemMacro, Lit, Macro, Token};
 
 use super::{COMMITTED_TEXT, Words, crate_of, finding, is_test_code};
+use crate::harness::is_quoting;
 use crate::report::Finding;
 use crate::time_bounds::{item_attrs, normalize};
 
@@ -22,14 +23,12 @@ const FIXTURES: [&str; 9] = ["fixture", "fixtures", "golden", "goldens", "snapsh
 /// The extensions of files that Linux runs or parses: shell scripts, package repositories, and entries for `systemd` and
 /// desktops.
 const LINUX: [&str; 7] = ["desktop", "flatpakrepo", "install", "repo", "service", "sh", "sources"];
-/// The macros that run nothing in their tokens.
-const QUOTING: [&str; 3] = ["stringify", "quote", "quote_spanned"];
 
 /// The findings of the file at `path`, each with the path of the file that it is about, as messages name it. `test`: the whole
 /// file is test code. `converts` tells whether a checkout may change the line endings of the committed file at a path from
-/// the workspace root.
-pub(super) fn check(tree: &syn::File, path: &Path, test: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<(String, Finding)> {
-    let mut includes = Includes { tree, path, test, converts, findings: Vec::new() };
+/// the workspace root. `declared`: a `mod` declaration of another file loads this one.
+pub(super) fn check(tree: &syn::File, path: &Path, declared: bool, test: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<(String, Finding)> {
+    let mut includes = Includes { tree, path, declared, test, converts, findings: Vec::new() };
     includes.visit_file(tree);
     includes.findings
 }
@@ -37,6 +36,7 @@ pub(super) fn check(tree: &syn::File, path: &Path, test: bool, converts: &dyn Fn
 struct Includes<'a> {
     tree: &'a syn::File,
     path: &'a Path,
+    declared: bool,
     test: bool,
     converts: &'a dyn Fn(&Path) -> bool,
     findings: Vec<(String, Finding)>,
@@ -76,7 +76,7 @@ impl Includes<'_> {
         for token in tokens {
             name = match (token, name) {
                 (TokenTree::Ident(ident), _) if ident == "include_str" || ident == "include_bytes" => Some((Some(ident.span()), false)),
-                (TokenTree::Ident(ident), _) => QUOTING.iter().any(|quoting| ident == quoting).then_some((None, false)),
+                (TokenTree::Ident(ident), _) => is_quoting(&ident).then_some((None, false)),
                 (TokenTree::Punct(mark), Some((span, false))) if mark.as_char() == '!' => Some((span, true)),
                 (TokenTree::Group(group), Some((span, true))) => {
                     if let Some(span) = span {
@@ -97,21 +97,51 @@ impl Includes<'_> {
     /// file can. The file that declares a module can use its macros with `#[macro_use]`. Nothing includes a file that only
     /// the definition of an unused macro names.
     fn can_expand(&self, item: &ItemMacro, name: &Ident) -> bool {
-        let root = self.path.file_name().is_some_and(|file| file == "lib.rs" || file == "main.rs");
+        // A module can have the name of a root too: `#[path = "support/lib.rs"] mod support;`.
+        let root = !self.declared && self.path.file_name().is_some_and(|file| file == "lib.rs" || file == "main.rs");
         !root
-            || item.attrs.iter().any(|attr| attr.path().is_ident("macro_export"))
-            || has_a_module_file(&self.tree.items)
+            // Also `#[cfg_attr(feature = "suite", macro_export)]`.
+            || item.attrs.iter().any(|attr| Words::of(attr.meta.to_token_stream()).has("macro_export"))
+            || self.has_a_module_file(&self.tree.items)
             || Words::of(self.tree.to_token_stream()).has("include")
-            || count(self.tree.to_token_stream(), name) > count(item.to_token_stream(), name)
+            || self.names(item, name)
+    }
+
+    /// Whether this file names the macro `name` outside its definition.
+    fn names(&self, item: &ItemMacro, name: &Ident) -> bool {
+        count(self.tree.to_token_stream(), name) > count(item.to_token_stream(), name)
+    }
+
+    /// Whether one of `items` or an item in their modules declares a module in another file, or can through a macro.
+    fn has_a_module_file(&self, items: &[Item]) -> bool {
+        items.iter().any(|item| match item {
+            Item::Mod(module) => module.content.as_ref().is_none_or(|(_, items)| self.has_a_module_file(items)),
+            // `macro_rules! modules { () => { mod child; }; }` with a `modules!();`, and `cfg_if!` around a `mod child;`.
+            Item::Macro(item) => names_a_module_file(item.mac.tokens.clone()) && item.ident.as_ref().is_none_or(|name| self.names(item, name)),
+            _ => false,
+        })
     }
 }
 
-/// Whether one of `items` or an item in their modules declares a module in another file.
-fn has_a_module_file(items: &[Item]) -> bool {
-    items.iter().any(|item| match item {
-        Item::Mod(module) => module.content.as_ref().is_none_or(|(_, items)| has_a_module_file(items)),
-        _ => false,
-    })
+/// Whether tokens have a `mod` whose code is in another file: a `;`, or the end, comes before the braces of its code.
+fn names_a_module_file(tokens: TokenStream) -> bool {
+    let mut in_declaration = false;
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => {
+                if in_declaration && group.delimiter() == Delimiter::Brace {
+                    in_declaration = false;
+                }
+                if names_a_module_file(group.stream()) {
+                    return true;
+                }
+            }
+            TokenTree::Punct(mark) if mark.as_char() == ';' && in_declaration => return true,
+            TokenTree::Ident(word) if word == "mod" => in_declaration = true,
+            _ => {}
+        }
+    }
+    in_declaration
 }
 
 /// How often tokens name `name`.
@@ -165,7 +195,7 @@ impl<'ast> Visit<'ast> for Includes<'_> {
         let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return };
         if name == "include_str" || name == "include_bytes" {
             self.include(mac.tokens.clone(), mac.span());
-        } else if !QUOTING.iter().any(|quoting| name == quoting) {
+        } else if !is_quoting(name) {
             self.tokens(mac.tokens.clone());
         }
     }

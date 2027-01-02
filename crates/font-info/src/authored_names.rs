@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use icu_locale_core::Locale;
+use icu_locale_core::{LanguageIdentifier, Locale};
 
-use crate::windows_lcid::WINDOWS_LCID;
+use crate::windows_lcid::{MAIN_REGION, OTHER_SUBTAG, SCRIPT, UNLISTED_REGION, WINDOWS_LCID};
 
 const US_ENGLISH: u16 = 0x0409;
 
@@ -121,8 +121,8 @@ pub fn canonical_language(tag: &str) -> Result<String, NameError> {
     Ok(locale.to_string())
 }
 
-/// The numeric Windows ID under which a naming table stores names in the language of `tag`, or
-/// `None` for a language that has only a tag there and for an invalid tag.
+/// The numeric Windows ID of `tag` itself, or `None` for an invalid tag and for one without an ID that
+/// names a region, such as `ja`. [`record_language_ids`] gives the IDs that a naming table has.
 pub fn windows_language_id(tag: &str) -> Option<u16> {
     windows_id(&canonical_language(tag).ok()?)
 }
@@ -133,9 +133,49 @@ pub fn windows_language(id: u16) -> Option<&'static str> {
     WINDOWS_LCID.iter().find_map(|&(known, tag)| (known == id).then_some(tag))
 }
 
+/// The language subtag that the published tags have for the language of `subtag`, which can be in any
+/// case: `nb` for `no`, `ku` for `ckb` (Central Kurdish), `quz` for `qu` and `fil` for `tl`. Every
+/// other subtag is returned as it is.
+pub fn published_language(subtag: &str) -> &str {
+    OTHER_SUBTAG.iter().find(|(other, _)| subtag.eq_ignore_ascii_case(other)).map_or(subtag, |&(_, published)| published)
+}
+
+/// The published tag of the numeric Windows ID under which the writers store the only name of a field
+/// when it is tagged `tag`: `es-ES` for `es`, `zh-TW` for `zh-Hant`, and `sr-Cyrl-RS` for `sr-RS`.
+/// `None` for an invalid tag and for one that stays a language tag, as [`record_language_ids`]
+/// describes.
+pub fn record_language(tag: &str) -> Option<&'static str> {
+    let name = (canonical_language(tag).ok()?, NameField::Family as u16);
+    record_ids(std::iter::once(&name)).get(&name).and_then(|&id| windows_language(id))
+}
+
+/// The numeric Windows ID of each name's record in the tables that [`write_name_table`] and
+/// [`write_name_records`] encode, or `None` for a name whose record has a language tag and for a
+/// name with an invalid tag.
+///
+/// Programs that do not read language tags look a name up by the ID of a language in a region. A
+/// tag without a region therefore takes the ID of the language's main region: `ja` takes that of
+/// `ja-JP`, and `zh-Hant` that of `zh-TW`. A tag that leaves out or adds a script takes the ID of
+/// the published tag, as `sr-RS` takes that of `sr-Cyrl-RS`. So does a tag with another language
+/// subtag than the published one ([`published_language`]), as `no` takes that of `nb-NO`. `en` keeps
+/// its tag, because the default names are in US English. `ku` keeps its tag too: without a region it
+/// is in Latin script, and the one ID of Kurdish is for Arabic script.
+///
+/// Only one name of a field can have a given ID. The name whose tag it is published for comes first,
+/// then a tag that names the region, then one that names the script, then the others in the order of
+/// their tags. A name whose regional ID is taken keeps the ID of its own tag, as `zh` does beside
+/// `zh-Hans`, or its language tag, as `fr` does beside `fr-FR`. The order of `localized` has no
+/// effect. Names that the writers refuse as duplicates have the same ID.
+pub fn record_language_ids(localized: &[LocalizedName]) -> Vec<Option<u16>> {
+    let names: Vec<_> = localized.iter().map(|row| Some((canonical_language(&row.language).ok()?, row.field as u16))).collect();
+    let ids = record_ids(names.iter().flatten());
+    names.iter().map(|name| ids.get(name.as_ref()?).copied()).collect()
+}
+
 /// Encode the complete Windows Unicode naming table. Keep the supplied English
 /// names, with full Unicode records for names containing supplementary characters.
 /// English translations may be supplied in the default list; conflicting records return an error.
+/// [`record_language_ids`] tells which localized names have a numeric language ID.
 pub fn write_name_table(defaults: &[DefaultName], localized: &[LocalizedName]) -> Result<Vec<u8>, NameError> {
     let mut names = BTreeSet::new();
     if defaults.iter().any(|row| !names.insert(row.name_id)) {
@@ -174,28 +214,27 @@ fn write_records<'a>(
     }
 
     let mut translated = BTreeMap::new();
-    let mut tags = BTreeSet::new();
     for row in localized {
-        let tag = canonical_language(&row.language)?;
-        if windows_id(&tag).is_none() {
-            tags.insert(tag.clone());
-        }
-        if translated.insert((tag, row.field as u16), row.text.as_str()).is_some() {
+        let name = (canonical_language(&row.language)?, row.field as u16);
+        if translated.insert(name, row.text.as_str()).is_some() {
             return Err(NameError::DuplicateName);
         }
     }
 
+    let ids = record_ids(translated.keys());
+    let tags = translated.keys().filter(|name| !ids.contains_key(name)).map(|(tag, _)| tag.as_str()).collect::<BTreeSet<_>>();
     let tag_ids = tags
         .iter()
         .enumerate()
-        .map(|(index, tag)| {
+        .map(|(index, &tag)| {
             let id = narrow(index)?.checked_add(0x8000).ok_or(NameError::TableTooLarge)?;
-            Ok((tag.as_str(), id))
+            Ok((tag, id))
         })
         .collect::<Result<BTreeMap<_, _>, NameError>>()?;
 
-    for ((tag, field), text) in &translated {
-        let id = windows_id(tag).or_else(|| tag_ids.get(tag.as_str()).copied()).ok_or_else(|| NameError::InvalidLanguage(tag.clone()))?;
+    for (name, text) in &translated {
+        let (tag, field) = name;
+        let id = ids.get(name).or_else(|| tag_ids.get(tag.as_str())).copied().ok_or_else(|| NameError::InvalidLanguage(tag.clone()))?;
         if !names.insert((id, *field)) {
             return Err(NameError::DuplicateName);
         }
@@ -206,8 +245,71 @@ fn write_records<'a>(
     encode_table(&records, &tags)
 }
 
+/// The numeric IDs of the names that have one, by the rules that [`record_language_ids`] describes. A
+/// name is a canonical tag and a field.
+fn record_ids<'a>(names: impl Iterator<Item = &'a (String, u16)>) -> BTreeMap<&'a (String, u16), u16> {
+    let mut rows: Vec<_> = names
+        .map(|name| {
+            let own = windows_id(&name.0);
+            let parts = language_script_region(&name.0);
+            // The ID of US English is that of the default names.
+            let regional = parts.as_ref().and_then(regional_id).filter(|&id| id != US_ENGLISH && own != Some(id));
+            let priority = match parts {
+                _ if regional.is_none() => 0,
+                Some(parts) if parts.region.is_some() => 1,
+                Some(parts) if parts.script.is_some() => 2,
+                _ => 3,
+            };
+            (priority, name, regional, own)
+        })
+        .collect();
+    rows.sort_unstable();
+
+    let mut taken = BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    for (_, name, regional, own) in rows {
+        let free = regional.filter(|&id| !taken.contains(&(id, name.1)));
+        if let Some(id) = free.or(own) {
+            taken.insert((id, name.1));
+            ids.insert(name, id);
+        }
+    }
+    ids
+}
+
 fn windows_id(tag: &str) -> Option<u16> {
     WINDOWS_LCID.iter().find_map(|&(id, language)| (tag == language).then_some(id))
+}
+
+/// The ID of the language, script and region that a tag names. When several regions fit, it is that of
+/// the first one in [`MAIN_REGION`], or `None`.
+fn regional_id(named: &LanguageIdentifier) -> Option<u16> {
+    // Kurdish without a script or a region is in Latin script, and the one published region is in Arabic script.
+    if named.language.as_str() == "ku" && named.script.is_none() && named.region.is_none() {
+        return None;
+    }
+    let language = published_language(named.language.as_str());
+    let fits = |tag: &str| {
+        let Some(listed) = language_script_region(tag) else { return false };
+        let script = listed.script.as_ref().map_or_else(|| unnamed_script(tag, language), |script| script.as_str());
+        listed.language.as_str() == language
+            && named.script.is_none_or(|named| named.as_str() == script)
+            && listed.region.is_some()
+            && (named.region.is_none() || named.region == listed.region)
+    };
+    let fitting: Vec<_> = WINDOWS_LCID.iter().chain(UNLISTED_REGION).filter(|(_, tag)| tag.starts_with(language) && fits(tag)).collect();
+    let main = MAIN_REGION.iter().find_map(|main| fitting.iter().find(|(_, tag)| tag == main));
+    main.or_else(|| fitting.first().filter(|_| fitting.len() == 1)).map(|&&(id, _)| id)
+}
+
+/// The script of a published tag that names none.
+fn unnamed_script(tag: &str, language: &str) -> &'static str {
+    SCRIPT.iter().find(|(_, tags)| tags.contains(&tag) || tags.contains(&language)).map_or("Latn", |&(script, _)| script)
+}
+
+/// The parts of a tag that has no variant and no extension.
+fn language_script_region(tag: &str) -> Option<LanguageIdentifier> {
+    LanguageIdentifier::try_from_str(tag).ok().filter(|parts| parts.variants.is_empty())
 }
 
 fn narrow(value: usize) -> Result<u16, NameError> {
@@ -230,7 +332,7 @@ fn append_words(output: &mut Vec<u8>, words: &[u16]) {
     }
 }
 
-fn encode_table(records: &BTreeMap<RecordKey, &str>, tags: &BTreeSet<String>) -> Result<Vec<u8>, NameError> {
+fn encode_table(records: &BTreeMap<RecordKey, &str>, tags: &BTreeSet<&str>) -> Result<Vec<u8>, NameError> {
     let record_count = narrow(records.len())?;
     let tag_count = narrow(tags.len())?;
     let version = u16::from(tag_count != 0);
@@ -361,7 +463,7 @@ mod tests {
 
     #[test]
     fn windows_ids_and_tags_name_the_same_languages() {
-        for (id, tag) in [(0x0455, "my-MM"), (0x0804, "zh-CN"), (0x040d, "he-IL")] {
+        for (id, tag) in [(0x0455, "my-MM"), (0x0804, "zh-CN"), (0x040d, "he-IL"), (0x0843, "uz-Cyrl-UZ")] {
             assert_eq!(windows_language(id), Some(tag));
             assert_eq!(windows_language_id(tag), Some(id));
         }
@@ -372,6 +474,153 @@ mod tests {
         assert_eq!(windows_language(0x8000), None);
         assert_eq!(windows_language_id("eo"), None);
         assert_eq!(windows_language_id("not a language"), None);
+    }
+
+    /// The localized records of a written table: the numeric language ID or the language tag, the name ID and the text.
+    fn localized_records(localized: &[LocalizedName]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let bytes = write_name_table(&english(), localized)?;
+        let name = Name::read(FontData::new(&bytes))?;
+        let tags = name.lang_tag_record().unwrap_or_default();
+        let mut records = Vec::new();
+        for record in name.name_record().iter().filter(|record| record.language_id() != US_ENGLISH) {
+            let language = match record.language_id().checked_sub(0x8000) {
+                Some(index) => tags[usize::from(index)].lang_tag(name.string_data())?.to_string(),
+                None => format!("{:#06x}", record.language_id()),
+            };
+            records.push(format!("{language} {} {}", record.name_id().to_u16(), record.string(name.string_data())?));
+        }
+        Ok(records)
+    }
+
+    #[test]
+    fn a_tag_without_a_region_is_stored_under_the_id_of_the_main_region() -> Result<(), Box<dyn std::error::Error>> {
+        for (tag, id) in [
+            ("ja", 0x0411_u16),
+            ("ko", 0x0412),
+            ("yi", 0x043d),
+            // IDs are published for several regions of these languages.
+            ("de", 0x0407),
+            ("fr", 0x040c),
+            ("sv", 0x041d),
+            ("es", 0x0c0a),
+            ("ar", 0x0401),
+            ("zh-Hans", 0x0804),
+            // These tags also have an ID without a region.
+            ("zh-Hant", 0x0404),
+            ("zh", 0x0804),
+            ("nb", 0x0414),
+            ("sr", 0x281a),
+            ("sr-Latn", 0x241a),
+            ("bs-Cyrl", 0x201a),
+            ("az-Cyrl", 0x082c),
+            ("mn-Mong", 0x0850),
+            // The published tags have another language subtag: `nb`, `ku`, `quz` and `fil`.
+            ("no", 0x0414),
+            ("ckb", 0x0492),
+            ("qu-BO", 0x046b),
+            ("tl", 0x0464),
+            // These leave out or add the script of the published tag.
+            ("ku-Arab", 0x0492),
+            ("ku-IQ", 0x0492),
+            ("az", 0x042c),
+            ("sr-RS", 0x281a),
+            ("sr-BA", 0x1c1a),
+            ("sr-CS", 0x0c1a),
+            ("sr-ME", 0x2c1a),
+            ("pa-PK", 0x0846),
+            ("ja-Jpan-JP", 0x0411),
+            ("ru-Cyrl", 0x0419),
+            ("de-Latn-AT", 0x0c07),
+            ("zh-Hant-TW", 0x0404),
+            ("zh-hans-cn", 0x0804),
+            ("mn-CN", 0x0850),
+            // The one ID of Kashmiri in Arabic script has no region.
+            ("ks", 0x0460),
+            ("ks-Arab-IN", 0x0460),
+        ] {
+            let names = [translation(tag)];
+            assert_eq!(record_language_ids(&names), [Some(id)], "{tag}");
+            assert_eq!(localized_records(&names)?, [format!("{id:#06x} 1 B")], "{tag}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tag_that_no_published_id_fits_keeps_its_language_tag() -> Result<(), Box<dyn std::error::Error>> {
+        // The ID of US English is that of the default names. Two scripts are published for `tzm-MA`, and only Arabic script
+        // for Kurdish, which is in Latin script without a region.
+        for tag in
+            ["en", "en-Latn-US", "eo", "de-BE", "de-1996", "fr-x-proof", "ca-valencia", "ja-Latn", "zh-Hans-TW", "tzm-MA", "ku", "ku-Latn", "ku-TR"]
+        {
+            let names = [translation(tag)];
+            assert_eq!(record_language_ids(&names), [None], "{tag}");
+            assert_eq!(localized_records(&names)?, [format!("{tag} 1 B")], "{tag}");
+        }
+        assert_eq!(record_language_ids(&[translation("und"), translation("ja")]), [None, Some(0x0411)]);
+        Ok(())
+    }
+
+    #[test]
+    fn one_name_of_a_field_takes_the_id_of_the_main_region() -> Result<(), Box<dyn std::error::Error>> {
+        let named = |tag: &str| LocalizedName { text: tag.into(), ..translation(tag) };
+        for (tags, ids, records) in [
+            (["fr", "fr-FR"], [None, Some(0x040c_u16)], ["0x040c 1 fr-FR", "fr 1 fr"]),
+            (["zh-Hant", "zh-TW"], [Some(0x7c04), Some(0x0404)], ["0x0404 1 zh-TW", "0x7c04 1 zh-Hant"]),
+            (["zh-Hant", "zh-Hant-TW"], [Some(0x7c04), Some(0x0404)], ["0x0404 1 zh-Hant-TW", "0x7c04 1 zh-Hant"]),
+            (["zh-Hant-TW", "zh-TW"], [None, Some(0x0404)], ["0x0404 1 zh-TW", "zh-Hant-TW 1 zh-Hant-TW"]),
+            (["zh-Hans", "zh-Hans-CN"], [None, Some(0x0804)], ["0x0804 1 zh-Hans-CN", "zh-Hans 1 zh-Hans"]),
+            (["zh", "zh-Hans"], [Some(0x7804), Some(0x0804)], ["0x0804 1 zh-Hans", "0x7804 1 zh"]),
+            (["nb", "no"], [Some(0x0414), None], ["0x0414 1 nb", "no 1 no"]),
+            (["mn", "mn-Cyrl"], [None, Some(0x0450)], ["0x0450 1 mn-Cyrl", "mn 1 mn"]),
+            (["pt", "pt-PT"], [Some(0x0416), Some(0x0816)], ["0x0416 1 pt", "0x0816 1 pt-PT"]),
+        ] {
+            let [first, second] = tags.map(named);
+            assert_eq!(record_language_ids(&[first.clone(), second.clone()]), ids, "{tags:?}");
+            assert_eq!(record_language_ids(&[second.clone(), first.clone()]), [ids[1], ids[0]], "{tags:?}");
+            assert_eq!(localized_records(&[second, first])?, records, "{tags:?}");
+        }
+
+        let designer = LocalizedName { field: NameField::Designer, ..named("fr") };
+        assert_eq!(localized_records(&[named("fr"), designer, named("fr-FR")])?, ["0x040c 1 fr-FR", "0x040c 9 fr", "fr 1 fr"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_tag_of_a_stored_name_is_that_of_its_numeric_id() {
+        for (tag, published) in [
+            ("es", "es-ES"),
+            ("ES", "es-ES"),
+            ("es-MX", "es-MX"),
+            ("no", "nb-NO"),
+            ("sr-RS", "sr-Cyrl-RS"),
+            ("sr-Latn", "sr-Latn-RS"),
+            ("zh-Hant", "zh-TW"),
+            ("ckb", "ku-Arab-IQ"),
+            // The one ID of Kashmiri in Arabic script has no region, and two tags are published for that of `ff-Latn-NG`.
+            ("ks", "ks-Arab"),
+            ("ff-Latn-NG", "ff-NG"),
+        ] {
+            assert_eq!(record_language(tag), Some(published), "{tag}");
+        }
+        for tag in ["en", "ku", "eo", "de-BE", "fr-x-proof", "not a language"] {
+            assert_eq!(record_language(tag), None, "{tag}");
+        }
+    }
+
+    /// A language with several listed regions needs a row in `MAIN_REGION`, also when it has an ID without a region, as
+    /// `sma` does. `ku` has no region in its own script.
+    #[test]
+    fn each_published_language_has_a_main_region() {
+        let language = |tag: &'static str| tag.split('-').next();
+        for &(_, listed) in WINDOWS_LCID {
+            let Some(tag) = language(listed).filter(|tag| !matches!(*tag, "en" | "ku" | "qps")) else { continue };
+            let id = record_language_ids(&[translation(tag)])[0];
+            assert_eq!(id.and_then(windows_language).and_then(language), Some(tag), "{listed}");
+            assert_eq!(language_script_region(tag).as_ref().and_then(regional_id), id, "{listed}");
+        }
+        for main in MAIN_REGION {
+            assert!(WINDOWS_LCID.iter().chain(UNLISTED_REGION).any(|(_, listed)| listed == main), "{main} has no ID");
+        }
     }
 
     #[test]

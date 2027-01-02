@@ -2,7 +2,7 @@
 
 use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
-use crate::runtime::egui::memory as store;
+use crate::runtime::egui::memory::{self as store, Service};
 use crate::runtime::egui::{clipboard, pass, scale, style};
 use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, Scale, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
@@ -33,10 +33,10 @@ pub struct FrameInput {
     pub latched: Mods,
     /// The window in which the app's own egui code shows a modal this frame (a dialog the app draws itself, not a
     /// framework layer). It blocks the app's other windows as a framework app-modal layer open in it does: their
-    /// presses, keys, wheel and text go nowhere, a press there brings the modal's window forward, they refuse to close,
-    /// and the modal's window takes the keyboard if one of them has it when the modal opens. A panel floated into a
-    /// window of its own is one of them. `None` (the default) when the app shows no such modal; set every frame from
-    /// the app's own state.
+    /// presses, keys, wheel, pinches, rotations, text and pastes go nowhere, a press there brings the modal's window
+    /// forward, they refuse to close, and the modal's window takes the keyboard if one of them has it when the modal
+    /// opens. A panel floated into a window of its own is one of them. `None` (the default) when the app shows no such
+    /// modal; set every frame from the app's own state.
     pub app_modal: Option<ViewportId>,
     /// A modal dialog the system shows outside the app, such as a native file picker. Its input stays outside all
     /// app viewports. The window behind it still paints its controls as it normally does.
@@ -237,6 +237,8 @@ pub(crate) struct FrameState {
     outside_root: bool,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
+    /// What other threads read of the passes ([`drawing`]), fetched by the first pass.
+    drawing: Option<Service<Drawing>>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
@@ -639,6 +641,34 @@ pub(crate) fn in_outermost_pass(ctx: &Context) -> bool {
 /// Whether the running pass is a deferred viewport's or nested in one, and so ends in no root pass.
 pub(crate) fn runs_outside_root(ctx: &Context) -> bool {
     pass_state::with::<FrameState, _>(ctx, |state| state.passes_open > 0 && state.outside_root)
+}
+
+/// The passes as a thread that runs none of them sees them ([`WindowHost::drawing`](windows::WindowHost::drawing)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Drawing {
+    /// Whether the UI thread is inside a pass of any window.
+    pub in_pass: bool,
+    /// How many passes of the root window have ended.
+    pub root_passes: u64,
+}
+
+/// The passes of `ctx` so far. Any thread may ask, also while a pass runs.
+pub(crate) fn drawing(ctx: &Context) -> Drawing {
+    Service::<Drawing>::run(ctx, |drawing| *drawing)
+}
+
+/// Tells the other threads that a pass of `viewport` began, or that it ended.
+fn note_drawing(ctx: &Context, viewport: ViewportId, begins: bool) {
+    let root_ends = !begins && viewport == ViewportId::ROOT;
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        // The root's pass is nested in none, so its end also closes a child's pass that a caught panic left open.
+        let in_pass = begins || !root_ends && state.passes_open > 0;
+        state.drawing.get_or_insert_with(|| Service::of(ctx)).with(|drawing| {
+            drawing.in_pass = in_pass;
+            drawing.root_passes += u64::from(root_ends);
+        });
+    });
 }
 
 /// The count of the frames that ran nested in no other viewport's pass: the root's and those of deferred viewports. A
@@ -1165,6 +1195,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     let viewport = ctx.viewport_id();
     let root_pass = (viewport == ViewportId::ROOT).then(|| pass::pass_nr(&ctx, viewport));
     let first_of_frame = pass::first_of_frame(&ctx);
+    crate::runtime::egui::access::report_kept_fault(&ctx, (!first_of_frame).then_some(viewport));
     let frame_input = pass_state::with::<FrameState, _>(&ctx, |state| {
         state.passes_open += 1;
         if state.passes_open == 1 {
@@ -1176,6 +1207,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         }
         state.input.clone()
     });
+    note_drawing(&ctx, viewport, true);
     // H5: read the clock once; the runtime cancelled a captured press since this viewport's last pass.
     let now = pass::now(&ctx);
     let (pass_nr, frame_nr) = (pass::pass_nr(&ctx, viewport), ctx.cumulative_frame_nr_for(viewport));
@@ -1198,6 +1230,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         prune_closed(&ctx);
         rescale_to_window(&ctx, now);
     }
+    crate::runtime::egui::text_fields::drop_past_limits(&ctx);
     if cancelled {
         raw_input::stop_dragging(&ctx);
     }
@@ -1232,7 +1265,8 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     focus::begin(&ctx, input.root.tab_all_controls || windows::os_of(&ctx) != Os::Mac, input.root.dialog_tab, input.root.dialog_focus);
     ime::begin(&ctx, focus::focused_rec(&ctx).filter(|rec| rec.stop.text).map(|rec| rec.stop.root));
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
-    // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
+    // stage took ends egui's own drag, as egui's Escape would have before any widget runs, and a secondary press that
+    // nothing captured.
     // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
     let dragging = drag::cancellable(&ctx);
     let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
@@ -1243,6 +1277,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         }
     } else if escapes.to_components > 0 {
         raw_input::stop_dragging(&ctx);
+        pointer::end_secondary_press(&ctx);
     }
     memory::apply_shown_writes(&ctx, viewport, restarted);
     wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);
@@ -1290,6 +1325,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     ime::end_pass(&ctx);
     crate::runtime::egui::sizing::note_foreign(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
+    note_drawing(&ctx, ctx.viewport_id(), false);
     #[cfg(feature = "testing")]
     crate::runtime::egui::access::check_parents_acyclic(&ctx);
     pass_state::end_running(&ctx);

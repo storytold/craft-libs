@@ -141,7 +141,8 @@ fn fill_fan(painter: &Painter, centre: Pos2, mut points: Vec<Pos2>, fill: Color3
     if points.len() < 3 || fill == Color32::TRANSPARENT {
         return;
     }
-    let area: f32 = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    let corner = |i: usize| points[i % points.len()] - points[0];
+    let area: f32 = (0..points.len()).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum();
     if area < 0.0 {
         points.reverse();
     }

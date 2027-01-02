@@ -158,7 +158,6 @@ pub(crate) fn location(stops: &GradientStops, row: StopRow, i: usize) -> f32 {
 }
 
 /// The midpoint after stop `i` of `row`.
-#[cfg(feature = "ui")]
 pub(crate) fn midpoint(stops: &GradientStops, row: StopRow, i: usize) -> f32 {
     match row {
         StopRow::Color => stops.color[i].midpoint,
@@ -312,6 +311,18 @@ pub fn set_midpoint(stops: &GradientStops, row: StopRow, i: usize, midpoint: f32
         StopRow::Opacity => out.opacity[i].midpoint = m,
     }
     Some((out, i))
+}
+
+/// Moves the midpoint after stop `i` of `row` by `by` from where the segment mixes half and half ([`half_mix`]), clamped
+/// to `rules.midpoint`. `None` when the clamp leaves no step in the direction of `by`: a midpoint stored outside the
+/// range never moves against its key. A `by` that is not finite is no step either.
+pub fn nudge_midpoint(stops: &GradientStops, row: StopRow, i: usize, by: f32, rules: &StopRules) -> Option<(GradientStops, usize)> {
+    if i >= stops.len(row) || !by.is_finite() {
+        return None;
+    }
+    let from = half_mix(midpoint(stops, row, i));
+    let (out, i) = set_midpoint(stops, row, i, from + by, rules)?;
+    ((half_mix(midpoint(&out, row, i)) - from) * by > 0.0).then_some((out, i))
 }
 
 /// The location halfway between the selected stop of `row` and the next, or the one before for

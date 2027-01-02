@@ -266,7 +266,8 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     let FaderSizes { least } = fader;
     out.line("size.fader.least", len(*least));
     // `size.dialog.message_button` is not dumped, as `typography.page_title`: it follows the footer button's height.
-    let DialogSizes { least, list, table, wrap, columns, wide, message, button, side_button, button_height, message_button: _ } = dialog;
+    let DialogSizes { least, list, table, wrap, columns, wide, message, button, side_button, button_height, message_button: _, message_icon } =
+        dialog;
     out.line("size.dialog.least", len(*least));
     out.line("size.dialog.list", len(*list));
     out.line("size.dialog.table", len(*table));
@@ -277,6 +278,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.dialog.button", len(*button));
     out.line("size.dialog.side_button", len(*side_button));
     out.line("size.dialog.button_height", len(*button_height));
+    out.line("size.dialog.message_icon", len(*message_icon));
     let PaletteSizes { width } = palette;
     out.line("size.palette.width", len(*width));
     let PageSizes { column, margin, action, button, button_side, gap, link } = page;

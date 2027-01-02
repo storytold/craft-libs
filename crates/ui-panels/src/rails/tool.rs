@@ -13,11 +13,11 @@ use crate::display::{Divider, Elide, Shade, TargetMark, Text};
 use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
-use crate::layout_components::{Row, Stack};
+use crate::layout_components::{LayoutStyle, Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label, with_env};
-use crate::style::{BarRules, ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
+use crate::style::{Adjust, BarRules, ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
 use craft_behavior::{IconId, Metrics, NavShape, Proposal, Roving, Sense, Value};
@@ -126,11 +126,17 @@ pub struct RailFooter {
 
 /// The style of a tool rail: it paints its chrome surface and takes its spacing from the body gap its props name.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the dock sizes the rail's column and its steps from the tokens its buttons read; a `TokenAdjust` changes them all")]
 #[non_exhaustive]
 pub struct ToolRailStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }
+
+/// The rows and stacks of a rail have no padding, whatever an app gives its own: the dock sizes the rail's column from the
+/// tokens.
+const FLUSH: &Adjust<LayoutStyle> = &Adjust::new("ui-panels.tool-rail", |style, _| style.metrics = Metrics::new());
 
 /// What a tool rail reports.
 #[derive(Debug)]
@@ -601,9 +607,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             FooterAt::Row => {
                 // An empty grid would still take a gap before the footer's first button.
                 let buttons = self.edit_label.is_some() || !visible_slots(self.slots, hidden_in(self.hidden)).is_empty();
-                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                Row::new().adjust(FLUSH).fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                     // The slot fills the row it is in, so a row as wide as its content holds it for the centred one.
-                    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    Row::new().adjust(FLUSH).gap(Gap::Tight).show(ui, |ui, _| {
                         ran = buttons.then(|| self.run(ui, events));
                         let _ = FooterSlot::new().show(ui);
                     });
@@ -611,9 +617,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
                 return ran.unwrap_or_default();
             }
             FooterAt::Under => {
-                Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
+                Stack::new().adjust(FLUSH).fill_width().gap(Gap::None).show(ui, |ui, _| {
                     ran = Some(self.run(ui, events));
-                    Stack::new().fill_width().gap(Gap::Inline).show(ui, |ui, _| {
+                    Stack::new().adjust(FLUSH).fill_width().gap(Gap::Inline).show(ui, |ui, _| {
                         Divider::horizontal().show(ui);
                         let _ = FooterSlot::new().show(ui);
                     });
@@ -625,6 +631,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
         let Some(mut footer) = self.footer.take() else { return self.run(ui, events) };
         let columns = self.columns;
         Stack::new()
+            .adjust(FLUSH)
             .fill_width()
             // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
             // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
@@ -713,23 +720,23 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     // The grid of buttons sits at the centre of the rail's width, unless the rail centres the row it shares or the
     // grid may be short of the rail's columns over the footer's cells.
     let row = match (props.in_row, props.over_cells) {
-        (true, _) => Row::new(),
-        (false, true) => Row::new().fill_width(),
-        (false, false) => Row::new().fill_width().align(RowAlign::Center),
+        (true, _) => Row::new().adjust(FLUSH),
+        (false, true) => Row::new().adjust(FLUSH).fill_width(),
+        (false, false) => Row::new().adjust(FLUSH).fill_width().align(RowAlign::Center),
     };
     row.show(ui, |ui, _| {
         // The centred row may run its body more than once in a pass (a measuring run first); the last run's buttons
         // are the ones shown.
         (edit_toolbar, shown_at) = (None, Vec::with_capacity(visible.len()));
-        Stack::new().gap(Gap::Inline).show(ui, |ui, _| {
+        Stack::new().adjust(FLUSH).gap(Gap::Inline).show(ui, |ui, _| {
             for group in row_groups(slots, &at, cells, columns) {
                 let caption = captions.then(|| caption_of(&group)).flatten();
-                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Stack::new().adjust(FLUSH).gap(Gap::Tight).show(ui, |ui, _| {
                     if let Some(caption) = caption.clone() {
                         Text::new(caption).id_salt(("caption", group[0])).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::End).show(ui);
                     }
                     for &first in &group {
-                        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                        Row::new().adjust(FLUSH).gap(Gap::Tight).show(ui, |ui, _| {
                             for k in first..(first + columns).min(cells) {
                                 match visible.get(k) {
                                     Some((index, tools)) => {
@@ -1074,14 +1081,16 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// Shows the rail in the width `ui` has left. `footer` draws under the last slot (colour chips, Quick Mask,
     /// Screen Mode); it stays in view when the room is short, unless it scrolls with the slots
     /// ([`footer_scrolls`](ToolRail::footer_scrolls)).
-    pub fn show_rail(self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+    pub fn show_rail(mut self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+        self = self.with_changes(ui);
         let room = ui.available_width();
         self.show_within(ui, room, footer)
     }
 
     /// Shows the rail one column wide, for a host that lays it at the start of a row (the full-window workspaces'
     /// tool strips): the width `ui` has left belongs to what follows it in the row.
-    pub fn show_column(self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+    pub fn show_column(mut self, ui: &mut Ui, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
+        self = self.with_changes(ui);
         let one = self.grid(ui, 1).width(1);
         self.show_within(ui, one, footer)
     }
@@ -1149,6 +1158,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// The size of the rail laid out `width` wide, with `footer` under its rows: as many columns as `width` holds,
     /// as tall as its rows and footer (at most the room along the axis it scrolls on).
     pub fn measure_rail(mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Vec2 {
+        self = self.with_changes(ui);
         let mut draw = self.prepare(ui, width, footer);
         self.measure_in(ui, Proposal::Width(width), |ui, _| {
             draw.body(ui, &mut Vec::new());
@@ -1244,9 +1254,9 @@ impl<T: Value + MemoProps + PlainData + 'static> Container for ToolRail<'_, T> {
         let scope = ui.scope_id().with("footer-cells");
         let mut cells = |ui: &mut Ui| with_env(ui, |overrides| overrides.scope_id = Some(scope), |ui| footer(ui, at));
         if at.in_row {
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| cells(ui));
+            Row::new().adjust(FLUSH).gap(Gap::Tight).show(ui, |ui, _| cells(ui));
         } else {
-            Stack::new().fill_width().show(ui, |ui, _| cells(ui));
+            Stack::new().adjust(FLUSH).fill_width().show(ui, |ui, _| cells(ui));
         }
     }
 }

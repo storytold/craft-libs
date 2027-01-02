@@ -277,6 +277,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-gridcraft-format`](crates/gridcraft-format/README.md): GridCraft's native JSON workbook
   (`.json`, `.scjson`): the extensions, the reader, the pretty writer, and newer entries kept
   unread and written back into a list. The workbook model and what follows a read stay in GridCraft.
+- [`craft-guard`](crates/guard/README.md): keeps a program's memory, time and child processes within limits:
+  a budget for the memory of a job, worker processes that are measured and ended when they go over a limit,
+  and the free space of a disk. Native only.
 - [`craft-hdr`](crates/hdr/src/lib.rs): Radiance HDR (RGBE) picture reader, from FilmCraft: flat,
   old and new run-length scan lines and all eight axis orders, to linear float RGB. Scan lines are
   validated before the picture is allocated.
@@ -374,7 +377,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   with a bounded reader and a writer that keep what they do not know, and the encodings of its
   values (keyframes, ease tangents, bezier paths, gradients, data URIs). From EffectCraft; mapping
   onto an app's document stays in the app.
-- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take and the memory it holds, on Linux, macOS and Windows.
+- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take, the memory it or another process holds, and the installed memory, on Linux, macOS and Windows.
 - [`craft-menu`](crates/menu/README.md): an app's menus as a macOS menu bar: the Mac layout
   (app menu, Window, Help, system-key clashes), a platform backend trait, and key equivalents
   fed back to egui as the input egui-winit would have made. Commands and their enabled state
@@ -394,6 +397,12 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-model-list`](crates/model-list/README.md): the list of models that a runner can offer for download, with
+  the exact revision, size, SHA-256 and license of each. The reader leaves out a bad entry with a reason. The `check`
+  feature has the program `model-list-check`, which asks the hosts whether the entries are right.
+- [`craft-model-store`](crates/model-store/README.md): the AI models that a program has installed. A worker
+  process downloads the files, goes on after a cut-off, and checks the size and SHA-256 of each one before the
+  model takes its place. The list of models and the program stay in the app. Native only.
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
@@ -469,6 +478,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   `craft-print`'s RGB transport, application-managed.
 - [`craft-print`](crates/print/README.md): PDF submission to CUPS and Windows, printer discovery,
   duplex/copies/colour and driver preferences. PDF generation stays in each app.
+- [`craft-problem-report`](crates/problem-report/README.md): the text of a problem report for the Help menu:
+  summary, sections, masks for private names, size limits, a filled-in GitHub issue and the report file. It has
+  no interface and sends nothing. Partly from LightCraft.
 - [`craft-proof`](crates/proof/README.md): proofing per language (spelling, suggestions, grammar,
   hyphenation, a Hunspell reader, user words, Language packs). The word lists and patterns are
   craft-i18n's `language-data/`, embedded at build time from `CRAFT_I18N_DIR`: English and the
@@ -492,6 +504,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
   (`\uN`, `\'hh`, single-byte and East Asian multibyte pages), escaping and dates, and a reader and writer
   for a small neutral model (paragraphs, character formatting, outline levels, tables).
+- [`craft-runner`](crates/runner/README.md): the apps' side of an optional runner, a program on the same
+  computer that does jobs for the apps, such as finding an object in a picture. It finds the runner or
+  starts it, sends the picture, and gives back a job that the app looks at when it draws. The
+  message types build for `wasm32`; the client is native only. The `testing` feature has a stand-in runner.
 
 - [`craft-review`](crates/review/README.md): review: the comments panel, comment pins, thread
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the
@@ -637,9 +653,11 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
 - [`craft-owner-only`](crates/owner-only/README.md): files and folders that only their user can use, through access lists
   on Windows and macOS. `craft-platform` exposes it as `owner_only`.
+- [`craft-unix-connect`](crates/unix-connect/README.md): a connection to a Unix socket that ends at a time limit.
 - `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
-  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
+  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`,
+  `craft-ui-contract-tests`.
 
 Framework docs:
 

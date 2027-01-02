@@ -140,7 +140,8 @@ impl<K> OpenChange<K> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ContextMenuRequest<K> {
-    /// The item.
+    /// The item: for a secondary click the one under the release, also when the pointer moves on to another item in the
+    /// same pass.
     pub key: K,
     /// Where the menu opens.
     pub at: Pos2,
@@ -150,15 +151,13 @@ pub struct ContextMenuRequest<K> {
     /// The part of the item under the pointer (a thumbnail), or from the keyboard the item's focused part; `None` on the
     /// item's own area and from the keyboard on the item itself.
     pub part: Option<PartRef>,
-    /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
+    /// Where the button went up when a click asked for the menu, on the screen; `None` from the keyboard and from
     /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
     pub pointer: Option<Pos2>,
     /// A secondary click asked for the menu, pressed and released on the same item and column, so a host that acts on a
     /// secondary click as on a click may act on `key`. The release is where the button went up, not where the pointer
-    /// ended the pass; the press, the release and the request all name the same item and column. `false` when they
-    /// differ (within click slop, a press and a release on different items or columns, or a pointer that ends the
-    /// pass on another one), when the release is farther than click slop from the press or was added by the host for
-    /// a lost button, and for a request that no secondary click made.
+    /// ended the pass. `false` when the press and the release, within click slop, are on different items or columns,
+    /// when the host added the release for a lost button, and for a request that no secondary click made.
     pub click: bool,
 }
 

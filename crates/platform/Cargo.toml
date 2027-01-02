@@ -26,8 +26,8 @@ js = ["craft-host/js"]
 testing = ["appearance"]
 # `usage`: the process's memory use.
 usage = ["dep:craft-memory"]
-# `diagnostics`: a system snapshot for an explicitly requested report.
-diagnostics = ["dep:sysinfo"]
+# `diagnostics`: a system snapshot and facts with time limits for an explicitly requested report.
+diagnostics = ["dep:sysinfo", "dep:zbus", "zbus?/blocking-api", "dep:x11rb", "dep:rustix", "dep:craft-appkit", "dep:dispatch2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:objc2-core-graphics", "dep:objc2-core-foundation"]
 # Screen capture for the screen colour picker (`craft_platform::screen`).
 screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", "dep:x11rb", "dep:craft-appkit", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:xcap"]
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
@@ -40,8 +40,8 @@ drag-out = ["clipboard", "dep:raw-window-handle"]
 # `drag-out-system`: `SystemDragSource` over the OS, with the clipboard's formats. macOS only so far; elsewhere it adds no
 # dependency to `drag-out`. `SystemClipboard` is `clipboard-system`'s.
 drag-out-system = ["drag-out", "dep:craft-appkit", "dep:craft-tiff"]
-# `open::apple_events`: Apple Events requests (macOS).
-apple-events = ["dep:fmv-macos-events"]
+# `open::apple_events`: Apple Events requests (macOS), through `craft-appkit`'s handlers.
+apple-events = ["dep:craft-appkit"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
 # kqueue) through `notify` instead of looking at every file every 250 ms. On by default: the watcher
 # starts only when an app watches a file, and falls back to polling. Off, it polls.
@@ -83,7 +83,7 @@ notify = { version = "9", optional = true }
 trash = { version = "5.4", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
-zbus = { version = "5.19.2", default-features = false, features = ["async-io"], optional = true }
+zbus = { version = "5.19.3", default-features = false, features = ["async-io"], optional = true }
 futures-lite = { version = "2", optional = true }
 async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
@@ -104,16 +104,14 @@ craft-wayland = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions arboard already pulls in. `objc2-app-kit`: the pasteboard's formats, items and RTF, and `appearance`'s reduced-motion
-# setting (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`) and copied files' URLs
+# setting (`NSWorkspace`, `NSAccessibility`), and the screens of `diagnostics` (`NSScreen`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`) and copied files' URLs
 # (`NSURL`), and `appearance`'s mode and caret blink periods (`NSUserDefaults`, `NSBundle`); `objc2`: the list of items a write puts on the pasteboard (`ProtocolObject`),
 # and the autorelease pool around each of `appearance`'s reads.
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSAccessibility"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSURL", "NSUserDefaults", "NSBundle"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWorkspace", "NSAccessibility"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSGeometry", "NSURL", "NSUserDefaults", "NSBundle"], optional = true }
 # The TIFF of a copied or dragged bitmap's pixels, which apps that don't read PNG take from the pasteboard.
 craft-tiff = { workspace = true, optional = true }
-# Apple Events behind a safe API, pinned exactly: review the diff before bumping.
-fmv-macos-events = { version = "=0.1.0", optional = true }
 # The screen capture: the display list and pixel bytes through craft-appkit's safe wrappers, the rest of Core
 # Graphics from the objc2 family the AppKit crates use, and the display profile's bytes (`CFData::to_vec`).
 # `craft-appkit` also reads the accessibility setting for a steady caret (`appearance`) and holds the drag source of
@@ -121,6 +119,11 @@ fmv-macos-events = { version = "=0.1.0", optional = true }
 craft-appkit = { workspace = true, optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGImage", "CGWindow"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"], optional = true }
+
+# `diagnostics`: the main thread's queue, where AppKit tells the usable areas of the displays; the version craft-quit uses.
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"], optional = true }
+# `diagnostics`: the volume behind a folder (`statfs`).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
 
 # Diagnostics uses sysinfo (MIT) on the desktop.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
@@ -161,7 +164,7 @@ wayland-protocols = { version = "0.32.7", features = ["server", "staging"] }
 
 # A settings portal at the other end of a socket, for the tests of `appearance`: no session bus is needed.
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dev-dependencies]
-zbus = { version = "5.19.2", default-features = false, features = ["async-io", "p2p"] }
+zbus = { version = "5.19.3", default-features = false, features = ["async-io", "p2p"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

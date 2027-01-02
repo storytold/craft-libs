@@ -18,20 +18,28 @@
 //!   `min(C, M, Y)`, add [`BlackGeneration::shortfall`] for each L* point by which that solve stays
 //!   lighter than the target, map the sum through the black curve to K, re-solve CMY. Under-color
 //!   removal enforces the total area coverage (TAC) limit by adding K and re-solving, then scaling
-//!   CMY as a last resort. The black point, which source black separates to and which displays as
-//!   black with black-point compensation, uses [`BlackGeneration::black_point_k`] capped at the
-//!   curve's maximum and the TAC, with neutral CMY filling the TAC. With compensation, a build
-//!   darker than it in every XYZ channel also displays as black (see [`GenericCmyk::display_xyz`]).
+//!   CMY as a last resort. The nearest color is the nearest in CIELAB, except that a blue or violet
+//!   outside the gamut is matched mostly in OKLab, where it does not turn purple. With absolute
+//!   colorimetry, and with relative colorimetry without black-point compensation, that match may not
+//!   add magenta or yellow, nor print much farther from the source than the CIELAB one. The black
+//!   point, which source black separates to and which displays as black with black-point
+//!   compensation, uses [`BlackGeneration::black_point_k`] capped at the curve's maximum and the
+//!   TAC, with neutral CMY filling the TAC. With compensation, a build darker than it in every XYZ
+//!   channel also displays as black (see [`GenericCmyk::display_xyz`]).
 //! * **Rendering intents:** colorimetric intents map the source white to paper (relative) or not
 //!   (absolute) and clip; perceptual applies black-point compensation plus soft chroma compression
 //!   against a gamut boundary descriptor (segment maxima of the forward model); saturation keeps
-//!   chroma by pulling out-of-gamut colors towards the hue's cusp lightness.
+//!   chroma by pulling out-of-gamut colors towards the hue's cusp lightness. Both leave out
+//!   the part of that move on which the press prints the color's chroma, so light tints stay light, and
+//!   both turn the CIELAB hue of a blue or violet that loses chroma so that it keeps looking blue or
+//!   violet.
 //!
 //! Lab and XYZ here are relative to [`crate::lab_f32::CIE_D50`].
 
 use std::sync::OnceLock;
 
 use crate::lab_f32::{CIE_D50 as D50, Lab, lab_to_srgb, lab_to_xyz, srgb_to_lab, xyz_to_lab, xyz_to_srgb};
+use crate::press_blues::Blue;
 use crate::{CmsError, Intent};
 
 /// A media-relative Lab offset added to the model's own prediction, for example a fit to measured
@@ -136,6 +144,18 @@ struct Gbd {
 
 const GBD_L: usize = 51; // L 0..100, step 2
 const GBD_H: usize = 72; // 5° bins
+
+/// ΔE76 up to which a solved build counts as printing its target.
+const IN_GAMUT: f32 = 0.1;
+
+/// ΔE2000 by which the OKLab match of a blue may be farther from the source than the CIELAB match,
+/// without black-point compensation. This model's own value.
+const FARTHER: f32 = 0.8;
+
+/// The CIELAB differences of `x` from `y`.
+pub(crate) fn lab_differences(x: Lab, y: Lab) -> [f32; 3] {
+    [x.l - y.l, x.a - y.a, x.b - y.b]
+}
 
 /// The press model of a [`GenericCmykParams`].
 pub struct GenericCmyk {
@@ -395,13 +415,11 @@ impl GenericCmyk {
         xyz_to_lab(self.black_rel)
     }
 
-    /// Solve CMY for a fixed K so that the media-relative Lab matches `target` (bounded).
-    fn solve_cmy(&self, target: Lab, k: f32, init: [f32; 3]) -> [f32; 3] {
+    /// The C, M and Y (0..1) with the smallest sum of the squares of what `f` gives for them, and
+    /// that sum. The search starts from `init` and ends when a step puts no ink on a bound and changes
+    /// none by more than 1e-6, or than `coarse` while the sum is above [`IN_GAMUT`] squared.
+    pub(crate) fn least_squares<const N: usize>(f: impl Fn([f32; 3]) -> [f32; N], init: [f32; 3], coarse: f32) -> ([f32; 3], f32) {
         let mut x = init.map(|v| v.clamp(0.0, 1.0));
-        let f = |x: [f32; 3]| {
-            let l = self.to_lab_rel([x[0], x[1], x[2], k]);
-            [l.l - target.l, l.a - target.a, l.b - target.b]
-        };
         let mut r = f(x);
         let mut err = r.iter().map(|v| v * v).sum::<f32>();
         let mut lambda = 1e-3f32;
@@ -410,13 +428,13 @@ impl GenericCmyk {
                 break;
             }
             // Numeric Jacobian (one-sided, pointing into the box).
-            let mut j = [[0.0f32; 3]; 3];
+            let mut j = [[0.0f32; 3]; N];
             for col in 0..3 {
                 let h = if x[col] > 0.5 { -1e-3 } else { 1e-3 };
                 let mut xp = x;
                 xp[col] += h;
                 let rp = f(xp);
-                for row in 0..3 {
+                for row in 0..N {
                     j[row][col] = (rp[row] - r[row]) / h;
                 }
             }
@@ -425,9 +443,9 @@ impl GenericCmyk {
             let mut g = [0.0f32; 3];
             for p in 0..3 {
                 for q in 0..3 {
-                    a[p][q] = (0..3).map(|i| j[i][p] * j[i][q]).sum();
+                    a[p][q] = (0..N).map(|i| j[i][p] * j[i][q]).sum();
                 }
-                g[p] = -(0..3).map(|i| j[i][p] * r[i]).sum::<f32>();
+                g[p] = -(0..N).map(|i| j[i][p] * r[i]).sum::<f32>();
             }
             // An ink at a bound whose descent direction points out of the box stays where it is; the step moves the other inks.
             for p in 0..3 {
@@ -459,11 +477,13 @@ impl GenericCmyk {
                 let en = rn.iter().map(|v| v * v).sum::<f32>();
                 if en < err {
                     let step = (0..3).map(|i| (xn[i] - x[i]).abs()).fold(0.0, f32::max);
+                    // An ink that has just reached a bound frees the others to move further.
+                    let bounded = (0..3).any(|i| xn[i] != x[i] && (xn[i] == 0.0 || xn[i] == 1.0));
                     x = xn;
                     r = rn;
                     err = en;
                     lambda = (lambda * 0.3).max(1e-7);
-                    improved = step > 1e-6;
+                    improved = bounded || step > if err > IN_GAMUT * IN_GAMUT { coarse } else { 1e-6 };
                     break;
                 }
                 lambda *= 10.0;
@@ -472,7 +492,7 @@ impl GenericCmyk {
                 break;
             }
         }
-        x
+        (x, err)
     }
 
     fn initial_cmy(target: Lab, k: f32) -> [f32; 3] {
@@ -499,16 +519,27 @@ impl GenericCmyk {
     }
 
     /// Separate a media-relative Lab (already gamut-mapped) into CMYK with GCR/UCR and the TAC limit.
+    /// A blue or violet that no build prints takes inks that keep it looking blue or violet, unless it
+    /// is a light tint or needs much black.
     pub fn separate(&self, target: Lab) -> [f32; 4] {
+        self.separate_near(target, Blue::new(target), None)
+    }
+
+    /// [`Self::separate`], with `blue` when the target's hue is kept in OKLab. Without black-point
+    /// compensation, `off` gives the ΔE2000 between the source and what a build prints.
+    fn separate_near(&self, target: Lab, blue: Option<Blue>, off: Option<&dyn Fn([f32; 4]) -> f32>) -> [f32; 4] {
         if target.l >= 99.99 && target.a.abs() < 0.01 && target.b.abs() < 0.01 {
             return [0.0; 4];
         }
-        let cmy0 = self.solve_cmy(target, 0.0, Self::initial_cmy(target, 0.0));
+        // A blue or violet that no build prints is matched again below, so its first match may be coarse.
+        let coarse = if blue.is_some() { 1e-4 } else { 1e-6 };
+        let solve = |k, init| Self::least_squares(|[c, m, y]| lab_differences(self.to_lab_rel([c, m, y, k]), target), init, coarse);
+        let (cmy0, error) = solve(0.0, Self::initial_cmy(target, 0.0));
         let gray = cmy0[0].min(cmy0[1]).min(cmy0[2]);
         // When CMY alone can't get dark enough, black carries the rest.
         let l0 = self.to_lab_rel([cmy0[0], cmy0[1], cmy0[2], 0.0]).l;
         let mut k = self.black_for(gray + self.params.bg.shortfall * (l0 - target.l).max(0.0));
-        let mut cmy = if k > 0.0 { self.solve_cmy(target, k, Self::initial_cmy(target, k)) } else { cmy0 };
+        let (mut cmy, mut error) = if k > 0.0 { solve(k, Self::initial_cmy(target, k)) } else { (cmy0, error) };
         // UCR: trade CMY for K until within the TAC limit.
         for _ in 0..6 {
             let sum = cmy.iter().sum::<f32>() + k;
@@ -516,16 +547,61 @@ impl GenericCmyk {
                 break;
             }
             k = (k + (sum - self.params.tac) * 0.5).min(1.0);
-            cmy = self.solve_cmy(target, k, cmy);
+            (cmy, error) = solve(k, cmy);
         }
         // Black alone stays within the limit too.
-        k = k.min(self.params.tac.max(0.0));
-        let sum = cmy.iter().sum::<f32>() + k;
-        if sum > self.params.tac {
-            let s = ((self.params.tac - k) / cmy.iter().sum::<f32>().max(1e-6)).clamp(0.0, 1.0);
-            cmy = cmy.map(|v| v * s);
+        let k = k.min(self.params.tac.max(0.0));
+        let within_limit = |cmy: [f32; 3]| {
+            let sum = cmy.iter().sum::<f32>();
+            if sum + k <= self.params.tac {
+                return cmy;
+            }
+            let s = ((self.params.tac - k) / sum.max(1e-6)).clamp(0.0, 1.0);
+            cmy.map(|v| v * s)
+        };
+        // The second match is made in a space that keeps the hue of blues. The black stays, so the
+        // inks change smoothly where colors leave the gamut.
+        if error > IN_GAMUT * IN_GAMUT
+            && let Some(blue) = blue.and_then(|blue| blue.with_black(k))
+        {
+            // A target without black-point compensation can be darker than any build of its hue. OKLab
+            // weighs lightness more than CIELAB does, and would add magenta and yellow to a navy to
+            // come closer to it, which grays the navy. So neither ink grows then.
+            let ([most_m, most_y], init) = if off.is_some() { ([cmy[1], cmy[2]], [cmy[0], 1.0, 1.0]) } else { ([1.0; 2], cmy) };
+            let build = |[c, m, y]: [f32; 3]| [c, m * most_m, y * most_y];
+            let differences = |x| {
+                let [c, m, y] = build(x);
+                blue.differences(self.to_lab_rel([c, m, y, k]))
+            };
+            let mixed = blue.mix(cmy, build(Self::least_squares(differences, init, 1e-4).0));
+            cmy = off.map_or(mixed, |off| {
+                let printed_off = |cmy| {
+                    let [c, m, y] = within_limit(cmy);
+                    off([c, m, y, k])
+                };
+                Self::not_farther(printed_off, cmy, mixed)
+            });
         }
-        [cmy[0], cmy[1], cmy[2], k].map(|v| if v < 1e-4 { 0.0 } else { v.min(1.0) })
+        let [c, m, y] = within_limit(cmy);
+        [c, m, y, k].map(|v| if v < 1e-4 { 0.0 } else { v.min(1.0) })
+    }
+
+    /// `mixed`, or a build between it and `cielab` when it is more than [`FARTHER`] ΔE2000 farther from
+    /// the source than `cielab` is. `off` gives that distance.
+    fn not_farther(off: impl Fn([f32; 3]) -> f32, cielab: [f32; 3], mixed: [f32; 3]) -> [f32; 3] {
+        let at = |share: f32| [0, 1, 2].map(|i| cielab[i] + (mixed[i] - cielab[i]) * share);
+        let nearest = off(cielab);
+        let mut share = 1.0;
+        // The distance does not grow evenly with the share, so each round measures the build again. The
+        // number of rounds is fixed, so neighboring colors get neighboring builds.
+        for _ in 0..8 {
+            let farther = off(at(share)) - nearest;
+            if farther <= FARTHER {
+                break;
+            }
+            share *= FARTHER / farther;
+        }
+        at(share)
     }
 
     fn gbd(&self) -> &Gbd {
@@ -561,6 +637,37 @@ impl GenericCmyk {
                     }
                 }
             }
+            // The boundary of light colors is builds of one or two inks, which the coarse grid above
+            // hardly meets. Near the paper the chroma shrinks with the distance from it. Without ink
+            // there is only the paper.
+            let n = 48;
+            let pairs = [(0, 1), (0, 2), (1, 2)];
+            let light = if span > 0.0 { spans } else { &[] };
+            for (s, (a, b)) in light.iter().flat_map(|&s| pairs.map(|pair| (s, pair))) {
+                for i in 0..=n {
+                    for j in 0..=n {
+                        let mut inks = [0.0; 4];
+                        (inks[a], inks[b]) = (s * (i as f32 / n as f32).powi(2), s * (j as f32 / n as f32).powi(2));
+                        if inks[a] + inks[b] > self.params.tac + 1e-3 * span {
+                            continue;
+                        }
+                        let lab = self.to_lab_rel(inks);
+                        // So close to the paper, rounding would count as chroma. A low limit allows
+                        // only builds near the paper, so the distance shrinks with it.
+                        let paper = 100.0 - (0.1 * span).max(1e-4);
+                        if !(70.0..paper).contains(&lab.l) {
+                            continue;
+                        }
+                        // A limit below 100% can leave no build as dark as the row below the paper's,
+                        // which then holds the chroma that the line from the paper has there.
+                        let (last, most) = if s < 1.0 { (GBD_L - 2, f32::INFINITY) } else { (GBD_L - 1, 1.0) };
+                        let li = ((lab.l / 2.0).round() as usize).min(last);
+                        let cell = &mut cmax[li * GBD_H + ((lab.hue() / 5.0) as usize).min(GBD_H - 1)];
+                        *cell = cell.max(lab.chroma() * ((100.0 - 2.0 * li as f32) / (100.0 - lab.l)).min(most));
+                    }
+                }
+            }
+            cmax[(GBD_L - 1) * GBD_H..].fill(0.0);
             // Fill holes: take the max over neighboring hue bins, then interpolate along L.
             let mut smooth = cmax.clone();
             for li in 0..GBD_L {
@@ -570,7 +677,18 @@ impl GenericCmyk {
                 }
             }
             for hi in 0..GBD_H {
-                let col: Vec<f32> = (0..GBD_L).map(|li| smooth[li * GBD_H + hi]).collect();
+                let mut col: Vec<f32> = (0..GBD_L).map(|li| smooth[li * GBD_H + hi]).collect();
+                // From the paper and from black to the cusp the chroma only grows; a cell with less was
+                // sampled too coarsely and is a hole too.
+                let cusp = (0..GBD_L).fold(0, |best, li| if col[li] > col[best] { li } else { best });
+                let grow = |most: f32, c: &mut f32| {
+                    if *c < most {
+                        *c = 0.0;
+                    }
+                    most.max(*c)
+                };
+                col[cusp..].iter_mut().rev().fold(0.0, grow);
+                col[..cusp].iter_mut().fold(0.0, grow);
                 let known: Vec<usize> = (0..GBD_L).filter(|&li| col[li] > 0.0).collect();
                 for li in 0..GBD_L {
                     if col[li] > 0.0 {
@@ -580,6 +698,8 @@ impl GenericCmyk {
                     let above = known.iter().find(|&&k| k > li);
                     smooth[li * GBD_H + hi] = match (below, above) {
                         (Some(&b), Some(&a)) => col[b] + (col[a] - col[b]) * (li - b) as f32 / (a - b) as f32,
+                        // Up to the paper, which has no chroma.
+                        (Some(&b), None) => col[b] * (GBD_L - 1 - li) as f32 / (GBD_L - 1 - b) as f32,
                         _ => 0.0,
                     };
                 }
@@ -602,8 +722,63 @@ impl GenericCmyk {
         a * (1.0 - tl) + b * tl
     }
 
+    /// Lightness of the most chromatic printable color of a hue.
     fn cusp_l(&self, hue: f32) -> f32 {
-        self.gbd().cusp_l[((hue.rem_euclid(360.0) / 5.0) as usize).min(GBD_H - 1)]
+        // A bin holds the cusp around its middle.
+        let hf = (hue / 5.0 - 0.5).rem_euclid(GBD_H as f32);
+        let (h0, t) = (hf as usize % GBD_H, hf.fract());
+        let cusp = &self.gbd().cusp_l;
+        cusp[h0] + (cusp[(h0 + 1) % GBD_H] - cusp[h0]) * t
+    }
+
+    /// `l` moved by `share` of the way toward the lightness where the press prints the most chroma of
+    /// `hue`, less the part of the way on which it prints the chroma `c`. Where the chroma grows all
+    /// the way, the move ends about where the press prints `c`, so it shrinks to nothing for colors
+    /// next to paper white and to black. Each point of the way counts with a weight that falls from
+    /// one to zero across a narrow band of chroma around `c`, so neighboring colors move alike also
+    /// where the chroma is nearly flat or has a dip.
+    fn toward_cusp(&self, l: f32, c: f32, hue: f32, share: f32) -> f32 {
+        // The width of the blend band is this fraction of the requested chroma.
+        const BLEND: f32 = 0.02;
+        let unclamped_weight = |chroma: f32| 0.5 + (c - chroma) / (BLEND * c);
+        // The difference of this antiderivative gives the integral of the clamped weight.
+        let integral = |u: f32| {
+            if u <= 0.0 {
+                0.0
+            } else if u < 1.0 {
+                u * u / 2.0
+            } else {
+                u - 0.5
+            }
+        };
+        let end = l + (self.cusp_l(hue) - l) * share;
+        // The chroma changes evenly between two rows of the table.
+        let rows = (0..GBD_L).map(|row| 2.0 * (if end < l { GBD_L - 1 - row } else { row }) as f32);
+        let mut before = l;
+        let mut u0 = unclamped_weight(self.max_chroma(l, hue));
+        let mut mapped = l;
+        for stop in rows.filter(|row| (row - l) * (row - end) < 0.0).chain([end]) {
+            let u1 = unclamped_weight(self.max_chroma(stop, hue));
+            let delta = u1 - u0;
+            // The midpoint avoids dividing by a small difference on nearly flat segments.
+            let mean = if delta.abs() < 1e-3 { ((u0 + u1) / 2.0).clamp(0.0, 1.0) } else { (integral(u1) - integral(u0)) / delta };
+            mapped += (stop - before) * mean;
+            before = stop;
+            u0 = u1;
+        }
+        mapped
+    }
+
+    /// The CIELAB hue that `lab` takes when it is printed at the lightness `l` with less chroma: its
+    /// own, or for a blue or violet outside the gamut the one that looks the same.
+    fn printed_hue(&self, lab: Lab, l: f32) -> f32 {
+        let (c, h) = (lab.chroma(), lab.hue());
+        // The hue turns in full for colors that lose 30% of their chroma or more.
+        let turned = ((c - self.max_chroma(lab.l, h).max(1.0)) / (0.3 * c)).min(1.0);
+        if turned <= 0.0 {
+            return h;
+        }
+        Blue::new(lab).map_or(h, |blue| blue.hue_at(l, self.max_chroma(l, h).max(1.0), turned))
     }
 
     /// Map an absolute source Lab (D50; sRGB white = L 100) to the media-relative target for `intent`.
@@ -629,15 +804,17 @@ impl GenericCmyk {
                     // where the press reaches its maximum chroma for this hue.
                     let h = lab.hue();
                     let cmax0 = self.max_chroma(lab.l, h).max(1.0);
+                    let mut l = lab.l;
                     if c > cmax0 {
-                        let w = ((c - cmax0) / c).clamp(0.0, 1.0) * 0.9;
-                        lab.l += (self.cusp_l(h) - lab.l) * w;
+                        l = self.toward_cusp(l, c, h, (c - cmax0) / c * 0.9);
                     }
+                    let h = self.printed_hue(lab, l);
+                    lab.l = l;
                     let cmax = self.max_chroma(lab.l, h).max(1.0);
                     let r = c / cmax;
                     const KNEE: f32 = 0.75;
                     let r2 = if r > KNEE { KNEE + (1.0 - KNEE) * (1.0 - (-(r - KNEE) / (1.0 - KNEE)).exp()) } else { r };
-                    lab = Lab::from_lch(lab.l, r2 * cmax * 0.995, lab.hue());
+                    lab = Lab::from_lch(lab.l, r2 * cmax * 0.995, h);
                 }
                 lab
             }
@@ -647,9 +824,9 @@ impl GenericCmyk {
                     let mut l = lab.l;
                     let cmax = self.max_chroma(l, h);
                     if c > cmax {
-                        let cl = self.cusp_l(h);
-                        l += (cl - l) * ((c - cmax) / c.max(1.0)).clamp(0.0, 1.0);
+                        l = self.toward_cusp(l, c, h, (c - cmax) / c.max(1.0));
                     }
+                    let h = self.printed_hue(lab, l);
                     let cmax = self.max_chroma(l, h);
                     lab = Lab::from_lch(l, (c * 1.1).min(cmax * 0.995), h);
                 }
@@ -661,6 +838,11 @@ impl GenericCmyk {
 
     /// Convert an absolute Lab to CMYK with `intent`.
     pub fn from_lab(&self, src: Lab, intent: Intent, bpc: bool) -> [f32; 4] {
+        self.build_for(src, intent, bpc, Blue::new)
+    }
+
+    /// [`Self::from_lab`], where `blue` tells which targets keep their hue in OKLab.
+    pub(crate) fn build_for(&self, src: Lab, intent: Intent, bpc: bool, blue: fn(Lab) -> Option<Blue>) -> [f32; 4] {
         // With black-point compensation, source black separates to the black point's own build, so
         // it displays as black even when the ink limit is too small for the solve to resolve it.
         let compensated = intent != Intent::AbsoluteColorimetric && (bpc || matches!(intent, Intent::Perceptual | Intent::Saturation));
@@ -694,7 +876,12 @@ impl GenericCmyk {
             let t = 0.5 * (lo + hi);
             return build.map(|v| v * t);
         }
-        self.separate(target)
+        match intent {
+            // Compared on the paper.
+            Intent::AbsoluteColorimetric => self.separate_near(target, blue(target), Some(&|cmyk| self.to_lab_abs(cmyk).delta_e2000(src))),
+            Intent::RelativeColorimetric if !bpc => self.separate_near(target, blue(target), Some(&|cmyk| self.to_lab_rel(cmyk).delta_e2000(src))),
+            _ => self.separate_near(target, blue(target), None),
+        }
     }
 
     /// Convert encoded sRGB (0..1) to CMYK with `intent`.
@@ -703,9 +890,10 @@ impl GenericCmyk {
     }
 
     /// ΔE2000 between a color and its best (relative colorimetric) reproduction as it displays
-    /// (with `bpc`, the press black showing as black).
+    /// (with `bpc`, the press black showing as black). The best reproduction is the nearest in CIELAB,
+    /// also for a blue that [`Self::from_lab`] prints farther off to keep its hue.
     pub fn gamut_error(&self, src: Lab, bpc: bool) -> f32 {
-        let cmyk = self.from_lab(src, Intent::RelativeColorimetric, bpc);
+        let cmyk = self.build_for(src, Intent::RelativeColorimetric, bpc, |_| None);
         xyz_to_lab(self.display_xyz(cmyk, false, bpc)).delta_e2000(src)
     }
 }

@@ -84,7 +84,8 @@ pub struct Dismiss {
     pub outside: Outside,
     /// Enter pressed inside and left untaken.
     pub enter: bool,
-    /// Focus moved out of the layer's scope.
+    /// Focus moved out of the layer's scope. While a primary press on the layer's opener holds the focus, the layer stays
+    /// open for the click to answer; it closes in the pass after the release if the click left it open.
     pub focus_left: bool,
     /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
     pub opener_escape: OpenerEscape,
@@ -796,15 +797,16 @@ impl Overlay {
 
     /// The most a layer sized from its content takes of a safe rect of size `room`, by its fit: the share a
     /// content-capped layer takes, or the whole rect. A resizable layer with no size of its own takes its opening
-    /// height, raised to its minimum height within the room. If the opening share would leave no more than the
-    /// screen inset `gap` above and below it, it takes the whole rect.
+    /// height, raised to its minimum height within the room. The height is at least that of the tallest rect whose
+    /// opening share leaves no more than the screen inset `gap` above and below it: such a rect, and a shorter one, is
+    /// taken whole, and a taller one never gives a shorter layer.
     pub(crate) fn capped_size(&self, room: Vec2, gap: f32) -> Vec2 {
         match (self.fit, self.opening_height) {
             (OverlayFit::ContentCapped(share), _) => Vec2::new(room.x * share.x, self.capped_height(share.y, room.y)),
             (OverlayFit::Resizable, Some(share)) if self.size.is_none() && self.placed_at.is_none() => {
-                let opening = room.y * share;
-                let height = if room.y - opening > 2.0 * gap { opening.max(self.size_limits.min.y).min(room.y) } else { room.y };
-                Vec2::new(room.x, height)
+                let taken_whole = if share < 1.0 { 2.0 * gap / (1.0 - share) } else { room.y };
+                let height = (room.y * share).max(taken_whole).max(self.size_limits.min.y);
+                Vec2::new(room.x, height.min(room.y))
             }
             _ => room,
         }
@@ -979,6 +981,9 @@ pub struct PlacementChange {
     pub pointer: Option<Pos2>,
     /// What changed the rect.
     pub kind: PlacementKind,
+    /// The gesture is a resize: a grip, or the keyboard Size mode. False for a move, also where the layer's size differs
+    /// from the one the move began at because its room or its content changed.
+    pub resizes: bool,
     /// The move continues a press that went down outside the overlay and was handed to its move band
     /// ([`Overlay::continue_move`]): a drag the host began elsewhere (a panel's tab) that the layer carries on.
     pub continued: bool,
@@ -1002,6 +1007,18 @@ pub(crate) mod opening_height_tests {
         assert_eq!(capped.x, room.x, "the opening cap only limits height");
         let short = Vec2::new(room.x, gap);
         assert_eq!(overlay.capped_size(short, gap), short, "a window without room for gaps offers its whole height");
+    }
+
+    #[trial]
+    fn a_dialog_never_opens_taller_in_a_shorter_window() {
+        let overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let gap = 20.0;
+        let height = |room: f32| overlay.capped_size(Vec2::new(OPENING_ROOM.x, room), gap).y;
+        for room in 1..1200 {
+            let (short, tall) = (height(room as f32), height(room as f32 + 1.0));
+            assert!(short <= tall, "a window {room} high opens the dialog {short} high, one a point higher {tall}");
+            assert!(tall <= room as f32 + 1.0, "the dialog stays inside a window {} high: {tall}", room + 1);
+        }
     }
 
     #[trial]

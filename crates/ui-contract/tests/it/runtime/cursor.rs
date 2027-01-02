@@ -1339,10 +1339,23 @@ fn rings_close_together_stay_whole() {
         .map(|i| Vec2::angled(i as f32 / 360.0 * std::f32::consts::TAU))
         .map(|way| {
             let across = [39.75_f32, 40.0, 40.25].map(|r| (Vec2::new(hot[0], hot[1]) + way * r * 2.0).round());
-            across.map(|p| pixel(&image, p.x as i32, p.y as i32)[0]).into_iter().min().unwrap_or(255)
+            // An open pixel is black too, but shows no line.
+            across.map(|p| pixel(&image, p.x as i32, p.y as i32)).into_iter().filter(|c| c[3] > 128).map(|c| c[0]).min().unwrap_or(255)
         })
         .max();
     assert!(lightest.is_some_and(|light| light < 128), "the outer line is black all the way round: {lightest:?}");
+}
+
+/// The image of a ring with a sharp corner has room for the point its halo makes there.
+#[trial]
+fn a_sharp_corner_of_a_ring_fits_its_image() {
+    let mut frames = frames(linux(), 1.0);
+    let corner = vec![Pos2::new(0.0, -60.0), Pos2::new(16.0, 0.0), Pos2::new(-16.0, 0.0)];
+    let image = painted(&mut frames, PaintedCursor::Crosshair.ringed(vec![CursorRing::new(corner)])).image.expect("the ring");
+    let [width, height] = image.size.map(i32::from);
+    let inked = |y: i32| (0..width).any(|x| pixel(&image, x, y)[3] > 0);
+    assert!((0..height).any(inked), "the ring is drawn");
+    assert!(!inked(0), "the corner is cut off at the top of the image, {width} by {height}");
 }
 
 /// A dashed ring far larger than the screen has a bounded number of dashes, a point given twice changes nothing, and a

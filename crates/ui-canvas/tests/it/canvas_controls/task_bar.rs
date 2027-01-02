@@ -8,14 +8,15 @@ use craft_behavior::overlay::{Align, Side};
 use craft_ui::bars::BarEdge;
 use craft_ui::buttons::Button;
 use craft_ui::canvas_controls::{TaskBar, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarPlace};
-use craft_ui::contract::{Bind, Show as _};
-use craft_ui::menu::PanelRow;
+use craft_ui::contract::{Bind, Entry, Show as _};
+use craft_ui::menu::{GroupItem, PanelRow};
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::testing::canvas_story::{StoryDocument, on_canvas, on_canvas_view};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 const SLACK: f32 = 1.5;
@@ -238,6 +239,43 @@ fn a_selection_bar_hangs_above_its_anchor_flips_below_without_room_and_cannot_be
     let flipped = picked(&pick);
     assert!(flipped.rect.top() >= flipped.bounds.bottom() - SLACK, "below the anchor {:?} with no room above: {:?}", flipped.bounds, flipped.rect);
     assert!(flipped.area.expand(SLACK).contains_rect(flipped.rect), "inside the canvas {:?}: {:?}", flipped.area, flipped.rect);
+
+    *pick.borrow_mut() = picked(&new_pick(TaskBarDismiss::Close, false));
+    fixture.settle();
+    let back = picked(&pick);
+    assert!(back.rect.bottom() <= back.bounds.top() + SLACK, "above an anchor {:?} with room there: {:?}", back.bounds, back.rect);
+}
+
+/// A bar that stays open while its anchor changes takes its side by the new anchor: above one with no room below it, and
+/// under the next one that has the room, also when that one leaves room above it as well. A drag then leaves the bar
+/// where it was dropped.
+#[trial]
+fn an_open_bar_hangs_under_each_anchor_that_has_room_below() {
+    for fixed in [false, true] {
+        let scene = scene();
+        let mut fixture = fixture(&scene, fixed);
+        // A frame in the middle of the canvas, with room for the bar on both sides.
+        let middle = || frame(DocVec::new(0.0, 80.0));
+        for (anchor, below) in [(low_frame(), false), (middle(), true), (low_frame(), false), (middle(), true)] {
+            scene.borrow_mut().anchor = anchor;
+            fixture.settle();
+            let shown = seen(&scene);
+            assert!(shown.rect.is_positive(), "fixed {fixed}: the bar shows: {:?}", shown.rect);
+            let at = format!("fixed {fixed}: anchor {:?}, bar {:?}", shown.bounds, shown.rect);
+            assert_eq!(centred_under_anchor(&shown), below, "{at}");
+            assert_eq!(shown.rect.bottom() <= shown.bounds.top() + SLACK, !below, "{at}");
+            let above = shown.bounds.top() - shown.area.top();
+            assert!(above > 1.5 * shown.rect.height(), "{at}: precondition, the bar also has room above its anchor in {:?}", shown.area);
+        }
+        if fixed {
+            continue;
+        }
+        let before = seen(&scene);
+        let (grip, by) = (fixture.by_label("Move bar").expect("the grip is named"), Vec2::new(-60.0, 20.0));
+        fixture.drag(&grip, by).settle();
+        let dropped = seen(&scene);
+        assert!((dropped.rect.min - (before.rect.min + by)).length() < 2.0 * SLACK, "dropped at {:?} from {:?}", dropped.rect, before.rect);
+    }
 }
 
 #[trial]
@@ -358,6 +396,43 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let arrange = fixture.by_label("Arrange").expect("the submenu row");
     fixture.click(&arrange).settle();
     assert!(fixture.by_label("Cut").is_some(), "the submenu opens");
+}
+
+/// Whether a bar refuses `row` as a row of its More menu, as a debug build does with a dock row.
+fn refuses(row: PanelRow) -> bool {
+    let anchor = frame(DocVec::ZERO);
+    let taken = catch_unwind(AssertUnwindSafe(|| {
+        let _ = TaskBar::fixed("Crop", &anchor).more_rows(vec![row]);
+    }));
+    match taken {
+        Ok(()) => false,
+        Err(panic) => {
+            let text = panic.downcast_ref::<&str>().copied().unwrap_or_default();
+            assert!(text.contains("no dock rows"), "another panic than the refusal: {text:?}");
+            true
+        }
+    }
+}
+
+/// A debug build refuses a dock row in the More menu however it is wrapped, and takes a command row in the same wraps.
+#[trial]
+fn the_more_menu_refuses_a_dock_row_in_any_wrap_and_takes_a_command_row() {
+    type Wrap = fn(PanelRow) -> PanelRow;
+    let wraps: [(&str, Wrap); 8] = [
+        ("bare", |row| row),
+        ("keyed", |row| PanelRow::keyed("part", row)),
+        ("tinted", |row| PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), row)),
+        ("hidden", PanelRow::hidden),
+        ("keyed, tinted and hidden", |row| PanelRow::keyed("part", PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), PanelRow::hidden(row)))),
+        ("keyed in a submenu", |row| PanelRow::Submenu("More".into(), vec![PanelRow::Separator, PanelRow::keyed("part", row)])),
+        ("in a keyed submenu", |row| PanelRow::keyed("part", PanelRow::Submenu("More".into(), vec![row]))),
+        ("in a hidden disabled submenu", |row| PanelRow::hidden(PanelRow::SubmenuEnabled("More".into(), false, vec![row]))),
+    ];
+    for (name, wrap) in wraps {
+        let dock_row = PanelRow::Item(Entry::new(GroupItem::AutoCollapse, "Auto-Collapse"));
+        assert_eq!(refuses(wrap(dock_row)), cfg!(debug_assertions), "a dock row, {name}");
+        assert!(!refuses(wrap(PanelRow::Command(CommandRef::from(EditCommands::Undo)))), "a command row, {name}");
+    }
 }
 
 #[trial]

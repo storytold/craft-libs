@@ -110,24 +110,26 @@ opacity instead of the composited page. Changes that are not in #7292:
   `filter::jpx::tests::components_that_match_the_color_space_are_not_opacity`.
 - The opacity of a file with a palette is kept when the `/ColorSpace` takes the palette indices,
   from a component of its own or from a palette column. For indices of more than 8 bits the
-  decoder runs a second time, with a palette of the opacity alone, because it writes the indices
-  themselves in 8 bits. When that fails, as for an index past the 65535 rows a palette can have,
-  the image is refused. Tests:
+  decoder runs a second time for the indices at their own depth, because the filter takes its
+  samples in 8 bits. An index past the rows of the palette takes the last row. When the second run
+  fails, as without memory for it, the image is refused. Tests:
   `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
   `filter::jpx::tests::a_palette_column_gives_the_opacity_of_indices`,
   `filter::jpx::tests::the_opacity_of_palette_indices_deeper_than_8_bits_is_read_at_their_depth` and
   `filter::jpx::tests::indices_that_pass_the_output_limit_with_their_opacity_are_refused`.
 - The indices of an image in an Indexed color space are read at their own depth when it is more than
-  8 bits, with a second decode through a palette of their high and low bytes. They were scaled from
-  the decoder's 8-bit samples, so neighboring indices became one. When the second decode fails, as for
-  an index of 65535, they stay rounded and the log has a warning. `/BitsPerComponent` does not scale
+  8 bits, with a second decode. They were scaled from the decoder's 8-bit samples, so neighboring
+  indices became one. When the second decode fails, as without memory for it, they stay rounded and
+  the log has a warning. `/BitsPerComponent` does not scale
   indices of any depth, as JPXDecode ignores it (ISO 32000-2 §7.4.9), and an Indexed image is not
   decoded at a reduced resolution, which averages indices. Indices of more than 16 bits are given in
   16, the most that the interpreter reads. Tests:
   `filter::jpx::tests::indices_deeper_than_8_bits_keep_their_values`,
   `filter::jpx::tests::indices_deeper_than_16_bits_are_given_in_16`,
   `filter::jpx::tests::a_dictionary_depth_does_not_scale_indices`,
-  `filter::jpx::tests::deep_indices_that_cannot_be_read_stay_rounded` and
+  `filter::jpx::tests::the_largest_index_of_16_bits_keeps_its_value`,
+  `filter::jpx::tests::deep_indices_that_cannot_be_read_stay_rounded`,
+  `filter::jpx::tests::deep_indices_without_memory_stay_rounded` and
   `jpx_opacity_tests::palette_indices_deeper_than_8_bits_choose_their_own_color`.
 - A color-key `/Mask` is matched against the samples before `/Decode` for the drawn image as for its
   inks. An inverted `/Decode` array of an 8-bit image was applied first, for every image format.
@@ -305,7 +307,10 @@ Hostile-input bounds (CodeRabbit findings):
   are refused, and a declared count longer than the data is refused before any entry is
   inserted, so a tiny stream cannot declare billions of entries.
 - Each object stream's `/N` header pairs are parsed once per document and cached beside its
-  decoded data, instead of on every compressed-object lookup.
+  decoded data, instead of on every compressed-object lookup. Both are kept by the number of the
+  stream and the offset that the table has for it, so after a repair the copy that the rebuilt table
+  found is read, and an object whose read repairs the table is looked up again in the rebuilt one
+  (`Craft patch (repaired object streams)`).
 - An embedded JBIG2 page over the document's pixel limit (2^28 by default) is refused before the output buffer is allocated,
   and that buffer is reserved fallibly (`Bitmap::reinitialize` allocates before touching the
   existing bitmap, so a failed reservation leaves it intact). A `JBIG2Globals` stream with an image filter is
@@ -371,21 +376,26 @@ ported.
   `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
   `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
-- A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
-  all components at full resolution with 4 bytes for each sample, would take more than
-  `isize::MAX` bytes, because the decoder allocates it infallibly. Images reach that size only with
-  32-bit pointers. The check includes the capacity a `Vec` takes when it grows for a larger tile.
+- A JPEG 2000 image is refused before decoding when the system has no memory for the decoder's
+  buffers, because the decoder allocates them infallibly: the plane of each component, those for one
+  component of a tile, its palette, and the records for its tiles, precincts, code blocks and layers. The size for
+  a tile includes the capacity a `Vec` takes when it grows for a larger tile.
   An image with a tile that ends past the 32-bit reference grid is refused on every platform. The
   image area's offset and the tile sizes are read from the last codestream of a JP2 file, the one
   the decoder reads. Tests:
-  `filter::jpx::tests::a_tile_larger_than_one_allocation_is_refused`,
+  `filter::jpx::tests::an_image_without_memory_for_the_decoders_buffers_is_refused`,
+  `filter::jpx::tests::a_large_image_is_refused_with_narrow_pointers`,
   `filter::jpx::tests::the_largest_tile_is_measured_inside_the_image_area`,
   `filter::jpx::tests::a_buffer_that_grows_for_a_later_tile_is_counted_at_its_new_capacity`,
+  `filter::jpx::tests::the_buffers_of_a_narrow_or_reduced_tile_are_rounded_up`,
+  `filter::jpx::tests::both_buffers_of_a_tile_count_their_growth`,
+  `filter::jpx::tests::a_buffer_counts_its_growth_between_components`,
   `filter::jpx::tests::a_tile_size_that_cannot_be_read_is_not_measured`,
   `filter::jpx::tests::a_tile_that_ends_past_the_reference_grid_is_refused` and
   `filter::jpx::tests::the_last_codestream_of_a_jp2_file_is_the_one_checked` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when the decoder would need far more memory than its
-  samples to keep track of its tiles, precincts, code blocks and layers. The estimate
+  samples to keep track of its tiles, precincts, code blocks, layers, progression order changes and
+  packed packet headers. The estimate
   (`Bookkeeping`) is read from the marker segments of the main header and of every tile-part header.
   The most it may be is 16 bytes for each sample of all components, or 64 MiB when that is more.
   With 32-bit pointers the budget is also at most half of `isize::MAX` bytes.
@@ -396,12 +406,15 @@ ported.
   `filter::jpx::tests::coding_parameters_are_read_wherever_the_decoder_reads_them`,
   `filter::jpx::tests::tile_part_coding_counts_at_the_size_of_its_tile`,
   `filter::jpx::tests::long_quantization_segments_count_for_every_tile`,
+  `filter::jpx::tests::records_past_the_budget_are_refused_without_reserving_them`,
+  `filter::jpx::tests::progression_order_changes_count_for_every_packet`,
+  `filter::jpx::tests::packed_packet_headers_count_for_their_copies`,
   `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
   `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
   `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
 - A JPEG 2000 image drawn at a smaller size skips no more resolutions than every tile has. The
-  decoder chooses how many to skip from the main header alone, and panicked when a tile-part header
-  gives fewer decomposition levels. Test:
+  decoder chooses how many to skip from the main header alone, and returns an error when a tile-part
+  header gives fewer decomposition levels. Test:
   `filter::jpx::tests::a_size_hint_skips_no_more_resolutions_than_every_tile_has` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when a precinct of the largest size in its headers
   would end past the 32-bit reference grid. Only an image area that ends within one precinct of
@@ -409,9 +422,18 @@ ported.
   debug builds and can mean billions of code blocks in release builds. Test:
   `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
   hayro-syntax.
+- A panic in the JPEG 2000 decoder counts as an error of the decoder, so the image is refused and the
+  rest of the page is drawn. Only the second decode of deep palette indices keeps the image, with its
+  indices rounded to 8 bits. This needs the `std` feature and a target where panics unwind. Test:
+  `filter::jpx::tests::a_panic_in_the_decoder_is_caught` in hayro-syntax.
+- A JPEG 2000 image whose components have different numbers of decomposition levels is drawn, which
+  takes `hayro-jpeg2000` 0.6.0. An image whose data ends before its codestream or one of its tile
+  parts does is refused, because the decoder would take what there is of it. Tests:
+  `filter::jpx::tests::components_with_different_numbers_of_levels_are_decoded` and
+  `filter::jpx::tests::data_that_ends_early_is_refused` in hayro-syntax.
 - A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
   With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
-  components, with at most four components. Otherwise the palette output uses the channel count
+  components. Otherwise the palette output uses the channel count
   when the header color space is unknown or does not fit. A channel definition box can mark the
   last written channel as opacity. The decoder needs at least three channels for sYCC or CIELab
   conversion. Unsupported channel layouts and palette columns of 31 bits or more used by written
@@ -805,6 +827,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a
@@ -873,7 +900,7 @@ A craft-libs patch, labeled `Craft patch (knockout groups)` in code comments of 
 
 `hayro`'s renderer draws each element once (`Renderer::paint_path`), so a render budget (`RenderSettings::max_coverage`) has room for all of an element or for none. A path goes straight into the group where that gives the same pixels. A group that blends in DeviceCMYK is drawn on canvases of its own, and inside a knockout group a third pass there finds its shape; the bands it is drawn in are a third smaller for that. Its color and its shape are two draws, so `RenderContext::room_to_draw_twice` tells first whether both fit the budget. 
 
-The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases.
+The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases. A paint in the `None` colorant is not drawn at all (`is_none_color`), so it has no shape in a group or in a cell (§8.6.6.4). That includes the text of an uncolored cell: `StencilPatternDevice` in `hayro-interpret` hands on glyphs in the paint of the pattern (`Craft patch (uncolored cells)`), as it does paths. Before, they had the initial black (`crates/pdf/tests/text_fill_stroke.rs`).
 
 The transparent frame of a Type 3 glyph's image (`GLYPH_IMAGE_FRAME`) is told from the image by its alpha alone. In a knockout group an image whose alpha is not shape is therefore drawn without the frame, as it is outside a glyph (`Renderer::prepare_raster`).
 
@@ -882,6 +909,18 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 ## What stays in a content stream
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
+
+## Codes a CMap leaves unmapped
+
+A craft-libs patch, labeled `Craft patch (unmapped codes)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/cid.rs` and `font/mod.rs`, PdfCraft #11907). A character code that lies in the CMap's codespace but has no CID takes all its bytes and draws `.notdef` (ISO 32000-2 §9.7.6.3); `CMap::in_codespace` tells whether a code of a length is in a codespace range. Before, it was stepped over by one byte, and its other bytes joined the next code. A code that has a CID is read whether or not a codespace range holds it, and a byte that starts neither kind of code is still stepped over alone. A code keeps its length after it is read (`CharCode`), so `<41>` and `<0041>` each have their own CID and width. For a character-code-indexed `/ToUnicode` map, `CMap::lookup_bf_string_of_len` first reads bf entries of the code's length. If another length has the same code value and a CID, the fallback uses `CMap::lookup_cid_code_in_ranges` to read numeric destinations of the code's own length from CID and `.notdef` ranges, including inherited ranges. Otherwise, the fallback uses the length-independent lookup. Tests: `crates/pdf/tests/interpretation/unmapped_codes.rs`.
+
+## CMaps that use another CMap
+
+A craft-libs patch, labeled `Craft patch (used CMaps)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/mod.rs` and `font/cid.rs`). `read_cmap` reads the CMap that the `/UseCMap` entry of an embedded CMap's stream dictionary names or holds (ISO 32000-2 §9.7.5.3), for `/Encoding` and for `/ToUnicode` (§9.10.3). That CMap gives the codes, and where its user has no codespace ranges also the ranges, that the user leaves out. Its writing mode does not count. A CMap that the data of the stream names with `usecmap` counts where the dictionary gives none, or one that can't be read or has no entries. With the `logging` feature of `hayro-interpret`, a `/UseCMap` entry that can't be used is logged as a warning. A stream that uses itself through the `/UseCMap` entries of other streams is read once. Any chain is read up to `hayro_cmap::MAX_NESTING_DEPTH` CMaps, and a binary CMap that uses one past that limit is left out too. A CID above 65535 has no glyph. Its code draws `.notdef`, except in a substitute font that has a glyph for the text of the code. Bytes of a `/CIDToGIDMap` stream after the entry of CID 65535 are ignored. `CMap::parse_with_base` takes the used CMap, and `CMap::is_empty` tells one that gives nothing. A `.notdef` range is for the codes that no CMap of the chain maps (§9.7.6.3), so it does not hide a CID of the used CMap. Tests: `crates/pdf/tests/interpretation/used_cmaps.rs`.
+
+## Glyphs that several codes show with different widths
+
+A craft-libs patch, labeled `Craft patch (outline widths)` in code comments of `hayro-interpret` (`font/`). A font that stands in for one the PDF doesn't embed fits a glyph to the width of the character code that it is drawn for. In one of the 14 standard fonts that is the width in the standard metrics, in another simple font the `/Widths` entry where it is narrower than the glyph, and in a composite font with an OpenType substitute the `/W` entry of the CID. All other glyphs keep their own width. `OutlineFont::outline_width` returns the width given for a code, and `OutlineGlyph::identifier` includes it, so the renderer's outline cache keeps an outline for each of these widths. Tests: `crates/pdf/tests/interpretation/outline_widths.rs`.
 
 ## PNG palettes that end inside a color
 

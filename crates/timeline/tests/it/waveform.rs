@@ -777,3 +777,101 @@ fn a_strip_shades_the_span_a_monitor_ruler_marks() {
         "the strip's shade {shade:?} and the ruler's band {band:?} share both edges"
     );
 }
+
+/// A slow click on a grip beside its middle leaves it where it is, still or with a drift smaller than slop: a drag puts
+/// the grip under the pointer. A drag past slop moves it, and a double click resets it however long its second press is
+/// held.
+#[trial]
+fn a_slow_click_moves_no_grip_and_a_slow_double_click_resets_it() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let beside = grips.at(0.5) + vec2(2.0, 0.0);
+    for drift in [egui::Vec2::ZERO, vec2(1.0, 0.0)] {
+        grips.fixture.advance(1.0).drag_slowly_at(beside, drift).settle();
+        assert!(grips.events.borrow().is_empty(), "a slow click that drifts by {drift:?} edits nothing: {:?}", grips.events.borrow());
+    }
+    grips.fixture.advance(1.0).drag_at(beside, vec2(30.0, 0.0)).settle();
+    let moved = grips.values.borrow()[2];
+    assert!(moved > 0.5, "a drag past slop moves it");
+    let at = grips.at(moved as f32);
+    grips.fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "a slow double click resets it");
+}
+
+/// A click on one grip and the next on the grip beside it, within the reach of a double click, reset neither. One more click
+/// on the second grip makes a double click on it, which resets it.
+#[trial]
+fn a_click_on_the_grip_beside_resets_no_grip() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let width = grips.fixture.by_label("Loop end").expect("loop end grip").rect.width();
+    // The first grip ends where the third begins.
+    grips.values.borrow_mut()[0] = 0.5 - f64::from(width / 600.0);
+    grips.fixture.settle();
+    let edge = grips.at(0.5) - vec2(width / 2.0, 0.0);
+    let (first, third) = (edge - vec2(1.0, 0.0), edge + vec2(1.0, 0.0));
+    grips.fixture.click_at(first).click_at(third).settle();
+    assert!(grips.events.borrow().is_empty(), "a click on each grip edits nothing: {:?}", grips.events.borrow());
+    grips.fixture.click_at(third).settle();
+    assert_eq!((grips.moved(), grips.values.borrow()[2]), (vec![2], RESET), "the double click resets its own grip");
+}
+
+/// The release of a double click on a grip resets it, also when the next press goes down elsewhere in the same pass.
+#[trial]
+fn a_double_click_resets_its_grip_when_the_next_press_comes_in_the_pass_of_its_release() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let (at, elsewhere) = (grips.at(0.5), grips.at(0.2));
+    grips.fixture.click_at(at).frame(vec![pointer::press(at)]);
+    grips.fixture.frame(vec![pointer::release(at), pointer::moved(elsewhere), pointer::press(elsewhere)]);
+    grips.fixture.frame(vec![pointer::release(elsewhere)]).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "the release of the second press resets the grip");
+}
+
+/// The second press of a double click on a grip resets it at its release, also when it is held past the time of a double
+/// click and another button is clicked meanwhile.
+#[trial]
+fn a_held_second_press_resets_its_grip_after_a_secondary_click() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let at = grips.at(0.5);
+    grips.fixture.click_at(at).frame(vec![pointer::press(at)]);
+    grips.fixture.advance(1.0).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
+    grips.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "the release of the second press resets the grip");
+}
+
+/// The middle of the strip a fixture shows.
+fn middle(fixture: &Fixture) -> Pos2 {
+    fixture.by_label("Waveform").expect("waveform").center()
+}
+
+/// A slow drag smaller than slop scrubs on from where the press set the playhead; over a drag source it is a click that
+/// sets the playhead and begins no drag of the source.
+#[trial]
+fn a_slow_small_drag_scrubs() {
+    let by = vec2(2.0, 0.0);
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, false, false);
+    let at = middle(&fixture);
+    fixture.click_at(at).settle();
+    let clicked = playhead.get();
+    assert!(clicked > Tick::ZERO, "premise: a click sets the playhead");
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert!(playhead.get() > clicked, "a slow small drag scrubs on");
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, true, false);
+    fixture.drag_slowly_at(at, vec2(0.0, 2.0)).settle();
+    assert_eq!(playhead.get(), clicked, "a slow click sets the playhead over a drag source");
+}
+
+/// A slow click draws no stroke and selects no range, still or with a drift smaller than slop; a drag past slop draws.
+#[trial]
+fn a_slow_click_draws_and_selects_nothing() {
+    let by = vec2(2.0, 0.0);
+    let mut draw = lane_rig(WaveTool::Draw);
+    let at = middle(&draw.fixture);
+    for drift in [egui::Vec2::ZERO, by] {
+        draw.fixture.advance(1.0).drag_slowly_at(at, drift).settle();
+        assert!(draw.stroke.borrow().is_empty(), "a slow click that drifts by {drift:?} draws nothing: {:?}", draw.stroke.borrow());
+    }
+    draw.fixture.advance(1.0).drag_at(at, vec2(30.0, 0.0)).settle();
+    assert!(draw.stroke.borrow().iter().any(|event| matches!(event, DragEvent::Commit(_))), "a drag past slop draws");
+    let mut select = lane_rig(WaveTool::Select);
+    select.fixture.drag_slowly_at(at, by).settle();
+    assert!(select.selection.borrow().is_empty(), "a slow click selects no range: {:?}", select.selection.borrow());
+}

@@ -16,6 +16,7 @@ No feature is enabled by default.
 | `filters` | The `/Filter` chain for editing and writing PDF files: decode and encode, with limits and accounting. No reader or writer dependency |
 | `crypt` | The standard security handler: decrypt, encrypt and create encryption. No reader or writer dependency |
 | `cos` | `crypt` and `filters` plus the object layer: open, edit and save PDF files (incremental and full saves). No reader or writer dependency |
+| `optional-content` | `cos` plus `optional_content`: read and edit layers (optional content groups): list them, name, default state, lock, print and export states, one or many at once; add a layer. No reader or writer dependency |
 | `test-support` | `cos` plus `testing::Pdf`, a builder of small synthetic PDF files for tests |
 | `content` | `cos` plus `cos::content`: parse content streams into operators with source spans, write them back, and the matrix arithmetic. Uses hayro-syntax's tokenizer for inline images |
 | `fonts` | `fonts`: standard-14 metrics, single-byte encodings, and `indic_clusters`, which finds a font's own glyph for an Indic consonant cluster from its ToUnicode mappings |
@@ -123,6 +124,8 @@ The Shared PDF workflow runs native and WebAssembly facade contracts, an indepen
 keeps interpreter-bearing dev-dependencies out of the shipping `read` feature graph.
 Run `bash scripts/test-pdf-backends.sh` from the repository root to test the vendored
 backends, the syntax doctest, syntax-only configuration and alternate `unsafe` codec implementation.
+Name one or more of its parts to run only those: `hayro`, `krilla`, `linesweeper`,
+`linesweeper-slow-asserts`, `linesweeper-lint` or `kurbo`. CI runs them in five jobs.
 The script uses temporary
 source copies and the complete local patch set, preserving the vendored lockfiles.
 Run `cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked` for the
@@ -313,7 +316,8 @@ serialization uses the same backend version as before extraction. It provides:
   the adapter enforces input, nesting, embedded-image, destination-area and filter budgets.
   `write::svg::usvg` is `craft_svg::tree::usvg`. krilla-svg comes from `vendor/krilla-svg`
   without an entry in your `[patch.crates-io]`. The fixes in `vendor/usvg` reach the writer with
-  the `usvg` and `simplecss` entries that `vendor/usvg/README.craft.md` describes.
+  the `usvg` entry that `vendor/usvg/README.craft.md` describes and the `simplecss` entry that
+  `vendor/simplecss/README.craft.md` describes.
 - `safe_url` (crate root, any feature): the same rule, for apps that open links themselves,
   such as a slide show.
 

@@ -15,6 +15,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Arm, Attribute, Block, Expr, ExprCall, ExprMethodCall, Item, ItemFn, Local, Macro, PatIdent, Stmt, Token};
 
+use super::short_limit::Names;
 use super::{SOCKET_WAIT, Words, evaluated_macro_args, finding, is_test_fn, peel};
 use crate::report::Finding;
 use crate::systems::{System, Systems};
@@ -84,8 +85,8 @@ const ONE_ENDING: &str = "a canceled read returns no bytes on some versions of W
 
 /// A call of `std::thread::scope`, which waits for its own threads where it ends.
 struct Scope {
-    /// The name of the scope in its closure.
-    name: Option<String>,
+    /// The names of the scopes around it, which the name of this one can hide.
+    names: HashMap<String, usize>,
     /// The threads that started in it: the local for each one, if it has one, and the sockets that it reads.
     threads: Vec<(Option<String>, HashSet<String>)>,
     /// The sockets with a reader when it began, without those that only threads with a local read.
@@ -122,6 +123,8 @@ struct Test {
     started: Vec<HashSet<String>>,
     /// The scopes around the current node, from the outside in.
     scopes: Vec<Scope>,
+    /// Which of them each name stands for: the parameter of its closure, or a local such as `let workers = s;`.
+    scope_names: HashMap<String, usize>,
     /// Which of them the last thread started in, if one did.
     scope: Option<usize>,
     /// The locals for the guard of a lock, whose drop closes no connection.
@@ -160,11 +163,20 @@ impl Test {
     /// Which scope starts the thread of `scope.spawn(..)`, `Scope::spawn(scope, ..)` or `builder.spawn_scoped(scope, ..)`.
     /// Another thread can outlive the scopes around it.
     fn scope_of(&self, receiver: Option<&Expr>, args: &Punctuated<Expr, Token![,]>) -> Option<usize> {
-        [receiver, args.first()].into_iter().flatten().find_map(|expr| {
-            // `let workers = s;` gives the scope another name, as with a socket.
-            let name = self.socket(expr)?;
-            self.scopes.iter().rposition(|scope| scope.name.as_ref() == Some(&name))
-        })
+        [receiver, args.first()].into_iter().flatten().find_map(|expr| self.scope_in(expr))
+    }
+
+    /// The scope that an expression is the name of, or a copy of the reference to it: `s.clone()`, `Clone::clone(&s)`.
+    fn scope_in(&self, expr: &Expr) -> Option<usize> {
+        match peel(expr) {
+            Expr::Path(path) => self.scope_names.get(&path.path.get_ident()?.to_string()).copied(),
+            Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => self.scope_in(&call.receiver),
+            Expr::Call(call) => {
+                let clones = matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(|name| name.ident == "clone"));
+                clones.then(|| self.scope_in(call.args.first()?)).flatten()
+            }
+            _ => None,
+        }
     }
 
     /// Reads the closures that a call runs on a thread of the scope `scope`, or on one of no scope.
@@ -262,12 +274,17 @@ impl Test {
         let active = self.active();
         let before = self.read.iter().filter(|socket| !active.contains(*socket)).cloned().collect();
         let outer = self.threads.iter().filter(|(name, _)| !self.joined.contains(*name)).map(|(name, reads)| (name.clone(), reads.clone())).collect();
-        self.scopes.push(Scope { name, threads: Vec::new(), before, outer });
+        let names = self.scope_names.clone();
+        if let Some(name) = name {
+            self.scope_names.insert(name, self.scopes.len());
+        }
+        self.scopes.push(Scope { names, threads: Vec::new(), before, outer });
     }
 
     /// Notes the end of the innermost scope, which waits for the threads that started in it.
     fn leave_scope(&mut self) {
-        let Some(Scope { threads, before, mut outer, .. }) = self.scopes.pop() else { return };
+        let Some(Scope { names, threads, before, mut outer }) = self.scopes.pop() else { return };
+        self.scope_names = names;
         let waited = |name: &Option<String>| name.as_ref().is_some_and(|name| self.joined.contains(name));
         let reads: HashSet<String> = threads.iter().filter(|(name, _)| !waited(name)).flat_map(|(_, reads)| reads).cloned().collect();
         let (ended, pending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|(socket, _)| reads.contains(socket));
@@ -378,9 +395,9 @@ impl<'ast> Visit<'ast> for Test {
 
     /// A local of a block hides one outside of it only there.
     fn visit_block(&mut self, block: &'ast Block) {
-        let outer = (self.apart.clone(), self.idle.clone());
+        let outer = (self.apart.clone(), self.idle.clone(), self.scope_names.clone());
         visit::visit_block(self, block);
-        (self.apart, self.idle) = outer;
+        (self.apart, self.idle, self.scope_names) = outer;
     }
 
     fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
@@ -399,7 +416,16 @@ impl<'ast> Visit<'ast> for Test {
             self.spawned.clear();
         }
         visit::visit_local(self, local);
+        let scope = local.init.as_ref().and_then(|init| self.scope_in(&init.expr));
+        // A name that a pattern binds stands for no scope any more. The name of a field in it binds nothing.
+        let mut bound = Names::default();
+        bound.visit_pat(&local.pat);
+        self.scope_names.retain(|name, _| !bound.0.contains(name));
         let (Some(name), Some(init)) = (bound_name(&local.pat), &local.init) else { return };
+        if let Some(scope) = scope {
+            self.scope_names.insert(name, scope);
+            return;
+        }
         if !self.on_thread && is_spawn(&init.expr) {
             if self.idle_spawned {
                 self.idle.insert(name.clone());

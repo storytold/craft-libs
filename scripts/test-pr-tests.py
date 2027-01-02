@@ -24,10 +24,12 @@ WORKSPACE = (ROOT / ".github/workflows/workspace.yml").read_text(encoding="utf-8
 BASH = shutil.which("bash")
 HEAD = "a" * 40
 MEMBERS = {
-    "crates/geom": ("craft-geom", []),
-    "crates/pdf": ("craft-pdf", ["crates/fonts/data", "docs/fonts.md"]),
-    "crates/fonts": ("craft-fonts", []),
-    "crates/ui": ("craft-ui", ["."]),
+    "crates/geom": ("craft-geom", [], []),
+    "crates/pdf": ("craft-pdf", ["crates/fonts/data", "docs/fonts.md"], []),
+    "crates/fonts": ("craft-fonts", [], []),
+    "crates/ui": ("craft-ui", ["."], []),
+    "crates/text": ("craft-text", [], []),
+    "crates/text-tests": ("craft-text-tests", [], ["crates/text"]),
 }
 FAILED = """\
    Compiling craft-geom v0.1.0
@@ -66,6 +68,14 @@ STOPPED = (
 UNFINISHED = "Not finished in 50 minutes: 3,904 of 19,541 tests passed, none failed; the full CI tests it"
 BUILDING = "\x1b[1m\x1b[92m   Compiling\x1b[0m craft-geom v0.1.0\n"
 BUILD_UNFINISHED = "Not finished in 50 minutes: the build of the tests takes longer; the full CI tests it"
+# A report of nextest with one test, and the commands with which a program in place of cargo writes $REPORT when
+# early-tests.py started it.
+SKIPPING = ('<testsuites><testsuite><testcase name="faces::all" classname="craft-a::it">'
+            "<system-err>SKIPPED: craft-fonts faces unavailable</system-err></testcase></testsuite></testsuites>")
+WRITE_REPORT = """for word; do case "$word" in craft-early-tests:*) settings=${word#*:} ;; esac; done
+[[ -z "$settings" ]] || printf "%s" "$REPORT" > "${settings%nextest.toml}junit.xml"
+"""
+MISSED = "1 test misses the craft-fonts faces, which this job provides (CRAFT_FONTS_DIR): craft-a::it faces::all"
 
 
 def load():
@@ -104,6 +114,7 @@ class Selection(unittest.TestCase):
             (["crates/fonts/data/a.ttf"], ["craft-fonts", "craft-pdf"]),
             (["crates/fonts/database.rs"], ["craft-fonts"]),
             (["docs/fonts.md"], ["craft-pdf"]),
+            (["crates/text/src/lib.rs"], ["craft-text", "craft-text-tests"]),
         ):
             with self.subTest(changed):
                 self.assertEqual(pr.select(changed, MEMBERS), ("run", packages, 0, ""))
@@ -140,6 +151,8 @@ class Selection(unittest.TestCase):
             (["crates/geom/a.rs", "Cargo.toml"], 8, ["--workspace"]),
             (["Cargo.lock"], 8, ["--workspace"]),
             (["docs/fonts.md"], 8, []),
+            (["crates/text/src/lib.rs"], 8, ["-p", "craft-text", "-p", "craft-text-tests"]),
+            (["crates/text-tests/Cargo.toml"], 8, ["-p", "craft-text-tests"]),
         ):
             with self.subTest(changed):
                 self.assertEqual(pr.lint_packages(changed, MEMBERS, limit), packages)
@@ -147,8 +160,11 @@ class Selection(unittest.TestCase):
     def test_the_manifests_of_this_repository_are_read(self):
         members = pr.workspace(ROOT)
         self.assertEqual(len(members), len(list(ROOT.glob("crates/*/Cargo.toml"))))
-        self.assertEqual(members["crates/theme"], ("craft-theme", ["docs/color-tokens.md"]))
+        self.assertEqual(members["crates/theme"], ("craft-theme", ["docs/color-tokens.md"], []))
         self.assertEqual(pr.select(["docs/color-tokens.md"], members), ("run", ["craft-theme"], 0, ""))
+        contract = ["craft-ui-contract", "craft-ui-contract-tests"]
+        self.assertEqual(pr.owners(["crates/ui-contract/src/lib.rs"], members), (set(contract), []))
+        self.assertEqual([folder for folder, (_, _, tested) in members.items() if tested], ["crates/ui-contract-tests"])
 
     def test_an_unknown_workspace_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -159,6 +175,103 @@ class Selection(unittest.TestCase):
                 (root / "crates/a/Cargo.toml").write_text(f'[package]\nname = "{name}"\n')
                 with self.subTest(members), self.assertRaises(SystemExit):
                     pr.workspace(root)
+
+
+def system_commands(texts):
+    """{(target, crate, the command and its options)} of the cargo commands with a `--target` in the workflows `texts`,
+    and those of them that name no crate. A crate from a matrix counts as each `crate:` of that file."""
+    found, unnamed = set(), []
+    for text in texts:
+        text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", text))
+        matrix = re.findall(r"\bcrate: (craft-[\w-]+)", text)
+        for line in re.findall(r"\bcargo ((?:\+\S+ )?(?:check|clippy|test|build|nextest run) .*--target[ =].*)", text):
+            line = re.sub(r"^\+\S+ ", "", line)
+            words = re.split(r" (?:--|2?>\S*|&&|\|\|?)(?= |$)|;", line)[0].replace('"', "").replace("'", "")
+            words = re.sub(r"(?<= )(?:-p|--package)[ =]", "-p ", words).replace(" --target=", " --target ").split()
+            crates, options, targets = [], [], []
+            while words:
+                word = words.pop(0)
+                if word in ("-p", "--target"):
+                    (crates if word == "-p" else targets).append(words.pop(0))
+                elif word != "--locked":
+                    options.append(word)
+            if not crates:
+                unnamed.append(line)
+            found |= {(target, name, " ".join(options)) for target in targets for crate in crates
+                      for name in (matrix if crate == "$CRATE" else [crate])}
+    return found, unnamed
+
+
+class OtherSystems(unittest.TestCase):
+    def test_a_changed_crate_is_checked_for_the_systems_it_is_listed_for(self):
+        members = {f"crates/{name}": (f"craft-{name}", [], []) for name in ("platform", "font-manager", "xml", "geometry")}
+        self.assertEqual(pr.lint_systems(["crates/platform/src/lib.rs", "Cargo.lock"], members), [
+            "clippy --lib --all-features -p craft-platform --locked --target wasm32-unknown-unknown -- -D warnings",
+            "clippy --features clipboard-system -p craft-platform --locked --target x86_64-unknown-freebsd -- -D warnings",
+            "clippy --all-targets --all-features -p craft-platform --locked --target x86_64-unknown-freebsd -- -D warnings",
+            "clippy --all-targets --all-features -p craft-platform --locked --target x86_64-pc-windows-gnu -- -D warnings",
+        ])
+        two = ["crates/xml/src/lib.rs", "crates/font-manager/src/lib.rs"]
+        self.assertEqual(pr.lint_systems(two, members, 2), [
+            "check --all-features -p craft-xml --locked --target wasm32-unknown-unknown",
+            "check --features ui -p craft-font-manager --locked --target wasm32-unknown-unknown",
+        ])
+        self.assertEqual(pr.lint_systems(two, members, 1), [])
+        self.assertEqual(pr.lint_systems(["crates/geometry/src/lib.rs", "docs/a.md", "Cargo.toml"], members), [])
+
+    def test_the_lists_are_those_of_the_other_workflows(self):
+        workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+        self.assertGreater(len(workflows), 20)
+        found, unnamed = system_commands(path.read_text(encoding="utf-8") for path in workflows)
+        self.assertEqual([line.split(" --locked")[0] for line in unnamed], ["test --manifest-path crates/pdf/read-only-contract/Cargo.toml"])
+        # Two workflows also check a few crates for a Mac and for Arm FreeBSD. The lint job does not.
+        self.assertEqual({target for target, _, _ in found}, {pr.WASM, pr.FREEBSD, "aarch64-apple-darwin", "aarch64-unknown-freebsd"})
+        listed = {(target, name, command) for target, rows in pr.OTHER_SYSTEMS.items() for command, names in rows for name in names.split()}
+        for target in (pr.WASM, pr.FREEBSD):
+            with self.subTest(target):
+                linted = {(name, command) for at, name, command in found if at == target and command.startswith(("check", "clippy"))}
+                only_run = {name for at, name, _ in found if at == target} - {name for name, _ in linted}
+                if target == pr.WASM:
+                    # The comment of OTHER_SYSTEMS has the reason.
+                    only_run.remove("craft-ui-contract")
+                mine = {(name, command) for at, name, command in listed if at == target}
+                # A crate that the workflows only test has a command of this list's own.
+                self.assertEqual(sorted(linted), sorted((name, command) for name, command in mine if name not in only_run))
+                self.assertEqual(sorted(only_run), sorted(name for name, _ in mine if name in only_run))
+
+    def test_every_crate_of_the_lists_is_in_the_workspace_once_per_command(self):
+        packages = {name for name, _, _ in pr.workspace(ROOT).values()}
+        self.assertIn("craft-platform", packages)
+        for target, rows in pr.OTHER_SYSTEMS.items():
+            for command, names in rows:
+                with self.subTest(f"{command} {target}"):
+                    self.assertEqual(names.split(), sorted(set(names.split()) & packages))
+
+    def test_the_lint_job_installs_the_target_of_every_list(self):
+        self.assertEqual(value(WORKFLOW, "  lint:\n", "targets").split(", "), list(pr.OTHER_SYSTEMS))
+
+    def test_the_commands_of_a_workflow_are_found_in_every_form(self):
+        text = """\
+        include:
+          - { crate: craft-one, features: "" }
+          - { crate: craft-two, features: "" }
+      # cargo check -p craft-comment --target wasm
+      - run: cargo check -p "$CRATE" --all-features --locked --target wasm
+      - run: 'cargo test -p craft-a --locked --target wasm --test it headless::'
+      - run: |
+          python scripts/ci-deny-warnings.py cargo clippy --lib --target bsd \\
+            -p craft-a \\
+            -p craft-b -- -D warnings
+          if ! cargo check -p craft-c --locked --target wasm 2>build.log; then
+          cargo test --manifest-path crates/d/Cargo.toml --target wasm
+          cargo +stable check --package=craft-e --target=bsd --all-features
+          cargo clippy -p craft-host -- -D warnings
+"""
+        self.assertEqual(system_commands([text]), ({
+            ("wasm", "craft-one", "check --all-features"), ("wasm", "craft-two", "check --all-features"),
+            ("wasm", "craft-a", "test --test it headless::"), ("bsd", "craft-a", "clippy --lib"),
+            ("bsd", "craft-b", "clippy --lib"), ("wasm", "craft-c", "check"), ("bsd", "craft-e", "check --all-features"),
+        }, ["test --manifest-path crates/d/Cargo.toml --target wasm"]))
 
 
 class Results(unittest.TestCase):
@@ -177,6 +290,35 @@ class Results(unittest.TestCase):
         for status in (0, 143):
             self.assertEqual(pr.result("", status, 50, 1),
                              (False, f"The test run stopped with exit status {status} and no result"))
+
+    def test_the_tests_that_ended_early_are_counted_and_an_error_about_them_fails(self):
+        done = "     Summary [   1.000s] 5 tests run: 5 passed, 0 skipped\n"
+        head = "Tests that passed but said that they skip something:"
+        early = f"::group::{head} 2 of 5\n  craft-a::it a: SKIPPED: Summary\n  craft-a::it b: SKIPPED: x\n::endgroup::\n"
+        self.assertEqual(pr.result(done + early, 0, 50, 1), (True, "5 passed in 1 crate; 2 tests skipped something"))
+        self.assertEqual(pr.result(done + f"{head} none of 5\n", 0, 50, 1), (True, "5 passed in 1 crate"))
+        self.assertEqual(pr.result(FAILED + early, 100, 50, 1),
+                         (False, "2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; 2 tests skipped something"))
+        self.assertEqual(pr.result(STOPPED + early, 124, 50, 3), (True, f"{UNFINISHED}; 2 tests skipped something"))
+        error = f"::error::{MISSED}\n"
+        self.assertEqual(pr.result(done + early + error, 1, 50, 1, left=2),
+                         (False, f"The test run failed: {MISSED}; the full CI tests 2 more"[:137] + "..."))
+        self.assertEqual(pr.result(done.replace("5 p", "4 p") + error, 1, 50, 1), (False, f"The test run failed: {MISSED}"))
+        # The limit, too, passes no run with such a test.
+        passed, text = pr.result(STOPPED + early + error, 124, 50, 3)
+        self.assertEqual((passed, text), (False, f"The test run failed: {MISSED}; not finished in 50 minutes"[:137] + "..."))
+
+    def test_what_a_failed_test_prints_is_not_taken_for_the_list_or_its_error(self):
+        """nextest shows it when the test ends and again after the summary, and indents each line by four spaces. It does not
+        indent what follows another character that can end a line."""
+        head = "Tests that passed but said that they skip something:"
+        printed = f"    {head} 7 of 9\n    ::error::{MISSED}\n    a\r{head} 7 of 9\n    a\u2028::error::{MISSED}\n"
+        for early, words in (("", ""), (f"{head} none of 5\n", ""),
+                             (f"::group::{head} 1 of 5\n  craft-a::it a: SKIPPED: x\n::endgroup::\n", "; 1 test skipped something")):
+            with self.subTest(early):
+                self.assertEqual(pr.result(printed + FAILED + printed + early, 100, 50, 1),
+                                 (False, f"2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate{words}"))
+                self.assertEqual(pr.result(printed + STOPPED + printed + early, 124, 50, 3), (True, f"{UNFINISHED}{words}"))
 
     def test_a_run_that_only_the_limit_ended_has_not_failed(self):
         self.assertEqual(pr.result(STOPPED, 124, 50, 3), (True, UNFINISHED))
@@ -276,6 +418,17 @@ class Checkout(unittest.TestCase):
         self.assertEqual(quiet(pr.checkout, self.clone, self.head, "main", base)[0], (base, base, ""))
         self.assertEqual((self.clone / "crates/b/src/lib.rs").read_text(), "two\n")
 
+    def test_the_generated_manifest_does_not_select_its_package(self):
+        base = self.commit("crates/ci-root/src/main.rs", "one\n", '[package]\nname = "ci-root"\n')
+        self.git("checkout", "--quiet", "-b", "regenerated")
+        (self.origin / pr.GENERATED).write_text('[package]\nname = "ci-root"\nautobins = false\n')
+        head = self.commit("crates/a/src/lib.rs", "two\n")
+        quiet(pr.checkout, self.clone, head, "main", base)
+        self.assertEqual(pr.changed_files(self.clone, base), ["crates/a/src/lib.rs"])
+        code = self.commit("crates/ci-root/src/main.rs", "two\n")
+        quiet(pr.checkout, self.clone, code, "main", base)
+        self.assertEqual(pr.changed_files(self.clone, base), ["crates/a/src/lib.rs", "crates/ci-root/src/main.rs"])
+
     def test_a_head_that_conflicts_is_checked_out_alone(self):
         fork = self.git("rev-parse", "main")
         base = self.commit("crates/a/src/lib.rs", "three\n")
@@ -290,16 +443,31 @@ class Checkout(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "could not be fetched"):
             pr.checkout(self.clone, self.head, "missing", wait=waits.append)
         self.assertEqual(waits, [10, 20])
-        with self.assertRaisesRegex(SystemExit, "expected a commit SHA"):
-            pr.checkout(self.clone, "--upload-pack=x", "main")
+
+    def test_a_value_that_git_could_take_for_an_option_is_refused(self):
+        file = self.clone.parent / "written"
+        for call in (lambda: pr.changed_files(self.clone, f"--output={file}"), lambda: pr.changed_files(self.clone, "main"),
+                     lambda: pr.checkout(self.clone, "--upload-pack=x", "main"),
+                     lambda: pr.checkout(self.clone, self.head, "main", "--stdin")):
+            with self.assertRaisesRegex(SystemExit, "expected a commit SHA"):
+                call()
+        self.assertFalse(file.exists())
+        for branch in ("main:refs/heads/main", "*", "main^", "main next", ""):
+            with self.subTest(branch), self.assertRaisesRegex(SystemExit, "unexpected branch name"):
+                pr.checkout(self.clone, self.head, branch)
+        # Every other name is one that a pull request can have as its base.
+        self.git("branch", "release/1.2+hotfix#3")
+        self.assertEqual(quiet(pr.checkout, self.clone, self.head, "release/1.2+hotfix#3")[0][0], self.git("rev-parse", "main"))
 
     def test_the_commands_write_the_outputs_the_workflow_reads(self):
-        file = self.clone.parent / "output"
+        file, temporary = self.clone.parent / "output", self.clone.parent / "temporary"
+        temporary.mkdir()
 
-        def run(*arguments):
+        def run(*arguments, folder=temporary):
             file.write_text("")
             done = subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], cwd=self.clone, stdout=subprocess.PIPE,
-                                  encoding="utf-8", env=os.environ | {"GITHUB_OUTPUT": str(file)})
+                                  stderr=subprocess.STDOUT, encoding="utf-8",
+                                  env=os.environ | {"GITHUB_OUTPUT": str(file), "RUNNER_TEMP": str(folder)})
             return done.returncode, file.read_text(encoding="utf-8"), done.stdout
 
         base = self.git("rev-parse", "main")
@@ -307,10 +475,22 @@ class Checkout(unittest.TestCase):
                          f"base={base}\ncompare={base}\nnote=\n")
         self.assertEqual(run("select", f"--compare={base}")[1], "tests=run\npackages=craft-a\ncrates=1\nleft=0\ntext=\n")
         self.assertEqual(run("lint-packages", f"--compare={base}"), (0, "", "-p craft-a\n"))
-        log = self.clone.parent / "log"
-        log.write_text(FAILED, encoding="utf-8")
-        self.assertEqual(run("result", f"--log={log}", "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note=")[:2],
-                         (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"))
+        # craft-a is in no list of another system.
+        self.assertEqual(run("lint-systems", f"--compare={base}"), (0, "", ""))
+        # With Windows line ends, and a carriage return in what a test printed.
+        printed = "    a\rTests that passed but said that they skip something: 7 of 9\n"
+        for folder in (temporary, self.clone, self.clone.parent):
+            (folder / "log").write_bytes((FAILED + printed).replace("\n", "\r\n").encode())
+        ended = "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note="
+        text = "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"
+        self.assertEqual(run("result", f"--log={temporary / 'log'}", *ended)[:2], (1, text))
+        # Without $RUNNER_TEMP the log is in the current folder.
+        self.assertEqual(run("result", "--log=log", *ended, folder="")[:2], (1, text))
+        for log, folder in ((temporary / "../log", temporary), ("log", temporary), (temporary / "log", "")):
+            with self.subTest(log=log, folder=folder):
+                status, written, printed = run("result", f"--log={log}", *ended, folder=folder)
+                self.assertEqual((status, written), (1, ""))
+                self.assertIn("--log takes a file in $RUNNER_TEMP", printed)
 
 
 class Steps(unittest.TestCase):
@@ -326,14 +506,15 @@ class Steps(unittest.TestCase):
         file.write_text(f'#!/usr/bin/env bash\necho "{name} $*" >> "$CALLS"\n{body}\n', encoding="utf-8", newline="\n")
         file.chmod(0o755)
 
-    def run_step(self, source, **env):
-        """(exit status, the calls of the programs, the outputs) of a step's commands."""
+    def run_step(self, source, cwd=None, **env):
+        """(exit status, the calls of the programs, the outputs) of a step's commands, in `cwd` or a folder without files of the
+        repository."""
         calls, outputs = self.folder / "calls", self.folder / "outputs"
         calls.write_text("")
         outputs.write_text("")
         env = {"CALLS": calls.as_posix(), "GITHUB_OUTPUT": outputs.as_posix(), "RUNNER_TEMP": self.folder.as_posix(),
                "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "7", "HEAD_SHA": HEAD} | env
-        done = subprocess.run([BASH, "-euo", "pipefail", "-c", source], cwd=self.folder, stdin=subprocess.DEVNULL,
+        done = subprocess.run([BASH, "-euo", "pipefail", "-c", source], cwd=cwd or self.folder, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                               env=os.environ | {"PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}"} | env)
         return done.returncode, calls.read_text(encoding="utf-8").splitlines(), outputs.read_text(encoding="utf-8")
@@ -375,9 +556,16 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.run_step(source, PR="12/../3", ANSWER=f"open {HEAD} main"), (1, [], ""))
 
     def run_tests(self, cargo, minutes="50", **env):
-        """`run_step` of the Test step, with the commands `cargo` as cargo."""
-        shutil.copy(SCRIPT, self.folder / "pr-tests.py")
-        self.program("python3", f'"{Path(sys.executable).as_posix()}" "$@"')
+        """`run_step` of the Test step, with the commands `cargo` as cargo. The step that merges the head copies the scripts that
+        it runs to RUNNER_TEMP."""
+        self.program("python3", "")
+        merge = block(WORKFLOW, "      - name: Merge the head with the selected base\n", "run")
+        self.assertEqual(self.run_step(merge, cwd=ROOT, BRANCH="main", BASE="")[0], 0)
+        python = f'"{Path(sys.executable).as_posix()}" "$@"'
+        if os.name == "nt":
+            # A Python program does not start these programs there, since they have no file extension. The shell does.
+            python = f'if [[ "$2" == */early-tests.py ]]; then shift 2; "$@"; else {python}; fi'
+        self.program("python3", python)
         self.program("cargo", cargo)
         env = {"MINUTES": minutes, "PACKAGES": "craft-a craft-b", "CRATES": "2", "LEFT": "0", "NOTE": ""} | env
         return self.run_step(block(WORKFLOW, "      - name: Test\n", "run"), **env)
@@ -385,36 +573,50 @@ class Steps(unittest.TestCase):
     def test_the_tests_run_for_the_selected_crates_and_give_the_text(self):
         # In place of `timeout`: it only runs the command after its options and the seconds.
         self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
-        cargo = 'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi; printf "%s\\n" "$LOG" >&2; exit "$STATUS"'
+        cargo = f'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi\nprintf "%s\\n" "$LOG" >&2\n{WRITE_REPORT}exit "$STATUS"'
         nextest = ("cargo nextest run -p craft-a -p craft-b --tests --all-features --locked --profile ci "
                    "--config .config/cargo-dev.toml --config .config/cargo-ci.toml")
         build, run = f"{nextest} --no-run", f"{nextest} --no-fail-fast --no-tests=warn"
         code, calls, outputs = self.run_tests(cargo, LOG=FAILED, BUILT="0", STATUS="100")
         self.assertEqual((code, outputs), (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 2 crates\n"))
-        self.assertEqual((calls[1], calls[3]), (build, run))
+        # early-tests.py starts the tests. It adds its settings for nextest to their command.
+        self.assertTrue(calls[2].startswith(f"python3 -I {self.folder.as_posix()}/early-tests.py timeout --foreground "), calls[2])
+        calls = [re.sub(r" --tool-config-file craft-early-tests:\S+", "", call) for call in calls]
+        self.assertEqual((calls[1], calls[4]), (build, run))
         # The build is stopped with all it started, the tests through nextest alone, and both by the same time.
         limits = [re.fullmatch(rf"timeout (.*--kill-after=60) (\d+) {re.escape(command)}", call)
-                  for command, call in ((build, calls[0]), (run, calls[2]))]
+                  for command, call in ((build, calls[0]), (run, calls[3]))]
         self.assertEqual([limit[1] for limit in limits], ["--kill-after=60", "--foreground --kill-after=60"])
         first, second = (int(limit[2]) for limit in limits)
         self.assertTrue(1 < second <= first <= 50 * 60, (first, second))
         passed = "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped"
-        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0")
+        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0", REPORT="<testsuites/>")
         self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates\n"))
         # Without a build no test runs. `timeout` would take 0 seconds as no limit.
         code, calls, outputs = self.run_tests(cargo, minutes="0", LOG=passed, BUILT="101", STATUS="0")
         self.assertEqual((code, calls[:2], len(calls)), (1, [f"timeout --kill-after=60 1 {build}", build], 3))
         self.assertEqual(outputs, "text=The test run stopped with exit status 101 and no result\n")
 
+    @unittest.skipIf(os.name == "nt", "early-tests.py starts these programs, which have no file extension")
+    def test_a_test_that_misses_what_the_job_provides_fails_the_run(self):
+        self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
+        cargo = f'if [[ "$*" == *--no-run* ]]; then exit 0; fi\nprintf "%s\\n" "$LOG" >&2\n{WRITE_REPORT}'
+        given = {"LOG": "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped", "REPORT": SKIPPING, "GITHUB_ACTIONS": "true"}
+        code, _, outputs = self.run_tests(cargo, CRAFT_FONTS_DIR="", **given)
+        self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates; 1 test skipped something\n"))
+        code, _, outputs = self.run_tests(cargo, CRAFT_FONTS_DIR="/given", **given)
+        self.assertEqual((code, outputs), (1, f"text=The test run failed: {MISSED}\n"))
+
     # The real `timeout` ends at a SIGALRM to itself, which the program in place of cargo sends when it is ready.
     @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
     def test_the_tests_stop_at_the_limit_and_their_last_lines_count(self):
-        cargo = """if [[ "$*" == *--no-run* ]]; then exit 0; fi
+        cargo = f"""if [[ "$*" == *--no-run* ]]; then exit 0; fi
+{WRITE_REPORT}
 trap 'printf "%s" "$LOG" >&2; exit 100' TERM
 kill -ALRM "$PPID"
 while :; do :; done"""
-        code, _, outputs = self.run_tests(cargo, LOG=STOPPED)
-        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}\n"))
+        code, _, outputs = self.run_tests(cargo, LOG=STOPPED, REPORT=SKIPPING, CRAFT_FONTS_DIR="")
+        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}; 1 test skipped something\n"))
 
     @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
     def test_a_build_stops_at_the_limit_with_the_programs_it_started(self):
@@ -438,20 +640,48 @@ wait"""
         self.assertGreater(len(names), 8)
         for name in names:
             (self.folder / f"scripts/test-{name}.py").touch()
-        self.program("git", "")
-        self.program("python3", 'case "$*" in *lint-packages*) echo "$SELECTED" ;; *"$BROKEN"*) exit 1 ;; esac')
-        self.program("cargo", "")
-        given = {"GITHUB_SHA": HEAD, "TEST_LINT_BASE": "b" * 40}
+        self.program("git", "exit 0")
+        self.program("python3", 'case "$*" in *lint-packages*) echo "$SELECTED" ;; *lint-systems*) echo "$SYSTEMS" ;; '
+                                '*"$BROKEN"*) exit 1 ;; esac')
+        self.program("cargo", 'case "$*" in *"$BROKEN"*) exit 1 ;; esac')
+        given = {"GITHUB_SHA": HEAD, "TEST_LINT_BASE": "b" * 40, "SYSTEMS": ""}
         checks = [f"python3 scripts/test-{name}.py" for name in names]
-        checks += ["cargo run --locked -q -p craft-design-lint -- time-bounds", "cargo fmt --check"]
+        checks += ["cargo run --locked -q -p craft-design-lint -- time-bounds", "cargo fmt --check",
+                   "cargo test --locked -q -p craft --tests -- integration::features integration::lints",
+                   "cargo test --locked -q -p craft-design-lint --test workspace -- "
+                   "mapped_crates_have_no_findings ci_reads_cover_the_checked_paths"]
         clippy = [f"python3 scripts/ci-deny-warnings.py cargo clippy -p craft-a --all-targets {features}--locked -- -D warnings"
                   for features in ("", "--all-features ")]
+        systems = f"python3 -I {self.folder.as_posix()}/pr-tests.py lint-systems --compare {'b' * 40}"
         code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="no such command", **given)
-        self.assertEqual((code, calls[3:]), (0, checks + clippy))
+        self.assertEqual((code, calls[3:]), (0, [*checks, *clippy, systems]))
         code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="test-workspace-tests", **given)
-        self.assertEqual((code, calls[3:]), (1, checks + clippy))
+        self.assertEqual((code, calls[3:]), (1, [*checks, *clippy, systems]))
         code, calls, _ = self.run_step(source, SELECTED="", BROKEN="no such command", **given)
-        self.assertEqual((code, calls[3:]), (0, checks))
+        self.assertEqual((code, calls[3:]), (0, [*checks, systems]))
+        # The tests that read every crate run whichever crate changed, and each fails the check.
+        for broken in ("integration::features", "mapped_crates_have_no_findings"):
+            with self.subTest(broken):
+                code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN=broken, **given)
+                self.assertEqual((code, calls[3:]), (1, [*checks, *clippy, systems]))
+        # The commands for the other systems all run too, also after the first of them fails.
+        given["SYSTEMS"] = "clippy -p craft-a --target one -- -D warnings\ncheck -p craft-a --target two"
+        others = [f"python3 scripts/ci-deny-warnings.py cargo {line}" for line in given["SYSTEMS"].splitlines()]
+        for broken, status in (("no such command", 0), ("--target one", 1), ("--target two", 1)):
+            with self.subTest(broken):
+                code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN=broken, **given)
+                self.assertEqual((code, calls[3:]), (status, [*checks, *clippy, systems, *others]))
+
+    def test_the_tests_that_read_every_crate_exist(self):
+        source = block(WORKFLOW, "  lint:\n", "lint-command")
+        named, = re.findall(r"--test workspace -- \\\n *(.+) \|\| failed=1$", source, re.M)
+        tests = (ROOT / "crates/design-lint/tests/workspace.rs").read_text(encoding="utf-8")
+        for name in named.split():
+            self.assertRegex(tests, rf"#\[test\]\nfn {name}\(")
+        named, = re.findall(r"-p craft --tests -- (.+) \|\| failed=1$", source, re.M)
+        tests = (ROOT / "crates/craft/tests/main.rs").read_text(encoding="utf-8")
+        for name in named.split():
+            self.assertRegex(tests, rf"(?m)^mod {name.removeprefix('integration::')};$")
 
     def test_the_values_are_those_of_the_workspace_gate(self):
         gate, setup = "  native:\n", "      - name: Setup\n"
@@ -466,6 +696,11 @@ wait"""
             with self.subTest(key):
                 self.assertEqual(block(WORKFLOW, setup, key), re.sub(r"(?m)^#.*\n", "", block_of_anchor(WORKSPACE, key)))
         self.assertEqual(value(WORKFLOW, "  lint:\n", "craft-fonts-ref"), value(WORKSPACE, gate, "craft-fonts-ref"))
+        # The entry's name has the hash that the script gives workspace.yml. In an assignment a failure stops the step.
+        script = (ROOT / "scripts/ci-workspace-tests.sh").read_text(encoding="utf-8")
+        command, = re.findall(r"^  profile\)\n    (.+)\n    ;;$", script, re.M)
+        self.assertIn(f'          set -euo pipefail\n          profile=$({command})\n          echo "version=v2-$profile" >> "$GITHUB_OUTPUT"\n',
+                      WORKFLOW)
         # A build of single crates links libwayland-client, which the build of the whole workspace opens when it runs.
         for job in ("  lint:\n", setup):
             with self.subTest(job):

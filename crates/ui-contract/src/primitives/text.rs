@@ -1,16 +1,19 @@
 //! `TextRun`, the one description of UI text for measure, layout and paint, and `TextLayout`, its laid-out form.
 
-use crate::fonts::StackFacts;
+use crate::fonts::{FontRef, StackFacts};
+use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::{LayerId, text_layout};
+use crate::runtime::env::Env;
+use crate::runtime::frame;
 pub use crate::style::Span;
 use crate::style::text_measure::{ReadingOrder, paragraph_job, span_format};
-use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
+use crate::style::{DataColor, LetterCase, StyleColor, TextWeight, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
-use craft_i18n::Direction;
+use craft_i18n::{Direction, Folder};
 use craft_theme::variant::Tone;
 use egui::epaint::text::{FontCacheRevision, LineBreakKind, LineBreaker as _, PlacedRow, SimpleLineBreaker};
-use egui::text::{LayoutJob, TextWrapping};
+use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -19,24 +22,13 @@ use std::sync::{Arc, OnceLock};
 use unicode_bidi::{BidiClass, bidi_class};
 
 pub use super::wrap::Wrap;
-
-/// Where the lines of a multi-line run sit within the run's width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum HAlign {
-    /// At the start edge: left, right in a right-to-left interface.
-    #[default]
-    Start,
-    /// Centred.
-    Center,
-    /// At the end edge: right, left in a right-to-left interface.
-    End,
-}
+pub use crate::style::HAlign;
 
 /// The one description of UI text.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TextRun<'a> {
-    /// The styled stretches, in reading order.
+    /// The styled stretches, in reading order, as they are written: a layout sets the capitals.
     pub spans: Vec<Span<'a>>,
     /// The type role.
     pub role: TypeRole,
@@ -53,8 +45,20 @@ pub struct TextRun<'a> {
     pub rotation: f32,
     /// The colour of the link spans; `None` takes the link look's.
     pub link_color: Option<Color32>,
-    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen.
+    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen. The
+    /// factor of the run's look multiplies with it.
     pub size_scale: f32,
+    /// The look's own factor on the role's size ([`look`](Self::look)).
+    pub(super) look_scale: f32,
+    /// The weight the look sets the run in, but for the spans that are semibold themselves.
+    pub(super) weight: Option<TextWeight>,
+    /// The letter case the look sets; `None` takes the role's.
+    pub(super) case: Option<LetterCase>,
+    /// The family every span is set in, in place of the role's face; `None` takes the role's.
+    pub font: Option<FontRef>,
+    /// The height of a line as a multiple of its font's row height, which counts as no taller than the role's line
+    /// height; `None` is one row.
+    pub line_spacing: Option<f32>,
 }
 
 impl<'a> TextRun<'a> {
@@ -75,6 +79,11 @@ impl<'a> TextRun<'a> {
             rotation: 0.0,
             link_color: None,
             size_scale: 1.0,
+            look_scale: 1.0,
+            weight: None,
+            case: None,
+            font: None,
+            line_spacing: None,
         }
     }
 
@@ -93,14 +102,66 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets the type role.
+    #[inline]
     pub fn role(mut self, role: TypeRole) -> Self {
         self.role = role;
-        if role.letter_case() == LetterCase::Upper {
-            for span in &mut self.spans {
-                span.text = Cow::Owned(craft_i18n::to_display_upper(&span.text));
-            }
-        }
         self
+    }
+
+    /// Sets everything a style says about a text but its colour, which depends on the state (`cx.resolve(&look.color)`):
+    /// role, letter case, weight, size, strike, alignment, family and line spacing. The look's factor on the size
+    /// multiplies with the run's own ([`size_scale`](Self::size_scale)), whichever is set first. An alignment, a family
+    /// and a line spacing the look leaves unset stay the run's.
+    #[inline]
+    pub fn look(mut self, look: &crate::style::TextLook) -> Self {
+        // design: allow[style/text-role](the one place a run takes a look apart)
+        self.role = look.role;
+        self.look_scale = look.factor();
+        self.weight = look.weight;
+        self.align = look.align.unwrap_or(self.align);
+        self.line_spacing = look.line_spacing.or(self.line_spacing);
+        if let Some(font) = &look.font {
+            self.font = Some(font.clone());
+        }
+        if look.strike {
+            self.strike();
+        }
+        self.case = look.case;
+        self
+    }
+
+    // Apart from `look`, which every text passes through and few strike.
+    #[cold]
+    fn strike(&mut self) {
+        for span in &mut self.spans {
+            span.strikethrough = true;
+        }
+    }
+
+    /// Whether the run shows in capitals: its look says so, or its role where the look names no case.
+    fn in_capitals(&self) -> bool {
+        self.case.unwrap_or(self.role.letter_case()) == LetterCase::Upper
+    }
+
+    /// This run with its capitals written out, by the rules of the interface's language.
+    // Apart from the layout, which every text passes through and few in capitals.
+    #[cold]
+    fn capitalized(&self, folder: Folder) -> TextRun<'a> {
+        let mut run = self.clone();
+        for span in &mut run.spans {
+            span.text = Cow::Owned(folder.to_upper(&span.text));
+        }
+        run.case = Some(LetterCase::AsWritten);
+        run
+    }
+
+    /// This run without the capitals its look sets: a text the user selects and copies is its letters. The capitals of its
+    /// role stay.
+    pub(crate) fn as_written(&self) -> Cow<'_, TextRun<'a>> {
+        match self.case {
+            Some(LetterCase::Upper) => Cow::Owned(TextRun { case: None, ..self.clone() }),
+            _ => Cow::Borrowed(self),
+        }
     }
 
     /// Sets the colour of the run's link spans.
@@ -110,6 +171,7 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets the colour.
+    #[inline]
     pub fn color(mut self, color: StyleColor) -> Self {
         self.color = Some(color);
         self
@@ -124,12 +186,14 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets how the run fits its room.
+    #[inline]
     pub fn wrap(mut self, wrap: Wrap) -> Self {
         self.wrap = wrap;
         self
     }
 
     /// Sets where the lines sit within the run's width, and where `Draw::text` places the run in its rect.
+    #[inline]
     pub fn align(mut self, align: HAlign) -> Self {
         self.align = align;
         self
@@ -142,20 +206,47 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets the run at `scale` times its role's size: a zoomed view's text that keeps a readable size on screen
-    /// draws at the zoom's inverse within its bounds.
+    /// draws at the zoom's inverse within its bounds. It multiplies with the factor of the run's look
+    /// ([`look`](Self::look)), whichever is set first; a second `size_scale` replaces the first.
     pub fn size_scale(mut self, scale: f32) -> Self {
         self.size_scale = scale;
         self
     }
 
+    /// The factor on the role's size the run is laid out at: its own and its look's.
+    pub(super) fn scale(&self) -> f32 {
+        self.size_scale * self.look_scale
+    }
+
+    /// Sets every span, strong and monospace ones too, in the family `font` in place of the role's face, at the size it
+    /// has without it: a component measures an edited text whose family is the caller's own
+    /// ([`TextOptions::font`](super::TextOptions::font)). Its lines are no higher than the line height of the role that
+    /// gives the size, at the run's scale. A family egui has no face for falls back to the role's face, as the text part
+    /// does.
+    pub fn font(mut self, font: FontRef) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    /// Sets the lines `spacing` times as tall as their font's row height, in whole points: a component measures an edited
+    /// text whose line spacing is the caller's own ([`TextOptions::line_spacing`](super::TextOptions::line_spacing)). A
+    /// row taller than the role's line height counts as that high. A spacing that is not finite or not above zero sets
+    /// none.
+    pub fn line_spacing(mut self, spacing: f32) -> Self {
+        self.line_spacing = Some(spacing);
+        self
+    }
+
     /// Cuts the run with an ellipsis at the end.
+    #[inline]
     pub fn elide(self) -> Self {
         self.wrap(Wrap::Elide)
     }
 
-    /// The text of every span, joined.
+    /// The text of every span, joined: in capitals where the run shows in capitals, by the rules most languages share.
+    /// [`text_shown`](Self::text_shown) follows the interface's language.
     pub fn full_text(&self) -> String {
-        self.spans.iter().map(|s| s.text.as_ref()).collect()
+        self.joined(craft_i18n::to_display_upper)
     }
 
     /// The words of the run, each a run of its own in the style of the spans it is in. A no-break space ends no word.
@@ -175,12 +266,29 @@ impl<'a> TextRun<'a> {
             rotation: self.rotation,
             link_color: self.link_color,
             size_scale: self.size_scale,
+            look_scale: self.look_scale,
+            weight: self.weight,
+            case: self.case,
+            font: self.font.clone(),
+            line_spacing: self.line_spacing,
         };
         words.into_iter().map(word).collect()
     }
 
-    /// Borrows the common single-span case; only a multi-span run needs joining.
+    /// The text of every span, joined, in the capitals a layout shows it in where the interface's language is `folder`'s.
+    #[doc(hidden)]
+    pub fn text_shown(&self, folder: Folder) -> String {
+        self.joined(|text| folder.to_upper(text))
+    }
+
+    fn joined(&self, upper: impl FnOnce(&str) -> String) -> String {
+        let text: String = self.spans.iter().map(|s| s.text.as_ref()).collect();
+        if self.in_capitals() { upper(&text) } else { text }
+    }
+
+    /// The text of a run that is not in capitals. Borrows the common single-span case; only a multi-span run needs joining.
     fn full_text_cow(&self) -> Cow<'_, str> {
+        debug_assert!(!self.in_capitals(), "a layout writes the capitals out first");
         match self.spans.as_slice() {
             [span] => Cow::Borrowed(&span.text),
             _ => Cow::Owned(self.full_text()),
@@ -204,6 +312,7 @@ impl Span<'_> {
             strong: self.strong,
             link: self.link,
             flag: self.flag,
+            apart: self.apart,
         }
     }
 }
@@ -483,13 +592,14 @@ pub(crate) struct TextEnv<'a> {
     pub fonts: StackFacts,
 }
 
-/// The baseline of a control's line of `role` whose centre line lies at `centre`: where a one-line text of `role` in
-/// its own face sits with its row centred on the centre line, as `Draw::text` centres a line in a taller rect. Every
-/// text in the line sits on it, whatever its face or size: a select's face, a field's mono digits and the smaller unit
-/// after them. A text part set at a size of the caller's own is the one text that centres its own row on its part
-/// instead, since a row taller than the role's would carry the part's text out of it (`TextOptions::size`).
-pub(crate) fn line_baseline(ctx: &Context, env: &TextEnv<'_>, role: TypeRole, centre: f32) -> f32 {
-    let line = TextRun::new("x").role(role).layout(ctx, env, f32::INFINITY);
+/// The baseline of a control's line of `role` at `scale` times its size whose centre line lies at `centre`: where a
+/// one-line text of `role` in its own face sits with its row centred on the centre line, as `Draw::text` centres a line
+/// in a taller rect. Every text in the line sits on it, whatever its face or size: a select's face, a field's mono
+/// digits and the smaller unit after them. A text part set at a size of the caller's own is the one text that centres
+/// its own row on its part instead, since a row taller than the role's would carry the part's text out of it
+/// (`TextOptions::size`).
+pub(crate) fn line_baseline(ctx: &Context, env: &TextEnv<'_>, role: TypeRole, scale: f32, centre: f32) -> f32 {
+    let line = TextRun::new("x").role(role).size_scale(scale).layout(ctx, env, f32::INFINITY);
     centre - line.size().y / 2.0 + line.first_baseline
 }
 
@@ -497,6 +607,7 @@ pub(crate) fn line_baseline(ctx: &Context, env: &TextEnv<'_>, role: TypeRole, ce
 #[derive(Clone)]
 struct LayoutKey {
     run: TextRun<'static>,
+    host: Option<u64>,
     tokens: u64,
     token_values: UiTokens,
     direction: Direction,
@@ -511,6 +622,8 @@ struct LayoutQuery<'a> {
     /// [`LayoutQuery::content_hash`], computed once when the query is built.
     hash: u64,
     run: &'a TextRun<'a>,
+    /// The generation of the host whose language a run in capitals follows; `None` for any other run and without a host.
+    host: Option<u64>,
     tokens: u64,
     token_values: &'a UiTokens,
     direction: Direction,
@@ -527,16 +640,14 @@ struct CachedText {
     key: LayoutKey,
     layout: Option<Arc<TextLayout>>,
     least: Option<f32>,
-    /// The pass that last read or wrote the entry.
+    /// The frame that last read or wrote the entry.
     used: u64,
     /// What the entry retains, as [`retained_bytes`] estimates it.
     bytes: usize,
 }
 
-/// Passes an entry stays without being read: egui's galley cache drops a galley unused for one pass; the memo keeps
-/// an entry longer, so text whose body replays its kept measurement for a few passes still finds its layout when the
-/// body runs again.
-const UNUSED_PASSES: u64 = 60;
+/// Frames an unused layout survives so a replayed body can still reuse it after egui evicts its galley.
+const UNUSED_FRAMES: u64 = 60;
 /// The most the memo retains in all, as [`retained_bytes`] estimates it: the per-entry caps in `put` bound one
 /// entry, this bounds many wide paragraphs at many widths.
 const BUDGET_BYTES: usize = 32 * 1024 * 1024;
@@ -545,20 +656,25 @@ const EVICT_TO_BYTES: usize = BUDGET_BYTES / 4 * 3;
 
 #[derive(Default)]
 struct TextMemo {
-    /// Keyed by [`LayoutQuery::content_hash`], which is a hash already.
+    /// Keyed by [`LayoutQuery::bucket`], which is a hash already.
     entries: FastMap<u64, Vec<CachedText>>,
     /// The sum of the entries' `bytes`.
     bytes: usize,
-    /// The current pass, as of the last access.
-    pass: u64,
+    /// The outermost frame of the last access, shared by all windows.
+    frame: u64,
+    /// Lower bound on the last use of every retained layout.
+    oldest: u64,
     generation: u64,
     font_revision: Option<FontCacheRevision>,
 }
 
 fn with_memo<R>(ctx: &Context, f: impl FnOnce(&mut TextMemo) -> R) -> R {
-    // Mark the viewport as using fonts so same-pass changes wait, just as a fresh layout would.
+    // A cache hit must defer same-pass font changes just like a fresh layout
     let font_revision = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
-    let pass = ctx.cumulative_pass_nr();
+
+    // Child pass numbers start at zero, but the cache spans all viewports
+    let frame = if frame::running(ctx).is_some() { frame::outermost_frames(ctx) } else { ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) };
+
     memory::with::<TextMemo, _>(ctx, |memo| {
         if memo.font_revision.as_ref() != Some(&font_revision) {
             memo.entries.clear();
@@ -566,10 +682,15 @@ fn with_memo<R>(ctx: &Context, f: impl FnOnce(&mut TextMemo) -> R) -> R {
             memo.generation = memo.generation.wrapping_add(1);
             memo.font_revision = Some(font_revision);
         }
-        if memo.pass != pass {
-            memo.pass = pass;
-            memo.retain(|entry| pass.saturating_sub(entry.used) < UNUSED_PASSES);
+
+        if memo.frame != frame {
+            memo.frame = frame;
+            memo.oldest = memo.oldest.min(frame);
+            if frame.saturating_sub(memo.oldest) >= UNUSED_FRAMES {
+                memo.retain(|entry| frame.saturating_sub(entry.used) < UNUSED_FRAMES);
+            }
         }
+
         f(memo)
     })
 }
@@ -577,7 +698,7 @@ fn with_memo<R>(ctx: &Context, f: impl FnOnce(&mut TextMemo) -> R) -> R {
 /// What a memo entry keeps alive: its key's text, and its galley's text, glyphs and mesh.
 fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
     use egui::epaint::Vertex;
-    use egui::epaint::text::{Glyph, LayoutSection};
+    use egui::epaint::text::Glyph;
     use std::mem::size_of;
     let text: usize = key.run.spans.iter().map(|span| size_of::<Span<'_>>() + span.text.len()).sum();
     let galley = layout.map_or(0, |layout| {
@@ -599,7 +720,7 @@ fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
 }
 
 impl LayoutQuery<'_> {
-    // Hash the text and the common discriminators. Equality checks the remaining fields and resolves collisions.
+    // Equality checks the remaining fields and resolves collisions
     fn content_hash(&self) -> u64 {
         #[cfg(all(feature = "testing", any(test, feature = "suite")))]
         self.hashes.set(self.hashes.get() + 1);
@@ -610,13 +731,24 @@ impl LayoutQuery<'_> {
         self.run.role.hash(&mut hash);
         self.tokens.hash(&mut hash);
         self.direction.hash(&mut hash);
-        self.width.hash(&mut hash);
         self.scale.hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Fold in the room separately: looking up both the natural width and a cut need only hash the text once.
+    fn bucket(&self) -> u64 {
+        if self.width == f32::INFINITY.to_bits() {
+            return self.hash;
+        }
+
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.hash, self.width).hash(&mut hash);
         hash.finish()
     }
 
     fn matches(&self, key: &LayoutKey) -> bool {
         key.run == *self.run
+            && key.host == self.host
             && key.tokens == self.tokens
             && key.token_values.same_source_tokens(self.token_values)
             && key.direction == self.direction
@@ -645,6 +777,7 @@ impl LayoutQuery<'_> {
                 strong: span.strong,
                 link: span.link,
                 flag: span.flag,
+                apart: span.apart,
             })
             .collect();
         LayoutKey {
@@ -658,7 +791,13 @@ impl LayoutQuery<'_> {
                 rotation: self.run.rotation,
                 link_color: self.run.link_color,
                 size_scale: self.run.size_scale,
+                look_scale: self.run.look_scale,
+                weight: self.run.weight,
+                case: self.run.case,
+                font: self.run.font.clone(),
+                line_spacing: self.run.line_spacing,
             },
+            host: self.host,
             tokens: self.tokens,
             token_values: self.token_values.clone(),
             direction: self.direction,
@@ -671,21 +810,22 @@ impl LayoutQuery<'_> {
 }
 
 impl TextMemo {
-    /// The entry for `key`, marked as used in this pass.
+    /// The entry for `key`, marked as used in this frame.
     fn get(&mut self, key: &LayoutQuery<'_>) -> Option<&CachedText> {
-        let pass = self.pass;
-        let entry = self.entries.get_mut(&key.hash)?.iter_mut().find(|entry| key.matches(&entry.key))?;
-        entry.used = pass;
+        let frame = self.frame;
+        let entry = self.entries.get_mut(&key.bucket())?.iter_mut().find(|entry| key.matches(&entry.key))?;
+        entry.used = frame;
         Some(entry)
     }
 
     fn put(&mut self, key: &LayoutQuery<'_>, layout: Option<Arc<TextLayout>>, least: Option<f32>) {
-        // Large document text should not pin galleys in a UI-label cache.
+        // Keep large document galleys out of the label cache
         if key.run.spans.len() > 1024 || key.run.spans.iter().fold(0usize, |len, span| len.saturating_add(span.text.len())) > 16 * 1024 {
             return;
         }
-        let hash = key.hash;
-        let pass = self.pass;
+
+        let hash = key.bucket();
+        let frame = self.frame;
         if let Some(entry) = self.entries.get_mut(&hash).and_then(|bucket| bucket.iter_mut().find(|entry| key.matches(&entry.key))) {
             if layout.is_some() {
                 entry.layout = layout;
@@ -693,19 +833,20 @@ impl TextMemo {
             if least.is_some() {
                 entry.least = least;
             }
-            entry.used = pass;
+            entry.used = frame;
             let bytes = retained_bytes(&entry.key, entry.layout.as_deref());
             self.bytes = self.bytes - entry.bytes + bytes;
             entry.bytes = bytes;
             return;
         }
+
         let key = key.owned();
         let bytes = retained_bytes(&key, layout.as_deref());
         if self.bytes + bytes > BUDGET_BYTES {
             self.evict_to(EVICT_TO_BYTES.saturating_sub(bytes));
         }
         self.bytes += bytes;
-        self.entries.entry(hash).or_default().push(CachedText { key, layout, least, used: pass, bytes });
+        self.entries.entry(hash).or_default().push(CachedText { key, layout, least, used: frame, bytes });
     }
 
     /// Drops the least recently used entries until the memo retains no more than `bytes`.
@@ -728,12 +869,19 @@ impl TextMemo {
 
     fn retain(&mut self, keep: impl Fn(&CachedText) -> bool) {
         let mut bytes = 0;
+        let mut oldest = self.frame;
+
         self.entries.retain(|_, bucket| {
             bucket.retain(|entry| keep(entry));
-            bytes += bucket.iter().map(|entry| entry.bytes).sum::<usize>();
+            for entry in bucket.iter() {
+                bytes += entry.bytes;
+                oldest = oldest.min(entry.used);
+            }
             !bucket.is_empty()
         });
+
         self.bytes = bytes;
+        self.oldest = oldest;
     }
 
     #[cfg(all(feature = "testing", any(test, feature = "suite")))]
@@ -743,17 +891,38 @@ impl TextMemo {
 }
 
 impl TextRun<'_> {
+    /// The run without the family egui has no face for in this pass and without the line spacing no text can take;
+    /// `None` when it has neither. The memo keys a run by the font it is laid out in: a family served later changes no
+    /// font revision, so an entry made while it was missing must not answer for it.
+    #[inline]
+    fn with_usable_type(&self, ctx: &Context) -> Option<Self> {
+        if self.font.is_none() && self.line_spacing.is_none() { None } else { self.with_usable_own_type(ctx) }
+    }
+
+    // Apart from `with_usable_type`, which every layout passes through and few runs have a type of their own.
+    #[cold]
+    fn with_usable_own_type(&self, ctx: &Context) -> Option<Self> {
+        let font = self.font.as_ref().filter(|font| egui_fonts::has_family(ctx, font));
+        let line_spacing = self.line_spacing.and_then(text_layout::usable_spacing);
+        if font.is_some() == self.font.is_some() && line_spacing.is_some() == self.line_spacing.is_some() {
+            return None;
+        }
+        Some(TextRun { font: font.cloned(), line_spacing, ..self.clone() })
+    }
+
     /// All inputs read by `job`, the cutting and row-alignment steps.
     fn layout_key<'a>(&'a self, ctx: &Context, env: &'a TextEnv<'_>, max_width: f32) -> LayoutQuery<'a> {
         let mut query = LayoutQuery {
             hash: 0,
             run: self,
+            host: if self.in_capitals() { Env::host_of(ctx).map(|host| host.generation()) } else { None },
             tokens: env.tokens.key(),
             token_values: env.tokens,
             direction: env.direction,
             ink: env.ink,
             fonts: env.fonts,
-            // A `Line` run lays out at infinite width whatever the room (`job`), so every room shares one entry.
+
+            // A single line ignores the offered width
             width: if self.wrap == Wrap::Line { f32::INFINITY } else { max_width }.to_bits(),
             scale: ctx.pixels_per_point().to_bits(),
             #[cfg(all(feature = "testing", any(test, feature = "suite")))]
@@ -767,12 +936,37 @@ impl TextRun<'_> {
     /// paragraph direction comes from the run and the caller's env, so measure and paint agree. `max_width` is the room; a
     /// `Line` run ignores it.
     pub(crate) fn layout(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
-        let key = self.layout_key(ctx, env, max_width);
-        let (cached, generation) = with_memo(ctx, |memo| (memo.get(&key).and_then(|entry| entry.layout.clone()), memo.generation));
+        if let Some(run) = self.with_usable_type(ctx) {
+            return run.layout(ctx, env, max_width);
+        }
+
+        let mut key = self.layout_key(ctx, env, max_width);
+        let (cached, generation) = with_memo(ctx, |memo| {
+            // Fitting widths share the natural layout used by the least-width measurement
+            if self.wrap.cuts() && max_width.is_finite() {
+                key.width = f32::INFINITY.to_bits();
+                let room = max_width + measure_tolerance(f32::from_bits(key.scale));
+                if let Some(layout) = memo.get(&key).and_then(|entry| entry.layout.as_ref())
+                    && !layout.elided
+                    && layout.size().x <= room
+                {
+                    return (Some(layout.clone()), memo.generation);
+                }
+
+                key.width = max_width.to_bits();
+            }
+            (memo.get(&key).and_then(|entry| entry.layout.clone()), memo.generation)
+        });
         if let Some(layout) = cached {
             return (*layout).clone();
         }
-        let layout = self.layout_uncached(ctx, env, max_width);
+
+        let (layout, whole) = self.layout_uncached(ctx, env, max_width);
+
+        // A one-line label can lose a paragraph even at infinite width
+        if whole && !layout.elided {
+            key.width = f32::INFINITY.to_bits();
+        }
         with_memo(ctx, |memo| {
             if memo.generation == generation {
                 memo.put(&key, Some(Arc::new(layout.clone())), None);
@@ -781,47 +975,71 @@ impl TextRun<'_> {
         layout
     }
 
-    /// Builds a layout without consulting or writing the framework memo.
-    fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+    /// Builds a layout and reports whether an eliding label used its unbounded layout.
+    fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> (TextLayout, bool) {
+        if self.in_capitals() {
+            let (mut layout, whole) = self.capitalized(Env::folder_of(ctx)).layout_uncached(ctx, env, max_width);
+
+            // Preserve the original text for assistive technology when only the look sets capitals
+            if self.role.letter_case() != LetterCase::Upper {
+                layout.full = Some(self.spans.iter().map(|span| span.text.as_ref()).collect::<String>().into());
+            }
+            return (layout, whole);
+        }
+
         let order = self.reading_order(env);
-        // Only a custom cut needs the joined text: other jobs already own the full text.
+
+        // Other jobs already own the full text
         let full = self.wrap.cuts().then(|| self.full_text_cow());
-        // Every cut goes through the one cut that `least` measures, so a run shown at its least keeps its
-        // readable characters.
-        let (galley, flags) = match &full {
+
+        // Use the same cut as the least-width measurement
+        let ((galley, flags), whole) = match &full {
             Some(full) => self.layout_cut(ctx, env, &order, full, max_width),
             None => {
-                let (mut job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
+                let (mut job, flags) = self.job(ctx, env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
                 let mut galley = text_layout::layout_paragraphs(ctx, job.clone(), &order);
                 if let Wrap::Clamp(_) = self.wrap
                     && let Some(row) = word_cut_row(&galley)
                 {
-                    // A word wider than the room ends its row with the ellipsis instead of going on to the next row.
+                    // End an oversized word with an ellipsis on its first row
                     job.wrap.max_rows = row + 1;
                     galley = text_layout::layout_paragraphs(ctx, job.clone(), &order);
                 }
                 if matches!(self.wrap, Wrap::Wrap | Wrap::Clamp(_)) && galley.size().x > max_width {
-                    // A single unbroken word can be wider than the room even after word wrapping.
+                    // A single unbroken word can exceed the room even after wrapping
                     job.wrap.break_anywhere = true;
                     galley = text_layout::layout_paragraphs(ctx, job, &order);
                 }
-                (galley, flags)
+                ((galley, flags), false)
             }
         };
+
         let changed = full.as_ref().is_some_and(|full| galley.job.text != *full);
         let elided = galley.elided || changed;
         let original = full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref()));
         let mut layout = TextLayout::from_job(aligned_rows(galley, self.align, self.is_rtl(env), ctx.pixels_per_point()), elided, original);
         layout.starts_right = starts_right(self.align, self.is_rtl(env));
-        // A cut shows one row, whose direction is its job's.
+
+        // A cut shows one row in the direction of its job
         layout.order = Some(order).filter(|order| !self.wrap.cuts() && matches!(order, ReadingOrder::Each(_)));
         layout.rotation = self.rotation;
         layout.flags = flags;
-        layout
+        (layout, whole)
+    }
+
+    /// The run's width on one line in the scope of `cx`: a host keeps the room for a text another component draws.
+    pub fn width_in(&self, cx: &crate::style::StyleCx<'_>) -> f32 {
+        let fonts = crate::fonts::stack_facts(cx.frame_ctx());
+        let env = TextEnv { tokens: cx.tokens, direction: cx.direction, ink: Color32::PLACEHOLDER, fonts };
+        self.layout(cx.frame_ctx(), &env, f32::INFINITY).size().x
     }
 
     /// The whole layout and the width at its readable least, sharing the cached unbounded layout.
     pub(crate) fn least(&self, ctx: &Context, env: &TextEnv<'_>) -> LeastLayout {
+        if let Some(run) = self.with_usable_type(ctx) {
+            return run.least(ctx, env);
+        }
+
         let key = self.layout_key(ctx, env, f32::INFINITY);
         let (cached_layout, cached_least, generation) = with_memo(ctx, |memo| {
             let cached = memo.get(&key).map(|entry| (entry.layout.clone(), entry.least));
@@ -829,7 +1047,7 @@ impl TextRun<'_> {
             (layout, least, memo.generation)
         });
         let missing_layout = cached_layout.is_none();
-        let whole = cached_layout.map_or_else(|| self.layout_uncached(ctx, env, f32::INFINITY), |layout| (*layout).clone());
+        let whole = cached_layout.map_or_else(|| self.layout_uncached(ctx, env, f32::INFINITY).0, |layout| (*layout).clone());
         let width = cached_least.unwrap_or_else(|| self.compute_least_width(ctx, env, whole.size().x));
         if missing_layout || cached_least.is_none() {
             with_memo(ctx, |memo| {
@@ -843,6 +1061,9 @@ impl TextRun<'_> {
 
     /// The width of the run at its readable least, using the whole layout already found by `least`.
     fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>, whole: f32) -> f32 {
+        if self.in_capitals() {
+            return self.capitalized(Env::folder_of(ctx)).compute_least_width(ctx, env, whole);
+        }
         let full = self.full_text_cow();
         let kept = without_last_breaks(&full, 0..full.len());
         let ends = shown_ends(&full, kept.clone());
@@ -883,6 +1104,7 @@ impl TextRun<'_> {
 
     fn job<'s>(
         &self,
+        ctx: &Context,
         env: &TextEnv<'_>,
         parts: impl Iterator<Item = (&'s Span<'s>, &'s str, bool)>,
         max_width: f32,
@@ -894,6 +1116,7 @@ impl TextRun<'_> {
         let mut flags = Vec::new();
         let mut char_at = 0;
         let track_flags = self.spans.iter().any(|span| span.flag.is_some());
+        let mut after_apart = false;
         for (span, text_part, flag_text) in parts {
             let color = if span.muted {
                 to_color(text.muted)
@@ -905,8 +1128,18 @@ impl TextRun<'_> {
                 base
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
-            let mut format = span_format(env.tokens, env.fonts, self.role, span, color, background);
-            format.font_id.size *= self.size_scale;
+            let mut format = span_format(env.tokens, env.fonts, (self.role, self.weight), span, color, background);
+            format.font_id.size *= self.scale();
+            if let Some(font) = &self.font {
+                // The optical size is the role face's; another family draws at its default, as in a text part.
+                format.font_id.family = font.family();
+                format.coords = Default::default();
+            }
+            if self.font.is_some() || self.line_spacing.is_some() {
+                let sized = if span.mono && !span.role_size { env.tokens.typography.mono } else { env.tokens.typography.get(self.role) };
+                let role_line = sized.line_height * self.scale();
+                format.line_height = ctx.fonts_mut(|fonts| text_layout::spaced_line(fonts, &format.font_id, role_line, self.line_spacing));
+            }
             if span.underline {
                 format.underline = egui::Stroke::new(env.tokens.stroke.thin, color);
             }
@@ -920,7 +1153,16 @@ impl TextRun<'_> {
             {
                 flags.push((char_at..char_end, tone));
             }
-            job.append(text_part, 0.0, format);
+            if (span.apart || after_apart) && !text_part.is_empty() {
+                // `append` would join it to a section of the same format, and egui kerns the letters of a section.
+                let start = ByteIndex(job.text.len());
+                job.text.push_str(text_part);
+                let byte_range = start..ByteIndex(job.text.len());
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range, format });
+            } else {
+                job.append(text_part, 0.0, format);
+            }
+            after_apart = span.apart || (after_apart && text_part.is_empty());
             char_at = char_end;
         }
         (job, flags)
@@ -929,19 +1171,20 @@ impl TextRun<'_> {
     /// The run on one row, cut where its wrap says with one ellipsis. A whole run fits within `max_width` plus the
     /// measuring tolerance. Start and middle cuts with a line break before trailing breaks cut even when the first
     /// row fits, since that row shows only the first paragraph. These cuts also use the measuring tolerance.
-    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> Cut {
+    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> (Cut, bool) {
         let width_with_tolerance = max_width + measure_tolerance(ctx.pixels_per_point());
         let cut_paragraphs =
             matches!(self.wrap, Wrap::ElideStart | Wrap::ElideMiddle) && full[without_last_breaks(full, 0..full.len())].contains('\n');
         if !cut_paragraphs {
-            let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
+            let (job, flags) = self.job(ctx, env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
             let whole = text_layout::layout_paragraphs(ctx, job, order);
             if whole.size().x <= width_with_tolerance {
-                return (whole, flags);
+                return ((whole, flags), true);
             }
         }
+
         let max_width = if cut_paragraphs { width_with_tolerance } else { max_width };
-        Self::cut_to(&|pieces: &[Piece]| self.layout_pieces(ctx, env, order, full, pieces), full, self.wrap, max_width)
+        (Self::cut_to(&|pieces: &[Piece]| self.layout_pieces(ctx, env, order, full, pieces), full, self.wrap, max_width), false)
     }
 
     /// Lays out `pieces` of `full` in the direction `order` gives the paragraph the first kept piece starts in, which
@@ -949,7 +1192,7 @@ impl TextRun<'_> {
     fn layout_pieces(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, pieces: &[Piece]) -> Cut {
         // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
         let rtl_text = !self.is_rtl(env) && craft_i18n::base_direction(full) == Some(Direction::Rtl);
-        let (job, flags) = self.job_cut(env, full, pieces, rtl_text);
+        let (job, flags) = self.job_cut(ctx, env, full, pieces, rtl_text);
         let start = pieces.iter().find_map(|piece| match piece {
             Piece::Keep(range) => Some(range.start),
             Piece::Ellipsis => None,
@@ -994,7 +1237,7 @@ impl TextRun<'_> {
     /// The job of `pieces` of `full`: each kept range in the style of the spans it covers, each ellipsis in the style
     /// of the span the text resumes in (the last span at the end). With `rtl_text` each ellipsis is followed by a
     /// right-to-left mark, so it takes the text's direction instead of the paragraph's.
-    fn job_cut(&self, env: &TextEnv<'_>, full: &str, pieces: &[Piece], rtl_text: bool) -> (LayoutJob, Vec<(Range<usize>, Tone)>) {
+    fn job_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, pieces: &[Piece], rtl_text: bool) -> (LayoutJob, Vec<(Range<usize>, Tone)>) {
         let mut starts = Vec::with_capacity(self.spans.len());
         let mut at = 0;
         for span in &self.spans {
@@ -1024,7 +1267,7 @@ impl TextRun<'_> {
                 }
             }
         }
-        self.job(env, parts.iter().map(|(span, text, flag)| (*span, text.as_ref(), *flag)), f32::INFINITY)
+        self.job(ctx, env, parts.iter().map(|(span, text, flag)| (*span, text.as_ref(), *flag)), f32::INFINITY)
     }
 }
 
@@ -1342,7 +1585,7 @@ impl TextLayout {
         Self::from_job(galley, elided, full)
     }
 
-    /// The layout of `galley`; `full` is the full text when it differs from the galley's.
+    /// The layout of `galley`; `full` is the full text as it is written when it differs from the galley's.
     pub(super) fn from_job(galley: Arc<Galley>, elided: bool, full: Option<Arc<str>>) -> TextLayout {
         let first_baseline = galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
             Some(glyph) => placed.pos.y + glyph.pos.y,
@@ -1366,7 +1609,7 @@ impl TextLayout {
         TextLayout { galley, runs: Arc::default(), ..self }
     }
 
-    /// The full text, as the tooltip and accessible name of an elided run.
+    /// The full text without the capitals a look sets, those of a role stay: the tooltip and accessible name of an elided run.
     pub fn full(&self) -> &str {
         self.full.as_deref().unwrap_or(&self.galley.job.text)
     }
@@ -1506,7 +1749,7 @@ impl ReadingMeasure {
 pub(crate) mod memo_tests {
     use super::{
         Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Piece, ReadingOrder, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole,
-        UNUSED_PASSES, UiTokens, Wrap, cut_pieces, shown_ends, with_memo,
+        UNUSED_FRAMES, UiTokens, Wrap, cut_pieces, shown_ends, with_memo,
     };
     use crate::style::text_measure::line_width;
     use crate::testing::trial;
@@ -1530,6 +1773,53 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    /// A look for body text in no colour of its own.
+    fn body_look() -> crate::style::TextLook {
+        crate::style::TextLook::new(TypeRole::Body, craft_theme::Stateful::new(StyleColor(egui::Color32::PLACEHOLDER)))
+    }
+
+    #[trial]
+    fn a_runs_own_size_and_its_looks_multiply_in_either_order() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let plain = || TextRun::new("a line of text").role(TypeRole::Body);
+        let (mut larger, same) = (body_look(), body_look());
+        larger.scale = 1.5;
+        pass(&Context::default(), |ctx| {
+            let width = |run: TextRun<'_>| run.layout(ctx, &env, f32::INFINITY).size().x;
+            let (double, triple) = (width(plain().size_scale(2.0)), width(plain().size_scale(3.0)));
+            let before = width(plain().size_scale(2.0).look(&larger));
+            let after = width(plain().look(&larger).size_scale(2.0));
+            // As in a run without a look, the last factor of its own stands.
+            let last = width(plain().look(&same).size_scale(2.0).size_scale(3.0));
+            assert!(triple > double);
+            assert_eq!([before, after, last], [triple; 3]);
+        });
+    }
+
+    #[trial]
+    fn a_factor_no_text_can_be_set_at_counts_as_one() {
+        let sizes = tokens().typography;
+        let set = |look: &crate::style::TextLook| (look.line_height(&sizes), TextRun::new("a").look(look).scale(), look.set_in(look).scale);
+        for scale in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let mut look = body_look();
+            look.scale = scale;
+            assert_eq!(set(&look), set(&body_look()), "{scale}");
+        }
+    }
+
+    #[trial]
+    fn a_selection_takes_the_capitals_of_a_role_and_not_those_of_a_look() {
+        let texts = |run: TextRun<'_>| (run.full_text(), run.as_written().full_text());
+        let mut capitals = body_look();
+        capitals.case = Some(craft_theme::LetterCase::Upper);
+        assert_eq!(texts(TextRun::new("Straße").look(&capitals)), ("STRASSE".to_owned(), "Straße".to_owned()));
+        let caption = body_look().in_role(TypeRole::SectionCaption);
+        for run in [TextRun::new("Layers").role(TypeRole::SectionCaption), TextRun::new("Layers").look(&caption)] {
+            assert_eq!(texts(run), ("LAYERS".to_owned(), "LAYERS".to_owned()));
+        }
     }
 
     #[trial]
@@ -1865,20 +2155,22 @@ pub(crate) mod memo_tests {
     fn cached_layout_does_not_call_egui_layout_for_a_sentinel() {
         let tokens = tokens();
         let env = env(&tokens);
-        let ctx = Context::default();
-        let run = TextRun::new("cached layout");
-        let mut first = None;
-        pass(&ctx, |ctx| first = Some(run.layout(ctx, &env, 100.0).galley));
-        // Let egui evict its own galleys while our external memo retains the layout.
-        for _ in 0..2 {
-            pass(&ctx, |_| {});
+        for run in [TextRun::new("cached layout"), TextRun::new("title\nbody").elide()] {
+            let ctx = Context::default();
+            let mut first = None;
+            pass(&ctx, |ctx| first = Some(run.layout(ctx, &env, 100.0).galley));
+
+            // Let egui evict its galleys while the framework memo retains the layout
+            for _ in 0..2 {
+                pass(&ctx, |_| {});
+            }
+            pass(&ctx, |ctx| {
+                assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0);
+                let cached = run.layout(ctx, &env, 100.0);
+                assert!(first.as_ref().is_some_and(|first| Arc::ptr_eq(first, &cached.galley)));
+                assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0, "a memo hit must not call egui layout_job");
+            });
         }
-        pass(&ctx, |ctx| {
-            assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0);
-            let cached = run.layout(ctx, &env, 100.0);
-            assert!(first.as_ref().is_some_and(|first| Arc::ptr_eq(first, &cached.galley)));
-            assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0, "a memo hit must not call egui layout_job");
-        });
     }
 
     #[trial]
@@ -2075,23 +2367,91 @@ pub(crate) mod memo_tests {
     }
 
     #[trial]
+    fn resizing_an_eliding_label_reuses_only_a_whole_layout_that_fits() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        for wrap in [Wrap::Elide, Wrap::ElideStart, Wrap::ElideMiddle, Wrap::ElidePath] {
+            let run = TextRun::new("workspace/header/inspector").wrap(wrap);
+            pass(&ctx, |ctx| {
+                let initial = run.layout(ctx, &env, 500.0);
+                let full = initial.size().x;
+                let before = entries(ctx);
+
+                let pixel = ctx.pixels_per_point().recip();
+                assert!(Arc::ptr_eq(&initial.galley, &run.layout(ctx, &env, full + pixel).galley));
+                assert_eq!(entries(ctx), before, "fitting rooms share a single entry");
+
+                let narrow = run.layout(ctx, &env, full * 0.5);
+                assert!(narrow.elided && narrow.size().x < full);
+                assert_eq!(narrow.full(), initial.full());
+                assert!(!run.layout(ctx, &env, full).elided, "growing restores the full name");
+            });
+        }
+    }
+
+    #[trial]
+    fn a_root_pass_keeps_recent_child_labels_until_they_age_out() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let mut frames = crate::testing::Frames::new();
+        let child = egui::ViewportId::from_hash_of("inspector");
+        let labels: Vec<_> = (0..60).map(|item| TextRun::new(format!("Property {item}")).elide()).collect();
+        let mut first = Vec::new();
+
+        frames.idle(UNUSED_FRAMES as usize + 1, |_| {});
+        frames.frame_in_viewport(child, vec![], |ui| {
+            first.clear();
+            for run in &labels {
+                run.layout(ui.ctx(), &env, 300.0);
+
+                // egui can keep a galley alive after the framework drops its layout
+                let key = run.layout_key(ui.ctx(), &env, f32::INFINITY);
+                first.extend(with_memo(ui.ctx(), |memo| memo.get(&key).and_then(|entry| entry.layout.as_ref()).map(Arc::downgrade)));
+            }
+        });
+        assert_eq!(first.len(), labels.len(), "every fitting label has a cached layout");
+
+        frames.frame(vec![], |ui| {
+            TextRun::new("Workspace").layout(ui.ctx(), &env, 300.0);
+        });
+        frames.frame_in_viewport(child, vec![], |ui| {
+            for run in &labels {
+                run.layout(ui.ctx(), &env, 320.0);
+            }
+        });
+
+        let reused = first.iter().filter(|layout| layout.upgrade().is_some()).count();
+        assert_eq!(reused, labels.len(), "a root pass must not age out recent child labels");
+
+        frames.idle(UNUSED_FRAMES as usize + 1, |_| {});
+        frames.frame_in_viewport(child, vec![], |ui| {
+            TextRun::new("Other properties").layout(ui.ctx(), &env, 300.0);
+        });
+
+        assert!(first.iter().all(|layout| layout.upgrade().is_none()), "inactive labels must age out");
+    }
+
+    #[trial]
     fn a_used_label_stays_while_a_changing_label_churns() {
         let tokens = tokens();
         let env = env(&tokens);
         let ctx = Context::default();
         let label = TextRun::new("a static label");
         let mut first = None;
-        let passes = 3 * UNUSED_PASSES;
-        for at in 0..passes {
+        let frames = 3 * UNUSED_FRAMES;
+
+        for at in 0..frames {
             pass(&ctx, |ctx| {
                 let shown = label.layout(ctx, &env, 100.0).galley;
                 assert!(Arc::ptr_eq(first.get_or_insert_with(|| shown.clone()), &shown), "the static label hits in pass {at}");
                 let _ = TextRun::new(format!("frame {at}")).layout(ctx, &env, 100.0);
             });
         }
-        // Each pass leaves one entry for the changing label; only the passes still kept hold theirs.
+
+        // Only recent frames should keep their changing labels
         let kept = entries(&ctx);
-        assert!(kept > 1 && (kept as u64) <= UNUSED_PASSES + 1, "{kept} entries after {passes} passes");
+        assert!(kept > 1 && (kept as u64) <= UNUSED_FRAMES + 1, "{kept} entries after {frames} frames");
     }
 
     #[trial]

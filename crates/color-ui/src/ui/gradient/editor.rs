@@ -20,6 +20,7 @@ mod fields;
 pub(crate) mod stories;
 
 use bar::GradientBar;
+pub use bar::GradientBarStyle;
 pub use bar::StopDrop;
 pub use bar::marker_texts;
 use fields::{FIRST_FIELD, PickerSetup, Row, stop_color};

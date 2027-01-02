@@ -38,6 +38,7 @@ pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, reso
 pub use event::{DockEvent, FloatSpace, HidePanels};
 pub use group::{
     BehindRows, DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows,
+    TitleTabStyle,
 };
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
@@ -47,7 +48,7 @@ pub use panels::{close_requests, open_requests};
 pub use placed::{Placing, placed_rect, with_area_rules};
 pub use root::{DockRoot, DockRootOutput, DockRootStyle};
 pub use sources::{DividerKind, DockSource, SourceKind};
-pub use spec::{DockGrid, DockHeights, FlyoutHeight, PanelDocument, PanelSpec};
+pub use spec::{DockGrid, DockHeights, FlyoutHeight, PanelDocument, PanelSpec, RailRow};
 pub use splitter::{Splitter, SplitterRest, SplitterStyle};
 pub use targets::{CardInset, ColumnBeside, ColumnCards, ColumnsBeside, DockSizes, DockSpot, DockTargets, Ground, GroupDrag, ZoneRule};
 pub use words::DockWords;
@@ -62,8 +63,8 @@ mod flyout;
 pub(crate) mod iconic;
 
 pub use dock_column::{
-    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_scrolls, fit_widths,
-    group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
+    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_height_limits, column_scrolls,
+    fit_widths, group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
 #[doc(hidden)]
@@ -75,8 +76,8 @@ pub use iconic::{
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, MemoKey, MemoProps as _, Name, Outcome,
-    Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, MemoKey, MemoProps as _, Meta as _,
+    Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureTurn};
 use crate::runtime::commands::CommandRef;
@@ -153,6 +154,9 @@ pub struct PanelTitle {
     pub documents: Vec<PanelDocument>,
     /// The panel shows no tab while it is alone in its group ([`PanelSpec::hide_lone_tab`]).
     pub hide_lone_tab: bool,
+    /// A double click on the panel's tab minimizes or restores its group, where the group turns that on
+    /// ([`PanelSpec::tab_double_click_minimizes`]).
+    pub tab_double_click_minimizes: bool,
 }
 
 /// The tab titles of one group with their content key, taken once when they are made: a memoized view that holds them
@@ -203,6 +207,7 @@ impl PanelTitle {
             swatch: None,
             documents: Vec::new(),
             hide_lone_tab: false,
+            tab_double_click_minimizes: true,
         }
     }
 
@@ -229,6 +234,13 @@ impl PanelTitle {
     #[must_use]
     pub fn hide_lone_tab(mut self, hide: bool) -> Self {
         self.hide_lone_tab = hide;
+        self
+    }
+
+    /// Whether a double click on the panel's tab minimizes or restores its group.
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
         self
     }
 
@@ -281,16 +293,19 @@ pub struct PanelDrag {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitAreaStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the area lays its panes out in its whole rect")]
     metrics: Metrics,
     /// The ring around the handle that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The docking sizes: the dividers' gap, reach and key steps, and the groups' least extent and strip.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
-    /// The side of the fold button, as its disclosure face measures ([`Disclosure::side`]): a pair with a fold lays its
-    /// handle out this thick.
-    fold: f32,
+    /// The side of the fold button: a pair with a fold lays its handle out this thick. The arrow in it has the size of
+    /// its own style ([`DisclosureStyle`](crate::controls::disclosure::DisclosureStyle)), which this follows unless set.
+    pub fold: f32,
 }
 
 /// What a split area reports: the layout's edits.
@@ -377,6 +392,10 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     first_alone: bool,
     /// The area shows no divider ([`Self::without_dividers`]).
     bare: bool,
+    /// Whether the area's dividers hold the sizes ([`divider::Divider::held`]), as a locked layout asks
+    /// ([`DockConfig::lock_holds_sizes`]). A pair's fold button still works. Off by default.
+    #[prop]
+    hold_sizes: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -400,6 +419,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             asked: None,
             first_alone: false,
             bare: false,
+            hold_sizes: false,
         }
         .label(label)
     }
@@ -783,7 +803,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn style(cx: &StyleCx<'_>, _: SplitAreaStyleKey<P>) -> SplitAreaStyle {
         // PLAN: the face cannot be measured with `cx.face` in `parts`: a body's measuring run lays the frames out in
         // `content_env` without running `parts`, so the thickness comes from the face's own size rule.
-        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold: Disclosure::side(cx.control()) }
+        let button = cx.adjusted_style(Disclosure::style(cx, Disclosure::new(Bind::given(false)).style_key()));
+        let (padding, least) = (button.metrics.padding, button.metrics.min_size);
+        // The button is square, so the wider of its paddings counts both ways.
+        let around = (padding.start + padding.end).max(padding.top + padding.bottom);
+        let fold = (button.glyph.side + around).max(least.x).max(least.y);
+        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold }
     }
 
     fn sense(&self) -> Sense {
@@ -811,7 +836,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let (sizes, rtl, side) = (self.sizes_of(cx.style), cx.flow.is_rtl(), cx.style.fold);
         let frames = self.frames_of(cx.ui.ctx(), cx.id, layout, rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
-            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
+            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl).held(self.hold_sizes);
             let hint = self.source_hint.and_then(|source_hint| source_hint(&SourceKind::Divider(DividerKind::Split(handle.path.clone()))));
             let part = divider::declare(cx, rect, HANDLE, at as u64, &divider);
             if let Some(hint) = hint {
@@ -850,7 +875,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let mut edited = false;
         let mut dividers = Vec::with_capacity(frames.handles.len());
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
-            if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
+            // The press can arrive in the pass that starts to hold the sizes, over the divider the last pass declared.
+            if cx.part_double_pressed(HANDLE.at(at as u64)) && !self.hold_sizes {
                 self.reset = Some(handle.path.clone());
             }
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
@@ -858,7 +884,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             if folded && handle.path.is_empty() {
                 continue;
             }
-            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            let divider = divider_of(handle, *range, rect, &sizes, rtl).held(self.hold_sizes);
             dividers.push((at as u64, divider));
             let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
             if let Some(Drag::Start(_)) = dragged {
@@ -877,6 +903,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                     // only Release, at the button-up position even if the pointer has since moved away.
                     let press = cx.part(HANDLE.at(at as u64)).press;
                     if cx.gesture().is_some()
+                        && !self.hold_sizes
                         && let craft_behavior::PressPhase::Release { pos, .. } = press.phase
                         && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, divider.along(rect, rtl, pos) - divider.at)
                     {
@@ -943,7 +970,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, layout, rect, &sizes, rtl);
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
-            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            let divider = divider_of(handle, *range, rect, &sizes, rtl).held(self.hold_sizes);
             let node = divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
             // The node the area's divider source names (`SplitAreaOutput::dividers`) carries the host's whole key.
             if let Some(key) = self.source_key.and_then(|source_key| source_key(&SourceKind::Divider(DividerKind::Split(handle.path.clone())))) {

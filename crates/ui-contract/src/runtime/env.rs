@@ -37,6 +37,7 @@ use std::sync::Arc;
 pub(crate) type Held = Arc<dyn std::any::Any + Send + Sync>;
 
 mod app_values;
+pub(crate) mod changes;
 mod host_words;
 mod overrides;
 mod root;
@@ -294,6 +295,8 @@ pub struct Scoped {
     /// (`MemoKey::follows`): its content version. A body inside measures under it (`EnvFacts`), so a run of the view
     /// with other inputs measures afresh instead of taking a transcript its last inputs left.
     pub(crate) view_version: Option<u128>,
+    /// A scope around changes the options of components (`Overrides::change`).
+    pub(crate) has_changes: bool,
     /// Ambient control size; the root default is `Md`.
     pub size: ControlSize,
     /// How the icon-only buttons of the scope show their glyph; the root default and a layer's is `Control`.
@@ -633,6 +636,9 @@ pub struct ItemFacts {
     pub(crate) position: crate::runtime::access::SetPosition,
     /// The keys of the item's cells in display order, so a cell reports the position of its column.
     pub(crate) columns: Vec<craft_behavior::ColumnKey>,
+    /// The row rect in the cells' coordinates, and whether those coordinates run right to left.
+    #[doc(hidden)]
+    pub column_row: Option<(egui::Rect, bool)>,
     /// The collection's toggle columns, shown or not: a row's label never takes one of them.
     #[doc(hidden)]
     pub toggles: Vec<craft_behavior::ColumnKey>,
@@ -1111,9 +1117,11 @@ impl Env {
     /// The root env of a frame: the app's values with the pixels per point read back from egui.
     pub(crate) fn from_root(ctx: &Context, root: &RootEnv, host: Option<Arc<Host>>, pixels_per_point: f32) -> Env {
         let resolved = root.resolved(ctx);
-        // An id that is not a valid `AppId` names no theme pins, so it resolves as no app.
+
+        // Invalid app ids select no theme pins
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
-        let inputs = TokenInputs::of(root, resolved, app);
+        let mut inputs = TokenInputs::of(root, resolved, app);
+        inputs.own_icons.app = crate::style::Frozen::own_icons(ctx);
         let tokens = tokens_for(ctx, &inputs);
         let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
         motion.caret = system::caret_blink(ctx);
@@ -1125,17 +1133,21 @@ impl Env {
         let shell = Arc::new(windows::shell_of(ctx, viewport));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the focus of the input (`WindowHost::focused`), the safe rect, the layout and the caret blink
-        // are tracked inputs: a view that read them runs when they change.
+
+        // Track focus separately from the active window reported by the shell
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
         let focused = crate::runtime::egui::viewports::input_focused(ctx, viewport);
-        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe, focused));
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), focused));
+
+        // Inset controls use the full viewport even when the monitor clips it
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::SafeRect, (safe, ctx.viewport_rect()));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
+
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
-            .with_words(words.generation());
+            .with_words(words.generation(), host.as_deref());
         Env {
             scoped: Arc::new(Scoped {
                 inherited: Arc::new(Inherited {
@@ -1171,6 +1183,7 @@ impl Env {
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
                 panel: None,
+                has_changes: false,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
@@ -1356,7 +1369,7 @@ impl Env {
         scoped.scope_key = std::sync::OnceLock::new();
         scoped.key = EnvKey::new(scoped.tokens.key(), scoped.direction, scoped.scale, scoped.os, scoped.active, scoped.values.style_hash())
             .with_line(scoped.line_ratio)
-            .with_words(scoped.words.generation());
+            .with_words(scoped.words.generation(), scoped.host.as_deref());
         Env { scoped: Arc::new(scoped) }
     }
 
@@ -1401,10 +1414,14 @@ impl Env {
     }
 
     /// This env's container scope on top of `root`, the root env of the viewport the scope now runs in: the scale,
-    /// active state, window facts and OS are the viewport's, everything else stays.
+    /// active state, window facts and OS are the viewport's, everything else stays. A [`PopupRegion`] goes: it is a rect
+    /// of the opener's window, so in this one it would hold popups to a place that has nothing to do with it.
     pub(crate) fn rebase(&self, root: &Env) -> Env {
         self.derive(|s| {
             let inherited = s.inherited_mut();
+            if inherited.values.get::<PopupRegion>().0.is_some() {
+                inherited.values.set(PopupRegion(None));
+            }
             inherited.scale = root.scale;
             inherited.active = root.active;
             inherited.shell = root.shell.clone();
@@ -1416,8 +1433,17 @@ impl Env {
     pub(crate) fn install_for(ui: &Ui, env: Env) -> Installed {
         let viewport = pass::current_viewport(ui.ctx());
         let node = stack::node_id(ui);
-        let previous = PerViewport::<ViewportEnvs>::with(ui.ctx(), viewport, |envs| envs.entries.insert(node, env));
+        let previous = PerViewport::<ViewportEnvs>::with(ui.ctx(), viewport, |envs| {
+            envs.changing |= env.has_changes;
+            envs.entries.insert(node, env)
+        });
         Installed { viewport, node, previous }
+    }
+
+    /// Whether a scope of the running viewport has changed components (`Overrides::change`): until one has, no
+    /// component's changes are looked up.
+    pub(crate) fn changing(ctx: &Context) -> bool {
+        PerViewport::<ViewportEnvs>::with(ctx, pass::current_viewport(ctx), |envs| envs.changing)
     }
 
     /// Runs `body` in `ui` with `env` installed for it, and puts back what the install replaced, also when `body`
@@ -1452,7 +1478,10 @@ impl Env {
 
     /// Records `env` as the root env of `viewport`, which `Env::of` falls back to for a `Ui` with no entry above it.
     pub(crate) fn set_root(ctx: &Context, viewport: ViewportId, env: Env) {
-        PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root = Some(env));
+        PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| {
+            envs.changing |= env.has_changes;
+            envs.root = Some(env);
+        });
     }
 }
 
@@ -1486,6 +1515,8 @@ pub fn fallback_root_builds() -> u64 {
 pub(crate) struct ViewportEnvs {
     entries: FastMap<Id, Env>,
     root: Option<Env>,
+    /// A scope of the viewport has changed components (`Overrides::change`).
+    changing: bool,
     /// The default root built for a viewport with no `root`, kept until the viewport's next pass starts.
     fallback: Option<FallbackRoot>,
 }

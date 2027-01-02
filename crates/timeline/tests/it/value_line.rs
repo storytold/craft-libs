@@ -515,6 +515,21 @@ fn the_draw_tools_click_off_a_clips_line_adds_a_key_where_it_clicks() {
     }
 }
 
+/// The pencil's click on a clip's body adds its key also right after a click just above the clip: that one is no first
+/// click of a double click on the clip.
+#[trial]
+fn the_draw_tools_click_on_a_clip_right_after_one_above_it_adds_a_key() {
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    seen.borrow_mut().tool = TimelineTool::Draw;
+    fixture.settle();
+    let (x, top) = (place.at(4.0).x + 3.0, place.clip.top());
+    fixture.click_at(pos2(x, top - 1.5)).click_at(pos2(x, top + 1.5));
+    let seen = seen.borrow();
+    assert!(matches!(sets(&seen).as_slice(), [ValueLineEdit::AddKey { .. }]), "the click on the clip adds one key: {:?}", sets(&seen));
+    assert!(!seen.edits.iter().any(|edit| matches!(edit, TimelineEdit::OpenClip(_))), "and opens no clip: {:?}", seen.edits);
+}
+
 /// A double click on a clip's line under the pencil opens the clip, as one on its body does (LoopCraft's automation
 /// clip opens its editor): the first click adds its key, and the second adds none.
 #[trial]
@@ -1110,4 +1125,57 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
     assert_eq!(model.borrow().keys.len(), 4);
+}
+
+/// A slow drag smaller than slop moves a bend and a key by the drag, also from beside their middles, where a click does
+/// nothing, a slow one included; a slow click on the line beside them is the clip's and moves no level.
+#[trial]
+fn a_slow_press_drags_a_bend_and_a_key_and_clicks_the_line() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+    fixture.settle();
+    let place = Place::of(&fixture);
+    let bend = fixture.by_label(BEND_NAME).expect("the bend's handle").center();
+    let by = vec2(2.0, 2.0);
+    let mut still = Vec::new();
+    for (at, what) in [(bend, "bend"), (place.at(3.0), "key")] {
+        seen.borrow_mut().edits.clear();
+        fixture.advance(1.0).drag_at(at, by).settle();
+        assert!(line_events(&seen.borrow()).is_empty(), "{what}: a click changes nothing");
+        fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        let moved = match committed(&seen.borrow()) {
+            Some(ValueLineEdit::Bend { travel, .. }) => what == "bend" && travel != 0.0,
+            Some(ValueLineEdit::MoveKey { position, .. }) => what == "key" && position < LEVEL,
+            _ => false,
+        };
+        if !moved {
+            still.push((what, line_events(&seen.borrow())));
+        }
+    }
+    assert!(still.is_empty(), "a slow small drag moves both: {still:?}");
+    let slowly = |what: &str, off: egui::Vec2, by: egui::Vec2| {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+        fixture.settle();
+        let at = if what == "bend" { fixture.by_label(BEND_NAME).expect("the bend's handle").center() } else { Place::of(&fixture).at(3.0) };
+        seen.borrow_mut().edits.clear();
+        fixture.drag_slowly_at(at + off, by).settle();
+        assert_eq!(by == egui::Vec2::ZERO, line_events(&seen.borrow()).is_empty(), "{what}: only a drag edits: {:?}", line_events(&seen.borrow()));
+        match committed(&seen.borrow()) {
+            Some(ValueLineEdit::Bend { position, .. } | ValueLineEdit::MoveKey { position, .. }) => Some(position),
+            _ => None,
+        }
+    };
+    let (off, drift) = (vec2(0.0, 2.5), vec2(0.0, 1.0));
+    for what in ["bend", "key"] {
+        assert_eq!(slowly(what, off, egui::Vec2::ZERO), None, "{what}: a slow click changes nothing");
+        let (centred, beside) = (slowly(what, egui::Vec2::ZERO, drift).expect("a move"), slowly(what, off, drift).expect("a move"));
+        assert!((centred - beside).abs() < 1e-3, "{what}: it moves by the drift alone: {beside}, {centred} from its middle");
+    }
+    model.borrow_mut().bends.clear();
+    fixture.settle();
+    seen.borrow_mut().edits.clear();
+    fixture.drag_slowly_at(place.at(4.5), by).settle();
+    assert!(line_events(&seen.borrow()).is_empty(), "a slow click moves no level");
+    assert_eq!(model.borrow().selection, [ALPHA], "it selects the clip");
 }

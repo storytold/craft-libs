@@ -2,7 +2,6 @@
 //! Join, Split Into Grid.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::f64::consts::TAU;
 use std::ops::Range;
 
 use craft_geom::path::measured_arclen;
@@ -196,19 +195,55 @@ type Place = (usize, f64);
 /// The unit directions in which a path arrives at a place and leaves it.
 type Pass = [Vec2; 2];
 
-/// A place on the old path with its distance, directions, and leaving angle in radians.
-struct AngledPlace {
+/// A place on the old path with its distance and directions.
+struct KnownPlace {
     distance: f64,
     at: Place,
     pass: Pass,
-    angle: f64,
 }
 
-impl AngledPlace {
-    /// Records a place and its leaving angle for the directional lookup.
-    fn new(distance: f64, at: Place, pass: Pass) -> Self {
-        Self { distance, at, pass, angle: pass[1].y.atan2(pass[1].x) }
+/// The coordinates of both directions of a pass.
+fn pass_axes(pass: &Pass) -> [f64; 4] {
+    [pass[0].x, pass[0].y, pass[1].x, pass[1].y]
+}
+
+/// Places ordered so that those passed much like a given pass are found without a look at the others,
+/// also where many share the direction in which they are left or reached.
+struct Places {
+    /// Halved again and again along the coordinate of [`pass_axes`] that differs most.
+    list: Vec<KnownPlace>,
+    /// That coordinate and its value at the first place of the second half, at the index of that place
+    /// in `list`. No two halvings share an index.
+    splits: Vec<(usize, f64)>,
+}
+
+impl Places {
+    fn new(mut list: Vec<KnownPlace>) -> Self {
+        let mut splits = vec![(0, 0.0); list.len()];
+        halve(&mut list, &mut splits);
+        Self { list, splits }
     }
+}
+
+/// Orders `places` for [`Places`].
+fn halve(places: &mut [KnownPlace], splits: &mut [(usize, f64)]) {
+    if places.len() < 2 {
+        return;
+    }
+    let (mut least, mut most) = ([f64::INFINITY; 4], [f64::NEG_INFINITY; 4]);
+    for place in &*places {
+        for ((least, most), x) in least.iter_mut().zip(&mut most).zip(pass_axes(&place.pass)) {
+            (*least, *most) = (least.min(x), most.max(x));
+        }
+    }
+    let axis = (0..4).max_by(|&a, &b| (most[a] - least[a]).total_cmp(&(most[b] - least[b]))).unwrap_or(0);
+    let middle = places.len() / 2;
+    let value = |place: &KnownPlace| pass_axes(&place.pass)[axis];
+    let at = value(places.select_nth_unstable_by(middle, |a, b| value(a).total_cmp(&value(b))).1);
+    splits[middle] = (axis, at);
+    let ((before, after), (splits_before, splits_after)) = (places.split_at_mut(middle), splits.split_at_mut(middle));
+    halve(before, splits_before);
+    halve(after, splits_after);
 }
 
 /// The point of `c` nearest `p` as (distance, parameter), when both are finite.
@@ -267,23 +302,20 @@ fn pass_at(sp: &SubPath, (i, t): Place) -> Pass {
     }
 }
 
-/// The places of the closed `orig` within [`START_TIE`] of the least distance to `p`, sorted by
-/// leaving angle. Of places passed alike at the same distance, only the first along the path is kept.
-fn places_along(orig: &SubPath, p: Point) -> Vec<AngledPlace> {
+/// The places of the closed `orig` within [`START_TIE`] of the least distance to `p`. Of places passed
+/// alike at the same distance, only the first along the path is kept.
+fn places_along(orig: &SubPath, p: Point) -> Places {
     #[cfg(test)]
     tests::count_places();
     let hits: Vec<(f64, Place)> = (0..orig.anchors.len()).flat_map(|j| visits(orig.segment(j), p).map(move |(d, t)| (d, (j, t)))).collect();
     let least = hits.iter().map(|(d, _)| *d).fold(f64::INFINITY, f64::min);
     let mut seen = HashSet::new();
-    let mut places: Vec<_> = hits
+    let places = hits
         .into_iter()
         .filter(|(d, _)| *d <= least + START_TIE)
-        .map(|(d, at)| (d, at, pass_at(orig, at)))
-        .filter(|(d, _, pass)| seen.insert((d.to_bits(), pass_bits(pass))))
-        .map(|(d, at, pass)| AngledPlace::new(d, at, pass))
-        .collect();
-    places.sort_unstable_by(|a, b| a.angle.total_cmp(&b.angle));
-    places
+        .map(|(distance, at)| KnownPlace { distance, at, pass: pass_at(orig, at) })
+        .filter(|place| seen.insert((place.distance.to_bits(), pass_bits(&place.pass))));
+    Places::new(places.collect())
 }
 
 /// The most places on the old path that [`earliest_nearest`] keeps for the points it looked for, unless
@@ -295,53 +327,65 @@ const MAX_POINTS_PASSED: usize = 64;
 
 /// The bits of a pass, to look it up by.
 fn pass_bits(pass: &Pass) -> [u64; 4] {
-    [pass[0].x, pass[0].y, pass[1].x, pass[1].y].map(f64::to_bits)
+    pass_axes(pass).map(f64::to_bits)
 }
 
-/// Alignments within this difference count as equal.
+/// How far apart two passes are: the length of the differences between their unit directions together.
+/// For ways that cross at a small angle, that is about the angle, where the cosine hardly changes.
+fn pass_distance(a: &Pass, b: &Pass) -> f64 {
+    ((a[0] - b[0]).hypot2() + (a[1] - b[1]).hypot2()).sqrt()
+}
+
+/// Passes count as equally near another one when their [`pass_distance`]s to it differ by this at
+/// most. The rounding of directions stays far below it.
 const ALIKE: f64 = 1e-6;
 
-/// Finds the first place along the path among those within [`START_LEVEL`] of the closest
-/// distance and [`ALIKE`] of the best alignment, applying the alignment filter first.
-fn place_of(places: &[AngledPlace], pass: &Pass) -> Place {
-    let angle = pass[1].y.atan2(pass[1].x);
-    let split = places.partition_point(|p| p.angle < angle);
-    let mut unseen = split..split + places.len();
-    let around = |i: usize| {
-        let place = &places[i % places.len()];
-        (place, (place.angle - angle) + if i < places.len() { 0.0 } else { TAU })
-    };
-    let mut most = f64::NEG_INFINITY;
-    let mut matches = Vec::new();
-    while !unseen.is_empty() {
-        // The interval wraps at the end of the angle list. Take its nearer end each time.
-        let (next, forward) = around(unseen.start);
-        let (prev, clockwise) = around(unseen.end - 1);
-        let backward = TAU - clockwise;
-        let (p, difference) = if forward <= backward {
-            unseen.start += 1;
-            (next, forward)
-        } else {
-            unseen.end -= 1;
-            (prev, backward)
-        };
-        // The arriving directions can contribute at most one. Leave room for rounding of the
-        // unit vectors, angles, and dot products so the bound cannot discard an alignment tie.
-        if 1.0 + difference.cos() + 32.0 * f64::EPSILON < most - ALIKE {
-            break;
-        }
-        #[cfg(test)]
-        tests::count_matches(1);
-        let alignment = p.pass[0].dot(pass[0]) + p.pass[1].dot(pass[1]);
-        most = most.max(alignment);
-        if alignment >= most - ALIKE {
-            matches.push((p, alignment));
+/// Of the places passed most like `pass`, within [`ALIKE`], and then nearest, within [`START_LEVEL`],
+/// the first along the path.
+fn place_of(places: &Places, pass: &Pass) -> Place {
+    let mut matches = Matches { pass, least: f64::INFINITY, found: Vec::new() };
+    matches.look_in(&places.list, &places.splits);
+    let alike = || matches.found.iter().filter(|(_, apart)| *apart <= matches.least + ALIKE).map(|(p, _)| *p);
+    let least = alike().map(|p| p.distance).fold(f64::INFINITY, f64::min);
+    let first = |a: &&KnownPlace, b: &&KnownPlace| a.at.0.cmp(&b.at.0).then(a.at.1.total_cmp(&b.at.1));
+    alike().filter(|p| p.distance <= least + START_LEVEL).min_by(first).map_or((usize::MAX, f64::INFINITY), |p| p.at)
+}
+
+/// The search of [`place_of`].
+struct Matches<'a> {
+    pass: &'a Pass,
+    /// The least [`pass_distance`] found so far.
+    least: f64,
+    /// Places with that distance, and those that were within [`ALIKE`] of the least one when found.
+    found: Vec<(&'a KnownPlace, f64)>,
+}
+
+impl<'a> Matches<'a> {
+    /// Looks in a part of [`Places`], first in the half where `pass` lies. No place in the other half is
+    /// nearer than the split between them.
+    fn look_in(&mut self, places: &'a [KnownPlace], splits: &[(usize, f64)]) {
+        if let [place] = places {
+            #[cfg(test)]
+            tests::count_matches(1);
+            let apart = pass_distance(&place.pass, self.pass);
+            self.least = self.least.min(apart);
+            if apart <= self.least + ALIKE {
+                self.found.push((place, apart));
+            }
+        } else if !places.is_empty() {
+            let middle = places.len() / 2;
+            let (axis, at) = splits[middle];
+            let past = pass_axes(self.pass)[axis] - at;
+            let ((before, after), (splits_before, splits_after)) = (places.split_at(middle), splits.split_at(middle));
+            let (near, far) =
+                if past < 0.0 { ((before, splits_before), (after, splits_after)) } else { ((after, splits_after), (before, splits_before)) };
+            self.look_in(near.0, near.1);
+            // With room for the rounding of the lengths.
+            if past.abs() <= self.least + ALIKE + 8.0 * f64::EPSILON {
+                self.look_in(far.0, far.1);
+            }
         }
     }
-    let alike = || matches.iter().filter(|(_, alignment)| *alignment >= most - ALIKE).map(|(p, _)| *p);
-    let least = alike().map(|p| p.distance).fold(f64::INFINITY, f64::min);
-    let first = |a: &&AngledPlace, b: &&AngledPlace| a.at.0.cmp(&b.at.0).then(a.at.1.total_cmp(&b.at.1));
-    alike().filter(|p| p.distance <= least + START_LEVEL).min_by(first).map_or((usize::MAX, f64::INFINITY), |p| p.at)
 }
 
 /// Of the candidates (distance, point, value), the value of the nearest, with a finite distance: of
@@ -355,7 +399,7 @@ fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, pa
     let mut best: Option<Best<T>> = None;
     // Places along `orig` by the bits of the point, so many ties at one point search `orig` once,
     // and each point's match by the bits of the pass, so a path that repeats itself matches once.
-    let mut near: HashMap<[u64; 2], Vec<AngledPlace>> = HashMap::new();
+    let mut near: HashMap<[u64; 2], Places> = HashMap::new();
     let mut placed = HashMap::new();
     let mut kept = 0;
     let mut place = |p: Point, pass: &Pass| {
@@ -364,14 +408,14 @@ fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, pa
             if !near.contains_key(&at) {
                 let places = places_along(orig, p);
                 // Where thousands of ways run side by side, each point is near all of them.
-                if kept + places.len() > MAX_PLACES_KEPT {
+                if kept + places.list.len() > MAX_PLACES_KEPT {
                     near.clear();
                     kept = 0;
                 }
-                kept += places.len();
+                kept += places.list.len();
                 near.insert(at, places);
             }
-            place_of(near.get(&at).map_or(&[][..], Vec::as_slice), pass)
+            near.get(&at).map_or((usize::MAX, f64::INFINITY), |places| place_of(places, pass))
         })
     };
     for (d, p, x) in candidates {
@@ -449,7 +493,7 @@ fn start_near(mut sp: SubPath, start: Point, orig: &SubPath, split: bool, within
         ((i + 1) % n, None)
     } else if split {
         let mid = if sp.segment_is_line(i) {
-            Anchor::corner(at)
+            Anchor::corner(sp.segment_point(i, t))
         } else {
             let (l, r) = (c.subsegment(0.0..t), c.subsegment(t..1.0));
             sp.anchors[i].h_out = l.p1;
@@ -2285,11 +2329,11 @@ pub fn add_anchor_points(path: &PathData) -> PathData {
             }
         }
         for seg in 0..n {
-            let c = sp.segment(seg);
-            let (l, r) = (c.subsegment(0.0..0.5), c.subsegment(0.5..1.0));
             if sp.segment_is_line(seg) {
-                v[2 * seg + 1] = Anchor::corner(l.p3);
+                v[2 * seg + 1] = Anchor::corner(sp.segment_point(seg, 0.5));
             } else {
+                let c = sp.segment(seg);
+                let (l, r) = (c.subsegment(0.0..0.5), c.subsegment(0.5..1.0));
                 let at = (2 * seg + 2) % v.len();
                 v[2 * seg].h_out = l.p1;
                 v[at].h_in = r.p2;
@@ -2460,7 +2504,21 @@ fn end_point(sp: &SubPath, last: bool) -> Option<Point> {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::TAU;
+
     use super::*;
+
+    #[test]
+    fn bulk_anchor_midpoints_stay_on_level_lines() {
+        let mut rounded = false;
+        for y in [0.3, 1.2, 90.3] {
+            let sp = SubPath::polyline(&[Point::new(0.0, y), Point::new(100.0, y)], false);
+            rounded |= sp.segment(0).eval(0.5).y != y;
+            let out = add_anchor_points(&PathData::single(sp));
+            assert_eq!(out.subpaths[0].anchors[1], Anchor::corner(Point::new(50.0, y)));
+        }
+        assert!(rounded, "the cubic formula alone kept every height");
+    }
 
     thread_local! {
         static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2891,33 +2949,71 @@ mod tests {
         assert!((PETALS as usize..=4 * PETALS as usize).contains(&compared), "{compared} places compared");
     }
 
-    /// The angle search agrees with the path-order scan for repeated directions and near ties.
+    /// Visits that all leave a point in one direction and reach it from different ones are told apart
+    /// with a few comparisons each, and so are those that all reach it from one direction.
     #[test]
-    fn angle_lookup_matches_a_plain_scan() {
+    fn visits_that_share_a_direction_are_matched_with_a_few_comparisons_each() {
+        const VISITS: usize = 500;
+        let fan = |i: usize| Point::new(100.0, 10.0 + i as f64 / VISITS as f64);
+        let shared = Point::new(100.0, 0.0);
+        for leaves_alike in [true, false] {
+            let points: Vec<Point> =
+                (0..VISITS).flat_map(|i| if leaves_alike { [Point::ZERO, shared, fan(i)] } else { [Point::ZERO, fan(i), shared] }).collect();
+            let orig = SubPath::polyline(&points, true);
+            let mut sp = orig.clone();
+            sp.anchors.rotate_left(3);
+            MATCHES.set(0);
+            let got = start_nearest(sp, Point::ZERO, &orig);
+            assert_eq!([got.anchors[1].p, got.anchors[2].p], [points[1], points[2]]);
+            let compared = MATCHES.get();
+            assert!((VISITS..=8 * VISITS).contains(&compared), "{compared} places compared");
+        }
+    }
+
+    /// Two ways that cross at a very small angle are told apart.
+    #[test]
+    fn a_path_restarted_at_a_shallow_crossing_starts_on_its_first_pass() {
+        for rise in [0.05, 0.002] {
+            let points = [(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0), (100.0, 10.0), (-100.0, -rise), (0.0, 0.0), (100.0, rise), (100.0, -10.0)];
+            let orig = SubPath::polyline(&points.map(|(x, y)| Point::new(x, y)), true);
+            for turn in 0..points.len() {
+                let mut sp = orig.clone();
+                sp.anchors.rotate_left(turn);
+                let got = start_nearest(sp, Point::ZERO, &orig);
+                assert_eq!([got.anchors[0].p, got.anchors[1].p], [Point::ZERO, Point::new(100.0, 0.0)], "rise {rise}, turned by {turn}");
+            }
+        }
+    }
+
+    /// The search by halves agrees with the path-order scan for repeated directions and near ties.
+    #[test]
+    fn place_lookup_matches_a_plain_scan() {
         let mut seed = 0x18af_7e09_4f67_cd21;
         for n in 0..64 {
             let mut random = || rnd(&mut seed);
             let base = [random() * TAU / 2.0, if n % 2 == 0 { TAU / 2.0 } else { random() * TAU / 2.0 }];
-            let mut places: Vec<_> = (0..n)
+            let places: Vec<_> = (0..n)
                 .map(|i| {
-                    let pass = match i % 3 {
+                    let pass = match i % 4 {
                         0 => base.map(Vec2::from_angle),
                         1 => base.map(|a| Vec2::from_angle(a + random() * 0.002)),
+                        // As far apart as rounding makes them.
+                        2 => base.map(|a| Vec2::from_angle(a + random() * 1e-7)),
                         _ => [Vec2::from_angle(random() * TAU / 2.0), Vec2::from_angle(random() * TAU / 2.0)],
                     };
-                    AngledPlace::new((1.0 + random()) * 2.0 * START_LEVEL, (i, 0.5), pass)
+                    KnownPlace { distance: (1.0 + random()) * 2.0 * START_LEVEL, at: (i, 0.5), pass }
                 })
                 .collect();
             let queries = [base, base.map(|a| a + 0.001), base.map(|a| a + 0.01), [0.0, TAU / 2.0], [0.0, -TAU / 2.0]];
             let expected = queries.map(|query| {
-                let [before, after] = query.map(Vec2::from_angle);
-                let score = |p: &AngledPlace| p.pass[0].dot(before) + p.pass[1].dot(after);
-                let best = places.iter().map(score).fold(f64::NEG_INFINITY, f64::max);
-                let aligned = || places.iter().filter(|p| score(p) >= best - ALIKE);
+                let query = query.map(Vec2::from_angle);
+                let apart = |p: &KnownPlace| pass_distance(&p.pass, &query);
+                let best = places.iter().map(apart).fold(f64::INFINITY, f64::min);
+                let aligned = || places.iter().filter(|p| apart(p) <= best + ALIKE);
                 let nearest = aligned().map(|p| p.distance).fold(f64::INFINITY, f64::min);
                 aligned().find(|p| p.distance <= nearest + START_LEVEL).map_or((usize::MAX, f64::INFINITY), |p| p.at)
             });
-            places.sort_unstable_by(|a, b| a.angle.total_cmp(&b.angle));
+            let places = Places::new(places);
             for (query, expected) in queries.into_iter().zip(expected) {
                 assert_eq!(place_of(&places, &query.map(Vec2::from_angle)), expected, "{n} places at {query:?}");
             }

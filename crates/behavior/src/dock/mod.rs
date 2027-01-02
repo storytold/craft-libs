@@ -22,6 +22,7 @@ mod groups;
 mod inner;
 mod layout;
 mod limits;
+mod minimized;
 mod node;
 mod policy;
 mod split;

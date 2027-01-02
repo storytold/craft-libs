@@ -39,6 +39,9 @@ pub mod named;
 mod normalize;
 pub mod palette;
 pub mod pipeline;
+mod press_blues;
+#[cfg(test)]
+mod press_fixtures;
 pub mod press_generic;
 pub mod profile;
 pub mod proof;

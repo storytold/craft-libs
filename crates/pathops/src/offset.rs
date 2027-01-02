@@ -9,7 +9,7 @@ use linesweeper::topology::{ContourIdx, Contours};
 
 use crate::PathOpsError;
 use crate::addons::cleanup::{merge_duplicate_anchors, remove_collinear_anchors};
-use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_bez};
+use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_stroke_outline};
 use crate::scanline::crossings;
 
 mod stroked;
@@ -111,16 +111,19 @@ pub(crate) fn outline_stroke_or_refusal(path: &PathData, width: f64, cap: Cap, j
     try_stroke_region(&[stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit)])
 }
 
-/// The area covered by one stroke outline whose subpaths are closed, as one clean path.
-fn one_outline_region(outline: &BezPath) -> Result<PathData, PathOpsError> {
+/// The area covered by one stroke outline whose subpaths are closed, as one clean path. `drawn` are the
+/// outlines it is made from.
+fn one_outline_region<'a>(outline: &BezPath, drawn: impl IntoIterator<Item = &'a BezPath>) -> Result<PathData, PathOpsError> {
     if outline.elements().is_empty() {
         return Ok(PathData::default());
     }
-    normalize_bez(outline, FillRule::NonZero).map(|c| all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)))
+    normalize_stroke_outline(outline).map(|c| all_contours_to_path(&c, &Tidy::free_along(DEFAULT_PRECISION, drawn)))
 }
 
 /// The area covered by stroke outlines (each filled with the non-zero rule, open subpaths
 /// closed) as one clean path: overlaps removed and the stroker's pieces refitted.
+/// Where a stroke turns tightly, slivers of its outline are wound the other way than the rest. Those no
+/// wider than twice [`DEFAULT_PRECISION`] can count as covered where they cancel another part.
 /// Leaves out an outline that cannot be swept, and returns an empty path if the outlines together
 /// cannot be swept. [`try_stroke_region`] returns an error in both cases.
 pub fn stroke_region(outlines: &[BezPath]) -> PathData {
@@ -153,14 +156,16 @@ fn closed_outlines(outlines: &[BezPath]) -> Vec<BezPath> {
 /// [`region_of_outlines`] with the sweep run on the [`closed_outlines`] `parts` as they are.
 fn region_of_closed(parts: &[BezPath], refused: impl Fn(PathOpsError) -> Result<(), PathOpsError>) -> Result<PathData, PathOpsError> {
     if let [one] = parts {
-        return one_outline_region(one);
+        return one_outline_region(one, parts);
     }
     // Each outline is normalised on its own first: a hollow arrowhead may wind against the line
     // it overlaps, and the raw windings would cancel there under the non-zero rule.
     let mut all = BezPath::new();
+    let mut drawn = Vec::new();
     for p in parts {
-        match normalize_bez(p, FillRule::NonZero) {
+        match normalize_stroke_outline(p) {
             Ok(c) => {
+                drawn.push(p);
                 for ct in c.contours() {
                     all.extend(ct.path.iter());
                 }
@@ -168,7 +173,7 @@ fn region_of_closed(parts: &[BezPath], refused: impl Fn(PathOpsError) -> Result<
             Err(e) => refused(e)?,
         }
     }
-    one_outline_region(&all)
+    one_outline_region(&all, drawn)
 }
 
 /// [`stroke_region`] with the sweep run on `outlines` as they are, for comparison in tests.
@@ -292,10 +297,10 @@ fn offset_faces(parts: Vec<BezPath>, delta: f64, covered: impl Fn(kurbo::Point, 
         .map(|i| contours[i].outer == drop_outer && deep_point(&face(i)).is_some_and(|p| covered(p, d * (1.0 - 1e-4) - 1e-6)))
         .collect();
     if !spurious.contains(&true) {
-        return Ok(all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)));
+        return Ok(all_contours_to_path(&c, &arr.tidy.freed()));
     }
     let keep = (0..spurious.len()).filter(|&i| !has_marked_ancestor(&c, i, &spurious)).map(ContourIdx);
-    Ok(contours_to_path(&c, keep, &Tidy::free(DEFAULT_PRECISION)))
+    Ok(contours_to_path(&c, keep, &arr.tidy.freed()))
 }
 
 /// Object → Path → Offset Path. Positive `delta` grows the filled area, negative insets it.
@@ -842,6 +847,31 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_spurious_offset_face_keeps_the_cut_sides_upright() {
+        let plate = kurbo::Rect::new(0.17, 0.63, 70.91, 53.27);
+        let mut fill = plate.to_path(0.1);
+        fill.extend(kurbo::Circle::new((14.47, 12.83), 0.8).to_path(0.01).reverse_subpaths());
+        // The round lobe cuts the left side of the grown plate in two places.
+        fill.extend(kurbo::Circle::new((0.31, 24.38), 4.67).to_path(0.01));
+        let path = PathData::from_bezpath(&fill);
+        let d = 1.13;
+        let ring = stroke_bez(&path.to_bezpath(), 2.0 * d, Cap::Butt, Join::Round, 4.0);
+        let left = plate.x0 - d;
+        let side = |s| match s {
+            kurbo::PathSeg::Line(l) if (l.p0.x - left).abs() < 0.01 && (l.p1.x - left).abs() < 0.01 && (l.p1.y - l.p0.y).abs() > 1.0 => Some(l),
+            _ => None,
+        };
+        let x = ring.segments().filter_map(side).find(|l| l.p0.x == l.p1.x).unwrap().p0.x;
+        let unfiltered = offset_faces(vec![fill_bezpath(&path), ring, BezPath::new()], d, |_, _| false).unwrap();
+        let grown = try_offset_path(&path, d, Join::Round, 4.0).unwrap();
+        assert!(unfiltered.subpaths.len() > grown.subpaths.len(), "the offset must drop a face");
+
+        let sides: Vec<_> = grown.to_bezpath().segments().filter_map(side).collect();
+        assert!(sides.len() >= 2, "{sides:?}");
+        assert!(sides.iter().all(|l| l.p0.x == x && l.p1.x == x), "{sides:?}");
+    }
+
+    #[test]
     fn stroke_region_unites_outlines_whatever_their_winding() {
         // A bar, and a square ring wound the other way that the bar runs into.
         let bar = kurbo::Rect::new(0.0, 0.0, 20.0, 4.0).to_path(0.1);
@@ -882,6 +912,27 @@ mod tests {
                 assert_eq!(region.to_bezpath().bounding_box(), square.bounding_box(), "{error:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_refused_outline_does_not_move_an_edge_of_the_stroke_region() {
+        // The sweep levels the first edge at y = 0, nearer to the refused edge than to its own.
+        let mut good = BezPath::new();
+        good.move_to((0.0, 0.0));
+        good.line_to((10.0, 9e-7));
+        good.line_to((10.0, 4.0));
+        good.line_to((0.0, 4.0));
+        good.close_path();
+        let mut refused = kurbo::Rect::new(-1.0, -4.0, 11.0, -3e-7).to_path(0.1);
+        refused.move_to((20.0, 0.0));
+        refused.line_to((f64::NAN, 0.0));
+        refused.close_path();
+
+        let alone = stroke_region(std::slice::from_ref(&good));
+        assert!(!alone.is_empty());
+        let outlines = [good, refused];
+        assert_eq!(try_stroke_region(&outlines), Err(PathOpsError::NonFinite));
+        assert_eq!(stroke_region(&outlines), alone);
     }
 
     #[test]

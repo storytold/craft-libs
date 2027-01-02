@@ -148,6 +148,27 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
 }
 
+/// One Enter picks the option the keys put in the field and closes the list, whether the text before it was typed or not.
+#[trial]
+fn enter_on_an_option_the_keys_reached_closes_the_list() {
+    for typed in [false, true] {
+        let mut fixture = Fixture::story(&Story::new("combo_enter", combo));
+        fixture.settle().key(Key::Tab, Modifiers::NONE);
+        if typed {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("G").settle();
+            fixture.key(Key::ArrowDown, Modifiers::NONE);
+        } else {
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+            fixture.key(Key::ArrowUp, Modifiers::NONE);
+        }
+        fixture.settle();
+        let keyed = font(&mut fixture);
+        assert!(["Garamond", "Georgia"].contains(&keyed.as_str()) && list_open(&mut fixture), "typed {typed}: the keys reach an option: {keyed}");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((font(&mut fixture), list_open(&mut fixture)), (keyed, false), "typed {typed}: Enter picks it and closes the list");
+    }
+}
+
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its
 /// keys put in, when its edit target changes: the list closes and Enter commits nothing. Without an edit target the
 /// draft and its list stay.

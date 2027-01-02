@@ -38,10 +38,11 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FooterBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Draws the rule along the top edge.
-    rule: bool,
+    pub rule: bool,
 }
 
 /// A footer region's content: its body is the caller's closure, and each member is its own Tab stop, in display order.
@@ -278,8 +279,9 @@ impl FooterAction {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropActionStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop slot reports.
@@ -564,6 +566,10 @@ pub struct FooterButton {
     accented: bool,
     /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
     focus_without_enter: bool,
+    /// Enter and Escape count only when fresh and unmodified: a held or modified one is held back from the dialog. A
+    /// click on the button and Space on it as the focused control answer as before, and a focused control that takes
+    /// Enter keeps it.
+    plain_dismissal_keys: bool,
 }
 
 impl FooterButton {
@@ -612,6 +618,7 @@ impl FooterButton {
             start_place: None,
             accented: false,
             focus_without_enter: false,
+            plain_dismissal_keys: false,
         }
     }
 
@@ -639,6 +646,11 @@ impl FooterButton {
     #[must_use]
     pub(crate) const fn fixed_place(mut self, place: u8) -> Self {
         self.fixed_place = Some(place);
+        self
+    }
+
+    pub(crate) const fn plain_dismissal_keys(mut self, plain: bool) -> Self {
+        self.plain_dismissal_keys = plain;
         self
     }
 
@@ -886,15 +898,43 @@ fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, 
 /// Holds Enter with every combination of modifiers for the footer `owner` and drops it, so no button of the footer
 /// takes it, the focused one included: a chord matches its modifiers exactly, and a focused button takes Shift+Enter or
 /// Alt+Enter the key table leaves unbound, and Cmd+Enter (Ctrl+Enter off macOS) as a forced submit.
+///
+/// With `plain_dismissal_keys` it also holds and drops every modified Escape, and returns whether a fresh plain Enter
+/// (not a held, repeating one) arrived for the footer. The plain Enter is then held only when `leave_enter` is false:
+/// with `leave_enter` the focused control that takes Enter keeps it, and the result is `false`. A plain Enter that
+/// follows a Tab in the same input batch, or arrives while a focus request made between passes waits to move focus to another component, is not held
+/// either: the Tab or the request moves focus only after the batch is read, so that Enter is the control the focus
+/// lands on's (`keys::capture_unless_tabbed`). Without `plain_dismissal_keys` the plain Enter is held and dropped as the modified ones are, and the result is not used.
 // A capture lapses only when it is not renewed, so Enter stays held for one frame after the question closes, as the
 // footer's letter captures already are.
-fn hold_enter(ctx: &Context, owner: Id) {
+fn hold_enter(ctx: &Context, owner: Id, plain_dismissal_keys: bool, leave_enter: bool) -> bool {
+    let mut plain = false;
     for bits in 0..16_u8 {
         let mods = Mods { cmd: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, shift: bits & 8 != 0 };
         let enter = Chord::new(mods, Key::Enter);
-        keys::capture(ctx, owner, enter);
-        keys::take_claimed(ctx, owner, enter);
+        if bits == 0 && plain_dismissal_keys && leave_enter {
+            continue;
+        }
+        if bits == 0 && plain_dismissal_keys {
+            // Focus may move with a Tab earlier in the same input or a request waiting for this pass, so a plain Enter
+            // then is the focused control's.
+            keys::capture_unless_tabbed(ctx, owner, enter);
+        } else {
+            keys::capture(ctx, owner, enter);
+        }
+        if bits == 0 {
+            plain = keys::take_claimed_press(ctx, owner, enter);
+        } else {
+            keys::take_claimed(ctx, owner, enter);
+            // Plain Escape keeps its normal close reason and follows close_on_escape.
+            if plain_dismissal_keys {
+                let escape = Chord::new(mods, Key::Escape);
+                keys::capture(ctx, owner, escape);
+                keys::take_claimed(ctx, owner, escape);
+            }
+        }
     }
+    plain
 }
 
 /// The indexes of `roles` in display order: by role rank, and in the given order within a rank. A column puts
@@ -1013,6 +1053,7 @@ impl FooterBar {
     }
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
+        self = self.with_changes(ui);
         let content = std::mem::take(&mut self.content);
         let action_key = self.automation_key_ref().map(str::to_owned);
         let owner_key = self.owner_key.clone();
@@ -1096,6 +1137,7 @@ impl FooterBar {
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
                 let holds_enter = buttons.iter().any(|button| button.shown && button.focus_without_enter);
+                let plain_dismissal_keys = default_at.is_some_and(|at| buttons[at].plain_dismissal_keys);
                 let taken = enter_taken_by_focus(&ctx);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
@@ -1160,7 +1202,7 @@ impl FooterBar {
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
-                        widgets.push((at, widget));
+                        widgets.push((at, widget.with_changes(ui)));
                     }
                     if !column && !one_line && widgets.len() > 1 {
                         // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
@@ -1183,10 +1225,13 @@ impl FooterBar {
                             widgets = widgets.into_iter().map(|(at, widget)| (at, widget.room_for(room.clone()))).collect();
                         }
                     }
+                    let mut button_ids = Vec::with_capacity(widgets.len());
                     for (at, widget) in widgets {
                         let button = &buttons[at];
                         let live = button.live(armed_for);
-                        let clicked = crate::contract::clicked(&widget.show(ui));
+                        let response = widget.show(ui);
+                        button_ids.push(response.id);
+                        let clicked = crate::contract::clicked(&response);
                         if live && clicked {
                             shown.picked = Some(at);
                         }
@@ -1207,8 +1252,16 @@ impl FooterBar {
                             }
                         }
                     }
-                    if holds_enter && chorded && !measured && !ui.is_sizing_pass() {
-                        hold_enter(&ctx, owner);
+                    if (holds_enter || plain_dismissal_keys) && chorded && !measured && !ui.is_sizing_pass() {
+                        // A focused button of this footer takes Enter too, yet its answer is the footer's: only another
+                        // control that takes Enter keeps the key from the alert.
+                        let on_button =
+                            focus::focused_rec(&ctx).is_some_and(|rec| button_ids.contains(&rec.stop.id) || button_ids.contains(&rec.stop.root));
+                        let leave_enter = taken && !on_button;
+                        let pressed = hold_enter(&ctx, owner, plain_dismissal_keys, leave_enter);
+                        if plain_dismissal_keys && pressed && !leave_enter && shown.picked.is_none() && enter_reaches_footer(&ctx) {
+                            shown.picked = default_at;
+                        }
                     }
                 };
                 if let Some(leading) = leading.as_mut() {
@@ -1225,8 +1278,8 @@ impl FooterBar {
                     let probe = !matches!(end, EndGroup::Show { .. });
                     let room = ui.max_rect().width();
                     let mut width = |name: &str, proposal| {
-                        let mut line = Row::new().id(bar.id.with(name));
-                        line.measure_in(ui, proposal, |ui, _| drop(run_leading(ui, bar, end, &mut leading))).x
+                        let line = Row::new().id(bar.id.with(name));
+                        line.with_changes(ui).measure_in(ui, proposal, |ui, _| drop(run_leading(ui, bar, end, &mut leading))).x
                     };
                     let widths = match end {
                         EndGroup::Probe { .. } => {
@@ -1246,7 +1299,7 @@ impl FooterBar {
                 } else {
                     place(ui, &mut shown, None, false);
                 }
-                if enter && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
+                if enter && !plain_dismissal_keys && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
                     shown.picked = default_at.filter(|_| enter_reaches_footer(&ctx) && keys::take_submit(&ctx));
                 }
                 shown
@@ -1483,7 +1536,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, apart: Optio
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
             crate::runtime::layout_memory::emit_width(ui.ctx(), line_id, line.x);
             crate::runtime::layout_memory::emit_width(ui.ctx(), line_id.with("height"), line.y);
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
@@ -1501,9 +1554,9 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, apart: Optio
             // A group wrapped beside the leading controls onto three lines or more stands narrower than its members in a
             // row, a column down the bar's end; below the leading controls it takes fewer lines.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
             // The group beside the leading controls is at least as wide as its widest button.
-            let widest = Row::new().id(bar.id.with("footer.end_least")).wrap(true).measure_in(ui, Proposal::Min, |ui, _| body(ui)).x;
+            let widest = Row::new().id(bar.id.with("footer.end_least")).wrap(true).with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| body(ui)).x;
             let gap = ui.spacing().item_spacing.x;
             let no_room = apart.is_some_and(|leading| leading.leave_less_than(widest, gap, room.width()));
             Row::new().fill_width().align(align).wrap(true).show(ui, |ui, _| {

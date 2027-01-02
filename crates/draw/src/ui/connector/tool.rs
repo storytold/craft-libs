@@ -9,7 +9,8 @@ use craft_ui::primitives::Draw;
 use egui::Pos2;
 use kurbo::{Point, Rect};
 
-use super::overlay::{ConnectorLook, paint_route, paint_sites};
+use super::handles::ConnectorHandlesStyle;
+use super::overlay::{paint_route, paint_sites};
 use super::place::{Placed, anchor, end_at, glued};
 use super::words::ConnectorWords;
 use super::{ConnectionTarget, ConnectorDraft, ConnectorEnd, ConnectorEvent};
@@ -253,7 +254,7 @@ impl CanvasTool for ConnectorTool {
         // inv-figcraft: crates/ui-egui/src/canvas/overlays.rs:407-418 `attach_points`, :73-79 (the
         // drop target outlined).
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        let look = ConnectorLook::of(style);
+        let look = style.adjusted_style(ConnectorHandlesStyle::of(style)).look;
         if let Some((id, active)) = self.hover
             && let Some(t) = self.targets.iter().find(|t| t.id == id)
         {

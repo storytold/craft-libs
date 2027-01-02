@@ -392,6 +392,11 @@ fn deflate_round_trip_and_crc_check() {
     // A lying uncompressed size can't make us exceed the cap.
     let liar = ZipEntry { uncompressed_size: 10, ..e.clone() };
     assert!(matches!(read_entry(&z, &liar, 10), Err(ZipError::TooLarge(10))));
+    // An empty entry can have no data at all, and one that declares bytes cannot.
+    let empty = ZipEntry { crc32: 0, compressed_size: 0, uncompressed_size: 0, ..e.clone() };
+    assert_eq!(read_entry(&z, &empty, 0).unwrap(), b"");
+    let cut = ZipEntry { compressed_size: 0, ..e.clone() };
+    assert!(matches!(read_entry(&z, &cut, 1 << 20), Err(ZipError::Corrupt(_))));
     let bad = ZipEntry { crc32: 1, ..e };
     assert!(matches!(read_entry(&z, &bad, 1 << 20), Err(ZipError::CrcMismatch { .. })));
 }

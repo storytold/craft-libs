@@ -570,6 +570,7 @@ fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
 #[test]
 fn copied_files_without_a_display_are_unavailable() {
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        eprintln!("SKIPPED: this computer has a display");
         return;
     }
     let mut clipboard = SystemClipboard::new();
