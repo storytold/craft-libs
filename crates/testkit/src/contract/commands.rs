@@ -188,8 +188,7 @@ struct Ran {
 /// each one when the app gives no document. Each call gets a session of its own from [`App::open`], except that a call
 /// which changed the document runs again in the same one.
 pub fn check<A: App>(app: &A, part: Part) -> Report {
-    let commands: Vec<Command> = app.commands().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, c)| c).collect();
-    let mut report = Report::new(commands.iter().map(|c| c.id.clone()));
+    let (commands, mut report) = Report::on_part(app.commands(), part, |command| &command.id);
     let mut refusals: BTreeMap<String, Option<String>> = BTreeMap::new();
     let common = app.fixtures().into_iter().map(|fixture| (fixture, false));
     for (fixture, special) in common.chain(app.special().into_iter().map(|fixture| (fixture, true))) {

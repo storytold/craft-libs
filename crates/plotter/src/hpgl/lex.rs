@@ -7,7 +7,8 @@
 pub const ETX: u8 = 3;
 const ESC: u8 = 0x1b;
 
-/// The most digits of a number that count: longer ones are read as their first digits.
+/// The most digits of a number that count, from its first digit that is not a leading zero: longer ones are read as
+/// their first digits.
 pub(super) const MAX_DIGITS: usize = 18;
 
 /// The bytes of a PJL line that can name a language.
@@ -417,9 +418,11 @@ impl<'a> Lexer<'a> {
             self.at += 1;
         }
         let (mut v, mut digits, mut scale) = (0.0f64, 0usize, 1.0f64);
-        let mut point = false;
+        let (mut point, mut leading_zero) = (false, false);
         while let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
+            if c == b'0' && digits == 0 && !point {
+                leading_zero = true;
+            } else if c.is_ascii_digit() {
                 if digits < MAX_DIGITS {
                     if point {
                         scale /= 10.0;
@@ -440,7 +443,7 @@ impl<'a> Lexer<'a> {
             self.at += 1;
         }
         let v = v.min(f64::MAX);
-        (digits > 0).then_some(if neg { -v } else { v })
+        (digits > 0 || leading_zero).then_some(if neg { -v } else { v })
     }
 
     /// The next numeric parameter of the instruction being read, or `None` at its end (a semicolon
@@ -853,7 +856,7 @@ mod recovery_tests {
 
     #[test]
     fn pcl_payloads_are_never_interpreted_as_plot_commands() {
-        for escape in [b"\x1b*b6W".as_slice(), b"\x1b*b6V", b"\x1b&p6X"] {
+        for escape in [b"\x1b*b6W".as_slice(), b"\x1b*b6V", b"\x1b&p6X", b"\x1b*b0000000000000000006W"] {
             let mut bytes = escape.to_vec();
             bytes.extend(b"PD9,9;\x1b%0BIN;");
             let mut lex = Lexer::new(&bytes);
@@ -880,6 +883,18 @@ mod recovery_tests {
             let mut lex = Lexer::new(bytes);
             assert_eq!(lex.op(false), None);
             assert!(lex.done());
+        }
+    }
+
+    #[test]
+    fn leading_zeros_do_not_change_a_number() {
+        let zeros = "0".repeat(MAX_DIGITS);
+        for (number, value) in
+            [(format!("{zeros}5"), 5.0), (format!("-{zeros}12.5"), -12.5), (format!("{zeros}.5"), 0.5), (zeros.clone(), 0.0), ("0".into(), 0.0)]
+        {
+            let bytes = format!("{number},3;");
+            let mut lex = Lexer::new(bytes.as_bytes());
+            assert_eq!((lex.number(), lex.number(), lex.number()), (Some(value), Some(3.0), None), "{number}");
         }
     }
 

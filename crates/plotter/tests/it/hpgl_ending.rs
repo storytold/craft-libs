@@ -129,6 +129,23 @@ fn a_printer_file_ends_with_the_universal_exit() {
 }
 
 #[test]
+fn leading_zeros_do_not_change_what_ends_a_plot() {
+    // More zeros than the digits of a number that count, and more than the follower keeps.
+    for zeros in ["0".repeat(18), "0".repeat(2000)] {
+        let count = |digits: &str| format!("\x1b%0A\x1b*b{zeros}{digits}");
+        let polygon = |mode: &str| format!("IN;PM0;PD5,5;PM{zeros}{mode};");
+        assert_rows(&[
+            (&count("5Wab"), "cdefg", "cde", EXIT),
+            (&count("12Wab"), "cdefghijklmn", "cdefghijkl", EXIT),
+            (&count("0Wab"), "cde", "", EXIT),
+            (&count(&format!("2m{zeros}5Wab")), "cdefg", "cde", EXIT),
+            (&polygon("2"), "PU;", "", "PU;SP0;"),
+            (&polygon("1"), "PU;", "", "PM2;PU;SP0;"),
+        ]);
+    }
+}
+
+#[test]
 fn encoded_data_ends_after_a_whole_pair() {
     for seven_bit in [false, true] {
         let number = |v| pe_number(v, seven_bit);

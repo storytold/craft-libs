@@ -124,8 +124,7 @@ pub trait Paints {
 /// Paints the scenes of `part` and compares each picture with the reported bounds and with the same picture drawn in
 /// parts. A scene whose picture cannot be compared is in [`Report::unchecked`] too.
 pub fn check<P: Paints>(app: &P, part: Part) -> Report {
-    let names: Vec<String> = app.scenes().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, name)| name).collect();
-    let mut report = Report::new(names.iter().cloned());
+    let (names, mut report) = Report::on_part(app.scenes(), part, String::as_str);
     for name in &names {
         report.calls += 1;
         let found = caught(|| problems(app, name)).unwrap_or_else(|panic| vec![(PANIC, short(&panic))]);

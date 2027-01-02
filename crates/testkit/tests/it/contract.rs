@@ -131,6 +131,8 @@ enum Fault {
     Hidden,
     /// Hidden art of which a part of the picture shows a faint pixel.
     HiddenOnlyInTheWhole,
+    /// The app has a second scene, whose name begins with that of the first one. No fault.
+    SecondScene,
 }
 
 /// A document of sizes, with a command that sets them all or adds to them all.
@@ -495,6 +497,24 @@ fn a_scene_is_not_taken_for_another_whose_name_starts_with_its_name() {
     assert_eq!(unknown_rows(KNOWN, ["square"]), ["square in a symbol"]);
 }
 
+#[test]
+fn a_scene_with_a_detail_in_its_name_is_a_row_of_its_own() {
+    const KNOWN: &[Known] = &[Known { rule: TIGHT, rows: &["square / clipped"], cause: "the clip is not measured" }];
+    let gone = [format!("{TIGHT}: square / clipped no longer fails: remove it from the known faults")];
+    // The row that was not checked, and the number of problems.
+    for (unchecked, count) in [("square", 1), ("square / clipped", 0)] {
+        let mut report = Report::new(["square", "square / clipped"]);
+        report.unchecked.insert(unchecked.to_string(), "a reason".to_string());
+        assert_eq!(report.problems(KNOWN), gone[..count], "{unchecked} is unchecked");
+    }
+    // Only the part with the scene tells that its fault is gone.
+    for (index, count) in [(0, 0), (1, 1)] {
+        let report = painting::check(&Small(Fault::SecondScene), Part { index, of: 2 });
+        assert_eq!(report.rows().len(), 1, "part {index} has one scene");
+        assert_eq!(report.problems(KNOWN), gone[..count], "part {index}");
+    }
+}
+
 /// What the app writes: a head and many bytes.
 fn content(s: &Session) -> Vec<u8> {
     let mut bytes = format!("SIZES {:?}", s.sizes).into_bytes();
@@ -771,7 +791,8 @@ impl Paints for Small {
     type Scene = ();
 
     fn scenes(&self) -> Vec<String> {
-        vec!["square".into()]
+        let second = (self.0 == Fault::SecondScene).then(|| "square / clipped".to_string());
+        std::iter::once("square".to_string()).chain(second).collect()
     }
 
     fn scene(&self, _: &str) {}

@@ -346,6 +346,12 @@ impl<'ast> Visit<'ast> for Names<'_> {
         };
         visit::visit_path(self, path);
     }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        for arg in evaluated_macro_args(mac) {
+            Names::visit_expr(self, &arg);
+        }
+    }
 }
 
 /// The type of a JPEG 2000 image, which can panic when it is made too.

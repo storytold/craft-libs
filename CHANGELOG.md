@@ -60,7 +60,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - It ends an open label with the terminator in force, leaves polygon mode without drawing, lifts the pen and puts it
   away. A file that switches the printer language also gets the Universal Exit Language.
 - `Ending::complete` is `false` when an instruction was still open after 1,024 bytes or the file ends inside one.
-- Nothing calls it yet, and existing functions are unchanged.
+- Nothing calls it yet.
+- The HP-GL reader no longer counts leading zeros among the 18 digits of a number that it reads, so a padded number such
+  as `0000000000000000005` is 5.
 
 ### craft-font-manager, craft-ui-contract: a menu over the font list keeps the preview off the fonts under it
 

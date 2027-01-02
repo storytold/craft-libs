@@ -242,8 +242,7 @@ fn changed<'t>(before: &Tree, after: &'t Tree) -> Vec<(&'t Path, &'t Entry)> {
 /// the temporary folder of a write are compared, so a file that a writer makes outside that folder is not noticed. When this
 /// user can write in a locked folder, its row is in [`Report::unchecked`], and the suite prints a `SKIPPED:` line for it.
 pub fn check<A: WritesFiles>(app: &A, part: Part) -> Report {
-    let writers: Vec<Writer> = app.writers().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, w)| w).collect();
-    let mut report = Report::new(writers.iter().map(|w| w.name.clone()));
+    let (writers, mut report) = Report::on_part(app.writers(), part, |writer| &writer.name);
     for writer in &writers {
         let mut suite = Suite { app, writer, report: &mut report };
         if let Err((rule, why)) = suite.writer() {

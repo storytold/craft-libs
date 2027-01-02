@@ -10,7 +10,8 @@
 //! - `scan`: a scan on a background thread, which still runs when `main` returns.
 //! - `stop`: the same scan, with `app::stop` before `main` returns.
 //!
-//! The program prints each row's exit statuses with their counts, and for `stop` how many runs reached its limit.
+//! The program prints each row's exit statuses with their counts. A run of `stop` in which `app::stop` reached its limit
+//! exits with code 93, and its status is listed after `limit reached`.
 
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind};
@@ -22,8 +23,9 @@ use craft_font_catalog::{Catalog, app};
 const ROWS: [&str; 3] = ["idle", "scan", "stop"];
 /// The latest a run quits after its start, in milliseconds.
 const LATEST: u64 = 1500;
-/// The exit code of a run in which `app::stop` reached its limit.
-const LIMIT_REACHED: u8 = 3;
+/// The exit code of a run in which `app::stop` reached its limit. A panic exits with 101, and an abort can exit with 3 on
+/// Windows.
+const LIMIT_REACHED: u8 = 93;
 
 fn main() -> std::io::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,7 +55,8 @@ fn count(runs: u64) -> std::io::Result<ExitCode> {
         for i in 0..runs {
             let delay = i * LATEST / runs.saturating_sub(1).max(1);
             let status = Command::new(&program).arg(row).arg(delay.to_string()).status()?;
-            let end = if status.code() == Some(i32::from(LIMIT_REACHED)) { "limit reached".to_owned() } else { status.to_string() };
+            let limit_reached = row == "stop" && status.code() == Some(i32::from(LIMIT_REACHED));
+            let end = if limit_reached { format!("limit reached, {status}") } else { status.to_string() };
             *ends.entry(end).or_default() += 1;
         }
         println!("{row}: {ends:?}");

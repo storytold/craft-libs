@@ -13,7 +13,8 @@ const EXIT: &[u8] = b"\x1b%-12345X";
 pub const LOOKAHEAD: usize = 1024;
 
 /// The bytes of an unfinished mnemonic, escape sequence or PJL line that are kept. Only a number in
-/// an escape sequence can be longer, and its later digits are then skipped.
+/// an escape sequence can be longer, and its later digits are then skipped. Of its leading zeros only
+/// one is kept.
 const MAX_HELD: usize = 1024;
 
 /// What ends a plot after the bytes that were sent.
@@ -104,7 +105,7 @@ struct Parameters {
     first: Option<u32>,
     /// The first number has a minus sign.
     negative: bool,
-    /// The digits of the first number so far.
+    /// The digits of the first number so far, without its leading zeros.
     count: usize,
     /// The first decimal digit of the first number was read.
     tenths: bool,
@@ -266,6 +267,9 @@ impl PlotFollower {
         if self.held.len() >= MAX_HELD && byte.is_ascii_digit() && self.held.last().is_some_and(u8::is_ascii_digit) {
             return;
         }
+        if byte.is_ascii_digit() && self.holds_leading_zero() {
+            self.held.pop();
+        }
         self.held.push(byte);
         while !self.held.is_empty() {
             let mut lexer = Lexer::resume(&self.held, self.state);
@@ -285,6 +289,16 @@ impl PlotFollower {
                     self.held.drain(..read);
                 }
             }
+        }
+    }
+
+    /// Whether the held bytes end in a zero that begins a number of an escape sequence. A PJL line and a device-control
+    /// escape are read up to a fixed length, so each of their bytes counts.
+    fn holds_leading_zero(&self) -> bool {
+        match self.held.as_slice() {
+            [b'@', ..] | [ESC, b'.', ..] => false,
+            [before @ .., b'0'] => before.last().is_none_or(|byte| !byte.is_ascii_digit() && *byte != b'.'),
+            _ => false,
         }
     }
 
@@ -420,7 +434,9 @@ impl Parameters {
             let first = self.first.get_or_insert(0);
             // The lexer reads the digits past the ones that count as zeros.
             let digit = if self.count < MAX_DIGITS { digit } else { 0 };
-            self.count = self.count.saturating_add(1);
+            if digit > 0 || self.count > 0 || self.point {
+                self.count = self.count.saturating_add(1);
+            }
             if !self.point {
                 *first = first.saturating_mul(10).saturating_add(u32::from(digit));
             } else if !self.tenths {

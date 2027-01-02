@@ -167,9 +167,13 @@ pub fn check_entry_count_seekable<R: Read + Seek>(reader: &mut R, max_entries: u
 pub fn deflated_entry_without_data_sample(name: &str, crc: u32) -> Vec<u8> {
     assert!(name.len() <= usize::from(u16::MAX), "a ZIP entry name has at most 65,535 bytes, not {}", name.len());
     let name_len = u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes();
-    // Version 20, no flags, method 8 (deflated), 1980-01-01 00:00; then the checksum and two sizes of 0.
+    // Bit 11 of the flags marks the name as UTF-8 (§4.4.4).
+    let flags: u16 = if name.is_ascii() { 0 } else { 1 << 11 };
+    // Version 20, the flags, method 8 (deflated), 1980-01-01 00:00; then the checksum and two sizes of 0.
     let shared = |f: &mut Vec<u8>| {
-        f.extend_from_slice(&[20, 0, 0, 0, 8, 0, 0, 0, 0x21, 0]);
+        f.extend_from_slice(&[20, 0]);
+        f.extend_from_slice(&flags.to_le_bytes());
+        f.extend_from_slice(&[8, 0, 0, 0, 0x21, 0]);
         f.extend_from_slice(&crc.to_le_bytes());
         f.extend_from_slice(&[0; 8]);
         f.extend_from_slice(&name_len);
@@ -248,7 +252,9 @@ pub fn zip64_entry_count_sample(entries: u64) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CENTRAL_HEADER, EOCD, check_entry_count as check, check_entry_count_seekable, zip64_entry_count_sample};
+    use super::{
+        CENTRAL_HEADER, EOCD, check_entry_count as check, check_entry_count_seekable, deflated_entry_without_data_sample, zip64_entry_count_sample,
+    };
 
     use crate::Error;
 
@@ -265,6 +271,18 @@ mod tests {
         f.extend_from_slice(&(comment.len() as u16).to_le_bytes());
         f.extend_from_slice(comment);
         f
+    }
+
+    #[test]
+    fn the_sample_of_an_entry_without_data_marks_a_name_that_is_not_ascii_as_utf8() {
+        for (name, flags) in [("a.txt", [0, 0]), ("é/한글.txt", [0, 8])] {
+            let sample = deflated_entry_without_data_sample(name, 0);
+            let archive = zip::ZipArchive::new(std::io::Cursor::new(&sample)).unwrap();
+            assert_eq!(archive.file_names().collect::<Vec<_>>(), [name]);
+            // The flags are 6 bytes into the local header and 8 into the central one, which follows the name.
+            let central = 30 + name.len();
+            assert_eq!([&sample[6..8], &sample[central + 8..central + 10]], [&flags, &flags], "{name}");
+        }
     }
 
     #[test]

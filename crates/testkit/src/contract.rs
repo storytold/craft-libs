@@ -175,6 +175,8 @@ impl Part {
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     rows: BTreeSet<String>,
+    /// The commands, writers or scenes of the other parts.
+    others: BTreeSet<String>,
     failures: Vec<Failure>,
     /// How many calls the suite made.
     pub calls: usize,
@@ -210,9 +212,31 @@ impl Report {
         &self.failures
     }
 
+    /// Takes the items of `part` out of `all`, with an empty report on them. `name` gives the row of an item.
+    fn on_part<T>(all: Vec<T>, part: Part, name: impl Fn(&T) -> &str) -> (Vec<T>, Self) {
+        let (mut items, mut report) = (Vec::new(), Self::default());
+        for (at, item) in all.into_iter().enumerate() {
+            let row = name(&item).to_string();
+            if part.takes(at) {
+                report.rows.insert(row);
+                items.push(item);
+            } else {
+                report.others.insert(row);
+            }
+        }
+        (items, report)
+    }
+
     /// Whether the suite was given `row`, or the name that [`detailed`] made it from.
     fn has(&self, row: &str) -> bool {
-        row_or_name(row, |name| self.rows.contains(name))
+        self.row_or_name(row, |name| self.rows.contains(name))
+    }
+
+    /// Whether `holds` is true for `row`, or for the name that [`detailed`] made it from. A `row` that is itself the name
+    /// of a command, a writer or a scene was not made from another name.
+    fn row_or_name(&self, row: &str, holds: impl Fn(&str) -> bool) -> bool {
+        let is_name = self.rows.contains(row) || self.others.contains(row);
+        holds(row) || (!is_name && row.rsplit_once(DETAIL).is_some_and(|(name, _)| holds(name)))
     }
 
     /// What is wrong, a line for each: the first failure of each rule and row that is not in `known`, and each row
@@ -231,7 +255,7 @@ impl Report {
                 new_rows.insert(row.as_str());
             }
         }
-        let ran = |row: &str| !new_rows.contains(row) && !row_or_name(row, |name| self.unchecked.contains_key(name));
+        let ran = |row: &str| !new_rows.contains(row) && !self.row_or_name(row, |name| self.unchecked.contains_key(name));
         let corrected = listed.difference(&found).filter(|(_, row)| self.has(row) && ran(row));
         problems.extend(corrected.map(|(rule, row)| format!("{rule}: {row} no longer fails: remove it from the known faults")));
         problems
@@ -248,11 +272,6 @@ pub fn unknown_rows(known: &[Known], all: impl IntoIterator<Item = impl Into<Str
 
 /// What parts a parameter or a destination from the name before it in a row. Names can have spaces.
 const DETAIL: &str = " / ";
-
-/// Whether `holds` is true for `row`, or for the name that [`detailed`] made it from.
-fn row_or_name(row: &str, holds: impl Fn(&str) -> bool) -> bool {
-    holds(row) || row.rsplit_once(DETAIL).is_some_and(|(name, _)| holds(name))
-}
 
 /// The row of `name` with a parameter or a destination.
 fn detailed(name: &str, detail: &str) -> String {

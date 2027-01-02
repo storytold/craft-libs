@@ -29,8 +29,9 @@ const HOST_ROW: &str = "load";
 
 /// The family of the app's text, the key of the host row that the app shows in the field instead, the picker's remembered
 /// state, the filters of a picker that has some, and every pick the picker reported: the family or the key of the host
-/// row, and how it was picked.
+/// row, and how it was picked. While `hidden`, the app shows neither the picker nor the button.
 struct App {
+    hidden: bool,
     family: String,
     host: Option<String>,
     settings: FontPickerSettings,
@@ -60,12 +61,16 @@ fn rig_in(wheel: WheelScope, given: bool) -> (Fixture, Rc<RefCell<App>>) {
     let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let mut settings = FontPickerSettings::default();
     settings.recent = vec!["Older".to_owned()];
-    let app = Rc::new(RefCell::new(App { family: LISTED[0].to_owned(), host: None, settings, filters: None, picks: Vec::new() }));
+    let app = App { hidden: false, family: LISTED[0].to_owned(), host: None, settings, filters: None, picks: Vec::new() };
+    let app = Rc::new(RefCell::new(app));
     let shown = Rc::clone(&app);
     let mut fx = Fixture::new(move |ui| {
         ui.horizontal(|ui| {
             let mut app = shown.borrow_mut();
-            let App { family, host, settings, filters, picks } = &mut *app;
+            let App { hidden, family, host, settings, filters, picks } = &mut *app;
+            if *hidden {
+                return;
+            }
             let bind = if given { Bind::given(family.clone()) } else { Bind::bound(family) };
             let rows = [HostFontRow::action(HOST_ROW, "Load font file")];
             let groups = [HostFontGroup::new(None, &rows)];
@@ -163,6 +168,24 @@ fn a_field_without_the_focus_ends_its_run_when_the_pointer_leaves() {
     fx.frame(vec![moved(field)]).idle(2);
     wheel_step(&mut fx);
     assert_eq!(app.borrow().recent(), ["Dogwood", "Cedar", "Older"], "a new run keeps the family of the one before");
+}
+
+/// The pointer leaves while the app shows no picker for one frame, and is over the field again when the picker returns. The
+/// next gesture begins a new run.
+#[trial]
+fn a_field_that_was_hidden_while_the_pointer_left_ends_its_run() {
+    let (mut fx, app) = rig_in(WheelScope::Free, false);
+    let field = fx.by_label("Font family").expect("the family field").center();
+    fx.frame(vec![moved(field)]).idle(2);
+    wheel_step(&mut fx);
+    assert_eq!(app.borrow().recent(), ["Birch", "Older"]);
+    app.borrow_mut().hidden = true;
+    fx.frame(vec![Event::PointerGone]);
+    assert!(fx.by_label("Font family").is_none(), "the picker is hidden");
+    app.borrow_mut().hidden = false;
+    fx.frame(vec![moved(field)]).idle(2);
+    wheel_step(&mut fx);
+    assert_eq!(app.borrow().recent(), ["Cedar", "Birch", "Older"], "a new run keeps the family of the one before");
 }
 
 /// A wheel gesture belongs to the run of the focused field it began over, also when the focus leaves the field before the
