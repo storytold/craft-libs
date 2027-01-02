@@ -431,25 +431,27 @@ impl FieldsRow<'_> {
                 }
                 let value = Some(self.to_field(self.at.map_or(0.0, |i| points[i][axis])));
                 let step = self.step();
-                let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
-                    .range(self.range(axis))
-                    .step(step)
-                    .commit_decimals(0)
-                    .enabled(self.at.is_some());
-                // A shown value sits off the multiples of a coarser step, and the next multiple can round back to the
-                // same level: the press adds the step to the value as it is.
-                if step > 1.0 {
-                    // The field's scale is finer than the levels: a typed number applies once, on commit, where `make`
-                    // snaps it to a level. Applied as typed, the next pass would show the level's own value, which
-                    // differs from the typed one and cancels the gesture.
-                    field = field.step_keeps_decimals().commit_typed(true);
-                }
-                if self.percent {
-                    field = field.unit(self.words.percent_unit.clone());
-                }
-                let mut field = Some(field);
-                let shown = Field::new(name).sizing(Sizing::Content).show(ui, |ui, _| field.take().map(|field| field.show(ui)));
-                if let Some(Some(output)) = shown.inner {
+                // The body can run twice in one pass (a measuring run, then the real one), so it builds its field each time.
+                let shown = Field::new(name.clone()).sizing(Sizing::Content).show(ui, |ui, _| {
+                    let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
+                        .range(self.range(axis))
+                        .step(step)
+                        .commit_decimals(0)
+                        .enabled(self.at.is_some());
+                    // A shown value sits off the multiples of a coarser step, and the next multiple can round back to the
+                    // same level: the press adds the step to the value as it is.
+                    if step > 1.0 {
+                        // The field's scale is finer than the levels: a typed number applies once, on commit, where `make`
+                        // snaps it to a level. Applied as typed, the next pass would show the level's own value, which
+                        // differs from the typed one and cancels the gesture.
+                        field = field.step_keeps_decimals().commit_typed(true);
+                    }
+                    if self.percent {
+                        field = field.unit(self.words.percent_unit.clone());
+                    }
+                    field.show(ui)
+                });
+                if let Some(output) = shown.inner {
                     reports.push((axis, output.edit));
                 }
             }

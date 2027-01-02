@@ -492,6 +492,35 @@ fn the_wheel_over_a_focused_slider_scrolls_the_settings_and_keeps_its_value() {
     }
 }
 
+/// Whether the curve's `name` field is there and draws its number.
+fn curve_field_shown(fixture: &Fixture, name: &str) -> bool {
+    let tree = fixture.tree();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some(name));
+    field.is_some_and(|field| fixture.texts().iter().any(|text| field.rect.contains_rect(text.rect)))
+}
+
+/// photocraft#34779: once the settings had scrolled, the curve's Input and Output fields vanished in some frames.
+#[trial]
+fn the_curve_fields_stay_shown_while_the_pointer_moves() {
+    let mut host = DialogHost::new();
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::new()));
+    let mut fixture = fixture(&Rc::new(RefCell::new(host)), &Rc::new(Cell::new(false)));
+    fixture.settle();
+    for header in ["Light", "Curve"] {
+        let header = fixture.by_label(header).expect("the section's header");
+        fixture.click(&header).settle();
+    }
+    for _ in 0..2 {
+        fixture.frame(vec![pointer::moved(pos2(1250.0, 600.0)), pointer::trackpad(-60.0)]).settle();
+    }
+    for step in 0..12 {
+        fixture.frame(vec![pointer::moved(pos2(1200.0 + step as f32, 500.0))]);
+        for name in ["Input", "Output"] {
+            assert!(curve_field_shown(&fixture, name), "{name} shows its number after pointer move {step}");
+        }
+    }
+}
+
 #[trial]
 fn the_scope_floats_and_docks_back_with_its_settings() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
