@@ -296,7 +296,7 @@
       "path": "src/page.rs",
       "source_sha256": "17be32b2eaa03a3367f1f20040556f7ee5b207588cf44a1af3e5253386fb46f9",
       "source_git_blob": "d7f0ec953722a938508f1f31f0adaecc0a181d20",
-      "sha256": "bf8d5d2474ac2b8e6c8b9ee2f2b7d281751c57fdf3839d5a471bd8e17549b689"
+      "sha256": "bf4a872ae9dd407864243599a14704568bd88fbd9d9bd3fe139f8e8497065d2f"
     },
     {
       "path": "src/pdf.rs",

@@ -1187,7 +1187,7 @@ mod page_tree_tests {
 mod resources_scope_tests {
     use super::Resources;
     use crate::Pdf;
-    use crate::object::dict::keys::RESOURCES;
+    use crate::object::dict::keys::{BASE_FONT, RESOURCES};
     use crate::object::{Dict, FromBytes, Name, Object};
     use crate::reader::ReaderContext;
     use core::fmt::Write;
@@ -1325,7 +1325,8 @@ mod resources_scope_tests {
         let resources = pdf.pages()[0].resources().clone();
         let font = resources.get_font(&name(b"/Resources")).unwrap();
         let inner = Resources::from_scope(font.get::<Dict<'_>>(RESOURCES), resources);
-        assert!(inner.get_font(&name(b"/B")).is_some());
+        let base = |font: Dict<'_>| font.get::<Name<'_>>(BASE_FONT).map(|name| name.to_vec());
+        assert_eq!(inner.get_font(&name(b"/B")).and_then(base).as_deref(), Some(&b"Courier"[..]));
         assert!(inner.get_font(&name(b"/Resources")).is_none());
     }
 
@@ -1341,7 +1342,8 @@ mod resources_scope_tests {
         let resources = pdf.pages()[0].resources().clone();
         let font = resources.get_font(&name(b"/T")).unwrap();
         let inner = Resources::from_scope(font.get::<Dict<'_>>(RESOURCES), resources);
-        assert!(inner.get_font(&name(b"/B")).is_some());
+        let base = |font: Dict<'_>| font.get::<Name<'_>>(BASE_FONT).map(|name| name.to_vec());
+        assert_eq!(inner.get_font(&name(b"/B")).and_then(base).as_deref(), Some(&b"Courier"[..]));
         assert!(inner.get_font(&name(b"/T")).is_none());
     }
 }
