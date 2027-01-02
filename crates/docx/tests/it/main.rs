@@ -38,6 +38,7 @@ mod locked_canvas;
 mod mail_merge_recipients;
 mod malformed;
 mod math_normal_text;
+mod media_names;
 mod missing_pictures;
 mod nested_block_controls;
 mod note_comments;
