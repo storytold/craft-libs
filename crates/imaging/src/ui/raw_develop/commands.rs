@@ -18,6 +18,9 @@ pub enum RawDevelopCommands {
     /// Shows the picture before the settings until pressed again: the button under the preview.
     #[command(modal = "in_dialogs", label = "Show Before", kind = "toggle", default = "\\")]
     ShowBefore,
+    /// Puts the workspace's window in full screen, or takes it out.
+    #[command(modal = "in_dialogs", label = "Full Screen", default = "F")]
+    FullScreen,
     /// The sampler tool.
     #[command(modal = "in_dialogs", label = "Color Sampler Tool", default = "S")]
     SamplerTool,
@@ -30,6 +33,12 @@ pub enum RawDevelopCommands {
     /// Selects every raw of the filmstrip.
     #[command(modal = "in_dialogs", label = "Select All", default = "Cmd+A")]
     SelectAll,
+    /// Shows the next photo the filmstrip shows, or the next selected one while several are selected.
+    #[command(modal = "in_dialogs", label = "Next Photo", default = "Right")]
+    NextPhoto,
+    /// Shows the previous photo the filmstrip shows, or the previous selected one while several are selected.
+    #[command(modal = "in_dialogs", label = "Previous Photo", default = "Left")]
+    PreviousPhoto,
     /// Opens the Synchronize window: the ticked groups of the shown raw go to the other selected raws.
     #[command(modal = "in_dialogs", label = "Sync Settings…", default = "Alt+S")]
     SyncSettings,

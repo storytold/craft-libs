@@ -2,7 +2,8 @@
 
 use super::view::FullWindowView;
 use crate::canvas::{
-    Canvas, CanvasTool, HandTool, Momentary, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolHost, ToolHostResponse, tool_pass,
+    Canvas, CanvasTool, HandTool, Momentary, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolHost, ToolHostResponse, canvas_space,
+    tool_pass,
 };
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::DialogWords;
@@ -105,6 +106,9 @@ pub struct FullWindowCanvasOutput {
     pub hover: Option<Point>,
     /// What the tool host did: the gesture phase, the key the tool took and the cursor it asked for.
     pub tool: ToolHostResponse,
+    /// The arrow key the tool left in this pass, as a unit direction on screen, with the modifiers held, for a canvas
+    /// that takes them ([`FullWindowCanvas::takes_arrows`]).
+    pub nudge: Option<(egui::Vec2, craft_keymap::Mods)>,
 }
 
 impl Outcome for FullWindowCanvasOutput {
@@ -145,6 +149,7 @@ pub struct FullWindowCanvas<'a> {
     tool: Option<&'a mut dyn CanvasTool>,
     navigation: NavigationOptions,
     controls: Option<ControlsFn<'a>>,
+    takes_arrows: bool,
 }
 
 impl<'a> FullWindowCanvas<'a> {
@@ -162,12 +167,20 @@ impl<'a> FullWindowCanvas<'a> {
             tool: None,
             navigation: NavigationOptions::default(),
             controls: None,
+            takes_arrows: false,
         }
     }
 
     /// The user's transparency grid under the image; without one the image draws straight on the canvas.
     pub fn checkerboard(mut self, checker: Checker) -> Self {
         self.checkerboard = Some(checker);
+        self
+    }
+
+    /// Takes the arrow keys the tool leaves and reports them ([`FullWindowCanvasOutput::nudge`]), for a dialog that steps
+    /// through images with them: a focused canvas holds the arrows, so they do not reach the dialog's commands.
+    pub fn takes_arrows(mut self) -> Self {
+        self.takes_arrows = true;
         self
     }
 
@@ -222,7 +235,7 @@ impl<'a> FullWindowCanvas<'a> {
 
     /// Shows the canvas in the rest of `ui`.
     pub fn show(self, ui: &mut Ui) -> FullWindowCanvasOutput {
-        let FullWindowCanvas { mut view, source, checkerboard, overlays, mut tool, navigation, mut controls } = self;
+        let FullWindowCanvas { mut view, source, checkerboard, overlays, mut tool, navigation, mut controls, takes_arrows } = self;
         let ppp = ui.pixels_per_point();
         let label: Label = Env::of(ui).words::<DialogWords>().full_window_canvas.clone();
         let name: Arc<str> = Arc::from(label.as_str());
@@ -240,6 +253,7 @@ impl<'a> FullWindowCanvas<'a> {
             let shown = given.settled(rect, size, ppp, &scheme);
             // What the tool host did; none in a measuring run, where it does not run.
             let mut hosted = None;
+            let mut nudge = None;
             let canvas = Canvas::new(label.clone())
                 .view(shown.view())
                 .fitted(shown.is_fit())
@@ -267,6 +281,7 @@ impl<'a> FullWindowCanvas<'a> {
                                 }
                             }
                         }));
+                        nudge = canvas_space(&body.env).filter(|_| takes_arrows).and_then(|space| space.take_nudge(ui.ctx()));
                     }
                     // The image and its overlays paint in the canvas's picture slot, under the controls and the tool.
                     let mut image = RasterDisplay::new(label.clone(), source).outlined().picture();
@@ -304,9 +319,9 @@ impl<'a> FullWindowCanvas<'a> {
                 .then(|| crate::runtime::pointer::hover_point_in(ui.ctx(), output.response.rect))
                 .flatten()
                 .map(|at| next.view().to_doc(at));
-            FullWindowCanvasOutput { response: output.response, hover, tool: hosted }
+            FullWindowCanvasOutput { response: output.response, hover, tool: hosted, nudge }
         });
-        root.inner.unwrap_or_else(|| FullWindowCanvasOutput { response: root.output, hover: None, tool: ToolHostResponse::default() })
+        root.inner.unwrap_or_else(|| FullWindowCanvasOutput { response: root.output, hover: None, tool: ToolHostResponse::default(), nudge: None })
     }
 }
 

@@ -14,10 +14,11 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::memory::Remember as _;
 use craft_ui::tile_grid::{GridEvent, GridZoom, ThumbnailSlider, TileGrid, TileZoom};
 use egui::Ui;
 
-use super::filmstrip::{Order, RawFilmItem, keep_current, tile_of};
+use super::filmstrip::{LeadPlace, Order, RawFilmItem, keep_current, tile_of};
 use super::words::RawDevelopWords;
 
 /// A photo's colour label, with the reference application's names and keys (6 to 9, Ctrl+Shift+0).
@@ -565,21 +566,32 @@ pub(crate) fn grid_view(
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
-    Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, _| {
+    Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, cx| {
         let mut size = browse.grid_size;
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
         keep_current(selection, current);
+        let before = selection.clone();
+        let stamp = cx.memory::<LeadPlace>().follow(current, order, selection);
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
             .picks_beside_current(true)
             .current(Some(current))
+            .rows_stamp(stamp)
             .activate(craft_ui::contract::ActivateOn::Click)
             .selection(Bind::bound(&mut *selection))
             .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
         // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
         let held = craft_ui::runtime::pointer::mods(ui.ctx());
         let modified = held.shift || held.cmd;
+        // A key shows the raw it moves to; with several selected it goes through those and keeps them selected.
+        if let Some(target) = cx.memory::<LeadPlace>().follow_moves(current, order, &before, &grid.response.events).filter(|_| !modified) {
+            out.picked = Some(target);
+            cx.memory::<LeadPlace>().moved();
+            if before.items.len() > 1 {
+                *selection = before;
+            }
+        }
         for event in grid.response.events {
             if let CollectionEvent::Activate(key) = event
                 && !modified

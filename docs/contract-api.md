@@ -807,6 +807,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn take_back(&mut self) -> Option<T>`. Takes back the newest undo step without a redo entry, for an edit that was refused: `settled` returns to the value before the step, which is returned for the caller to apply, and the redo steps stay as they were. `None` when there is no step.
   - `pub fn can_undo(&self) -> bool`. An undo would change something.
   - `pub fn undo_value(&self) -> Option<&T>`. The value an undo would restore: the value before the latest step.
+  - `pub fn redo_value(&self) -> Option<&T>`. The value a redo would restore: the value after the step undone last.
   - `pub fn can_redo(&self) -> bool`. A redo would change something.
   - `pub fn redo_len(&self) -> usize`. How many steps a redo can go forward.
 - `craft_behavior::edit_history::Step`: `pub enum Step { Undo, Redo }`. Which way [`EditHistory::step`] goes.
