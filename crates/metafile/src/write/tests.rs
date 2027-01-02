@@ -391,10 +391,16 @@ fn only_an_inverted_path_is_painted_under_r2_not() {
     let recs = wmf_records(&w);
     let painted = recs.iter().map(|(k, r)| (matches!(k, 0x0324 | 0x0325 | 0x0538), (*k == 0x0104).then(|| u32::from(u16_at(r, 6)))));
     assert_eq!(mixes(painted), want, "WMF");
-    // A reader that plays R2_NOT as a copy sees a white shape.
+    // Read with blends, the shape inverts the fill below it, over white paper below all items.
     for file in [&e, &w] {
+        let b = crate::parse_blended(file).unwrap();
+        assert_eq!(b.blends, [None, None, Some(crate::Blend::Difference), None, None]);
+        assert_eq!((b.picture.skipped_records, b.picture.unplayed_raster_ops), (0, 0));
+        assert_eq!(b.picture.items[0], b.picture.items[2]);
+        // A reader that plays R2_NOT as a copy sees a white shape.
         let p = parse(file).unwrap();
-        assert_eq!((p.items.len(), p.skipped_records), (4, 0));
+        assert_eq!((p.items.len(), p.skipped_records, p.unplayed_raster_ops), (4, 0, 1));
+        assert_eq!(p.items, b.picture.items[1..]);
         let Item::Path { segs, fill: Some([255, 255, 255, 255]), stroke: None, even_odd: true, .. } = &p.items[1] else {
             panic!("the inverted path")
         };
@@ -496,7 +502,10 @@ fn every_prefix_of_a_written_file_reads_without_a_panic() {
     let w = wmf(&ops, page(100.0, 100.0)).unwrap().bytes;
     for file in [&e, &w] {
         for n in 0..=file.len() {
-            let _ = parse(&file[..n]);
+            let plain = parse(&file[..n]);
+            let counts = crate::parse_blended(&file[..n]).map(|b| (b.blends.len(), b.picture.items.len()));
+            assert_eq!(counts.is_ok(), plain.is_ok(), "{n} bytes");
+            assert!(counts.is_ok_and(|(blends, items)| blends == items) || n < file.len() && plain.is_err(), "{n} bytes");
             let _ = crate::size(&file[..n]);
         }
         // Each byte in turn set to 0xFF.
@@ -504,6 +513,7 @@ fn every_prefix_of_a_written_file_reads_without_a_panic() {
             let mut bad = file.clone();
             bad[at] = 0xFF;
             let _ = parse(&bad);
+            let _ = crate::parse_blended(&bad);
         }
     }
 }

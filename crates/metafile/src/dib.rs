@@ -17,6 +17,7 @@ const CORE_HEADER: usize = 12;
 const MAX_PALETTE: usize = 256;
 
 /// A decoded picture, rows top-down.
+#[derive(Clone)]
 pub(crate) struct Rgba {
     pub w: usize,
     pub h: usize,
