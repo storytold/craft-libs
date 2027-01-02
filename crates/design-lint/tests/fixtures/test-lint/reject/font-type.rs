@@ -91,7 +91,8 @@ pub use crate::renamed::Writer;
 // The type is public under its other name alone.
 mod exported {
     pub struct Sink;
-    pub use self::Sink as Target;
+    pub use self::Sink as Middle;
+    pub use self::Middle as Target;
 
     impl Sink {
         pub fn write(font: &skrifa::FontRef) {} // reported

@@ -92,6 +92,20 @@ pub mod beside {
     }
 }
 
+// The type stays in its private module, and so does the module with the functions, apart from one of them.
+mod hidden {
+    pub struct Table;
+}
+
+mod partly {
+    pub fn shown() {}
+
+    impl super::hidden::Table {
+        pub fn read(font: &skrifa::FontRef) {}
+    }
+}
+pub use partly::shown;
+
 // A generic parameter hides the import of its name.
 pub fn drawn<OutlinePen>(pen: OutlinePen) {}
 

@@ -366,6 +366,7 @@ mod waiting_places;
 mod wheel_focus;
 mod window_os;
 
+pub(crate) use font_type::type_path;
 pub(crate) use shipped::bound_names;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

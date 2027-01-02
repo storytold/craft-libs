@@ -26,7 +26,7 @@ use syn::{Arm, Attribute, Block, Expr, ExprClosure, ExprMatch, FnArg, Ident, Imp
 
 use crate::report::Finding;
 use crate::rules::{is_test_attr, last_two};
-use crate::test_lint::bound_names;
+use crate::test_lint::{bound_names, type_path};
 use crate::time_bounds::{impl_item_attrs, item_attrs, trait_item_attrs};
 
 use super::Cx;
@@ -44,7 +44,7 @@ pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     let mut enums = Enums { include_tests: cx.include_tests, module: Some(Vec::new()), found: HashMap::new() };
     enums.visit_file(cx.file);
     let in_test = cx.file.attrs.iter().any(is_test_attr);
-    let mut functions = Functions { cx, out, enums: enums.found, scopes: Vec::new(), owner: None, in_test };
+    let mut functions = Functions { cx, out, enums: enums.found, scopes: Vec::new(), owner: None, owner_modules: Vec::new(), in_test };
     if !functions.skipped(&cx.file.attrs) {
         functions.in_scope(Some(Vec::new()), cx.file.items.iter(), |walk| walk.visit_file(cx.file));
     }
@@ -106,6 +106,8 @@ struct Functions<'a, 'c> {
     scopes: Vec<Scope>,
     /// The type or the trait whose functions are read.
     owner: Option<String>,
+    /// The modules in front of that type's name, as the `impl` writes them.
+    owner_modules: Vec<String>,
     in_test: bool,
 }
 
@@ -114,10 +116,10 @@ impl Functions<'_, '_> {
         !self.cx.include_tests && attrs.iter().any(is_test_attr)
     }
 
-    fn inside(&mut self, owner: Option<String>, walk: impl FnOnce(&mut Self)) {
-        let around = std::mem::replace(&mut self.owner, owner);
+    fn inside(&mut self, owner: Option<String>, modules: Vec<String>, walk: impl FnOnce(&mut Self)) {
+        let around = (std::mem::replace(&mut self.owner, owner), std::mem::replace(&mut self.owner_modules, modules));
         walk(self);
-        self.owner = around;
+        (self.owner, self.owner_modules) = around;
     }
 
     /// Reads code that sees the enums among `items`, those of the module at `module` or of a block, before those around it.
@@ -156,7 +158,11 @@ impl Functions<'_, '_> {
     /// The variants that hold the enum `name`, when `path` is a path to one of its variants.
     fn holding_at(&self, path: &syn::Path, name: &str) -> &[Holding] {
         let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-        let modules = &segments[..segments.len().saturating_sub(2)];
+        let modules = match segments.as_slice() {
+            [of, _] if of == "Self" => self.owner_modules.as_slice(),
+            [modules @ .., _, _] => modules,
+            _ => &[],
+        };
         if modules.is_empty() { self.holding(name) } else { self.holding_in(modules, name).unwrap_or_else(|| self.holding(name)) }
     }
 
@@ -172,8 +178,9 @@ impl Functions<'_, '_> {
                 _ => at.push(module.clone()),
             }
         }
-        let (module, holding) = self.enums.get(name)?.iter().find(|(module, _)| module.as_ref() == Some(&at))?;
-        Some(self.known(module, name).unwrap_or(holding))
+        let at = Some(at);
+        let declared = || self.enums.get(name)?.iter().find(|(module, _)| *module == at).map(|(_, holding)| holding.as_slice());
+        self.known(&at, name).or_else(declared)
     }
 
     /// The variants of the enum `name` that hold the enum.
@@ -244,9 +251,11 @@ impl<'ast> Visit<'ast> for Functions<'_, '_> {
             Item::Trait(item) => Some(item.ident.to_string()),
             _ => None,
         };
+        let modules = if let Item::Impl(block) = item { type_path(&block.self_ty).unwrap_or_default() } else { Vec::new() };
+        let modules = modules.split_last().map(|(_, modules)| modules.to_vec()).unwrap_or_default();
         let around = self.in_test;
         self.in_test |= test;
-        self.inside(owner, |walk| visit::visit_item(walk, item));
+        self.inside(owner, modules, |walk| visit::visit_item(walk, item));
         self.in_test = around;
     }
 

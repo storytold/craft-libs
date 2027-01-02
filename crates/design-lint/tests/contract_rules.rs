@@ -320,8 +320,10 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     std::fs::create_dir_all(root.join("src")).unwrap();
     let renamed = "use crate::row::{Row as MenuRow, Value};\nfn offered(row: &MenuRow) -> bool {\n    match row {\n        MenuRow::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\nfn plain(value: &Value) -> bool {\n    match value {\n        Value::Group(values) => values.iter().all(plain),\n        _ => true,\n    }\n}\n";
     let bar = "use crate::row::Row;\nfn offered(row: &Row) -> bool {\n    match row {\n        Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
+    // An inline module imports the enum, and the pattern names it through that module.
+    let nested = "mod api {\n    pub(crate) use crate::row::Row;\n}\nfn offered(row: &api::Row) -> bool { match row { api::Row::Submenu(rows) => rows.iter().all(offered),\n    _ => true,\n} }\n";
     for (file, src) in [
-        ("lib.rs", "mod bar;\nmod model;\nmod renamed;\nmod row;\n"),
+        ("lib.rs", "mod bar;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
         // One variant names the enum by its path, and `Value::Model` holds another enum of the same name.
         (
             "row.rs",
@@ -330,6 +332,7 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
         ("model.rs", "pub(crate) enum Value {\n    Number(f64),\n}\n"),
         ("bar.rs", bar),
         ("renamed.rs", renamed),
+        ("nested.rs", nested),
     ] {
         std::fs::write(root.join("src").join(file), src).unwrap();
     }
@@ -339,7 +342,7 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     };
     let (alone, in_crate) = (found(&StaticScope::new()), found(&StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap()));
     assert_eq!(alone, [], "the file alone does not tell what the enum holds");
-    assert_eq!(in_crate, ["src/bar.rs", "src/renamed.rs"].map(|file| (file.to_owned(), 5, "contract/recursive-match")));
+    assert_eq!(in_crate, ["src/bar.rs", "src/nested.rs", "src/renamed.rs"].map(|file| (file.to_owned(), 5, "contract/recursive-match")));
 }
 
 #[test]
@@ -577,6 +580,15 @@ fn by_path(row: &rows::Row) -> usize {
     match row {
         rows::Row::Group(rows) => rows.iter().map(by_path).sum(),
         _ => 1, // reported
+    }
+}
+
+impl rows::Row {
+    fn size(&self) -> usize {
+        match self {
+            Self::Group(rows) => rows.iter().map(Self::size).sum(),
+            _ => 1, // reported
+        }
     }
 }
 
