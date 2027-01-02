@@ -483,6 +483,19 @@ fn transfer_modes_recolor_the_pixels_of_an_image() {
 }
 
 #[test]
+fn symbol_text_keeps_the_codes_of_its_font() {
+    // 0xE5 is a sum sign in Symbol and the letter Â in Mac OS Roman.
+    let string = || [be(&[30, 10]), vec![2], vec![b'a', 0xE5]].concat();
+    for font in [23, 20] {
+        let p = parse_pict(&v2([0, 0, 50, 50], &[(0x03, be(&[font])), (0x28, string())])).unwrap();
+        let Item::Text(t) = &p.items[0] else { panic!("{:?}", p.items[0]) };
+        let symbol = font == 23;
+        assert_eq!(t.text, if symbol { "\u{F061}\u{F0E5}" } else { "aÂ" });
+        assert_eq!(t.font.charset == craft_metafile::SYMBOL_CHARSET, symbol);
+    }
+}
+
+#[test]
 fn text_is_drawn_in_its_own_mode() {
     let text = |mode: i16| {
         let string = [be(&[20, 10]), vec![1], b"A".to_vec()].concat();
