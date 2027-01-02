@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::style::{ColorRef, Effects, Fill};
 use crate::table::{Cell, Row, Table};
 use crate::text::{Anchor, TextDir};
-use crate::{AspectLock, Geom, MediaClip, PhType, Placeholder, Shape, ShapeId, ShapeKind, ShapeStyle};
+use crate::{AspectLock, Geom, MediaClip, PhType, Placeholder, Shape, ShapeId, ShapeKind, ShapeStyle, package};
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::{Xfrm, preset};
 
@@ -156,6 +156,7 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
         s.hidden = c.attr_local("hidden").and_then(value::to_bool).unwrap_or(false);
         s.click = c.child(Local("hlinkClick")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.hover = c.child(Local("hlinkHover")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
+        s.creation_id = c.find(Local("creationId")).and_then(|e| e.attr_local("id")).filter(|id| package::is_guid(id)).map(String::from);
         s.decorative = c.find(Local("decorative")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
     }
     if let Some(nv) = nv {

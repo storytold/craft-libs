@@ -88,3 +88,9 @@ impl Package {
         self.pkg.canonical(name)
     }
 }
+
+/// `{8-4-4-4-12}` hexadecimal digits.
+pub fn is_guid(text: &str) -> bool {
+    let Some(digits) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else { return false };
+    digits.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && digits.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+}
