@@ -671,7 +671,7 @@ impl CellGrid<'_> {
                 let edge = cx.part(COLUMN_EDGE.at(u64::from(column))).press;
                 let size = model.columns().size(column) as f32;
                 Self::edge_press(cx, &mut edits, grab, &range_label(words.resize_column.as_str()), (false, column), size, zoom, rtl, edge);
-                if edge.double_pressed() {
+                if cx.part_double_pressed(COLUMN_EDGE.at(u64::from(column))) {
                     let next_hidden = column + 1 < model.columns().count() && !model.columns().shown(column + 1);
                     edits.push(if next_hidden { GridEdit::UnhideColumn { column: column + 1 } } else { GridEdit::AutoFitColumn { column } });
                 }
@@ -684,7 +684,7 @@ impl CellGrid<'_> {
                 let edge = cx.part(ROW_EDGE.at(u64::from(row))).press;
                 let size = model.rows().size(row) as f32;
                 Self::edge_press(cx, &mut edits, grab, &range_label(words.resize_row.as_str()), (true, row), size, zoom, rtl, edge);
-                if edge.double_pressed() {
+                if cx.part_double_pressed(ROW_EDGE.at(u64::from(row))) {
                     let next_hidden = row + 1 < model.rows().count() && !model.rows().shown(row + 1);
                     edits.push(if next_hidden { GridEdit::UnhideRow { row: row + 1 } } else { GridEdit::AutoFitRow { row } });
                 }

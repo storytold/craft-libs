@@ -105,6 +105,8 @@ pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
 pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
+#[doc(hidden)]
+pub use items::count_item_press;
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)

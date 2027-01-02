@@ -6,9 +6,11 @@ use crate::primitives::PartResult;
 pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
+use crate::runtime::memory::sub;
 use crate::runtime::{cursor, frame, pointer, wheel};
 use craft_behavior::{
-    Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, ScrollSpan, Sense, Wheel, WheelPhase, scroll,
+    Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressPhase, PressStart, PressState, ScrollSpan, Sense, Wheel,
+    WheelPhase, scroll,
 };
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
@@ -313,6 +315,43 @@ impl CxCore<'_> {
     }
 }
 
+impl CxCore<'_> {
+    /// How many presses in a row, the primary press that goes down on `part` in this pass included, went down on what
+    /// it acts on (`pointer::presses_on`): 2 for the second press of a double click there, 0 in a pass with no such
+    /// press. `None` is the component's own press. The component and the parts that show its value are one thing, as a
+    /// double click on any of them resets the value; every other part, one that resets by itself too, is its own.
+    pub(crate) fn presses_on(&self, part: Option<PartRef>) -> u32 {
+        match self.phase_on(part) {
+            Some(PressPhase::Down { start, .. }) => self.count_presses(self.pressed_object(part), start),
+            _ => 0,
+        }
+    }
+
+    /// The phase of the press on `part`, or with `None` on the component itself; `None` for a part that is not declared.
+    fn phase_on(&self, part: Option<PartRef>) -> Option<PressPhase> {
+        match part {
+            Some(part) => self.part_if_declared(part).map(|result| result.press.phase),
+            None => Some(self.press.phase),
+        }
+    }
+
+    /// The part that a press on `part` acts on: the part itself, or `None`, the component, for a part that shows its value
+    /// and has no reset of its own.
+    fn pressed_object(&self, part: Option<PartRef>) -> Option<PartRef> {
+        part.filter(|part| {
+            let key = (part.key, part.index);
+            !self.value_parts.contains(&key) || self.own_reset_parts.contains(&key)
+        })
+    }
+
+    /// How many presses in a row went down on `object`, one of the component's parts or, with `None`, the component, the
+    /// press `start` included.
+    fn count_presses(&self, object: Option<PartRef>, start: PressStart) -> u32 {
+        // Not the bare id: the component may ask about a target of its own under that one (a strip's empty room).
+        pointer::presses_on(&self.ctx, sub(self.id, ("pressed", object)), start)
+    }
+}
+
 impl<C: Component> Pointer for Cx<'_, C> {
     fn hover(&self) -> Hover {
         self.core.hover()
@@ -443,6 +482,54 @@ impl<C: Component> Cx<'_, C> {
         }
         let range = scroll::shifted(span, value - offset);
         (range.start != span.visible.start).then_some(range)
+    }
+
+    /// How many presses in a row went down on the component, the primary press that goes down on its own shape in this
+    /// pass included: 2 for the second press of a double click, 1 for a press that follows a click on something else. 0
+    /// in a pass where no primary press goes down on the component's own shape, also when one goes down on a part: ask
+    /// [`part_double_pressed`](Self::part_double_pressed) for a part. An earlier press on a part that shows the value
+    /// counts. The component asks in every pass that it may get a press, so that the first press counts.
+    #[doc(hidden)]
+    pub fn press_count(&self) -> u32 {
+        self.core.presses_on(None)
+    }
+
+    /// Whether the second press of a double click goes down on the component in this pass, the first one there too
+    /// ([`press_count`](Self::press_count)).
+    #[doc(hidden)]
+    pub fn double_pressed(&self) -> bool {
+        self.press_count() >= 2
+    }
+
+    /// Whether the second press of a double click goes down on `part` in this pass, the first one there too: a click on
+    /// a control beside the part, or on one the click took away, is not the first. A part that shows the value counts
+    /// with the component, as the double click that resets the value does. False for a part `parts` did not declare. The
+    /// component asks in every pass that the part may get a press, so that the first press counts.
+    #[doc(hidden)]
+    pub fn part_double_pressed(&self, part: impl Into<PartRef>) -> bool {
+        self.core.presses_on(Some(part.into())) >= 2
+    }
+
+    /// [`part_double_pressed`](Self::part_double_pressed) for a `part` that is one of several handles of `object`, the
+    /// part that stands for what they all act on (a clip's body for its edges): the two presses may go down on any of
+    /// its handles.
+    #[doc(hidden)]
+    pub fn part_double_pressed_as(&self, part: impl Into<PartRef>, object: impl Into<PartRef>) -> bool {
+        match self.core.phase_on(Some(part.into())) {
+            Some(PressPhase::Down { start, .. }) => self.core.count_presses(Some(object.into()), start) >= 2,
+            _ => false,
+        }
+    }
+
+    /// How many presses in a row went down on what `part` acts on, the primary press that `part` has in this pass
+    /// included, in every phase of that press: a handler that acts at the release tells the second click of a double click
+    /// there (2) from a first click that follows one on something else (1). 0 while no primary press is on the part. A part
+    /// that shows the value counts with the component, as for [`part_double_pressed`](Self::part_double_pressed).
+    #[doc(hidden)]
+    pub fn part_presses(&self, part: impl Into<PartRef>) -> u32 {
+        let part = Some(part.into());
+        let start = self.core.phase_on(part).and_then(|phase| phase.start());
+        start.map_or(0, |start| self.core.count_presses(self.core.pressed_object(part), start))
     }
 
     /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads

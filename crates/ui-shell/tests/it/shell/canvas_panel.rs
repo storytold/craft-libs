@@ -49,17 +49,17 @@ impl Component for Document {
     }
 }
 
-/// Shows a panel with tabs, and a document filling its document area when `with_document`; after two
-/// settling frames, moves to the area's centre and clicks there `clicks` times, one frame per press and per release.
-/// Returns the steps (0 the move) in which the panel reported `empty_double`.
-fn empty_doubles(with_document: bool, clicks: usize) -> Vec<usize> {
+/// Shows a panel with tabs; after two settling frames, moves to the document area's centre and clicks there `clicks`
+/// times, one frame per press and per release. A document fills the area for the first `covered` clicks and closes at
+/// the release of the last of them. Returns the steps (0 the move) in which the panel reported `empty_double`.
+fn empty_doubles(covered: usize, clicks: usize) -> Vec<usize> {
     let windows = Windows::new();
     let mut document = Rect::NOTHING;
     let mut reported = false;
-    let frame = |events: Vec<Event>, document: &mut Rect, reported: &mut bool| {
+    let frame = |events: Vec<Event>, step: usize, document: &mut Rect, reported: &mut bool| {
         windows.frame(events, vec![], |ui| {
             let shown = CanvasPanel::new().tabs(|_, _| {}).show(ui, |ui, cx| {
-                if with_document {
+                if step < 2 * covered {
                     Document { common: Common::new() }.show_at(ui, cx.rect);
                 }
             });
@@ -68,7 +68,7 @@ fn empty_doubles(with_document: bool, clicks: usize) -> Vec<usize> {
         });
     };
     for _ in 0..2 {
-        frame(vec![], &mut document, &mut reported);
+        frame(vec![], 0, &mut document, &mut reported);
     }
     assert!(document.is_positive(), "the panel has a document area");
     let at = document.center();
@@ -79,7 +79,7 @@ fn empty_doubles(with_document: bool, clicks: usize) -> Vec<usize> {
     let mut frames = Vec::new();
     for (step, events) in steps.into_iter().enumerate() {
         reported = false;
-        frame(events, &mut document, &mut reported);
+        frame(events, step, &mut document, &mut reported);
         if reported {
             frames.push(step);
         }
@@ -89,10 +89,12 @@ fn empty_doubles(with_document: bool, clicks: usize) -> Vec<usize> {
 
 #[trial]
 fn an_empty_canvas_panel_reports_a_double_click_on_its_room() {
-    assert_eq!(empty_doubles(false, 1), Vec::<usize>::new(), "a single click on the empty room is no double click");
+    assert_eq!(empty_doubles(0, 1), Vec::<usize>::new(), "a single click on the empty room is no double click");
     // Steps: move, press, release, press (the second press of the double click), release.
-    assert_eq!(empty_doubles(false, 2), vec![3], "the second press on the empty room reports once");
-    assert_eq!(empty_doubles(true, 2), Vec::<usize>::new(), "a document that takes the press leaves the room's double click unreported");
+    assert_eq!(empty_doubles(0, 2), vec![3], "the second press on the empty room reports once");
+    assert_eq!(empty_doubles(2, 2), Vec::<usize>::new(), "a document that takes the press leaves the room's double click unreported");
+    assert_eq!(empty_doubles(1, 2), Vec::<usize>::new(), "a click on a document that closes is not the room's first click");
+    assert_eq!(empty_doubles(1, 3), vec![5], "two presses on the room after the document closed are a double click");
 }
 
 /// Regression: the tab pane had no extent, so it kept the height it first took (the strip before its tabs measured) and

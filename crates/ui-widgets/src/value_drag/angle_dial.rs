@@ -795,12 +795,12 @@ impl Component for AngleDial<'_> {
                         cx.propose(next);
                     }
                 }
-                PressPhase::Release { pos, click, start, .. } => {
+                PressPhase::Release { pos, click, .. } => {
                     let running = cx.gesture().is_some();
                     if let Some(next) = at(pos) {
                         if running {
                             cx.propose(next);
-                        } else if click && start.clicks < 2 {
+                        } else if click && cx.part_presses(FACE) < 2 {
                             // The second click of a double click is the reset, which the pipeline applies.
                             cx.set(next);
                         }
