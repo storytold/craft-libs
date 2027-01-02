@@ -37,8 +37,8 @@ const NOTE: usize = 2;
 const SIZE: usize = 3;
 const ZOOM: usize = 4;
 
-/// A button, a text field, a number field with presets, a zoom field and a combo box of `FAMILIES`, whose list opens over none of the
-/// others; with `in_popover`, the combo box is in a popover of the button that leaves the focus where it is.
+/// A button, a text field, a number field with presets, a zoom field and a combo box of `FAMILIES`, whose list opens
+/// over none of the others; with `in_popover`, the combo box is in a popover of the button that leaves the focus where it is.
 struct Scene {
     fixture: Fixture,
     held: Rc<RefCell<Held>>,
@@ -218,17 +218,22 @@ fn a_press_on_another_field_takes_the_focus_from_the_list() {
 /// Escape drops it. The letters after the first one without a match are text too.
 #[trial]
 fn typed_text_keeps_the_loan_until_it_ends() {
-    for (end, font) in [(Key::Enter, "Arialxyz"), (Key::Escape, "Arial")] {
-        let mut scene = Scene::new(false);
-        scene.focus(Some(LENDER));
-        scene.click_arrow(FONT, "chevron");
-        for letter in ["x", "y", "z"] {
-            scene.type_text(letter);
+    for in_popover in [false, true] {
+        for (end, font) in [(Key::Enter, "Arialxyz"), (Key::Escape, "Arial")] {
+            let mut scene = Scene::new(in_popover);
+            scene.focus(Some(LENDER));
+            scene.held.borrow_mut().popover = in_popover;
+            scene.fixture.settle();
+            scene.click_arrow(FONT, "chevron");
+            for letter in ["x", "y", "z"] {
+                scene.type_text(letter);
+            }
+            assert!(!list_open(&mut scene.fixture), "nothing matches");
+            assert_eq!(scene.focused(), Some(FONT), "the field is still typed in, in a popover {in_popover}");
+            scene.key(end);
+            assert_eq!((scene.font().as_str(), scene.focused()), (font, Some(LENDER)), "{end:?} ends the typing and the loan");
+            assert_eq!(scene.held.borrow().popover, in_popover, "{end:?} is the field's, and the popover stays open");
         }
-        assert!(!list_open(&mut scene.fixture), "nothing matches");
-        assert_eq!(scene.focused(), Some(FONT), "the field is still typed in");
-        scene.key(end);
-        assert_eq!((scene.font().as_str(), scene.focused()), (font, Some(LENDER)), "{end:?} ends the typing and the loan");
     }
 }
 
@@ -292,6 +297,21 @@ fn a_text_field_gets_its_caret_back() {
     scene.key(Key::Escape);
     scene.type_text("X");
     assert_eq!((scene.held.borrow().note.as_str(), scene.focused()), ("abXc", Some(NOTE)));
+}
+
+/// A number field that lends its focus ends its typing, as when another field is pressed: a number is applied, and text
+/// that is none leaves the value as it was.
+#[trial]
+fn a_lending_number_field_ends_its_draft() {
+    for (typed, size) in [("36", 36.0), ("abc", 12.0)] {
+        let mut scene = Scene::new(false);
+        scene.focus(Some(SIZE));
+        scene.type_text(typed);
+        scene.click_arrow(FONT, "chevron");
+        assert_eq!((scene.focused(), scene.held.borrow().size), (Some(FONT), Some(size)), "{typed}: with the list open");
+        scene.click_text("Georgia");
+        assert_eq!((scene.focused(), scene.held.borrow().size), (Some(SIZE), Some(size)), "{typed}: after the pick");
+    }
 }
 
 /// A text stop that keeps its focus and its draft from presses in a panel lends nothing, to a press or to an assistive
