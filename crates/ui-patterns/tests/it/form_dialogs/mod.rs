@@ -22,6 +22,7 @@ pub(crate) mod image_unit_order;
 pub(crate) mod list_manager;
 pub(crate) mod long_value;
 pub(crate) mod new_document;
+pub(crate) mod new_document_film_presets;
 pub(crate) mod new_document_orientation;
 pub(crate) mod new_document_save_escape;
 pub(crate) mod new_document_saved_right_click;
