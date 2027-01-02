@@ -138,16 +138,21 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     // a dash or a gap that is very short itself still makes a piece. A rest shorter than `TINY` is never cut.
     let shortest = if gap > TINY { SAME_LENGTH.min(gap / 2.0) } else { SAME_LENGTH };
     let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0).max(TINY);
-    let most = (end / (dash + gap)).ceil() * if gap > 0.0 { 2.0 } else { 1.0 };
-    if !(most.is_finite() && most <= room as f64) {
+    // Even the longest step can only advance by its length plus rounding error.
+    let longest = dash.max(gap);
+    let count = end / longest;
+    if !count.is_finite() || end / (longest + end * f64::EPSILON) > room as f64 {
         return None;
     }
     let mut out = vec![];
     let (mut at, mut on) = (0.0, true);
-    #[expect(clippy::while_float, reason = "the number of pieces is checked against `room` above")]
+    #[expect(clippy::while_float, reason = "a zero gap is skipped and every other iteration checks the piece limit")]
     while at < end {
         let step = if on { dash } else { gap };
         if step > 0.0 {
+            if out.len() == room {
+                return None;
+            }
             let to = (at + step).min(len);
             out.push((at, if to >= end { len } else { to }, if on { Piece::Dash } else { Piece::Gap }));
             at = to;
@@ -162,6 +167,9 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
 /// `len`.
 fn fitted_spans(len: f64, dash: f64, gap: f64, whole_loop: bool, room: usize) -> Option<Vec<(f64, f64, Piece)>> {
     let period = dash + gap;
+    if !period.is_finite() {
+        return None;
+    }
     let count = if whole_loop { len / period } else { (len + gap) / period }.round();
     if !count.is_finite() || count >= usize::MAX as f64 + 1.0 {
         return None;
@@ -174,15 +182,26 @@ fn fitted_spans(len: f64, dash: f64, gap: f64, whole_loop: bool, room: usize) ->
     if pieces > room {
         return None;
     }
-    let scale = len / if whole_loop { count * period } else { count * dash + (count - 1.0) * gap };
+    let pattern_len = if whole_loop { count * period } else { count * dash + (count - 1.0) * gap };
+    let scale = len / pattern_len;
+    if !(pattern_len.is_finite() && scale.is_finite() && scale > 0.0) {
+        return None;
+    }
     let (dash, gap) = (dash * scale, gap * scale);
+    if !(dash.is_finite() && gap.is_finite()) {
+        return None;
+    }
     let mut out = vec![];
     out.try_reserve_exact(pieces).ok()?;
     let mut at = 0.0;
     // Measure each boundary from the start of the run and place the last boundary at its end.
     for i in 0..pieces {
         let (index, on) = if gaps > 0 { (i / 2, i.is_multiple_of(2)) } else { (i, true) };
-        let to = if i == pieces - 1 { len } else { ((index + 1) as f64 * dash + (index + usize::from(!on)) as f64 * gap).min(len) };
+        let to = if i == pieces - 1 { len } else { (index + 1) as f64 * dash + (index + usize::from(!on)) as f64 * gap };
+        if !to.is_finite() {
+            return None;
+        }
+        let to = to.min(len);
         out.push((at, to, if on { Piece::Dash } else { Piece::Gap }));
         at = to;
     }
@@ -246,19 +265,43 @@ mod tests {
         assert!(lengths(&p).iter().all(|(l, k)| *l == 7_500 && *k == Piece::Dash));
     }
 
-    /// A dash of a few billionths of a point stays the last piece of a long run, and the pieces are counted exactly.
+    /// An unfitted run uses one piece when the first dash reaches the end or absorbs a short remainder.
+    #[test]
+    fn an_unfitted_run_fits_a_single_dash() {
+        let spec = DashSpec { gap: 5.0, ..EXACT };
+        for len in [10.0, 10.00009] {
+            let sp = line(len);
+            assert_eq!(divide_dashes(&sp, None, spec, 1).unwrap(), [(sp, Piece::Dash)]);
+        }
+        assert!(divide_dashes(&line(10.00011), None, spec, 1).is_none());
+    }
+
+    /// A fitted run has the exact number of pieces and ends with a dash a few billionths of a point long.
     #[test]
     fn a_fitted_line_ends_on_a_very_short_dash() {
         let len = 20_000.0;
-        let sp = line(len);
         let spec = DashSpec { dash: 5e-9, gap: 2.0, fit: true };
         let count = 2 * 10_001 - 1;
-        let pieces = divide_dashes(&sp, None, spec, count + 1).unwrap();
+        let pieces = spans(len, spec, false, count).unwrap();
         assert_eq!(pieces.len(), count);
-        assert!(pieces.iter().enumerate().all(|(i, (_, kind))| *kind == if i.is_multiple_of(2) { Piece::Dash } else { Piece::Gap }));
-        assert_eq!(pieces.last().unwrap().0.anchors.last().unwrap().p, Point::new(len, 0.0));
-        assert_eq!(divide_dashes(&sp, None, spec, count).unwrap().len(), count);
-        assert!(divide_dashes(&sp, None, spec, count - 1).is_none());
+        assert_eq!(pieces[0].0, 0.0);
+        assert!(pieces.windows(2).all(|pair| pair[0].1 == pair[1].0));
+        for (i, &(start, end, kind)) in pieces.iter().enumerate() {
+            let (expected_len, expected_kind) = if i.is_multiple_of(2) { (spec.dash, Piece::Dash) } else { (spec.gap, Piece::Gap) };
+            assert_eq!(kind, expected_kind);
+            assert!((end - start - expected_len).abs() < 1e-8 * expected_len + 1e-11);
+        }
+        assert_eq!(pieces.last().unwrap().1, len);
+        assert!(spans(len, spec, false, count - 1).is_none());
+    }
+
+    /// A fitted pattern is rejected when the lengths used to fit it overflow.
+    #[test]
+    fn a_fitted_pattern_must_have_a_finite_length() {
+        let spec = DashSpec { dash: 1e308, gap: 1e308, fit: true };
+        assert!(spans(100.0, spec, true, 2).is_none());
+        assert!(spans(f64::MAX, DashSpec { gap: 0.0, ..spec }, true, 2).is_none());
+        assert!(spans(f64::MAX, DashSpec { dash: 1.0, ..spec }, false, 2).is_none());
     }
 
     #[test]
