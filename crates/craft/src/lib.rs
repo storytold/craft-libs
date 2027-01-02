@@ -526,6 +526,8 @@ pub use craft_ui as ui;
 pub use craft_update as update;
 #[cfg(feature = "usd")]
 pub use craft_usd as usd;
+#[cfg(feature = "utm")]
+pub use craft_utm as utm;
 #[cfg(feature = "vbox")]
 pub use craft_vbox as vbox;
 #[cfg(feature = "vcard")]

@@ -201,6 +201,7 @@ craft-kra = { path = "crates/kra" }
 craft-asr = { path = "crates/asr" }
 craft-layers = { path = "crates/layers" }
 craft-libvirt-xml = { path = "crates/libvirt-xml" }
+craft-utm = { path = "crates/utm" }
 craft-audio = { path = "crates/audio" }
 craft-barcode = { path = "crates/barcode" }
 craft-latex = { path = "crates/latex" }
