@@ -37,6 +37,10 @@ std::thread_local! {
     // PdfCraft patch (18): whether this page's content budget ran out, reported as
     // `InterpreterWarning::ContentTruncated`.
     static CONTENT_TRUNCATED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    // Craft patch (omission reports): the bytes of content `x_object::paints` may still read on this
+    // page, and whether a cut was already reported for it.
+    static PAINT_SCAN_LEFT: core::cell::Cell<usize> = const { core::cell::Cell::new(MAX_PAINT_SCAN) };
+    static CUT_REPORTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     // PdfCraft patch (89): the form XObjects being drawn on this page, outermost first, across
     // the contexts of the groups painted while they draw; a soft mask's group, a tiling pattern's
     // cell and a Type 3 glyph's procedure draw within the forms where the mask or pattern was set
@@ -54,6 +58,10 @@ std::thread_local! {
 /// would have held over 12 GB. A level gives its bytes back when it finishes, so content
 /// painted again and again doesn't use the budget up. Ordinary pages hold a few megabytes.
 pub(crate) const MAX_PAGE_CONTENT: usize = 512 << 20;
+
+/// Craft patch (omission reports): the bytes of content stream one page may read in all to judge
+/// whether a form it cannot draw would have painted. Ordinary pages read none or a few kilobytes.
+pub(crate) const MAX_PAINT_SCAN: usize = 8 << 20;
 
 /// PdfCraft patch: a content stream decoded within the page's [`MAX_PAGE_CONTENT`]. The bytes
 /// it decoded count against the budget until it is dropped; a stream without filters is
@@ -173,6 +181,34 @@ pub(crate) fn drawing_within<R>(
     // Restored on unwind too, so a caught panic leaves the stack of the forms still drawing.
     let _restore = outer.ok().map(Restore);
     draw()
+}
+
+/// Craft patch (omission reports): a page starts with its whole scan allowance and no cut
+/// reported. Nested contexts of the page don't call this; they share the page's.
+pub(crate) fn reset_page_reports() {
+    PAINT_SCAN_LEFT.with(|left| left.set(MAX_PAINT_SCAN));
+    CUT_REPORTED.with(|reported| reported.set(false));
+}
+
+/// Craft patch (omission reports): the page has emitted `ContentTruncated`, so another cut adds
+/// nothing to say. A decode failure that was not reported does not count.
+pub(crate) fn cut_reported() -> bool {
+    CUT_REPORTED.with(core::cell::Cell::get)
+}
+
+/// Craft patch (omission reports): note that the page emitted `ContentTruncated`.
+pub(crate) fn note_cut_reported() {
+    CUT_REPORTED.with(|reported| reported.set(true));
+}
+
+/// Craft patch (omission reports): take up to `want` bytes from the page's [`MAX_PAINT_SCAN`];
+/// the bytes granted, `0` once it is spent.
+pub(crate) fn take_paint_scan(want: usize) -> usize {
+    PAINT_SCAN_LEFT.with(|left| {
+        let granted = want.min(left.get());
+        left.set(left.get() - granted);
+        granted
+    })
 }
 
 /// PdfCraft patch (18): whether content was skipped because the page's budget ran out.
@@ -367,6 +403,7 @@ impl<'a> Context<'a> {
         NESTED_PAINTS.with(|n| n.set(0));
         CONTENT_LEFT.with(|c| c.set(MAX_PAGE_CONTENT));
         CONTENT_TRUNCATED.with(|truncated| truncated.set(false));
+        reset_page_reports();
         // PdfCraft patch (89): no form of another page is being drawn.
         FORMS_DRAWING.with(|forms| forms.borrow_mut().clear());
         // PdfCraft patch (73): and fresh JBIG2 decoding, which every image of it shares.

@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a picture the renderer leaves out is reported
+
+- A render reports `Diagnostics::image_decode_failed` for an image with no size, an Indexed image with no colour table, and a
+  picture whose soft mask (an array, or a name other than `/None`, included), mask, colour key or alpha is dropped so it
+  draws opaque, in page content, inline images, forms, patterns, Type 3 glyphs and annotation appearances, and again when the
+  picture comes from the decoded-image cache. Before, these were drawn or left out without a warning.
+- A form or annotation appearance with no `/BBox` and something to paint, forms or tiling patterns nested past the limits that
+  would have been seen, an annotation appearance whose content can't be decoded, and a `Do` that names a missing object, a
+  missing name or an object with no `/Subtype` set `Diagnostics::content_truncated`. A reader that treats that flag as a failed read (a redaction, say) sees it in those cases too.
+- Hidden optional content, images off the view, images of no area, `/SMask /None` and `/SMask null`, an appearance with an
+  empty content stream, a form the nesting limit reaches while it is hidden or clipped away, a form that draws itself and
+  hidden annotations stay silent, and what is drawn does not change.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

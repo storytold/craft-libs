@@ -83,7 +83,8 @@ impl Default for Options {
 /// device that keeps `Device::culls_outside_view` at its default, `false`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
-    /// An image is missing from the output: it could not be decoded, it is past one of the
+    /// An image is missing from the output, or drawn without its mask: it could not be decoded,
+    /// it has no size or no colour table, its mask was dropped, it is past one of the
     /// renderer's own limits (such as 2^28 pixels, whatever the document's decode limits allow),
     /// or a buffer for drawing it could not be allocated.
     pub image_decode_failed: bool,
