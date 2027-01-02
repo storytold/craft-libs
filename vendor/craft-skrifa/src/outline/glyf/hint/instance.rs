@@ -34,21 +34,9 @@ pub struct HintInstance {
 }
 
 impl HintInstance {
-    pub fn reconfigure(
-        &mut self,
-        outlines: &Outlines,
-        scale: i32,
-        ppem: i32,
-        target: Target,
-        coords: &[F2Dot14],
-    ) -> Result<(), HintError> {
-        self.reconfigure_within(outlines, scale, ppem, target, coords, None)
-    }
-
-    /// Craft patch (work of many programs): as
-    /// [`reconfigure`](Self::reconfigure), and takes the work of both programs
+    /// Craft patch (work of many programs): takes the work of both programs
     /// from `work`.
-    pub fn reconfigure_within(
+    pub fn reconfigure(
         &mut self,
         outlines: &Outlines,
         scale: i32,
@@ -288,7 +276,7 @@ mod tests {
         // ppem * 64 / upem
         let scale = 67109;
         instance
-            .reconfigure(&outlines, scale, ppem, Default::default(), &coords)
+            .reconfigure(&outlines, scale, ppem, Default::default(), &coords, None)
             .unwrap();
         let expected = [
             778, 10, 731, 0, 731, 10, 549, 10, 0, 0, 0, -10, 0, -10, -256, -10, 0, 0, 0, 0, 0, 0,

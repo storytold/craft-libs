@@ -390,7 +390,7 @@ impl HintingInstance {
                     .to_bits()
                         + 32)
                         >> 6;
-                    hint_instance.reconfigure_within(
+                    hint_instance.reconfigure(
                         glyf,
                         scale,
                         rounded_ppem,
