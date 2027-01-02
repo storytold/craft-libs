@@ -49,13 +49,11 @@ fn shown_sources(fixture: &Fixture) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// Picks `output` in the Output Channel dropdown.
+/// Picks the swatch named for the requested output channel.
 fn pick_output(fixture: &mut Fixture, output: &str) {
-    let dropdown = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the Output Channel dropdown");
-    fixture.click(&dropdown).settle();
-    let entry = [Role::LIST_BOX_OPTION, Role::MENU_ITEM_RADIO, Role::MENU_ITEM]
+    let entry = fixture
+        .by_role(Role::RADIO_BUTTON)
         .into_iter()
-        .flat_map(|role| fixture.by_role(role))
         .find(|target| fixture.tree().name_of(target.node) == Some(output))
         .unwrap_or_else(|| panic!("the {output} entry"));
     fixture.click(&entry).settle();
