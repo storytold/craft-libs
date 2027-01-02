@@ -25,6 +25,7 @@ pub use edit::Edit;
 pub(crate) use edit::{ValueCx, block_canceled_wheel_run, gesture_key};
 pub use focus::Focus;
 pub use item::{ItemCx, ItemOpener};
+pub(crate) use measure::KeptMeasures;
 pub use measure::MeasureCx;
 pub(crate) use parts::{Decls, PartExtras, PartKeys, Toggle};
 pub use parts::{PartBuilder, PartsCx};

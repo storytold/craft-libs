@@ -26,7 +26,7 @@ pub use badge::{Badge, BadgeShape, BadgeStyle};
 pub use divider::{Divider, DividerStyle};
 pub use empty_face::EmptyFace;
 pub(crate) use empty_face::empty_edge;
-pub use icon::{Icon, IconStyle};
+pub use icon::{Icon, IconExtent, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};
 pub use lamp::{Lamp, LampStyle};
@@ -37,7 +37,10 @@ pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
 pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};
 pub use target_note::{TargetNote, TargetNoteStyle};
-pub use text::{Elide, Shade, Text, TextStyle, grown_role};
+#[allow(deprecated, reason = "the old name stays until no app uses it")]
+pub use text::grown_role;
+pub(crate) use text::row_for;
+pub use text::{Elide, Shade, Text, TextStyle, grown_look};
 pub use words::DisplayWords;
 
 use crate::contract::Common;

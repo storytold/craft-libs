@@ -1,7 +1,7 @@
 //! `BodyLayout` and the layout of a body: the physical egui layout, the measured placement of `Row` End and
 //! Center and of each row child on the row's line, and the cursors of `Grid` and of a `Row` that spreads its children.
 
-use super::column_group::{ColumnGroup, Columns};
+use super::column_group::{ColumnGroup, Columns, settle_columns};
 use crate::contract::InBar;
 use crate::runtime::access::scope;
 use crate::runtime::egui::{alloc, child, pass};
@@ -2846,12 +2846,14 @@ fn run_spread<R>(
     let room = ui.available_rect_before_wrap().size();
     // Half a point: less than a pixel shows at any scale the box runs.
     let overflows = |spread: &Spread| spread.natural > room.x + 0.5;
-    let ((inner, spread), rect, short) = crate::contract::keeping_ids(&ctx, || {
+    // A draft: another sweep replaces it in a short row, and what this one cut is then nothing the row shows.
+    let first = || {
         let mut first = laid_out_child(ui, layout);
         let (inner, spread) = run(&mut first, env, (None, SpreadRooms::Rest), SpreadSweep::Place, body);
         let short = spread.as_ref().is_some_and(|spread| spread.count >= 2 && room.x.is_finite() && (spread.cut || overflows(spread)));
-        (((inner, spread), first.min_rect(), short), short)
-    });
+        ((inner, spread), first.min_rect(), short)
+    };
+    let (((inner, spread), rect, short), _) = crate::contract::draft(&ctx, first, |(_, _, short)| !short);
     let (inner, spread, short) = if short {
         let probe = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui) -> R, sweep: SpreadSweep| {
             let env = env.derive_local(|scoped| {
@@ -3511,13 +3513,26 @@ pub(crate) fn report_view_held_cell(ctx: &egui::Context, env: &Env, widths: egui
         }
     }
     let Some((grid, column)) = grid_sized_cell(ctx, env) else { return };
-    pass_state::with::<HeldCells, _>(ctx, |held| {
-        let Some(sweep) = held.0.get_mut(&grid) else { return };
+    let was = pass_state::with::<HeldCells, _>(ctx, |held| {
+        let sweep = held.0.get_mut(&grid)?;
         if sweep.widths.len() <= column {
             sweep.widths.resize(column + 1, egui::Rangef::NOTHING);
         }
-        sweep.widths[column] = sweep.widths[column].union(widths);
+        let was = sweep.widths[column];
+        sweep.widths[column] = was.union(widths);
+        Some(was)
     });
+    // A measuring run that is taken back (`layout_memory::draft`) told the sweep of a width nothing shows at.
+    if let Some(was) = was.filter(|_| layout_memory::drafting(ctx)) {
+        let undo = move |ctx: &egui::Context| {
+            pass_state::with::<HeldCells, _>(ctx, |held| {
+                if let Some(width) = held.0.get_mut(&grid).and_then(|sweep| sweep.widths.get_mut(column)) {
+                    *width = was;
+                }
+            });
+        };
+        layout_memory::note_undo(ctx, Box::new(undo));
+    }
 }
 
 /// Whether one of the `widths` that collections measured at differs from the `width` of their column. A fraction of a
@@ -3647,9 +3662,9 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// Runs `body`, the cells of the `Grid` body `id` over `columns`, in `ui`. Each column is a column group
 /// (`ColumnGroup::grid`): the labels beside the controls of one column share a width.
 ///
-/// A `GridFit::Fixed` grid finds its cells' own widths in a probe with unbounded room. The probe runs again when its
-/// column groups have to settle. Its placement sweep runs once and overflows the room only when the columns need
-/// more width.
+/// A `GridFit::Fixed` grid finds its cells' own widths in a probe with unbounded room. The probe repeats while its
+/// column groups have to settle (`settle_columns`). Its placement sweep runs once and overflows the room only when the
+/// columns need more width.
 ///
 /// With any other fit, a measuring run sweeps the cells once, each `Content` column in the room the others leave at
 /// their least (`GridCursor::each_alone`). When the columns do not fit beside each other (`GridCursor::short`), it
@@ -3661,7 +3676,7 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// does, so the real run keeps each column at its least. When the first sweep of a grid that is not short, or the
 /// last sweep, leaves a fill, content, or even column less room than a cell of it took (`GridCursor::narrows`), the
 /// cells sweep again at the settled widths, as they do when a collection measures at a different width from its
-/// column. Each sweep but the least-width probe repeats when its column groups need to settle (`settle_groups`).
+/// column. Each sweep but the least-width probe repeats while its column groups have to settle (`settle_columns`).
 ///
 /// The rows take their heights from the kept sweep. The real run places the cells from the widths, leasts and layout
 /// the measuring run recorded.
@@ -3755,10 +3770,10 @@ fn run_grid<R>(
                 (found, true)
             })
         };
-        let (mut widths, settled) = probe(ui, None);
-        if let Some(seed) = settled.clone() {
-            widths = probe(ui, Some(seed)).0;
-        }
+        let (widths, settled) = settle_columns(|seed, _| {
+            let (widths, unsettled) = probe(ui, seed.clone());
+            ((widths, seed), unsettled)
+        });
         let at = fixed_room(ui, &widths, gap.x, rtl);
         let own = env.derive_local(|scoped| scoped.least = false);
         let last = GridMeasure::default().with_least(widths.clone());
@@ -3813,7 +3828,7 @@ fn run_grid<R>(
     let none = GridMeasure::default();
     // The first sweep, each column alone. It is taken back when another sweep replaces it, so no cell of that sweep
     // takes a record this one left.
-    let (inner, measured, rect, short, again) = settle_groups(|seed, retry| {
+    let (inner, measured, rect, short, again) = settle_columns(|seed, stands| {
         let ((swept, unsettled), _) = crate::contract::draft(
             &ctx,
             || {
@@ -3829,7 +3844,7 @@ fn run_grid<R>(
                 let again = if short { None } else { resized((columns, false), &[], (&measured, &held), rect.width()) };
                 ((inner, measured, rect, short, again), unsettled)
             },
-            |((.., short, again), unsettled)| !short && again.is_none() && (retry || unsettled.is_none()),
+            |((.., short, again), unsettled)| !short && again.is_none() && (stands || unsettled.is_none()),
         );
         (swept, unsettled)
     });
@@ -3890,7 +3905,7 @@ fn run_grid<R>(
             true => (STACKED, GridMeasure::default()),
             false => (columns, GridMeasure::default().with_least(least)),
         };
-        let swept = settle_groups(|seed, retry| {
+        let swept = settle_columns(|seed, stands| {
             let ((swept, unsettled), _) = crate::contract::draft(
                 &ctx,
                 || {
@@ -3901,7 +3916,7 @@ fn run_grid<R>(
                     let again = resized((columns, stacked), &last.least, (&measured, &held), rect.width());
                     ((inner, measured, rect, again), unsettled)
                 },
-                |((.., again), unsettled)| again.is_none() && (retry || unsettled.is_none()),
+                |((.., again), unsettled)| again.is_none() && (stands || unsettled.is_none()),
             );
             (swept, unsettled)
         });
@@ -3910,7 +3925,7 @@ fn run_grid<R>(
         (columns, Vec::new(), false, (inner, measured, rect, again))
     };
     if let Some((at, placed)) = again {
-        let (swept, rows, reach) = settle_groups(|seed, retry| {
+        let (swept, rows, reach) = settle_columns(|seed, stands| {
             let ((swept, unsettled), _) = crate::contract::draft(
                 &ctx,
                 || {
@@ -3924,7 +3939,7 @@ fn run_grid<R>(
                     }
                     ((inner, measured.rows, child.min_rect()), unsettled)
                 },
-                |(_, unsettled)| retry || unsettled.is_none(),
+                |(_, unsettled)| stands || unsettled.is_none(),
             );
             (swept, unsettled)
         });
@@ -3935,15 +3950,6 @@ fn run_grid<R>(
     ui.advance_cursor_after_rect(rect);
     record(&measured, &least, stacked, ui.available_rect_before_wrap().size());
     inner
-}
-
-/// Runs `sweep` with fresh column groups. If a cell read a column narrower than its group settled on, `sweep` returns
-/// the groups' widths alongside its result. Runs `sweep` once more with those widths and returns its result. The
-/// caller's draft can still take back that retry.
-fn settle_groups<T>(mut sweep: impl FnMut(Option<Vec<Columns>>, bool) -> (T, Option<Vec<Columns>>)) -> T {
-    let (swept, unsettled) = sweep(None, false);
-    let Some(widths) = unsettled else { return swept };
-    sweep(Some(widths), true).0
 }
 
 /// The room a fixed grid of columns `widths` lays its cells out over in `ui`: the room `ui` offers, widened to the

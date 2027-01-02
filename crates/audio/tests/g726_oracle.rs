@@ -26,15 +26,6 @@ fn pearson_correlation(x: &[i16], y: &[i16]) -> f64 {
     if denom > 0.0 { num / denom } else { 0.0 }
 }
 
-fn find_ffmpeg() -> Option<String> {
-    for cmd in ["ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/bin/ffmpeg"] {
-        if Command::new(cmd).arg("-version").output().is_ok() {
-            return Some(cmd.to_string());
-        }
-    }
-    None
-}
-
 #[test]
 fn test_silence_roundtrip() {
     let pcm = vec![0i16; 80];
@@ -133,10 +124,7 @@ fn test_hostile_inputs_do_not_crash() {
 
 #[test]
 fn test_ffmpeg_g726_oracle_encoder_and_decoder() {
-    let ff = match find_ffmpeg() {
-        Some(f) => f,
-        None => return,
-    };
+    let Some(ff) = craft_media_testkit::ffmpeg() else { return };
 
     let sample_rate = 8000;
     let num_samples = 240;

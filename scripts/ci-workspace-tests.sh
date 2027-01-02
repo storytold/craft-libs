@@ -22,6 +22,7 @@
 #   audit    prints whether the selection reaches a replay-audit crate (`true` or `false`)
 #   codecs   prints whether the selection reaches craft-image-codecs (`true` or `false`)
 #   full     the nightly run: every test, at the full sweep and proptest counts nightly.yml leaves set
+#   profile  prints the hash of the profile overrides, which names the cache entry of the Linux legs
 #
 # CRAFT_TESTS (all, some, none) and CRAFT_TEST_FILTER are the platforms job's selection;
 # CRAFT_TEST_SKIP is its list of members whose tests do not run.
@@ -39,16 +40,18 @@ all_features=(--workspace --all-features --locked --profile ci "${config[@]}")
 targets=(--lib --bins --tests)
 examples=(-p craft-aep -p craft-video --example stubicc --example h264_h264enc_bench)
 # The crates whose tests check behavior with a feature off, which an all-features build cannot reach.
-# craft-raster3d's default build is serial. craft-text is not here: its tests all need features, and
-# its craft-ui dev-dependency would build the whole UI stack a second time with default features.
-default_features=(-p craft-image-codecs -p craft-raster3d --locked --profile ci "${config[@]}")
+# craft-raster3d's default build is serial, and craft-zip's leaves Zstandard out. craft-text is not
+# here: its tests all need features, and its craft-ui dev-dependency would build the whole UI stack a
+# second time with default features.
+default_features=(-p craft-image-codecs -p craft-raster3d -p craft-zip --locked --profile ci "${config[@]}")
 # craft-image-codecs with every default codec except TIFF, for the tests of a build that leaves TIFF
 # out. scripts/test-workspace-tests.py checks this list against the crate's `default` feature.
 no_tiff=(-p craft-image-codecs --no-default-features --features dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm
   --locked --profile ci "${config[@]}")
 # The replay audit (craft-libs#2336): these crates' tests again, with every memoized view that would
 # replay also run for real and compared with its replay.
-audit_packages=(craft-ui-contract craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery craft-menu)
+audit_packages=(craft-ui-contract craft-ui-contract-tests craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery
+  craft-menu)
 audit_crates=$(printf ' | package(%s)' "${audit_packages[@]}")
 audit_crates=${audit_crates:3}
 filter=${CRAFT_TEST_FILTER:-all()}
@@ -62,6 +65,9 @@ default_shard=$((plain_legs + 2))
 no_tiff_shard=$((plain_legs + 3))
 plain_filter="($filter) & !($audit_crates)"
 audit_filter="($filter) & ($audit_crates)"
+# Every step runs its tests through this script, which lists those that passed but said that they skip
+# something, and fails when one of them misses what the job provides.
+run_tests=(python scripts/early-tests.py cargo nextest run)
 
 reaches_audit() {
   case "${CRAFT_TESTS:-all}" in
@@ -102,7 +108,7 @@ recorded() {
     return
   fi
   local format=--message-format
-  if [[ "$2" = nextest ]]; then format=--cargo-message-format; fi
+  if [[ " $* " = *" nextest "* ]]; then format=--cargo-message-format; fi
   "$@" "$format" json-render-diagnostics |
     LC_ALL=C awk '/^[{]"reason":/ { print >> ENVIRON["CRAFT_CACHE_UNITS"]; next } { print; fflush() }'
 }
@@ -117,9 +123,9 @@ doctests() {
 # tests check behavior with a feature off.
 rest() {
   doctests
-  recorded cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+  recorded "${run_tests[@]}" "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
   if [[ "${CRAFT_IMAGE_CODECS:-}" != false ]]; then
-    recorded cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    recorded "${run_tests[@]}" "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
   fi
 }
 
@@ -129,8 +135,8 @@ case "${1:-}" in
       echo "No crate changed: no tests to run."
       exit 0
     fi
-    recorded cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
-    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
+    recorded "${run_tests[@]}" "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    recorded "${run_tests[@]}" "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
     rest
     ;;
   platform-archive)
@@ -151,7 +157,7 @@ case "${1:-}" in
       # shellcheck disable=SC2016 # $ErrorActionPreference is PowerShell's
       powershell.exe -NoProfile -Command '$ErrorActionPreference = "Stop"; Start-Service Spooler; Add-PrinterDriver -Name "Generic / Text Only"'
     fi
-    cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn \
+    "${run_tests[@]}" --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn \
       --partition "hash:$GATE_SHARD/$GATE_SHARDS"
     ;;
   archive)
@@ -175,7 +181,7 @@ case "${1:-}" in
     fi
     ;;
   shard)
-    run=(cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn)
+    run=("${run_tests[@]}" --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn)
     shard=${GATE_SHARD:-}
     if [[ "$shard" =~ ^[1-9][0-9]*$ ]] && [[ "$shard" -le "$plain_legs" ]]; then
       "${run[@]}" --partition "hash:$shard/$plain_legs"
@@ -208,11 +214,14 @@ case "${1:-}" in
     reaches_codecs
     ;;
   full)
-    recorded cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}"
-    recorded cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
+    # One build, the same as that of `archive`, whose cache entry the nightly run restores.
+    recorded "${run_tests[@]}" "${all_features[@]}" --no-tests=warn "${targets[@]}" --example stubicc --example h264_h264enc_bench
+    ;;
+  profile)
+    cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12
     ;;
   *)
-    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full" >&2
+    echo "usage: $0 run|archive|shard|shards|doctest|platform-archive|platform-rest|platform-shard|audit|codecs|full|profile" >&2
     exit 2
     ;;
 esac

@@ -391,8 +391,15 @@ pub(super) fn is_empty_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0)
 }
 
+/// Whether `path`, or what a link there leads to, is a folder, a FIFO or another thing that is no file. It is no recovery
+/// copy, whatever its name is, and reading a FIFO could wait for good.
+pub(super) fn is_no_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| !meta.is_file())
+}
+
 /// Moves each copy of `from` into `to` (both folders): the copy first, then its sidecar,
-/// skipped if `to` has any part. The parts of a key stay together while one of them is held or set aside and its name is
+/// skipped if `to` has any part. What is no file ([`is_no_file`]) stays, and hides a copy in `from` only when it has the
+/// copy's own name in `to`. The parts of a key stay together while one of them is held or set aside and its name is
 /// free or an empty file, also when the key has a copy with another extension. [`parts_beside`] says what moves beside a
 /// copy with another extension in `to`. Temp files of an interrupted write go along too. Nothing moves when the names in
 /// one of the folders can't be read. Returns whether no move of a copy or sidecar failed; a skipped one is no failure.
@@ -400,7 +407,8 @@ fn move_entries(from: &Path, to: &Path) -> bool {
     let (Ok(names), Ok(there)) = (names_in(from), copies_in(to)) else { return false };
     let mut all_moved = true;
     let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // The keys with a part held or set aside that has no other file with contents at its name.
+    // The keys with a part held or set aside that has no other file with contents at its name, and those with a sidecar in
+    // `to` where `from` has no file at that name.
     let mut held = BTreeSet::new();
     let mut temps = Vec::new();
     for name in names {
@@ -415,7 +423,12 @@ fn move_entries(from: &Path, to: &Path) -> bool {
                 temps.push(name);
             }
         } else if let Some((stem, _)) = name.split_once('.') {
-            keys.entry(stem.to_owned()).or_default().push(name);
+            if !is_no_file(&from.join(&name)) {
+                keys.entry(stem.to_owned()).or_default().push(name);
+            } else if is_sidecar(&name) && std::fs::symlink_metadata(to.join(&name)).is_ok() {
+                // The sidecar in `to` would describe a copy that moves beside it.
+                held.insert(stem.to_owned());
+            }
         }
     }
     for (key, mut parts) in keys {
@@ -438,7 +451,7 @@ fn move_entries(from: &Path, to: &Path) -> bool {
     all_moved
 }
 
-/// The names of the recovery copies in `folder` by key, without sidecars, locks and empty files. One set aside with
+/// The names of the recovery copies in `folder` by key, without sidecars, locks, empty files and what is no file. One set aside with
 /// [`CHECKED`] counts under its own name, which it gets back.
 fn copies_in(folder: &Path) -> std::io::Result<BTreeMap<String, Vec<String>>> {
     let mut copies: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -448,6 +461,7 @@ fn copies_in(folder: &Path) -> std::io::Result<BTreeMap<String, Vec<String>>> {
             && !key.is_empty()
             && !["json", "lock"].contains(&extension)
             && !is_empty_file(&folder.join(&name))
+            && !is_no_file(&folder.join(&name))
         {
             copies.entry(key.to_owned()).or_default().push(original.to_owned());
         }
@@ -463,6 +477,10 @@ fn copies_in(folder: &Path) -> std::io::Result<BTreeMap<String, Vec<String>>> {
 fn parts_beside(from: &Path, to: &Path, key: &str, mut parts: Vec<String>, there: &[String]) -> Vec<String> {
     let sidecar = format!("{key}.json");
     let described = super::recovery::read_sidecar(&from.join(&sidecar)).map(|(side, _)| format!("{key}.{}", side.meta.extension));
+    // What stays in `from` keeps the sidecar that describes it.
+    if described.as_ref().is_some_and(|copy| is_no_file(&from.join(copy))) {
+        parts.retain(|part| *part != sidecar);
+    }
     let is_of_key = |name: &String| name.split_once('.').is_some_and(|(of, _)| of == key);
     let has_empty = || names_in(to).is_ok_and(|names| names.iter().any(|name| is_of_key(name) && is_empty_file(&to.join(name))));
     if described.as_ref().is_some_and(|copy| !parts.contains(copy) && !has_contents(&to.join(copy))) && has_empty() {
@@ -1944,6 +1962,69 @@ mod tests {
         assert_eq!(std::fs::read(&new).unwrap(), b"work");
         assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read(&old).unwrap(), b"more");
+    }
+
+    /// A folder stands for whatever has the name of a copy and is no file, such as a FIFO. It is not offered, so a copy that
+    /// waited for it would never be seen.
+    #[test]
+    fn a_copy_does_not_wait_for_what_is_no_file() {
+        for (old_folder, new_folder, left, moved) in [
+            (None, Some("a.png"), vec![], vec!["a.pcraft", "a.png"]),
+            (Some("a.png"), None, vec!["a.png"], vec!["a.pcraft"]),
+            (Some("a.png"), Some("a.png"), vec!["a.png"], vec!["a.pcraft", "a.png"]),
+            // The copy never replaces what has its own name.
+            (None, Some("a.pcraft"), vec!["a.pcraft"], vec!["a.pcraft"]),
+        ] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-no-file").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            for (dir, folder) in [(&from, old_folder), (&to, new_folder)] {
+                std::fs::create_dir(dir).unwrap();
+                if let Some(folder) = folder {
+                    std::fs::create_dir(dir.join(folder)).unwrap();
+                }
+            }
+            std::fs::write(from.join("a.pcraft"), b"work").unwrap();
+            assert_eq!(adopt_locked(&from, &to), to);
+            assert_eq!(if from.exists() { names(&from) } else { Vec::new() }, left, "{old_folder:?}, {new_folder:?}");
+            assert_eq!(names(&to), moved, "{old_folder:?}, {new_folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_does_not_move_beside_a_sidecar_when_its_own_is_no_file() {
+        for (sidecar_there, left, moved) in [(true, "a.json a.pcraft", "a.json"), (false, "a.json", "a.pcraft")] {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-sidecar-no-file").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            std::fs::create_dir_all(from.join("a.json")).unwrap();
+            std::fs::create_dir(&to).unwrap();
+            std::fs::write(from.join("a.pcraft"), b"work").unwrap();
+            if sidecar_there {
+                std::fs::write(to.join("a.json"), r#"{"name":"b","original":null,"extension":"pcraft","revision":1}"#).unwrap();
+            }
+            assert_eq!(adopt_locked(&from, &to), to);
+            assert_eq!([&from, &to].map(|dir| names(dir).join(" ")), [left, moved], "{sidecar_there}");
+        }
+    }
+
+    /// The sidecar would name another copy in the new folder, which has the name of what it describes.
+    #[test]
+    fn a_sidecar_stays_with_what_is_no_file() {
+        for (old, new, left, moved) in
+            [("", "a.pcraft", "a.json a.pcraft", "a.pcraft"), ("a.png", "", "a.json a.pcraft", "a.png"), ("", "", "a.json a.pcraft", "")]
+        {
+            let scratch = craft_testkit::temp::TempDir::new("recovery-no-file-sidecar").unwrap();
+            let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+            for (dir, copies) in [(&from, old), (&to, new)] {
+                std::fs::create_dir(dir).unwrap();
+                for copy in copies.split_whitespace() {
+                    std::fs::write(dir.join(copy), b"work").unwrap();
+                }
+            }
+            std::fs::create_dir(from.join("a.pcraft")).unwrap();
+            std::fs::write(from.join("a.json"), r#"{"name":"a","original":null,"extension":"pcraft","revision":1}"#).unwrap();
+            assert_eq!(adopt_locked(&from, &to), to);
+            assert_eq!([&from, &to].map(|dir| names(dir).join(" ")), [left, moved], "{old} | {new}");
+        }
     }
 
     /// To open a FIFO for reading waits until something writes to it. The copies move, also the one at its own name.

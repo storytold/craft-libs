@@ -77,7 +77,8 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
   mode, overrides of the wrong kind, translucent surfaces, negative or non-finite lengths).
 - Unknown keys outside the pin maps are ignored, listed in `ThemeFile::unknown_keys` with their
   path, and kept byte for byte when the store rewrites the file. An unknown path inside a pin map
-  is an error.
+  is an error, so a build that predates a colour name refuses the whole file that uses it, not only that colour: an app
+  has to read a name before themes use it.
 - The names a file uses (colour token paths and format keys) are fixed for each `schema_version`;
   `crates/theme/tests/format-names/v<N>.txt` lists those of version N, and a test fails when a
   listed name is no longer current. Renaming or removing a name raises `schema_version`, and the
@@ -125,11 +126,11 @@ theme. `SUITE_DEFAULT` is `craft.artcraft`.
 
 Users must be able to tell text and state indicators apart; nothing else is a rule.
 
-High contrast meets every minimum below: it moves pinned values that miss one. Standard contrast follows the theme's design: a pinned value never moves, and a pair it misses is reported as a warning (the `warning =` lines of the token dumps), not a failure. Colours a theme leaves unpinned are still derived to meet the Standard minimums.
+High contrast moves pinned values toward every minimum below. When no single color can satisfy all the rules for a pin, missed pairs still appear as warnings. Standard never moves a pin except in an app section with distinct controls. It reports missed pairs as warnings and derives unpinned colors to meet its minimums.
 
 | Pair | Standard | High |
 |---|---|---|
-| `text.normal`, `text.muted`, `text.faint` on surfaces (background, panel, chrome, raised, sunken, control), `state.hover` and `state.pressed` | 4.5 | 7 |
+| `text.normal`, `text.muted`, `text.faint` on surfaces (background, panel, chrome, the bars a theme sets, raised, sunken, control), `state.hover` and `state.pressed` | 4.5 | 7 |
 | `text.on_selected` on `state.selected` and `state.selected_hover`; `text.on_inverse` on `surface.inverse` | 4.5 | 7 |
 | `accent.text` on `surface.panel`, `surface.raised` and `surface.sunken`; `accent.on_soft` on `accent.soft` | 4.5 | 7 |
 | Status text (`status.good.text` ...) on `surface.panel`, `surface.raised` and its own `status.*.soft` | 4.5 | 7 |
@@ -137,11 +138,16 @@ High contrast meets every minimum below: it moves pinned values that miss one. S
 | `line.focus` on the surfaces; `accent.indicator` on the control surfaces (panel, raised, sunken: checked and selected marks); `text.on_accent_indicator` (the check, dash and dot marks, graphics rather than text) on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`; `line.mark` (slider marks and ticks, the badge ring) on the control surfaces, `state.hover` and `state.pressed`; `overlay.stroke`, `overlay.cursor` and `overlay.caret` (the text caret of an editor on the canvas, which follows `overlay.stroke` unless a theme pins it) on `overlay.halo` over black and over white | 3 | 4.5 |
 | State cues: `accent.border` (the outline of a selected or on control) on the control surfaces; `overlay.handle_stroke` on `overlay.handle_fill` (a selected anchor against a hollow one); the data channel colours (`data.red` ... `data.yellow`) on `surface.sunken` (a curve editor's plot) | 0 (listed, never warned) | 4.5 |
 | The thumb of a canvas scroll bar (`text.faint`, `text.muted`) on its track (`surface.chrome`) | 0 (listed, never warned) | 3 |
+| Boundaries: `line.border` and `line.divider` (panel edges and dividers) on the background, the panel, the chrome and the bars a theme sets; `line.control_edge` (the edge of fields and selects) on the control surfaces, the chrome and the bars a theme sets | 0 (listed, never warned) | 3 |
+
+An app section with distinct controls holds `line.control_edge` to 3:1 in Standard and 4.5:1 in High on the control surfaces.
+In a flat theme, `line.control_edge` is the edge of a field or a select with a field look while it has no focus, and `line.border` is the edge of the open menu.
 
 Component styles in `craft-ui` derive their state fills from these tokens. In high contrast a selected or on state is identifiable (WCAG 1.4.11): a fill, an edge or a mark reaches 4.5 on what it sits on. Where a fill carries the state alone, it moves along OKLCH lightness to the nearest step that does, with its text still readable on it (`craft_theme::Identify`, `identifiable_outline`). The hover fill of a list row stays at least 1.12:1 from the rest surface and from the selected fill (`visible_hover`), so the mouse cue always shows. Standard contrast keeps the theme's own fills and has no minimum for these cues.
 
-Hover, pressed, dividers and disabled text have no rule, and control edges have none in Standard, so they take their derived
-or pinned values in Standard contrast (and in High contrast, for hover, pressed, dividers and disabled text), as do the guide colours and `overlay.line`, the bare accent
+Hover and pressed have no minimum of their own: High contrast moves them only where the text on them cannot reach 7. Panel
+edges, dividers and disabled text have no rule in Standard, and control edges have one there only with distinct controls.
+Without a rule, these tokens keep their derived or pinned values. So do the guide colors and `overlay.line`, the bare accent
 line of a transform box, path outlines, a pen draft and warp boundaries, and `overlay.ghost`, the
 draft a drag shows before it commits (a shape being drawn, moved layers), which follows
 `overlay.line` unless a theme pins it: a bare line on an image can't promise a ratio. A pinned
@@ -159,6 +165,8 @@ pinned `accent.fill` stays in standard contrast; unpinned text on it turns black
 misses, as on the other solid fills, and pinned text that misses is reported.
 
 Primary buttons have a role of their own: `surface.primary` with its hover, pressed and disabled fills, and `text.on_primary`. A theme that sets none of them gets the fill pair: `surface.primary` and `text.on_primary` follow `accent.fill` and `text.on_accent_fill`, pins included; the hover and pressed fills move away from the text as the accent fill's do; and the disabled fill is the primary fill dimmed as a disabled solid fill dims. A theme that sets only the fill gets hover and press moved away from its text, text that turns black where white misses, and a disabled fill dimmed from it. Solid accent badges and on states keep the fill pair, and progress fills the indicator. `line.default_edge` is the ring that marks the push button Enter presses now, whatever its variant: a focused push button, which takes Enter itself, else the dialog's default button (its OK) while the focused part leaves Enter to it (a text field, a check box, nothing focused). A dialog whose Enter answers no button rings only a focused button, and one that holds Enter from every button (the revert question) rings none (`Button::default_ring`). It is a ring inside the button's bounds, clear unless a theme sets it, and a clear ring draws nothing. Classic sets a grey primary face, black text and a black default ring, as Windows frames its default push button; under a bevel the ring frames the bevel. Studio sets a monochrome face (near black in light mode, near white in dark) while its accent fills stay purple. A primary fill a theme sets keeps its value under a user's accent, and so does its text; an app section that sets the primary fill to the accent fill follows the user's accent in that app only.
+
+The bars of a window have a role each: `surface.menu_bar` (the title bar with its menus), `surface.options_bar` (the current tool's settings), `surface.tool_bar` (the tools) and `surface.status_bar` (the bar across the bottom). Each follows `surface.chrome` until a theme sets it, so a theme that sets only the chrome colours them together, and one that sets a bar changes that bar alone. Rulers, scroll bar tracks and table headers stay on `surface.chrome`. Text, the focus line and panel edges are held to their minimums on a bar the theme sets; an unset bar is the chrome, whose pairs cover it. An app shows a bar's colour once it paints the bar with that role.
 
 `text.on_picture` is the ink of text and marks over the user's content: buttons, slider dots and tile marks over a picture or a scrim, timeline clip names and marks, scope targets and smart-guide labels. It is white in every theme and mode, so a theme that darkens `text.on_primary` for a light primary fill (Studio's dark mode) keeps white over pictures.
 

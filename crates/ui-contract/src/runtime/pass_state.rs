@@ -94,6 +94,7 @@ pass_state! {
         #[cfg(feature = "testing")]
         elisions: crate::runtime::egui::painted::Elisions,
         tooltip_grace: crate::contract::tooltip::Grace,
+        presses: crate::runtime::pointer::PressCount,
         gestures: crate::runtime::edit::Gestures,
         reveals: crate::contract::steps::scroll_owner::Reveals,
         scroll_moves: crate::contract::steps::scroll_owner::ScrollMoves,
@@ -139,6 +140,7 @@ pass_state! {
         pen: crate::runtime::pen::InstalledPen,
         links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
+        text_fields: crate::runtime::egui::text_fields::Fields,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,
         #[cfg(feature = "testing")]
@@ -172,6 +174,7 @@ pass_state! {
         raw_input: crate::runtime::egui::input::RawState,
     }
     stamped {
+        kept_measures: crate::contract::KeptMeasures,
         reads: crate::runtime::reads::Reads,
         read_runs: crate::runtime::reads::Runs,
         ids: crate::contract::steps::id::IdPass,

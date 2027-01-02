@@ -6,7 +6,7 @@ use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
-use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
+use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayerRowLook, LayersEvent, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{
     BlendIcon, LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, MaskInfo, SubRow, SubRowGroup, SubRows,
 };
@@ -917,4 +917,55 @@ fn a_blend_glyph_sits_just_before_the_blend_label_and_is_named() {
     let said = fixture.tree().description_of(plain.node).unwrap_or_default().to_owned();
     assert!(!said.contains("Contrast modes"), "a row without a glyph names none: {said:?}");
     assert!(!plain.rect.y_range().contains(glyph.center().y), "the one glyph is on its own row");
+}
+
+/// Under `LayerRowLook::ColorBar`, an empty top-level layer keeps an empty disclosure column so its thumbnail and name
+/// line up with a non-empty top-level layer beside it; `LayerRowLook::EyeLabel` keeps the compact top-level layout.
+#[trial]
+fn color_bar_lines_up_empty_top_level_layers_with_non_empty_ones() {
+    let measure = |look: LayerRowLook| {
+        let empty = LayerInfo::new("Layer 2", LayerKind::Layer);
+        let full = LayerInfo::new("Layer 1", LayerKind::Layer);
+        let mut tree = FakeLayers::default();
+        tree.add(None, empty.clone(), false);
+        let parent = tree.add(None, full.clone(), true);
+        tree.add(Some(parent), LayerInfo::new("<Ellipse>", LayerKind::Path), false);
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).row_look(look).lock_column(look == LayerRowLook::ColorBar).show(ui);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        let thumb_x = |info: &LayerInfo| {
+            let row = node(&fixture, &info.name).node.into();
+            testing::thumb_rect(fixture.ctx(), row, info, LayerPart::Pixels).unwrap_or_else(|| panic!("no thumbnail rect for {}", info.name)).left()
+        };
+        let label_x = |name: &str| {
+            let row = node(&fixture, name);
+            fixture
+                .texts()
+                .iter()
+                .find(|run| run.text == name && row.rect.y_range().contains(run.rect.center().y))
+                .unwrap_or_else(|| panic!("no painted label for {name}"))
+                .rect
+                .left()
+        };
+        (thumb_x(&empty), thumb_x(&full), label_x(&empty.name), label_x(&full.name))
+    };
+
+    let (empty_thumb, full_thumb, empty_label, full_label) = measure(LayerRowLook::ColorBar);
+    assert!(
+        (empty_thumb - full_thumb).abs() <= 0.5,
+        "ColorBar lines up an empty top-level layer's thumbnail ({empty_thumb}) with a non-empty layer's ({full_thumb})"
+    );
+    assert!(
+        (empty_label - full_label).abs() <= 0.5,
+        "ColorBar lines up an empty top-level layer's name ({empty_label}) with a non-empty layer's ({full_label})"
+    );
+
+    let (compact_empty_thumb, compact_full_thumb, ..) = measure(LayerRowLook::EyeLabel);
+    assert!(
+        compact_empty_thumb < compact_full_thumb,
+        "EyeLabel keeps top-level leaves compact: empty ({compact_empty_thumb}) sits left of non-empty ({compact_full_thumb})"
+    );
 }

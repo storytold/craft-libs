@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::queue::{BEFORE_LOCK, Cancel, Finished, JobQueue, Priority, QueueCounts, QueueOptions, QueueOrder};
-use crate::{ManualJobs, Wake};
+use crate::{Jobs, ManualJobs, Wake};
 
 fn queue(lanes: usize) -> (JobQueue<&'static str, &'static str>, Arc<ManualJobs>, Arc<AtomicUsize>) {
     let jobs = Arc::new(ManualJobs::new());
@@ -161,20 +161,22 @@ fn a_job_waiting_on_its_cancel_ends_when_its_key_is_dropped() {
 
 // With `lanes == 0` nothing runs on submit; `run_inline(1)` runs the best job and returns 1.
 
-// A `Jobs` that drops the lane unrun (a thread that could not start) does not leave the lane counted.
-#[test]
-fn queue_gives_back_a_lane_the_host_dropped() {
-    use crate::Jobs;
-    struct Refusing(AtomicUsize, ManualJobs);
-    impl Jobs for Refusing {
-        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
-            if self.0.load(Ordering::Relaxed) == 0 {
-                drop(job);
-            } else {
-                self.1.spawn(name, job);
-            }
+/// A host whose thread could not start: it drops a lane unrun while its number is 0.
+struct Refusing(AtomicUsize, ManualJobs);
+
+impl Jobs for Refusing {
+    fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+        if self.0.load(Ordering::Relaxed) == 0 {
+            drop(job);
+        } else {
+            self.1.spawn(name, job);
         }
     }
+}
+
+// A `Jobs` that drops the lane unrun does not leave the lane counted.
+#[test]
+fn queue_gives_back_a_lane_the_host_dropped() {
     let jobs = Arc::new(Refusing(AtomicUsize::new(0), ManualJobs::new()));
     let queue = JobQueue::<&'static str, &'static str>::new(
         jobs.clone(),
@@ -293,6 +295,25 @@ fn a_cancelled_result_that_panics_when_dropped_ends_its_job() {
     jobs.run_all();
     assert!(queue.try_recv().is_some_and(|done| done.result.is_none()), "the next job delivers");
     assert_eq!(queue.counts(), QueueCounts::default());
+}
+
+// The caller of `submit` gets the panic of the replaced job's destructor, and the new job still starts.
+#[test]
+fn a_replaced_job_that_panics_when_dropped_does_not_strand_the_new_one() {
+    let jobs = Arc::new(Refusing(AtomicUsize::new(0), ManualJobs::new()));
+    let options = QueueOptions { lanes: 1, name: "test", ..QueueOptions::default() };
+    let queue = JobQueue::<&'static str, &'static str>::new(jobs.clone(), Wake::none(), options);
+    let held = PanicsOnDrop;
+    queue.submit("a", Priority::VISIBLE, move |_| {
+        std::mem::forget(held);
+        "replaced"
+    });
+    // No lane is alive when the next job comes.
+    jobs.0.store(1, Ordering::Relaxed);
+    let replaced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| queue.submit("a", Priority::VISIBLE, |_| "new")));
+    assert!(replaced.is_err(), "the panic reaches the caller");
+    jobs.1.run_all();
+    assert_eq!(drain(&queue), ["new"]);
 }
 
 // A panic in the caller's ranking loses no job it did not reject, and drops the rejected one outside the lock.

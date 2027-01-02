@@ -1615,7 +1615,10 @@ fn the_lossy_tile_limit_is_enforced() {
 fn category_16_dng_corpus() {
     use sha2::{Digest, Sha256};
 
-    let Some(dir) = std::env::var_os("CRAFT_RAW_YI_DNG_DIR") else { return };
+    let Some(dir) = std::env::var_os("CRAFT_RAW_YI_DNG_DIR") else {
+        eprintln!("SKIPPED: set CRAFT_RAW_YI_DNG_DIR to the folder of the <id>.dng files");
+        return;
+    };
     for (id, w, h, white, hash) in [
         (2061, 4000, 3000, 16383.0, "c59c8987a1f3f06c421d8eb2d26e0e0b3979309fabb559713271cdb09835d3dd"),
         (2599, 3840, 2160, 16383.0, "0db1e193e6fbe2da1ff6b81f28ff083b3820a1142df2aa57283d694aea2586d4"),

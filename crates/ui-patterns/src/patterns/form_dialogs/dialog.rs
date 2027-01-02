@@ -47,7 +47,7 @@ use crate::sections::{DialogRole, FooterButton};
 use crate::contract::{CaptionColumn, LabelScheme};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
-use egui::{Context, Id, Pos2, Rect, Response, Ui};
+use egui::{Context, Id, Pos2, Rect, Response, Ui, Vec2};
 use serde_json::Value;
 
 use std::borrow::Cow;
@@ -264,7 +264,8 @@ impl ParamResult {
 /// What a parameter dialog keeps while it is open: the view of the preview pane.
 #[derive(Clone, Default)]
 struct Live {
-    view: PreviewView,
+    /// `None` until the pane first shows: it opens with the dialog's `preview_view`.
+    view: Option<PreviewView>,
 }
 
 /// What a parameter dialog reports.
@@ -287,8 +288,9 @@ pub struct ParamDialogOutput {
     /// ([`Param::alert_when_empty`]), in this pass: the row has its value back and the dialog stays open. The host shows
     /// the invalid-entry alert ([`Alert::invalid_entry`]).
     pub emptied: Option<RangeAlert>,
-    /// The values after the pass when they differ from the binding's or the dialog opened in this pass: a `values`
-    /// binding that does not write through applies them, the opening snapshot included.
+    /// The values after a pass that changes them, opens the dialog, or picks either Reset button. A Reset pick
+    /// includes the restored values even when they equal the binding's current values. A `values` binding that
+    /// does not write through applies these values.
     pub values: Option<DialogFields>,
     /// Whether the Preview check box is on: the host renders the preview while it is. Holding the box to compare
     /// leaves it as it was until the release.
@@ -333,6 +335,8 @@ impl Outcome for ParamDialogOutput {
 ///   `preview_on` (on the canvas, or as the picture it hands to `preview`), the unfiltered picture while `comparing`
 ///   (the Preview check box held down). Drag pans the picture, the zoom buttons scale it. The
 ///   [`layout`](ParamDialog::layout) places the pane and the buttons.
+/// - Reset button: with [`reset_button`](ParamDialog::reset_button) the footer always shows a Reset button, which does
+///   what Alt's Reset does.
 /// - Footer: extra buttons keep the dialog open and report `ParamDialogOutput::action`. An `Alternative` extra
 ///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. A `Cancel` extra
 ///   closes and cancels the dialog, like Cancel, and reports no action. Custom row requests share the action channel.
@@ -418,6 +422,9 @@ pub struct ParamDialog<'a> {
     /// Whether holding Alt turns the second button into Reset; the default is true.
     #[prop]
     alt_resets: bool,
+    /// Whether the footer shows a Reset button ([`FormDialog::reset_button`]). A read-only dialog shows none.
+    #[prop]
+    reset_button: bool,
     /// Whether the dialog holds one outer gesture over its fields, from open to close.
     #[prop]
     outer_gesture: bool,
@@ -455,7 +462,8 @@ pub struct ParamDialog<'a> {
     /// Whether the title row has a close action.
     #[prop]
     closable: bool,
-    /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel.
+    /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel. A
+    /// [`reset_button`](ParamDialog::reset_button) stays beside it.
     #[prop]
     close_unchanged: bool,
     /// Whether an Enter no row takes answers OK, as [`FormDialog::enter_confirms`]; the default is true. Off, Enter in
@@ -476,6 +484,16 @@ pub struct ParamDialog<'a> {
     /// no pane.
     #[prop]
     preview: Option<PreviewState>,
+    /// The view the preview pane opens with: its zoom, its zoom range and the levels its zoom buttons step through
+    /// (`PreviewView::zoom_levels`). The dialog keeps the view from then on. Without one the pane opens at 100 % with
+    /// its own levels; a document dialog's small picture ignores it.
+    #[prop]
+    preview_view: Option<PreviewView>,
+    /// The preview pane's size, whatever the dialog's width (`PreviewPane::well_size`): a dialog whose preview is a
+    /// fixed box. Without one the pane spans its column at the plot height; a document dialog's small picture ignores
+    /// it.
+    #[prop(quantity = "points, the host's measured preview box")]
+    preview_size: Option<Vec2>,
     /// The pager row under the preview pane; its step comes back as `ParamDialogOutput::preview_step`.
     #[prop]
     preview_pager: Option<PanePager>,
@@ -615,6 +633,7 @@ impl<'a> ParamDialog<'a> {
             cancel_hint: None,
             alert_title: None,
             alt_resets: true,
+            reset_button: false,
             outer_gesture: false,
             history: false,
             collection_body: None,
@@ -633,6 +652,8 @@ impl<'a> ParamDialog<'a> {
             previews: false,
             preview_on: None,
             preview: None,
+            preview_view: None,
+            preview_size: None,
             preview_pager: None,
             document_preview_width: None,
             preview_overlay: None,
@@ -781,6 +802,7 @@ impl<'a> ParamDialog<'a> {
             cancel_hint,
             alert_title: _,
             alt_resets,
+            reset_button,
             outer_gesture,
             history,
             collection_body,
@@ -798,6 +820,8 @@ impl<'a> ParamDialog<'a> {
             previews,
             preview_on,
             preview,
+            preview_view,
+            preview_size,
             preview_pager,
             document_preview_width,
             mut preview_overlay,
@@ -845,6 +869,8 @@ impl<'a> ParamDialog<'a> {
             .ok_enabled(ok_enabled && field_refusals.is_empty())
             .ok_key(ok_key)
             .alt_resets(alt_resets)
+            // Its index follows the extras and the footer rows, so `extra_buttons` holds nothing at it.
+            .reset_button(reset_button && !read_only)
             .outer_gesture(outer_gesture)
             .history(history)
             // The tab strip is a collection in the body, as a browse list is.
@@ -1003,9 +1029,12 @@ impl<'a> ParamDialog<'a> {
                 cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
             }
             live = cx.memory::<Live>().clone();
+            let mut view = live.view.clone().or_else(|| preview_view.clone()).unwrap_or_default();
+            // Whether a pane showed the view this pass: the dialog keeps the view from then on.
+            let mut viewed = false;
             // Only a `Ready` preview has a picture to centre on.
             if let (Some(point), Some(PreviewState::Ready(texture))) = (centre, &preview) {
-                live.view = live.view.centred_on(point, texture.size);
+                view = view.centred_on(point, texture.size);
             }
             // The `tab` binding, when there is one, says which tab shows; the dialog's memory does otherwise.
             let last = tabs.len().saturating_sub(1);
@@ -1020,13 +1049,14 @@ impl<'a> ParamDialog<'a> {
             let mut show_rows = |ui: &mut Ui, values: &mut DialogFields| rows = body.show(ui, &mut shown_tab, values, &mut relay);
             // A measuring run paints nothing, so it leaves the overlay, which runs once, to the real run.
             let overlay = if crate::runtime::measure::active(ui.ctx()) { None } else { preview_overlay.take() };
-            let mut extras = PaneExtras { pager: preview_pager.clone(), overlay, tint: preview_tint };
+            let mut extras = PaneExtras { pager: preview_pager.clone(), overlay, tint: preview_tint, size: preview_size };
             match (&preview, layout) {
                 (Some(state), ParamLayout::Beside) => {
                     Row::new().show(ui, |ui, _| {
                         show_rows(ui, values);
                         Stack::new().show(ui, |ui, _| {
-                            shown_preview = show_preview(ui, &preview_label, state, &mut extras, click_centres, ZoomRow::Above, &mut live);
+                            shown_preview = show_preview(ui, &preview_label, state, &mut extras, click_centres, ZoomRow::Above, &mut view);
+                            viewed = true;
                         });
                     });
                 }
@@ -1045,7 +1075,8 @@ impl<'a> ParamDialog<'a> {
                     };
                     Stack::new().show(ui, |ui, _| {
                         show_rows(ui, values);
-                        shown_preview = show_preview(ui, &preview_label, state, &mut extras, click_centres, zoom, &mut live);
+                        shown_preview = show_preview(ui, &preview_label, state, &mut extras, click_centres, zoom, &mut view);
+                        viewed = true;
                     });
                 }
                 (None, _) => show_rows(ui, values),
@@ -1064,6 +1095,9 @@ impl<'a> ParamDialog<'a> {
             if !(preview.is_some() && layout == ParamLayout::Document) {
                 show_host_notes(ui, &host_notes, &host_note_keys);
             }
+            if viewed {
+                live.view = Some(view);
+            }
             *cx.memory::<Live>() = live.clone();
             *cx.memory::<FooterToggles>() = FooterToggles::from_rows(footer_owner, &footer_rows, values);
             if let Some(refuses) = refuses_ok.as_ref().filter(|_| !crate::runtime::measure::active(ui.ctx())) {
@@ -1075,7 +1109,8 @@ impl<'a> ParamDialog<'a> {
             // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
             // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
             // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
-            rows.as_ref().is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none())
+            // An entry a row took as invalid holds them the same way.
+            rows.as_ref().is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none() && rows.invalid_entry.is_none())
                 && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
         });
 
@@ -1204,6 +1239,8 @@ enum RowAlert {
     OutOfRange(RangeAlert),
     /// OK was pressed over the row's emptied text ([`Param::alert_when_empty`]).
     Emptied(RangeAlert),
+    /// A row took a typed fraction or text that is no number as an invalid entry ([`Param::strict_whole`]).
+    Invalid(RangeAlert),
 }
 
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
@@ -1459,7 +1496,8 @@ pub(super) fn footer_toggle(param: &Param, on: bool, enabled: bool) -> FooterBut
 pub enum ResetPick {
     /// The accepting button.
     Accept,
-    /// The second button while Alt is held: the dialog resets its values and stays open.
+    /// The second button while Alt is held, or the [`reset_button`](ResetFooter::reset_button): the dialog resets its
+    /// values and stays open.
     Reset,
     /// The second button while Alt is not held: the dialog closes without an answer.
     Cancel,
@@ -1521,6 +1559,20 @@ pub struct ResetFooter {
     holding: bool,
     /// The start places of the accepting and the second button (`places`).
     places: Option<(u8, u8)>,
+    /// Whether the footer includes an explicit Reset button (`reset_button`).
+    reset_button: bool,
+    /// The label of the button that stands in place of the others while nothing changed (`close_label`).
+    close: Option<Label>,
+}
+
+/// The tag of the Reset button that Cancel turns into while Alt is held.
+fn alt_reset_tag() -> egui::Id {
+    crate::runtime::memory::unique("dialog.reset-footer")
+}
+
+/// The tag of the Reset button a footer always shows ([`ResetFooter::reset_button`]).
+fn reset_button_tag() -> egui::Id {
+    crate::runtime::memory::unique("dialog.reset-button")
 }
 
 impl ResetFooter {
@@ -1536,7 +1588,21 @@ impl ResetFooter {
             extra: Vec::new(),
             holding: false,
             places: None,
+            reset_button: false,
+            close: None,
         }
+    }
+
+    /// Whether [`install`](ResetFooter::install) adds an explicit Reset button. It is always enabled, runs the same
+    /// `restore` as the Alt replacement, and keeps the dialog open.
+    ///
+    /// Its pick index follows the extras. In display order it follows other buttons of the same role, except that
+    /// [`FooterButton::last`] places a button after it in a side column. In rows ordered by start place, Reset uses
+    /// `u8::MAX` and ties follow platform role order. For example, OK at the same place follows Reset on macOS and Linux.
+    #[must_use]
+    pub fn reset_button(mut self, on: bool) -> Self {
+        self.reset_button = on;
+        self
     }
 
     /// The tooltip of the second button while it is Cancel, not Reset.
@@ -1567,6 +1633,32 @@ impl ResetFooter {
         self
     }
 
+    /// With a label, a button named by it stands in place of every button but the explicit Reset while the body reports
+    /// no change, as `Dialog::close_unchanged` does for a footer without that Reset.
+    pub(super) fn close_label(mut self, label: Option<Label>) -> Self {
+        self.close = label;
+        self
+    }
+
+    /// Turns the Cancel button into one named `close` and hides the others but the explicit Reset. Each button keeps its
+    /// index, so a pick reads the same. A footer without an accepting or a Cancel button (Alt's Reset stands there)
+    /// stays as it is.
+    fn settle_unchanged(&self, buttons: &mut [FooterButton], close: &Label) {
+        let accepts = buttons.iter().any(|button| button.role() == DialogRole::Accept);
+        let Some(cancel_at) = buttons.iter().position(|button| button.role() == DialogRole::Cancel).filter(|_| accepts) else { return };
+        for (at, button) in buttons.iter_mut().enumerate() {
+            if at == cancel_at {
+                let closing = FooterButton::new(close.clone(), DialogRole::Cancel).key("cancel");
+                *button = match self.places {
+                    Some((_, second)) => closing.start_place(second),
+                    None => closing,
+                };
+            } else if button.tag() != Some(reset_button_tag()) {
+                *button = button.clone().shown(false);
+            }
+        }
+    }
+
     /// Installs the Close-only footer with the acceptance rules of the full footer.
     pub(super) fn install_close<'a>(self, dialog: Dialog<'a>, buttons: Vec<FooterButton>) -> Dialog<'a> {
         let originals = buttons.clone();
@@ -1592,10 +1684,7 @@ impl ResetFooter {
     /// while `changed`) or Cancel.
     pub fn buttons(&self, accept: FooterButton, changed: bool) -> [FooterButton; 2] {
         let second = if self.resetting {
-            FooterButton::new(self.reset.clone(), DialogRole::Other)
-                .tagged(crate::runtime::memory::unique("dialog.reset-footer"))
-                .stays_open(true)
-                .enabled(changed)
+            FooterButton::new(self.reset.clone(), DialogRole::Other).tagged(alt_reset_tag()).stays_open(true).enabled(changed)
         } else {
             hinted(FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel"), self.cancel_hint.as_ref())
         };
@@ -1605,8 +1694,8 @@ impl ResetFooter {
         }
     }
 
-    /// Sets the Reset button's enabled state to `changed` in `buttons` as `buttons` made them; the rule for
-    /// `Dialog::settle_buttons`, for a dialog whose rows decide `changed` in the same pass.
+    /// Sets the enabled state of the Alt replacement for Cancel to `changed`. This lets `Dialog::settle_buttons`
+    /// apply edits reported by the body in the same pass. The explicit Reset button stays enabled.
     pub fn settle(&self, buttons: &mut [FooterButton], changed: bool) {
         if let (true, Some(second)) = (self.resetting, buttons.get_mut(1)) {
             second.set_enabled(changed);
@@ -1621,10 +1710,14 @@ impl ResetFooter {
         let mut restore = restore;
         let pick = self.clone();
         let settle = self.clone();
+        let extra = self.extra.iter().cloned().map(|button| if self.holding && accepts_button(&button) { button.stays_open(true) } else { button });
+        let reset = self.reset_button.then(|| {
+            // The explicit Reset has its own key and uses the largest start place in a placed row.
+            let button = FooterButton::new(self.reset.clone(), DialogRole::Other).key("reset_button").start_place(u8::MAX);
+            button.tagged(reset_button_tag()).stays_open(true)
+        });
         dialog
-            .buttons(self.buttons(accept, false).into_iter().chain(
-                self.extra.iter().cloned().map(|button| if self.holding && accepts_button(&button) { button.stays_open(true) } else { button }),
-            ))
+            .buttons(self.buttons(accept, false).into_iter().chain(extra).chain(reset))
             .settle_buttons(move |cx, buttons| {
                 let footing = *cx.memory::<Footing>();
                 settle.settle(buttons, footing.changed);
@@ -1639,16 +1732,21 @@ impl ResetFooter {
                     }
                 }
                 let toggles = &cx.memory::<FooterToggles>().buttons;
-                for button in buttons {
+                for button in buttons.iter_mut() {
                     if let Some(tag) = button.tag()
                         && let Some((_, toggle)) = toggles.iter().find(|(_, toggle)| toggle.tag() == Some(tag))
                     {
                         *button = toggle.clone();
                     }
                 }
+                // Last, so no toggle of a footer row shows again.
+                if let Some(close) = settle.close.as_ref().filter(|_| !footing.changed) {
+                    settle.settle_unchanged(buttons, close);
+                }
             })
             .on_pick(move |button, cx| {
-                if pick.resetting() && button.tag() == Some(crate::runtime::memory::unique("dialog.reset-footer")) {
+                let tag = button.tag();
+                if (pick.resetting && tag == Some(alt_reset_tag())) || (pick.reset_button && tag == Some(reset_button_tag())) {
                     restore(cx);
                     crate::runtime::frame::request_repaint(cx.memory.ctx());
                 }
@@ -1666,8 +1764,8 @@ impl ResetFooter {
             })
     }
 
-    /// What the footer of an [installed](ResetFooter::install) dialog reads in the same pass: whether the values
-    /// differ from the opening ones (Reset is enabled then) and whether OK can be pressed.
+    /// Reports the body's edit state and OK availability to the [installed](ResetFooter::install) footer in the
+    /// same pass. The `changed` flag enables the Alt replacement for Cancel. The explicit Reset stays enabled.
     pub fn report(cx: &mut BodyCx<'_>, changed: bool, ok: bool) {
         *cx.memory::<Footing>() = Footing { changed, ok: Some(ok) };
         Dialog::report_changed(cx, changed);
@@ -1679,6 +1777,7 @@ impl ResetFooter {
             0 => Some(ResetPick::Accept),
             1 if self.resetting => Some(ResetPick::Reset),
             1 => Some(ResetPick::Cancel),
+            at if self.reset_button && at == self.extra.len() + 2 => Some(ResetPick::Reset),
             at => Some(ResetPick::Extra(at - 2)),
         }
     }
@@ -1854,12 +1953,14 @@ fn merge_rows(out: &mut Option<ParamRowsOutput>, next: ParamRowsOutput) {
 }
 
 /// What a dialog's preview pane shows beside its picture: the pager row under it, the host's drawing over the picture
-/// and the tint.
+/// and the tint; and the size the host fixed the pane at.
 struct PaneExtras<'p> {
     pager: Option<PanePager>,
     /// Taken by the run that paints: it runs once.
     overlay: Option<PaneOverlay<'p>>,
     tint: Option<DataColor>,
+    /// The pane's fixed size (`ParamDialog::preview_size`).
+    size: Option<Vec2>,
 }
 
 /// What the preview pane reported in a pass.
@@ -1942,14 +2043,17 @@ fn show_preview(
     extras: &mut PaneExtras<'_>,
     click_centres: bool,
     zoom_row: ZoomRow,
-    live: &mut Live,
+    view: &mut PreviewView,
 ) -> ShownPreview {
     let picture = match state {
         PreviewState::Ready(texture) => Some(texture.size),
         PreviewState::Pending(_) | PreviewState::Failed(_) | PreviewState::Empty(_) => None,
     };
-    let above = (picture.is_some() && zoom_row == ZoomRow::Above).then(|| PreviewZoom::new(&live.view).show(ui));
-    let mut pane = PreviewPane::state(label.clone(), state.clone(), &live.view).click_centres(click_centres);
+    let above = (picture.is_some() && zoom_row == ZoomRow::Above).then(|| PreviewZoom::new(view).show(ui));
+    let mut pane = PreviewPane::state(label.clone(), state.clone(), view).click_centres(click_centres);
+    if let Some(size) = extras.size {
+        pane = pane.well_size(size);
+    }
     if let Some(tint) = extras.tint {
         pane = pane.tint(tint);
     }
@@ -1959,12 +2063,12 @@ fn show_preview(
     }
     let pane = pane.show(ui);
     // Under the pane the row is there before the picture is: a dialog sized from its first pass keeps room for it.
-    let below = (zoom_row == ZoomRow::Below).then(|| PreviewZoom::new(&live.view).show(ui));
+    let below = (zoom_row == ZoomRow::Below).then(|| PreviewZoom::new(view).show(ui));
     let step = extras
         .pager
         .as_ref()
         .and_then(|pager| Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| pager.clone().show(ui)).inner.flatten());
-    live.view = above.or(below).and_then(|zoom| zoom.view).or(pane.view).unwrap_or(pane.shown.clone());
+    *view = above.or(below).and_then(|zoom| zoom.view).or(pane.view).unwrap_or(pane.shown.clone());
     ShownPreview { clicked: pane.clicked, centre: picture.map(|size| pane.shown.centre(size)), step }
 }
 
@@ -2564,14 +2668,19 @@ impl HostedParamDialog {
         self.requests.take_listing()
     }
 
-    /// The range alert of a value typed past a row's range and clamped, or the invalid-entry alert of an OK over a
-    /// row's emptied text ([`Param::alert_when_empty`]), worded and titled ([`ParamDialog::alert_title`]), once: the
-    /// host opens it.
+    /// The range alert of a value typed past a row's range and clamped, the invalid-entry alert of an OK over a
+    /// row's emptied text ([`Param::alert_when_empty`]), or the invalid-entry alert of a fraction or of text that is
+    /// no number typed into a row that reports them ([`Param::strict_whole`]), worded and titled
+    /// ([`ParamDialog::alert_title`]), once: the host opens it.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (title, alert, env) = self.row_alert.take()?;
         Some(match alert {
             RowAlert::OutOfRange(alert) => Alert::range(title, &alert, &env),
             RowAlert::Emptied(alert) => Alert::invalid_entry(title, &alert, &env),
+            // Text that is no number left the row its value (`typed` is `kept`, or neither is a number); a fraction
+            // was cut to the whole number beside it.
+            RowAlert::Invalid(alert) if alert.typed == alert.kept || alert.typed.is_nan() => Alert::invalid_entry(title, &alert, &env),
+            RowAlert::Invalid(alert) => Alert::invalid_closest(title, &alert, &env),
         })
     }
 
@@ -2843,8 +2952,9 @@ impl StackDialog for HostedParamDialog {
         }
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
-            if let Some(alert) = rows.out_of_range {
-                self.row_alert = Some((alert_title.clone(), RowAlert::OutOfRange(alert), Env::of(ui)));
+            let raised = rows.out_of_range.map(RowAlert::OutOfRange).or(rows.invalid_entry.map(RowAlert::Invalid));
+            if let Some(alert) = raised {
+                self.row_alert = Some((alert_title.clone(), alert, Env::of(ui)));
             }
         }
         if let Some(alert) = shown.emptied {

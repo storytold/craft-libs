@@ -135,7 +135,7 @@ pub fn share_new_entries(dir: &Path) -> io::Result<()> {
 }
 
 /// Returns `InvalidInput` unless `name` is one path component on every platform.
-fn one_name(what: &str, name: &str) -> io::Result<()> {
+pub(crate) fn one_name(what: &str, name: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."

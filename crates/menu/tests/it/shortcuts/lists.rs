@@ -186,6 +186,35 @@ fn a_reassignment_offers_the_messages_undo_beside_the_footers_by_default() {
     assert_eq!(undos(&rig), 1, "the command lists' message offers its Undo");
 }
 
+/// A dialog that turns read-only offers no Undo, also under `single_undo`, and the undo and redo keys leave the shortcuts
+/// as they are until the dialog can be edited again.
+#[trial]
+fn a_read_only_dialog_undoes_and_redoes_nothing() {
+    for single_undo in [false, true] {
+        let mut rig = Rig::tuned(Platform::Mac, |options| options.single_undo = single_undo);
+        let editable = |rig: &mut Rig, on: bool| {
+            rig.shared.borrow_mut().options.editable = on;
+            rig.pass();
+        };
+        rig.set_json_field("command", json!("file.save")).unwrap();
+        rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
+        rig.click("Take It");
+
+        editable(&mut rig, false);
+        assert_eq!(undos(&rig), 0, "single_undo: {single_undo}");
+        rig.press(Modifiers::COMMAND, Key::Z);
+        assert_eq!(rig.bindings("file.save"), ["Cmd+E"], "single_undo: {single_undo}");
+
+        editable(&mut rig, true);
+        rig.press(Modifiers::COMMAND, Key::Z);
+        assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "single_undo: {single_undo}");
+
+        editable(&mut rig, false);
+        rig.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+        assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "single_undo: {single_undo}");
+    }
+}
+
 /// Under `single_undo` a reassignment is taken back by one Undo: the footer's where the dialog has one, else the
 /// message's own.
 #[trial]

@@ -10,6 +10,8 @@ pub(crate) mod draw_place;
 
 pub(crate) mod painters;
 
+pub(crate) mod recorded_pictures;
+
 pub(crate) mod scroll_fades;
 
 pub(crate) mod surround;

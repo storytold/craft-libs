@@ -5,7 +5,7 @@ use super::words::RailWords;
 use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use crate::contract::{
-    Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
+    Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Meta as _, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
 use crate::display::{Divider, TargetMark};
@@ -67,19 +67,27 @@ const BAR: PartKey = PartKey::new("bar");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FlyoutButtonStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(
+        closed = "the dock sizes the rail's column and its steps from the tokens, whatever an `Adjust` gives a button; a `TokenAdjust` changes both"
+    )]
     metrics: Metrics,
     /// The ring the button shows while it has keyboard focus: a face paints none.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of the corner square a press opens the flyout from: the painted triangle's side with its inset on
     /// either side.
+    #[style(closed = "it is the size of the mark the face paints; an `Adjust` of `IconButtonStyle` changes both")]
     mark: f32,
     /// The side of the painted triangle with its inset from the corner: the corner square never shrinks below it.
+    #[style(closed = "it is the size of the mark the face paints; an `Adjust` of `IconButtonStyle` changes both")]
     painted: f32,
     /// The side of the glyph the face draws in the button's middle, which the corner square's padding stays clear of.
+    #[style(closed = "it is the side of the glyph the face draws; an `Adjust` of `IconButtonStyle` changes both")]
     glyph: f32,
     /// The button's glyph role, which its face shows the icon in.
+    #[style(closed = "the corner square keeps clear of the glyph of the same role, which the rail sets for its buttons")]
     glyphs: GlyphRole,
 }
 
@@ -143,13 +151,32 @@ impl<T: Value> Outcome for FlyoutOutput<T> {
 #[derive(Clone, Copy, Default)]
 struct Held(bool);
 
-/// Whether a right click or the Menu key asked for the open flyout, which then shows the settings row. The answer stays
-/// until the next opening, so the rows do not change while the closed flyout fades.
+/// How the open flyout came to be, which decides whether it shows the settings row. The answers stay until the next
+/// opening, so the rows do not change while the closed flyout fades.
 #[derive(Clone, Copy, Default)]
-struct ByContext {
-    asked: bool,
+struct OpenedBy {
+    /// A right click or the Menu key asked for it.
+    context: bool,
+    /// A double-click or the pointer's hover opened it.
+    pointer: bool,
     /// The flyout was open in the last pass.
     open: bool,
+    /// A double-click or the pointer's hover opened it in the last pass, which did not show it open yet.
+    opening: bool,
+}
+
+impl OpenedBy {
+    /// Takes in a pass: the flyout was open at its start (`before`) and is after the button's own steps (`open`), one of
+    /// which opened it for a double-click or the pointer's hover (`by_pointer`).
+    fn follow(&mut self, before: bool, open: bool, by_pointer: bool) {
+        // Closed at the end of the last pass and open again now is an opening too.
+        if open && !(self.open && before) {
+            self.context = false;
+            self.pointer = by_pointer || self.opening;
+        }
+        self.open = open;
+        self.opening = by_pointer && !open;
+    }
 }
 
 /// Whether the second press of an ongoing double-click opened the flyout, so its release still activates as a click.
@@ -517,12 +544,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn style(cx: &StyleCx<'_>, _: FlyoutButtonStyleKey<T>) -> FlyoutButtonStyle {
         let side = cx.env::<RailDensity>().button(cx.tokens);
+        let face = IconButton::new(IconId::new("more"));
+        let face = cx.adjusted_style(IconButton::style(cx, face.style_key()));
         FlyoutButtonStyle {
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
-            mark: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight * 2.0,
-            painted: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight,
-            glyph: PopupMark::glyph_side(cx),
+            mark: face.mark + face.mark_inset * 2.0,
+            painted: face.mark + face.mark_inset,
+            glyph: face.glyph.side,
             glyphs: cx.glyph_role(),
         }
     }
@@ -547,6 +576,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let laid = self.resolve(cx);
+        let os = cx.env.os();
         let (idle, own) = (self.idle(cx.resolved.selected == Some(true)), cx.resolved.label.to_owned());
         let face = cx.part(FACE, rect).priority(HitPriority::new(HitLevel::Body, 0));
         let tipped = self.tips.is_some_and(|tips| tips.has(self.shown));
@@ -556,9 +586,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             }
         } else if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
             let title = Self::face_title(&laid, resolved);
-            face.tooltip(match &resolved.chord_text {
-                Some(chord) => Label::from(format!("{title} ({chord})")),
-                None => Label::Shared(title),
+            face.tooltip(match &*resolved.chords {
+                [] => Label::Shared(title),
+                chords => Label::from(crate::contract::tooltip::with_chords(&title, chords, os)),
             });
         }
         if self.has_context_menu(idle) {
@@ -612,10 +642,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         } else {
             None
         };
-        let mut open = false;
+        let (mut open_before, mut open, mut by_pointer) = (false, false, false);
         let idle = self.idle(cx.resolved.selected == Some(true));
         if self.can_open(idle) {
             let menu = cx.popup("menu");
+            open_before = menu.is_open(cx);
             if self.has_flyout() {
                 menu.trigger_hold(TOOL_HOLD, cx);
             }
@@ -640,6 +671,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             } else if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
                 // One-tool slots opt in to double-click only, never ordinary drag or reveal.
                 menu.open(cx);
+                by_pointer = double_open;
             }
             if self.hover_opens {
                 let on_button = cx.press().phase.is_press() || self.has_flyout() && cx.part(MARK).press.phase.is_press();
@@ -648,7 +680,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 let seen = HoverOpener::new(cx.id, Some(menu.id())).pointer(over, on_button).open(menu.is_open(cx));
                 let ctx = cx.ctx.clone();
                 match cx.memory::<HoverOpen>().follow(&ctx, &seen) {
-                    Some(HoverStep::Open) => menu.open(cx),
+                    Some(HoverStep::Open) => {
+                        menu.open(cx);
+                        by_pointer = true;
+                    }
                     Some(HoverStep::Close) => menu.close_and_refresh(cx),
                     Some(HoverStep::Enter) => self.enter = true,
                     _ => {}
@@ -659,11 +694,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             }
             open = menu.is_open(cx);
         }
-        let by_context = cx.memory::<ByContext>();
-        if open && !by_context.open {
-            by_context.asked = false;
-        }
-        by_context.open = open;
+        cx.memory::<OpenedBy>().follow(open_before, open, by_pointer);
         if self.reveal_row.is_some() {
             cx.reveal(cx.rect);
         }
@@ -732,7 +763,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let asked = self.has_context_menu(idle) && cx.response.enabled() && (self.context_key || cx.context_requested());
         if asked {
             // A flyout that a hold, a double-click or the pointer opened gets the settings row too.
-            cx.memory::<ByContext>().asked = true;
+            cx.memory::<OpenedBy>().context = true;
         }
         // The request selects the shown tool too. A one-tool button without a settings row has nothing for the request to
         // open, so the request selects nothing there.
@@ -749,8 +780,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let popup = cx.popup("menu");
         let hover = if self.hover_opens { *cx.memory::<HoverOpen>() } else { HoverOpen::default() };
         let enter = self.enter;
-        // A button that has no other popup shows its settings row however the popup was opened (Alt+Down, Expand).
-        let asked = cx.memory::<ByContext>().asked || !(self.has_flyout() || self.opens_one_row());
+        // A one-tool button has a flyout only for a double-click and the pointer's hover: opened in any other way (Alt+Down,
+        // Expand), its popup is the settings row.
+        let opened_by = *cx.memory::<OpenedBy>();
+        let asked = opened_by.context || !(self.has_flyout() || opened_by.pointer);
         let settings = self.settings_label().cloned().filter(|_| !idle && asked);
         // The menu of a button with no flyout of its own holds the settings row alone: a flyout's rows and bar are left out.
         let alone = settings.is_some() && !self.has_flyout();
@@ -925,14 +958,18 @@ enum FlyoutRow {
 /// The style of a tear-off bar: a large handle's width, its grip in the faint ink.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TearOffBarStyle {
+pub struct TearOffBarStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    width: f32,
-    /// The grip's lines: their length, the gap between them and their ink.
-    grip: f32,
-    gap: f32,
-    ink: StyleColor,
+    pub metrics: Metrics,
+    /// The bar's width: `size.handle.md`.
+    pub width: f32,
+    /// The length of the grip's three lines.
+    pub grip: f32,
+    /// Between two of the grip's lines: `stroke.thick`. Change `width` with it, so the bar holds the three lines.
+    pub gap: f32,
+    /// The grip's lines: `text.faint`.
+    pub ink: StyleColor,
 }
 
 /// What a tear-off bar reports.
@@ -1020,7 +1057,7 @@ impl Component for TearOffBar {
     /// Three short lines across the middle of the bar.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let centre = cx.rect.center();
+        let centre = cx.content_rect.center();
         for step in [-1.0, 0.0, 1.0] {
             let x = centre.x + step * style.gap;
             let line = vec![Pos2::new(x, centre.y - style.grip / 2.0), Pos2::new(x, centre.y + style.grip / 2.0)];

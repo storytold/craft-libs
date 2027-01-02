@@ -392,9 +392,11 @@ fn an_action_title_is_a_button_and_reports_its_activation() {
     );
 }
 
-/// The window commands a double click on each of a macOS title bar's controls sends, with each control's name: an
-/// enabled and a disabled button in its leading content, then the same in its trailing content; last, the free band.
-fn mac_double_clicks_send() -> Vec<(&'static str, Vec<ViewportCommand>)> {
+/// The window commands that double clicks at each of a macOS title bar's controls send, with each control's name: one on
+/// the control, one that begins at the control's edge and ends on the band right beside it, and one right beside it. The
+/// controls are an enabled and a disabled button in the bar's leading content, then the same in its trailing content;
+/// last, the free band.
+fn mac_double_clicks_send() -> Vec<(&'static str, [Vec<ViewportCommand>; 3])> {
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
     let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).frame(decision));
@@ -420,11 +422,9 @@ fn mac_double_clicks_send() -> Vec<(&'static str, Vec<ViewportCommand>)> {
     };
     frame(vec![]);
     frame(vec![]);
-    let mut sent = Vec::new();
-    for (name, rect) in names.into_iter().zip(&rects) {
-        let at = rect.get().center();
+    let double = |first: Pos2, second: Pos2| {
         let mut commands = Vec::new();
-        for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![press(at)], vec![release(at)]] {
+        for events in click_then_press(first, second) {
             commands.extend(
                 frame(events)
                     .commands
@@ -433,23 +433,39 @@ fn mac_double_clicks_send() -> Vec<(&'static str, Vec<ViewportCommand>)> {
                     .filter(|command| matches!(command, ViewportCommand::Maximized(_) | ViewportCommand::Minimized(_))),
             );
         }
-        // Enough passes that the next control's first click is no third click of this one.
+        // Enough passes that the first click of the next double click is no third click of this one.
         for _ in 0..30 {
             frame(vec![]);
         }
-        sent.push((name, commands));
-    }
-    sent
+        commands
+    };
+    let middle = rects[4].get().center().x;
+    names
+        .into_iter()
+        .zip(&rects)
+        .map(|(name, rect)| {
+            // The band lies beside a control on the side toward the middle of the bar.
+            let rect = rect.get();
+            let (edge, out) = if rect.center().x < middle { (rect.right_center(), vec2(1.0, 0.0)) } else { (rect.left_center(), vec2(-1.0, 0.0)) };
+            let (inside, beside) = (edge - out, edge + out);
+            (name, [double(rect.center(), rect.center()), double(inside, beside), double(beside, beside)])
+        })
+        .collect()
 }
 
 /// A double click on a control in a macOS title bar, enabled or disabled, at its start or its end, is the control's:
-/// the window does not zoom. One on the free band still zooms it.
+/// the window does not zoom. Nor does it where the first click is on the control and the second on the band right beside
+/// it. A double click on the free band still zooms it, also right beside a control.
 #[trial]
 fn a_double_click_on_a_title_bar_control_leaves_the_window_alone() {
     let mut sent = mac_double_clicks_send();
-    let band = sent.pop().expect("the band was double-clicked last");
-    assert!(sent.iter().all(|(_, commands)| commands.is_empty()), "a double click on a control sends nothing to the window: {sent:?}");
-    assert!(matches!(band.1.as_slice(), [ViewportCommand::Maximized(true)]), "a double click on the band zooms: {band:?}");
+    let (_, band) = sent.pop().expect("the band was double-clicked last");
+    for (name, [on, across, beside]) in &sent {
+        assert!(on.is_empty(), "a double click on {name} sends nothing to the window: {on:?}");
+        assert!(across.is_empty(), "a click on {name} and one beside it send nothing to the window: {across:?}");
+        assert!(matches!(beside.as_slice(), [ViewportCommand::Maximized(_)]), "a double click beside {name} zooms: {beside:?}");
+    }
+    assert!(matches!(band[0].as_slice(), [ViewportCommand::Maximized(true)]), "a double click on the band zooms: {band:?}");
 }
 
 /// What the user double-clicks or clicks to maximize or restore a macOS window.
@@ -979,10 +995,21 @@ enum StripAt {
     /// The leading content of the window's title bar, in a window whose hit test the platform answers (a sink
     /// installed).
     SinkBar,
+    /// As `Bar`, with a disabled button that says why over the strip's empty room: it starts at the middle of the room.
+    CoveredBar,
+    /// As `CoveredBar`, with a disabled item of a toolbar in place of the button.
+    ToolbarCoveredBar,
+    /// As `CoveredBar`, with an enabled button that lies under the room in place of the one over it.
+    ButtonUnderBar,
+    /// As `CoveredBar`, with a raw egui widget that only drags in place of the button.
+    RawDragCoveredBar,
 }
 
-/// Runs a document tab strip at `at`; `gestures` gets the tab's centre and a point of the empty room past it.
-fn strip_run(at: StripAt, gestures: impl Fn(Pos2, Pos2) -> Vec<Vec<Vec<Event>>>) -> StripRun {
+/// Runs a document tab strip at `at`; `gestures` gets the tab's rect and the rect of the empty room past it.
+fn strip_run(at: StripAt, gestures: impl Fn(Rect, Rect) -> Vec<Vec<Vec<Event>>>) -> StripRun {
+    use craft_ui::bars::{BarItem, BarItems};
+    use craft_ui::contract::TooltipSpec;
+    use craft_ui::runtime::commands::EditCommands;
     use craft_ui::runtime::windows::WindowHost;
     use craft_ui::shell::title_bar::window_movable;
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -1024,13 +1051,41 @@ fn strip_run(at: StripAt, gestures: impl Fn(Pos2, Pos2) -> Vec<Vec<Vec<Event>>>)
             |_, _| {},
         );
     };
+    let cover = Cell::new(None::<Rect>);
     let frame = |events: Vec<Event>| {
         windows.frame(events, vec![], |ui| match at {
             StripAt::Alone => show_strip(ui),
             StripAt::EmbeddedBar => {
                 let _ = AppShell::embedded(WindowKey::new("preview")).title_bar(|_| None, |ui, _, _: &mut ()| show_bar(ui)).show(ui, &mut ());
             }
-            StripAt::Bar | StripAt::BarPopover | StripAt::NativeBar | StripAt::SinkBar => show_bar(ui),
+            StripAt::Bar
+            | StripAt::BarPopover
+            | StripAt::NativeBar
+            | StripAt::SinkBar
+            | StripAt::CoveredBar
+            | StripAt::ToolbarCoveredBar
+            | StripAt::ButtonUnderBar
+            | StripAt::RawDragCoveredBar => {
+                if let (StripAt::ButtonUnderBar, Some(rect)) = (at, cover.get()) {
+                    Button::new("Open").show_at(ui, rect);
+                }
+                show_bar(ui);
+                match (at, cover.get()) {
+                    (StripAt::ToolbarCoveredBar, Some(rect)) => {
+                        let item = BarItem::new(EditCommands::Copy).enabled(false).automation_key("cover.copy");
+                        BarItems::new(vec![item]).show_at(ui, rect);
+                    }
+                    (StripAt::CoveredBar, Some(rect)) => {
+                        // A disabled control with a reason to show takes no press: it reaches the room under the control.
+                        let why = TooltipSpec::new("Open").disabled_text("No file is open");
+                        Button::new("Open").enabled(false).tooltip(why).show_at(ui, rect);
+                    }
+                    (StripAt::RawDragCoveredBar, Some(rect)) => {
+                        ui.interact(rect, ui.scope_id().with("drag cover"), egui::Sense::drag());
+                    }
+                    _ => {}
+                }
+            }
         })
     };
     frame(vec![]);
@@ -1039,8 +1094,24 @@ fn strip_run(at: StripAt, gestures: impl Fn(Pos2, Pos2) -> Vec<Vec<Vec<Event>>>)
     let tab = tree.with_role(Role::TAB).into_iter().find_map(|key| tree.bounds_of(key)).expect("the strip shows its tab");
     let strip = strip.get();
     assert!(strip.contains_rect(tab) && tab.right() < strip.right(), "the tab {tab:?} leaves room in the strip {strip:?}");
-    let room = Pos2::new((tab.right() + strip.right()) / 2.0, tab.center().y);
     let regions = WindowHost::of(&windows.ctx).caption_regions(ViewportId::ROOT);
+    // In a bar that moves its window the strip's own drag area is its empty room.
+    let area = regions.iter().flat_map(|regions| &regions.moves).copied().find(|area| strip.contains_rect(*area));
+    let empty = area.unwrap_or_else(|| Rect::from_x_y_ranges(tab.right()..=strip.right(), tab.y_range()));
+    let room = empty.center();
+    if matches!(at, StripAt::CoveredBar | StripAt::ToolbarCoveredBar | StripAt::ButtonUnderBar | StripAt::RawDragCoveredBar) {
+        cover.set(Some(Rect::from_min_size(room - vec2(0.0, 10.0), vec2(120.0, 20.0))));
+        frame(vec![]);
+        let covered = frame(vec![]);
+        if matches!(at, StripAt::ToolbarCoveredBar) {
+            let tree = &covered.trees.iter().rfind(|(viewport, _)| *viewport == ViewportId::ROOT).expect("the root pass ran").1;
+            let item = tree.find_key("cover.copy").into_iter().next().expect("the toolbar shows its item");
+            assert!(tree.is_disabled_key(item), "the toolbar item is disabled");
+            let bounds = tree.bounds_of(item).expect("the toolbar item has bounds");
+            let starts_there = bounds.contains(room + vec2(1.0, 0.0)) && !bounds.contains(room - vec2(1.0, 0.0));
+            assert!(starts_there, "the toolbar item {bounds:?} starts at the middle of the room {empty:?}");
+        }
+    }
     let (room_hit, tab_hit) = (regions.as_ref().and_then(|r| r.hit(room)), regions.as_ref().and_then(|r| r.hit(tab.center())));
     let movable_at = |point: Pos2| {
         frame(vec![moved(point)]);
@@ -1049,7 +1120,7 @@ fn strip_run(at: StripAt, gestures: impl Fn(Pos2, Pos2) -> Vec<Vec<Vec<Event>>>)
     };
     let (room_movable, tab_movable) = (movable_at(room), movable_at(tab.center()));
     events.borrow_mut().clear();
-    let sent = gestures(tab.center(), room)
+    let sent = gestures(tab, empty)
         .into_iter()
         .map(|steps| {
             steps
@@ -1072,29 +1143,70 @@ fn drag_and_double(at: Pos2) -> [Vec<Vec<Event>>; 2] {
     ]
 }
 
+/// A click at `first` and then a press at `second`, soon enough after it to count as a double click where the two are
+/// close together.
+fn click_then_press(first: Pos2, second: Pos2) -> Vec<Vec<Event>> {
+    vec![vec![moved(first)], vec![press(first)], vec![release(first)], vec![moved(second)], vec![press(second)], vec![release(second)], vec![]]
+}
+
 /// A document tab strip in a window's title bar leaves the room past its tabs to the bar: the window's hit test
 /// answers it as a drag area while the tab stays the app's, the OS may move the window from it, a drag there moves the
 /// window and a double click there maximizes it, as on the rest of the bar. The tab itself still drags as a tab and does
 /// not move the window. The room used to be the strip's own, so a press there neither moved the window nor reached the
-/// bar.
+/// bar. A click on the tab and a press in the room right beside it are no double click of the room. One press in the
+/// room and one on the band right past it are a double click of the bar.
 #[trial]
 fn the_empty_room_of_a_tab_strip_in_the_title_bar_moves_the_window() {
     let run = strip_run(StripAt::Bar, |tab, room| {
-        let [room_drag, room_double] = drag_and_double(room);
-        let [tab_drag, _] = drag_and_double(tab);
-        vec![room_drag, room_double, tab_drag]
+        let (beside, end, step) = (tab.right_center() + vec2(1.0, 0.0), room.right_center(), vec2(1.0, 0.0));
+        let [room_drag, room_double] = drag_and_double(room.center());
+        let [_, beside_double] = drag_and_double(beside);
+        let [tab_drag, _] = drag_and_double(tab.center());
+        let tab_then_room = click_then_press(tab.right_center() - step, beside);
+        // A drag ends the run of clicks, and so does a press farther away: each double click begins a new one.
+        vec![room_drag, room_double, tab_then_room, tab_drag, beside_double, click_then_press(end - step, end + step)]
     });
     use craft_ui::runtime::windows::WindowHit;
     assert_eq!(run.room_hit, Some(WindowHit::Move), "the empty room is a drag area of the window");
     assert_eq!(run.tab_hit, None, "the tab stays the app's");
     assert!(run.room_movable && !run.tab_movable, "the OS may move the window from the empty room only: {}, {}", run.room_movable, run.tab_movable);
-    let [room_drag, room_double, tab_drag] = &run.sent[..] else { panic!("three gestures ran: {:?}", run.sent) };
+    let [room_drag, room_double, tab_then_room, tab_drag, beside_double, room_then_band] = &run.sent[..] else {
+        panic!("six gestures ran: {:?}", run.sent)
+    };
     assert!(room_drag.contains(&ViewportCommand::StartDrag), "a drag of the empty room moves the window: {room_drag:?}");
     assert!(room_double.contains(&ViewportCommand::Maximized(true)), "a double click on the empty room maximizes the window: {room_double:?}");
+    assert!(tab_then_room.is_empty(), "a click on the tab and a press beside it do not maximize the window: {tab_then_room:?}");
     assert!(tab_drag.is_empty(), "a drag of the tab does not move the window: {tab_drag:?}");
+    assert!(matches!(beside_double.as_slice(), [ViewportCommand::Maximized(_)]), "the empty room begins right beside the tab: {beside_double:?}");
+    assert!(matches!(room_then_band.as_slice(), [ViewportCommand::Maximized(_)]), "the room and the band past it are one bar: {room_then_band:?}");
     use craft_ui::tabs::DocumentTabsEvent;
     assert!(run.events.contains(&DocumentTabsEvent::DragStarted(0)), "the tab drags as a tab: {:?}", run.events);
     assert!(!run.events.contains(&DocumentTabsEvent::EmptyDoubleClick), "the bar takes the double click: {:?}", run.events);
+}
+
+/// A press in the empty room of a tab strip in a window's title bar is none of a double click on the window where a
+/// disabled control or a raw egui widget that only drags lies over the room, or an enabled button under it. Two presses
+/// in the room right beside the control still maximize the window.
+#[trial]
+fn controls_above_or_below_a_strips_empty_room_keep_their_presses_from_the_window() {
+    for (at, control) in [
+        (StripAt::CoveredBar, "disabled button"),
+        (StripAt::ToolbarCoveredBar, "disabled toolbar item"),
+        (StripAt::ButtonUnderBar, "enabled button beneath the strip"),
+        (StripAt::RawDragCoveredBar, "raw drag-only widget"),
+    ] {
+        let run = strip_run(at, |_, room| {
+            let (on, beside) = (room.center() + vec2(1.0, 0.0), room.center() - vec2(1.0, 0.0));
+            let [_, on_double] = drag_and_double(on);
+            // A drag ends the run of clicks, so the double click after it begins a new one.
+            let [drag, beside_double] = drag_and_double(beside);
+            vec![on_double, drag.clone(), click_then_press(on, beside), drag, beside_double]
+        });
+        let [on_double, _, across, _, beside_double] = &run.sent[..] else { panic!("five gestures ran: {:?}", run.sent) };
+        assert!(on_double.is_empty(), "a double click on the {control} sends nothing to the window: {on_double:?}");
+        assert!(across.is_empty(), "a click on the {control} and a press beside it send nothing to the window: {across:?}");
+        assert!(matches!(beside_double.as_slice(), [ViewportCommand::Maximized(_)]), "the room goes on beside the {control}: {beside_double:?}");
+    }
 }
 
 /// Where the platform answers the hit test (Windows, a sink installed), the empty room of a tab strip in the title bar
@@ -1104,7 +1216,7 @@ fn the_empty_room_of_a_tab_strip_in_the_title_bar_moves_the_window() {
 fn the_platform_moves_the_window_from_the_empty_room_where_it_answers_the_hit_test() {
     use craft_ui::runtime::windows::WindowHit;
     use craft_ui::tabs::DocumentTabsEvent;
-    let run = strip_run(StripAt::SinkBar, |_, room| drag_and_double(room).into());
+    let run = strip_run(StripAt::SinkBar, |_, room| drag_and_double(room.center()).into());
     assert_eq!(run.room_hit, Some(WindowHit::Move), "the empty room is a drag area for the sink");
     assert_eq!(run.tab_hit, None, "the tab stays the app's");
     assert!(run.sent.iter().all(Vec::is_empty), "the platform moves the window, not the app: {:?}", run.sent);
@@ -1124,7 +1236,7 @@ fn the_empty_room_of_a_tab_strip_off_a_window_band_stays_the_strips() {
         (StripAt::NativeBar, "a strip in a bar under the OS's frame"),
     ];
     for (at, what) in cases {
-        let run = strip_run(at, |_, room| drag_and_double(room).into());
+        let run = strip_run(at, |_, room| drag_and_double(room.center()).into());
         assert_eq!(run.room_hit, None, "{what}: the empty room is no drag area");
         assert!(run.sent.iter().all(Vec::is_empty), "{what}: the room sends no window command: {:?}", run.sent);
         assert!(run.events.contains(&DocumentTabsEvent::EmptyDoubleClick), "{what}: the strip reports the double click: {:?}", run.events);
