@@ -596,19 +596,22 @@ fn a_memoized_picture_follows_the_scale_of_its_layer() {
         Picture::new("Icon", 1, || ColorImage::filled([128, 128], Color32::WHITE)).show_at(ui, rect);
     }
 
-    let zoom = Rc::new(Cell::new(1.0_f32));
-    let shown = Rc::clone(&zoom);
-    let mut fixture = Fixture::new(move |ui| {
-        ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(shown.get()));
-        MemoView::new("icon", Icon { side: 16 }, icon).show(ui);
-    });
-    fixture.ctx().disable_accesskit();
-    fixture.room(Vec2::splat(300.0)).idle(4);
+    // The store gives two pictures a texture of their own and puts a third on a shared page, so each zoom has its fixture.
     for (scale, side) in [(2.0, 32), (4.0, 64)] {
+        let zoom = Rc::new(Cell::new(1.0_f32));
+        let shown = Rc::clone(&zoom);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(shown.get()));
+            MemoView::new("icon", Icon { side: 16 }, icon).show(ui);
+        });
+        fixture.ctx().disable_accesskit();
+        fixture.room(Vec2::splat(300.0)).idle(4);
+        let sizes = |ctx: &egui::Context| picture_textures(ctx).into_iter().map(|(size, _)| size).collect::<Vec<_>>();
+        assert_eq!(sizes(fixture.ctx()), [[16, 16]], "before the zoom");
         zoom.set(scale);
         fixture.idle(4);
-        let sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
-        assert!(sizes.contains(&[side, side]), "at zoom {scale}: {sizes:?}");
+        let after = sizes(fixture.ctx());
+        assert!(after.contains(&[side, side]), "at zoom {scale}: {after:?}");
     }
 }
 
