@@ -382,6 +382,8 @@ struct Held {
     outputs: Vec<f32>,
     /// Where the previous pencil stroke ended and the curve it left: Shift-press continues from it.
     end: Option<([f32; 2], Curve)>,
+    /// The edit target of the last pass, and whether there was one.
+    target: Option<Option<egui::IdSalt>>,
 }
 
 /// The graph's output: the curve's edit and the selection after the pass.
@@ -421,7 +423,8 @@ impl Deref for CurveGraphOutput {
 /// histogram backdrop, the tone bars and the points. A press on a point drags it, a press on the plot adds a point
 /// there, and the keys select, nudge, add and delete points. Pencil mode draws one output per input level. The
 /// selection comes in as a prop and goes out in the output. Input runs left to right under a right-to-left interface
-/// too (`ltr_axis`): Right Arrow nudges a point to a higher input in either direction.
+/// too (`ltr_axis`): Right Arrow nudges a point to a higher input in either direction. A graph reused across
+/// selections names what it edits with [`edit_target`](CurveGraph::edit_target).
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct CurveGraph<'a> {
@@ -496,6 +499,8 @@ pub struct CurveGraph<'a> {
     chosen: Option<usize>,
     /// The input under the pointer after `update`, for the output.
     hovered: Option<f32>,
+    /// What the curve belongs to, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
     /// Count actual text formatting calls in the dense graph trial.
     #[cfg(test)]
     pub(crate) point_formats: Option<&'a std::cell::Cell<usize>>,
@@ -531,6 +536,7 @@ impl<'a> CurveGraph<'a> {
             fill_width: false,
             chosen: None,
             hovered: None,
+            edit_target: None,
             #[cfg(test)]
             point_formats: None,
         }
@@ -551,6 +557,15 @@ impl<'a> CurveGraph<'a> {
     #[must_use]
     pub fn field_levels(self, field_levels: u32) -> Self {
         self.field_scale(Some(field_levels))
+    }
+
+    /// Identifies what the graph edits, for a graph reused across selections or clips. Changing the key cancels a drag of
+    /// a point or a pencil stroke (`CancelReason::HostChanged`), even when the two targets hold equal curves, so the rest
+    /// of that press changes neither target. A Shift-press of the pencil does not continue the old target's stroke.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// The scale of [`field_levels`](CurveGraph::field_levels), or the levels themselves with `None`.
@@ -793,6 +808,7 @@ impl Component for CurveGraph<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.follow_target(cx);
         let Some(mut curve) = cx.value().cloned() else {
             self.chosen = None;
             self.hovered = None;
@@ -1149,6 +1165,20 @@ impl CurveGraph<'_> {
             *curve = next;
         }
         selected
+    }
+
+    /// Follows the edit target into this pass. A change drops the running edit ([`Cx::drop_edit`]) and forgets the old
+    /// target's drag and stroke, so the rest of a press carried over from it changes nothing; a press that goes down in
+    /// this pass starts on the new target.
+    fn follow_target(&mut self, cx: &mut Cx<'_, Self>) {
+        let held = cx.memory::<Held>();
+        let last = held.target.replace(self.edit_target);
+        if last.is_some_and(|last| last != self.edit_target) {
+            held.drag = None;
+            held.stroke = None;
+            held.end = None;
+            cx.drop_edit(self);
+        }
     }
 
     /// One frame of the pencil: press, drag and release are one gesture drawing straight segments into the outputs. A

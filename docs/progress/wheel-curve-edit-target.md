@@ -1,0 +1,3 @@
+# Balance wheel and curve graph edit targets
+
+`BalanceWheel::edit_target` and `CurveGraph::edit_target` name what the widget edits, for one reused across selections or clips. Changing the key cancels a held drag with `CancelReason::HostChanged`, even when both targets hold equal values, so the rest of the press edits neither target: the wheel's puck and its lightness slider, and the graph's point drag and pencil stroke. A press that goes down in the pass the key changes starts on the new target. `Slider::edit_target` is now public, so a host can give a bare slider the same behaviour. Widgets without a key behave as before.

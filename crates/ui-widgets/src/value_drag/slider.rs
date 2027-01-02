@@ -188,10 +188,10 @@ pub struct Slider<'a> {
     page_keys: bool,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
-    /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
-    /// ends with `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are
-    /// equal. A wheel run ends the same way, with the rest of its wheel gesture.
-    #[prop(vis = "pub(crate)")]
+    /// What the value belongs to, for a slider reused across selections, or a SliderField's edit target. When the target
+    /// changes during a drag, the drag ends with `CancelReason::HostChanged` and the rest of the press changes nothing,
+    /// even when the two values are equal. A wheel run ends the same way, with the rest of its wheel gesture.
+    #[prop]
     edit_target: Option<egui::IdSalt>,
     /// Reports a completed primary pointer interaction to the composite that owns this slider.
     #[prop(vis = "pub(crate)")]
