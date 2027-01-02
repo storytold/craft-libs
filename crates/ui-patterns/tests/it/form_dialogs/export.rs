@@ -2,16 +2,19 @@
 
 use craft_behavior::PixelSize;
 use craft_ui::contract::{Bind, Role, SaveKey, Show as _};
-use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportPreview, ExportSize, FormatOptions,
     FormatOptionsDialog, HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, PreviewPane, PreviewState, PreviewView, Resample, ScaleRow,
     ScaleSize, SizeEstimate,
 };
+use craft_ui::runtime::env::Env;
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::relations::above;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
+use serde_json::json;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -693,6 +696,71 @@ fn a_format_estimate_shows_only_the_answer_for_the_current_values() {
     answer(&host, first, Some(SizeEstimate::Exact(1)));
     fixture.idle(4);
     assert_eq!(painted(&fixture), none, "an older answer does not replace a newer one");
+}
+
+/// JPEG Options that previews, open on a host.
+fn previewing_jpeg() -> (Rc<RefCell<DialogHost>>, Fixture, DialogId) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let id = host.borrow_mut().open(HostedFormatOptions::new(fixture.ctx(), ExportOptionsKind::Jpeg).previews(true));
+    (host, fixture, id)
+}
+
+/// Whether the open format options dialog tells its host to preview.
+fn previewing(host: &Rc<RefCell<DialogHost>>) -> Option<bool> {
+    host.borrow().get::<HostedFormatOptions>().map(HostedFormatOptions::is_previewing)
+}
+
+// A format options dialog that previews tells its host so until its Preview box is cleared: Tab reaches the box and
+// Space clears it.
+#[trial]
+fn a_format_options_dialog_previews_until_its_preview_box_is_cleared() {
+    let (host, mut fixture, _) = previewing_jpeg();
+    fixture.settle();
+    assert_eq!(previewing(&host), Some(true), "previewing while the box is on");
+    let preview = fixture.by_label("Preview").expect("the dialog has the Preview box");
+    let on_preview = |fixture: &Fixture| craft_ui::testing::access::focused_key(fixture.tree()) == preview.node;
+    for _ in 0..16 {
+        if on_preview(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE);
+    }
+    assert!(on_preview(&fixture), "Tab reaches the Preview box");
+    fixture.key(Key::Space, Modifiers::NONE);
+    assert_eq!(previewing(&host), Some(false), "Space on the box ends the preview");
+}
+
+// A list that clears the Preview box and is then refused leaves the box on, as it leaves the rows.
+#[trial]
+fn a_refused_list_leaves_the_preview_box_of_format_options_as_it_was() {
+    let (host, fixture, id) = previewing_jpeg();
+    let listed = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<HostedFormatOptions>().and_then(StackDialog::json_fields);
+    let before = listed(&host);
+    let list = [("preview".to_owned(), json!(false)), ("noSuchField".to_owned(), json!(1))];
+    let refused = host.borrow_mut().set_json_fields(fixture.ctx(), id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(previewing(&host), Some(true), "the refused list left the box on");
+    assert_eq!(listed(&host), before, "and changed no field");
+}
+
+// In a dialog that previews, under the layout an app has unless it sets another, the estimated size stands under the
+// Preview box.
+#[trial]
+fn the_estimated_size_stands_under_the_preview_box_of_format_options() {
+    const BYTES: u64 = 5_000_000;
+    let size = Rc::new(RefCell::new(String::new()));
+    let formatted = Rc::clone(&size);
+    let mut fixture = Fixture::new(move |ui| {
+        *formatted.borrow_mut() = Env::of(ui).units().file_size(BYTES);
+        FormatOptionsDialog::new(ExportOptionsKind::Jpeg).previews(true).estimate(Some(SizeEstimate::Exact(BYTES))).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let preview = fixture.by_label("Preview").expect("the dialog has the Preview box").rect;
+    let note = fixture.texts().iter().find(|run| run.text == *size.borrow()).map(|run| run.rect).expect("the estimated size is painted");
+    assert!(above(preview, note) && preview.x_range().intersects(note.x_range()), "the size is under the box: {preview:?}, {note:?}");
 }
 
 const REMEMBERED: SaveKey = SaveKey::new("test.export.remembered");

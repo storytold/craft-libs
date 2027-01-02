@@ -83,12 +83,14 @@ fn export_as_rendering(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     export_dialog(ui, data, false)
 }
 
-#[story(FormatOptionsDialog<'static>, covers = [], drive = Drive::Never)]
-fn jpeg_options(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+/// JPEG Options on the story's dialog host, its estimate answered as the `estimate` value says. With `previews` the
+/// dialog has the Preview check box.
+fn jpeg_dialog(ui: &mut Ui, data: &mut StoryData, previews: bool) -> StoryOutput {
     let quality = *data.ranged("quality", 6_u8, 0.0..=12.0);
     let answer = (*data.choice("estimate", "exact", &ESTIMATES)).to_owned();
     let ctx = ui.ctx().clone();
-    let open = move || HostedFormatOptions::new(&ctx, ExportOptionsKind::Jpeg).initial(FormatOptions::Jpeg(JpegOptions::new(quality)));
+    let open =
+        move || HostedFormatOptions::new(&ctx, ExportOptionsKind::Jpeg).initial(FormatOptions::Jpeg(JpegOptions::new(quality))).previews(previews);
     hosted_with(ui, data, (quality, answer.clone()), open, |host| {
         let Some(dialog) = host.get_mut::<HostedFormatOptions>() else { return };
         let Some(wanted) = dialog.wanted_estimate() else { return };
@@ -99,6 +101,18 @@ fn jpeg_options(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             _ => {}
         }
     })
+}
+
+#[story(FormatOptionsDialog<'static>, covers = [], drive = Drive::Never)]
+fn jpeg_options(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    jpeg_dialog(ui, data, false)
+}
+
+/// JPEG Options that previews: the Preview check box, with the estimated size, stands where the app's dialogs that
+/// preview have it.
+#[story(FormatOptionsDialog<'static>, covers = [], drive = Drive::Never)]
+fn jpeg_options_preview(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    jpeg_dialog(ui, data, true)
 }
 
 /// What the story's app answers to an estimate request: nothing yet, no estimate, one from a proxy, or the exact one.
