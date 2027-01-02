@@ -67,7 +67,7 @@ struct Scope<'s, 'a> {
     /// The slide list's outline text, for placeholders that point at it.
     outline: &'s [crate::record::Records<'a>],
     /// Each outline block's numbering (`StyleTextProp9Atom` entries), by outline index.
-    numbering: &'s [Option<Vec<text::Pf9>>],
+    numbering: &'s [Option<std::rc::Rc<[text::Pf9]>>],
     /// The outline blocks a shape has taken already. Each block is one shape's text: a second
     /// shape pointing at it keeps its own, so a big block can't be copied into every shape.
     used_outline: RefCell<HashSet<usize>>,
@@ -85,11 +85,13 @@ struct Ctx<'a> {
     fonts: Vec<String>,
     blips: crate::blip::Store<'a>,
     media: HashMap<usize, Option<MediaId>>,
+    /// The document's sounds, added as media when a slide uses one.
+    sounds: crate::sound::Library<'a>,
     /// Pictures held in a shape's own property, by where their bytes start, so a master shape's
     /// picture inherited by many slides is added once.
     inline_media: HashMap<usize, Option<MediaId>>,
     /// The slides' outline numbering, by slide id and text type ([`doc::outline_numbering`]).
-    numbering: HashMap<(u32, u32), Vec<Vec<text::Pf9>>>,
+    numbering: HashMap<(u32, u32), Vec<std::rc::Rc<[text::Pf9]>>>,
     defaults: Props<'a>,
     /// Master shapes by master slide id and shape id, for slide shapes that inherit from one
     /// (`hspMaster`). Keyed by master too, so a shape id repeated in another master can't replace
@@ -100,8 +102,16 @@ struct Ctx<'a> {
     /// Notes pages converted already. Distinct slides can share a slide id, and so a notes page:
     /// it goes to the first of them only, so its text isn't copied into every one.
     used_notes: HashSet<usize>,
+    /// The notes master's text styles, which notes text follows.
+    notes_styles: Option<std::rc::Rc<StyleSheet>>,
+    /// The notes master's colour scheme, which notes pages following it take.
+    notes_scheme: Option<Scheme>,
     /// Paragraphs and runs made so far, against [`text::MAX_TEXT_ITEMS`].
     text_items: std::cell::Cell<usize>,
+    /// The current slide's PowerPoint 97 animations, with their order.
+    anims: Vec<(i16, craft_pptx::Animation, u8)>,
+    /// Master placeholders' PowerPoint 97 build types (`None`: not built), by master and kind.
+    master_builds: HashMap<(u32, u8), Option<u8>>,
 }
 
 /// A page side in master units as points, else `fallback` when it is missing or out of range.
@@ -122,12 +132,17 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         fonts: doc::fonts(d),
         blips: crate::blip::Store::new(dgg, pictures),
         media: HashMap::new(),
+        sounds: crate::sound::Library::new(&d.document),
         inline_media: HashMap::new(),
         numbering: doc::outline_numbering(&d.document),
         defaults: draw::default_props(dgg),
         master_props: HashMap::new(),
         app,
         used_notes: HashSet::new(),
+        notes_styles: None,
+        anims: Vec::new(),
+        master_builds: HashMap::new(),
+        notes_scheme: None,
         text_items: std::cell::Cell::new(0),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -139,6 +154,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
             footer_text: hf.footer_text,
             date_text: if hf.user_date { hf.date_text } else { String::new() },
             date_format: format!("datetime{}", hf.format.min(12) + 1),
+            hide_on_title: atom.as_ref().is_some_and(|a| a.omit_title),
             ..Default::default()
         };
     }
@@ -156,6 +172,9 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
     }
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::SLIDE) {
         cx.title_master(m, &mut masters);
+    }
+    if let Some(nm) = &d.notes_master {
+        cx.notes_master(nm, environment);
     }
 
     // Each slide's notes page, by the slide id its NotesAtom names (the first one wins), built once:
@@ -176,14 +195,17 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
     let title_layouts: HashSet<LayoutId> = masters.values().filter_map(|m| m.layout).collect();
     let layouts: Vec<LayoutTable> = cx.p.masters.iter().map(|m| layout_table(m, &title_layouts)).collect();
     let find = Find { masters: &masters, first_main: first_main.as_ref(), layouts: &layouts, notes_of: &notes_of };
+    let mut ids = HashMap::new();
     for s in &d.slides {
         if s.rec.kind != rt::SLIDE {
             continue;
         }
         if let Some(slide) = cx.slide(d, s, &find) {
+            ids.insert(s.slide_id, slide.id);
             cx.p.slides.push(Arc::new(slide));
         }
     }
+    (cx.p.show, cx.p.custom_shows) = crate::show::read(&d.document, &ids);
     cx.p
 }
 
@@ -337,6 +359,26 @@ impl<'a> Ctx<'a> {
         Some(MasterInfo { index, scheme, styles, layout: None, ids, title_base: Arc::new(title_base) })
     }
 
+    /// The notes master: its colours, background and shapes, placeholders among them.
+    fn notes_master(&mut self, rec: &Rec<'a>, environment: Option<Rec<'a>>) {
+        let scheme = scheme_of(rec).unwrap_or(DEFAULT_SCHEME);
+        let styles = StyleSheet::new(environment, Some(rec));
+        let mut master = Master { theme: self.theme(&scheme, &styles), ..Default::default() };
+        let drawing = draw::drawing(rec);
+        let scope =
+            Scope { scheme, styles: &styles, outline: &[], numbering: &[], used_outline: Default::default(), master: true, masters: [None, None] };
+        master.background = drawing.background.as_ref().and_then(|b| self.background(b, &scope));
+        for raw in &drawing.shapes {
+            if let Some(mut s) = self.shape(raw, &scope, 0, TOP) {
+                s.ph = raw.placeholder.and_then(|ph| ph_type(ph.kind)).map(|kind| Placeholder { kind, ..Default::default() });
+                master.shapes.push(s);
+            }
+        }
+        self.p.notes_master = Some(Arc::new(master));
+        self.notes_styles = Some(std::rc::Rc::new(styles));
+        self.notes_scheme = Some(scheme);
+    }
+
     /// A title master: a layout of its main master holding its background and shapes.
     fn title_master(&mut self, m: &Listed<'a>, masters: &mut HashMap<u32, MasterInfo>) {
         let atom = doc::slide_atom(&m.rec);
@@ -405,6 +447,9 @@ impl<'a> Ctx<'a> {
         }
         for s in shapes {
             self.master_props.insert((master, s.spid), s.props.clone());
+            if let Some(ph) = s.placeholder {
+                self.master_builds.insert((master, ph.kind), s.anim.and_then(crate::anim97::build_type));
+            }
             self.remember_master_props(master, &s.children, depth + 1);
         }
     }
@@ -441,7 +486,7 @@ impl<'a> Ctx<'a> {
         };
         let scheme = if atom.follow_master_scheme { master_scheme } else { scheme_of(&s.rec).unwrap_or(master_scheme) };
         let layout = title_layout.or_else(|| {
-            let kind = layout_kind(atom.geom);
+            let kind = layout_kind(atom.geom, &atom.placeholders);
             let (kinds, first) = find.layouts.get(index)?;
             kinds.iter().find(|(k, _)| *k == kind).map(|(_, id)| *id).or(*first)
         })?;
@@ -449,7 +494,8 @@ impl<'a> Ctx<'a> {
         let drawing = draw::drawing(&s.rec);
         // The n-th outline block of a text type takes the n-th numbering entry for that type.
         let mut seen: HashMap<u32, usize> = HashMap::new();
-        let numbering: Vec<Option<Vec<text::Pf9>>> = s
+        // Shared, not copied: slides can share a slide id and so a numbering list.
+        let numbering: Vec<Option<std::rc::Rc<[text::Pf9]>>> = s
             .outline
             .iter()
             .map(|block| {
@@ -470,20 +516,54 @@ impl<'a> Ctx<'a> {
             masters: ids,
         };
         let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
+        self.anims.clear();
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
-        // The slide's own headers and footers, else the document's for every slide.
-        if let Some(hf) = doc::headers_footers(&s.rec, 0).or_else(|| doc::headers_footers(&d.document, 3)) {
+        // In the slide's build order; those following the master's order come last.
+        let mut anims = std::mem::take(&mut self.anims);
+        anims.sort_by_key(|(order, ..)| (*order < 0, *order.max(&0)));
+        let animations: Vec<craft_pptx::Animation> = anims
+            .into_iter()
+            .flat_map(|(_, a, depth)| {
+                let text = (depth > 0).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
+                text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
+            })
+            .collect();
+        // The slide's own headers and footers, else the document's for every slide but title
+        // slides when the document skips those.
+        let skip = atom.geom == 0 && self.p.header_footer.hide_on_title;
+        if let Some(hf) = doc::headers_footers(&s.rec, 0).or_else(|| doc::headers_footers(&d.document, 3).filter(|_| !skip)) {
             self.footers(&mut shapes, &hf);
         }
-        let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
+        let info = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO);
+        let hidden = info.and_then(|i| i.u16(10)).is_some_and(|f| f & crate::transition::HIDDEN != 0);
+        let transition = info.and_then(|i| crate::transition::read(i.data, |id| self.sounds.media(&mut self.p, id)));
         let notes = find
             .notes_of
             .get(&s.slide_id)
             .filter(|&&i| self.used_notes.insert(i))
             .and_then(|&i| d.notes.get(i))
-            .map(|n| self.notes(n, &styles, scheme))
+            .map(|n| {
+                let own = self.notes_styles.clone();
+                // The notes page's own scheme unless it follows the notes master's (fMasterScheme).
+                let master = self.notes_scheme.unwrap_or(scheme);
+                let follows = n.rec.child(rt::NOTES_ATOM).and_then(|a| a.u16(4)).is_none_or(|f| f & 0x2 != 0);
+                let scheme = if follows { master } else { scheme_of(&n.rec).unwrap_or(master) };
+                self.notes(n, own.as_deref().unwrap_or(&styles), scheme)
+            })
             .unwrap_or_default();
-        Some(Slide { id, layout, shapes, background, hidden, show_master_shapes: atom.follow_master_objects, notes, ..Default::default() })
+        Some(Slide {
+            id,
+            layout,
+            shapes,
+            background,
+            hidden,
+            transition,
+            animations,
+            show_master_shapes: atom.follow_master_objects,
+            notes,
+            comments: crate::comment::read(&s.rec),
+            ..Default::default()
+        })
     }
 
     /// The date, footer and slide number placeholders `hf` turns on, for those the slide doesn't
@@ -554,7 +634,7 @@ impl<'a> Ctx<'a> {
     /// The text of a notes page's notes placeholder.
     fn notes(&mut self, n: &Listed<'a>, styles: &StyleSheet, scheme: Scheme) -> TextBody {
         let drawing = draw::drawing(&n.rec);
-        // Notes masters aren't imported, so there are no master shapes to inherit from.
+        // Notes text follows the notes master's styles; its shapes aren't inherited from.
         let scope =
             Scope { scheme, styles, outline: &n.outline, numbering: &[], used_outline: Default::default(), master: false, masters: [None; 2] };
         for raw in &drawing.shapes {
@@ -595,6 +675,20 @@ impl<'a> Ctx<'a> {
         props
     }
 
+    /// For a slide placeholder, the build type of the master placeholder it follows (`Some(None)`
+    /// when that has none); `None` for other shapes.
+    fn master_build(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<Option<u8>> {
+        // Title slots follow the master's title, body slots its body (on a title master, its
+        // centred title and subtitle).
+        let kinds: &[u8] = match raw.placeholder?.kind {
+            0x0D | 0x0F | 0x11 => &[0x01, 0x03],
+            0x0E | 0x10 | 0x12 => &[0x02, 0x04],
+            _ => return None,
+        };
+        // The nearest master holding such a placeholder decides, built or not.
+        Some(scope.masters.iter().flatten().find_map(|&m| kinds.iter().find_map(|&k| self.master_builds.get(&(m, k)).copied())).flatten())
+    }
+
     fn shape(&mut self, raw: &RawShape<'a>, scope: &Scope, depth: usize, map: Map) -> Option<Shape> {
         if raw.deleted || depth > MAX_DEPTH {
             return None;
@@ -615,11 +709,27 @@ impl<'a> Ctx<'a> {
             hidden: props.flag(prop::GROUP_BOOLS, 1).unwrap_or(false),
             ..Default::default()
         };
+        if !scope.master
+            && let Some(data) = raw.anim
+            && let Some(a) = crate::anim97::read(data, s.id, &scope.scheme, self.master_build(raw, scope))
+        {
+            self.anims.push(a);
+        }
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
-            let children = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            let animated = self.anims.len();
+            let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            // A table is a group PowerPoint marks as one: its cells and border lines become the table.
+            // A table with animated cells stays a group, so the animations keep their shapes.
+            let is_table =
+                raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0) && self.anims.len() == animated;
+            let heights = raw.props.complex(crate::table::TABLE_ROW_PROPERTIES).map(|b| crate::table::row_heights(b, inner.sy));
+            if is_table && let Some(t) = crate::table::from_shapes(&children, heights.as_deref()) {
+                s.kind = ShapeKind::Table(t);
+                return Some(s);
+            }
             let child = Xfrm::new(at.x, at.y, at.w, at.h);
             s.kind = ShapeKind::Group { children, child };
             return Some(s);
@@ -740,7 +850,28 @@ impl<'a> Ctx<'a> {
             t @ 4..=8 => {
                 use craft_pptx::style::{Gradient, GradientShape};
                 let focus = props.get(prop::FILL_FOCUS).map_or(0, |v| v as i32).clamp(-100, 100);
-                let stops = gradient_stops(focus, &fg, &bg);
+                // More colours: (colour, place from the fill colour at 0 to the back colour at 1),
+                // with the opacity between the fill's and the back colour's.
+                let opacity = |id| props.fixed(id).map_or(1.0, |a| a.clamp(0.0, 1.0));
+                let (a0, a1) = (opacity(prop::FILL_OPACITY), opacity(prop::FILL_BACK_OPACITY));
+                // Only the declared 8-byte elements of the array.
+                let shades: Vec<(ColorRef, f64)> =
+                    props.array(prop::FILL_SHADE_COLORS).filter(|(size, _)| *size == 8).map_or_else(Vec::new, |(_, b)| {
+                        let all = b.as_chunks::<8>().0;
+                        let n = all.len();
+                        // Past the cap, an even sample that keeps both ends.
+                        (0..n.min(MAX_SHADES))
+                            .filter_map(|k| all.get(if n <= MAX_SHADES { k } else { k * (n - 1) / (MAX_SHADES - 1) }))
+                            .map(|e| {
+                                let c = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                                let t = (f64::from(i32::from_le_bytes([e[4], e[5], e[6], e[7]])) / 65536.0).clamp(0.0, 1.0);
+                                let color = ColorRef::rgb(self.color(c, props, scope, 0));
+                                let a = a0 + (a1 - a0) * t;
+                                (if a < 1.0 { color.with(ColorTransform::Alpha((a * 100_000.0) as i32)) } else { color }, t)
+                            })
+                            .collect()
+                    });
+                let stops = if shades.len() >= 2 { shade_stops(focus, &shades) } else { gradient_stops(focus, &fg, &bg) };
                 let shape = if matches!(t, 5 | 6) {
                     // Position 0 is the centre (the focus rectangle), 1 the shape's edge.
                     GradientShape::Path { path: if t == 5 { "rect".into() } else { "shape".into() }, focus: [0.5, 0.5, 0.5, 0.5] }
@@ -841,7 +972,8 @@ impl<'a> Ctx<'a> {
     /// win over the block's.
     fn text_block(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<TextBlock> {
         let tb = raw.text?;
-        let own = text::read_block(tb.children())?;
+        let mut own = text::read_block(tb.children())?;
+        own.numbering = raw.style9.clone();
         let own_ruler = own.ruler;
         match own.outline_ref {
             Some(i) if own.chars.is_empty() && scope.used_outline.borrow_mut().insert(i as usize) => scope
@@ -878,6 +1010,7 @@ impl<'a> Ctx<'a> {
             anchor_ctr: Some(matches!(props.get(prop::ANCHOR_TEXT), Some(3 | 4 | 5 | 8 | 9))),
             wrap: Some(props.get(prop::WRAP_TEXT) != Some(2)),
             autofit: Some(AutoFit::None),
+            vert: props.get(prop::TEXT_FLOW).and_then(crate::draw::text_dir),
             ..Default::default()
         };
         TextBody { body, paragraphs: self.paragraphs(block, scope), ..Default::default() }
@@ -900,6 +1033,21 @@ impl<'a> Ctx<'a> {
         };
         let para_starts = starts(&mut block.para_runs.iter().map(|r| r.0));
         let char_starts = starts(&mut block.char_runs.iter().map(|r| r.0));
+        // [MS-PPT] StyleTextProp9Atom: a run's pp9rt names its entry. Past 16 entries the k-th
+        // sequence of runs sharing a pp9rt takes entry k when k % 16 is that pp9rt.
+        let mut k = 0usize;
+        let entry_of: Vec<(usize, usize)> = block
+            .char_runs
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let v = usize::from(r.1.pp9rt.unwrap_or(0));
+                if i > 0 && block.char_runs[i - 1].1.pp9rt.unwrap_or(0) != r.1.pp9rt.unwrap_or(0) {
+                    k += 1;
+                }
+                (if k % 16 == v { k } else { v }, v)
+            })
+            .collect();
         // The starts never decrease (a running sum), so both lookups are binary searches. A scan per
         // run, break and field made text with many runs quadratic: 1M one-character runs, about 10 MB
         // of file, took minutes.
@@ -947,9 +1095,10 @@ impl<'a> Ctx<'a> {
                 && let Some((scheme, start_at)) = block
                     .outline_index
                     .and_then(|i| scope.numbering.get(i))
-                    .and_then(Option::as_ref)
-                    .zip(first_cf.pp9rt)
-                    .and_then(|(entries, i)| entries.get(usize::from(i)))
+                    .and_then(|n| n.as_deref())
+                    .or(block.numbering.as_deref())
+                    .zip(run_at(&char_starts, start).and_then(|r| entry_of.get(r).copied()))
+                    .and_then(|(entries, (k, v))| entries.get(k).or(entries.get(v)))
                     .and_then(|e| e.auto_number)
             {
                 para.props.bullet =
@@ -1063,6 +1212,7 @@ impl<'a> Ctx<'a> {
                 None
             },
             default_tab: pf.default_tab.map(|t| f64::from(t) / MU),
+            rtl: pf.rtl,
             tabs: pf.tabs.as_ref().map(|t| {
                 t.iter()
                     .map(|(pos, kind)| TabStop {
@@ -1109,16 +1259,39 @@ fn text_shadow(scheme: &Scheme) -> Shadow {
 }
 
 /// A shaded fill's stops ([MS-ODRAW] `fillFocus`: the position of the last colour, the back
-/// colour). Focus 0 starts at the back colour and ends at the fill colour, ±100 the other way; in
-/// between, the back colour sits at that point with the fill colour at both ends.
+/// colour). Focus 0 starts at the back colour and ends at the fill colour, 100 the other way; in
+/// between, the back colour sits at that point with the fill colour at both ends. A negative
+/// focus swaps the two colours (-100 is focus 0), as LibreOffice reads it.
 fn gradient_stops(focus: i32, fg: &ColorRef, bg: &ColorRef) -> Vec<craft_pptx::style::GradientStop> {
     use craft_pptx::style::GradientStop;
     let stop = |pos: f64, c: &ColorRef| GradientStop { pos, color: c.clone() };
-    match focus {
+    let (fg, bg) = if focus < 0 { (bg, fg) } else { (fg, bg) };
+    match focus.abs() {
         0 => vec![stop(0.0, bg), stop(1.0, fg)],
-        100 | -100 => vec![stop(0.0, fg), stop(1.0, bg)],
-        f => vec![stop(0.0, fg), stop(f64::from(f.abs()) / 100.0, bg), stop(1.0, fg)],
+        100.. => vec![stop(0.0, fg), stop(1.0, bg)],
+        f => vec![stop(0.0, fg), stop(f64::from(f) / 100.0, bg), stop(1.0, fg)],
     }
+}
+
+/// Gradient stops for `fillShadeColors` (`t` runs from the fill colour to the back colour), laid
+/// out by the focus as [`gradient_stops`] lays out two colours.
+fn shade_stops(focus: i32, shades: &[(ColorRef, f64)]) -> Vec<craft_pptx::style::GradientStop> {
+    use craft_pptx::style::GradientStop;
+    let f = f64::from(focus.abs().min(100)) / 100.0;
+    // A negative focus swaps the ends: the shades then run from the back colour.
+    let flip = |t: f64| if focus < 0 { 1.0 - t } else { t };
+    let mut out: Vec<GradientStop> = match focus.abs() {
+        0 => shades.iter().map(|(c, t)| GradientStop { pos: 1.0 - t, color: c.clone() }).collect(),
+        100.. => shades.iter().map(|(c, t)| GradientStop { pos: flip(*t), color: c.clone() }).collect(),
+        _ => shades
+            .iter()
+            .map(|(c, t)| (c, flip(*t)))
+            .flat_map(|(c, t)| [GradientStop { pos: t * f, color: c.clone() }, GradientStop { pos: 1.0 - (1.0 - f) * t, color: c.clone() }])
+            .collect(),
+    };
+    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    out.dedup_by(|a, b| (a.pos - b.pos).abs() < 1e-9 && a.color == b.color);
+    out
 }
 
 /// The DrawingML angle (0° runs left to right, turning clockwise) of a linear fill's `fillAngle`,
@@ -1131,6 +1304,8 @@ fn linear_angle(a: f64) -> f64 {
 
 /// `msosptPictureFrame`.
 const PICTURE_FRAME: u16 = 75;
+/// Gradient colours read from one fill.
+const MAX_SHADES: usize = 1000;
 
 fn no_fill_no_line<'a>() -> Props<'a> {
     let mut p = Props::default();
@@ -1216,16 +1391,29 @@ pub(crate) fn same_family(a: PhType, b: PhType) -> bool {
 }
 
 /// `SlideLayoutType` as a layout type.
-pub(crate) fn layout_kind(geom: u32) -> LayoutType {
+pub(crate) fn layout_kind(geom: u32, placeholders: &[u8; 8]) -> LayoutType {
+    /// `PlaceholderEnum`: vertical body text.
+    const VERTICAL_BODY: u8 = 0x12;
     match geom {
         0 => LayoutType::Title,
         7 => LayoutType::TitleOnly,
         8 | 9 | 10 | 11 | 13 | 14 => LayoutType::TwoContent,
         16 => LayoutType::Blank,
-        17 => LayoutType::VerticalTitleAndText,
-        18 => LayoutType::TitleAndVerticalText,
+        // Vertical title and body, or vertical title and two rows.
+        17 | 18 => LayoutType::VerticalTitleAndText,
+        // Title and body, the body's text vertical.
+        1 if placeholders[1] == VERTICAL_BODY => LayoutType::TitleAndVerticalText,
         _ => LayoutType::TitleAndContent,
     }
+}
+
+/// The shape `id` among `shapes` and their groups' children.
+fn find_shape(shapes: &[Shape], id: ShapeId) -> Option<&Shape> {
+    shapes.iter().find_map(|sh| match &sh.kind {
+        _ if sh.id == id => Some(sh),
+        ShapeKind::Group { children, .. } => find_shape(children, id),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -1242,7 +1430,10 @@ mod tests {
         let at = |stops: &[craft_pptx::style::GradientStop]| stops.iter().map(|s| (s.pos, s.color == fg)).collect::<Vec<_>>();
         assert_eq!(at(&gradient_stops(0, &fg, &bg)), [(0.0, false), (1.0, true)]);
         assert_eq!(at(&gradient_stops(100, &fg, &bg)), [(0.0, true), (1.0, false)]);
-        assert_eq!(at(&gradient_stops(-50, &fg, &bg)), [(0.0, true), (0.5, false), (1.0, true)]);
+        assert_eq!(at(&gradient_stops(50, &fg, &bg)), [(0.0, true), (0.5, false), (1.0, true)]);
+        // A negative focus swaps the colours, so -100 is focus 0 (LibreOffice reads it so).
+        assert_eq!(at(&gradient_stops(-50, &fg, &bg)), [(0.0, false), (0.5, true), (1.0, false)]);
+        assert_eq!(at(&gradient_stops(-100, &fg, &bg)), at(&gradient_stops(0, &fg, &bg)));
         // 0° and -180° start at the top, -90° on the left, -270° on the right, -315° at the
         // bottom right (DrawingML: 90° runs top to bottom, 0° left to right).
         for (a, dm) in [(0.0, 90.0), (-90.0, 0.0), (-180.0, 90.0), (-270.0, 180.0), (-315.0, 225.0), (-45.0, 315.0)] {

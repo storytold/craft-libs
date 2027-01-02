@@ -51,6 +51,8 @@ pub mod rt {
     pub const DATETIME_MC: u16 = 0x0FF7;
     pub const GENERIC_DATE_MC: u16 = 0x0FF8;
     pub const PLACEHOLDER_ATOM: u16 = 0x0BC3;
+    pub const ANIMATION_INFO: u16 = 0x1014;
+    pub const ANIMATION_INFO_ATOM: u16 = 0x0FF1;
     pub const PERSIST_DIRECTORY: u16 = 0x1772;
     pub const CRYPT_SESSION: u16 = 0x2F14;
 
@@ -96,6 +98,8 @@ pub struct Doc<'a> {
     pub masters: Vec<Listed<'a>>,
     pub slides: Vec<Listed<'a>>,
     pub notes: Vec<Listed<'a>>,
+    /// The `NotesContainer` the document atom names as the notes master.
+    pub notes_master: Option<Rec<'a>>,
     /// Slides the slide list names but whose objects couldn't be found: what a damaged file lost.
     pub lost: Vec<String>,
 }
@@ -189,7 +193,9 @@ pub fn read<'a>(current_user: &[u8], stream: &'a [u8]) -> Result<Doc<'a>, PptErr
     if lookup_kind(&persist, stream, rt::CRYPT_SESSION) {
         return Err(PptError::Encrypted);
     }
-    let mut doc = Doc { document, masters: vec![], slides: vec![], notes: vec![], lost: vec![] };
+    let notes_master =
+        document.child(rt::DOCUMENT_ATOM).and_then(|a| a.u32(24)).filter(|&id| id != 0).and_then(lookup).filter(|r| r.kind == rt::NOTES);
+    let mut doc = Doc { document, masters: vec![], slides: vec![], notes: vec![], notes_master, lost: vec![] };
     // Each object is listed once. PowerPoint never lists one twice, and a hostile file that lists a
     // big drawing many times would otherwise have it converted again for every listing (shapes ×
     // listings, from linear input).
@@ -277,6 +283,8 @@ pub struct DocumentAtom {
     pub notes_w: i32,
     pub notes_h: i32,
     pub first_slide_number: u16,
+    /// `fOmitTitlePlace`: the document's footers skip title slides.
+    pub omit_title: bool,
 }
 
 impl Doc<'_> {
@@ -288,6 +296,7 @@ impl Doc<'_> {
             notes_w: a.i32(8)?,
             notes_h: a.i32(12)?,
             first_slide_number: a.u16(32).unwrap_or(1),
+            omit_title: a.u8(37).is_some_and(|b| b != 0),
         })
     }
 }
@@ -297,6 +306,8 @@ impl Doc<'_> {
 pub struct SlideAtom {
     /// `SlideLayoutType`.
     pub geom: u32,
+    /// The `PlaceholderEnum` of each of the layout's placeholders.
+    pub placeholders: [u8; 8],
     pub master_id: u32,
     pub follow_master_objects: bool,
     pub follow_master_scheme: bool,
@@ -310,6 +321,7 @@ pub fn slide_atom(container: &Rec) -> SlideAtom {
     let flags = a.u16(20).unwrap_or(0x7);
     SlideAtom {
         geom: a.u32(0).unwrap_or(0),
+        placeholders: a.data.get(4..12).and_then(|b| b.try_into().ok()).unwrap_or_default(),
         master_id: a.u32(12).unwrap_or(0),
         follow_master_objects: flags & 0x1 != 0,
         follow_master_scheme: flags & 0x2 != 0,
@@ -345,7 +357,7 @@ pub struct HeadersFooters {
 
 /// The UTF-16 units of a `CString` body, up to its first NUL: the record has no terminator, but a
 /// writer that adds one would otherwise put a NUL into the text, or make a tag name fail to match.
-fn cstring_units(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
+pub(crate) fn cstring_units(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
     b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0)
 }
 
@@ -373,19 +385,24 @@ pub fn headers_footers(container: &Rec, instance: u16) -> Option<HeadersFooters>
     })
 }
 
+/// The records in a `ProgTags`' `___PPT9` tag (its data is an atom whose body holds records).
+pub fn ppt9_data<'a>(tags: &Rec<'a>) -> Option<&'a [u8]> {
+    binary_tag_data(tags, "___PPT9")
+}
+
+/// The records in the binary tag `name` of a `ProgTags`.
+pub fn binary_tag_data<'a>(tags: &Rec<'a>, name: &str) -> Option<&'a [u8]> {
+    let tag = tags.children_of(rt::PROG_BINARY_TAG).find(|tag| tag.child(rt::CSTRING).is_some_and(|n| cstring_units(n.data).eq(name.encode_utf16())));
+    tag.and_then(|t| t.child(rt::BINARY_TAG_DATA)).map(|d| d.data)
+}
+
 /// The PowerPoint 2000 paragraph formatting of the slides' outline text ([MS-PPT] §2.4.22.10,
 /// the document's `___PPT9` tag): by slide id and text type, one `StyleTextProp9Atom` for each of
 /// the slide's outline blocks of that type, in order.
-pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> {
-    let mut out: HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> = HashMap::new();
-    let tags = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS));
-    let Some(tags) = tags else { return out };
-    let ppt9 = tags
-        .children_of(rt::PROG_BINARY_TAG)
-        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())));
-    let Some(data) = ppt9.and_then(|t| t.child(rt::BINARY_TAG_DATA)) else { return out };
-    // The tag's data is an atom whose body holds records.
-    for props in Records::new(data.data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
+pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<std::rc::Rc<[crate::text::Pf9]>>> {
+    let mut out: HashMap<(u32, u32), Vec<std::rc::Rc<[crate::text::Pf9]>>> = HashMap::new();
+    let Some(data) = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS)).and_then(|t| ppt9_data(&t)) else { return out };
+    for props in Records::new(data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
         let mut header = None;
         for r in props.children() {
             if r.kind == rt::OUTLINE_TEXT_PROPS_HEADER {
@@ -393,7 +410,7 @@ pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::t
             } else if r.kind == rt::STYLE_TEXT_PROP9
                 && let Some(key) = header.take()
             {
-                out.entry(key).or_default().push(crate::text::read_style9(r.data));
+                out.entry(key).or_default().push(crate::text::read_style9(r.data).into());
             }
         }
     }

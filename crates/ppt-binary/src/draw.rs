@@ -16,6 +16,8 @@ pub mod prop {
     pub const TEXT_BOTTOM: u16 = 0x0084;
     pub const WRAP_TEXT: u16 = 0x0085;
     pub const ANCHOR_TEXT: u16 = 0x0087;
+    /// `txflTextFlow` ([MS-ODRAW] MSOTXFL).
+    pub const TEXT_FLOW: u16 = 0x0088;
     pub const CROP_TOP: u16 = 0x0100;
     pub const CROP_BOTTOM: u16 = 0x0101;
     pub const CROP_LEFT: u16 = 0x0102;
@@ -37,6 +39,8 @@ pub mod prop {
     pub const FILL_BLIP: u16 = 0x0186;
     pub const FILL_ANGLE: u16 = 0x018B;
     pub const FILL_FOCUS: u16 = 0x018C;
+    pub const FILL_SHADE_COLORS: u16 = 0x0197;
+    pub const FILL_SHADE_TYPE: u16 = 0x019C;
     pub const FILL_BOOLS: u16 = 0x01BF;
     pub const LINE_COLOR: u16 = 0x01C0;
     pub const LINE_OPACITY: u16 = 0x01C1;
@@ -221,6 +225,10 @@ pub struct RawShape<'a> {
     pub placeholder: Option<Placeholder>,
     /// The records of the shape's text box (`OfficeArtClientTextbox`).
     pub text: Option<Rec<'a>>,
+    /// The `StyleTextProp9Atom` in the client data's `___PPT9` tag: the text's numbering.
+    pub style9: Option<Vec<crate::text::Pf9>>,
+    /// The body of its PowerPoint 97 `AnimationInfoAtom`.
+    pub anim: Option<&'a [u8]>,
 }
 
 /// The top-level shapes and the background shape of a `DrawingContainer`.
@@ -287,6 +295,8 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         is_group: false,
         placeholder: None,
         text: None,
+        style9: None,
+        anim: None,
     };
     // Tables in specificity order: primary (the last one first), then secondary and tertiary.
     let mut primary: Vec<Rec> = vec![];
@@ -333,6 +343,12 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                 if let Some(p) = r.child(rt::PLACEHOLDER_ATOM) {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
+                s.style9 = r
+                    .child(rt::PROG_TAGS)
+                    .and_then(|t| crate::doc::ppt9_data(&t))
+                    .and_then(|d| crate::record::Records::new(d).find(|x| x.kind == rt::STYLE_TEXT_PROP9))
+                    .map(|x| crate::text::read_style9(x.data));
+                s.anim = r.child(rt::ANIMATION_INFO).and_then(|a| a.child(rt::ANIMATION_INFO_ATOM)).map(|a| a.data);
             }
             rt::CLIENT_TEXTBOX => s.text = Some(r),
             _ => {}
@@ -353,6 +369,32 @@ pub fn default_props<'a>(dgg: Option<Rec<'a>>) -> Props<'a> {
         }
     }
     p
+}
+
+/// A text flow ([MS-ODRAW] MSOTXFL) as a text direction.
+pub(crate) fn text_dir(v: u32) -> Option<craft_pptx::text::TextDir> {
+    use craft_pptx::text::TextDir as D;
+    Some(match v {
+        0 | 4 => D::Horizontal,
+        1 => D::Vertical,
+        2 => D::Vertical270,
+        3 => D::Stacked,
+        5 => D::EaVertical,
+        _ => return None,
+    })
+}
+
+/// The text flow ([MS-ODRAW] MSOTXFL) of a text direction, when the format has one.
+pub(crate) fn text_flow(d: craft_pptx::text::TextDir) -> Option<u32> {
+    use craft_pptx::text::TextDir as D;
+    match d {
+        D::Horizontal => Some(0),
+        D::Vertical => Some(1),
+        D::Vertical270 => Some(2),
+        D::Stacked => Some(3),
+        D::EaVertical => Some(5),
+        D::MongolianVertical | D::StackedRtl => None,
+    }
 }
 
 #[cfg(test)]
