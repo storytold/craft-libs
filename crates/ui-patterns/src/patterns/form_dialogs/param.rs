@@ -809,6 +809,8 @@ pub(crate) struct RowOptions {
     marks: Vec<(f64, Label)>,
     /// A plain number row's arrow steps go from the value as it is ([`Param::step_keeps_decimals`]).
     step_keeps_decimals: bool,
+    /// An inline range row's field steps from the value as it is too ([`Param::step_keeps_decimals_inline_range`]).
+    step_keeps_decimals_inline_range: bool,
     /// The link the row's help button reports ([`Param::help_link`]).
     help_link: Option<String>,
     /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
@@ -2155,10 +2157,27 @@ impl Param {
     /// (`NumberField::step_keeps_decimals`): with a step of 100, 101 goes up to 201 and 12.5 to 112.5, where the row
     /// otherwise goes to the next multiple of the step first. A Page key, or Shift with an arrow, does so by ten steps. The
     /// row's bounds still hold. The sum is rounded as the field's is, to nine decimals or to the step's own where it has
-    /// more. Other row kinds are unchanged.
+    /// more. Other row kinds are unchanged; [`Param::step_keeps_decimals_inline_range`] is the option an inline range
+    /// row takes.
     #[must_use]
     pub fn step_keeps_decimals(mut self) -> Self {
         self.options.get_or_insert_default().step_keeps_decimals = true;
+        self
+    }
+
+    /// [`Param::step_keeps_decimals`] for an inline range row (a `SliderField`, beside its label or stacked) as well,
+    /// which `step_keeps_decimals` alone leaves as it is: an arrow key in the row's number field adds or takes away
+    /// the row's step from the value as it is, and a Page key, or Shift with an arrow, ten steps
+    /// (`SliderField::step_keeps_decimals`). On a row with two [`decimals`](Param::decimals), Shift+Up takes 0.01 to
+    /// 0.11, where the row otherwise goes to the next multiple of ten steps first, 0.1. The row's range still holds,
+    /// and the row stores the sum at its decimals, as it stores every value. The slider's own keys, a drag on it and
+    /// typed values are unchanged. Other rows take it as `step_keeps_decimals`, so a range row with a
+    /// [`popup_slider`](Param::popup_slider) is unchanged.
+    #[must_use]
+    pub fn step_keeps_decimals_inline_range(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.step_keeps_decimals = true;
+        options.step_keeps_decimals_inline_range = true;
         self
     }
 
@@ -2750,6 +2769,11 @@ impl RowOptions {
 
     pub(crate) fn step_keeps_decimals(&self) -> bool {
         self.step_keeps_decimals
+    }
+
+    /// Whether an inline range row's field steps from the value as it is.
+    pub(crate) fn step_keeps_decimals_inline_range(&self) -> bool {
+        self.step_keeps_decimals_inline_range
     }
 
     /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
