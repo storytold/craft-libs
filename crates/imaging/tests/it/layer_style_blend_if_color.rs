@@ -11,6 +11,7 @@ use craft_ui::contract::Role;
 use craft_ui::dialog::DialogHost;
 use craft_ui::testing::access::name;
 use craft_ui::testing::{Fixture, Target, trial};
+use egui::emath::GuiRounding;
 use egui::{Color32, Shape, TextureId, Vec2};
 
 /// The room the dialog is shown in: tall enough for the whole Blending Options page.
@@ -82,6 +83,36 @@ fn ramp_ends(fixture: &mut Fixture) -> Vec<Color32> {
 /// Both bars (This Layer and Underlying Layer) ramp from black to `end`.
 fn assert_ramps_to(fixture: &mut Fixture, end: Color32, shown: &str) {
     assert_eq!(ramp_ends(fixture), [end, end], "with {shown} picked, both Blend If bars ramp from black to {end:?}");
+}
+
+/// Both Blend If bars name the layer visibly above their handles, not only in the accessibility tree.
+#[trial]
+fn blend_if_layer_names_are_painted_above_their_own_handles() {
+    let (mut fixture, _) = rig(&["Red", "Green", "Blue"], rgb_ends());
+    let scale = fixture.ctx().pixels_per_point();
+    let shapes = fixture.frame_clipped_shapes();
+    for label in ["This Layer", "Underlying Layer"] {
+        let shown = named(&fixture, Role::LABEL, label).expect("the visible layer label");
+        let (clip, painted) = shapes
+            .iter()
+            .find_map(|(clip, shape)| match shape {
+                Shape::Text(text) if text.galley.text() == label => Some((*clip, text.visual_bounding_rect())),
+                _ => None,
+            })
+            .expect("the layer name is painted");
+        // The renderer rounds clip edges to physical pixels, as it does the text position.
+        assert!(
+            clip.round_to_pixels(scale).contains_rect(painted.round_to_pixels(scale)),
+            "the whole layer name is visible within its paint clip: {label}, {painted:?}, {clip:?}"
+        );
+        let handle = fixture
+            .by_role(Role::SLIDER)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node).is_some_and(|text| text.contains("Black low") && text.contains(label)))
+            .expect("the bar's black handle");
+        assert!(shown.rect.contains(painted.center()), "the paint matches the accessible label");
+        assert!(painted.bottom() <= handle.rect.top(), "the label heads its own layer bar");
+    }
 }
 
 /// Done when: in RGB, Red, Green and Blue ramp both bars to pure red, green and blue; Gray stays black to white; the
