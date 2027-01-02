@@ -15,12 +15,14 @@ use craft_pdf::write::backend::configure::PdfVersion;
 
 const MAX_DEPTH: usize = 16;
 
-/// `GTS_PDFXVersion` of PDF/X-1a:2003 (ISO 15930-4): the base level, PDF/X-1:2003.
-const VERSION: &str = "PDF/X-1:2003";
+/// `GTS_PDFXVersion` of PDF/X-1a:2003 (ISO 15930-4): the CGATS registry of GTS_ names lists it
+/// as the identification's single key; PDF/X-1a:2003 has no conformance level.
+const VERSION: &str = "PDF/X-1a:2003";
 
-/// `GTS_PDFXConformance` of PDF/X-1a:2003 (ISO 15930-4): with [`VERSION`], it names the
-/// conformance level.
-const CONFORMANCE: &str = "PDF/X-1a:2003";
+/// The `GTS_PDFXVersion` value earlier versions of this crate wrote, beside a
+/// `GTS_PDFXConformance` entry the registry doesn't list either. The check names such a file as
+/// the pre-registry pair, so it can be rewritten.
+const LEGACY_VERSION: &str = "PDF/X-1:2003";
 
 /// `/RegistryName` of the ICC's registry of characterized printing conditions. An output intent
 /// naming one of them needs no `/DestOutputProfile` in PDF/X.
@@ -103,7 +105,8 @@ pub fn flatten_warnings(t: &FlattenTotals, dpi: f32) -> Vec<String> {
 }
 
 /// PDF/X-1a:2003 checks on an exported file (empty = passes them): PDF 1.4 or lower, the
-/// identification (`GTS_PDFXVersion` and `GTS_PDFXConformance`), a CMYK `GTS_PDFX` output intent
+/// identification (`GTS_PDFXVersion` naming PDF/X-1a:2003, the registered key; the pre-registry
+/// pair of earlier versions is named as such), a CMYK `GTS_PDFX` output intent
 /// whose profile, when it has one, is ICC v2 (and without one, names a registered printing
 /// condition), `/Trapped` True or False, trim boxes, no encryption or interpolation; no
 /// transparency (soft masks, transparency groups, constant opacity below 1, blend modes other
@@ -125,12 +128,13 @@ fn checks(pdf: &[u8]) -> (Vec<String>, Vec<String>) {
     if file.as_ref().is_none_or(|f| pdfx_intents(f).is_empty()) {
         issues.push("no PDF/X output intent".into());
     }
-    let info = |key: &[u8]| file.as_ref().and_then(|f| info_text(f, key));
-    if info(b"GTS_PDFXVersion").as_deref() != Some(VERSION) {
+    let version = file.as_ref().and_then(|f| info_text(f, b"GTS_PDFXVersion"));
+    if version.as_deref() == Some(LEGACY_VERSION) {
+        issues.push(format!(
+            "the document information names {LEGACY_VERSION}, which the PDF/X registry doesn't list: re-run the flattener to identify the file as {VERSION}"
+        ));
+    } else if version.as_deref() != Some(VERSION) {
         issues.push(format!("the document information doesn't name {VERSION}"));
-    }
-    if info(b"GTS_PDFXConformance").as_deref() != Some(CONFORMANCE) {
-        issues.push(format!("the document information doesn't name the conformance level {CONFORMANCE}"));
     }
     let trapped = file.as_ref().and_then(|f| f.info()).and_then(|info| info.get::<Name<'_>>(b"Trapped"));
     if !trapped.as_ref().is_some_and(|value| matches!(value.as_ref(), b"False" | b"True")) {
@@ -280,21 +284,19 @@ fn intent_issues(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
 }
 
 /// krilla's PDF 1.4 file with what PDF/X-1a needs and krilla doesn't write, rewritten as one
-/// revision: `GTS_PDFXConformance` in the document information and the XMP, and the output intent
-/// of a registered printing condition without `/DestOutputProfile` (its profile is left out of
-/// the file). An unregistered condition keeps its profile, which must then be ICC v2.
+/// revision: the identification's XMP properties, and the output intent of a registered printing
+/// condition without `/DestOutputProfile` (its profile is left out of the file). An unregistered
+/// condition keeps its profile, which must then be ICC v2. The document information keeps the
+/// `GTS_PDFXVersion` as [`flatten_x1a`]'s flattener wrote it; no conformance entry is added,
+/// which PDF/X-1a:2003 doesn't have.
 pub fn finish_x1a(pdf: &[u8]) -> Result<Vec<u8>, String> {
     let unreadable = || "the flattened file couldn't be read to add the PDF/X-1a identification".to_string();
     let layout = Layout::read(pdf).ok_or_else(unreadable)?;
     let file = craft_pdf::syntax::Pdf::new(pdf.to_vec()).map_err(|_| unreadable())?;
     let mut bodies: HashMap<usize, Vec<u8>> = HashMap::new();
-    let info = file.info().and_then(|info| info.obj_id()).and_then(|id| usize::try_from(id.obj_number).ok()).ok_or_else(unreadable)?;
-    let body = layout.body(pdf, info).ok_or_else(unreadable)?;
-    let (head, close) = body.split_at_checked(rfind(body, b">>").ok_or_else(unreadable)?).ok_or_else(unreadable)?;
-    bodies.insert(info, [head, format!("/GTS_PDFXConformance({CONFORMANCE})").as_bytes(), close].concat());
     let xref = file.xref();
     if let Some(meta) = xref.get::<Dict<'_>>(xref.root_id()).and_then(|c| c.get_ref(b"Metadata")).and_then(|r| usize::try_from(r.obj_number).ok())
-        && let Some(xmp) = layout.body(pdf, meta).and_then(xmp_with_conformance)
+        && let Some(xmp) = layout.body(pdf, meta).and_then(xmp_with_version)
     {
         bodies.insert(meta, xmp);
     }
@@ -347,10 +349,10 @@ fn references(pdf: &[u8], n: usize) -> usize {
     count
 }
 
-/// The body of an uncompressed XMP metadata stream object with the Adobe `pdfx` properties of
-/// the identification (`GTS_PDFXVersion`, `GTS_PDFXConformance`) added and its `/Length` updated;
-/// `None` when the stream is filtered or isn't XMP.
-fn xmp_with_conformance(body: &[u8]) -> Option<Vec<u8>> {
+/// The body of an uncompressed XMP metadata stream object with the Adobe `pdfx` property of the
+/// identification (`GTS_PDFXVersion`) added and its `/Length` updated; `None` when the stream is
+/// filtered or isn't XMP.
+fn xmp_with_version(body: &[u8]) -> Option<Vec<u8>> {
     let s0 = find(body, b"stream", 0)?;
     let dict = String::from_utf8_lossy(body.get(..s0)?).to_string();
     let s0 = s0 + b"stream".len();
@@ -361,8 +363,7 @@ fn xmp_with_conformance(body: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let ids = format!(
-        "<rdf:Description rdf:about=\"\" xmlns:pdfx=\"http://ns.adobe.com/pdfx/1.3/\"><pdfx:GTS_PDFXVersion>{VERSION}</pdfx:GTS_PDFXVersion>\
-         <pdfx:GTS_PDFXConformance>{CONFORMANCE}</pdfx:GTS_PDFXConformance></rdf:Description>"
+        "<rdf:Description rdf:about=\"\" xmlns:pdfx=\"http://ns.adobe.com/pdfx/1.3/\"><pdfx:GTS_PDFXVersion>{VERSION}</pdfx:GTS_PDFXVersion></rdf:Description>"
     );
     let xml = xml.replacen("</rdf:RDF>", &format!("{ids}</rdf:RDF>"), 1);
     let i = dict.find("/Length")?;
@@ -852,7 +853,7 @@ mod review_regressions {
     }
 
     fn compliant_info() -> &'static str {
-        "/GTS_PDFXVersion (PDF/X-1:2003) /GTS_PDFXConformance (PDF/X-1a:2003) /Trapped /False"
+        "/GTS_PDFXVersion (PDF/X-1a:2003) /Trapped /False"
     }
 
     #[test]
@@ -860,12 +861,11 @@ mod review_regressions {
         let bytes = pdf(
             "/TrimBox [0 0 100 100]",
             "/GTS_PDFXVersion (wrong) /GTS_PDFXConformance (wrong) /Trapped /False",
-            b"% /GTS_PDFXVersion (PDF/X-1:2003) /GTS_PDFXConformance (PDF/X-1a:2003)\n",
+            b"% /GTS_PDFXVersion (PDF/X-1a:2003)\n",
             &[],
         );
         let issues = check_pdfx1a(&bytes);
-        assert!(issues.iter().any(|issue| issue.contains("doesn't name PDF/X-1:2003")), "{issues:?}");
-        assert!(issues.iter().any(|issue| issue.contains("doesn't name the conformance level")), "{issues:?}");
+        assert!(issues.iter().any(|issue| issue.contains("doesn't name PDF/X-1a:2003")), "{issues:?}");
     }
 
     #[test]
@@ -905,9 +905,80 @@ mod review_regressions {
     #[test]
     fn trapped_must_be_a_pdf_name_with_a_boolean_name_value() {
         for value in ["(False)", "true", "(True)"] {
-            let info = format!("/GTS_PDFXVersion (PDF/X-1:2003) /GTS_PDFXConformance (PDF/X-1a:2003) /Trapped {value}");
+            let info = format!("/GTS_PDFXVersion (PDF/X-1a:2003) /Trapped {value}");
             let bytes = pdf("/TrimBox [0 0 100 100]", &info, b"", &[]);
             assert!(check_pdfx1a(&bytes).iter().any(|issue| issue.contains("needs /Trapped True or False")), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_registered_single_key_passes_the_checks() {
+        let bytes = pdf("/TrimBox [0 0 100 100]", "/GTS_PDFXVersion (PDF/X-1a:2003) /Trapped /False", b"", &[]);
+        let issues = check_pdfx1a(&bytes);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn the_pre_registry_pair_gets_one_specific_finding() {
+        let bytes = pdf("/TrimBox [0 0 100 100]", "/GTS_PDFXVersion (PDF/X-1:2003) /GTS_PDFXConformance (PDF/X-1a:2003) /Trapped /False", b"", &[]);
+        let issues = check_pdfx1a(&bytes);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(issues[0].contains("PDF/X-1:2003"), "{issues:?}");
+        assert!(issues[0].contains("PDF/X-1a:2003"), "{issues:?}");
+        assert!(issues[0].contains("re-run"), "{issues:?}");
+    }
+
+    #[test]
+    fn finish_x1a_keeps_the_registered_key_and_adds_no_conformance() {
+        let bytes = pdf("/TrimBox [0 0 100 100]", "/GTS_PDFXVersion (PDF/X-1a:2003) /Trapped /False", b"", &[]);
+        let finished = finish_x1a(&bytes).ok();
+        assert!(finished.is_some(), "the fixture doesn't finalize");
+        if let Some(finished) = finished {
+            let text = String::from_utf8_lossy(&finished);
+            assert!(text.contains("(PDF/X-1a:2003)"), "the registered key is gone: {text}");
+            assert!(!text.contains("GTS_PDFXConformance"), "a conformance entry was added: {text}");
+        }
+    }
+
+    /// A file like [`pdf`]'s whose catalog names an uncompressed XMP metadata stream (object 7),
+    /// to exercise the finalizer's XMP path.
+    fn pdf_with_xmp(info: &str) -> Vec<u8> {
+        let xmp = b"<?xpacket begin=''?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'></rdf:RDF></x:xmpmeta>\n<?xpacket end='w'?>";
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [3 0 R] /Metadata 7 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (FOGRA39) /RegistryName (http://www.color.org) >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /TrimBox [0 0 100 100] /Resources <<>> /Contents 5 0 R >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            format!("<< {info} >>").into_bytes(),
+            [format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n", xmp.len()).as_bytes(), xmp, b"\nendstream"].concat(),
+        ];
+        let mut out = b"%PDF-1.4\n% parser regression fixture\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        out
+    }
+
+    #[test]
+    fn finish_x1a_marks_the_xmp_with_the_registered_key_alone() {
+        let bytes = pdf_with_xmp("/GTS_PDFXVersion (PDF/X-1a:2003) /Trapped /False");
+        let finished = finish_x1a(&bytes).ok();
+        assert!(finished.is_some(), "the fixture doesn't finalize");
+        if let Some(finished) = finished {
+            let text = String::from_utf8_lossy(&finished);
+            assert!(text.contains("<pdfx:GTS_PDFXVersion>PDF/X-1a:2003</pdfx:GTS_PDFXVersion>"), "{text}");
+            assert!(!text.contains("GTS_PDFXConformance"), "{text}");
         }
     }
 }
