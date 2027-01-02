@@ -1,6 +1,7 @@
 //! [`VanishingPointCommand`]: what OK answers, in the params shape of `filter.vanishingPoint`, and the readers of the
 //! `planes` and `clone` values the automation surface sets, with the engine's rules.
 
+use craft_ui::dialog::whole_number;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -140,8 +141,7 @@ pub(super) fn read_planes(value: &Value) -> Result<(Vec<VanishingPlane>, Vec<Opt
         }
         let from = entry
             .get("from")
-            .and_then(Value::as_u64)
-            .and_then(|from| usize::try_from(from).ok())
+            .and_then(whole_number::<usize>)
             .filter(|from| *from < i)
             .ok_or_else(|| format!("plane {i}: `corners` or `from` (an earlier plane)"))?;
         let edge = match entry.get("edge").and_then(Value::as_str).unwrap_or("top") {

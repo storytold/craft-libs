@@ -1,7 +1,7 @@
 //! The Keyboard Shortcuts dialog: a table of the catalog with recording, conflicts, undo, named
 //! sets, import review and a summary, over a [`Keymap`] and optionally [`Profiles`]. It edits the
 //! keymap in place, so menus show new keys at once, and Cancel puts everything back as it was when
-//! the dialog opened.
+//! the dialog opened, or as the last Save left it.
 //!
 //! Adopt it in three steps:
 //!
@@ -46,7 +46,7 @@
 //!
 //! | Outcome | The app |
 //! |---|---|
-//! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. |
+//! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. Cancel reports it too after the user saved a set with Save: the keymap and the sets are then as that Save left them. |
 //! | `Ok` in [`Layout::CommandLists`] | Close: there is no Cancel, each edit is applied at once and reported as `Changed`, so closing keeps them. |
 //! | `Cancel` | Nothing to save: the keymap and the sets are as they were at open. When Cancel undid edits, `Changed` follows. |
 //! | `Changed` | Updates its menus, or saves at once if it saves live. It comes after each edit and after a Cancel that undid edits. When a pass also has another outcome, `Changed` comes on the next pass; `is_open()` stays true until it has. |
@@ -69,7 +69,8 @@
 //! interface mirrors the layout and moves the text around a chord to the other side. Command
 //! labels and tooltips come from the Host's `Commands`: install a `Host` whose commands are
 //! `KeymapCommands::new(i18n, lang)`, or the `CommandDef` labels show as written. Menu path parts
-//! and scope names are looked up in the Host's catalog.
+//! and scope names are looked up in the Host's catalog, except the parts [`CommandDef::own_names`]
+//! marks, which show as written.
 //!
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
@@ -87,6 +88,7 @@ use craft_behavior::edit_history::Step;
 use craft_keymap::{Binding, Builtins, CommandDef, CommandRef, ForeignSet, ImportOptions, Keymap, ProfileError, Profiles, Trigger};
 use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, Props as _, SaveKey, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogOutput};
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -126,10 +128,12 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use keyboard::KeyboardPaneStyle;
 pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
-pub use recorder::{ChordRecorder, RecorderOutput};
+pub use recorder::{ChordRecorder, ChordRecorderStyle, RecorderOutput};
 pub use state::DialogState;
+pub use view::table::{ChordChipStyle, CommandRowStyle, ShortcutTableStyle};
 pub use words::{ShortcutWords, kys_error_text, trigger_text};
 
 use state::Env;
@@ -139,7 +143,8 @@ use words::Say;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Outcome {
-    /// Closed with OK: save `Profiles` (with sets) or `keymap.overrides()`.
+    /// Closed with OK: save `Profiles` (with sets) or `keymap.overrides()`. Also closed with Cancel after Save stored a
+    /// set: the keymap and profiles are as that Save left them.
     Ok,
     /// Closed with Cancel: the keymap and profiles are back as they were when it opened. When that
     /// undid edits, `Changed` follows on the next frame.
@@ -271,8 +276,8 @@ pub struct Area {
     /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
     /// indented one step more, and a search opens the parents of every hit.
     pub tree: bool,
-    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
-    /// catalog order. Empty: catalog order.
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out, or one the user
+    /// named ([`CommandDef::own_names`]), follows them in catalog order. Empty: catalog order.
     pub tree_order: &'static [&'static str],
     /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
     /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
@@ -486,7 +491,8 @@ pub struct Options {
     /// Otherwise the dialog opens at this size, in points, until the user resizes it; a size that is not finite is
     /// ignored.
     pub size: Option<egui::Vec2>,
-    /// true; false shows the table read-only with Close and Summarize.
+    /// true; false shows the table read-only with Close and Summarize. When it turns false while a question is open, the
+    /// dialog drops the question unanswered.
     pub editable: bool,
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
@@ -541,7 +547,7 @@ pub struct Options {
     pub cap_names: CapNames,
     /// false: a reassignment's message offers its own Undo, also beside the footer's Undo and Redo (which an editable
     /// dialog has in the table layout). true: one Undo takes a reassignment back, the footer's where it has one, else
-    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo).
+    /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo). A read-only dialog offers no Undo.
     pub single_undo: bool,
     /// false: a Match Case checkbox beside Search, off when the dialog opens. Ticked, a row matches only when
     /// its command's name, as written or translated, contains the query with the exact case; ids, aliases,
@@ -885,7 +891,9 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// Reads a craft-keymap JSON set the app loaded after [`Outcome::Import`]. With sets it becomes
     /// a new set, which is loaded; without, its overrides replace the keymap's as one undo step.
-    /// Returns the set's name.
+    /// Returns the set's name on success. Refused text adds no set or shortcuts and shows an error.
+    /// If there are too many sets, a user set that shares its name with a new built-in can still get
+    /// another name, which [`Outcome::Changed`] reports.
     pub fn import_json(self, ui: &Ui, state: &mut DialogState, text: &str) -> Result<String, ProfileError> {
         self.import_json_in(&Say::of(ui), state, text)
     }
@@ -898,11 +906,16 @@ impl<'a> ShortcutsDialog<'a> {
     }
 
     /// Opens the review of a foreign set the app read: what will change, what did not match and
-    /// why, with suggestions to pick from.
+    /// why, with suggestions to pick from. Moves the dialog to the shortcuts page when an app tab is
+    /// shown, and announces the review's heading.
     pub fn review_import(self, ui: &Ui, state: &mut DialogState, set: ForeignSet, options: ImportOptions) {
         self.with_env(&Say::of(ui), |env| {
             state.begin(env);
             state.review_import(env, set, options);
+            if let Some(review) = &state.review {
+                let heading = env.text.words().import_set.fill(&[("set", review.name.as_str())]);
+                announce(ui.ctx(), heading, Politeness::Polite);
+            }
         });
     }
 }
@@ -951,10 +964,10 @@ pub(crate) fn footer_undoes(options: &Options) -> bool {
     options.editable && options.layout != Layout::CommandLists
 }
 
-/// Whether a reassignment's message offers its own Undo: always, or under [`Options::single_undo`] only where the
-/// footer has none.
+/// Whether a reassignment's message offers its own Undo: in every editable dialog, or under [`Options::single_undo`]
+/// only where the footer has none. A read-only dialog's message offers none.
 pub(crate) fn message_undoes(options: &Options) -> bool {
-    !options.single_undo || !footer_undoes(options)
+    options.editable && (!options.single_undo || !footer_undoes(options))
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run. Each button is keyed
@@ -1074,7 +1087,8 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
                     UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
                     UndoButtons::History => (state.can_undo(), state.can_redo()),
                 };
-                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let steps = env.options.editable && !state.modal();
+                let (undo, redo) = (steps && undo, steps && redo);
                 let Some(step) = cx.take_step(undo, redo) else { break };
                 // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {

@@ -23,8 +23,10 @@ pub use board::binds_scoped;
 pub use board::clear_focus_vantage;
 #[doc(hidden)]
 pub use board::declare_child;
+pub(crate) use board::discard as discard_for_instance;
 #[doc(hidden)]
 pub use board::focus_within;
+pub(crate) use board::instance_shows;
 pub use board::keymap;
 #[doc(hidden)]
 pub use board::note_page_root;
@@ -38,7 +40,7 @@ pub(crate) use board::take as take_for_instance;
 pub use board::{
     FollowHeld, HeldDown, HeldRuns, bound_around, follow_held, held_down, keymap_generation, note_held_runs, publish_around, take_around,
 };
-pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
+pub(crate) use board::{app_runs_now, binds_now, binds_on_canvas, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
     begin, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
@@ -218,6 +220,9 @@ pub struct Fired {
     /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
     /// key's other bindings, a tap that settles a wait among them, and for the other sources.
     pub from_hold: bool,
+    /// The key chord that matched the shortcut, when the dispatcher knows it. For a tap or hold settled by
+    /// a different key or by a timer, this is the chord that started the wait.
+    pub shortcut_chord: Option<Chord>,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -250,6 +255,7 @@ impl Fired {
             cycle: false,
             alt_variant: false,
             from_hold: false,
+            shortcut_chord: None,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,
@@ -416,6 +422,8 @@ pub struct ResolvedCommand {
     pub chord: Option<Chord>,
     /// `chord` as the platform writes it, from the table the keymap builds with its bindings.
     pub chord_text: Option<Arc<str>>,
+    /// Every chord a tooltip lists: the single-press bindings that run the command, `chord` first ([`chords`]).
+    pub chords: Arc<[Chord]>,
     /// The state ANDed with the gate, the modal rule and the instance's liveness.
     pub enabled: bool,
     /// The checked state of a toggle or radio command.
@@ -877,6 +885,12 @@ pub fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord> {
     board::chord(ctx, command)
 }
 
+/// Every chord a tooltip lists for `command`: its single-press bindings in the runtime's keymap that run it, by the
+/// rule of [`chord`], which is the first of them. [`ResolvedCommand::chords`] is the same. Empty before the first frame.
+pub fn chords(ctx: &Context, command: &CommandRef) -> Arc<[Chord]> {
+    board::chords(ctx, command)
+}
+
 /// The command a key `chord` belongs to for a surface that takes it whatever has focus, such as a system menu item:
 /// the command a press runs with no panel focused, else one that binds it in a panel or context scope. `None` before
 /// the first frame.
@@ -1077,6 +1091,27 @@ pub fn fire_beneath(ctx: &Context, command: impl Into<CommandRef>, source: FireS
     }
 }
 
+/// `command` as [`resolve`] shows it, from the window as it is once the focused component has given up the key focus
+/// (`focus::release_keyboard_now`): the edit commands that component takes, and the instances around it that declare an
+/// edit command, do not decide whether the command is enabled; an edit command is the app's.
+/// For a surface that opens no layer and fires its command in the pass that gives up the focus (the command palette's
+/// docked face).
+#[doc(hidden)]
+pub fn resolve_windowed(ctx: &Context, command: impl Into<CommandRef>) -> Arc<ResolvedCommand> {
+    board::resolve_windowed(ctx, &command.into())
+}
+
+/// Fires `command` as [`fire`] does, judged as [`resolve_windowed`] shows it. The caller gives up the key focus first
+/// (`focus::release_keyboard_now`), so an edit command is offered to no component and no declaring instance, and reaches
+/// the window.
+#[doc(hidden)]
+pub fn fire_windowed(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
+    if !crate::runtime::measure::effect(ctx, "commands::fire") {
+        return false;
+    }
+    board::fire_windowed(ctx, &command.into(), source)
+}
+
 /// Declares that a modal layer is open in some viewport, so `ModalRule::Blocked` commands do not fire outside it;
 /// `root` is the top modal layer of `viewport`, if it has one.
 pub(crate) fn modal_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {
@@ -1088,7 +1123,14 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
-/// with whether a hold binding fired it (`Fired::from_hold`).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
-    board::fall_through(ctx, command, place, from_hold);
+/// with its shortcut origin.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, origin: EditOrigin) {
+    board::fall_through(ctx, command, place, origin);
+}
+
+/// Keyboard binding information retained while an edit command is offered to the focused part.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EditOrigin {
+    pub(crate) from_hold: bool,
+    pub(crate) shortcut_chord: Option<Chord>,
 }

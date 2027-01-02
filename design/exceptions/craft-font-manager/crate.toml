@@ -1,1 +1,9 @@
 config_version = 1
+
+[[exception]]
+name = "family-card-caption-role"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/font-manager/src/panel/browse/cards.rs"
+reason = "The state of a job, the reason of a failure and the notes are `Text`s, and a `Text` or a placeholder takes a role."
+count = 1

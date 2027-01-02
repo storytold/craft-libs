@@ -118,7 +118,7 @@ fn button_variants(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             }
         }
     };
-    let full = Grid::new(ALL).measure_in(ui, Proposal::Ideal, |ui, _| rows(ui, &STATES));
+    let full = Grid::new(ALL).with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| rows(ui, &STATES));
     let (columns, states) = if full.x <= ui.available_width() { (ALL, &STATES[..]) } else { (&ALL[..3], &STATES[..2]) };
     Grid::new(columns).show(ui, |ui, _| rows(ui, states)).into()
 }
@@ -893,6 +893,19 @@ fn link_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A link underlined only while the pointer is over it or it shows the focus ring (`LinkLook::Hovered`).
+#[story(Link, covers = [], title = "Hovered")]
+fn link_hovered(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLook::Hovered);
+        },
+        |ui| Link::new("Source code on the web").url("https://example.com/source").show(ui),
+    )
+    .into()
+}
+
 /// A plain link in the muted text shade (`Link::shade`), as a status bar's language readout opens its setting.
 #[story(Link, covers = [], title = "Muted shade")]
 fn link_muted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -921,7 +934,7 @@ fn button_chord_long_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// A room too short for label and chord together: the chord is dropped and the label stays whole.
 #[story(Button<'static>, covers = [], drive = Drive::Never, group = "Variants", title = "Chord, narrow room")]
 fn button_chord_narrow_room(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let width = |chord| Button::command(EditCommands::Copy).chord(chord).measure_in(ui, Proposal::Ideal).x;
+    let width = |chord| Button::command(EditCommands::Copy).chord(chord).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
     // Halfway between the button without its chord and with it: room for the whole label, not for the chord too.
     let room = (width(ButtonChord::Hidden) + width(ButtonChord::Trailing)) / 2.0;
     crate::testing::memory::scoped(ui, |ui| {

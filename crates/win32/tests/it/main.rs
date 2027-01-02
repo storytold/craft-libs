@@ -1,6 +1,8 @@
-//! Exercise the same enumeration protocol on every platform, with injected system results.
+//! Exercise the enumeration and spooler protocols on every platform, with injected system results.
 #[path = "../../src/keyboard/snapshot.rs"]
 mod snapshot;
+
+mod spooler;
 
 #[test]
 fn keyboard_layout_enumeration_rejects_count_failure() {

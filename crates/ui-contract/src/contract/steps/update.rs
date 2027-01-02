@@ -7,7 +7,7 @@ use crate::contract::{Component, Cx, EscapeEdit, Resolved};
 use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressPhase};
 
 /// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -67,16 +67,31 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>, flips: bool) {
     }
 }
 
-/// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.
+/// Turns Expand and Collapse on a part whose click opens and closes (`SubNode::expands_by_click`) into its click. The
+/// component may have turned read-only, dropped the part, or opened or closed it since the node offered them, so this
+/// pass's state decides.
+pub(crate) fn expand_clicks<C: Component>(comp: &C, core: &mut CxCore<'_>) {
+    let (takes, results) = (takes_activation(core.resolved), &core.results);
+    core.intents
+        .settle_expand_clicks(|part, shown| takes && results.contains_key(&(part.key, part.index)) && comp.part_expanded(part, shown) == Some(shown));
+}
+
+/// Step 9, before the component: a gesture canceled under its press is live again once the press is released, and from
+/// the next pass on when both came in this pass. A press that goes down in this pass did not carry that gesture, so it
+/// can start one of its own.
 pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     gesture_gate_in(&mut cx.steps(comp));
 }
 
 /// [`gesture_gate`] apart from the component type.
 fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
-    let held = v.core_ref().press_held()
-        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
-    v.revive_gesture(held);
+    let held = v.core_ref().press_carried()
+        || v.scrub_press().is_some_and(|(press, _)| {
+            press.phase.button_down() && !matches!(press.phase, PressPhase::Down { .. }) && !super::label::scrub_press_blocked(v.core_ref(), press)
+        });
+    // A side label's release is left out: its scrub writes nothing on a release once its gesture has ended.
+    let released = v.core_ref().press_released();
+    v.revive_gesture(held, released);
 }
 
 /// Step 9, the edit intents the library takes before `C::update`: Escape or a cancelled press ends a running gesture
@@ -117,6 +132,8 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
             Some(reason) => v.cancel(reason),
             None => {}
         }
+        // An Escape in the pass of a new press ended the gesture from before it.
+        gesture_gate_in(v);
     }
     let core = v.core();
     let reset = core.intents.take_reset();
@@ -135,17 +152,16 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
 }
 
 /// A second press of a double click went down on the component's root (`Some(None)`) or one of its value parts
-/// (`Some(Some(part))`) this pass (10.2).
+/// (`Some(Some(part))`) this pass (10.2), after a first one there (`CxCore::presses_on`).
 fn double_click(core: &CxCore<'_>) -> Option<Option<PartRef>> {
-    if core.press.double_pressed() && !super::label::scrub_press_blocked(core, core.press) {
+    if core.presses_on(None) >= 2 && !super::label::scrub_press_blocked(core, core.press) {
         return Some(None);
     }
-    core.value_parts
-        .iter()
-        .find(|key| {
-            core.results.get(key).is_some_and(|result| result.press.double_pressed() && !super::label::scrub_press_blocked(core, result.press))
-        })
-        .map(|&(key, index)| Some(PartRef { key, index }))
+    core.value_parts.iter().map(|&(key, index)| PartRef { key, index }).find_map(|part| {
+        let double = core.presses_on(Some(part)) >= 2
+            && core.results.get(&(part.key, part.index)).is_some_and(|result| !super::label::scrub_press_blocked(core, result.press));
+        double.then_some(Some(part))
+    })
 }
 
 /// Whether this pass releases the secondary button over the component, its text part included (a widget of its own

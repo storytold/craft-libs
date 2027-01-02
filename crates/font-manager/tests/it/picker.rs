@@ -21,9 +21,11 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
+use craft_ui::testing::pointer::{moved, secondary, trackpad, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
+use craft_ui::text::FieldStyle;
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -657,6 +659,269 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// The wheel over the closed field steps one family a whole notch: part notches of lines or points add up across a
+/// gesture's shares, and the part a gesture leaves goes with it.
+#[trial]
+fn part_notches_over_the_closed_field_add_up_to_one_family() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    // A quarter of a line, and a quarter of the 40 points of a notch.
+    for quarter in [wheel_lines(-0.25), trackpad(-10.0)] {
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        for _ in 0..3 {
+            fx.frame(vec![quarter.clone()]);
+        }
+        assert_eq!(seen.borrow().family, all[0], "part of a notch steps nothing: {quarter:?}");
+        fx.frame(vec![quarter.clone()]);
+        assert_eq!(seen.borrow().family, all[1], "four quarters step one family: {quarter:?}");
+        fx.frame(vec![quarter.clone()]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        for _ in 0..3 {
+            fx.frame(vec![quarter.clone()]);
+        }
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "a new gesture starts without the last one's part: {quarter:?}");
+        assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the whole notch picks: {quarter:?}");
+    }
+}
+
+/// A gesture that begins with part of a notch, in the pass that ends the one before, commits that one, and the notch
+/// it completes later is an edit of its own.
+#[trial]
+fn a_gesture_that_begins_with_part_of_a_notch_commits_the_one_before() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1]);
+    assert!(seen.borrow().picks.is_empty(), "the first gesture is open");
+
+    fx.advance(GESTURE_GAP * 2.0);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    assert_eq!(seen.borrow().family, all[1], "half a notch steps nothing");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "and the first gesture is committed");
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[2], "the halves make one notch");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[2].clone(), None)], "each gesture picks once");
+}
+
+/// While the notch of an earlier gesture waits for font information, a gesture that begins with part of a notch in the
+/// pass of an arrow ends that one before the arrow steps, so the notch and the arrow each pick a family.
+#[trial]
+fn an_arrow_beside_part_of_a_notch_keeps_the_waiting_gestures_pick() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Latin);
+    let (mut fx, seen) = rig_with(three_faces(), vec![], FontPickerSettings::default(), Some(filters));
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.settle();
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(jobs.waiting() > 0, "the notch waits for font information");
+
+    fx.advance(GESTURE_GAP * 2.0);
+    let arrow = |pressed| Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![arrow(true), wheel_lines(-0.5)]);
+    fx.frame(vec![arrow(false)]);
+    assert_eq!(seen.borrow().family, all[0], "both wait");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[2], "the arrow steps on from the notch's family");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[2].clone(), None)], "the notch and the arrow each pick once");
+}
+
+/// The queue of steps that wait for font information is full when a gesture ends. The end is kept, so the gesture is
+/// committed once the information is there, and a gesture that began with part of a notch meanwhile, in the pass of the
+/// end or in a later one, picks a family of its own.
+#[trial]
+fn a_gesture_whose_end_finds_the_queue_full_is_an_edit_of_its_own() {
+    for (ended_before, wheel_again) in [(true, false), (false, true), (true, true)] {
+        let case = format!("ended before: {ended_before}, wheel again: {wheel_again}");
+        let (all, mut fx, seen, jobs) = waiting_wheel_gesture(PAST_THE_QUEUE);
+        fx.advance(GESTURE_GAP * 2.0);
+        if ended_before {
+            fx.idle(3);
+        }
+        if wheel_again {
+            fx.frame(vec![wheel_lines(0.5)]);
+        }
+        assert_eq!(seen.borrow().family, all[0], "both wait ({case})");
+        jobs.run_all();
+        fx.settle();
+        assert_eq!(seen.borrow().family, all[2], "the queued notches step to the last family ({case})");
+        assert_eq!(seen.borrow().picks, [(all[2].clone(), None)], "and their gesture is committed ({case})");
+        if wheel_again {
+            fx.frame(vec![wheel_lines(0.5)]);
+            fx.advance(GESTURE_GAP * 2.0).idle(3);
+            assert_eq!(seen.borrow().family, all[1], "the halves make one notch ({case})");
+            assert_eq!(seen.borrow().picks, [(all[2].clone(), None), (all[1].clone(), None)], "each gesture picks once ({case})");
+        }
+    }
+}
+
+/// The families of [`three_faces`], and a rig of them under a script filter whose font information waits in the jobs,
+/// with the first family set and `notches` passes of a wheel gesture queued over the closed field.
+fn waiting_wheel_gesture(notches: usize) -> (Vec<String>, Fixture, Rc<RefCell<Seen>>, Arc<craft_host::ManualJobs>) {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Latin);
+    let (mut fx, seen) = rig_with(three_faces(), vec![], FontPickerSettings::default(), Some(filters));
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.settle();
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    for _ in 0..notches {
+        fx.frame(vec![wheel_lines(-1.0)]);
+    }
+    assert!(jobs.waiting() > 0, "the notches wait for font information");
+    assert_eq!(seen.borrow().family, all[0], "nothing steps meanwhile");
+    (all, fx, seen, jobs)
+}
+
+/// More passes of input than the closed field's queue holds.
+const PAST_THE_QUEUE: usize = 70;
+
+/// A host replaces the family while an earlier gesture waits for font information and part of a notch of the next one
+/// has turned: the rest of that gesture does not step from the replacement, whether it began in the pass that ended the
+/// earlier one or later, and also when the queue was full.
+#[trial]
+fn a_host_family_change_discards_the_gesture_that_runs_behind_a_waiting_one() {
+    for (notches, ended_before) in [(1, false), (1, true), (PAST_THE_QUEUE, false), (PAST_THE_QUEUE, true)] {
+        let case = format!("{notches} notches, ended before: {ended_before}");
+        let (all, mut fx, seen, jobs) = waiting_wheel_gesture(notches);
+        fx.advance(GESTURE_GAP * 2.0);
+        if ended_before {
+            fx.idle(3);
+        }
+        fx.frame(vec![wheel_lines(0.5)]);
+        seen.borrow_mut().family = all[1].clone();
+        fx.frame(Vec::new());
+        jobs.run_all();
+        fx.settle();
+        fx.frame(vec![wheel_lines(0.5)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "the host's family stays ({case})");
+        assert!(seen.borrow().picks.is_empty(), "nothing is picked ({case}): {:?}", seen.borrow().picks);
+
+        fx.frame(vec![wheel_lines(1.0)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().picks, [(all[0].clone(), None)], "the next gesture steps from it ({case})");
+    }
+}
+
+/// A host replaces the family while a gesture has stepped nothing yet, with half a notch turned or a notch past the first
+/// family: the rest of the gesture does not step from the replacement, and the next gesture does.
+#[trial]
+fn a_host_family_change_discards_the_rest_of_a_gesture_that_stepped_nothing() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    for (turn, idle) in [(-0.5, 0), (-0.5, 2), (1.0, 0), (1.0, 2)] {
+        let case = format!("{turn} lines, {idle} idle frames");
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        fx.frame(vec![wheel_lines(turn)]);
+        fx.idle(idle);
+        assert_eq!(seen.borrow().family, all[0], "nothing steps ({case})");
+        seen.borrow_mut().family = all[1].clone();
+        fx.frame(vec![wheel_lines(turn)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "the host's family stays ({case})");
+        assert!(seen.borrow().picks.is_empty(), "nothing is picked ({case}): {:?}", seen.borrow().picks);
+
+        fx.frame(vec![wheel_lines(-1.0)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().picks, [(all[2].clone(), None)], "the next gesture steps from it ({case})");
+    }
+}
+
+/// The list opens and closes while a gesture runs, which drops the gesture's queued notch. An arrow then waits for font
+/// information, and the host replaces the family: neither the arrow nor the rest of the gesture steps from it.
+#[trial]
+fn a_gesture_that_outlives_its_dropped_steps_is_discarded_by_a_host_family_change() {
+    let (all, mut fx, seen, jobs) = waiting_wheel_gesture(1);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "the arrow waits");
+    seen.borrow_mut().family = all[1].clone();
+    fx.frame(vec![wheel_lines(-0.5)]);
+    jobs.run_all();
+    fx.settle();
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[1], "the host's family stays");
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+}
+
+/// The host replaces the family under the open list while a gesture with half a notch turned goes on: the other half, over
+/// the field closed again, steps nothing.
+#[trial]
+fn a_host_family_change_under_the_open_list_discards_the_rest_of_the_gesture() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    seen.borrow_mut().family = all[1].clone();
+    fx.idle(1);
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[1], "the host's family stays");
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+}
+
+/// The host replaces the family in the pass that opens the list, and the wheel gesture that ran ends under the open list.
+/// The next gesture, over the closed field, steps from the replacement.
+#[trial]
+fn a_discarded_gesture_that_ends_under_the_open_list_leaves_the_next_one_alone() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    seen.borrow_mut().family = all[1].clone();
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[1], "the host's family stays");
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().picks, [(all[2].clone(), None)], "the next gesture steps from it");
+}
+
+/// A gesture that the device cancels while it waits takes back its own notches only: the one before it, which its start
+/// ended, is still committed, also when the queue was full.
+#[trial]
+fn a_canceled_waiting_gesture_leaves_the_one_before_it_committed() {
+    for (notches, reached) in [(1, 1), (PAST_THE_QUEUE, 2)] {
+        let (all, mut fx, seen, jobs) = waiting_wheel_gesture(notches);
+        fx.advance(GESTURE_GAP * 2.0);
+        fx.frame(vec![wheel_lines(1.0)]);
+        fx.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::Vec2::ZERO,
+            phase: egui::TouchPhase::Cancel,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        jobs.run_all();
+        fx.settle();
+        assert_eq!(seen.borrow().family, all[reached], "the canceled notch steps nothing ({notches} notches)");
+        assert_eq!(seen.borrow().picks, [(all[reached].clone(), None)], "the first gesture is committed ({notches} notches)");
+    }
+}
+
 /// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
 /// neither step a family nor reach a host row; the next gesture does.
 #[trial]
@@ -848,6 +1113,36 @@ fn a_host_family_change_discards_the_deferred_wheel_notch_after_an_arrow() {
     assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the arrow picks a family");
 }
 
+/// An arrow steps in the pass that turns the first half of a notch. The other half steps on from the arrow's family, but
+/// not from a family the host replaced it with.
+#[trial]
+fn a_host_family_change_after_an_arrow_discards_the_rest_of_the_gesture() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let arrow = |pressed| Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed, repeat: false, modifiers: Modifiers::NONE };
+    for (replaced, idle) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+        let case = format!("replaced: {replaced}, {idle} idle frames");
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        fx.frame(vec![arrow(true), wheel_lines(-0.5)]);
+        assert_eq!(seen.borrow().family, all[1], "the arrow steps, half a notch does not ({case})");
+        if replaced {
+            seen.borrow_mut().family = all[0].clone();
+        }
+        fx.idle(idle);
+        fx.frame(vec![arrow(false), wheel_lines(-0.5)]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        let mut picks = vec![(all[1].clone(), None)];
+        if replaced {
+            assert_eq!(seen.borrow().family, all[0], "the host's family stays ({case})");
+        } else {
+            assert_eq!(seen.borrow().family, all[2], "the halves make one notch ({case})");
+            picks.push((all[2].clone(), None));
+        }
+        assert_eq!(seen.borrow().picks, picks, "each edit picks once ({case})");
+    }
+}
+
 #[trial]
 fn a_script_filter_keeps_only_the_families_whose_face_covers_the_script() {
     let catalog = three_faces();
@@ -878,23 +1173,20 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
     translated_face(family, style, postscript, weight, panose, &[])
 }
 
-/// The language tags [`translated_face`] writes in a face's own list, for languages without a Windows language ID. Their
-/// language IDs count from 0x8000.
-const OWN_TAGS: [&str; 4] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN", "zh-Phag-CN"];
+/// The language tags [`translated_face`] writes in a face's own list. Their language IDs count from 0x8000.
+const OWN_TAGS: [&str; 6] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN", "zh-Phag-CN", "no", "mni-Mtei-BD"];
 const ZH_LATN_TW: u16 = 0x8000;
 const MNI_BENG: u16 = 0x8001;
 const MNI_MTEI: u16 = 0x8002;
 const ZH_PHAG_CN: u16 = 0x8003;
+const NO: u16 = 0x8004;
+const MNI_MTEI_BD: u16 = 0x8005;
 
 /// [`named_face`] with its family name in other languages too, each after its Windows language ID or the ID of one of
 /// [`OWN_TAGS`].
 fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10], translations: &[(u16, &str)]) -> Vec<u8> {
-    use write_fonts::FontBuilder;
-    use write_fonts::tables::head::Head;
-    use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{LangTagRecord, Name, NameRecord};
-    use write_fonts::tables::os2::Os2;
-    use write_fonts::types::{NameId, Tag};
+    use write_fonts::types::NameId;
 
     let mut records = vec![
         NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
@@ -908,8 +1200,19 @@ fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, pan
     if translations.iter().any(|&(language, _)| language >= 0x8000) {
         name.lang_tag_record = Some(OWN_TAGS.iter().map(|tag| LangTagRecord::new((*tag).to_owned().into())).collect());
     }
+    face_of(write_fonts::dump_table(&name).expect("name"), weight, panose)
+}
+
+/// A face without letters that has this naming table.
+fn face_of(names: Vec<u8>, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::head::Head;
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::Tag;
+
     let mut builder = FontBuilder::new();
-    builder.add_table(&name).expect("name");
+    builder.add_raw(Tag::new(b"name"), names);
     builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
     builder.add_table(&Maxp::new(1)).expect("maxp");
     builder.add_table(&Head { units_per_em: 1000, ..Default::default() }).expect("head");
@@ -992,6 +1295,124 @@ fn a_family_shows_its_name_in_the_script_of_the_interface() {
     assert_eq!(shown_in(&english_in_han, "zh-CN"), "Test Song", "the repeated English name before Phags-pa");
 }
 
+/// An interface in `no` or `nb` shows a Norwegian name under either tag. Nynorsk (`nn`) is another language, so its
+/// interface shows the English name.
+#[trial]
+fn norwegian_and_bokmal_interfaces_show_the_same_family_name() {
+    for id in [0x0414, NO] {
+        let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(id, "Testfamilie")]);
+        let catalog = catalog_of(&[&face]);
+        for language in ["no", "NO", "no-NO", "nb", "nb_NO"] {
+            assert_eq!(shown_in(&catalog, language), "Testfamilie", "{id:#06x}, {language}");
+        }
+        assert_eq!(shown_in(&catalog, "nn"), "Test Family", "{id:#06x}, nn");
+    }
+}
+
+/// The tag of a Windows language ID can have another language subtag than the interface: `ku-Arab-IQ` for `ckb`, `quz-PE`
+/// for `qu` and `fil-PH` for `tl`.
+#[trial]
+fn an_interface_shows_the_family_name_under_the_windows_id_of_its_language() {
+    for (language, id) in [("ckb", 0x0492), ("qu", 0x0C6B), ("tl", 0x0464)] {
+        let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(id, "Own Name")]);
+        assert_eq!(shown_in(&catalog_of(&[&face]), language), "Own Name", "{language}");
+    }
+}
+
+/// Of two names in one language and script, an interface shows the one under its own tag, then the one of its region,
+/// then the first. A region can have three digits. A character set or an extension names no region.
+#[trial]
+fn an_interface_prefers_the_family_name_of_its_own_tag_and_then_of_its_region() {
+    const FR_FR: u16 = 0x040C;
+    const FR_CA: u16 = 0x0C0C;
+    for (language, ids, shown) in [
+        // The tags of the two names are `es-ES_tradnl` and `es-ES`, and `ca-ES` and `ca-ES-valencia`.
+        ("es-ES", [0x040A, 0x0C0A], "Second"),
+        ("ca-ES-valencia", [0x0403, 0x0803], "Second"),
+        ("fr_CA.UTF-8", [FR_FR, FR_CA], "Second"),
+        // `fr-029`, French in the Caribbean.
+        ("fr-Latn-029", [FR_FR, 0x1C0C], "Second"),
+        // `ca` is the key of the calendar here.
+        ("fr-u-ca-gregory", [FR_FR, FR_CA], "First"),
+        // `craft_i18n::scripts` does not read Meitei Mayek.
+        ("mni-Mtei-BD-u-nu-mtei", [MNI_MTEI, MNI_MTEI_BD], "Second"),
+        // Without a region: the main one of the language and script, which is Spain or Serbia here and not Mexico or
+        // Bosnia. A name for `es` is stored under `es-ES`, which comes before `es-ES_tradnl`.
+        ("es", [0x080A, 0x0C0A], "Second"),
+        ("es", [0x040A, 0x0C0A], "Second"),
+        ("es", [0x040A, 0x080A], "First"),
+        ("es.UTF-8", [0x080A, 0x0C0A], "Second"),
+        // The tags are `nb-NO` and `no`.
+        ("no.UTF-8", [0x0414, NO], "Second"),
+        ("sr", [0x1C1A, 0x281A], "Second"),
+        ("sr_Latn", [0x181A, 0x241A], "Second"),
+        ("sr.UTF-8@latin", [0x181A, 0x241A], "Second"),
+        ("sr_RS@latin", [0x281A, 0x241A], "Second"),
+        // Mongolian is written in Mongolian script in China.
+        ("mn-CN", [0x0450, 0x0850], "Second"),
+        ("mn-MN", [0x0850, 0x0450], "Second"),
+    ] {
+        let face = translated_face("Test Family", "Regular", "TestFamily", 400, [0; 10], &[(ids[0], "First"), (ids[1], "Second")]);
+        assert_eq!(shown_in(&catalog_of(&[&face]), language), shown, "{language}");
+    }
+}
+
+/// The name table writer stores a name for a language without a region under the Windows ID of the main region. An
+/// interface in that language shows that name, also when the ID of another region comes first, and one of the other
+/// region shows the other name.
+#[trial]
+fn an_interface_shows_the_family_name_written_for_its_language_without_a_region() {
+    use craft_font_info::authored_names::{DefaultName, LocalizedName, NameField, write_name_table};
+
+    let defaults = [(1, "Test Family"), (2, "Regular"), (4, "Test Family Regular"), (6, "TestFamily")]
+        .map(|(name_id, text)| DefaultName { name_id, text: text.to_owned() });
+    let spanish = [("es", "Familia"), ("es-MX", "Familia de México")];
+    // Kurdish without a region is in Latin script. Its one Windows ID stands for Arabic script, so the writer keeps the
+    // tag.
+    let kurdish = [("ku", "Malbat")];
+    // Both names are in Mongolian script, which the region says for the first, whose tag the writer keeps.
+    let mongolian = [("mn-CN-x-foundry", "China"), ("mn-Mong-MN", "Mongolia")];
+    for (names, tags, shown) in [
+        (&spanish[..], &["es-MX", "es-ES"][..], &spanish[..]),
+        (&kurdish, &["ku"], &kurdish),
+        (&mongolian, &["mn-Mong-MN", "mn-CN-x-foundry"], &[("mn-CN", "China")]),
+    ] {
+        let localized = |&(tag, text): &(&str, &str)| LocalizedName { language: tag.to_owned(), field: NameField::Family, text: text.to_owned() };
+        let table = write_name_table(&defaults, &names.iter().map(localized).collect::<Vec<_>>()).expect("a name table");
+        let catalog = catalog_of(&[&face_of(table, 400, [0; 10])]);
+        let faces = catalog.faces();
+        let read = faces[0].localized_families.iter().filter_map(|name| name.language.as_deref()).filter(|tag| !tag.starts_with("en"));
+        assert_eq!(read.collect::<Vec<_>>(), tags, "the tags that the catalog reads");
+        for (language, text) in shown {
+            assert_eq!(shown_in(&catalog, language), *text, "{language}");
+        }
+    }
+}
+
+/// Of two names in Simplified Chinese, an interface shows the one of its own region, whether or not its language tag
+/// names the script.
+#[trial]
+fn a_simplified_chinese_interface_prefers_its_regions_family_name() {
+    let face = translated_face("Test Song", "Regular", "TestSong", 400, [0; 10], &[(0x0804, "测试宋体"), (0x1004, "新加坡宋体")]);
+    let catalog = catalog_of(&[&face]);
+    for language in ["zh-Hans-SG", "zh-SG", "zh_Hans_SG"] {
+        assert_eq!(shown_in(&catalog, language), "新加坡宋体", "{language}");
+    }
+    for language in ["zh-Hans-CN", "zh-CN", "zh-Hans"] {
+        assert_eq!(shown_in(&catalog, language), "测试宋体", "{language}");
+    }
+
+    // The names of two faces, in either order.
+    for [regular, bold] in [[(0x1004, "新加坡宋体"), (0x0804, "测试宋体")], [(0x0804, "测试宋体"), (0x1004, "新加坡宋体")]] {
+        let regular = translated_face("Test Song", "Regular", "TestSong", 400, [0; 10], &[regular]);
+        let bold = translated_face("Test Song", "Bold", "TestSong-Bold", 700, [0; 10], &[bold]);
+        let catalog = catalog_of(&[&regular, &bold]);
+        for (language, shown) in [("zh", "测试宋体"), ("zh-CN", "测试宋体"), ("zh-SG", "新加坡宋体")] {
+            assert_eq!(shown_in(&catalog, language), shown, "{language}");
+        }
+    }
+}
+
 /// A face that repeats the English family name for the interface language leaves the family the name another of its
 /// faces gives, and that repeated name does not make the face a Japanese one.
 #[trial]
@@ -1015,6 +1436,10 @@ fn a_repeated_english_family_name_is_no_name_in_the_language() {
     assert_eq!(shown_in(&catalog_of(&[&repeated, &bold]), "ja"), "テストゴシック");
     let shouting = translated_face("TEST GOTHIC", "Black", "TestGothic-Black", 900, [0; 10], &[(JA, "TEST GOTHIC")]);
     assert_eq!(shown_in(&catalog_of(&[&repeated, &shouting]), "ja"), "Test Gothic", "the catalog's spelling of the family");
+
+    // The tags of the two names are `mn-Mong-CN` and `mn-Mong-MN`, both in the script that `mn-CN` is written in.
+    let mongolian = translated_face("Test Gothic", "Regular", "TestGothic", 400, [0; 10], &[(0x0850, "Test Gothic"), (0x0C50, "Own Name")]);
+    assert_eq!(shown_in(&catalog_of(&[&mongolian]), "mn-CN"), "Own Name");
 }
 
 /// A system face that the platform's complete list of available fonts leaves out is not in the picker's family list,
@@ -1622,6 +2047,22 @@ fn samples_on_white_also_put_a_host_rows_sample_on_a_white_paper() {
     let host = || vec![vec![HostFontRow::face("document", "Document Sans", Some(FontRef::proportional()))]];
     assert_eq!(white_papers(true, host()), white_papers(true, Vec::new()) + 1, "the host face row's sample sits on a white paper too");
     assert_eq!(white_papers(false, host()), 0, "without the setting no sample paper is white");
+}
+
+/// The preview size None takes the format badges out of the rows along with the samples; a size shows both
+/// (storytold/photocraft#32324).
+#[trial]
+fn preview_size_none_hides_the_format_badges_with_the_samples() {
+    for (preview, shown) in [(FontPreviewSize::None, false), (FontPreviewSize::Small, true)] {
+        let mut settings = FontPickerSettings::default();
+        settings.preview = preview;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec![], settings, None);
+        open(&mut fx);
+        assert!(fx.by_label("Inter").is_some(), "{preview:?}: the family's row");
+        assert_eq!(fx.by_label("Inter: Sample").is_some(), shown, "{preview:?}: the sample");
+        let badge = fx.texts().iter().any(|painted| matches!(painted.text.as_str(), "O" | "TT" | "VAR"));
+        assert_eq!(badge, shown, "{preview:?}: the format badge");
+    }
 }
 
 /// A Small preview row is at least the caption line high, so the band where a sample shows its "Unavailable" note lies
@@ -2780,7 +3221,7 @@ fn library_rig_with_host(served: Vec<String>, host: Vec<HostFontRow>) -> (Fixtur
 /// "أبجد هوز", which neither Inter nor Hack draws.
 const ARABIC_TEXT: &str = "\u{623}\u{628}\u{62C}\u{62F} \u{647}\u{648}\u{632}";
 
-/// An open library list over Inter and Hack, with Gotham served, `family` current and `text` as the preview text.
+/// An open library list over Inter and Hack, with Gotham served, `family` current and `text` as the sample text.
 fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
     let served = vec!["Gotham".to_owned()];
@@ -2790,7 +3231,7 @@ fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
         FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
             .settings(Bind::bound(&mut settings))
             .served(&served)
-            .preview_text(text)
+            .sample_texts(&[SampleText::new("text", "Text", text)])
             .show(ui);
     });
     fx.in_room(Room::Window);
@@ -2802,10 +3243,10 @@ fn sample_rig(family: &'static str, text: &'static str) -> Fixture {
 /// Each row has one sample, the picker's sample text, in its own face; a face that lacks the text's letters shows its
 /// name instead, in its row and in the banner; and a family without a face shows no sample at all, not the text in the interface face.
 #[trial]
-fn each_row_samples_the_preview_text_and_a_face_without_it_shows_its_name() {
+fn each_row_samples_the_sample_text_and_a_face_without_it_shows_its_name() {
     let fx = sample_rig("Inter", "Hello");
     for family in ["Inter", "Hack"] {
-        assert!(fx.by_label(&format!("{family}: Hello")).is_some(), "{family}'s sample is the preview text");
+        assert!(fx.by_label(&format!("{family}: Hello")).is_some(), "{family}'s sample is the sample text");
         assert!(fx.by_label(&format!("{family}: Sample")).is_none(), "{family} has no sample word");
     }
 
@@ -2940,7 +3381,7 @@ fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: boo
 /// The host's sample texts make a Sample Text dropdown beside the preview size: the rows and the banner show the
 /// chosen text (the first while none is chosen), a choice from the dropdown is kept in the settings and every row
 /// follows it, and a stored choice the host no longer offers falls back to the first. Without sample texts there is
-/// no dropdown and the preview text shows.
+/// no dropdown, and the preview text shows in the banner only.
 #[trial]
 fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
@@ -2970,7 +3411,7 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
 
     let fx = sample_texts_rig(stored("word"), false);
     assert!(fx.by_label("Sample Text").is_none(), "without the host's sample texts there is no dropdown");
-    assert!(fx.by_label("Inter: Hello").is_some(), "without sample texts the rows show the preview text");
+    assert!(fx.by_label("Inter: Sample").is_some(), "without sample texts the rows show the sample word");
 }
 
 /// A library list in the `Chips` layout without bound filters still offers the Sample Text dropdown, and a choice
@@ -3014,7 +3455,7 @@ const CJK_SUBSET: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoS
 /// "中文", which the subset draws and Inter lacks.
 const CJK_TEXT: &str = "\u{4E2D}\u{6587}";
 
-/// An open library list at Large over Inter and the CJK subset, with `family` current and the preview text `text`
+/// An open library list at Large over Inter and the CJK subset, with `family` current and the sample text `text`
 /// holds at each pass.
 fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR, CJK_SUBSET]);
@@ -3022,9 +3463,10 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     let mut settings = FontPickerSettings::default();
     settings.preview = FontPreviewSize::Large;
     let mut fx = Fixture::new(move |ui| {
+        let texts = text.get().map(|text| [SampleText::new("text", "Text", text)]);
         let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
-        if let Some(text) = text.get() {
-            picker = picker.preview_text(text);
+        if let Some(texts) = &texts {
+            picker = picker.sample_texts(texts);
         }
         picker.show(ui);
     });
@@ -3034,16 +3476,16 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     fx
 }
 
-/// The host's text can arrive while the list is open (a selection made after the menu opened): every row follows it,
+/// The host's sample text can arrive while the list is open (a selection made after the menu opened): every row follows it,
 /// in a CJK face too, and no row keeps the sample word.
 #[trial]
-fn rows_sample_the_host_text_that_arrives_after_the_list_opened() {
+fn rows_show_the_sample_text_that_arrives_after_the_list_opened() {
     let text = Rc::new(Cell::new(None));
     let mut fx = cjk_rig("Inter", Rc::clone(&text));
-    assert!(fx.by_label("Inter: Sample").is_some(), "without a host text the rows show the sample word");
+    assert!(fx.by_label("Inter: Sample").is_some(), "without a sample text the rows show the sample word");
     text.set(Some(CJK_TEXT));
     fx.settle();
-    assert!(fx.by_label(&format!("Noto Sans CJK SC: {CJK_TEXT}")).is_some(), "the CJK face's row shows the host's text");
+    assert!(fx.by_label(&format!("Noto Sans CJK SC: {CJK_TEXT}")).is_some(), "the CJK face's row shows the sample text");
     assert!(fx.by_label("Inter: Inter").is_some(), "Inter lacks the text's letters: its row shows its name");
     for family in ["Inter", "Noto Sans CJK SC"] {
         assert!(fx.by_label(&format!("{family}: Sample")).is_none(), "{family}'s row no longer shows the sample word");
@@ -3718,4 +4160,52 @@ fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
         assert!(present(&fx, "Unavailable"), "the list shows again under {motion:?}");
         assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
     }
+}
+
+/// Every text field 60 points high.
+static HIGH_FIELDS: Adjust<FieldStyle> = Adjust::new("test.high-fields", |style, _| style.metrics.min_size.y = 60.0);
+
+/// An app's change to its text fields reaches the picker's field.
+#[trial]
+fn the_picker_follows_an_apps_look_of_the_fields() {
+    let heights = Rc::new(Cell::new((0.0, 0.0)));
+    let (seen, catalog) = (Rc::clone(&heights), catalog_of(&[INTER_REGULAR]));
+    let mut fx = Fixture::new(move |ui| {
+        let height = |ui: &mut egui::Ui, label: &'static str| {
+            let mut family = "Inter".to_owned();
+            FontPicker::new(label, Bind::bound(&mut family), &catalog).show(ui).edit.response.rect.height()
+        };
+        let shared = height(ui, "Shared");
+        let high = with_env(
+            ui,
+            |scope| {
+                scope.adjust(&HIGH_FIELDS);
+            },
+            |ui| height(ui, "High"),
+        );
+        seen.set((shared, high));
+    });
+    fx.settle();
+    let (shared, high) = heights.get();
+    assert!(shared < 59.0 && (high - 60.0).abs() < 0.5, "{high} against {shared}");
+}
+
+static LARGE_BUTTONS: Adjust<FieldStyle> = Adjust::new("test.large-buttons", |style, _| style.button *= 2.0);
+
+/// The picker's field holds its chevron at twice its side.
+#[trial]
+fn the_picker_holds_a_button_an_app_doubled() {
+    let shown = Rc::new(Cell::new((egui::Id::NULL, egui::Rect::NOTHING)));
+    let (seen, catalog) = (Rc::clone(&shown), catalog_of(&[INTER_REGULAR]));
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = "Inter".to_owned();
+        let picker = FontPicker::new("Font", Bind::bound(&mut family), &catalog);
+        let response = with_env(ui, |scope| _ = scope.adjust(&LARGE_BUTTONS), |ui| picker.show(ui)).edit.response;
+        seen.set((response.id, response.rect));
+    });
+    fx.settle();
+    let (id, field) = shown.get();
+    let chevron = fx.part_rect(id, PartKey::new("chevron")).expect("the chevron is shown");
+    let room = field.expand(0.5);
+    assert!(room.contains_rect(chevron), "{chevron:?} leaves {field:?}");
 }

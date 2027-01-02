@@ -32,7 +32,7 @@ pub(crate) mod stories;
 pub use geometry::{GridLayout, HEADER_MIN_ZOOM, SheetGeometry, SheetMetrics};
 pub use model::{CellEdit, CellProblem, ColumnFilter, GridEdit, GridMenuTarget, GridModel, GridState};
 pub use reference::{SHEET_COLUMNS, SHEET_ROWS, absolute_range_reference, absolute_reference, column_letters};
-pub use row::GridRow;
+pub use row::{GridRow, GridRowStyle};
 
 pub(crate) use geometry::{digits_of, header_insets, row_digits};
 pub(crate) use reference::edges;
@@ -120,34 +120,58 @@ pub(crate) struct PassOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CellGridStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the padding holds the headers and the outline bands, which `sheet` and `OutlineBandStyle` size")]
     metrics: Metrics,
-    pub(crate) sheet: SheetMetrics,
-    pub(crate) bands: Vec2,
-    pub(crate) background: StyleColor,
-    pub(crate) header: Stateful<StyleColor>,
-    pub(crate) header_text: Stateful<StyleColor>,
+    /// The sizes of the row and column headers at 100 % zoom.
+    pub sheet: SheetMetrics,
+    /// The room the outline bands take before the row headers (x) and above the column headers (y), in points at the shown zoom.
+    #[style(closed = "the outline bands stand in this room; an `Adjust` of `OutlineBandStyle` changes both")]
+    bands: Vec2,
+    /// The fill of a merged cell: `GridRowStyle::background`.
+    #[style(closed = "the rows paint every other cell by `GridRowStyle`; an `Adjust` of it changes both")]
+    background: StyleColor,
+    /// The fill of the row and column headers and their corner: `surface.chrome`, `state.selected` over a selection.
+    pub header: Stateful<StyleColor>,
+    /// The letters and numbers in the headers and the corner's mark: `text.muted`, `text.on_selected` over a selection.
+    pub header_text: Stateful<StyleColor>,
     /// The line along the frozen panes' edge.
-    pub(crate) freeze_line: StyleColor,
-    pub(crate) accent: StyleColor,
+    pub freeze_line: StyleColor,
+    /// The outlines of the selection and the active cell, the copy marks and the bar on a selected line's header:
+    /// `accent.indicator`.
+    pub accent: StyleColor,
     /// The thickness of the accent bar on a selected line's header edge.
-    pub(crate) accent_bar: f32,
-    pub(crate) preview: StyleColor,
-    /// The tint of a merged cell by its flags, the look a row tints its cells with.
-    pub(crate) tint: Stateful<StyleColor>,
-    pub(crate) handle_fill: StyleColor,
-    pub(crate) handle_ring: StyleColor,
-    pub(crate) edit_fill: StyleColor,
-    pub(crate) edit_edge: StyleColor,
-    pub(crate) handle: f32,
-    pub(crate) mark: f32,
-    pub(crate) pad: f32,
-    pub(crate) border_reach: f32,
-    /// The room between a filter button and its header cell's end edge.
-    pub(crate) inset: f32,
-    pub(crate) gap: f32,
+    pub accent_bar: f32,
+    /// The dashed outline of where a fill or a move of cells would land: `text.muted`.
+    pub preview: StyleColor,
+    /// The tint of a merged cell by its flags: `GridRowStyle::tint`.
+    #[style(closed = "the rows paint every other cell by `GridRowStyle`; an `Adjust` of it changes both")]
+    tint: Stateful<StyleColor>,
+    /// The fill handle at the selection's corner: `accent.indicator`.
+    pub handle_fill: StyleColor,
+    /// The hairline around the fill handle: `surface.background`.
+    pub handle_ring: StyleColor,
+    /// The fill of the cell being edited: `surface.raised`.
+    pub edit_fill: StyleColor,
+    /// The outline and the caret of the cell being edited: `line.focus`.
+    pub edit_edge: StyleColor,
+    /// The side of the fill handle.
+    pub handle: f32,
+    /// The length of a dash, and of the gap after it, in the copy marks and the `preview` outline.
+    pub mark: f32,
+    /// Between the sides of the cell being edited and its text.
+    pub pad: f32,
+    /// How far either side of the selection's outline a press still drags the cells: `size.hit.slop`.
+    pub border_reach: f32,
+    /// The room between a filter button and its header cell's end edge, and between the error tag and its cell.
+    pub inset: f32,
+    /// How far from a header's edge the line that marks hidden lines stands, and the corner's mark from the corner's
+    /// edges.
+    pub gap: f32,
 }
 
 /// The cell grid: a sheet of cells with headers, frozen panes, merged cells, a selection of ranges, an in-cell editor,
@@ -158,12 +182,18 @@ pub struct CellGridStyle {
 ///   current range to it, Cmd/Ctrl+click adds it as a range, a drag over headers several; the corner selects all. A
 ///   header edge drags a resize, a double-click autofits (or unhides a hidden line); with [`ColumnEdges::Cells`] a
 ///   column's edge over the cells does the same, with or without headings; the fill handle on the current
-///   range's corner drags a [`GridEdit::Fill`], the range's border a [`GridEdit::MoveCells`] (Esc cancels either).
+///   range's corner drags a [`GridEdit::Fill`], the range's border a [`GridEdit::MoveCells`] that keeps the whole range
+///   in the sheet (Esc cancels either).
 /// - Keys: arrows move (Shift extends; Cmd/Ctrl jumps to [`GridModel::data_edge`]), Page Up and Down a screen, Home the
-///   row start, Cmd/Ctrl+Home the first cell after the frozen panes, Cmd/Ctrl+End [`GridModel::last_used`], Enter and
-///   Tab advance inside a selection (Shift back), Cmd/Ctrl+A selects all, Cmd/Ctrl+Space the column, Shift+Space the
-///   row, F2, Alt+Enter and Ctrl+Enter edit, Delete clears, Backspace clears and edits, typed text starts an edit with
-///   it. Esc and Enter with a copy mark report [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`].
+///   row start, Cmd/Ctrl+Home the first cell after the frozen panes (the first row or column where all of them are
+///   frozen), Cmd/Ctrl+End [`GridModel::last_used`], Enter and Tab advance inside a selection (Shift back), Cmd/Ctrl+A
+///   selects all, Cmd/Ctrl+Space the column, Shift+Space the row, F2, Alt+Enter and Ctrl+Enter edit, Delete clears,
+///   Backspace clears and edits, typed text starts an edit with it. Esc and Enter with a copy mark report
+///   [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`]. An Esc that ends nothing in the sheet goes on to the
+///   dialog around it.
+/// - Scroll: a key that moves the active cell scrolls the sheet both ways until the cell shows beside the frozen panes,
+///   and a key that extends the range does so for the end of the range that moves. A click on a cell that the view cuts
+///   off shows it whole.
 /// - The editor: typing opens the active cell in Enter mode (the arrows move to another cell and commit), F2 in Edit
 ///   mode (the arrows move the caret), `=` and an operator in point mode (the arrows move a reference cursor).
 ///
@@ -212,25 +242,36 @@ pub struct CellGrid<'a> {
     outline: Option<(&'a OutlineAxis, &'a OutlineAxis)>,
     selectable: Box<dyn Fn(CellAt<u32>) -> bool + 'a>,
     frame: Option<paint::Frame>,
-    /// The row the keys of this pass moved the active cell to.
+    /// The row and the column of the cell that the input of this pass scrolls into view.
     reveal: Option<u32>,
+    reveal_column: Option<usize>,
     pass: PassOutput,
 }
 
 impl<'a> CellGrid<'a> {
-    /// A grid named `label` over `model` that keeps its selection and zoom in `state`.
+    /// A grid named `label` over `model` that keeps its selection and zoom in `state`. A selection that reaches past the
+    /// model's last row or column moves into the sheet ([`CellSelection::fit`]). Over a model with no rows or no columns
+    /// the selection stays as it is, and no key or press changes it.
     pub fn new(label: impl Into<Label>, model: &'a dyn GridModel, state: &'a mut GridState) -> Self {
         let GridState { selection, zoom: zoom_kept, scroll } = state;
+        let (rows, columns) = (model.rows().count(), model.columns().count());
+        // The cell rules count one column at least, so they do not run for a sheet with none.
+        let select = if rows > 0 && columns > 0 { SelectMode::Cells } else { SelectMode::None };
+        if select == SelectMode::Cells {
+            selection.fit(&CellSpace::new(&Positions::new(rows), columns).merges(model.merges()));
+        }
         let zoom = if zoom_kept.is_finite() { zoom_kept.clamp(*SHEET_ZOOM.start(), *SHEET_ZOOM.end()) } else { 1.0 };
         CellGrid {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
-            items: CollectionProps::new().select(SelectMode::Cells),
+            // A sheet always has an active cell: Escape never clears it, and goes on from a sheet at rest to the dialog
+            // around it.
+            items: CollectionProps::new().select(select).escape_clears(false),
             headings: true,
             percent: (zoom * 100.0).round() as u16,
             levels: (0, 0),
             model,
-            snapshot: selection.clone(),
+            snapshot: if select == SelectMode::Cells { selection.clone() } else { CellSelection::default() },
             selection: Bind::bound(selection),
             zoom,
             zoom_kept,
@@ -244,6 +285,7 @@ impl<'a> CellGrid<'a> {
             selectable: Box::new(move |cell| model.selectable(cell)),
             frame: None,
             reveal: None,
+            reveal_column: None,
             pass: PassOutput::default(),
         }
         .label(label)
@@ -259,7 +301,8 @@ impl<'a> CellGrid<'a> {
     }
 
     /// Shows the grid and reports what the user did. The rows are the model's, one item each, drawn by [`GridRow`].
-    pub fn show_sheet(self, ui: &mut egui::Ui) -> GridOutput {
+    pub fn show_sheet(mut self, ui: &mut egui::Ui) -> GridOutput {
+        self = self.with_changes(ui);
         use craft_ui::contract::ShowCollection as _;
         let model: &'a dyn GridModel = self.model;
         let rows = SheetRows(Positions::new(model.rows().count()));
@@ -282,6 +325,13 @@ impl craft_ui::contract::Component for CellGrid<'_> {
     /// The headers and bands before the cells, the row headers wide enough for the last row a view of `rect` shows.
     fn padding(&self, rect: Rect, style: &CellGridStyle) -> Insets {
         header_insets(style.sheet, self.headings, self.zoom, self.digits_at(rect), style.bands)
+    }
+
+    /// What an adjusted `sheet` adds to the headers the style's padding holds.
+    fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        let (style, held) = (cx.style, cx.style.metrics.padding);
+        let headers = header_insets(style.sheet, self.headings, f32::from(self.percent) / 100.0, digits_of(0), style.bands);
+        Vec2::new(headers.start - held.start, headers.top - held.top)
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
@@ -309,7 +359,7 @@ impl craft_ui::contract::Component for CellGrid<'_> {
         let geometry = self.frame.as_ref().map(|frame| frame.geometry.clone());
         let mut pass = std::mem::take(&mut self.pass);
         if collection.events.iter().any(|event| matches!(event, CollectionEvent::Activate(_)))
-            && let Some(cell) = cx.collection_selection().and_then(|selection| selection.active().copied())
+            && let Some(cell) = cx.collection_selection().and_then(|selection| selection.active().copied()).filter(|cell| self.holds(*cell))
         {
             let state = cx.memory::<editor::EditState>();
             if state.mode == editor::Mode::Ready {
@@ -370,11 +420,15 @@ impl Collection for CellGrid<'_> {
     }
 
     fn selection(&mut self) -> Option<BindMut<'_, CellSelection<u32>>> {
-        Some(self.selection.reborrow())
+        self.has_cells().then(|| self.selection.reborrow())
     }
 
     fn reveal(&self) -> Option<&u32> {
         self.reveal.as_ref()
+    }
+
+    fn reveal_column(&self) -> Option<usize> {
+        self.reveal_column
     }
 
     fn zooms(&self) -> bool {
@@ -389,6 +443,11 @@ impl Collection for CellGrid<'_> {
     /// its cells, as it is as tall as its rows with the natural height.
     fn ideal_width(&self, _: Option<Vec2>, _: craft_ui::contract::Line, _: &StyleCx<'_>) -> f32 {
         self.model.columns().total() as f32 * self.zoom
+    }
+
+    /// The whole padding: it holds the headers and the outline bands, and the sheet's lines stand where they do in any room.
+    fn padding_in_layout(&self, style: &CellGridStyle, _: &StyleCx<'_>) -> Insets {
+        style.metrics.padding
     }
 
     fn item_layout(&self, _: &dyn ItemSource<u32>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
@@ -412,6 +471,16 @@ impl CellGrid<'_> {
         let keep = |offset: f64, past: f32| ((offset + f64::from(past)) * ratio - f64::from(past)).max(0.0);
         let after = ScrollPos { x: keep(before.x, past.x), y: keep(before.y, past.y) };
         self.scroll.reborrow().apply(&EditEvent::set(Mixed::Same(before), after, std::sync::Arc::from(label), None));
+    }
+
+    /// Whether the sheet has `cell`.
+    fn holds(&self, cell: CellAt<u32>) -> bool {
+        cell.row < self.model.rows().count() && cell.column < self.model.columns().count()
+    }
+
+    /// Whether the sheet has rows and columns. One without them shows no selection and keeps the one in its state.
+    fn has_cells(&self) -> bool {
+        self.holds(CellAt::new(0, 0))
     }
 
     /// The layout of the sheet: its frozen lines say where Ctrl+Home lands.

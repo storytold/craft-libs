@@ -546,7 +546,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let current = text_of(shown.get(key)).unwrap_or(&first.value).to_owned();
             let group = Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
                 RadioGroup::new(label.clone(), Bind::given(current.clone())).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         for c in choices.iter() {
                             let name = words.choice(&c.value).cloned().unwrap_or_else(|| Label::from(c.label.to_string()));
                             Radio::new(c.value.to_string()).label(name).show(ui);

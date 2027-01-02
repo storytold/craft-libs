@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 pub use crate::runtime::egui::fixture::{FullOutput, RawInput, dragged_id, record_input_hooks};
 
+pub use craft_window::native::NativeWindow;
 pub use craft_window::system::{DesktopPointer, FakeSystem, HeldButtons, NoWindows};
 
 /// An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
@@ -24,9 +25,21 @@ pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os) {
     crate::runtime::windows::set_os(ctx, os);
 }
 
+/// Simulates an X11 main window whose window manager keeps its transient windows above it. As with an X server, a
+/// window gets the mark only while it reports its inner rect and its scale (`ViewportInfo::native_pixels_per_point`).
+pub fn own_windows_on_x11(ctx: &egui::Context) {
+    crate::runtime::windows::script_x11_root(ctx);
+}
+
 /// The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.
 pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::runtime::windows::WindowAction)> {
     crate::runtime::windows::take_sent(ctx)
+}
+
+/// The windows the runtime put in front of the others at their level since the last call, in order, where AppKit does it and
+/// no command of egui's: on macOS.
+pub fn fronted_windows(ctx: &egui::Context) -> Vec<egui::ViewportId> {
+    crate::runtime::windows::take_fronted(ctx)
 }
 
 /// Whether any lifted-layer state belongs to `owner`.
@@ -34,9 +47,15 @@ pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
     crate::runtime::windows::has_lift_state(ctx, owner)
 }
 
-/// Whether `viewport` was opened to show a lifted layer of its opener.
+/// Whether `viewport` was opened to show a lifted layer of its opener or a drop mark above the palettes.
 pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     crate::runtime::windows::is_lifted(ctx, viewport)
+}
+
+/// Gives `viewport`'s window an OS window ([`NativeWindow::stand_in`]) that the system's window order finds it by
+/// ([`FakeSystem::set_window_order`]); `None` for a window not found, as every window is before.
+pub fn set_native_window(ctx: &egui::Context, viewport: egui::ViewportId, native: Option<NativeWindow>) {
+    crate::runtime::windows::set_native(ctx, viewport, native);
 }
 
 /// Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
@@ -69,7 +88,10 @@ fn a_dialog_opens_on_its_owners_monitor() {
     let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
     let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
     let size = vec2(600.0, 480.0);
-    let place = |saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), saved);
+    let place = |saved: Option<egui::Pos2>| {
+        let saved = saved.map(|at| Rect::from_min_size(at, size));
+        crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), egui::Vec2::ZERO, saved)
+    };
     assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
     assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
     assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
@@ -82,7 +104,10 @@ fn a_saved_dialog_that_reopens_past_its_display_edge_moves_back_onto_it() {
 
     let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
     let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
-    let place = |size, saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), Some(saved));
+    let place = |size, saved| {
+        let saved = Rect::from_min_size(saved, size);
+        crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), egui::Vec2::ZERO, Some(saved))
+    };
     // Saved near the bottom-right corner, the dialog now runs 80 points past the bottom edge: it moves up by that much.
     assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 500.0)), Some(pos2(-700.0, 420.0)));
     // With its middle below the display, it still keeps its horizontal place.
@@ -232,4 +257,14 @@ fn a_tool_window_saved_at_a_tiles_size_reopens_within_its_limits_and_owner() {
     // The smallest size still holds, and a size within every bound is kept.
     assert_eq!(restore(WindowKind::Tool, vec2(100.0, 50.0), (Some(vec2(200.0, 120.0)), None), owner), vec2(200.0, 120.0));
     assert_eq!(restore(WindowKind::Tool, vec2(300.0, 500.0), (Some(vec2(200.0, 120.0)), None), owner), vec2(300.0, 500.0));
+}
+
+/// The stacking order of the app's windows once the window system told that of `told`, some of them, all from the back to
+/// the front: the order a drag that crosses windows goes by. `owners` gives the windows that one is kept above.
+pub fn corrected_window_order(
+    order: &[egui::ViewportId],
+    told: &[egui::ViewportId],
+    owners: impl Fn(egui::ViewportId) -> Vec<egui::ViewportId>,
+) -> Vec<egui::ViewportId> {
+    crate::runtime::windows::corrected_order(order, told, owners)
 }

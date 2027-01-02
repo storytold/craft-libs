@@ -731,6 +731,25 @@ fn mail_attachment_copies_always_ask_where_to_save() {
     );
 }
 
+// The flow passes on whether nobody was asked about the picked path, while that write runs, also when the path is that of
+// the document's own file, which is gone.
+#[trial]
+fn a_save_as_tells_that_nobody_was_asked_about_its_path() {
+    let own = Path::new("/plans/new.pdf");
+    for (unasked, path) in [(false, None), (true, None), (false, Some(own)), (true, Some(own))] {
+        let picked = Picked::Saved { path: "/plans/new.pdf".into(), file_type: None };
+        let files = craft_host::ScriptedFiles::answering([picked]);
+        let files = if unasked { files.saving_unasked() } else { files };
+        let (mut watch, mut flow) = (watch(), SaveFlow::new());
+        assert_eq!(flow.start(&files, &watch, document(path, "new.pdf"), SaveTarget::As), SaveStep::Picking);
+        assert!(!flow.write_unasked(), "no write runs yet");
+        assert!(matches!(flow.take_pick(&files, &watch), Some(SaveStep::Write { .. })));
+        assert_eq!(flow.write_unasked(), unasked);
+        flow.written(&mut watch, 7, Path::new("/plans/new.pdf"));
+        assert!(!flow.write_unasked(), "the write has ended");
+    }
+}
+
 // Save As starts in the folder of the document's own file; a new document, a bare name, the root
 // and a mail attachment's copy give the picker no folder.
 #[trial]

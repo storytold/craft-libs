@@ -1213,6 +1213,9 @@ fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_
     let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 500);
     assert_eq!(SystemCandidates.covers(&collapsing, 'ع'), None, "outline collapsed at registration weight must not cover");
     assert_eq!(SystemCandidates.covers(&expanding, 'ع'), Some(0), "outline drawable at registration weight must cover");
+    // A face whose weight axis has its minimum above its maximum is registered at its default.
+    let backward = [&collapsing, &expanding].map(|font| SystemCandidates.covers(&super::with_backward_axis(font), 'ع'));
+    assert_eq!(backward, [Some(0), None], "the outline at the default decides");
 
     let collapse_path = write("var-collapse.ttf", &collapsing);
     let expand_path = write("var-expand.ttf", &expanding);

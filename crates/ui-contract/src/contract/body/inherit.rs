@@ -1,11 +1,14 @@
 //! What a container's regions and body inherit from the env, and the command scopes it joins.
 
 use super::BodyHooks;
+use super::regions::footer_in_end;
 use super::reorder::REORDER_SCOPE;
+use super::scroll::scroll_of;
 use super::view::ContainerPass;
-use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
+use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll, WrapWidth};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
+use crate::runtime::memory::sub;
 use crate::style::SurfaceKind;
 use craft_i18n::Direction;
 use egui::{Context, Id, Vec2};
@@ -18,6 +21,8 @@ pub(super) struct BodyScope {
     pub(super) scroll: Option<Scroll>,
     /// The width a side label beside the body took from the container's row.
     pub(super) label_width: f32,
+    /// The width of a caption above the body.
+    pub(super) caption: f32,
     /// The width the regions beside the body take on its line (`Regions::beside`).
     pub(super) beside: f32,
     /// The id the body's layout runs under (`BodyPlan::layout_id`).
@@ -73,6 +78,10 @@ impl BodyHooks<'_> {
         if let Some(collection) = props.fallback_collection {
             scoped.fallback_collection = Some(collection);
         }
+        // A layer opens with the focus on a button outside its body.
+        if layer && scroll_of(props).is_some() {
+            scoped.page_keys = Some(id);
+        }
         if let Some(window) = window {
             scoped.inherited_mut().commands = scoped.commands.pushed(WindowCommand::SCOPE, window);
         }
@@ -98,6 +107,7 @@ impl BodyHooks<'_> {
             _ => None,
         };
         scoped.start_room();
+        scoped.region_of = Some(sub(id, "layout"));
         scoped.shrink_unit_of = unit_of;
         // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
         if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
@@ -134,8 +144,10 @@ impl BodyHooks<'_> {
         {
             scoped.inherited_mut().commands = scoped.commands.pushed(scope, id);
         }
-        // A container given its width (a resized dialog) leaves its paragraphs the room it has.
-        if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
+        // A container given its width (a resized dialog) leaves its paragraphs the room it has. One that wraps at its
+        // room does so at any width it is given, whatever line length it inherits: a form's line of controls in a body
+        // that fills its dialog.
+        if let Some(wrap) = props.wrap_width.filter(|wrap| !self.wide() || *wrap == WrapWidth::Room) {
             scoped.measure = Some(wrap.points(scoped.tokens.tokens())).filter(|points| points.is_finite());
         }
         // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and
@@ -150,7 +162,7 @@ impl BodyHooks<'_> {
 
     /// What the body inherits on top of the line's env: arena, transform, the room it is offered and its scroll axes.
     pub(super) fn scope_body(&self, scoped: &mut Scoped, props: &ContainerProps, id: Id, body: BodyScope) {
-        let BodyScope { room, real, content_column, scroll, label_width, beside, layout } = body;
+        let BodyScope { room, real, content_column, scroll, label_width, caption, beside, layout } = body;
         if props.arena {
             scoped.arena = Some(ArenaId::new(id));
         }
@@ -161,6 +173,7 @@ impl BodyHooks<'_> {
         scoped.after_rule = props.header.is_some_and(|header| (header.rule || (header.heads && heads)) && !header.inline)
             || (props.header.is_none() && props.surface.is_none() && props.mount == Mount::Inline && self.after_rule);
         scoped.flow_body = None;
+        scoped.region_of = None;
         scoped.view_flow = None;
         scoped.column_row =
             self.in_column && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, align: crate::layout::RowAlign::Start });
@@ -190,15 +203,30 @@ impl BodyHooks<'_> {
         // column shows across the width the column settles on, so it offers the room, and so does a container that
         // passes its column's width on: its measuring run offered the room too.
         // The regions beside the body on its line and a side label's column are not the body's: the children are
-        // offered what is left beside them.
-        scoped.offered = (!self.given.0 && room.x.is_finite()).then(|| {
+        // offered what is left beside them. A container laid out across a grid column (`lay_across_cell`) offers the width
+        // it measured at: its cell can reach past the room the grid has left.
+        scoped.offered = ((!self.given.0 || self.cell.is_some()) && room.x.is_finite()).then(|| {
             let offered =
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)
         });
-        scoped.shown_least = (content_column && self.least_width > 0.0).then(|| (self.least_width - beside - label_width).max(0.0));
+        let sized_grid = !self.wide() && matches!(props.layout, crate::layout::BodyLayout::Grid { .. });
+        let shown_least = if sized_grid && !real {
+            // The room and region widths are already inside the padding. Use only sizes known before the body runs.
+            let header = self.header_size.unwrap_or_default();
+            let end = self.end_size.unwrap_or_default();
+            let footer = self.measured_footer;
+            let width = self.regions_size(props, Vec2::new(caption, 0.0), header, footer, end).x.max(self.least_width);
+            // A positive-width end region that follows the body leaves any spare width past itself.
+            let follows_body = props.end.is_some_and(|end| end.after_body) && (end.x > 0.0 || (footer_in_end(props) && footer.x > 0.0));
+            let width = if follows_body { width.min(caption + beside) } else { width };
+            width.min(self.most_width).min(room.x.max(0.0))
+        } else {
+            self.least_width
+        };
+        scoped.shown_least = ((content_column || sized_grid) && shown_least > 0.0).then(|| (shown_least - beside - label_width).max(0.0));
         if scroll.is_some() || props.scroll_owner {
-            scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
+            scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none(), covered: 0.0 });
         }
         // The regions' env bounds the axes the container sized itself (`scope_regions`); the body is unbounded along the
         // axes it scrolls.

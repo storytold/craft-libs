@@ -59,19 +59,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             };
             match step {
                 NavStep::Moved(to) if cells => {
-                    let reveal = self.cell_move(comp, layout, mv, to, state.column, mods);
-                    self.reveal_with(layout, reveal);
+                    let spot = self.cell_move(comp, layout, mv, to, state.column, mods);
+                    self.reveal_spot(layout, spot, self.input_at);
                 }
                 NavStep::Column(column) if cells => {
                     if let Some((at, _)) = start {
-                        let reveal = self.cell_move(comp, layout, mv, at, column, mods);
-                        self.reveal_with(layout, reveal);
+                        let spot = self.cell_move(comp, layout, mv, at, column, mods);
+                        self.reveal_spot(layout, spot, self.input_at);
                     }
                 }
                 // An arrow at the edge of the grid still runs the rules: it collapses the selection to the active cell.
                 NavStep::Stay if cells && !mods.lead && rows::cell_direction(mv, mods).is_some() => {
                     if let Some((at, column)) = start {
-                        self.cell_move(comp, layout, mv, at, column, mods);
+                        let spot = self.cell_move(comp, layout, mv, at, column, mods);
+                        self.reveal_spot(layout, spot, self.input_at);
                     }
                 }
                 NavStep::Column(column) => self.lead.column = column,
@@ -79,7 +80,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.move_lead(to, LeadSource::Keys);
                     if mods.extend && matches!(mode, SelectMode::Multi | SelectMode::Cells) {
                         let anchor = state.anchor.unwrap_or(to);
-                        self.change_by(SelectionChange::Set(self.range(anchor, to)), PickBy::Keys);
+                        self.change_by(SelectionChange::Set(self.range(Some(layout), anchor, to)), PickBy::Keys);
                     } else if !mods.lead && !mods.extend && comp.items().arrows_select {
                         self.pick_by(comp, to, false, false, PickBy::Keys);
                     }
@@ -162,8 +163,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.column_keys(cx, lead_at.filter(|_| !header_held && !ignoring));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
-        // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until
-        // the rows are drawn later in this pass: it activates no row, and the popup or menu the list is in stays open.
+        // An Enter that the opener of a dropdown hands the list while a rename is open there, as the window of the list does
+        // not have the keys yet, activates no row, and the popup or menu the list is in stays open.
         if activated && self.renaming.key.is_some() {
             cx.core.activation = None;
             return;
@@ -294,7 +295,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         match props.space {
             SpaceAction::Activate => !matches!(Self::select_mode(comp), SelectMode::None | SelectMode::Single),
             SpaceAction::ToggleCell | SpaceAction::Preview => true,
-            SpaceAction::ActivateLead | SpaceAction::None => false,
+            SpaceAction::PickLead | SpaceAction::ActivateLead | SpaceAction::None => false,
         }
     }
 
@@ -314,6 +315,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         return;
                     }
                     self.pick_by(comp, row, false, true, PickBy::Keys);
+                }
+            },
+            SpaceAction::PickLead => match Self::select_mode(comp) {
+                SelectMode::None => self.events.push(CollectionEvent::Activate(self.source.key(row))),
+                _ => {
+                    if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
+                        return;
+                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
                 }
             },
             SpaceAction::ActivateLead => {

@@ -1,6 +1,8 @@
 //! Windows language identifiers listed by the OpenType naming-table reference.
 //! <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/63d3d639-7fd2-4afb-abbe-0d5b5551eef8>
-//! Omit neutral primary IDs, reserved values, and non-BCP 47 alternate-sort names.
+//! Omit neutral primary IDs, reserved values, and non-BCP 47 alternate-sort names. Three reserved values are included,
+//! because OpenType 1.8.3 lists them for their language: 0x082c, 0x0843 and 0x0850.
+//! <https://learn.microsoft.com/en-us/typography/opentype/otspec183/name>
 
 pub(super) const WINDOWS_LCID: &[(u16, &str)] = &[
     (0x0401, "ar-SA"),
@@ -150,14 +152,17 @@ pub(super) const WINDOWS_LCID: &[(u16, &str)] = &[
     (0x081a, "sr-Latn-CS"),
     (0x081d, "sv-FI"),
     (0x0820, "ur-IN"),
+    (0x082c, "az-Cyrl-AZ"),
     (0x082e, "dsb-DE"),
     (0x0832, "tn-BW"),
     (0x083b, "se-SE"),
     (0x083c, "ga-IE"),
     (0x083e, "ms-BN"),
+    (0x0843, "uz-Cyrl-UZ"),
     (0x0845, "bn-BD"),
     (0x0846, "pa-Arab-PK"),
     (0x0849, "ta-LK"),
+    (0x0850, "mn-Mong-CN"),
     (0x0859, "sd-Arab-PK"),
     (0x085d, "iu-Latn-CA"),
     (0x085f, "tzm-Latn-DZ"),
@@ -288,4 +293,99 @@ pub(super) const WINDOWS_LCID: &[(u16, &str)] = &[
     (0x7c67, "ff-Latn"),
     (0x7c68, "ha-Latn"),
     (0x7c92, "ku-Arab"),
+];
+
+/// Language subtags that are not in the tags above, each with the one that the tags have for the language. `nb` is the
+/// main one of the two written forms of `no`. Microsoft's list calls `ku` Central Kurdish, which is `ckb`. CLDR takes
+/// `quz` as `qu` and `tl` as `fil`. The deprecated codes `iw`, `in`, `ji` and `mo` are absent.
+/// <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/a9eac961-e77d-41a6-90a5-ce1a8b0cdb9c>
+/// <https://www.unicode.org/cldr/charts/latest/supplemental/aliases.html>
+pub(super) const OTHER_SUBTAG: &[(&str, &str)] = &[("no", "nb"), ("ckb", "ku"), ("qu", "quz"), ("tl", "fil")];
+
+/// The region of the one language and script whose only ID is published without a region.
+pub(super) const UNLISTED_REGION: &[(u16, &str)] = &[(0x0460, "ks-Arab-IN")];
+
+/// The tags above that stand for the main region, for a language, script or region that several of them have. The first
+/// one that fits counts.
+///
+/// They follow CLDR's likely subtags (`quz` as `qu`). Arabic and Central Atlas Tamazight have the default region of
+/// Windows instead. English is absent, because the default names of a font are in US English. A language with one region
+/// above takes that region, also where CLDR has another one: `gsw` takes `gsw-FR`. `ku` is the exception, because CLDR
+/// has it in Latin script, and `ku-Arab-IQ` is in Arabic script.
+/// <https://www.unicode.org/cldr/charts/latest/supplemental/likely_subtags.html>
+/// <https://learn.microsoft.com/en-us/dotnet/api/system.globalization.cultureinfo.createspecificculture>
+pub(super) const MAIN_REGION: &[&str] = &[
+    "ar-SA",
+    "az-Latn-AZ",
+    "bn-BD",
+    "bs-Latn-BA",
+    "de-DE",
+    "es-ES",
+    "ff-Latn-SN",
+    "fr-FR",
+    "hr-HR",
+    "it-IT",
+    "iu-Cans-CA",
+    "ks-Arab-IN",
+    "mn-MN",
+    "mn-Mong-CN",
+    "ms-MY",
+    "ne-NP",
+    "nl-NL",
+    "pa-IN",
+    "pt-BR",
+    "quz-PE",
+    "ro-RO",
+    "ru-RU",
+    "se-NO",
+    "sma-SE",
+    "smj-SE",
+    "sr-Cyrl-RS",
+    "sr-Latn-RS",
+    "sr-Cyrl-BA",
+    "sr-Cyrl-CS",
+    "sr-Latn-ME",
+    "sv-SE",
+    "ta-IN",
+    "ti-ET",
+    "tn-ZA",
+    "tzm-Latn-DZ",
+    "ur-PK",
+    "uz-Latn-UZ",
+    "zh-CN",
+    "zh-TW",
+];
+
+/// The script of the tags above that have a region and name no script, by tag or by language, as in CLDR. Every other such
+/// tag is in Latin script.
+pub(super) const SCRIPT: &[(&str, &[&str])] = &[
+    ("Arab", &["ar", "fa", "prs", "ps", "ug", "ur"]),
+    ("Armn", &["hy"]),
+    ("Beng", &["as", "bn"]),
+    ("Cyrl", &["ba", "be", "bg", "kk", "ky", "mk", "mn", "ru", "sah", "tt", "uk"]),
+    ("Deva", &["hi", "kok", "mr", "ne", "sa"]),
+    ("Ethi", &["am", "ti"]),
+    ("Geor", &["ka"]),
+    ("Grek", &["el"]),
+    ("Gujr", &["gu"]),
+    ("Guru", &["pa"]),
+    ("Hans", &["zh-CN", "zh-SG"]),
+    ("Hant", &["zh-HK", "zh-MO", "zh-TW"]),
+    ("Hebr", &["he", "yi"]),
+    ("Jpan", &["ja"]),
+    ("Khmr", &["km"]),
+    ("Knda", &["kn"]),
+    ("Kore", &["ko"]),
+    ("Laoo", &["lo"]),
+    ("Mlym", &["ml"]),
+    ("Mymr", &["my"]),
+    ("Orya", &["or"]),
+    ("Sinh", &["si"]),
+    ("Syrc", &["syr"]),
+    ("Taml", &["ta"]),
+    ("Telu", &["te"]),
+    ("Thaa", &["dv"]),
+    ("Thai", &["th"]),
+    ("Tibt", &["bo", "dz"]),
+    ("Yiii", &["ii"]),
 ];

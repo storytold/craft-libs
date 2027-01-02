@@ -753,12 +753,19 @@ impl Outcome for LinedScriptOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinedScriptStyle {
+    /// The least size. The rows are laid out over the script's whole rect: padding only makes it larger, and it has no
+    /// gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    sizes: Sizes,
-    bar: ScrollBarLook,
+    pub focus: FocusLook,
+    /// The sizes of the rows, takes, setups and margin ruler.
+    pub sizes: Sizes,
+    /// The scroll bars along the takes and the rows. A press takes a thumb as it is painted, at least `min_thumb` long.
+    pub bar: ScrollBarLook,
+    /// The corners of the take number boxes and of the outline round a setup's thumbnail.
+    #[style(closed = "a thumbnail's plate and picture keep their own corners, so the outline would leave them")]
     radius: CornerRadius,
 }
 
@@ -1017,6 +1024,7 @@ impl<'a> LinedScript<'a> {
     /// The pass's geometry, from the press the parts follow (`held`).
     fn layout(&self, rect: Rect, cx: &PartsCx<'_, Self>, held: Option<&Held>) -> ScriptGeometry {
         let mut sizes = cx.style.sizes;
+        sizes.bar = cx.style.bar.lane();
         // A take number's box and a caption chin hold a caption line, which grows with the text.
         let caption = cx.layout(&TextRun::new("0").role(TypeRole::Caption)).size().y;
         sizes.number = sizes.number.max(caption);
@@ -1035,6 +1043,7 @@ impl<'a> LinedScript<'a> {
         let key = (
             self.revision,
             [width, size, thumbnail, sizes.row_least, sizes.row_pad, sizes.number, sizes.chin, spacing.unwrap_or(-1.0)],
+            [sizes.number_gap, sizes.top_gap, sizes.top_floor],
             self.rows.len() as u64,
         );
         let measure: &MeasureCx<'_, Self> = cx;
@@ -1451,6 +1460,9 @@ impl<'a> LinedScript<'a> {
         if let Some(range) = cx.scroll_moved(TAKE_SCROLL) {
             takes_x = range.start as f32;
         }
+        if let Some(range) = cx.take_scroll_value(TAKE_SCROLL, &take_span(geometry)) {
+            takes_x = range.start as f32;
+        }
         if let Some((top, bottom)) = self.reveal.and_then(|row| geometry.row_span(row)) {
             rows_y = geometry.content_y((top + bottom) / 2.0) - geometry.body.height() / 2.0;
         }
@@ -1760,13 +1772,7 @@ impl Component for LinedScript<'_> {
 
     fn style(cx: &StyleCx<'_>, _key: LinedScriptStyleKey) -> LinedScriptStyle {
         let bar = cx.scroll_bar_of(ScrollBarKind::Docked);
-        LinedScriptStyle {
-            metrics: Metrics::new(),
-            focus: cx.focus_look(),
-            sizes: Sizes::of(cx.tokens, bar.thickness),
-            bar,
-            radius: cx.field().radius,
-        }
+        LinedScriptStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: Sizes::of(cx.tokens), bar, radius: cx.field().radius }
     }
 
     fn sense(&self) -> Sense {
@@ -1816,10 +1822,10 @@ impl Component for LinedScript<'_> {
             }
         }
         if let Some(bar) = geometry.take_bar {
-            cx.scroll(TAKE_SCROLL, bar, Axis::X, take_span(&geometry));
+            cx.scroll_with(TAKE_SCROLL, bar, Axis::X, take_span(&geometry), cx.style.bar.min_thumb);
         }
         if let Some(bar) = geometry.row_bar {
-            cx.scroll(ROWS_SCROLL, bar, Axis::Y, row_span(&geometry));
+            cx.scroll_with(ROWS_SCROLL, bar, Axis::Y, row_span(&geometry), cx.style.bar.min_thumb);
         }
         // A held press keeps its part while its rows or take went away under it, so its release still reports, at a
         // row inside the rows.
@@ -1957,6 +1963,9 @@ impl Component for LinedScript<'_> {
             let node = access.node(TAKE_SCROLL, Role::SCROLL_BAR);
             node.name = Name::Text(words.take_scroll.as_str().to_owned());
             node.automation_key("takeScroll");
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(Numeric::new(f64::from(geometry.take_scroll), 0.0..=f64::from(geometry.take_most)));
             let node = access.node(TAKE_SCROLL.at(THUMB), Role::GROUP);
             node.name = Name::Text(words.take_scroll_thumb.as_str().to_owned());

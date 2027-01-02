@@ -763,6 +763,7 @@ mod tests {
         if std::env::var_os("WRITE_DXF_GOLDENS").is_some() {
             std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
             std::fs::write(&path, got).expect("write golden");
+            eprintln!("SKIPPED: WRITE_DXF_GOLDENS is set, so {} was written and not compared", path.display());
             return;
         }
         let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));

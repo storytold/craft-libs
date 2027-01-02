@@ -30,7 +30,7 @@ pub(crate) fn shared_image(image: &Image) -> Result<craft_image_codecs::Image, C
         .map_err(from_shared_error)
 }
 
-fn from_shared_image(image: craft_image_codecs::Image) -> Result<Image, CodecError> {
+fn from_shared_image(mut image: craft_image_codecs::Image) -> Result<Image, CodecError> {
     let layout = match image.layout() {
         craft_image_codecs::ChannelLayout::Gray => ChannelLayout::Gray,
         craft_image_codecs::ChannelLayout::GrayA => ChannelLayout::GrayA,
@@ -46,11 +46,14 @@ fn from_shared_image(image: craft_image_codecs::Image) -> Result<Image, CodecErr
         craft_image_codecs::SampleType::F32 => SampleType::F32,
         _ => return Err(CodecError::InvalidImage(format!("unsupported small-codec sample type {:?}", image.sample_type()))),
     };
-    let mut out = Image::from_raw(image.width(), image.height(), layout, sample, image.data().to_vec())?;
-    out.dpi = image.meta.dpi;
-    out.text = image.meta.text;
-    out.warnings = image
-        .warnings
+    let (width, height) = image.dimensions();
+    let (dpi, text) = (image.meta.dpi, std::mem::take(&mut image.meta.text));
+    let warnings = std::mem::take(&mut image.warnings);
+    // The samples move: a copy would hold twice what `Limits::max_alloc` allows.
+    let mut out = Image::from_raw(width, height, layout, sample, image.into_data())?;
+    out.dpi = dpi;
+    out.text = text;
+    out.warnings = warnings
         .into_iter()
         .filter_map(|warning| match warning {
             craft_image_codecs::DecodeWarning::MorePages { total } | craft_image_codecs::DecodeWarning::MoreParts { total } => {

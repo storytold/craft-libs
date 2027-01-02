@@ -213,9 +213,9 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-`, `%` and the
-/// locale's decimal separator as typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
-/// the Mixer Brush's Mix does while Wet is 0.
+/// The percents a field of the bar holds, whether it takes input, whether it takes no letter and only the locale's
+/// decimal separator as typed, the tooltip over the control, and whether a disabled field shows an empty field instead of
+/// its value, which the Mixer Brush's Mix does while Wet is 0.
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
@@ -259,7 +259,7 @@ impl Percents {
         Percents { pointer_caret: on, ..self }
     }
 
-    /// The same percents, taking only digits, `-`, `%` and the locale's decimal separator as typed when `whole` is set.
+    /// The same percents, taking no letter and only the locale's decimal separator as typed when `whole` is set.
     fn whole_typing(self, whole: bool) -> Self {
         Percents { whole, ..self }
     }
@@ -385,7 +385,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
         }
     }
 
-    /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
+    /// Reads a leading `+` in Opacity as an absolute sign. Flow and Smoothing do so when
+    /// [`whole_percent_typing`](Self::whole_percent_typing) is on; otherwise a leading `+` adds to the old value.
     pub fn opacity_leading_plus_absolute(mut self, on: bool) -> Self {
         self.opacity_leading_plus_absolute = on;
         self
@@ -434,9 +435,12 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
-    /// Whether Opacity and Flow take only digits, `-`, `%` and the locale's decimal separator as typed, so a letter or
-    /// the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds
-    /// to 6. Off by default; Smoothing and the Mixer Brush's fields always take any text.
+    /// Whether Opacity, Flow and Smoothing take only digits, `-`, `%`, the locale's decimal separator and the
+    /// arithmetic signs `*`, `×`, `/`, `÷`, `(` and `)` as typed, so "50/2" gives 25 while a letter or the other separator
+    /// never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds to 6. Flow and
+    /// Smoothing then also take `+`, as an absolute sign when it leads ("+5" gives 5) or for a sum ("50+10"); Opacity
+    /// takes it only with [`opacity_leading_plus_absolute`](Self::opacity_leading_plus_absolute), and a typed `+` is
+    /// dropped there without it. Off by default; the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self
@@ -534,11 +538,13 @@ impl<'a, M: Value> PaintBar<'a, M> {
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing).alert_emptied(brush);
+                let mut flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing).alert_emptied(brush);
+                flow.leading_plus_absolute = whole_percent_typing;
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            let smoothing = Percents::any(pass.values.smoothing.enabled).alert_emptied(brush);
+            let mut smoothing = Percents::any(pass.values.smoothing.enabled).whole_typing(whole_percent_typing).alert_emptied(brush);
+            smoothing.leading_plus_absolute = whole_percent_typing;
             pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
             pass.smoothing_options(ui, cx, &words, None);
             // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block

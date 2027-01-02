@@ -447,9 +447,7 @@ impl<'a> Surface<'a> {
     pub fn push_mask(&mut self, mask: Mask) {
         self.push_instructions
             .push(PushInstruction::Mask(Box::new(mask)));
-        self.bd
-            .sub_builders
-            .push(ContentBuilder::new(Transform::identity(), true, self.sc));
+        self.bd.push_stream(self.sc);
     }
 
     #[cfg(feature = "pdf")]
@@ -493,9 +491,7 @@ impl<'a> Surface<'a> {
             .push(PushInstruction::Opacity(opacity));
 
         if opacity != NormalizedF32::ONE {
-            self.bd
-                .sub_builders
-                .push(ContentBuilder::new(Transform::identity(), true, self.sc));
+            self.bd.push_stream(self.sc);
         }
     }
 
@@ -512,9 +508,7 @@ impl<'a> Surface<'a> {
     /// the matching [`Surface::pop`] goes into the group.
     pub fn push_group(&mut self, options: GroupOptions) {
         self.push_instructions.push(PushInstruction::Group(options));
-        self.bd
-            .sub_builders
-            .push(ContentBuilder::new(Transform::identity(), true, self.sc));
+        self.bd.push_stream(self.sc);
     }
 
     /// Pop the last `push` instruction.
@@ -682,6 +676,15 @@ impl Builders {
             root_builder,
             sub_builders: vec![],
         }
+    }
+
+    /// Start the stream of a group, an opacity or a mask on the current stream.
+    fn push_stream(&mut self, sc: &SerializeContext) {
+        let mut builder = ContentBuilder::new(Transform::identity(), true, sc);
+        builder
+            .optional_content
+            .pushed_on(&self.get().optional_content);
+        self.sub_builders.push(builder);
     }
 
     fn get_mut(&mut self) -> &mut ContentBuilder {

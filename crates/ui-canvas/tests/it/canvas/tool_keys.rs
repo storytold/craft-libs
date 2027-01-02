@@ -10,23 +10,31 @@
 //! arrow toward or away from the reading end does. A key the tool claims, pressed under a held pointer, drags again.
 
 use craft_behavior::geometry::CropBox;
-use craft_behavior::kurbo::{Point, Rect};
+use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
+};
+use craft_ui::contract::{Bind, CommandSet, Commands as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
-use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSource};
+use craft_ui::runtime::commands::{
+    self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, CommandStates, Dispatch, EditCommands, FireSource, Scope,
+};
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
-use craft_ui::testing::input::key_press;
-use craft_ui::testing::{ToolFixture, pointer, trial};
-use egui::{Key, Modifiers};
+use craft_ui::testing::input::{key_press, key_repeat};
+use craft_ui::testing::layout::allocate;
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
+use egui::{Key, Modifiers, Ui};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -256,6 +264,108 @@ fn a_crop_frame_takes_the_arrows_enter_and_escape_before_the_tool() {
     canvas.fixture().key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(reports.get(), (true, true), "Enter applies");
     assert!(canvas.tool().seen.is_empty(), "the tool gets none of the frame's keys: {:?}", canvas.tool().seen);
+}
+
+/// A dialog and a canvas that runs an `Outline`, with nothing in focus.
+struct WithDialog {
+    fixture: Fixture,
+    tool: Rc<RefCell<Outline>>,
+    /// Whether the dialog is open.
+    open: Rc<Cell<bool>>,
+    /// The footer button of each close of the dialog; `None` for a cancel.
+    answers: Rc<RefCell<Vec<Option<usize>>>>,
+    reports: Reports,
+}
+
+impl WithDialog {
+    /// Presses `key` with nothing in focus. Returns the keys that the tool has seen and what the crop frame has reported
+    /// since the start.
+    fn press(&mut self, key: Key) -> (Vec<Seen>, (bool, bool)) {
+        assert_eq!(self.fixture.focused(), None, "precondition: nothing has the focus before {key:?}");
+        self.fixture.key(key, Modifiers::NONE).settle();
+        (self.tool.borrow().seen.clone(), self.reports.get())
+    }
+}
+
+/// An open dialog whose Enter is its OK, and a canvas at 100 % with, when `frame`, a crop frame over (100, 80)-(300, 220).
+/// The canvas stands in the dialog's body when `inside`. Otherwise it lies under the dialog, and the app shows it first.
+fn with_dialog(frame: bool, inside: bool) -> WithDialog {
+    let tool = Rc::new(RefCell::new(Outline::new(false)));
+    let open = Rc::new(Cell::new(true));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let reports: Reports = Rc::new(Cell::new((false, false)));
+    let (run, shown, answered, reported) = (Rc::clone(&tool), Rc::clone(&open), Rc::clone(&answers), Rc::clone(&reports));
+    let mut crop = CropBox::new(Rect::new(100.0, 80.0, 300.0, 220.0), 0.0);
+    let mut canvas = move |ui: &mut Ui, room: egui::Rect| {
+        let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document").document(Size::new(400.0, 300.0)).view(view).show_at(ui, room, |ui, body| {
+            if frame {
+                let out = CropOverlay::new("Crop", Bind::bound(&mut crop)).show_at(ui, body.rect);
+                let (applied, discarded) = reported.get();
+                reported.set((applied || out.apply.is_some(), discarded || out.discard));
+            }
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *run.borrow_mut());
+            }
+        });
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        if !inside {
+            let room = ui.available_rect_before_wrap();
+            canvas(ui, room);
+        }
+        let mut is_open = shown.get();
+        let dialog = Dialog::new("Settings").opened(Bind::bound(&mut is_open)).initial_focus(Initial::Keep).close_on_enter(true);
+        let out = dialog.buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+            let room = allocate(ui, egui::vec2(400.0, 300.0));
+            if inside {
+                canvas(ui, room);
+            }
+        });
+        if out.output.closed.is_some() {
+            answered.borrow_mut().push(out.output.picked);
+        }
+        shown.set(is_open);
+    });
+    fixture.settle();
+    WithDialog { fixture, tool, open, answers, reports }
+}
+
+/// Enter and Escape, each with what the `Outline` sees of it and what a crop frame reports for it.
+const ENTER_AND_ESCAPE: [(Key, Seen, (bool, bool)); 2] =
+    [(Key::Enter, Seen::Submit { alt: false }, (true, false)), (Key::Escape, Seen::Cancel { alt: false }, (false, true))];
+
+/// A dialog over the canvas takes Enter and Escape while nothing has the focus, although the canvas runs before it in
+/// the pass: neither the tool nor a crop frame gets the key. Once the dialog is closed, the canvas takes it again.
+#[trial]
+fn a_dialog_over_the_canvas_takes_enter_and_escape_with_nothing_focused() {
+    for frame in [false, true] {
+        for (key, seen, reported) in ENTER_AND_ESCAPE {
+            let at = format!("{key:?}, crop frame {frame}");
+            let mut rig = with_dialog(frame, false);
+            assert!(rig.open.get(), "{at}: precondition, the dialog is open");
+            assert_eq!(rig.press(key), (vec![], (false, false)), "{at}: the canvas under the dialog gets no key");
+            assert_eq!(*rig.answers.borrow(), [(key == Key::Enter).then_some(0)], "{at}: the dialog answers");
+            assert!(!rig.open.get(), "{at}: the dialog is closed");
+
+            let taken = if frame { (vec![], reported) } else { (vec![seen], (false, false)) };
+            assert_eq!(rig.press(key), taken, "{at}: with the dialog closed, the canvas takes the key");
+        }
+    }
+}
+
+/// A canvas inside the top dialog takes Enter and Escape while nothing has the focus, and the dialog stays open.
+#[trial]
+fn a_canvas_inside_a_dialog_takes_enter_and_escape_with_nothing_focused() {
+    for frame in [false, true] {
+        for (key, seen, reported) in ENTER_AND_ESCAPE {
+            let at = format!("{key:?}, crop frame {frame}");
+            let mut rig = with_dialog(frame, true);
+            let taken = if frame { (vec![], reported) } else { (vec![seen], (false, false)) };
+            assert_eq!(rig.press(key), taken, "{at}: the canvas takes the key");
+            assert!(rig.open.get() && rig.answers.borrow().is_empty(), "{at}: the dialog stays open and answers nothing");
+        }
+    }
 }
 
 #[trial]
@@ -536,6 +646,8 @@ fn a_claimed_key_under_a_held_pointer_drags_again() {
 struct Holds {
     busy: bool,
     seen: Vec<[bool; 3]>,
+    /// Whether Ctrl+Alt+S was held in the last drag pass.
+    ctrl_alt: bool,
 }
 
 impl CanvasTool for Holds {
@@ -552,6 +664,7 @@ impl CanvasTool for Holds {
         let s = Chord::new(Mods::NONE, ChordKey::S);
         let question = Chord::new(Mods::NONE, ChordKey::Questionmark);
         self.seen.push([cx.held_chord(&s, Mods::SHIFT), cx.held_chord(&s, Mods::NONE), cx.held_chord(&question, Mods::NONE)]);
+        self.ctrl_alt = cx.held_chord(&Chord::new(Mods { alt: true, ..Mods::CMD }, ChordKey::S), Mods::NONE);
     }
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
@@ -590,4 +703,70 @@ fn a_held_chord_reads_modifiers_and_shifted_symbols_as_a_shortcut_press_does() {
         egui::Event::Key { key: Key::Questionmark, physical_key: Some(Key::Slash), pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
     canvas.fixture().frame(vec![slash]).frame(Vec::new());
     assert_eq!(last(&canvas), [false, false, true], "Shift and the slash key hold the question mark");
+}
+
+/// The command of a panel beside the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "trialSidePanel", scope = "trialSidePanel")]
+enum SideKeys {
+    #[command(label = "Show Rows")]
+    Show,
+}
+
+/// An arrow with modifiers that only another panel binds stays the focused canvas's nudge, though the panel's command is
+/// enabled and would run through panel fallthrough. One bound to an app command is that command's also while the command
+/// is disabled, or when the app handles its keys itself: it nudges nothing.
+#[trial]
+fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
+    let mut canvas = ToolFixture::with_body("Document", Taker::default(), |ui, _| {
+        Stack::new().command_scope(SideKeys::SCOPE).show(ui, |ui, panel| {
+            while panel.take_command::<SideKeys>().is_some() {}
+            Text::new("Rows").show(ui);
+        });
+    });
+    let chord = |text: &str| Binding::parse(text).expect("the trial's chord parses");
+    let app = CommandRef::new("canvasTrial.zoomOut");
+    let zoom_out = CommandDef::new(app.clone(), "Zoom Out", Scope::app()).with_default(chord("Ctrl+Left"));
+    let own = CommandDef::new("canvasTrial.own", "Own", Scope::app()).with_dispatch(Dispatch::App).with_default(chord("Alt+Up"));
+    let catalog = AppCatalog::new(vec![zoom_out, own], 1)
+        .expect("the catalog is valid")
+        .replace_defaults(SideKeys::Show.id(), vec![chord("Shift+Alt+Right"), chord("Shift+Alt+P")]);
+    let mut states = Tracked::new(CommandStates::new());
+    states.set(app, CommandState::new().enabled(false));
+    canvas.fixture().commands(CommandInput::new().catalog(catalog).states(&states));
+    canvas.fixture().settle();
+    canvas.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(canvas.fixture().focused(), Some(canvas.canvas_id()), "Tab focuses the canvas");
+    let mut press = |key, mods| {
+        canvas.tool_mut().seen.clear();
+        take_output(canvas.fixture().ctx());
+        canvas.fixture().key(key, mods).settle();
+        let nudged = canvas.tool().seen.iter().any(|key| matches!(key, ToolKey::Nudge { .. }));
+        let output = take_output(canvas.fixture().ctx());
+        (nudged, output.fired.len() + output.delivered.len())
+    };
+    let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+    assert_eq!(press(Key::P, shift_alt), (false, 1), "the panel's other key runs from the canvas");
+    assert_eq!(press(Key::ArrowRight, shift_alt), (true, 0), "the panel's arrow is the canvas's nudge");
+    assert_eq!(press(Key::ArrowLeft, Modifiers::CTRL), (false, 0), "the disabled app command's arrow does nothing");
+    assert_eq!(press(Key::ArrowUp, Modifiers::ALT), (false, 0), "an arrow the app handles itself is left to the app");
+}
+
+/// On Windows a key pressed with AltGr is a Ctrl+Alt press that the platform reports without modifiers. A hold reads it
+/// as the shortcuts do, until AltGr goes up (storytold/photocraft#27027).
+#[trial]
+fn a_key_pressed_with_alt_gr_on_windows_holds_the_ctrl_alt_chord() {
+    let mut canvas = ToolFixture::new("Document", Holds::default());
+    craft_ui::testing::windows::set_os(canvas.fixture().ctx(), craft_host::target::Os::Windows);
+    canvas.fixture().settle();
+    let at = canvas.canvas().center() + egui::vec2(40.0, 0.0);
+    canvas.press_at(canvas.canvas().center()).move_to(at);
+    let held = |canvas: &ToolFixture<Holds>| (canvas.tool().ctrl_alt, canvas.tool().seen.last().is_some_and(|seen| seen[1]));
+    canvas.fixture().frame(vec![key_press(Key::AltRight, Modifiers::NONE), key_press(Key::S, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (true, false), "AltGr+S holds Ctrl+Alt+S and not S");
+    canvas.fixture().frame(vec![key_release(Key::AltRight, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (false, true), "S alone is left once AltGr is up");
+    canvas.fixture().frame(vec![key_release(Key::S, Modifiers::NONE)]).frame(vec![key_press(Key::S, Modifiers::NONE)]);
+    canvas.fixture().frame(vec![key_press(Key::AltRight, Modifiers::NONE), key_repeat(Key::S, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (true, false), "AltGr joining an S pressed alone makes its repeats hold Ctrl+Alt+S");
 }

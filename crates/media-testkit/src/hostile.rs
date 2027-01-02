@@ -5,7 +5,7 @@
 
 pub use craft_testkit::hostile::{DIVISOR_VARIABLE, MAX_CASES, Mutation, Mutations, Rng, mutations};
 #[cfg(not(target_arch = "wasm32"))]
-pub use craft_testkit::hostile::{HammerConfig, HammerError, divisor};
+pub use craft_testkit::hostile::{HammerConfig, HammerError, divisor, full_run};
 
 /// The variable that multiplies [`hammer`]'s iterations.
 #[cfg(not(target_arch = "wasm32"))]

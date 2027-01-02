@@ -5,8 +5,8 @@ use super::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use crate::buttons::{IconButton, Link, ToggleButton};
 use crate::choice::Swatch;
 use crate::contract::{
-    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _,
-    ShowContainer as _, SideLabel, Validity,
+    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, LinkLabelLook, Props as _,
+    Show as _, ShowContainer as _, SideLabel, Validity,
 };
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -56,38 +56,49 @@ fn field_link_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput { clicked: facts.clicked || link, ..facts }
 }
 
+/// A field with a link label over the free link to options that `link` gives, and whether either was clicked.
+fn link_label_rows(ui: &mut Ui, data: &mut StoryData, key: &'static str, link: fn() -> Link) -> bool {
+    Stack::new()
+        .id_salt(key)
+        .show(ui, |ui, _| {
+            let side = SideLabel::new().link();
+            let field = Field::new("Opacity").side(side).show(ui, |ui, _| NumberField::new("Opacity", data.bind(key, Some(100.0))).show(ui));
+            let link = link().show(ui);
+            // The field the label names reports the link click; the story is its host.
+            field.inner.as_ref().is_some_and(|field| field.link) || StoryOutput::from(link).clicked
+        })
+        .inner
+        == Some(true)
+}
+
 /// A field's link label under each `LinkLabelInk`, each with a free link to options under it: the accent (the default)
 /// with a plain `Link`, then the body ink VectorCraft sets at its root with a `Link` in `Tone::Neutral`, the same ink.
 /// Both stay underlined.
 #[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_link_label_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let mut rows = |ui: &mut Ui, key: &'static str, tone: Option<Tone>| {
-        Stack::new()
-            .id_salt(key)
-            .show(ui, |ui, _| {
-                let side = SideLabel::new().link();
-                let field = Field::new("Opacity").side(side).show(ui, |ui, _| NumberField::new("Opacity", data.bind(key, Some(100.0))).show(ui));
-                let link = Link::new("Stroke");
-                let link = match tone {
-                    Some(tone) => link.tone(tone),
-                    None => link,
-                }
-                .show(ui);
-                // The field the label names reports the link click; the story is its host.
-                field.inner.as_ref().is_some_and(|field| field.link) || StoryOutput::from(link).clicked
-            })
-            .inner
-            == Some(true)
-    };
-    let accent = rows(ui, "accent", None);
+    let accent = link_label_rows(ui, data, "accent", || Link::new("Stroke"));
     let neutral = with_env(
         ui,
         |overrides| {
             overrides.values.set(LinkLabelInk::Neutral);
         },
-        |ui| rows(ui, "neutral", Some(Tone::Neutral)),
+        |ui| link_label_rows(ui, data, "neutral", || Link::new("Stroke").tone(Tone::Neutral)),
     );
     StoryOutput { clicked: accent || neutral, ..StoryOutput::default() }
+}
+
+/// A field's link label and a free link to options (`Link::as_label`) under `LinkLabelLook::Hovered`: plain text at rest,
+/// underlined while the pointer is over them.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_link_label_hovered(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let clicked = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLabelLook::Hovered);
+        },
+        |ui| link_label_rows(ui, data, "hovered", || Link::new("Stroke").as_label()),
+    );
+    StoryOutput { clicked, ..StoryOutput::default() }
 }
 
 /// A field's label under each `CaptionInk`, enabled and disabled: the muted ink (the default), then the normal ink

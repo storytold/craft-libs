@@ -38,8 +38,13 @@ impl PlacedSelection {
 
     /// Whether the cell at row position `at` and column position `column` is selected.
     pub fn holds_cell(&self, at: usize, column: u32) -> bool {
-        self.ranges.iter().any(|(rows, columns)| rows.contains(&at) && columns.contains(&column))
-            && self.removed.binary_search(&(at, column)).is_err()
+        self.ranges.iter().any(|(rows, columns)| rows.contains(&at) && columns.contains(&column)) && !self.removed_cell(at, column)
+    }
+
+    /// Whether Cmd/Ctrl+click took the cell out of the ranges. False for a cell that no range holds and that was not
+    /// taken out.
+    pub fn removed_cell(&self, at: usize, column: u32) -> bool {
+        self.removed.binary_search(&(at, column)).is_ok()
     }
 
     /// The positions of the rows that have a selected cell, ascending.
