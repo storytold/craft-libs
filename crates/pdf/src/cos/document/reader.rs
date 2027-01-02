@@ -861,7 +861,7 @@ impl Document {
             };
             self.keep_the_encryption_of_the_key(&mut trailer, named);
         }
-        self.trailer = trailer;
+        self.trailer = Arc::new(trailer);
         self.revisions = Arc::new(Vec::new());
         log.push(format!("rebuilt cross-reference index from {object_count} object headers"));
         kept.retain(|_, (_, seen)| seen.len() > 1);
