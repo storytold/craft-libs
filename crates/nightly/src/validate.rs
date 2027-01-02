@@ -579,7 +579,7 @@ fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::M
         Err(err) if err.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) => {}
         _ => return Ok(false),
     }
-    match uds_windows::UnixStream::connect(path) {
+    match uds_windows::UnixStream::connect(socket_connect_path(path)) {
         Ok(stream) => drop(stream),
         Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {}
         Err(_) => return Ok(false),
@@ -593,6 +593,23 @@ fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::M
         return Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink });
     }
     Ok(true)
+}
+
+/// The path to connect to the socket at `path` by. AF_UNIX refuses socket paths of 108 bytes or
+/// more, so the `\\?\` prefix `fs::canonicalize` adds would refuse a socket bound at a plain path
+/// of 104 to 107 bytes. The plain form is used only when its folder resolves to the same folder,
+/// since without the prefix Windows drops trailing dots and spaces from names.
+#[cfg(windows)]
+fn socket_connect_path(path: &Path) -> &Path {
+    let plain = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|rest| matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()))
+        .map(Path::new);
+    match plain {
+        Some(plain) if plain.parent().and_then(|folder| fs::canonicalize(folder).ok()).as_deref() == path.parent() => plain,
+        _ => path,
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1153,5 +1170,31 @@ mod tests {
         let root_sock = profile.join("outside.sock");
         let _root_listener = uds_windows::UnixListener::bind(&root_sock).expect("bind root af_unix socket");
         assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::SymlinkEntry(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn allows_windows_single_instance_socket_that_fits_only_without_the_verbatim_prefix() {
+        let tmp = TempDir::new_short("wl");
+        let canonical = fs::canonicalize(tmp.path()).expect("canonicalise temp dir");
+        let base = canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")).expect("verbatim drive path").to_owned();
+        let tail = r"\single-instance\i.sock".len();
+        // The bound path is 106 bytes, under AF_UNIX's 108-byte limit, but the
+        // profile root is canonicalised, and `\\?\` takes it to 110.
+        let fill = 106usize.checked_sub(base.len() + 1 + tail).expect("temp dir path is short enough");
+        let profile = Path::new(&base).join("p".repeat(fill));
+        let single_instance = profile.join("single-instance");
+        fs::create_dir_all(&single_instance).expect("create single-instance dir");
+        let sock_path = single_instance.join("i.sock");
+        assert_eq!(sock_path.as_os_str().len(), 106);
+
+        let mut spec = test_spec(Vec::new());
+        spec.folder_only_entries = &["config", "single-instance"];
+        let env = test_env_with_home(&tmp.path().join("h"));
+
+        let listener = uds_windows::UnixListener::bind(&sock_path).expect("bind windows af_unix socket");
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
+        drop(listener);
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
     }
 }
