@@ -198,6 +198,59 @@ impl<W> TransformDraft<W> {
             self.set_reading(self.state.corner_reading(self.frame));
         }
     }
+
+    /// The box turned or flipped by `preset` about its reference point; `None` while a warp is open.
+    fn preset_state(&self, preset: TransformPreset) -> Option<BoxState> {
+        if self.warp.is_some() {
+            return None;
+        }
+        let (kx, ky, angle) = preset.scale_and_turn();
+        Some(self.state.scaled_about_pivot(kx, ky).turned_about_pivot(angle))
+    }
+
+    /// Turns or flips the box by `preset`, and notes how it reads. `paired` is the session's
+    /// [paired readout](TransformSession::paired_quarter_turn_readout).
+    fn apply_preset(&mut self, preset: TransformPreset, paired: bool) {
+        if let Some(state) = self.preset_state(preset) {
+            let (before, held) = (self.state, self.reading());
+            self.state = state;
+            self.note_preset_readout(preset, &before, held, paired);
+        }
+    }
+
+    /// Tracks a run of same-direction quarter turns for the
+    /// [paired readout](TransformSession::paired_quarter_turn_readout), on with `paired`, after `preset` changed
+    /// the box from `before`, read as `held`. A leaned or distorted box is read as after a drag; one that keeps a
+    /// typed reading then goes on to the pair check like a rectangle.
+    fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading, paired: bool) {
+        let direction = match preset {
+            TransformPreset::Rotate90Clockwise => 1,
+            TransformPreset::Rotate90CounterClockwise => -1,
+            _ => 0,
+        };
+        self.quarter_turns = if !paired || direction == 0 {
+            0
+        } else if self.quarter_turns.signum() == direction {
+            (self.quarter_turns + direction) % 4
+        } else {
+            direction
+        };
+        if !self.state.is_square_cornered() {
+            let reading = self.state.reading_after(before, held, self.frame);
+            self.set_reading(reading);
+            // A reading from the corners is final; a typed one goes on to the pair check below.
+            if !reading.typed {
+                return;
+            }
+        }
+        let parts = self.state.parts(self.frame, self.skew_v);
+        self.half_turn_scales = paired
+            && self.quarter_turns.abs() == 2
+            && parts.w > 0.0
+            && parts.h > 0.0
+            // Only the half turn, allowing floating-point noise from the two rotations.
+            && (parts.angle.abs() - 180.0).abs() <= 32.0 * f64::EPSILON * 180.0;
+    }
 }
 
 fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
@@ -262,7 +315,8 @@ pub struct TransformSession<W = ()> {
     rested: TransformDraft<W>,
     /// Whether the draft changed since the latest undo step.
     changed: bool,
-    /// The draft when the running gesture began: a Cancel restores it.
+    /// The draft when the running gesture began, with the presets and reference points applied since: a Cancel
+    /// restores it.
     before: Option<TransformDraft<W>>,
     /// Show Reference Point (view state).
     reference_point: bool,
@@ -534,6 +588,8 @@ impl<W: TransformWarp> TransformSession<W> {
     ///   phase, as PhotoCraft refuses it ("Commit or cancel the transform first").
     /// - `WarpRequested` in the Box phase answers [`TransformRequest::NeedWarp`] with the current
     ///   box; `Warp(w)` stores the warp (entering the Warp phase); `LeaveWarp` drops it.
+    /// - While a gesture runs, `Preset` and `Pivot` also change what its Cancel puts back: the cancel keeps them and
+    ///   takes back only what the gesture did. `Warp(w)` ends the gesture and keeps the box as it is.
     ///
     /// Ending the session is [`commit`](Self::commit) or [`discard`](Self::discard), which the app
     /// calls after the pass's edits when a widget reported `apply` or `discard`.
@@ -573,15 +629,12 @@ impl<W: TransformWarp> TransformSession<W> {
             }),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
-                if let Some(state) = self.preset_state(preset) {
-                    let (before, held) = (self.draft.state, self.draft.reading());
-                    self.draft.state = state;
-                    self.note_preset_readout(preset, &before, held);
-                }
+                let paired = self.paired_quarter_turn_readout;
+                self.change_kept(|draft| draft.apply_preset(preset, paired));
             }
             TransformEdit::Interpolation(interpolation) => self.interpolation = interpolation,
             TransformEdit::ReferencePoint(show) => self.reference_point = show,
-            TransformEdit::Pivot(anchor) => self.draft.state.pivot = self.draft.state.point_at(anchor),
+            TransformEdit::Pivot(anchor) => self.change_kept(|draft| draft.state.pivot = draft.state.point_at(anchor)),
             TransformEdit::WarpRequested => {
                 if self.allow.warp && self.draft.warp.is_none() {
                     return Some(TransformRequest::NeedWarp { rect: self.draft.frame, state: self.draft.state });
@@ -592,6 +645,8 @@ impl<W: TransformWarp> TransformSession<W> {
                 // The fields read the box again once the warp is left; a rectangle's half turn does not outlast it.
                 self.draft.half_turn_scales &= !self.draft.state.is_square_cornered();
                 self.revision += u64::from(self.draft.warp.is_none());
+                // The warp lies on the box as it is now, so a gesture on the box ends here and its cancel takes nothing back.
+                self.before = None;
                 if self.draft.warp.is_none()
                     && let Some(frame) = warp.frame()
                 {
@@ -624,7 +679,7 @@ impl<W: TransformWarp> TransformSession<W> {
         if self.dragging() {
             return;
         }
-        let Some(state) = self.preset_state(preset).filter(|state| *state != self.draft.state) else { return };
+        let Some(state) = self.draft.preset_state(preset).filter(|state| *state != self.draft.state) else { return };
         if self.grouped_presets.is_none() {
             self.last_nudge = None;
             self.record_rest();
@@ -644,7 +699,7 @@ impl<W: TransformWarp> TransformSession<W> {
             self.draft.quarter_turns = self.rested.quarter_turns;
             self.draft.set_reading(self.rested.reading());
         } else {
-            self.note_preset_readout(preset, &before, held);
+            self.draft.note_preset_readout(preset, &before, held, self.paired_quarter_turn_readout);
             if self.draft.state == self.rested.state {
                 // Two flips: rounding in the reading is no change either.
                 self.draft.set_reading(self.rested.reading());
@@ -654,46 +709,13 @@ impl<W: TransformWarp> TransformSession<W> {
         self.revision += 1;
     }
 
-    /// Tracks a run of same-direction quarter turns for the
-    /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box from
-    /// `before`, read as `held`. A leaned or distorted box is read as after a drag; one that keeps a
-    /// typed reading then goes on to the pair check like a rectangle.
-    fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading) {
-        let direction = match preset {
-            TransformPreset::Rotate90Clockwise => 1,
-            TransformPreset::Rotate90CounterClockwise => -1,
-            _ => 0,
-        };
-        self.draft.quarter_turns = if !self.paired_quarter_turn_readout || direction == 0 {
-            0
-        } else if self.draft.quarter_turns.signum() == direction {
-            (self.draft.quarter_turns + direction) % 4
-        } else {
-            direction
-        };
-        if !self.draft.state.is_square_cornered() {
-            let reading = self.draft.state.reading_after(before, held, self.draft.frame);
-            self.draft.set_reading(reading);
-            // A reading from the corners is final; a typed one goes on to the pair check below.
-            if !reading.typed {
-                return;
-            }
+    /// Makes `change` to the draft and, while a gesture runs, to the draft that a cancel of it puts back, so that the
+    /// cancel keeps the change.
+    fn change_kept(&mut self, change: impl Fn(&mut TransformDraft<W>)) {
+        change(&mut self.draft);
+        if let Some(before) = &mut self.before {
+            change(before);
         }
-        let parts = self.draft.state.parts(self.draft.frame, self.draft.skew_v);
-        self.draft.half_turn_scales = self.paired_quarter_turn_readout
-            && self.draft.quarter_turns.abs() == 2
-            && parts.w > 0.0
-            && parts.h > 0.0
-            // Only the half turn, allowing floating-point noise from the two rotations.
-            && (parts.angle.abs() - 180.0).abs() <= 32.0 * f64::EPSILON * 180.0;
-    }
-
-    fn preset_state(&self, preset: TransformPreset) -> Option<BoxState> {
-        if self.draft.warp.is_some() {
-            return None;
-        }
-        let (kx, ky, angle) = preset.scale_and_turn();
-        Some(self.draft.state.scaled_about_pivot(kx, ky).turned_about_pivot(angle))
     }
 
     /// Enter, a click outside, a double click inside or the bar's ✓: ends any running gesture and

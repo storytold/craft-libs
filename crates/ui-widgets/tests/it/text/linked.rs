@@ -5,13 +5,14 @@
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::buttons::ToggleButtonStyle;
 use craft_ui::contract::{
-    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Message, with_env};
 use craft_ui::style::Adjust;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout};
@@ -371,6 +372,65 @@ fn a_step_of_another_field_is_not_the_edit_of_the_empty_one() {
     let [first, second] = numbers(values.get());
     assert!(second > 80.0, "the other field stepped: {second}");
     assert_eq!(first, 50.0, "the empty field keeps its value");
+}
+
+/// A field that is left empty, or with a number, in the pass in which another field steps keeps what it was left with.
+/// The step keeps its own value too, whether its field comes before the one that is left or after it.
+#[trial]
+fn a_field_left_in_the_pass_of_a_step_keeps_what_it_was_left_with() {
+    for (left, stepped) in [(0, 1), (1, 0)] {
+        for typed in [None, Some(5.0)] {
+            let values: Values = Rc::new(Cell::new(same(50.0, 50.0)));
+            let shown = values.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = shown.get();
+                LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+                shown.set(current);
+            });
+            fixture.settle();
+            let fields = fixture.by_role(Role::SPIN_BUTTON);
+            fixture.click(&fields[left]).key(Key::A, Modifiers::COMMAND);
+            match typed {
+                Some(number) => fixture.type_text(&number.to_string()),
+                None => fixture.key(Key::Backspace, Modifiers::NONE),
+            };
+            let step = access_request_on(AccessActionKind::Increment, &fields[stepped]);
+            fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), step]).settle();
+            let parts = values.get();
+            let case = format!("field {left} left with {typed:?}");
+            assert_eq!(parts[left], Mixed::Same(typed), "{case}");
+            assert!(matches!(parts[stepped], Mixed::Same(Some(number)) if number > 50.0), "{case}: the other field stepped: {parts:?}");
+        }
+    }
+}
+
+/// A number that the binding's check refuses when its field is left is not in the edit of another field that steps in the
+/// same pass.
+#[trial]
+fn a_step_in_the_pass_of_a_refused_number_keeps_the_value_from_before_the_typing() {
+    /// Refuses 5 in a field while the other one still has 50, so an edit that has both 5 and a stepped value is accepted.
+    fn check(parts: &Parts) -> Validity<Parts> {
+        let both = [parts[0], parts[1]];
+        let refused = both.contains(&Mixed::Same(Some(5.0))) && both.contains(&Mixed::Same(Some(50.0)));
+        if refused { Validity::Refuse(Message::new("5 and 50 do not go together")) } else { Validity::Ok }
+    }
+    for (left, stepped) in [(0, 1), (1, 0)] {
+        let values: Values = Rc::new(Cell::new(same(50.0, 50.0)));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            LinkedFields::new("Size", Bind::bound(&mut current).check(check), Bind::given(false)).range(0.0..=100.0).show(ui);
+            shown.set(current);
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        fixture.click(&fields[left]).key(Key::A, Modifiers::COMMAND).type_text("5");
+        let step = access_request_on(AccessActionKind::Increment, &fields[stepped]);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), step]).settle();
+        let parts = values.get();
+        assert_eq!(parts[left], Mixed::Same(Some(50.0)), "field {left}: the refused number is not stored");
+        assert!(matches!(parts[stepped], Mixed::Same(Some(number)) if number > 50.0), "field {stepped} stepped: {parts:?}");
+    }
 }
 
 /// Fields whose edit target changes drop the value typed for the old target, even when the field has the same value

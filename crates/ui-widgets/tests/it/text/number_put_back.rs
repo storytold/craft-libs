@@ -339,6 +339,7 @@ fn a_refused_number_commits_nothing() {
         assert_eq!(value.get(), Some(START), "{typed:?} then {refused:?}: Enter puts the value back");
         fixture.key(Key::Tab, Modifiers::NONE).settle();
         assert_eq!(value.get(), Some(START), "{typed:?} then {refused:?}: the value stays when the field is left");
+        assert!(typed.is_empty() || !seen.borrow().is_empty(), "{typed:?} then {refused:?}: the typing reports its edits");
         assert!(!seen.borrow().iter().any(is_commit), "{typed:?} then {refused:?}: nothing commits: {:?}", seen.borrow());
     }
 }

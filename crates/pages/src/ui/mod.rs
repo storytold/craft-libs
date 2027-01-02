@@ -58,8 +58,8 @@ pub use setup::{PageLayoutChoice, PageLayoutMenus, PageSetupDialog};
 pub use sync_views::{Lead, SyncedViews, SyncedViewsOutput, SyncedViewsState};
 pub use table::{
     BorderEdges, BorderPreset, CellAlign, CellSelectionOverlay, CellSelectionStyle, EdgeKey, EdgeLook, EdgePicker, EdgePickerStyle, EdgeSize,
-    RowHeight, SampleArea, TableChange, TableGeometry, TableProperties, TablePropertiesOutput, TableSizePicker, TableSizePickerOutput,
-    TableSizePickerStyle, TableValues, TextDirection,
+    RowHeight, SampleArea, TableChange, TableGeometry, TableLength, TableLengthEdit, TableProperties, TablePropertiesOutput, TableSizePicker,
+    TableSizePickerOutput, TableSizePickerStyle, TableValues, TextDirection,
 };
 pub use text_selection::{
     MarkArea, MarkKind, PageTextSource, PageTexts, TextMark, TextMarks, TextMarksStyle, TextSelectState, TextSelectTool, TextSelection, TextSpan,

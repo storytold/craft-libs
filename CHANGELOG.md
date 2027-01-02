@@ -4,6 +4,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-draw, craft-imaging, craft-pages, craft-ui-contract, craft-ui-widgets: a refused or deleted number leaves nothing applied, and a decimal typed with the other mark is read
+
+- Enter on text that is no number puts back the value from before the typing. The text stays, marked invalid, so that the
+  user can correct it. Before, the last number that the text passed through stayed applied. Fields that keep their value
+  on purpose (`keeps_rejected`) and fields that end the edit (`cancel_rejected_submit`) work as before.
+- A number field takes a decimal typed with the one of `.` and `,` that is not the locale's decimal mark, where that mark
+  cannot group digits: it is the only mark of the number, and the digits after it are not three. With a decimal comma,
+  `18.5` is 18.5, and `1.234` is still 1234. Strict reading is unchanged. `Reader::own_decimal_only` turns this off for a
+  field that answers such text itself.
+- `NumberOutput::empty_draft` and `LinkedOutput::empty_draft` are also true after Enter refused the text, until the user
+  changes it. An app that writes a typed number to several objects then gives each object its own number back.
+  `TextOutcome::put_back` has the value to show in such a pass.
+- `TablePropertiesOutput::length_edits` has the edit events of the row height, the column width and the cell insets, and
+  `TablePropertiesOutput::empty_draft` names the length whose text is deleted or refused. An app whose selected cells
+  differ applies these with one `EditedPart` for each length. Each cell then has its own length again when the number is
+  deleted, refused or canceled. `TableProperties::edit_target` takes a key for the selected cells, and a new key ends an
+  edit of the cells that were selected before.
+- `LinkedFields` keeps what a field was left with when another of its fields changes in the same pass, unless the check of
+  the binding refuses it.
+- In free transform, Escape during an edit keeps a preset and a reference point that were set after the edit began, and
+  takes back only the edit. A warp that is set during an edit ends the edit and keeps the box.
+
 ### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
 
 - Escape in the open list of a choice or blend row of `ParamRows`, and in a text row, puts back the value from before the

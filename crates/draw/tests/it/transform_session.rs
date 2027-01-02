@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::quad::{BoxState, TransformMode};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
-use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed};
+use craft_behavior::{Anchor9, CancelReason, EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession, TransformWarp};
 use craft_ui::testing::trial;
 use std::sync::Arc;
@@ -84,6 +84,65 @@ fn a_canceled_gesture_keeps_the_box_only_after_a_change_by_the_app() {
         s.apply(TransformEdit::Box(EditEvent::cancel(id, reason, before)), 0.2);
         assert_eq!(s.state(), &left, "{case}");
     }
+}
+
+/// A row of the fields with the box `state`, as the fields report a typed number.
+fn row(state: BoxState) -> TransformRow {
+    TransformRow::new(state, 0.0)
+}
+
+/// A session in which a width of 400 is being typed, and the gesture of the typing.
+fn typing_a_width() -> (TransformSession<Warp>, GestureId) {
+    let (mut s, id) = (session(), GestureId::new(1));
+    s.apply(TransformEdit::Fields(Box::new(begin(id))), 0.0);
+    s.apply(TransformEdit::Fields(Box::new(update(id, row(BoxState::from_rect(FRAME).scaled_about_pivot(2.0, 1.0))))), 0.1);
+    assert!((s.quad()[1] - s.quad()[0]).hypot() > 399.0, "the typed width applies");
+    (s, id)
+}
+
+/// A preset or a reference point that the app sets while a number is typed stays after Escape, and after an Undo that
+/// ends the typing. The cancel takes back only the typed number. The Undo then takes back what the app set.
+#[trial]
+fn a_cancel_keeps_a_preset_or_a_reference_point_set_during_the_typing() {
+    let edits: [fn() -> TransformEdit<Warp>; 3] = [
+        || TransformEdit::Preset(TransformPreset::Rotate90Clockwise),
+        || TransformEdit::Preset(TransformPreset::FlipHorizontal),
+        || TransformEdit::Pivot(Anchor9::TopLeft),
+    ];
+    for edit in edits {
+        let case = format!("{:?}", edit());
+        let mut alone = session();
+        alone.apply(edit(), 0.0);
+        let start = BoxState::from_rect(FRAME);
+        assert_ne!(alone.state(), &start, "{case}: the edit changes the box");
+        for reason in [CancelReason::Escape, CancelReason::UndoDuringGesture] {
+            let (mut s, id) = typing_a_width();
+            s.apply(edit(), 0.2);
+            assert_eq!(s.applied_state(), alone.state(), "{case}, {reason:?}: the box without the typing has the edit");
+            let before = (reason == CancelReason::Escape).then(|| Mixed::Same(row(start)));
+            s.apply(TransformEdit::Fields(Box::new(EditEvent::cancel(id, reason, before))), 0.3);
+            assert_eq!(s.state(), alone.state(), "{case}, {reason:?}: only the typed number is taken back");
+            s.settle(0.4, false);
+            assert!(s.undo(), "{case}, {reason:?}: the edit is a step of its own");
+            assert_eq!(s.state(), &start, "{case}, {reason:?}: Undo takes it back");
+            assert!(!s.can_undo(), "{case}, {reason:?}: the typing left no step");
+        }
+    }
+}
+
+/// A warp that the app sets while a number is typed ends the typing: the box under the warp stays as it is, a cancel of
+/// the typing takes nothing back, and Undo works.
+#[trial]
+fn a_warp_set_during_the_typing_ends_it() {
+    let (mut s, id) = typing_a_width();
+    let typed = *s.state();
+    s.apply(TransformEdit::Warp(Warp(false)), 0.2);
+    assert!(!s.dragging(), "the typing has ended");
+    s.apply(TransformEdit::Fields(Box::new(EditEvent::cancel(id, CancelReason::Removed, None))), 0.3);
+    assert_eq!((s.warp(), s.state()), (Some(&Warp(false)), &typed), "the warp and its box stay");
+    s.settle(0.4, false);
+    assert!(s.undo(), "the warp and the typed width are a step");
+    assert_eq!((s.warp(), s.state()), (None, &BoxState::from_rect(FRAME)));
 }
 
 // A new session has no result and commits as CloseUntouched; a moved box gives Apply with the
