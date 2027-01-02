@@ -259,14 +259,20 @@ fn unpack_within(bytes: &[u8], part_elements: usize) -> Result<Package, DocxErro
 fn finish_part(p: Part, files: &mut BTreeMap<String, Vec<u8>>, types: &mut Vec<(String, String)>, total: &mut u64) -> Result<(), DocxError> {
     match p.data {
         Some(Data::Binary(b64)) => {
-            let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
-                .decode(b64.trim_end_matches('='))
-                .map_err(|_| DocxError::Xml(format!("part {} has invalid base64 data", p.name)))?;
+            let bytes = from_base64(&b64).map_err(|_| DocxError::Xml(format!("part {} has invalid base64 data", p.name)))?;
             store(&p.name, &p.content_type, bytes, files, types, total)
         }
         // A part without data, or whose inline XML was already stored.
         _ => Ok(()),
     }
+}
+
+/// The bytes of base64 without white space. Word can leave bits set after the last byte; they
+/// carry no data, so they are no error.
+pub(crate) fn from_base64(b64: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    use base64::engine::general_purpose::{GeneralPurpose, NO_PAD};
+    const BASE64: GeneralPurpose = GeneralPurpose::new(&base64::alphabet::STANDARD, NO_PAD.with_decode_allow_trailing_bits(true));
+    BASE64.decode(b64.trim_end_matches('='))
 }
 
 /// Text (or CDATA) inside a part's `pkg:binaryData`: its base64 without whitespace, checked
