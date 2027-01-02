@@ -2179,7 +2179,7 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub const fn fine(mut self, factor: f64) -> Self`. The factor Alt (Option) applies to travel.
   - `pub const fn coarse(mut self, factor: f64) -> Self`. The factor Shift applies to travel.
   - `pub const fn modifiers(mut self, modifiers: DragModifiers) -> Self`. Selects pointer fine/coarse bindings without changing keyboard or wheel behavior.
-  - `pub const fn hold_pointer(mut self, on: bool) -> Self`. Holds the pointer while the drag runs: hidden, its motion endless so no window edge stops the drag, and back at the press point when it ends.
+  - `pub const fn hold_pointer(mut self, on: bool) -> Self`. Sets whether the component asks on each pass of the drag to hold the pointer, which has no effect in a browser.
   - `pub const fn holds_pointer(&self) -> bool`. Whether the drag holds the pointer while it runs.
   - `pub fn value(&self, start: f64, press: &PressState, rtl: bool) -> Option<f64>`. The value the press gives, `None` while it gives none: before a drag starts, and after a cancel. `start` is the value when the drag began.
   - `pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments) -> Option<f64>`. [`ValueDrag::value`] where a fine or coarse modifier pressed or released mid-drag scales only the travel made after it: travel made before keeps the value it gave, so the value does not jump.
@@ -5325,7 +5325,7 @@ The theme styles' `right_to_left`, colors and font coverage transfer function.
   - `pub fn panels_hidden(&self) -> bool`. Whether the panels are hidden while the tools and bars stay (Shift+Tab in normal mode).
   - `pub fn chrome_hidden(&self) -> bool`. Whether the user hid the editor's chrome with Tab in standard screen mode: the shell's bars are gone and the body's docks and floating panels hide with them, while the body and the document tabs stay.
   - `pub fn dock_flipped(&self) -> bool`. Whether Shift+Tab flipped the docked panels in body-only mode: they show without the bars while the Tab reveal is off, and the end dock hides under it ([`dock_visible`]).
-  - `pub fn dock_visible(&self, edge: super::PaneEdge) -> bool`. Whether the dock at `edge` shows: in normal mode and during the Tab reveal unless the panels are hidden or the editor's chrome is, and the `Start` and `End` docks also while that edge's reveal is on, in body-only mode or while the panels are hidden.
+  - `pub fn dock_visible(&self, edge: super::PaneEdge) -> bool`. Whether the dock at `edge` shows, which depends on the body mode, the Tab and edge reveals, a dock flip with Shift+Tab, and whether the panels or the editor's chrome are hidden.
   - `pub fn floating_visible(&self) -> bool`. Whether floating frames show: in normal mode; in body-only mode only during the Tab reveal; never while the panels are hidden, the editor's chrome is or Shift+Tab flipped the dock in body-only mode.
   - `pub fn with_reveals_key(mut self, id: egui::Id) -> Self`. The same skeleton with its revealed rects registered under `id`, which stays the same across passes.
   - `pub fn reveal_rect(&self, ctx: &egui::Context, edge: RevealEdge, rect: Rect)`. Registers `rect`, a revealed panel the body drew on this pass, as part of the revealed `edge`: the edge reveal lasts while the pointer is over it, as it does over a revealed slot.
@@ -6078,7 +6078,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId>`. The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or another window that stays on top), else the focused one, else the one focused last, else the smallest.
   - `pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId>`. The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]).
   - `pub fn viewports_under(&self, viewport: ViewportId, at: Pos2) -> Vec<ViewportId>`. The shown windows under the point `at` of `viewport`'s window, the topmost first, as [`Self::viewports_at`] lists them.
-  - `pub fn covered_at(&self, viewport: ViewportId, at: Pos2) -> bool`. Whether the point `at` of `viewport`'s window does not show on the desktop: another window of the app lies in front of it there, or the window is minimized or hidden. `false` while the window reports no place on the desktop (Wayland).
+  - `pub fn covered_at(&self, viewport: ViewportId, at: Pos2) -> bool`. Whether the window reports a place on the desktop, which it does not on Wayland and the web, and is not the topmost window of the app that takes the pointer at its point `at`.
   - `pub fn frame(&self) -> Frame`. Who draws the running viewport's frame, and the caption buttons it shows.
   - `pub fn lights_room(&self) -> Option<Rect>`. The room the macOS traffic lights take over the running viewport's content: `leading` wide at the end they sit at, twice their centre's distance from the top high. `None` for any other frame and in full screen, where the lights are not over the content.
   - `pub fn desktop(&self) -> Option<Desktop>`. The desktop the app's windows open on, as the installed frame decision detected it; `None` when the app installed no decision (an embedded shell, a trial).

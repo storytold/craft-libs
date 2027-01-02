@@ -189,18 +189,45 @@ mod above {
         impl Corner { pub fn by_glob() {} }
     }
 }
+mod from_root {
+    impl crate::Corner { pub fn by_root_path() {} }
+}
+mod through_module {
+    use super::base as types;
+    impl types::Corner { pub fn by_module_alias() {} }
+}
+mod marked {
+    #[doc(hidden)]
+    use super::base::Corner;
+    impl Corner { pub fn by_marked_import() {} }
+}
 mod own {
     use super::base::*;
     struct Corner;
     impl Corner { pub fn of_another_type() {} }
     impl Edge { pub fn beside_it() {} }
 }
-mod circle {
-    use super::turn::*;
-    impl Nowhere { pub fn of_no_known_type() {} }
+mod past_private {
+    use super::own::*;
+    use super::base::*;
+    impl Corner { pub fn past_a_private_type() {} }
 }
-mod turn {
-    pub use super::circle::*;
+pub mod twin {
+    /// A twin.
+    pub struct Corner;
+    impl Corner { pub fn of_the_twin() {} }
+}
+pub mod unseen {
+    shape!(/// Made by a macro call.
+        Made);
+    impl Made { pub fn of_a_macro_call() {} }
+    pub mod file {
+        include!("rows.rs");
+        impl Row { pub fn of_an_included_file() {} }
+    }
+}
+mod nothing_public {
+    impl Nowhere { fn not_public() {} }
 }
 pub use base::{Corner, Edge, Probe, Side};
 "#;
@@ -212,8 +239,7 @@ fn a_type_is_listed_with_its_impls_of_other_modules_unless_it_is_marked_hidden()
     let output = contract_api(&workspace.package(), &["--print"]);
     assert!(output.status.success(), "contract-api --print: {}", String::from_utf8_lossy(&output.stderr));
     let text = String::from_utf8(output.stdout).expect("the page is UTF-8");
-    let (_, section) = text.split_once("## `craft_behavior`\n\n").expect("the crate has a section");
-    let (entries, _) = section.split_once("\n\n").expect("the section ends");
+    let entries: Vec<&str> = text.lines().filter(|line| line.starts_with("- `craft_behavior::") || line.starts_with("  - ")).collect();
     let expected = [
         "- `craft_behavior::Corner`: `pub struct Corner`. The hidden corner.",
         "  - `pub fn show()`. Shows a hidden corner.",
@@ -221,17 +247,29 @@ fn a_type_is_listed_with_its_impls_of_other_modules_unless_it_is_marked_hidden()
         "  - `pub fn by_another_name()`.",
         "  - `pub fn by_path()`.",
         "  - `pub fn by_glob()`.",
+        "  - `pub fn by_root_path()`.",
+        "  - `pub fn by_module_alias()`.",
+        "  - `pub fn by_marked_import()`.",
+        "  - `pub fn past_a_private_type()`.",
         "- `craft_behavior::Edge`: `pub struct Edge`. An edge.",
         "  - `pub fn beside_it()`.",
+        "- `craft_behavior::twin::Corner`: `pub struct Corner`. A twin.",
+        "  - `pub fn of_the_twin()`.",
     ];
-    assert_eq!(entries.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(entries, expected);
 }
 
 #[trial]
 fn a_source_that_cannot_be_used_is_named_and_no_page_is_written() {
     let root = "crates/behavior/src/lib.rs";
     let module = "crates/behavior/src/more.rs";
-    let cases: [(&str, &str, Option<&[u8]>, &str); 4] = [
+    // Two modules that import each other do not keep the search for the type going.
+    let circle = b"pub mod turn { pub use super::*; }\nuse turn::*;\nimpl Gone { pub fn two() {} }\n";
+    let imported = b"use other_crate::Gone;\nregister!(Gone);\nimpl Gone { pub fn two() {} }\n";
+    let cases: [(&str, &str, Option<&[u8]>, &str); 7] = [
+        ("a method of an imported type that is not found", module, Some(imported), "the type Gone"),
+        ("a method of a type that is not found", module, Some(b"impl Gone { pub fn two() {} }"), "the type Gone"),
+        ("a method of a type that is not found in a circle of imports", module, Some(circle), "the type Gone"),
         ("a module that does not parse", module, Some(b"pub fn two( {}"), "more.rs"),
         ("a module that is not UTF-8", module, Some(b"// \xff\n"), "more.rs"),
         ("a module without a source", module, None, "craft_behavior::more"),

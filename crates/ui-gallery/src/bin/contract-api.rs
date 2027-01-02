@@ -5,7 +5,7 @@
 //! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file; with `--print` it writes the page to the
 //! standard output and leaves the file alone. The `contract_api` trials of craft-ui-gallery compare the items of the
 //! file with the items of the printed page. When a source is missing or cannot be read or parsed, the program names it,
-//! writes no page and fails.
+//! writes no page and fails. It does the same for an impl with public members whose type it does not find.
 //!
 //! The sources are those of the workspace whose package `CARGO_MANIFEST_DIR` names while the program runs, as Cargo and
 //! nextest set it. Without that variable they are those of the workspace that the program was built in.
@@ -14,7 +14,8 @@
 //! listed under the path it is public at. Items are listed under their `craft_ui::…` path: the craft-ui facade
 //! re-exports each module of the crates it is built from under the same name, so `craft_ui::runtime` is
 //! `craft_ui_contract::runtime`. Setters that `#[derive(Props)]` writes and impls written by other derives have no
-//! source to parse; the item's own docs and `Props` list them.
+//! source to parse; the item's own docs and `Props` list them. Types that a macro call or an included file declares,
+//! such as `craft_ui::layout_components::Stack`, have none either, so neither they nor their methods are listed.
 
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +55,8 @@ struct Def {
     signature: String,
     doc: String,
     public: bool,
+    /// Declared without a visibility, so only its module and the modules below it see it.
+    private: bool,
     /// `#[doc(hidden)]`: kept so a re-export of it resolves, never listed.
     hidden: bool,
     members: Vec<Member>,
@@ -81,6 +84,10 @@ struct Module {
     reexports: Vec<Reexport>,
     /// The `use` declarations that are not `pub`: followed to find the type of an impl, never listed.
     imports: Vec<Reexport>,
+    /// The names in the macro calls of the module, which may declare types that the parser does not see.
+    called: BTreeSet<String>,
+    /// The module includes another file, which may declare any type.
+    includes: bool,
     children: Vec<String>,
 }
 
@@ -97,7 +104,8 @@ struct Tree {
     impls: Vec<Impl>,
     /// Exported macros, by crate root.
     macros: Vec<(String, Def)>,
-    /// A message for each source that is missing or that cannot be read or parsed.
+    /// A message for each source that is missing or that cannot be read or parsed, and for each impl with public members
+    /// whose type is not found.
     unread: Vec<String>,
 }
 
@@ -204,12 +212,15 @@ fn drop_rustdoc_links(summary: &str) -> String {
 /// Whether the item is marked `#[doc(hidden)]`, also beside other entries of the list, or `#[cfg(test)]`. The text of a
 /// doc comment or of an alias does not count.
 fn is_hidden(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        let Meta::List(list) = &attr.meta else { return false };
-        let names_hidden = |token: proc_macro2::TokenTree| matches!(token, proc_macro2::TokenTree::Ident(word) if word == "hidden");
-        (list.path.is_ident("doc") && list.tokens.clone().into_iter().any(names_hidden))
-            || (list.path.is_ident("cfg") && list.tokens.to_string() == "test")
-    })
+    let names_hidden = |token: proc_macro2::TokenTree| matches!(token, proc_macro2::TokenTree::Ident(word) if word == "hidden");
+    let marked =
+        |attr: &Attribute| matches!(&attr.meta, Meta::List(list) if list.path.is_ident("doc") && list.tokens.clone().into_iter().any(names_hidden));
+    attrs.iter().any(marked) || is_test_only(attrs)
+}
+
+/// Whether the item is marked `#[cfg(test)]`.
+fn is_test_only(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| matches!(&attr.meta, Meta::List(list) if list.path.is_ident("cfg") && list.tokens.to_string() == "test"))
 }
 
 fn is_public(vis: &Visibility) -> bool {
@@ -340,7 +351,8 @@ fn def_of(item: &Item) -> Option<Def> {
         _ => return None,
     };
     let hidden = is_hidden(attrs_of(item));
-    Some(Def { name, signature, doc, public: is_public(vis) && !hidden, hidden, members, is_type })
+    let private = matches!(vis, Visibility::Inherited);
+    Some(Def { name, signature, doc, public: is_public(vis) && !hidden, private, hidden, members, is_type })
 }
 
 /// The flag types a `bitflags!` invocation declares: `pub struct Name: Bits { .. }` with its first doc line.
@@ -377,6 +389,7 @@ fn bitflags_defs(tokens: &proc_macro2::TokenStream) -> Vec<Def> {
                         signature: format!("pub struct {name}{bits} (flag set)"),
                         doc: std::mem::take(&mut doc),
                         public,
+                        private: !public,
                         hidden: false,
                         members: Vec::new(),
                         is_type: true,
@@ -389,6 +402,19 @@ fn bitflags_defs(tokens: &proc_macro2::TokenStream) -> Vec<Def> {
         previous = Some(token);
     }
     defs
+}
+
+/// Adds each name in `tokens` to `names`, also those inside brackets.
+fn names_in(tokens: proc_macro2::TokenStream, names: &mut BTreeSet<String>) {
+    for token in tokens {
+        match token {
+            proc_macro2::TokenTree::Ident(name) => {
+                names.insert(name.to_string());
+            }
+            proc_macro2::TokenTree::Group(group) => names_in(group.stream(), names),
+            _ => {}
+        }
+    }
 }
 
 fn attrs_of(item: &Item) -> &[Attribute] {
@@ -513,7 +539,16 @@ impl Walker<'_> {
     /// Walks the items of a module. Of the two folders, the first holds the sources of its modules, and the `path`
     /// attributes of its modules are relative to the second.
     fn items(&mut self, items: &[Item], module: &str, (dir, beside): (&Path, &Path), reachable: bool, doc: String) {
-        let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), imports: Vec::new(), children: Vec::new() };
+        let mut entry = Module {
+            doc,
+            reachable,
+            defs: Vec::new(),
+            reexports: Vec::new(),
+            imports: Vec::new(),
+            called: BTreeSet::new(),
+            includes: false,
+            children: Vec::new(),
+        };
         let mut pending: Vec<PendingModule> = Vec::new();
         for item in items {
             if is_hidden(attrs_of(item))
@@ -533,7 +568,7 @@ impl Walker<'_> {
                     let explicit = declared_path(&declared.attrs).map(|path| beside.join(path));
                     pending.push((name, explicit, reachable && public, inline.map(|content| (doc_summary(&declared.attrs), content))));
                 }
-                Item::Use(import) => Self::uses(import, &mut entry, is_hidden(&import.attrs)),
+                Item::Use(import) => Self::uses(import, &mut entry),
                 Item::Impl(imp) if imp.trait_.is_none() => {
                     if let syn::Type::Path(path) = &*imp.self_ty {
                         let members = imp
@@ -565,6 +600,7 @@ impl Walker<'_> {
                             signature: format!("macro_rules! {name}"),
                             doc: doc_summary(&mac.attrs),
                             public: true,
+                            private: false,
                             hidden: false,
                             members: Vec::new(),
                             is_type: false,
@@ -572,6 +608,8 @@ impl Walker<'_> {
                         self.tree.macros.push((root, def));
                     }
                 }
+                Item::Macro(mac) if mac.mac.path.is_ident("include") => entry.includes = true,
+                Item::Macro(mac) if !mac.mac.path.is_ident("macro_rules") => names_in(mac.mac.tokens.clone(), &mut entry.called),
                 other => {
                     if let Some(def) = def_of(other) {
                         entry.defs.push(def);
@@ -604,11 +642,12 @@ impl Walker<'_> {
         }
     }
 
-    fn uses(import: &ItemUse, entry: &mut Module, hidden: bool) {
+    fn uses(import: &ItemUse, entry: &mut Module) {
         let public = is_public(&import.vis);
-        if hidden && !public {
+        if !public && is_test_only(&import.attrs) {
             return;
         }
+        let hidden = is_hidden(&import.attrs);
         let private = matches!(import.vis, Visibility::Inherited);
         let uses = if public { &mut entry.reexports } else { &mut entry.imports };
         let mut found = Vec::new();
@@ -635,50 +674,69 @@ impl Tree {
         }
     }
 
-    /// Gives each type the members of its impls, which any module of the crate may hold.
+    /// Gives each type the members of its impls, which any module of the crate may hold. Adds a message for each impl with
+    /// public members whose type is not found, unless a macro call or an included file may declare it.
     fn attach_impls(&mut self) {
         let impls = std::mem::take(&mut self.impls);
-        for imp in impls {
-            let Some((module, name)) = self.type_of(&imp) else { continue };
-            if let Some(def) = self.modules.get_mut(&module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == name)) {
+        for imp in impls.into_iter().filter(|imp| !imp.members.is_empty()) {
+            let place = self.type_of(&imp, false);
+            let def = place.and_then(|(module, name)| self.modules.get_mut(&module)?.defs.iter_mut().find(|def| def.is_type && def.name == name));
+            if let Some(def) = def {
                 def.members.extend(imp.members);
+            } else if self.type_of(&imp, true).is_none() {
+                self.unread.push(format!("the type {} of an impl in {} is not found", imp.type_path.join("::"), imp.module));
             }
         }
     }
 
-    /// The module that declares the type of `imp`, and the type's name there.
-    fn type_of(&self, imp: &Impl) -> Option<(String, String)> {
+    /// The module that declares the type of `imp`, and the type's name there. With `unseen`, also a module that may
+    /// declare it in a macro call or an included file.
+    fn type_of(&self, imp: &Impl, unseen: bool) -> Option<(String, String)> {
+        let here = imp.module.as_str();
         let (name, parents) = imp.type_path.split_last()?;
-        let mut seen = BTreeSet::new();
-        if parents.is_empty() {
-            return self.type_home(&imp.module, &imp.module, name, &mut seen);
-        }
-        let parent = absolute(parents, &imp.module, &|path| self.modules.contains_key(path))?;
-        self.type_home(&imp.module, &parent.join("::"), name, &mut seen)
+        let module = match parents.split_first() {
+            None => here.to_owned(),
+            Some((first, below)) => {
+                let known = |path: &str| self.modules.contains_key(path);
+                let written = absolute(parents, here, &known).map(|path| path.join("::")).filter(|path| known(path));
+                // The path may also start with the name under which the module imports another module.
+                written.or_else(|| {
+                    let (parent, original) = self.home(here, here, first, unseen, &mut BTreeSet::new())?;
+                    Some(below.iter().fold(format!("{parent}::{original}"), |path, segment| format!("{path}::{segment}")))
+                })?
+            }
+        };
+        self.home(here, &module, name, unseen, &mut BTreeSet::new())
     }
 
-    /// The module that declares the type that code in the module `here` finds as `name` in `module`, and the type's name
-    /// there. `seen` holds the modules and names already tried, which ends a circle of `use` declarations.
-    fn type_home(&self, here: &str, module: &str, name: &str, seen: &mut BTreeSet<(String, String)>) -> Option<(String, String)> {
+    /// The module that declares the type or module that code in the module `here` finds as `name` in `module`, and the
+    /// name it has there. With `unseen`, a macro call that has the name, or an included file, counts as its declaration.
+    /// `seen` holds the modules and names already tried, which ends a circle of `use` declarations.
+    fn home(&self, here: &str, module: &str, name: &str, unseen: bool, seen: &mut BTreeSet<(String, String)>) -> Option<(String, String)> {
         let entry = self.modules.get(module)?;
         let place = (module.to_owned(), name.to_owned());
         if !seen.insert(place.clone()) {
             return None;
         }
-        if entry.defs.iter().any(|def| def.is_type && def.name == name) {
+        let inside = here.strip_prefix(module).is_some_and(|below| below.is_empty() || below.starts_with("::"));
+        let declared = entry.defs.iter().any(|def| def.is_type && def.name == name && (inside || !def.private));
+        if declared || self.modules.contains_key(&format!("{module}::{name}")) {
             return Some(place);
         }
-        let inside = here.strip_prefix(module).is_some_and(|below| below.is_empty() || below.starts_with("::"));
         let uses = || entry.reexports.iter().chain(&entry.imports).filter(move |import| inside || !import.private);
         // A name that is imported by itself goes before the same name of a glob.
-        for import in uses().filter(|import| !import.glob && import.alias == name) {
+        let named: Vec<&Reexport> = uses().filter(|import| !import.glob && import.alias == name).collect();
+        for import in &named {
             if let Some((original, parent)) = import.target.as_ref().and_then(|target| target.split_last())
-                && let Some(found) = self.type_home(here, &parent.join("::"), original, seen)
+                && let Some(found) = self.home(here, &parent.join("::"), original, unseen, seen)
             {
                 return Some(found);
             }
         }
-        uses().filter(|import| import.glob).find_map(|import| self.type_home(here, &import.target.as_ref()?.join("::"), name, seen))
+        if unseen && named.is_empty() && (entry.includes || entry.called.contains(name)) {
+            return Some(place);
+        }
+        uses().filter(|import| import.glob).find_map(|import| self.home(here, &import.target.as_ref()?.join("::"), name, unseen, seen))
     }
 
     fn def(&self, module: &str, name: &str, depth: usize) -> Option<(String, &Def)> {
@@ -834,7 +892,8 @@ fn write_module(tree: &Tree, path: &str, out: &mut String) {
     }
 }
 
-/// The text of the page from the sources below `root`, or a message for each source that could not be used.
+/// The text of the page from the sources below `root`, or a message for each source that could not be used or, when each
+/// one could, for each impl with public members whose type is not found.
 fn listing(root: &Path) -> Result<String, Vec<String>> {
     let mut tree = Tree::default();
     for (name, file) in CRATES {
@@ -852,6 +911,9 @@ fn listing(root: &Path) -> Result<String, Vec<String>> {
     }
     tree.resolve_targets();
     tree.attach_impls();
+    if !tree.unread.is_empty() {
+        return Err(tree.unread);
+    }
     let mut out = String::new();
     out.push_str(
         "# Contract API\n\nGenerated by `cl cargo run -p craft-ui-gallery --bin contract-api`; do not edit. Every public item of\n\
