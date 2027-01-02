@@ -588,6 +588,150 @@ fn discarding_unusable_mail_merge_drops_recipient_part_and_keeps_template() {
 }
 
 #[test]
+fn recipient_data_stored_twice_refuses_the_save() {
+    let input = fixture(WORD, CT, W);
+    let payload = input["word/recipientData.xml"].clone();
+    let other = String::from_utf8(payload.clone()).unwrap().replace("ZXhjbHVkZWQ=", "b3RoZXIta2V5").into_bytes();
+    assert_ne!(payload, other);
+    // A stand-in of the same length, which the ZIP writer accepts, and the name it is given.
+    for (stand_in, name, refused) in [
+        ("xword/recipientData.xml", "/word/recipientData.xml", true),
+        ("word/recipientDatX.xml", "word/recipientData.xml", true),
+        ("xword/recipientMore.xml", "/word/recipientMore.xml", false),
+    ] {
+        let mut parts = input.clone();
+        parts.insert(stand_in.into(), other.clone());
+        if !refused {
+            parts.insert("word/recipientMore.xml".into(), payload.clone());
+        }
+        let mut bytes = zip(&parts);
+        let headers: Vec<usize> = bytes.windows(stand_in.len()).enumerate().filter(|(_, w)| *w == stand_in.as_bytes()).map(|(at, _)| at).collect();
+        assert_eq!(headers.len(), 2, "one local and one central header");
+        for at in headers {
+            bytes[at..at + name.len()].copy_from_slice(name.as_bytes());
+        }
+        let doc = craft_docx::read(&bytes).unwrap();
+        if refused {
+            assert!(matches!(craft_docx::write(&doc), Err(craft_docx::DocxError::MailMerge(_))), "{name}");
+            let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true, ..Default::default() };
+            let saved = unzip(&craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap());
+            assert!(!saved.keys().any(|part| part.contains("recipientData")), "{name}");
+        } else {
+            let saved = unzip(&craft_docx::write(&doc).expect("another part stored twice does not matter"));
+            assert_eq!(saved["word/recipientData.xml"], payload);
+        }
+    }
+}
+
+#[test]
+fn recipient_data_stored_twice_in_a_flat_file_refuses_the_save() {
+    let input = fixture(WORD, CT, W);
+    let part = |name: &str, bytes: &[u8]| {
+        format!(r#"<pkg:part pkg:name="{name}"><pkg:xmlData>{}</pkg:xmlData></pkg:part>"#, std::str::from_utf8(bytes).unwrap())
+    };
+    let parts: String = input.iter().map(|(name, bytes)| part(&format!("/{name}"), bytes)).collect();
+    let payload = &input["word/recipientData.xml"];
+    for (again, refused) in
+        [("/word/recipientData.xml", true), ("word/recipientData.xml", true), ("word\\recipientData.xml", true), ("/word/document.xml", false)]
+    {
+        let second = part(again, payload);
+        let flat = format!(r#"<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">{parts}{second}</pkg:package>"#);
+        let doc = craft_docx::read(flat.as_bytes()).unwrap();
+        let saved = craft_docx::write(&doc);
+        if refused {
+            assert!(matches!(saved, Err(craft_docx::DocxError::MailMerge(_))), "{again}");
+        } else {
+            assert!(unzip(&saved.unwrap()).contains_key("word/recipientData.xml"), "{again}");
+        }
+    }
+}
+
+#[test]
+fn damaged_utf16_in_the_merge_refuses_the_save() {
+    let mut with_recipients = fixture(WORD, CT, W);
+    change(&mut with_recipients, "word/settings.xml", "</w:settings>", r#"<w:docVars><w:docVar w:name="n" w:val="other"/></w:docVars></w:settings>"#);
+    // The query holds a U+FFFD of its own, which is no damage.
+    change(&mut with_recipients, "word/settings.xml", "FROM Letters", "FROM Letters\u{FFFD}");
+    let settings = String::from_utf8(with_recipients["word/settings.xml"].clone()).unwrap();
+    // Half a surrogate pair in the query, in an attribute's prefix, and in a setting beside the merge.
+    for (damaged, refused) in [("SELECT", true), (r#"w:val="SELECT"#, true), ("other", false)] {
+        let at = settings[..settings.find(damaged).unwrap()].encode_utf16().count();
+        let mut units: Vec<u16> = settings.encode_utf16().collect();
+        units[at] = 0xD800;
+        let bytes = std::iter::once(0xFEFF).chain(units).flat_map(u16::to_le_bytes).collect();
+        let mut input = with_recipients.clone();
+        input.insert("word/settings.xml".into(), bytes);
+        let doc = craft_docx::read(&zip(&input)).unwrap();
+        if refused {
+            assert!(matches!(craft_docx::write(&doc), Err(craft_docx::DocxError::MailMerge(_))), "{damaged}");
+            let options = craft_docx::WriteOptions { discard_unusable_mail_merge: true, ..Default::default() };
+            let saved = unzip(&craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap());
+            assert!(!String::from_utf8_lossy(&saved["word/settings.xml"]).contains("mailMerge"));
+        } else {
+            let saved = unzip(&craft_docx::write(&doc).unwrap());
+            assert!(String::from_utf8_lossy(&saved["word/settings.xml"]).contains("SELECT Name FROM Letters\u{FFFD}"));
+            assert_eq!(saved["word/recipientData.xml"], input["word/recipientData.xml"]);
+        }
+    }
+}
+
+#[test]
+fn utf16_damage_in_a_settings_instruction_keeps_the_intact_merge() {
+    for (tag, pi_before_tag) in [("<w:mailMerge>", true), ("</w:mailMerge>", false)] {
+        let mut input = fixture(WORD, CT, W);
+        let pi = "<?note ?SURROGATE><!-- ?>";
+        let replacement = if pi_before_tag { format!("{pi}{tag}") } else { format!("{tag}{pi}") };
+        change(&mut input, "word/settings.xml", tag, &replacement);
+        let settings = std::str::from_utf8(&input["word/settings.xml"]).unwrap();
+        let (before, after) = settings.split_once("SURROGATE").unwrap();
+        // Without the surrogate the instruction would end early and a comment would stay open.
+        let bytes =
+            std::iter::once(0xFEFF).chain(before.encode_utf16()).chain([0xD800]).chain(after.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        input.insert("word/settings.xml".into(), bytes);
+        let doc = craft_docx::read(&zip(&input)).unwrap();
+        let saved = unzip(&craft_docx::write(&doc).expect("damage outside the merge must allow saving"));
+        assert!(String::from_utf8_lossy(&saved["word/settings.xml"]).contains("SELECT Name FROM Letters"));
+        assert_eq!(saved["word/recipientData.xml"], input["word/recipientData.xml"]);
+    }
+}
+
+#[test]
+fn utf16_settings_keep_recipients_and_the_other_settings_through_two_saves() {
+    const KEPT: &str = r#"<w:docVars><w:docVar w:name="Grüße" w:val="宛名 😀"/></w:docVars>"#;
+    let utf16 = |text: &str, bom: bool, unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        bom.then_some(0xFEFF).into_iter().chain(text.encode_utf16()).flat_map(unit).collect()
+    };
+    let encodings: [(bool, fn(u16) -> [u8; 2]); 3] = [(true, u16::to_le_bytes), (true, u16::to_be_bytes), (false, u16::to_le_bytes)];
+    let mut input = fixture(WORD, CT, W);
+    change(&mut input, "word/settings.xml", "</w:settings>", &format!("{KEPT}</w:settings>"));
+    let settings = String::from_utf8(input["word/settings.xml"].clone()).unwrap();
+    for declaration in ["", r#"<?xml version="1.0" encoding="UTF-16" standalone="yes"?>"#] {
+        let text = format!("{declaration}{settings}");
+        for (bom, unit) in encodings {
+            input.insert("word/settings.xml".into(), utf16(&text, bom, unit));
+            let mut doc = craft_docx::read(&zip(&input)).unwrap();
+            for _ in 0..2 {
+                doc = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+                let bytes = craft_docx::write(&doc).expect("the encoding of the settings part does not stop a save");
+                let output = unzip(&bytes);
+                assert_eq!(output["word/recipientData.xml"], input["word/recipientData.xml"]);
+                let saved = std::str::from_utf8(&output["word/settings.xml"]).unwrap();
+                assert!(!saved.contains("UTF-16"), "the part is UTF-8 now: {saved}");
+                assert!(saved.contains(KEPT) && saved.contains("SELECT Name FROM Letters"), "{saved}");
+                assert_eq!(elements(saved.as_bytes(), b"w:recipientData").len(), 1);
+                doc = craft_docx::read(&bytes).unwrap();
+            }
+        }
+    }
+    // Strict settings are still told apart from Transitional ones.
+    let strict =
+        settings.replace(W, "http://purl.oclc.org/ooxml/wordprocessingml/main").replace(R, "http://purl.oclc.org/ooxml/officeDocument/relationships");
+    input.insert("word/settings.xml".into(), utf16(&strict, true, u16::to_le_bytes));
+    let error = craft_docx::write(&craft_docx::read(&zip(&input)).unwrap()).unwrap_err();
+    assert!(error.to_string().contains("Strict mail merge recipient settings"), "{error}");
+}
+
+#[test]
 fn package_directory_targets_are_not_recipient_parts() {
     let mut input = fixture(CANONICAL, CT, W);
     change(&mut input, "word/_rels/settings.xml.rels", "Target=\"recipientData.xml\"", "Target=\"recipientData.xml/.\"");

@@ -45,6 +45,36 @@ fn stored_name(name: &str) -> String {
     name.replace('\\', "/").trim_start_matches('/').to_string()
 }
 
+/// Which parts several entries of a package stand for. Entries that are left out (damaged, over a
+/// limit) count too: what the package holds for the part is then another entry's bytes.
+#[derive(Default)]
+struct Collisions {
+    /// Every stored name noted.
+    names: HashSet<String>,
+    /// The lookup key ([`normalize`]) of every name noted.
+    keys: HashSet<String>,
+    /// Stored names that several entries have: no spelling tells these apart.
+    repeated: HashSet<String>,
+    /// Keys of parts with entries whose stored names differ in case.
+    spelled: HashSet<String>,
+}
+
+impl Collisions {
+    /// Counts one entry, by its name in the archive.
+    fn note(&mut self, entry: &str) {
+        let name = stored_name(entry);
+        if self.names.contains(&name) {
+            self.repeated.insert(name);
+            return;
+        }
+        let key = normalize(&name);
+        self.names.insert(name);
+        if !self.keys.insert(key.clone()) {
+            self.spelled.insert(key);
+        }
+    }
+}
+
 /// The inflated parts of a package, within [`Limits`]. Shared, so a part the caller keeps as it
 /// is (a picture, an embedded object) is handed over rather than copied.
 #[derive(Clone, Debug, Default)]
@@ -55,6 +85,8 @@ pub struct Package {
     lower: HashMap<String, String>,
     /// Names of the entries the archive could not produce, in archive order.
     skipped: Vec<String>,
+    /// Stored names that several entries have.
+    repeated: HashSet<String>,
     ambiguous_targets: HashSet<String>,
     colliding_targets: HashSet<String>,
 }
@@ -76,6 +108,12 @@ impl Package {
         let mut skipped = Vec::new();
         let (mut total, mut work) = (0u64, 0u64);
         let entries = entries(&mut zip)?;
+        let mut collisions = Collisions::default();
+        for (_, entry) in entries.iter().filter(|(_, entry)| !entry.ends_with('/')) {
+            collisions.note(entry);
+        }
+        // `zip` keeps one entry of an exactly repeated name, so `entries` lists it once.
+        collisions.repeated.extend(zip.repeated_virtual_names().iter().map(|name| stored_name(name)));
         for (i, (index, entry)) in entries.iter().enumerate() {
             if skip && work >= limits.max_work {
                 log::warn!("opc: decompression budget spent; skipping the remaining {} entries", entries.len().saturating_sub(i));
@@ -120,30 +158,34 @@ impl Package {
                 }
             }
         }
-        Ok(Package::new(files, skipped))
+        Ok(Package::new(files, skipped, collisions))
     }
 
     /// A package from parts already in memory (a Flat OPC file, a converted document), by part
     /// name.
     pub fn from_parts(files: BTreeMap<String, Vec<u8>>) -> Package {
-        Package::new(files.into_iter().map(|(name, bytes)| (stored_name(&name), Arc::new(bytes))).collect(), Vec::new())
+        let mut collisions = Collisions::default();
+        for name in files.keys() {
+            collisions.note(name);
+        }
+        Package::new(files.into_iter().map(|(name, bytes)| (stored_name(&name), Arc::new(bytes))).collect(), Vec::new(), collisions)
     }
 
-    fn new(mut files: BTreeMap<String, Arc<Vec<u8>>>, skipped: Vec<String>) -> Package {
+    fn new(mut files: BTreeMap<String, Arc<Vec<u8>>>, skipped: Vec<String>, collisions: Collisions) -> Package {
+        let Collisions { repeated, spelled: colliding_targets, .. } = collisions;
+        let mut ambiguous_targets = HashSet::new();
         let mut lower: HashMap<String, String> = HashMap::new();
-        let mut colliding_targets = HashSet::new();
+        let mut respelled = false;
         for name in files.keys() {
             match lower.entry(name.to_ascii_lowercase()) {
-                Entry::Occupied(entry) => {
-                    colliding_targets.insert(entry.key().clone());
-                }
+                Entry::Occupied(_) => respelled = true,
                 Entry::Vacant(v) => {
                     v.insert(name.clone());
                 }
             }
         }
-        if colliding_targets.is_empty() {
-            return Package { files, lower, skipped, ambiguous_targets: HashSet::new(), colliding_targets };
+        if !respelled {
+            return Package { files, lower, skipped, repeated, ambiguous_targets, colliding_targets };
         }
         // Entries whose names differ only in case are one part, so every spelling of the name
         // reaches the same stored entry. The spelling kept is the one a relationship names, so
@@ -156,7 +198,6 @@ impl Package {
             });
         }
         let mut named_keys = HashSet::new();
-        let mut ambiguous_targets = HashSet::new();
         for name in files.keys().rev().filter(|n| named.contains(n.as_str())) {
             let key = name.to_ascii_lowercase();
             if !named_keys.insert(key.clone()) {
@@ -168,7 +209,14 @@ impl Package {
         files.retain(|name, _| lower.get(&name.to_ascii_lowercase()) == Some(name));
         let dropped = before.saturating_sub(files.len());
         log::warn!("opc: {dropped} zip entries are other spellings of parts already read; they are left out");
-        Package { files, lower, skipped, ambiguous_targets, colliding_targets }
+        Package { files, lower, skipped, repeated, ambiguous_targets, colliding_targets }
+    }
+
+    /// Records that the source of a package made with [`Package::from_parts`] had several parts
+    /// named `name`, of which the package holds one. [`Package::has_ambiguous_spelling`] then
+    /// reports the part.
+    pub fn note_repeated(&mut self, name: &str) {
+        self.repeated.insert(stored_name(name));
     }
 
     /// The entries of the archive that could not be read and were left out, by name.
@@ -191,12 +239,15 @@ impl Package {
         self.lower.get(&normalize(name)).map(String::as_str)
     }
 
-    /// Whether the target names multiple stored case spellings, or cannot choose between
-    /// colliding entries by an exact spelling.
+    /// Whether it is unknown which entry a target means: relationships name several case spellings
+    /// of the part, the target's own spelling is not the stored one of several, or several
+    /// entries have the stored name. A leading `/` is ignored and `\` is read as `/`, in the
+    /// target and in the names of the entries. An entry that was left out counts as well.
     pub fn has_ambiguous_spelling(&self, name: &str) -> bool {
         let key = normalize(name);
-        self.ambiguous_targets.contains(&key)
-            || (self.colliding_targets.contains(&key) && self.lower.get(&key).is_some_and(|stored| stored != name.trim_start_matches('/')))
+        let spelled = stored_name(name);
+        let stored = self.lower.get(&key).unwrap_or(&spelled);
+        self.ambiguous_targets.contains(&key) || self.repeated.contains(stored) || (self.colliding_targets.contains(&key) && *stored != spelled)
     }
 
     /// Part bytes by name (leading `/` ignored; case-insensitive).

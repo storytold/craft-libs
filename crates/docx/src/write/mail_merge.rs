@@ -71,6 +71,10 @@ pub(super) fn write(doc: &Document, out: &mut PartRels, embeds: &mut super::embe
     if settings.children("w:mailMerge").count() != 1 {
         return Err(DocxError::MailMerge("multiple mailMerge elements".into()));
     }
+    // Damaged UTF-16 in the merge would be written back as other text.
+    if settings.els().position(|element| element.name == "w:mailMerge").is_some_and(|index| !xml::utf16_child_intact(orig, index)) {
+        return Err(DocxError::MailMerge("damaged UTF-16 text in mailMerge".into()));
+    }
     let rels = doc
         .passthrough
         .get(MAIL_MERGE_RELS)
@@ -181,7 +185,9 @@ const TRANSITIONAL: &str = "http://schemas.openxmlformats.org/officeDocument/200
 const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
 fn settings_is_strict(settings: &[u8]) -> Result<bool, DocxError> {
-    let mut reader = quick_xml::NsReader::from_reader(settings);
+    // The retained settings are the file's own bytes, which may be UTF-16.
+    let text = craft_xml::to_utf8(settings);
+    let mut reader = quick_xml::NsReader::from_reader(text.as_ref());
     loop {
         let (namespace, event) = reader.read_resolved_event().map_err(|e| DocxError::MailMerge(format!("unreadable settings: {e}")))?;
         match event {

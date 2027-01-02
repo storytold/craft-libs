@@ -6,12 +6,17 @@
 //! So when a file brought settings the model doesn't hold ([`has_unowned`]; the reader keeps its
 //! bytes under `SETTINGS_ORIG`), the writer merges instead ([`merge`]): the original root start
 //! tag (namespace declarations, `mc:Ignorable`) and every child the model doesn't own are kept
-//! byte for byte; owned children come from the generated part (or go, when the model turned
+//! as the file spells them; owned children come from the generated part (or go, when the model turned
 //! them off); owned children the original lacks are inserted at their CT_Settings position; in
 //! `w:compat` only the switches the model writes and the `compatibilityMode` setting come from the
 //! generated part, and a block left empty goes. Kept children that refer to a
 //! relationship are dropped unless owned: mail merge is regenerated with remapped external
-//! sources by `mail_merge`. Anything unexpected returns `None`, and the generated part is written as before.
+//! sources by `mail_merge`. The bytes of a UTF-8 original's kept markup are unchanged. A UTF-16
+//! original is decoded first: the merged part is UTF-8 with the same markup, and its XML
+//! declaration says UTF-8. Anything unexpected returns `None`, and the generated part is written
+//! as before.
+
+use std::borrow::Cow;
 
 /// Children of `w:settings` the model writes (`super::settings_xml`).
 const OWNED: &[&str] = &[
@@ -355,10 +360,26 @@ fn merge_compat(orig: &str, generated: &str) -> Option<String> {
     Some(if kids.is_empty() { String::new() } else { out })
 }
 
+/// A settings part as UTF-8 text. UTF-16 is transcoded, and its XML declaration, which names the
+/// old encoding, gives way to the one the writer uses. `None` for text that is damaged in
+/// either encoding.
+fn settings_text(part: &[u8]) -> Option<Cow<'_, str>> {
+    if !crate::xml::utf16_intact(part) {
+        return None;
+    }
+    let Cow::Owned(text) = craft_xml::to_utf8(part) else { return std::str::from_utf8(part).ok().map(Cow::Borrowed) };
+    let text = String::from_utf8(text).ok()?;
+    let declared = text.strip_prefix("<?xml").filter(|rest| rest.starts_with(|c: char| c.is_ascii_whitespace()));
+    let Some(declared) = declared else { return Some(Cow::Owned(text)) };
+    let (_, body) = declared.split_once("?>")?;
+    Some(Cow::Owned(format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>{body}")))
+}
+
 /// Does `original` (a settings part) hold anything the model doesn't write? Then the reader keeps
 /// it for [`merge`]. False for parts WordCraft wrote itself, and for anything it can't scan.
 pub fn has_unowned(original: &[u8]) -> bool {
-    let Some(xml) = std::str::from_utf8(original).ok() else { return false };
+    let Some(text) = settings_text(original) else { return false };
+    let xml = text.as_ref();
     let Some((_, _, kids)) = children(xml, "w:settings") else { return false };
     if kids.iter().any(|child| child.name == "w:mailMerge") {
         let Some(parsed) = crate::xml::parse(original).ok() else { return false };
@@ -380,7 +401,8 @@ pub fn has_unowned(original: &[u8]) -> bool {
 
 /// The merged settings part, or `None` to fall back to `generated`.
 pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
-    let orig = std::str::from_utf8(original).ok()?;
+    let text = settings_text(original)?;
+    let orig = text.as_ref();
     let gen_s = std::str::from_utf8(generated).ok()?;
     let (o_open, o_close, mut o_kids) = children(orig, "w:settings")?;
     let (_, _, g_kids) = children(gen_s, "w:settings")?;
@@ -509,6 +531,30 @@ mod tests {
         assert!(merge(&[0xff, 0xfe], GEN.as_bytes()).is_none());
         // Missing declarations for a prefix the generated part uses: fall back.
         assert!(merge(br#"<w:settings xmlns:x="x"><w:rsids/></w:settings>"#, GEN.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn utf16_originals_merge_like_utf8_ones() {
+        let root = r#"<w:settings xmlns:w="w" xmlns:m="m" xmlns:r="r"><w:zoom w:percent="50"/>"#;
+        let kept = r#"<w:docVars><w:docVar w:name="Grüße" w:val="宛名 😀"/></w:docVars>"#;
+        let body = format!("{root}{kept}</w:settings>");
+        let utf16 = |text: &str| -> Vec<u8> { "\u{FEFF}".encode_utf16().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect() };
+        for (declared, expected) in [
+            ("", ""),
+            ("<?xml version='1.0' encoding='UTF-16'?>\n", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"),
+            // Another processing instruction is no declaration.
+            ("<?xml-note encoding='UTF-16'?>", "<?xml-note encoding='UTF-16'?>"),
+        ] {
+            let original = utf16(&format!("{declared}{body}"));
+            assert!(has_unowned(&original), "{declared}");
+            let merged = String::from_utf8(merge(&original, GEN.as_bytes()).unwrap()).unwrap();
+            assert!(merged.starts_with(&format!("{expected}<w:settings ")) && merged.contains(kept), "{merged}");
+            assert_eq!(merged.into_bytes(), merge(format!("{expected}{body}").as_bytes(), GEN.as_bytes()).unwrap());
+            let mut damaged = original;
+            damaged.push(0);
+            assert!(!has_unowned(&damaged) && merge(&damaged, GEN.as_bytes()).is_none(), "half a character at the end");
+        }
+        assert!(!has_unowned(&utf16(&format!("{root}</w:settings>"))), "the model writes all of these itself");
     }
 
     #[test]
