@@ -1,7 +1,10 @@
-use super::builder::{Builder, ImageLoader, parse_sheet};
+use super::builder::{Builder, ImageLoader, block_kind, note_mark, parse_sheet, stays_open};
 use super::lexer::{Lexer, Tok};
 use super::math_ruby::{read_math, read_ruby};
 use super::{Document, Flow, Inline, model};
+
+/// Tokens read at most for the end of a note's mark (Word writes about a dozen).
+const NOTE_MARK_TOKENS: usize = 64;
 
 /// Parse HTML text into the flow model.
 pub fn parse(s: &str) -> Flow {
@@ -64,6 +67,42 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                         parse_sheet(s.get(from..to).unwrap_or(""), &mut b.sheet);
                     }
                     continue;
+                }
+                if name == "a"
+                    && !self_close
+                    && let Some((id, endnote)) = note_mark(&attrs)
+                {
+                    // The element holds the note's number as Word showed it; the note numbers
+                    // itself. A mark that never ends, or not before its paragraph or an element
+                    // around it does, is read as the link it also is: skipping to an end further
+                    // on would drop text.
+                    let from = lx.pos();
+                    let mut ended = false;
+                    // The elements started inside the mark that have not ended.
+                    let mut open: Vec<String> = Vec::new();
+                    for _ in 0..NOTE_MARK_TOKENS {
+                        match lx.next() {
+                            Some(Tok::End(n)) if n == "a" => {
+                                ended = true;
+                                break;
+                            }
+                            Some(Tok::Start { name, .. }) if name == "a" || name == "hr" || block_kind(&name).is_some() => break,
+                            // What the builder would leave open: `<span/>` is, `<br>` and `<b/>` are not.
+                            Some(Tok::Start { name, self_close, .. }) if stays_open(&name, self_close) => open.push(name),
+                            // An end tag ends an element of the mark, or else one from before it.
+                            Some(Tok::End(n)) => match open.iter().rposition(|o| *o == n) {
+                                Some(k) => open.truncate(k),
+                                None => break,
+                            },
+                            None => break,
+                            _ => {}
+                        }
+                    }
+                    if ended {
+                        b.note_mark(id, endnote);
+                        continue;
+                    }
+                    lx.set_pos(from);
                 }
                 b.start(&name, &attrs, self_close);
             }
