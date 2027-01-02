@@ -1,5 +1,6 @@
 //! The contract API page (`docs/contract-api.md`) has an entry for each item that its generator lists, and no other.
-//! The trials compare the public paths of the items. They do not compare signatures, members or summaries.
+//! The trial of the committed page compares the public paths of the items. It does not compare signatures, members or
+//! summaries.
 
 use craft_testkit::temp::TempDir;
 use craft_ui::testing::trial;
@@ -146,6 +147,84 @@ fn only_the_run_without_an_argument_writes_the_page() {
     assert!(written.status.success(), "contract-api: {}", String::from_utf8_lossy(&written.stderr));
     assert!(written.stdout.is_empty(), "nothing is printed");
     assert!(workspace.page() == printed.stdout, "the written page is the printed page");
+}
+
+/// The source of a crate root with a module for each way that an impl names a type of another module, and with the word
+/// "hidden" in comments, in an alias and in the marker that leaves an item out.
+const SPREAD: &[u8] = br#"
+mod base {
+    /// The hidden corner.
+    pub struct Corner;
+    impl Corner {
+        /// Shows a hidden corner.
+        pub fn show() {}
+        #[doc(hidden)]
+        pub fn left_out() {}
+        #[doc(hidden)]
+        pub const LEFT_OUT: u8 = 0;
+    }
+    /// An edge.
+    #[doc(alias = "hidden")]
+    pub struct Edge;
+    #[doc(alias = "side", hidden)]
+    pub struct Side;
+    #[cfg(test)]
+    pub struct Probe;
+}
+mod named {
+    use super::base::Corner;
+    impl Corner { pub fn by_name() {} }
+}
+mod renamed {
+    use super::base::Corner as Angle;
+    impl Angle { pub fn by_another_name() {} }
+}
+mod written {
+    impl super::base::Corner { pub fn by_path() {} }
+}
+mod above {
+    use super::base::Corner;
+    mod below {
+        use super::*;
+        impl Corner { pub fn by_glob() {} }
+    }
+}
+mod own {
+    use super::base::*;
+    struct Corner;
+    impl Corner { pub fn of_another_type() {} }
+    impl Edge { pub fn beside_it() {} }
+}
+mod circle {
+    use super::turn::*;
+    impl Nowhere { pub fn of_no_known_type() {} }
+}
+mod turn {
+    pub use super::circle::*;
+}
+pub use base::{Corner, Edge, Probe, Side};
+"#;
+
+#[trial]
+fn a_type_is_listed_with_its_impls_of_other_modules_unless_it_is_marked_hidden() {
+    let workspace = Workspace::new();
+    workspace.write("crates/behavior/src/lib.rs", SPREAD);
+    let output = contract_api(&workspace.package(), &["--print"]);
+    assert!(output.status.success(), "contract-api --print: {}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8(output.stdout).expect("the page is UTF-8");
+    let (_, section) = text.split_once("## `craft_behavior`\n\n").expect("the crate has a section");
+    let (entries, _) = section.split_once("\n\n").expect("the section ends");
+    let expected = [
+        "- `craft_behavior::Corner`: `pub struct Corner`. The hidden corner.",
+        "  - `pub fn show()`. Shows a hidden corner.",
+        "  - `pub fn by_name()`.",
+        "  - `pub fn by_another_name()`.",
+        "  - `pub fn by_path()`.",
+        "  - `pub fn by_glob()`.",
+        "- `craft_behavior::Edge`: `pub struct Edge`. An edge.",
+        "  - `pub fn beside_it()`.",
+    ];
+    assert_eq!(entries.lines().collect::<Vec<_>>(), expected);
 }
 
 #[trial]

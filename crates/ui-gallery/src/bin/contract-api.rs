@@ -17,7 +17,7 @@
 //! source to parse; the item's own docs and `Props` list them.
 
 use quote::ToTokens;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -69,6 +69,8 @@ struct Reexport {
     glob: bool,
     /// A `#[doc(hidden)]` re-export: followed to resolve names, never listed.
     hidden: bool,
+    /// A `use` without a visibility, which only its module and the modules below it see.
+    private: bool,
 }
 
 struct Module {
@@ -77,11 +79,14 @@ struct Module {
     reachable: bool,
     defs: Vec<Def>,
     reexports: Vec<Reexport>,
+    /// The `use` declarations that are not `pub`: followed to find the type of an impl, never listed.
+    imports: Vec<Reexport>,
     children: Vec<String>,
 }
 
 struct Impl {
-    type_name: String,
+    /// The path of the type as the impl writes it.
+    type_path: Vec<String>,
     module: String,
     members: Vec<Member>,
 }
@@ -196,10 +201,14 @@ fn drop_rustdoc_links(summary: &str) -> String {
     out
 }
 
+/// Whether the item is marked `#[doc(hidden)]`, also beside other entries of the list, or `#[cfg(test)]`. The text of a
+/// doc comment or of an alias does not count.
 fn is_hidden(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        let text = attr.to_token_stream().to_string();
-        (attr.path().is_ident("doc") && text.contains("hidden")) || (attr.path().is_ident("cfg") && text.replace(' ', "") == "#[cfg(test)]")
+        let Meta::List(list) = &attr.meta else { return false };
+        let names_hidden = |token: proc_macro2::TokenTree| matches!(token, proc_macro2::TokenTree::Ident(word) if word == "hidden");
+        (list.path.is_ident("doc") && list.tokens.clone().into_iter().any(names_hidden))
+            || (list.path.is_ident("cfg") && list.tokens.to_string() == "test")
     })
 }
 
@@ -504,7 +513,7 @@ impl Walker<'_> {
     /// Walks the items of a module. Of the two folders, the first holds the sources of its modules, and the `path`
     /// attributes of its modules are relative to the second.
     fn items(&mut self, items: &[Item], module: &str, (dir, beside): (&Path, &Path), reachable: bool, doc: String) {
-        let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), children: Vec::new() };
+        let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), imports: Vec::new(), children: Vec::new() };
         let mut pending: Vec<PendingModule> = Vec::new();
         for item in items {
             if is_hidden(attrs_of(item))
@@ -526,9 +535,7 @@ impl Walker<'_> {
                 }
                 Item::Use(import) => Self::uses(import, &mut entry, is_hidden(&import.attrs)),
                 Item::Impl(imp) if imp.trait_.is_none() => {
-                    if let syn::Type::Path(path) = &*imp.self_ty
-                        && let Some(last) = path.path.segments.last()
-                    {
+                    if let syn::Type::Path(path) = &*imp.self_ty {
                         let members = imp
                             .items
                             .iter()
@@ -536,14 +543,15 @@ impl Walker<'_> {
                                 ImplItem::Fn(function) if is_public(&function.vis) && !is_hidden(&function.attrs) => {
                                     Some(Member { signature: fn_line(&function.vis, &function.sig), doc: doc_summary(&function.attrs) })
                                 }
-                                ImplItem::Const(constant) if is_public(&constant.vis) => Some(Member {
+                                ImplItem::Const(constant) if is_public(&constant.vis) && !is_hidden(&constant.attrs) => Some(Member {
                                     signature: format!("pub const {}: {}", constant.ident, tidy(&constant.ty)),
                                     doc: doc_summary(&constant.attrs),
                                 }),
                                 _ => None,
                             })
                             .collect();
-                        self.tree.impls.push(Impl { type_name: last.ident.to_string(), module: module.to_owned(), members });
+                        let type_path = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+                        self.tree.impls.push(Impl { type_path, module: module.to_owned(), members });
                     }
                 }
                 Item::Macro(mac) if mac.mac.path.segments.last().is_some_and(|segment| segment.ident == "bitflags") => {
@@ -597,15 +605,18 @@ impl Walker<'_> {
     }
 
     fn uses(import: &ItemUse, entry: &mut Module, hidden: bool) {
-        if !is_public(&import.vis) {
+        let public = is_public(&import.vis);
+        if hidden && !public {
             return;
         }
+        let private = matches!(import.vis, Visibility::Inherited);
+        let uses = if public { &mut entry.reexports } else { &mut entry.imports };
         let mut found = Vec::new();
         collect_use(&import.tree, &mut Vec::new(), &mut found);
         for (path, alias, glob) in found {
             let written = path.join("::");
             // The target resolves once every module is parsed.
-            entry.reexports.push(Reexport { alias, target: Some(path), written, glob, hidden });
+            uses.push(Reexport { alias, target: Some(path), written, glob, hidden, private });
         }
     }
 }
@@ -616,7 +627,7 @@ impl Tree {
         for key in declared.clone() {
             let known = |path: &str| declared.iter().any(|module| module == path);
             if let Some(module) = self.modules.get_mut(&key) {
-                for export in &mut module.reexports {
+                for export in module.reexports.iter_mut().chain(&mut module.imports) {
                     let Some(path) = export.target.take() else { continue };
                     export.target = absolute(&path, &key, &known);
                 }
@@ -624,29 +635,50 @@ impl Tree {
         }
     }
 
+    /// Gives each type the members of its impls, which any module of the crate may hold.
     fn attach_impls(&mut self) {
         let impls = std::mem::take(&mut self.impls);
         for imp in impls {
-            let same =
-                self.modules.get_mut(&imp.module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == imp.type_name));
-            if let Some(def) = same {
+            let Some((module, name)) = self.type_of(&imp) else { continue };
+            if let Some(def) = self.modules.get_mut(&module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == name)) {
                 def.members.extend(imp.members);
-                continue;
-            }
-            // An impl written in a child module of the type's module.
-            let mut parent = imp.module.as_str();
-            let mut members = Some(imp.members);
-            while let Some((up, _)) = parent.rsplit_once("::") {
-                parent = up;
-                if let Some(def) =
-                    self.modules.get_mut(parent).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == imp.type_name))
-                    && let Some(members) = members.take()
-                {
-                    def.members.extend(members);
-                    break;
-                }
             }
         }
+    }
+
+    /// The module that declares the type of `imp`, and the type's name there.
+    fn type_of(&self, imp: &Impl) -> Option<(String, String)> {
+        let (name, parents) = imp.type_path.split_last()?;
+        let mut seen = BTreeSet::new();
+        if parents.is_empty() {
+            return self.type_home(&imp.module, &imp.module, name, &mut seen);
+        }
+        let parent = absolute(parents, &imp.module, &|path| self.modules.contains_key(path))?;
+        self.type_home(&imp.module, &parent.join("::"), name, &mut seen)
+    }
+
+    /// The module that declares the type that code in the module `here` finds as `name` in `module`, and the type's name
+    /// there. `seen` holds the modules and names already tried, which ends a circle of `use` declarations.
+    fn type_home(&self, here: &str, module: &str, name: &str, seen: &mut BTreeSet<(String, String)>) -> Option<(String, String)> {
+        let entry = self.modules.get(module)?;
+        let place = (module.to_owned(), name.to_owned());
+        if !seen.insert(place.clone()) {
+            return None;
+        }
+        if entry.defs.iter().any(|def| def.is_type && def.name == name) {
+            return Some(place);
+        }
+        let inside = here.strip_prefix(module).is_some_and(|below| below.is_empty() || below.starts_with("::"));
+        let uses = || entry.reexports.iter().chain(&entry.imports).filter(move |import| inside || !import.private);
+        // A name that is imported by itself goes before the same name of a glob.
+        for import in uses().filter(|import| !import.glob && import.alias == name) {
+            if let Some((original, parent)) = import.target.as_ref().and_then(|target| target.split_last())
+                && let Some(found) = self.type_home(here, &parent.join("::"), original, seen)
+            {
+                return Some(found);
+            }
+        }
+        uses().filter(|import| import.glob).find_map(|import| self.type_home(here, &import.target.as_ref()?.join("::"), name, seen))
     }
 
     fn def(&self, module: &str, name: &str, depth: usize) -> Option<(String, &Def)> {
