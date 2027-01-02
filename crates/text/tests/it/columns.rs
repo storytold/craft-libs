@@ -1,7 +1,9 @@
 //! The Columns dialog's preset thumbnails and page preview.
 
 use craft_text::ui::columns::{ColumnsApply, TextColumns, TextColumnsDialog};
+use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
@@ -29,6 +31,27 @@ fn a_preset_thumbnail_applies_its_preset_and_the_preview_is_larger() {
     assert!(preview.rect.width() > tile.rect.width(), "preview {:?} over tile {:?}", preview.rect, tile.rect);
     fixture.click(&tile).idle(4);
     assert_eq!(dialog.borrow().edited().count, Some(2));
+}
+
+/// Columns with their own widths are the same again when the number typed into Number is deleted in the same frame in
+/// which Tab leaves the field.
+#[trial]
+fn a_number_field_left_empty_keeps_the_columns() {
+    let widths = vec![(100.0, 36.0), (332.0, 0.0)];
+    let columns = TextColumns { count: Some(2), spacing: Some(36.0), widths: widths.clone(), equal_width: Some(false), ..TextColumns::default() };
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns).word(468.0)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    let number = fixture.by_role(Role::SPIN_BUTTON)[0];
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_eq!(dialog.borrow().edited().count, Some(3), "the typed number applies");
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!(dialog.borrow().edited().count, Some(2), "the number from before the typing is back");
+    assert_eq!(dialog.borrow().edited().widths, widths, "and so are the widths");
 }
 
 /// Tab reaches a preset thumbnail and draws a focus ring on it.
