@@ -31,12 +31,12 @@ use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, StepArrows};
 use egui::{Rect, Response, Ui, Vec2, pos2, vec2};
 
 craft_ui::words! {
@@ -355,7 +355,7 @@ impl ParagraphDialog {
         self
     }
 
-    /// Word's form: four alignments, and At least among the line spacings.
+    /// Word's form: four alignments, At least among the line spacings, and step arrows without wheel editing.
     #[must_use]
     pub fn word(mut self, word: bool) -> Self {
         self.word = word;
@@ -627,13 +627,19 @@ impl ParagraphDialog {
         }
         let units = scope.units;
         let shown_field = field.show(ui, |ui, _| {
-            let out = match count {
-                Count::Length(unit) => length_field(unit, caption.clone(), shown, f64::from(low)..=f64::from(high)).enabled(enabled).show(ui),
+            let number = match count {
+                Count::Length(unit) => length_field(unit, caption.clone(), shown, f64::from(low)..=f64::from(high)),
                 Count::Lines => {
                     // No range: a number typed here replaces the lines with points, whatever it is.
                     let codec = NumberCodec::new(units.reader(None), AT_DECIMALS);
-                    NumberField::new(caption.clone(), Bind::given(shown)).codec(codec).enabled(enabled).show(ui)
+                    NumberField::new(caption.clone(), Bind::given(shown)).codec(codec)
                 }
+            };
+            let number = number.enabled(enabled);
+            let out = if self.word {
+                with_env(ui, |set| set.wheel = Some(WheelScope::Scroll), |ui| number.step_arrows(StepArrows::Trailing).show(ui))
+            } else {
+                number.show(ui)
             };
             (out.edit.events, out.edit.unparsed)
         });
