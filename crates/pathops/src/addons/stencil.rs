@@ -160,6 +160,8 @@ struct Contour {
     hole: bool,
     /// Its area, without sign.
     area: f64,
+    /// Whether its inside is on the left of its edges.
+    inside_left: bool,
     /// Its box: (min x, min y, max x, max y).
     bounds: (f64, f64, f64, f64),
 }
@@ -193,11 +195,11 @@ fn contours(region: &PathData, width: f64) -> Result<Vec<Contour>, PathOpsError>
         if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
             return Err(PathOpsError::NonFinite);
         }
-        let area = polygon_area(&points).abs();
+        let area = polygon_area(&points);
         let bounds = points.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, p| {
             (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y))
         });
-        out.push(Contour { points, hole: false, area, bounds });
+        out.push(Contour { points, hole: false, area: area.abs(), inside_left: area > 0.0, bounds });
     }
     // An outline too small to see is dropped, so its inside counts as art (or, for a speck of art,
     // as the area around it).
@@ -312,8 +314,17 @@ struct View {
     bands: Vec<Vec<u32>>,
     /// Each contour's lowest and highest rotated y.
     ranges: Vec<(f64, f64)>,
+    /// The corners where art ends in the lines' direction, from the lowest rotated y up.
+    tips: Vec<Tip>,
     /// The segments lines may still look at; past it, every line is missing.
     budget: Cell<usize>,
+}
+
+/// A rotated corner of the art that none of the art beside it reaches past, along the lines.
+struct Tip {
+    at: Point,
+    /// Whether the art ends there towards higher x, rather than towards lower x.
+    ends_up: bool,
 }
 
 /// Where a line crosses the art: the edges in order (even-odd pairs are the art), and the area
@@ -329,6 +340,7 @@ impl View {
         let rotate = |p: Point| Point::new(p.x * cos + p.y * sin, -p.x * sin + p.y * cos);
         let mut segments = vec![];
         let mut ranges = vec![];
+        let mut tips = vec![];
         let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
         for (k, c) in contours.iter().enumerate() {
             let pts: Vec<Point> = c.points.iter().map(|p| rotate(*p)).collect();
@@ -339,7 +351,21 @@ impl View {
             for i in 0..pts.len() {
                 segments.push((pts[i], pts[(i + 1) % pts.len()], k));
             }
+            // The art is inside an outline, but outside one that bounds an island.
+            let side = if c.inside_left == c.hole { -1.0 } else { 1.0 };
+            for i in 0..pts.len() {
+                let (before, at, after) = (pts[i], pts[(i + 1) % pts.len()], pts[(i + 2) % pts.len()]);
+                if (at - before).cross(after - at) * side <= 0.0 {
+                    continue;
+                }
+                if before.x <= at.x && after.x <= at.x {
+                    tips.push(Tip { at, ends_up: true });
+                } else if before.x >= at.x && after.x >= at.x {
+                    tips.push(Tip { at, ends_up: false });
+                }
+            }
         }
+        tips.sort_by(|p, q| p.at.y.total_cmp(&q.at.y));
         let span = (y1 - y0).max(width);
         let step = (width / 2.0).max(span / MAX_LINES);
         let count = (span / step).ceil() as usize + 1;
@@ -356,7 +382,7 @@ impl View {
                 list.push(i as u32);
             }
         }
-        Ok(View { angle, segments, y0, step, bands, ranges, budget: Cell::new(budget) })
+        Ok(View { angle, segments, y0, step, bands, ranges, tips, budget: Cell::new(budget) })
     }
 
     /// Whether lines looked at more segments than the budget allows.
@@ -614,25 +640,25 @@ impl<'a> Picker<'a> {
 
     /// The bridge of crossing `c`, if a strip of the width fits there: along lines across its
     /// width, the art is crossed once between the same two areas, and the strip ends outside the
-    /// art on each of them.
+    /// art on each of them and short of art that lies between them.
     fn fit(&self, c: &Crossing) -> Option<Bridge> {
         let view = &self.views[c.view];
         let half = self.width / 2.0;
+        // The crossing between the same two areas that overlaps this one, the nearest if several do.
+        let across = |line: &Line| {
+            let pairs = line.xs.as_chunks::<2>().0.iter().enumerate();
+            pairs
+                .filter(|(j, p)| (line.areas[*j], line.areas[j + 1]) == c.areas && p[1] > c.from - self.width && p[0] < c.to + self.width)
+                .min_by(|(_, p), (_, q)| (p[0] - c.from).abs().total_cmp(&(q[0] - c.from).abs()))
+                .map(|(j, _)| j)
+        };
         let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut room_before, mut room_after) = (f64::NEG_INFINITY, f64::INFINITY);
         for k in 0..CHECKS {
             let y = c.y - half + self.width * k as f64 / (CHECKS - 1) as f64;
             let line = view.line(y, self.contours)?;
             let last = line.areas.len() - 1;
-            // The crossing between the same two areas that overlaps this one, the nearest if several do.
-            let (j, _) = line
-                .xs
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .enumerate()
-                .filter(|(j, p)| (line.areas[*j], line.areas[j + 1]) == c.areas && p[1] > c.from - self.width && p[0] < c.to + self.width)
-                .min_by(|(_, p), (_, q)| (p[0] - c.from).abs().total_cmp(&(q[0] - c.from).abs()))?;
+            let j = across(&line)?;
             start = start.min(line.xs[2 * j]);
             end = end.max(line.xs[2 * j + 1]);
             if j > 0 {
@@ -642,11 +668,26 @@ impl<'a> Picker<'a> {
                 room_after = room_after.min(line.xs[2 * j + 2]);
             }
         }
+        let reach = self.width.min(1.0);
+        // Art between two of those lines, beside the crossing, ends in a tip towards it.
+        let first = view.tips.partition_point(|tip| tip.at.y <= c.y - half);
+        for tip in view.tips[first..].iter().take_while(|tip| tip.at.y < c.y + half) {
+            let x = tip.at.x;
+            if x <= start - reach || x >= end + reach {
+                continue;
+            }
+            let line = view.line(tip.at.y, self.contours)?;
+            let Some(j) = across(&line) else { continue };
+            if tip.ends_up && x < line.xs[2 * j] {
+                room_before = room_before.max(x);
+            } else if !tip.ends_up && x > line.xs[2 * j + 1] {
+                room_after = room_after.min(x);
+            }
+        }
         if room_before >= start || room_after <= end {
             return None;
         }
         // The strip reaches a little past the art at each end, so no sliver of it is left.
-        let reach = self.width.min(1.0);
         let s0 = (start - reach).max((room_before + start) / 2.0);
         let s1 = (end + reach).min((room_after + end) / 2.0);
         let strip = [(s0, c.y - half), (s1, c.y - half), (s1, c.y + half), (s0, c.y + half)].map(|(x, y)| view.unrotate(x, y)).to_vec();

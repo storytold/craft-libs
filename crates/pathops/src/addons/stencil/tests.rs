@@ -55,6 +55,50 @@ fn the_bridge_is_as_wide_as_asked() {
     }
 }
 
+/// Art that lies between two of the lines a bridge's width is checked along, close to the bar it crosses, stays: the
+/// bridge ends short of it and still joins the island.
+#[test]
+fn a_bridge_keeps_art_between_its_check_lines() {
+    // A 4 pt bridge at x = 50 is checked along x = 48, 49, 50, 51 and 52, and ends up to 1 pt past the bar.
+    let specks = [(-0.8, -0.3), (20.3, 20.8), (79.2, 79.7), (100.3, 100.8)].map(|(y0, y1)| rect(50.2, y0, 50.8, y1));
+    let apart = PathData::new(letter_o().subpaths.into_iter().chain(specks).collect());
+    let both = run(&apart, spec(4.0, 2, BridgeDirection::Vertical));
+    assert_eq!((both.bridges, both.unbridged), (2, 0));
+    assert!(!inside(&both.path, 50.0, 10.0) && !inside(&both.path, 50.0, 90.0));
+    for y in [-0.7, 20.7, 79.3, 100.7] {
+        assert!(inside(&both.path, 50.5, y), "the speck at y = {y} is whole");
+    }
+
+    // A tongue of the thicker lower bar that ends just below the upper one.
+    let hole = [(20.0, 20.0), (80.0, 20.0), (80.0, 75.0), (50.8, 75.0), (50.8, 20.3), (50.2, 20.3), (50.2, 75.0), (20.0, 75.0)];
+    let hole = SubPath::polyline(&hole.map(|(x, y)| Point::new(x, y)), true);
+    let tongue = run(&PathData::new(vec![rect(0.0, 0.0, 100.0, 100.0), hole]), spec(4.0, 1, BridgeDirection::Vertical));
+    assert_eq!((tongue.bridges, tongue.unbridged), (1, 0));
+    assert!(!inside(&tongue.path, 50.0, 10.0) && inside(&tongue.path, 50.5, 20.4));
+}
+
+/// Where the far side of a bar slants or has a notch, art can lie nearer than the strip across the bar would reach: no
+/// strip fits there, and the bridge goes elsewhere.
+#[test]
+fn a_bridge_goes_elsewhere_when_art_lies_in_its_way() {
+    let outline = |corners: &[(f64, f64)]| SubPath::polyline(&corners.iter().map(|&(x, y)| Point::new(x, y)).collect::<Vec<_>>(), true);
+    let slanted = [
+        outline(&[(0.0, 0.0), (100.0, 50.0), (100.0, 150.0), (0.0, 100.0)]),
+        outline(&[(20.0, 30.0), (80.0, 60.0), (80.0, 115.0), (20.0, 85.0)]),
+        rect(50.2, 45.5, 50.8, 45.9),
+    ];
+    let notched = [
+        rect(0.0, 0.0, 100.0, 100.0),
+        outline(&[(20.0, 20.0), (50.1, 20.0), (50.1, 17.0), (50.9, 17.0), (50.9, 20.0), (80.0, 20.0), (80.0, 75.0), (20.0, 75.0)]),
+        rect(50.2, 18.5, 50.8, 19.5),
+    ];
+    for (shapes, y) in [(slanted, 45.7), (notched, 19.0)] {
+        let b = run(&PathData::new(shapes.to_vec()), spec(4.0, 1, BridgeDirection::Vertical));
+        assert_eq!((b.bridges, b.unbridged), (1, 0));
+        assert!(inside(&b.path, 50.5, y), "the speck at y = {y} stays");
+    }
+}
+
 #[test]
 fn horizontal_bridges_cross_the_sides() {
     let b = run(&letter_o(), spec(4.0, 1, BridgeDirection::Horizontal));

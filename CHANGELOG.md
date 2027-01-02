@@ -1518,6 +1518,11 @@ Each is off, or as before, unless the app sets it.
   still counts a Cinepak image whose strips do not code every block of 4 by 4 pixels once.
 - `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
 
+### craft-pathops: a stencil bridge keeps art that lies beside the bar it crosses
+
+- `stencil_bridges` could cut away small art, or the end of a thin part, close to where a bridge starts or ends. A bridge
+  now ends short of such art, as it does for larger art, or is cut elsewhere when it does not fit there.
+
 ### craft-pathops: small shapes far from the origin are kept
 
 - Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
