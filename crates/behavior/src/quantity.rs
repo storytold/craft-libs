@@ -211,10 +211,14 @@ impl Reader {
     fn squeeze(&self, text: &str, either_decimal: bool) -> Result<Vec<char>, NotAValue> {
         let raw: Vec<char> = text.chars().collect();
         let mut chars = Vec::with_capacity(raw.len());
+        let mut preceding_mark = None;
         let mut at = 0;
         while let Some(&c) = raw.get(at) {
             if !c.is_whitespace() {
                 chars.push(c);
+                if digit(c).is_none() {
+                    preceding_mark = Some(c);
+                }
                 at += 1;
                 continue;
             }
@@ -229,7 +233,6 @@ impl Reader {
                 if !group {
                     return Err(NotAValue);
                 }
-                let preceding_mark = chars.iter().rev().copied().find(|&c| digit(c).is_none());
                 if matches!(preceding_mark, Some(mark @ ('.' | ',')) if mark != self.decimal) {
                     return Err(NotAValue);
                 }

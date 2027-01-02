@@ -707,9 +707,16 @@ impl<W: TransformWarp> TransformSession<W> {
         None
     }
 
-    /// One event of the fields: a typed or scrubbed number, or a pick of the reference point.
+    /// Applies a typed or scrubbed number or a reference point pick from the fields.
+    /// A reference point pick uses the current box if its corners differ from the field row's corners.
     fn apply_fields(&mut self, event: EditEvent<TransformRow>, now: f64) {
-        if let Some(anchor) = self.picked_reference(&event) {
+        if let EditEvent::Set { after, .. } = &event
+            && let Some(anchor) = self.picked_reference(&event)
+        {
+            if after.state.quad != self.draft.state.quad {
+                self.apply_kept(KeptEdit::Pivot(anchor));
+                return;
+            }
             self.keep(KeptEdit::Pivot(anchor));
         }
         self.gesture(event, now, false, |draft, row| {
@@ -722,14 +729,17 @@ impl<W: TransformWarp> TransformSession<W> {
         });
     }
 
-    /// Returns the anchor picked by a Set that leaves the corners in place and changes the reference anchor.
+    /// Returns the anchor picked by a Set that keeps the corners of its starting row and changes its reference anchor.
+    /// The current row supplies the starting row when the event has a mixed value.
     /// While a warp is open, the fields cannot pick a reference anchor.
     fn picked_reference(&self, event: &EditEvent<TransformRow>) -> Option<Anchor9> {
         if self.draft.warp.is_none()
-            && let EditEvent::Set { after, .. } = event
-            && after.state.quad == self.draft.state.quad
+            && let EditEvent::Set { before, after, .. } = event
         {
-            return after.reference().filter(|&anchor| Some(anchor) != self.row().reference());
+            let start = before.same().copied().unwrap_or_else(|| self.row());
+            if after.state.quad == start.state.quad {
+                return after.reference().filter(|&anchor| Some(anchor) != start.reference());
+            }
         }
         None
     }

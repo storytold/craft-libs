@@ -214,6 +214,35 @@ fn a_point_picked_in_the_fields_during_the_typing_stays() {
     assert_eq!(s.state().pivot, start_point);
 }
 
+/// A reference point picked in the fields follows the box changed by a preset in the same pass and stays after Escape cancels typing.
+#[trial]
+fn a_point_picked_in_the_fields_keeps_a_box_the_app_changed_in_the_same_pass() {
+    let anchor = Anchor9::TopLeft;
+    let preset = TransformPreset::Rotate90Clockwise;
+    let pick_after_preset = |s: &mut TransformSession<Warp>| {
+        let typed = *s.state();
+        let picked = row(BoxState::new(typed.quad, typed.point_at(anchor)));
+        let event = EditEvent::set(Mixed::Same(row(typed)), picked, Arc::from(""), None);
+        s.apply(TransformEdit::Preset(preset), 0.2);
+        let rotated = *s.state();
+        s.apply(TransformEdit::Fields(Box::new(event)), 0.2);
+        assert!(s.quad().into_iter().zip(rotated.quad).all(|(actual, expected)| near(actual, expected)));
+        assert!(near(s.state().pivot, rotated.point_at(anchor)));
+    };
+
+    let (mut s, id) = typing_a_width();
+    pick_after_preset(&mut s);
+    let start = BoxState::from_rect(FRAME);
+    let cancel = EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row(start))));
+    s.apply(TransformEdit::Fields(Box::new(cancel)), 0.3);
+    let (_, _, angle) = preset.scale_and_turn();
+    let rotated = start.turned_about_pivot(angle);
+    assert!(s.quad().into_iter().zip(rotated.quad).all(|(actual, expected)| near(actual, expected)));
+    assert!(near(s.state().pivot, rotated.point_at(anchor)));
+
+    pick_after_preset(&mut session());
+}
+
 /// A warp that the app sets while a number is typed ends the typing: the box under the warp stays as it is, a cancel of
 /// the typing takes nothing back, and Undo works.
 #[trial]
