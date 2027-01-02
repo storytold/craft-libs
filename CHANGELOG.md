@@ -8908,6 +8908,11 @@ Breaking (migrate as shown):
 - The `mjpeg` feature turns on `craft-media`, so the crate builds with `mjpeg` as its only feature. It failed to compile
   before, because `TrackDecoder` takes `craft_media::CodecParams`.
 
+### craft-jpeg: `to_rgba8` allocates the size of the picture
+
+- It allocated three times that for RGB and four times for CMYK, and kept it as long as the caller held the picture. The
+  pixels are the same.
+
 ### craft-image-codecs, craft-jpeg: JPEG decoding and TIFF encoding report memory they cannot get
 
 - `decode` of a JPEG, `decode_jpeg_inks`, `validate_jpeg_rgba8`, `convert_samples`, `Image::from_u16`, `from_f16`,
