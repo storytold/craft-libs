@@ -156,6 +156,47 @@ pub fn check_entry_count_seekable<R: Read + Seek>(reader: &mut R, max_entries: u
     Ok(())
 }
 
+/// An archive of one entry, `name`, that is marked as deflated, declares no bytes and has no compressed data,
+/// not even an empty DEFLATE stream. `crc` is the checksum it declares; that of no bytes is 0. For the tests of
+/// this crate and, through the `test-support` feature, of the readers that use `zip` themselves.
+///
+/// # Panics
+///
+/// When `name` is longer than the 65,535 bytes that a ZIP header can declare.
+#[cfg(any(test, feature = "test-support"))]
+pub fn deflated_entry_without_data_sample(name: &str, crc: u32) -> Vec<u8> {
+    assert!(name.len() <= usize::from(u16::MAX), "a ZIP entry name has at most 65,535 bytes, not {}", name.len());
+    let name_len = u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes();
+    // Version 20, no flags, method 8 (deflated), 1980-01-01 00:00; then the checksum and two sizes of 0.
+    let shared = |f: &mut Vec<u8>| {
+        f.extend_from_slice(&[20, 0, 0, 0, 8, 0, 0, 0, 0x21, 0]);
+        f.extend_from_slice(&crc.to_le_bytes());
+        f.extend_from_slice(&[0; 8]);
+        f.extend_from_slice(&name_len);
+    };
+    // Local file header (APPNOTE.TXT §4.3.7).
+    let mut f = b"PK\x03\x04".to_vec();
+    shared(&mut f);
+    f.extend_from_slice(&[0; 2]); // extra length
+    f.extend_from_slice(name.as_bytes());
+    let cd_at = f.len();
+    // Its central header (§4.3.12).
+    f.extend_from_slice(CENTRAL_HEADER);
+    f.extend_from_slice(&[20, 0]); // version made by
+    shared(&mut f);
+    f.extend_from_slice(&[0; 16]); // extra, comment, disk, attributes, local header offset
+    f.extend_from_slice(name.as_bytes());
+    let cd_len = f.len() - cd_at;
+    // End of central directory record (§4.3.16).
+    f.extend_from_slice(EOCD);
+    f.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]); // disks, entries
+    for number in [cd_len, cd_at] {
+        f.extend_from_slice(&u32::try_from(number).unwrap_or(u32::MAX).to_le_bytes());
+    }
+    f.extend_from_slice(&[0; 2]); // comment length
+    f
+}
+
 /// A package of one empty stored file, `a`, whose central directory lists it `entries` times (at
 /// most as many as fit in 64 MiB) under a ZIP64 end record that declares them all: `zip`
 /// parses and keeps every one of them before its caller can count them. Regression input for the

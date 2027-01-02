@@ -463,7 +463,8 @@ pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
 /// Rule id of a polygon's area measured from the origin.
 pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
 /// Rule id of a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records, and of a Rust
-/// source of the copy that has no entry there.
+/// source of the copy that has no entry there. A folder directly in `vendor` with a `Cargo.toml` and no `SOURCE.json` has
+/// this id too; a folder deeper in `vendor` is not checked for it.
 pub const STALE_HASH: &str = "vendor/stale-hash";
 /// Rule id of a patched file of a vendored copy that the copy's `README.craft.md` does not name.
 pub const UNLISTED_PATCH: &str = "vendor/unlisted-patch";
@@ -641,8 +642,8 @@ fn usage() -> ExitCode {
 }
 
 /// Checks every `.rs` file under `<root>/crates`, except those in `fixtures` folders, and returns the findings with
-/// paths relative to `root`. It also reads the Cargo manifests, `.github/workflows/freebsd.yml` and the copies in
-/// `<root>/vendor` that have a `SOURCE.json`.
+/// paths relative to `root`. It also reads the Cargo manifests, `.github/workflows/freebsd.yml` and the folders directly
+/// in `<root>/vendor` that have a `SOURCE.json`, or a `Cargo.toml` without one.
 /// A Rust file that does not parse is a `parse` finding.
 pub fn check_tests(root: &Path) -> Result<Report, Error> {
     let Sources { texts, targets, mut report } = Sources::read(root)?;

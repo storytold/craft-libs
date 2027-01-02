@@ -29,7 +29,8 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"], opti
 serde = { workspace = true, optional = true }
 
 [features]
-# `zip64_entry_count_sample`, the regression input for a reader's own entry-count test.
+# `zip64_entry_count_sample`, the regression input for a reader's own entry-count test, and
+# `deflated_entry_without_data_sample`, the one for a reader that opens entries with `zip` itself.
 test-support = []
 # `craft_zip::lenient`: the raw-bytes reader for inspectors (from Craft Anything), without `zip`.
 lenient = ["dep:miniz_oxide"]

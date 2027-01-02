@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-figcraft-format, craft-deckcraft-format, craft-document-bundle, craft-update: an empty deflated ZIP entry without data is read
+
+- `SeekArchive::read`, `Package::read` and `read_preview_from` return an empty member that is marked as deflated and has no
+  compressed data at all. They refused it as damaged before. A portable Windows package with such a file is now unpacked.
+- New `craft_zip::entry::zip_file_has_no_data` tells a caller that opens entries of a `zip::ZipArchive` itself whether an
+  entry is of this kind. `craft_zip::deflated_entry_without_data_sample` (feature `test-support`) makes an archive of one.
+
+### craft-design-lint: `test-lint` reports a vendored package without a `SOURCE.json`
+
+- `vendor/stale-hash` now also reports a folder directly in `vendor` that has a `Cargo.toml` and no `SOURCE.json`. It passed
+  before, and so did every local change in it. A repository with such a copy adds the record, or keeps the finding in its
+  baseline. The names count as they are stored, so a `source.json` is not the record on any system. A record that cannot be
+  looked up is now an error of the run.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

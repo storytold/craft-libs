@@ -578,6 +578,9 @@ pub fn read_preview_from<R: Read + Seek>(reader: R, preview_entry: &str) -> Opti
     if entry.size() > PREVIEW_LIMIT {
         return None;
     }
+    if craft_zip::entry::zip_file_has_no_data(&entry) {
+        return Some(Vec::new());
+    }
     let mut preview = Vec::new();
     entry.take(PREVIEW_LIMIT.saturating_add(1)).read_to_end(&mut preview).ok()?;
     (u64::try_from(preview.len()).ok()? <= PREVIEW_LIMIT).then_some(preview)
@@ -704,6 +707,16 @@ mod tests {
     fn preview_from_a_reader_reads_a_bundle() {
         let bytes = write(br#"{}"#, 4, "Test 0.1", Some(b"png"), &[], &[], SPEC).unwrap();
         assert_eq!(read_preview_from(Cursor::new(&bytes), SPEC.preview_entry).as_deref(), Some(&b"png"[..]));
+    }
+
+    #[test]
+    fn a_deflated_preview_without_data_is_empty_in_both_readers() {
+        // The second checksum is not the one of no bytes.
+        for (crc, preview) in [(0, Some(Vec::new())), (1, None)] {
+            let bytes = craft_zip::deflated_entry_without_data_sample(SPEC.preview_entry, crc);
+            assert_eq!(read_preview(&bytes, SPEC.preview_entry), preview, "checksum {crc}");
+            assert_eq!(read_preview_from(Cursor::new(&bytes), SPEC.preview_entry), preview, "checksum {crc}");
+        }
     }
 
     #[test]
