@@ -29,13 +29,16 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::toast::Toast;
 
-use super::eyedropper::HOTSPOT;
 use super::{InfoColor, SampleSize, SampleSizeSelect};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
-use egui::{Pos2, Response, Ui, Vec2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+/// The sampler icon's working point in its 24-unit box: the centre of its target, where the colour is read. The built-in
+/// icon sets name the same point as the icon's tip; this is the fallback for a set that names none.
+const HOTSPOT: [f32; 2] = [12.0, 12.0];
 
 craft_ui::words! {
     /// The colour samplers' words, English by default.
@@ -82,7 +85,8 @@ pub enum ColorSamplerCommand {
     Clear,
 }
 
-/// The sample points of a document, in document pixels, at most [`MAX_SAMPLERS`], numbered by their order.
+/// The sample points of a document, in document pixels, at most [`MAX_SAMPLERS`], numbered by their order. Each point is
+/// the centre of the pixel it samples: the marks are drawn there and a press is measured from there, at every zoom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColorSamplers {
     points: Vec<[f64; 2]>,
@@ -164,28 +168,90 @@ impl ColorSamplers {
     }
 }
 
-/// The pixel under `pos`, if it is on a document of `size` pixels.
+/// The centre of the pixel under `pos`, if it is on a document of `size` pixels.
 fn pixel(pos: [f64; 2], size: [u32; 2]) -> Option<[f64; 2]> {
     let [x, y] = pos.map(f64::floor);
-    (x >= 0.0 && y >= 0.0 && x < f64::from(size[0]) && y < f64::from(size[1])).then_some([x, y])
+    (x >= 0.0 && y >= 0.0 && x < f64::from(size[0]) && y < f64::from(size[1])).then_some([x + 0.5, y + 0.5])
 }
 
 /// The style of the sampler marks.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorSamplerMarksStyle {
-    #[style(metrics)]
+    /// The marks take no room of their own.
+    #[style(metrics, closed = "the marks are painted over their canvas and take no room of their own")]
     metrics: Metrics,
-    /// The reticle and its number.
-    ink: StyleColor,
+    /// The reticle and its number. With [`displayed`](ColorSamplerMarks::displayed) the marks take their colours and
+    /// their sizes from the canvas's pixels, and none of these fields.
+    pub ink: StyleColor,
     /// The outline under the reticle and the number's shadow, so the marks read on any image.
-    halo: StyleColor,
-    /// The reticle's radius.
-    radius: f32,
-    /// How far the ticks reach past the circle.
-    tick: f32,
-    /// The number's offset from the reticle's centre, and its shadow's offset from the number.
-    shadow: f32,
+    pub halo: StyleColor,
+    /// The reticle's radius, and the number's offset from its centre.
+    pub radius: f32,
+    /// How long the ticks are.
+    pub tick: f32,
+    /// The room between the circle and its ticks. The marks painted in the displayed colour have pixels of their own,
+    /// which none of these sizes change.
+    pub tick_gap: f32,
+    /// The radius of a dot at the reticle's centre; none by default.
+    pub dot: f32,
+    /// The shadow's offset from the number.
+    pub shadow: f32,
+}
+
+/// The marker's reach, by this crate's design: the circle's pixels span this many device pixels off the centre pixel
+/// on both axes, a circle nine device pixels across. The marker keeps this device-pixel size at every zoom and at
+/// every interface scale (pixels per point).
+const MARKER_REACH: i32 = 4;
+
+/// The four ticks stand outside the circle: they run along the axes from this many device pixels off the
+/// centre pixel to [`MARKER_TICK_TO`], three pixels each.
+const MARKER_TICK_FROM: i32 = 5;
+const MARKER_TICK_TO: i32 = 7;
+
+/// Where the number sits, by design: its top-left corner this many device pixels right and down of the centre
+/// pixel's top-left, clear of the circle and the ticks.
+const MARKER_NUMBER: [i32; 2] = [8, 5];
+
+/// How far below a whole device pixel a screen position may fall from rounding and still count as on that pixel.
+const PIXEL_EPSILON: f32 = 1e-3;
+
+/// The device pixel the screen position `at` falls on, as its top-left corner in device pixels: the marker is
+/// centred on the sampled pixel, whatever the interface scale.
+fn device_pixel(at: Pos2, pixels_per_point: f32) -> [f32; 2] {
+    [(at.x * pixels_per_point + PIXEL_EPSILON).floor(), (at.y * pixels_per_point + PIXEL_EPSILON).floor()]
+}
+
+/// The screen position of the device pixel at `pixel` (its top-left corner) moved by `offset` device pixels.
+fn device_pos(pixel: [f32; 2], offset: [i32; 2], pixels_per_point: f32) -> Pos2 {
+    pos2((pixel[0] + offset[0] as f32) / pixels_per_point, (pixel[1] + offset[1] as f32) / pixels_per_point)
+}
+
+/// The marker's pixels as offsets from the centre: the dot, the ring of the circle 9 px across, and the ticks. The
+/// ring is the one-pixel-thick outline whose pixels span −4 to +4: the axis ends and the pixels beside them, plus
+/// the diagonal band between, with the corners left out.
+fn marker_pixel_offsets() -> Vec<[i32; 2]> {
+    let mut out = vec![[0, 0]];
+    for dx in -MARKER_REACH..=MARKER_REACH {
+        for dy in -MARKER_REACH..=MARKER_REACH {
+            let (near, far) = (dx.abs().min(dy.abs()), dx.abs().max(dy.abs()));
+            if (far == MARKER_REACH && near <= 1) || (far == MARKER_REACH - 1 && near == 2) {
+                out.push([dx, dy]);
+            }
+        }
+    }
+    for arm in MARKER_TICK_FROM..=MARKER_TICK_TO {
+        out.extend([[arm, 0], [-arm, 0], [0, arm], [0, -arm]]);
+    }
+    out
+}
+
+/// A displayed colour as the marks paint it: each of its 8-bit R, G and B channels with the top bit flipped
+/// (`c ^ 0x80`), the alpha kept: a channel in the lower half of its range moves to the upper half and the other way
+/// round, so the mark contrasts with the pixel under it, and flipping twice gives the colour back.
+fn flipped(color: Srgba) -> Color32 {
+    let c = Color32::from(color);
+    Color32::from_rgba_unmultiplied(c.r() ^ 0x80, c.g() ^ 0x80, c.b() ^ 0x80, c.a())
 }
 
 /// The numbered reticles of the points on a canvas. Paint only: a press never lands on it.
@@ -198,12 +264,25 @@ pub struct ColorSamplerMarks<'a> {
     /// The point the tool carries: it draws at the pointer, or with no index the next number draws there.
     #[prop]
     carried: Option<SamplerCarry>,
+    /// The displayed colour at a screen point: with it the marks are painted per pixel in that colour flipped
+    /// bright-for-dark, and without it in the theme's overlay colours. See [`Self::displayed`].
+    displayed: Option<&'a dyn Fn(Pos2) -> Srgba>,
 }
 
 impl<'a> ColorSamplerMarks<'a> {
     /// The marks of `samplers`, named `label`.
     pub fn new(label: impl Into<Label>, samplers: &'a ColorSamplers) -> Self {
-        ColorSamplerMarks { common: Common::new(), samplers, carried: None }.label(label)
+        ColorSamplerMarks { common: Common::new(), samplers, carried: None, displayed: None }.label(label)
+    }
+
+    /// The marks take their colour from the pixels they draw on: `displayed` answers the colour shown at a screen
+    /// point, and every mark pixel — the dot, the circle, the ticks and the number — becomes that colour with each
+    /// 8-bit R, G and B channel flipped at 0x80, so the marks contrast with the image under them. Without it the
+    /// marks keep the theme's overlay stroke and halo.
+    #[must_use]
+    pub fn displayed(mut self, displayed: &'a dyn Fn(Pos2) -> Srgba) -> Self {
+        self.displayed = Some(displayed);
+        self
     }
 }
 
@@ -225,6 +304,8 @@ impl Component for ColorSamplerMarks<'_> {
             halo: cx.color(tokens.color.overlay.halo),
             radius: tokens.size.handle.md,
             tick: tokens.space.gap.tight,
+            tick_gap: 0.0,
+            dot: 0.0,
             shadow: tokens.stroke.thin,
         }
     }
@@ -237,6 +318,10 @@ impl Component for ColorSamplerMarks<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
         let style = &cx.style;
+        let pixels_per_point = match cx.response.ctx.pixels_per_point() {
+            scale if scale.is_finite() && scale > 0.0 => scale,
+            _ => 1.0,
+        };
         let mut marks: Vec<[f64; 2]> = self.samplers.points.clone();
         match self.carried {
             Some(SamplerCarry { index: Some(index), at }) => {
@@ -249,22 +334,45 @@ impl Component for ColorSamplerMarks<'_> {
         }
         for (index, point) in marks.iter().enumerate() {
             let at = space.view.to_screen(Point::new(point[0], point[1]));
-            let reticle = |width: StrokeWidth, color: StyleColor| {
-                draw.stroke(&PaintShape::Circle(at, style.radius), width, color);
-                for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-                    let line = vec![at + direction * style.radius, at + direction * (style.radius + style.tick)];
-                    draw.stroke(&PaintShape::Path(line), width, color);
+            match self.displayed {
+                None => {
+                    let reticle = |width: StrokeWidth, color: StyleColor| {
+                        draw.stroke(&PaintShape::Circle(at, style.radius), width, color);
+                        for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                            let from = style.radius + style.tick_gap.max(0.0);
+                            let line = vec![at + direction * from, at + direction * (from + style.tick)];
+                            draw.stroke(&PaintShape::Path(line), width, color);
+                        }
+                    };
+                    reticle(StrokeWidth::Medium, style.halo);
+                    reticle(StrokeWidth::Hairline, style.ink);
+                    if style.dot > 0.0 {
+                        draw.fill(&PaintShape::Circle(at, style.dot + style.shadow), style.halo);
+                        draw.fill(&PaintShape::Circle(at, style.dot), style.ink);
+                    }
+                    let number = (index + 1).to_string();
+                    let anchor = at + vec2(style.radius, -style.radius);
+                    for (offset, color) in [(Vec2::splat(style.shadow), style.halo), (Vec2::ZERO, style.ink)] {
+                        let run = TextRun::new(number.as_str()).role(TypeRole::Caption).color(color);
+                        let layout = draw.layout(&run, f32::INFINITY);
+                        let size = layout.size();
+                        draw.galley(anchor + offset - vec2(0.0, size.y), &layout);
+                    }
                 }
-            };
-            reticle(StrokeWidth::Medium, style.halo);
-            reticle(StrokeWidth::Hairline, style.ink);
-            let number = (index + 1).to_string();
-            let anchor = at + vec2(style.radius, -style.radius);
-            for (offset, color) in [(Vec2::splat(style.shadow), style.halo), (Vec2::ZERO, style.ink)] {
-                let run = TextRun::new(number.as_str()).role(TypeRole::Caption).color(color);
-                let layout = draw.layout(&run, f32::INFINITY);
-                let size = layout.size();
-                draw.galley(anchor + offset - vec2(0.0, size.y), &layout);
+                Some(displayed) => {
+                    let pixel = device_pixel(at, pixels_per_point);
+                    let side = Vec2::splat(1.0 / pixels_per_point);
+                    for offset in marker_pixel_offsets() {
+                        let min = device_pos(pixel, offset, pixels_per_point);
+                        let color = flipped(displayed(min + side * 0.5));
+                        draw.fill(&PaintShape::Rect(Rect::from_min_size(min, side), CornerRadius::ZERO), StyleColor(color));
+                    }
+                    let number = (index + 1).to_string();
+                    let anchor = device_pos(pixel, MARKER_NUMBER, pixels_per_point);
+                    let run = TextRun::new(number.as_str()).role(TypeRole::Caption).color(StyleColor(flipped(displayed(anchor + side * 0.5))));
+                    let layout = draw.layout(&run, f32::INFINITY);
+                    draw.galley(anchor, &layout);
+                }
             }
         }
     }
@@ -285,7 +393,7 @@ pub enum SamplerEvent {
     /// A point was placed at `at`.
     #[non_exhaustive]
     Add {
-        /// Where, in document pixels.
+        /// Where, in document pixels: the centre of a pixel.
         at: [f64; 2],
     },
     /// Point `index` was moved to `to`.
@@ -293,7 +401,7 @@ pub enum SamplerEvent {
     Move {
         /// The point's index.
         index: usize,
-        /// Where it went, in document pixels.
+        /// Where it went, in document pixels: the centre of a pixel.
         to: [f64; 2],
     },
     /// Point `index` was removed.

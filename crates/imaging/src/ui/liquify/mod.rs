@@ -421,6 +421,11 @@ impl LiquifyWorkspace {
         self.edit.cancel_gesture(Some(ctx), &mut self.view, CancelReason::Dismissed);
     }
 
+    /// Whether the tool host runs a gesture on the canvas.
+    fn in_gesture(&self, ctx: &Context) -> bool {
+        self.view.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
+    }
+
     /// The result OK answers.
     fn done(&self) -> LiquifyDone {
         LiquifyDone { steps: self.edit.session.steps().to_vec(), settings: self.edit.settings.clone() }
@@ -576,14 +581,15 @@ impl LiquifyWorkspace {
                     let backdrop = source.backdrop().filter(|_| work.edit.settings.show_backdrop);
                     let layering = BackdropLayering::of(backdrop.is_some(), work.edit.settings.backdrop_mode, work.edit.settings.backdrop_opacity);
                     let picture = source.picture();
-                    let selection = backdrop_id(work.edit.settings.backdrop);
+                    let source_key = (revision, backdrop_id(work.edit.settings.backdrop));
                     let sources = if let Some(backdrop) = backdrop.filter(|_| !layering.is_plain()) {
-                        Some(work.backdrop_reads.sources(picture, backdrop, layering, (revision, selection), ctx.cumulative_frame_nr()))
+                        Some(work.backdrop_reads.sources(picture, backdrop, layering, source_key, ctx.cumulative_frame_nr()))
                     } else {
                         work.backdrop_reads = canvas::BackdropReads::default();
                         None
                     };
-                    let layered = sources.as_ref().map(|[picture, backdrop]| LayeredImage::new(picture, backdrop, layering));
+                    let layered =
+                        sources.as_ref().map(|[picture, backdrop]| LayeredImage::new(picture, backdrop, layering).with_source_key(source_key));
                     let image: &dyn RasterSource = match &layered {
                         Some(layered) => layered,
                         None => picture,
@@ -750,18 +756,18 @@ impl Edit {
         self.events.push(LiquifyEvent::Replay(Vec::new()));
     }
 
-    /// Cancels the gesture the current tool holds (a Liquify tool's stroke, lasso or resize, or the Hand's or Zoom's
-    /// drag) through the host, and the tool's own state if the host held none. Without a context (a request between
-    /// passes) only the tool's own state is dropped.
+    /// Cancels the gesture on the canvas (a Liquify tool's stroke, lasso or resize, or a drag of the Hand or Zoom, the
+    /// momentary ones included) through the host, and the tool's own state if the host held none. Without a context (a
+    /// request between passes) only the tool's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, state: &mut LiquifyView, reason: CancelReason) {
         let cursor = self.cursor_options;
         let LiquifyView { canvas, canvas_id, .. } = state;
         if let (Some(ctx), Some(id)) = (ctx, *canvas_id) {
             // These tools request no URLs, so the cancel response has nothing to open.
             let _ = match self.settings.tool {
-                LiquifyTool::Hand => ToolHost::new().cancel(ctx, id, &mut canvas.hand, reason),
-                LiquifyTool::Zoom => ToolHost::new().cancel(ctx, id, &mut canvas.zoom, reason),
-                _ => ToolHost::new().cancel(ctx, id, &mut canvas.tool(&mut self.settings, &cursor), reason),
+                LiquifyTool::Hand => FullWindowCanvas::cancel(ctx, id, Some(&mut canvas.hand), reason),
+                LiquifyTool::Zoom => FullWindowCanvas::cancel(ctx, id, Some(&mut canvas.zoom), reason),
+                _ => FullWindowCanvas::cancel(ctx, id, Some(&mut canvas.tool(&mut self.settings, &cursor)), reason),
             };
         }
         if canvas.busy() {
@@ -854,6 +860,30 @@ impl FullWindowWorkspace for LiquifyWorkspace {
                 let tool = std::mem::replace(&mut settings.tool, before.tool);
                 self.edit.settings = settings;
                 self.edit.pick(Some(ctx), &mut self.view, tool);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the state the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps, the settings and the Preview check as they were before the first, and drops the events of the
+    /// list. A gesture on the canvas goes on. One that a tool of the list ended stays canceled, as after any tool switch: a
+    /// resize or a Zoom drag is back where it began.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.edit.clone(), self.view.canvas.clone(), self.preview);
+        let held = self.in_gesture(ctx);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                let (hand, zoom) = (self.view.canvas.hand.clone(), self.view.canvas.zoom.clone());
+                (self.edit, self.view.canvas, self.preview) = before;
+                // A drag of the Hand or Zoom the list ended stays ended.
+                (self.view.canvas.hand, self.view.canvas.zoom) = (hand, zoom);
+                if held && !self.in_gesture(ctx) {
+                    // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
+                    self.edit.cancel_gesture(None, &mut self.view, CancelReason::Removed);
+                    ctx.request_repaint();
+                }
+                return Err(refusal);
             }
         }
         Ok(())

@@ -3,6 +3,12 @@
 
 use super::*;
 
+#[test]
+fn a_picture_there_is_no_memory_for_is_an_error() {
+    assert!(matches!(zeroed_codes(usize::MAX), Err(Error::LimitExceeded(_))));
+    assert_eq!(zeroed_codes(2).unwrap(), [0, 0]);
+}
+
 /// Element fields of a test header.
 #[derive(Clone, Copy)]
 struct El {

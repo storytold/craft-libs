@@ -44,14 +44,13 @@ impl Frames for NoFrames {
     fn close_ticket(&self, _ticket: &str) {}
 }
 
-#[test]
-fn native_transport_authenticates_and_delivers_commands() {
+fn start_echo(app: &str) -> (Cleanup, Server) {
     let mut nonce = [0u8; 4];
     getrandom::getrandom(&mut nonce).unwrap();
     let path = std::env::temp_dir().join(format!("cl-nr-{}-{}", std::process::id(), u32::from_le_bytes(nonce)));
     let cleanup = Cleanup(path.clone());
     let server = Server::start(ServerConfig {
-        app: "ec".into(),
+        app: app.into(),
         app_version: "test".into(),
         instance: None,
         runtime: Some(RuntimeDir::at(path).unwrap()),
@@ -61,6 +60,12 @@ fn native_transport_authenticates_and_delivers_commands() {
         frames: Arc::new(NoFrames),
     })
     .unwrap();
+    (cleanup, server)
+}
+
+#[test]
+fn native_transport_authenticates_and_delivers_commands() {
+    let (cleanup, server) = start_echo("ec");
     let mut client = Client::connect(server.record()).unwrap();
     client
         .hello(&HelloClient {
@@ -90,4 +95,24 @@ fn native_transport_authenticates_and_delivers_commands() {
     drop(client);
     drop(server);
     drop(cleanup);
+}
+
+#[test]
+fn near_limit_control_request_and_reply_preserve_the_next_line() {
+    use std::fmt::Write as _;
+
+    let (_cleanup, server) = start_echo("line-limit");
+    let mut client = Client::connect(server.record()).unwrap();
+    // Leave room for both JSON envelopes. Unique offsets expose dropped,
+    // repeated or reordered chunks, even when the total length is correct.
+    let len = craft_ipc::wire::MAX_LINE - 256;
+    let mut data = String::with_capacity(len);
+    for offset in (0..len).step_by(8) {
+        write!(data, "{offset:08x}").unwrap();
+    }
+    let reply = client.call("engine.execute", json!({"data": data})).unwrap();
+    assert!(reply["params"]["data"].as_str() == Some(data.as_str()));
+
+    let next = client.call("engine.execute", json!({"command": "ping"})).unwrap();
+    assert_eq!(next["params"], json!({"command": "ping"}));
 }

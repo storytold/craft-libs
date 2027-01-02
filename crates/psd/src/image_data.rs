@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::compression::{Compression, PlaneLayout, decode_planes, encode_planes, validate_planes};
+use crate::compression::{Compression, MAX_DECODED_BYTES, PlaneLayout, decode_planes_within, encode_planes, validate_planes};
 use crate::error::Result;
 use crate::header::Header;
 use crate::io::Reader;
@@ -84,7 +84,19 @@ impl ImageData {
 
     /// Decodes all channels into planar big-endian samples.
     pub fn decode(&self, header: &Header) -> Result<Vec<u8>> {
-        decode_planes(self.compression, &self.encoded()?, &Self::layout(header))
+        self.decode_within(header, MAX_DECODED_BYTES)
+    }
+
+    /// [`Self::decode`] with the caller's limit on the decoded bytes of all channels together, in
+    /// place of [`MAX_DECODED_BYTES`].
+    pub fn decode_within(&self, header: &Header, max_bytes: u64) -> Result<Vec<u8>> {
+        let layout = Self::layout(header);
+        // Refused before bytes left in the source are read.
+        let total = layout.decoded_len_within(max_bytes)?;
+        if let (Compression::Raw, Some(s)) = (self.compression, &self.stored) {
+            return s.read_prefix(total);
+        }
+        decode_planes_within(self.compression, &self.encoded()?, &layout, max_bytes)
     }
 
     pub(crate) fn read(r: &mut Reader<'_>, header: &Header) -> Result<Self> {

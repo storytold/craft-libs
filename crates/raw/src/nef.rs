@@ -61,6 +61,74 @@ fn nrw_black(mn: Option<&makernote::MakerNote>, bits: u32) -> Option<f32> {
     (u64::from(v) < (1u64 << bits.min(16)) / 4).then_some(v as f32)
 }
 
+/// The 0205 record starts with four big-endian unity words and six zero bytes under
+/// an XOR mask with constant second difference modulo 256. Recover its three parameters
+/// from the first three bytes, then check the remaining eleven before trusting the gains.
+/// See docs/nef-legacy-gains.md for the file measurements and independent checks.
+fn unmask_0205(payload: &[u8]) -> Option<[u8; 8]> {
+    const PREFIX: [u8; 14] = [1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut block: [u8; 22] = payload.get(..22)?.try_into().ok()?;
+    let mut mask = block[0] ^ PREFIX[0];
+    let second = block[1] ^ PREFIX[1];
+    let mut step = second.wrapping_sub(mask);
+    let delta = (block[2] ^ PREFIX[2]).wrapping_sub(second).wrapping_sub(step);
+    for byte in &mut block {
+        *byte ^= mask;
+        mask = mask.wrapping_add(step);
+        step = step.wrapping_add(delta);
+    }
+    block.strip_prefix(&PREFIX)?.try_into().ok()
+}
+
+/// Older maker notes store big-endian gains inside opaque records even in a little-endian
+/// IFD. Match only measured layouts. Other versions and the NRW use of 0x0014 are unrelated.
+fn legacy_wb(mn: &makernote::MakerNote, note: &[u8]) -> Option<[f32; 3]> {
+    // The shared parser permits offsets into the enclosing file for other dialects.
+    // These records belong to a self-contained TIFF inside the Nikon note.
+    if !note.starts_with(b"Nikon\0\x02") {
+        return None;
+    }
+    let tiff = note.get(10..)?;
+    let relative = |offset: u64| usize::try_from(offset.checked_sub(mn.base)?).ok();
+    let dir = relative(mn.ifd.offset)?;
+    let count = usize::from(mn.order.read_u16(tiff, dir)?);
+    tiff.get(dir..)?.get(..2 + 12 * count + 4)?;
+    let entry = mn.ifd.get(0x0097).or_else(|| mn.ifd.get(NRW_DATA))?;
+    let craft_tiff::Value::Undefined(data) = &entry.value else { return None };
+    tiff.get(relative(entry.offset)?..)?.get(..data.len())?;
+
+    let [r, g, g2, b] = if entry.tag == 0x0097 {
+        let words = |bytes: &[u8]| -> Option<[u16; 4]> {
+            let bytes = bytes.get(..8)?;
+            Some(std::array::from_fn(|i| u16::from_be_bytes([bytes[2 * i], bytes[2 * i + 1]])))
+        };
+        match (data.get(..4)?, data.len()) {
+            (b"0100", 156) => {
+                let [r, b, g, g2] = words(&data[72..])?;
+                [r, g, g2, b]
+            }
+            (b"0102", 264) => words(&data[10..])?,
+            (b"0103", 140) => {
+                let [r, g, b, g2] = words(&data[20..])?;
+                [r, g, g2, b]
+            }
+            (b"0205", 284) => words(&unmask_0205(&data[4..])?)?,
+            _ => return None,
+        }
+    } else {
+        if data.len() != 2560 || data[..12] != [0; 12] || data[12..14] != [2, 0] {
+            return None;
+        }
+        // Coolpix stores a pair of Q8 gains, with no green words.
+        [u16::from_be_bytes([data[14], data[15]]), 256, 256, u16::from_be_bytes([data[16], data[17]])]
+    };
+    if g == 0 || g != g2 {
+        return None;
+    }
+    let (red, blue) = (f32::from(r) / f32::from(g), f32::from(b) / f32::from(g));
+    (red > 0.1 && red < 10.0 && blue > 0.1 && blue < 10.0).then_some([red, 1.0, blue])
+}
+
 /// Nikon CropArea is `[left, top, width, height]` in sensor pixels (maker-note tag documentation).
 /// Keep the active area/CFA origin unchanged: the default crop is applied after demosaicing.
 fn default_crop(mn: Option<&makernote::MakerNote>, w: usize, h: usize) -> Rect {
@@ -331,7 +399,8 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         .as_ref()
         .and_then(|m| m.ifd.f64s(WB_RB_LEVELS))
         .filter(|v| v.len() >= 2 && v[0] > 0.1 && v[1] > 0.1 && v[0] < 10.0 && v[1] < 10.0)
-        .map(|v| [v[0] as f32, 1.0, v[1] as f32]);
+        .map(|v| [v[0] as f32, 1.0, v[1] as f32])
+        .or_else(|| legacy_wb(mn.as_ref()?, tiff.exif()?.bytes(t::MAKER_NOTE)?));
     // the converted CYGM data is already balanced
     let wb = if cygm { Some([1.0; 3]) } else { wb };
     let (cfa, assumed_cfa) = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
@@ -348,7 +417,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         // fixed, so the header probe and the full decode agree
         _ if cygm => (coolpix::CYGM_WHITE, crate::LevelSource::Fallback),
         (Some(white), _) => (white, crate::LevelSource::Fallback),
-        (None, Mode::Full) => white_from_data_sourced(samples, bits),
+        (None, Mode::Full) => lowest_colour_white(samples, w, &cfa, bits).unwrap_or_else(|| white_from_data_sourced(samples, bits)),
         (None, Mode::Header) => (((1u32 << bits.clamp(1, 16)) - 1) as f32, crate::LevelSource::Fallback),
     };
     let crop = match body {
@@ -390,6 +459,56 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     };
     img.validate_for(mode)?;
     Ok(img)
+}
+
+/// The white level of a NEF that states none: the lowest saturation plateau of the CFA colours that have one, or
+/// `None` when none has.
+///
+/// The colours of one file can saturate at different levels. On a NIKON D850 (461 uncompressed 14-bit NEFs from
+/// one body) red and blue run on to 16383 while green often stops near 16165, flat on most of the sensor but spread
+/// over 16040–16210 in a band about 250 columns wide at its centre. The plateau of all samples together is then
+/// the red and blue one (16320), above most clipped greens: highlight reconstruction takes those for unclipped and
+/// a blown wall turns pink in a stripe down the middle of the frame. Taking each colour's plateau and the lowest of
+/// them gives about 16100 there, so every saturated photosite reaches white, as the measured NIKON D4 white does.
+fn lowest_colour_white(samples: &[u16], w: usize, cfa: &Cfa, bits: u32) -> Option<(f32, crate::LevelSource)> {
+    use rayon::prelude::*;
+    let levels = 1usize << bits.clamp(1, 16);
+    if w == 0 || samples.len() < w || cfa.pattern.iter().any(|&c| c > 2) {
+        return None;
+    }
+    let (hist, counts) = samples
+        .par_chunks_exact(w)
+        .enumerate()
+        .fold(
+            || (vec![0usize; 3 * levels], [0usize; 3]),
+            |(mut hist, mut counts), (y, row)| {
+                for (x, &v) in row.iter().enumerate() {
+                    let c = cfa.color_at(x, y) as usize;
+                    counts[c] += 1;
+                    // samples above the nominal range are padding, not saturation (as in `white_from_data_sourced`)
+                    if let Some(bin) = hist.get_mut(c * levels + v as usize).filter(|_| (v as usize) < levels) {
+                        *bin += 1;
+                    }
+                }
+                (hist, counts)
+            },
+        )
+        .reduce(
+            || (vec![0usize; 3 * levels], [0usize; 3]),
+            |(mut a, mut ca), (b, cb)| {
+                a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
+                ca.iter_mut().zip(cb).for_each(|(x, y)| *x += y);
+                (a, ca)
+            },
+        );
+    (0..3)
+        .filter(|&c| counts[c] > 0)
+        .filter_map(|c| {
+            let (white, source) = crate::shared::plateau_in_hist(hist.get(c * levels..(c + 1) * levels)?, 1, counts[c], bits);
+            (source == crate::LevelSource::Inferred).then_some(white)
+        })
+        .min_by(f32::total_cmp)
+        .map(|white| (white, crate::LevelSource::Inferred))
 }
 
 /// Uncompressed strips: 16-bit words or 12-bit packed, told apart by the strip size. Packed 12-bit data is an MSB-first
@@ -788,6 +907,116 @@ mod tests {
         TiffWriter::new(order, false).write(&[ifd0]).unwrap()
     }
 
+    fn check_wb(note: IfdBuilder, expected: Option<[f32; 3]>) {
+        let file = nef_in(ByteOrder::Little, 1, 12, vec![vec![0; 32]], 4, 4, 4, Some(note));
+        for mode in [Mode::Header, Mode::Full] {
+            assert_eq!(decode(&file, mode, &Limits::default()).unwrap().wb_multipliers, expected);
+        }
+    }
+
+    fn balance_note(tag: u16, bytes: Vec<u8>) -> IfdBuilder {
+        let mut note = IfdBuilder::new();
+        note.set(tag, Value::Undefined(bytes));
+        note
+    }
+
+    fn balance_record(version: &[u8; 4], size: usize, offset: usize, words: [u16; 4]) -> Vec<u8> {
+        let mut record = vec![0; size];
+        record[..4].copy_from_slice(version);
+        for (pair, value) in record[offset..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            pair.copy_from_slice(&value.to_be_bytes());
+        }
+        record
+    }
+
+    #[test]
+    fn legacy_wb_must_fit_the_declared_maker_note() {
+        let record = balance_record(b"0103", 140, 20, [512, 256, 384, 256]);
+        let note = balance_note(0x97, record);
+        let file = nef_in(ByteOrder::Little, 1, 12, vec![vec![0; 32]], 4, 4, 4, Some(note));
+        let tag = file.windows(4).position(|w| w == [0x7c, 0x92, 7, 0]).unwrap();
+        let at = u32::from_le_bytes(file[tag + 8..tag + 12].try_into().unwrap()) as usize;
+        let end = file.windows(4).position(|w| w == b"0103").unwrap() + 140;
+        for len in [end - at - 1, 18] {
+            // Leave the actual file intact, but cut off the gain record or the whole directory.
+            let mut short = file.clone();
+            short[tag + 4..tag + 8].copy_from_slice(&(len as u32).to_le_bytes());
+            for mode in [Mode::Header, Mode::Full] {
+                assert_eq!(decode(&short, mode, &Limits::default()).unwrap().wb_multipliers, None);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_wb_rejects_bad_lengths_and_versions_for_each_layout() {
+        for mut record in [
+            balance_record(b"0100", 156, 72, [512, 384, 256, 256]),
+            balance_record(b"0102", 264, 10, [512, 256, 256, 384]),
+            balance_record(b"0103", 140, 20, [512, 256, 384, 256]),
+            balance_record(b"0205", 284, 18, [512, 256, 256, 384]),
+            balance_record(&[0; 4], 2560, 12, [512, 512, 384, 509]),
+        ] {
+            let tag = if record[0] == 0 { 0x14 } else { 0x97 };
+            if record.starts_with(b"0205") {
+                // Zero mask, with the same clear prefix as a normally masked record.
+                record[4..12].copy_from_slice(&[1, 0, 1, 0, 1, 0, 1, 0]);
+            }
+            check_wb(balance_note(tag, record.clone()), Some([2.0, 1.0, 1.5]));
+            for len in [0, 3, 4, record.len() - 1, record.len() + 1] {
+                let mut malformed = record.clone();
+                malformed.resize(len, 0);
+                check_wb(balance_note(tag, malformed), None);
+            }
+            record[if tag == 0x14 { 12 } else { 3 }] ^= 0x80;
+            check_wb(balance_note(tag, record), None);
+        }
+    }
+
+    #[test]
+    fn legacy_wb_permutations_are_big_endian_even_in_little_endian_notes() {
+        for record in [
+            balance_record(b"0100", 156, 72, [512, 384, 256, 256]),
+            balance_record(b"0102", 264, 10, [512, 256, 256, 384]),
+            balance_record(b"0103", 140, 20, [512, 256, 384, 256]),
+        ] {
+            check_wb(balance_note(0x97, record), Some([2.0, 1.0, 1.5]));
+        }
+        let record = balance_record(&[0; 4], 2560, 12, [512, 512, 384, 509]);
+        check_wb(balance_note(0x14, record), Some([2.0, 1.0, 1.5]));
+    }
+
+    #[test]
+    fn legacy_wb_mask_is_per_record_and_verified() {
+        for (start, step, acceleration) in [(245, 231, 43), (93, 7, 177)] {
+            let mut record = balance_record(b"0205", 284, 18, [540, 270, 270, 405]);
+            record[4..12].copy_from_slice(&[1, 0, 1, 0, 1, 0, 1, 0]);
+            for (i, byte) in record[4..].iter_mut().enumerate() {
+                *byte ^= (start + step * i + acceleration * i * i.saturating_sub(1) / 2) as u8;
+            }
+            check_wb(balance_note(0x97, record.clone()), Some([2.0, 1.0, 1.5]));
+            record[15] ^= 1;
+            check_wb(balance_note(0x97, record), None);
+        }
+    }
+
+    #[test]
+    fn legacy_wb_rejects_unrecognized_or_invalid_data_and_defers_to_rationals() {
+        for record in [
+            balance_record(b"0103", 139, 20, [512, 256, 384, 256]),
+            balance_record(b"0203", 140, 20, [512, 256, 384, 256]),
+            balance_record(b"0103", 140, 20, [512, 0, 384, 0]),
+            balance_record(b"0103", 140, 20, [512, 256, 384, 4]),
+            balance_record(b"0103", 140, 20, [512, 256, u16::MAX, 256]),
+            vec![],
+        ] {
+            check_wb(balance_note(0x97, record), None);
+        }
+        check_wb(balance_note(0x14, balance_record(b"NRW ", 2560, 12, [512, 512, 384, 509])), None);
+        let mut note = balance_note(0x97, balance_record(b"0103", 140, 20, [512, 256, 384, 256]));
+        note.set(WB_RB_LEVELS, Value::Rational(vec![(7, 4), (5, 4)]));
+        check_wb(note, Some([1.75, 1.0, 1.25]));
+    }
+
     #[test]
     fn level_provenance_distinguishes_missing_black_from_recorded_black() {
         let strip: Vec<u8> = [1000u16; 16].into_iter().flat_map(u16::to_be_bytes).collect();
@@ -959,6 +1188,46 @@ mod tests {
         let other = decode_as("NIKON D5", 14);
         assert_eq!(other.crop, Rect::new(0, 0, w, h));
         assert_ne!(other.white, vec![15520.0]);
+    }
+
+    /// A NEF that states no white level and whose green saturates below red and blue (NIKON D850: green near 16165,
+    /// spread over a band at the sensor's centre, red and blue at 16383) takes the white level of its green, so every
+    /// saturated green photosite counts as clipped (≥ 0.99 of white) and a blown area stays white. When green
+    /// saturates with red and blue the white level keeps the shared plateau.
+    #[test]
+    fn white_level_is_the_lowest_colour_plateau() {
+        let (w, h) = (64usize, 64usize);
+        // CFA [2, 1, 1, 0]: blue at even rows and columns, red at odd ones, green elsewhere
+        let file = |green_clip: u16| {
+            let px: Vec<u16> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let green = (x + y) % 2 == 1;
+                    if y >= h / 2 {
+                        (1000 + 100 * x) as u16
+                    } else if !green {
+                        16383
+                    } else if (28..36).contains(&x) {
+                        // the noisy band: up to 40 levels either side of the clip
+                        green_clip.min(16163) - 40 + ((x * 7 + y * 13) % 81) as u16
+                    } else {
+                        green_clip
+                    }
+                })
+                .collect();
+            let strip = px.iter().flat_map(|v| v.to_be_bytes()).collect();
+            decode(&nef(1, 14, vec![strip], w as u32, h as u32, h as u32), Mode::Full, &Limits::default()).unwrap()
+        };
+        let low = file(16163);
+        let RawData::U16(d) = &low.data else { panic!("u16 data") };
+        let white = low.white[0];
+        let lowest_blown_green =
+            (0..h / 2).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| (x + y) % 2 == 1).map(|(x, y)| d[y * w + x]).min();
+        assert!(lowest_blown_green.is_some_and(|g| f32::from(g) >= 0.99 * white), "white {white}, lowest blown green {lowest_blown_green:?}");
+        assert_eq!(low.level_sources.white, crate::LevelSource::Inferred);
+        // green clipping with red and blue: the shared plateau, all of the headroom
+        let shared = file(16383);
+        assert!(shared.white[0] > white && shared.white[0] >= 16300.0, "{:?}", shared.white);
     }
 
     /// storytold/lightcraft#976: the D7000 and D5100 record no CropArea, and their 36 masked columns at ~600 were developed as a

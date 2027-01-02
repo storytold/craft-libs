@@ -11,6 +11,16 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  # The same property test cases on every run (docs/development.md, "Property tests").
+  PROPTEST_RNG_SEED: "1592629887"
+
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
@@ -40,3 +50,60 @@ jobs:
           components: clippy
       - run: cargo clippy -p craft-update --all-targets --locked --features ui -- -D warnings
       - run: cargo test -p craft-update --locked --features ui -- --nocapture
+
+  # Writes the root scripts that add the package repositories, once for the jobs below.
+  scripts:
+    name: Repository scripts
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          # cargo runs build scripts and proc macros from dependencies: see the job above.
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+      - run: |
+          mkdir "$RUNNER_TEMP/repo-scripts"
+          cargo run -q --locked -p craft-update --example repo_scripts -- "$RUNNER_TEMP/repo-scripts"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: repo-scripts
+          path: ${{ runner.temp }}/repo-scripts
+          if-no-files-found: error
+          # Failed jobs can run again for 30 days, without this job. The two scripts are a few kilobytes.
+          retention-days: 30
+          # A rerun of this job replaces them.
+          overwrite: true
+
+  # Runs those scripts in clean distribution containers and against the live repositories.
+  containers:
+    name: Repository containers (${{ matrix.target }})
+    needs: scripts
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [debian, ubuntu, fedora, opensuse, arch, flatpak-old, flatpak]
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: repo-scripts
+          path: ${{ runner.temp }}/repo-scripts
+      - run: crates/update/tests/repo-containers.sh "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTCRAFT_TEST_SCRIPTS: ${{ runner.temp }}/repo-scripts

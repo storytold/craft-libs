@@ -86,6 +86,7 @@ pass_state! {
         measuring: crate::runtime::measure::Measuring,
         registry: crate::runtime::memory::Registry,
         closes: crate::runtime::overlay::Closes,
+        running_popups: crate::runtime::overlay::RunningPopups,
         scopes: crate::runtime::access::scope::Stack,
         root_tokens: crate::runtime::env::tokens::RootTokenCache,
         styles: crate::style::cache::StyleCache,
@@ -93,6 +94,7 @@ pass_state! {
         #[cfg(feature = "testing")]
         elisions: crate::runtime::egui::painted::Elisions,
         tooltip_grace: crate::contract::tooltip::Grace,
+        presses: crate::runtime::pointer::PressCount,
         gestures: crate::runtime::edit::Gestures,
         reveals: crate::contract::steps::scroll_owner::Reveals,
         scroll_moves: crate::contract::steps::scroll_owner::ScrollMoves,
@@ -106,19 +108,23 @@ pass_state! {
         surface_limits: crate::primitives::SurfaceLimits,
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
+        stack_ranks: crate::layout::body::StackRanks,
         content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
         view_content_fills: crate::layout::body::ViewContentFills,
         view_children: crate::layout::body::ViewChildren,
         held_widths: crate::layout::body::HeldWidths,
+        held_cells: crate::layout::body::HeldCells,
         line_breaks: crate::layout::body::LineBreaks,
         counted_rows: crate::layout::body::CountedRows,
+        cut_labels: crate::layout::body::CutLabels,
         rows_extents: crate::layout::body::RowsExtents,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,
         wrap_rows: crate::layout::body::WrapRows,
         flow_starts: crate::layout::body::FlowStarts,
         brackets: crate::layout::body::Brackets,
+        asked_widths: crate::layout::body::AskedWidths,
         cursors: crate::layout::body::Cursors,
         footer_slots: crate::contract::footer_slot::Slots,
         column_groups: crate::layout::column_group::Open,
@@ -134,6 +140,7 @@ pass_state! {
         pen: crate::runtime::pen::InstalledPen,
         links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
+        text_fields: crate::runtime::egui::text_fields::Fields,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,
         #[cfg(feature = "testing")]
@@ -167,6 +174,7 @@ pass_state! {
         raw_input: crate::runtime::egui::input::RawState,
     }
     stamped {
+        kept_measures: crate::contract::KeptMeasures,
         reads: crate::runtime::reads::Reads,
         read_runs: crate::runtime::reads::Runs,
         ids: crate::contract::steps::id::IdPass,
@@ -181,14 +189,16 @@ pass_state! {
 struct Held {
     ctx: Context,
     state: Box<PassState>,
-    /// The context's passes between their begin and end hooks on this thread, innermost last: nested viewport passes
-    /// stack. A pass a panic unwound through stays until a pass of its viewport begins again.
-    passes: RefCell<Vec<PassFacts>>,
+    /// The innermost pass is read throughout the component pipeline.
+    pass: Cell<Option<PassFacts>>,
+    /// The passes waiting for nested viewports, innermost last. A pass a panic unwound through
+    /// stays until a pass of its viewport begins again.
+    outer_passes: RefCell<Vec<PassFacts>>,
 }
 
 impl Held {
     fn running(&self) -> bool {
-        !self.passes.borrow().is_empty()
+        self.pass.get().is_some()
     }
 }
 
@@ -255,11 +265,23 @@ pub(crate) fn with_held_context(owner: &ContextOwner, read: impl FnOnce(&Context
 /// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
 /// server or agent link thread never may.
 pub(crate) fn in_pass_here(ctx: &Context) -> bool {
-    bound(ctx) || crate::runtime::frame::running(ctx).is_some()
+    running(ctx).is_some()
 }
 
 pub(crate) fn with_component_tree<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
-    let entry = HELD.with(|held| held.try_borrow_mut().ok()?.take(ctx));
+    let entry = HELD.with(|held| held.try_borrow_mut().ok().map(|mut held| held.take(ctx)));
+    let entry = match entry {
+        Some(Some(entry)) => Some(entry),
+        // No pass of `ctx` holds its state on this thread: components shown in an egui UI the runtime plugin does not
+        // hook (an app that shows craft components in its own egui code). Hold the state for the whole tree, as a
+        // begin hook holds it for the pass, so the tree's reads come from the binding instead of each moving the state
+        // out of the context's data and back (`visit`). The guard below parks it again, as the end hook would.
+        Some(None) => {
+            hold(ctx);
+            HELD.with(|held| held.borrow_mut().take(ctx))
+        }
+        None => None,
+    };
     let Some(entry) = entry else { return run() };
 
     // The binding unwinds before this guard, so a panic also returns the state to its owner.
@@ -328,23 +350,30 @@ pub(crate) fn with_records<T: Stored, R>(ctx: &Context, f: impl FnOnce(&mut PerV
 }
 
 /// The facts of the innermost running pass of `ctx` on this thread, `None` outside every pass of it.
+#[inline]
 pub(crate) fn running(ctx: &Context) -> Option<PassFacts> {
     if RUNNING.is_set()
-        && let Some(facts) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| entry.passes.borrow().last().copied()))
+        && let Some(facts) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| entry.pass.get()))
     {
         return facts;
     }
+    unbound_running(ctx)
+}
+
+fn unbound_running(ctx: &Context) -> Option<PassFacts> {
     note_unbound();
-    HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.passes.borrow().last().copied()))
+    HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.pass.get()))
+}
+
+/// The passes running on this thread for `ctx`, including suspended parent viewport passes.
+pub(crate) fn active_passes(ctx: &Context) -> smallvec::SmallVec<[PassFacts; 2]> {
+    with_entry(ctx, |entry| entry.outer_passes.borrow().iter().copied().chain(entry.pass.get()).collect()).unwrap_or_default()
 }
 
 /// Whether a pass of `viewport` is on the running stack of `ctx` under the innermost one: an outer pass waiting for
 /// the immediate child viewport it opened.
 pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {
-    let outer = |entry: &Held| {
-        let passes = entry.passes.borrow();
-        passes.split_last().is_some_and(|(_, below)| below.iter().any(|pass| pass.viewport == viewport))
-    };
+    let outer = |entry: &Held| entry.outer_passes.borrow().iter().any(|pass| pass.viewport == viewport);
     if RUNNING.is_set()
         && let Some(found) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| outer(entry)))
     {
@@ -357,16 +386,18 @@ pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {
 /// same viewport still there never ended (a panic unwound through it).
 pub(crate) fn begin_running(ctx: &Context, facts: PassFacts) {
     let held = with_entry(ctx, |entry| {
-        let mut passes = entry.passes.borrow_mut();
+        let mut passes = entry.outer_passes.borrow_mut();
         passes.retain(|pass| pass.viewport != facts.viewport);
-        passes.push(facts);
+        if let Some(previous) = entry.pass.replace(Some(facts)).filter(|pass| pass.viewport != facts.viewport) {
+            passes.push(previous);
+        }
     });
     debug_assert!(held.is_some(), "the begin hook holds the context's pass state");
 }
 
 /// Takes the innermost pass of `ctx` off its running stack: the end hook.
 pub(crate) fn end_running(ctx: &Context) {
-    with_entry(ctx, |entry| entry.passes.borrow_mut().pop());
+    with_entry(ctx, |entry| entry.pass.set(entry.outer_passes.borrow_mut().pop()));
 }
 
 /// Runs `f` on the entry of `ctx` this thread holds, bound or not.
@@ -386,8 +417,16 @@ fn with_state<R>(ctx: &Context, f: impl FnOnce(&PassState) -> R) -> R {
             out = Some(f(state));
         }
     });
-    #[expect(clippy::expect_used, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
-    out.expect("the pass state was visited")
+    out.unwrap_or_else(|| unvisited())
+}
+
+/// The panic of a `with_state` whose callback did not run. Every service call holds this path, so it is a call to one
+/// function.
+#[cold]
+#[inline(never)]
+#[expect(clippy::panic, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
+fn unvisited() -> ! {
+    panic!("the pass state was not visited")
 }
 
 /// The body of `with_state` over a callback that is not generic, so it compiles once: calls `f` once on the context's
@@ -418,6 +457,18 @@ thread_local! {
 #[doc(hidden)]
 pub fn unbound_reads() -> u64 {
     UNBOUND.with(Cell::get)
+}
+
+#[cfg(feature = "testing")]
+thread_local! {
+    static ACQUIRED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times this thread took a pass state out of its context's data.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn acquisitions() -> u64 {
+    ACQUIRED.with(Cell::get)
 }
 
 #[inline]
@@ -469,8 +520,10 @@ pub(crate) fn hold(ctx: &Context) {
     }
     let state = Service::<Parked>::run(ctx, |parked| parked.0.take());
     debug_assert!(state.is_some(), "another thread holds this context's pass state");
+    #[cfg(feature = "testing")]
+    ACQUIRED.with(|taken| taken.set(taken.get() + 1));
     let state = state.unwrap_or_default();
-    keep(Held { ctx: ctx.clone(), state, passes: RefCell::new(Vec::new()) });
+    keep(Held { ctx: ctx.clone(), state, pass: Cell::new(None), outer_passes: RefCell::new(Vec::new()) });
 }
 
 /// Moves the context's state back into its context data unless a pass of it still runs on this thread: the end hook.
@@ -493,7 +546,10 @@ fn park(held: Held) {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod binding_tests {
-    use super::{Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
+    use super::{
+        Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, in_pass_here, outer_running, release, running,
+        with_component_tree, with_state,
+    };
     use crate::runtime::egui::memory::Service;
     use crate::runtime::frame::PassFacts;
     use crate::runtime::windows::WindowHost;
@@ -502,6 +558,54 @@ pub(crate) mod binding_tests {
 
     fn address(ctx: &Context) -> *const PassState {
         with_state(ctx, std::ptr::from_ref)
+    }
+
+    #[trial]
+    fn frame_facts_outside_a_pass_read_running_and_clock_once() {
+        use super::unbound_reads;
+        use crate::runtime::frame;
+        use crate::testing::Frames;
+
+        let mut frames = Frames::new();
+        let fresh = frame::facts(&frames.ctx);
+        assert_eq!(fresh.now, 0.0, "a viewport has no stored clock before its first pass");
+        frames.advance(1.0);
+        let mut last_clock = 0.0;
+        frames.frame(vec![], |ui| last_clock = frame::clock(ui.ctx()));
+        assert!(last_clock > fresh.now, "the pass records its clock");
+        let ctx = &frames.ctx;
+        let before = unbound_reads();
+        let facts = frame::facts(ctx);
+        assert_eq!(unbound_reads() - before, 2, "one read checks the running pass and one reads the stored clock");
+        assert_eq!(facts.viewport, ctx.viewport_id());
+        assert_eq!(facts.pass_nr, ctx.cumulative_pass_nr_for(facts.viewport));
+        assert_eq!(facts.frame_nr, ctx.cumulative_frame_nr_for(facts.viewport));
+        assert_eq!(facts.now, last_clock);
+        assert_eq!(facts.elapsed, 0.0, "outside a pass there is no elapsed step");
+    }
+
+    #[trial]
+    fn nested_passes_restore_the_outer_viewport_after_a_child_restarts() {
+        let ctx = Context::default();
+        let root = ViewportId::ROOT;
+        let child = ViewportId::from_hash_of("child");
+        let pass = |viewport, pass_nr| PassFacts { viewport, pass_nr, frame_nr: 1, now: 0.0, elapsed: 0.0 };
+        hold(&ctx);
+        begin_running(&ctx, pass(root, 1));
+        with_component_tree(&ctx, || {
+            begin_running(&ctx, pass(child, 2));
+            begin_running(&ctx, pass(child, 3));
+            assert_eq!(crate::runtime::egui::pass::current_viewport(&ctx), child);
+            assert_eq!(running(&ctx).map(|facts| facts.pass_nr), Some(3));
+            assert!(outer_running(&ctx, root));
+            assert!(!outer_running(&ctx, child));
+            end_running(&ctx);
+            assert_eq!(crate::runtime::egui::pass::current_viewport(&ctx), root);
+            assert_eq!(running(&ctx).map(|facts| facts.pass_nr), Some(1));
+        });
+        end_running(&ctx);
+        release(&ctx);
+        assert!(running(&ctx).is_none());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -550,6 +654,8 @@ pub(crate) mod binding_tests {
                 assert!(bound(&outer));
                 assert!(!bound(&inner));
                 assert_eq!(running(&outer).map(|facts| facts.pass_nr), Some(7), "the tree reads its pass from the binding");
+                assert!(in_pass_here(&outer), "a hooked pass runs here");
+                assert!(!in_pass_here(&inner), "a nested context has no pass running");
                 assert!(running(&inner).is_none(), "a nested context has no pass running");
                 assert_ne!(address(&inner), original);
                 assert_eq!(address(&outer), original);
@@ -563,6 +669,31 @@ pub(crate) mod binding_tests {
         end_running(&outer);
         release(&outer);
         assert!(running(&outer).is_none());
+    }
+
+    /// A component tree of a context no pass holds on this thread (an egui UI the runtime plugin does not hook) binds
+    /// the context's own state for the tree, starts no pass, and parks the state again after it, also when it unwinds.
+    #[trial]
+    fn an_unhooked_component_tree_binds_the_state_for_the_tree_and_parks_it_after() {
+        let ctx = Context::default();
+        let parked = address(&ctx);
+        for unwinds in [false, true] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_component_tree(&ctx, || {
+                    assert!(bound(&ctx), "the tree binds the state");
+                    assert!(running(&ctx).is_none(), "binding the state starts no pass");
+                    assert!(!in_pass_here(&ctx), "binding the state is no pass here");
+                    assert_eq!(address(&ctx), parked, "the tree reads the context's own state");
+                    if unwinds {
+                        std::panic::resume_unwind(Box::new("component unwound"));
+                    }
+                });
+            }));
+            assert_eq!(result.is_err(), unwinds);
+            assert!(!in_component_tree());
+            assert!(Service::<Parked>::run(&ctx, |parked| parked.0.is_some()), "the state is parked again");
+            assert_eq!(address(&ctx), parked, "the same state");
+        }
     }
 
     /// A timed wake from a thread that runs no pass of the context (the control server's `WindowHost::repaint_in`, as

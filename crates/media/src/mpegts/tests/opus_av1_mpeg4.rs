@@ -258,6 +258,50 @@ fn an_adaptation_field_only_unit_start_keeps_the_random_access_indicator_of_the_
 }
 
 #[test]
+fn a_unit_after_a_pes_header_split_across_packets_reads_without_the_header() {
+    let tu = [0, 0, 1, 0x12, 0x00, 0, 0, 1, 0x32, 0x02, 0xAA, 0xBB];
+    for between in [false, true] {
+        let mut mux = TsMux::new(false);
+        let desc = vec![0x05, 4, b'A', b'V', b'0', b'1', 0x80, 4, 0x81, 0x08, 0x0C, 0xC0];
+        mux.psi_full(&[(0x06, AV1_PID, desc)], AV1_PID);
+        // the first five header bytes in the unit start, the rest of the header and the
+        // temporal unit in the next packet; optionally an adaptation-field-only unit start
+        // comes between the two
+        let first = pes(0xBD, Some(3600), None, &tu, true);
+        mux.packet(AV1_PID, true, &first[..5]);
+        if between {
+            adaptation_only_start(&mut mux, AV1_PID, false);
+        }
+        mux.packet(AV1_PID, false, &first[5..]);
+        mux.pes(AV1_PID, &pes(0xBD, Some(7200), None, &tu, true));
+        mux.pes(0x1FFF, &[0xFF; 184 * 2]);
+        let f = open(&mux.out).unwrap();
+        assert_eq!(f.streams[0].units.len(), 2);
+        let whole = f.read_unit(&mux.out, 0, 1).unwrap();
+        assert_eq!(whole, [0x32, 0x02, 0xAA, 0xBB]);
+        assert_eq!(f.read_unit(&mux.out, 0, 0).unwrap(), whole, "adaptation-only start between: {between}");
+    }
+    // MPEG audio frames are found in the PES payload: the first one starts in the packet that
+    // ends the header, the second in a later packet
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x03, 0x1100)]);
+    let frames = [mp2_frame(1), mp2_frame(2)];
+    let first = pes(0xC0, Some(3600), None, &frames.concat(), true);
+    mux.packet(0x1100, true, &first[..5]);
+    let mut rest = &first[5..];
+    while !rest.is_empty() {
+        let n = mux.packet(0x1100, false, rest);
+        rest = &rest[n..];
+    }
+    mux.pes(0x1100, &pes(0xC0, Some(7200), None, &mp2_frame(3), true));
+    let f = open(&mux.out).unwrap();
+    assert_eq!(f.streams[0].units.len(), 3);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(f.read_unit(&mux.out, 0, i).unwrap(), *frame, "audio unit {i}");
+    }
+}
+
+#[test]
 fn mpeg4_part2_units_take_their_flags_from_the_first_vop() {
     let mut mux = TsMux::new(false);
     mux.psi(&[(0x10, MPEG4_PID)]);

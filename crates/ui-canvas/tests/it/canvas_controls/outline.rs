@@ -3,7 +3,7 @@
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
 use craft_ui::canvas::Canvas;
-use craft_ui::canvas_controls::{HoverOutline, HoverShape, Marquee, MarqueeLook, SelectionOutline, line_run, path_runs};
+use craft_ui::canvas_controls::{HoverOutline, HoverRectLine, HoverShape, Marquee, MarqueeLook, SelectionOutline, line_run, path_runs};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
@@ -11,6 +11,7 @@ use egui::epaint::{ColorMode, Mesh, TessellationOptions, Tessellator};
 use egui::{Color32, Pos2, Rect, Shape, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn view() -> CanvasView {
     CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)), Point::new(200.0, 150.0), 1.0)
@@ -130,6 +131,46 @@ fn spiked_path() -> BezPath {
     path.line_to(SPIKED[2]);
     path.close_path();
     path
+}
+
+#[trial]
+fn a_shared_hover_path_reuses_its_mesh_until_the_path_view_or_colour_changes() {
+    let centre = Point::new(2000.0, 2000.0);
+    let path = craft_behavior::kurbo::Affine::translate((1800.0, 1850.0)) * spiked_path();
+    let state = Rc::new(RefCell::new((Arc::new(path), centre, RED)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (path, centre, color) = &*shown.borrow();
+        let view = CanvasView::new(ui.available_rect_before_wrap(), *centre, ZOOM);
+        let _ = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |ui, body| {
+            let _ = HoverOutline::new("Object", Some(HoverShape::SharedPath(Arc::clone(path)))).color(DataColor::new(*color)).show_at(ui, body.rect);
+        });
+    });
+    let mesh = |fixture: &mut Fixture, color| {
+        fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) if mesh.vertices.iter().any(|vertex| vertex.color == color) => Some(mesh),
+                _ => None,
+            })
+            .expect("the hover path paints its layer colour")
+    };
+    fixture.settle();
+    let first = mesh(&mut fixture, RED);
+    assert!(Arc::ptr_eq(&first, &mesh(&mut fixture, RED)), "the same hover and view share the mesh");
+
+    state.borrow_mut().0 = Arc::new(rect_path(Point::new(1980.0, 1990.0), 30.0, 20.0));
+    let reshaped = mesh(&mut fixture, RED);
+    assert_ne!(first.calc_bounds(), reshaped.calc_bounds(), "a new path moves the painted outline");
+
+    state.borrow_mut().1.x += 12.0;
+    let panned = mesh(&mut fixture, RED);
+    assert!(panned.calc_bounds().left() < reshaped.calc_bounds().left(), "panning moves the reused geometry to the new view");
+
+    state.borrow_mut().2 = Color32::BLUE;
+    let recolored = mesh(&mut fixture, Color32::BLUE);
+    assert_eq!(panned.calc_bounds(), recolored.calc_bounds(), "changing the layer colour keeps the outline geometry");
 }
 
 /// The shapes of one frame of `paint` on a canvas that shows the document unscaled.
@@ -304,4 +345,106 @@ fn assert_seam_on_straight_edge(points: &[Pos2]) {
     assert!(n >= 4 && points[0] == points[n - 1], "the open line ends where it starts: {points:?}");
     let (into, out) = ((points[0] - points[n - 2]).normalized(), (points[1] - points[0]).normalized());
     assert!(into.dot(out) > 0.999, "the seam lies on a straight edge: {points:?}");
+}
+
+/// The layer of the edge-pixel trials: 200 by 150 document pixels at (400, 300), the case the reference measured.
+const LAYER: DocRect = DocRect::new(400.0, 300.0, 600.0, 450.0);
+
+/// The shapes of one frame of `paint` on a 1000 by 800 document centred on [`LAYER`] at `zoom`.
+fn layer_canvas_shapes(zoom: f64, paint: impl Fn(&mut egui::Ui, Rect) + 'static) -> Vec<Shape> {
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(500.0, 375.0), zoom);
+        let _ = Canvas::new("Document").document(Size::new(1000.0, 800.0)).view(view).show(ui, |ui, body| paint(ui, body.rect));
+    });
+    fixture.settle();
+    fixture.frame_shapes()
+}
+
+/// The one line stroked in `RED` among `shapes`: the box its points trace, the box its tessellated ink covers, its
+/// width, and how many red lines there were.
+fn red_line(shapes: Vec<Shape>) -> (Rect, Rect, f32, usize) {
+    let lines: Vec<_> = shapes
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(path) if path.stroke.color == ColorMode::Solid(RED) => Some(path),
+            _ => None,
+        })
+        .collect();
+    let line = lines.first().expect("the frame strokes a red line").clone();
+    let options = TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = Tessellator::new(1.0, options, [1, 1], Vec::new());
+    let mut mesh = Mesh::default();
+    tessellator.tessellate_shape(Shape::Path(line.clone()), &mut mesh);
+    let ink = Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>());
+    (Rect::from_points(&line.points), ink, line.stroke.width, lines.len())
+}
+
+/// The screen box of [`LAYER`]'s own edge at `zoom`: the `Path` arm strokes the path it is given centred, so the box of
+/// its points is the layer's edge on the screen.
+fn layer_edge(zoom: f64) -> Rect {
+    let red = DataColor::new(RED);
+    red_line(layer_canvas_shapes(zoom, move |ui, at| {
+        let _ = HoverOutline::new("Edge", Some(HoverShape::Path(LAYER.to_path(0.1)))).color(red).show_at(ui, at);
+    }))
+    .0
+}
+
+/// The `Rect` arm's red line for [`LAYER`] at `zoom`, drawn with `line`.
+fn layer_rect_line(zoom: f64, line: HoverRectLine) -> (Rect, Rect, f32, usize) {
+    let red = DataColor::new(RED);
+    red_line(layer_canvas_shapes(zoom, move |ui, at| {
+        let _ = HoverOutline::new("Rollover", Some(HoverShape::Rect(LAYER))).color(red).rect_line(line).show_at(ui, at);
+    }))
+}
+
+/// `screen`, a point on the canvas whose layer edge box is `edge`, in document pixels at `zoom`.
+fn doc_at(edge: Rect, zoom: f64, screen: Pos2) -> (f64, f64) {
+    (LAYER.x0 + f64::from(screen.x - edge.min.x) / zoom, LAYER.y0 + f64::from(screen.y - edge.min.y) / zoom)
+}
+
+fn assert_near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() < 1e-3, "{what}: {got} against {want}");
+}
+
+#[trial]
+fn an_edge_pixel_rect_line_covers_the_layers_first_and_last_pixel_row_and_column() {
+    let edge = layer_edge(1.0);
+    let (traced, ink, width, lines) = layer_rect_line(1.0, HoverRectLine::EdgePixels);
+    assert_eq!(lines, 1, "one line and no halo");
+    assert_eq!(width, 1.0, "one pixel wide on a screen of one pixel per point");
+    let (min, max) = (doc_at(edge, 1.0, ink.min), doc_at(edge, 1.0, ink.max));
+    let (inner_min, inner_max) = (doc_at(edge, 1.0, traced.min + vec2(0.5, 0.5)), doc_at(edge, 1.0, traced.max - vec2(0.5, 0.5)));
+    // The left and right ink runs over pixel columns 400 and 599 alone, the top and bottom over rows 300 and 449.
+    assert_near(min.0, 400.0, "the left ink starts on column 400");
+    assert_near(inner_min.0, 401.0, "and ends where column 401 begins");
+    assert_near(max.0, 600.0, "the right ink ends after column 599");
+    assert_near(inner_max.0, 599.0, "and starts where column 599 begins");
+    assert_near(min.1, 300.0, "the top ink starts on row 300");
+    assert_near(inner_min.1, 301.0, "and ends where row 301 begins");
+    assert_near(max.1, 450.0, "the bottom ink ends after row 449");
+    assert_near(inner_max.1, 449.0, "and starts where row 449 begins");
+}
+
+#[trial]
+fn an_edge_pixel_rect_line_stays_one_pixel_wide_and_inside_the_edge_pixels_at_any_zoom() {
+    for zoom in [0.5, 2.0, 4.0] {
+        let edge = layer_edge(zoom);
+        let (traced, ink, width, _) = layer_rect_line(zoom, HoverRectLine::EdgePixels);
+        assert_eq!(width, 1.0, "at zoom {zoom} the line is still one screen pixel wide");
+        let gaps = [ink.min.x - edge.min.x, edge.max.x - ink.max.x, ink.min.y - edge.min.y, edge.max.y - ink.max.y];
+        assert!(gaps.iter().all(|gap| gap.abs() < 1e-3), "at zoom {zoom} the ink stops on the layer's edge: {gaps:?}");
+        if zoom >= 1.0 {
+            // A document pixel is at least a screen pixel wide here, so the whole line lies on the edge pixels.
+            let inner = [traced.min.x + 0.5 - edge.min.x, edge.max.x - (traced.max.x - 0.5), traced.min.y + 0.5 - edge.min.y];
+            assert!(inner.iter().all(|reach| f64::from(*reach) <= zoom + 1e-3), "at zoom {zoom} the ink stays on the edge pixels: {inner:?}");
+        }
+    }
+}
+
+#[trial]
+fn the_default_rect_line_still_sits_outside_the_layer() {
+    let edge = layer_edge(1.0);
+    let (_, ink, _, _) = layer_rect_line(1.0, HoverRectLine::default());
+    let gaps = [ink.min.x - edge.min.x, edge.max.x - ink.max.x, ink.min.y - edge.min.y, edge.max.y - ink.max.y];
+    assert!(gaps.iter().all(|gap| *gap < -1e-2), "the framework line's ink stays outside the layer: {gaps:?}");
 }

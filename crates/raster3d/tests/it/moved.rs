@@ -30,6 +30,18 @@ fn coverage_is_exact_for_pixel_aligned_quads() {
     assert_eq!(covered, 16 * 8);
     // Blended once (no double coverage along the diagonal).
     assert!(t.color.iter().all(|c| c[3] == 0.0 || (c[3] - 0.5).abs() < 1e-6));
+    // Both diagonals of a square pass through 16 pixel centers, where the two triangles tie: each
+    // center is still drawn once. The second rectangle is mirrored, which gives the other diagonal.
+    for rect in [[4.0, 4.0, 20.0, 20.0], [20.0, 4.0, 4.0, 20.0]] {
+        let s = quad_scene(32, 32, &[(rect, 10.0, [1.0, 1.0, 1.0, 0.5])]);
+        let t = try_render(&s, &Limits::default()).unwrap();
+        assert_eq!(t.color.len(), 32 * 32);
+        for (i, c) in t.color.iter().enumerate() {
+            let (x, y) = (i % 32, i / 32);
+            let want = if (4..20).contains(&x) && (4..20).contains(&y) { 0.5 } else { 0.0 };
+            assert!((c[3] - want).abs() < 1e-6, "{rect:?} at ({x}, {y}): {c:?}");
+        }
+    }
     // Two transparent layers composite in order.
     let s = quad_scene(8, 8, &[([0.0, 0.0, 8.0, 8.0], 100.0, [1.0, 0.0, 0.0, 0.5]), ([0.0, 0.0, 8.0, 8.0], 50.0, [0.0, 0.0, 1.0, 0.5])]);
     let c = try_render(&s, &Limits::default()).unwrap().color[0];

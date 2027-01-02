@@ -2,7 +2,7 @@
 //! offset applied, `render_thumbnail` draws exactly the output operations' members, and
 //! `shape_locked` honours locked layers and operations.
 
-use craft_stencilcraft_document::{Document, Layer, Operation, OperationKind, OperationSettings, Page, PageSetup};
+use craft_stencilcraft_document::{Document, Layer, Operation, OperationKind, OperationSettings, Page, PageSetup, RasterImage};
 use kurbo::BezPath;
 
 fn rect_path(x: f64, y: f64, w: f64, h: f64) -> BezPath {
@@ -68,6 +68,50 @@ fn page_document_keeps_the_unassigned_on_page_shape_with_offset() -> Result<(), 
     assert!(page.layers.iter().all(|l| l.members.is_empty()), "off-page layer memberships are pruned");
     assert!(page.operations.iter().all(|o| o.members.is_empty()), "off-page operation memberships are pruned");
     assert_eq!(doc.page_document(0).expect("page 0").shape_count(), 3, "page 0 keeps its three shapes");
+    Ok(())
+}
+
+#[test]
+fn page_document_retains_page_images_and_their_members() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.images = vec![
+        RasterImage {
+            id: 20,
+            name: "on page 1".to_string(),
+            x_mm: 130.0,
+            y_mm: 10.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: "x".into(),
+            original_png_base64: None,
+        },
+        RasterImage {
+            id: 21,
+            name: "on page 0".to_string(),
+            x_mm: 10.0,
+            y_mm: 10.0,
+            width_mm: 10.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            width_px: 1,
+            height_px: 1,
+            png_base64: "x".into(),
+            original_png_base64: None,
+        },
+    ];
+    let mut raster = op(5, "raster", OperationKind::Engrave, false, vec![20, 21]);
+    raster.settings.strategy = Some(craft_stencilcraft_document::Strategy::Raster);
+    doc.operations.push(raster);
+
+    let page = doc.page_document(1).expect("page 1 exists");
+    assert_eq!(page.images.len(), 1, "only the on-page image survives");
+    assert_eq!(page.images[0].id, 20);
+    assert!((page.images[0].x_mm - 10.0).abs() < 1e-9 && (page.images[0].y_mm - 10.0).abs() < 1e-9, "the image is moved to the page origin");
+    let raster = page.operations.iter().find(|o| o.id == 5).expect("raster operation survives");
+    assert_eq!(raster.members, vec![20], "the off-page image member is pruned, the on-page one kept");
     Ok(())
 }
 

@@ -13,7 +13,7 @@
 //!   an instant and the instant of a wall-clock time, and [`write_vtimezone`], which writes a
 //!   definition from the caller's zone rules ([`ZoneRules`]).
 //!
-//! Times are `chrono` values; instants are seconds since 1970-01-01T00:00:00Z. There is no
+//! Times are `jiff::civil` values; instants are seconds since 1970-01-01T00:00:00Z. There is no
 //! time-zone database here: what a `TZID` means beyond the text is the caller's.
 //!
 //! What events and to-dos mean (which properties become which fields, which zone a time is shown

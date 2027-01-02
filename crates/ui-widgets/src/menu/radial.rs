@@ -24,7 +24,7 @@ use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use craft_behavior::{HitShape, IconId, Metrics, NavMove, PartKey, PartRef, PressPhase, Sense};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::{Stateful, States};
-use egui::{Align2, Pos2, Rect, Response, Vec2, vec2};
+use egui::{Align2, CornerRadius, Pos2, Rect, Response, Vec2, vec2};
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -376,24 +376,28 @@ impl RadialRing {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RadialMenuStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the ring is placed by its radius, which `control` sets, before it is shown")]
     metrics: Metrics,
+    /// The focus ring, round the highlighted item or the disc. An adjustment of the scope reaches it, and one of the
+    /// instance does not.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The ring's disc.
-    disc: Stateful<StyleColor>,
+    pub disc: Stateful<StyleColor>,
     /// The disc's edge and a disabled item's outline.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// An item at rest.
-    item: Stateful<StyleColor>,
+    pub item: Stateful<StyleColor>,
     /// The highlighted item.
-    highlight: Stateful<StyleColor>,
+    pub highlight: Stateful<StyleColor>,
     /// An item's letter or icon, and the close cross; a disabled item's in its off state.
-    ink: Stateful<StyleColor>,
-    /// The highlighted item's letter or icon, the text paired with the strong accent.
-    highlight_ink: Stateful<StyleColor>,
+    pub ink: Stateful<StyleColor>,
+    /// The highlighted item's letter or icon, the text paired with the accent fill.
+    pub highlight_ink: Stateful<StyleColor>,
     /// The control height at the ambient size, the unit of the ring's sizes.
-    control: f32,
+    pub control: f32,
 }
 
 /// The ring's look from the theme tokens: a raised disc, sunken items, the accent for the highlight.
@@ -414,7 +418,7 @@ fn ring_style(cx: &StyleCx<'_>) -> RadialMenuStyle {
             let (normal, off) = (cx.color(colors.text.normal), cx.color(colors.text.disabled));
             Stateful::new(normal).off(States::new(normal, normal, normal, off))
         },
-        highlight_ink: flat(colors.text.on_strong),
+        highlight_ink: flat(colors.text.on_accent_fill),
         control: cx.control().height,
     }
 }
@@ -674,6 +678,7 @@ impl RingLayer {
 
 /// The style of the ring's layer.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a layer with no look that only places the ring, whose look is `RadialMenuStyle`")]
 #[non_exhaustive]
 struct RingLayerStyle {
     #[style(metrics)]
@@ -1414,7 +1419,11 @@ impl Component for Ring<'_> {
             let lit = item.enabled && (highlight == Some(index) || (!memory.keyed && hovered == Some(index)));
             if item.enabled {
                 draw.fill(&shape, cx.resolve(if lit { &style.highlight } else { &style.item }));
-            } else {
+            } else if !draw.disabled_outline(
+                Rect::from_center_size(at, Vec2::splat(self.size.button)),
+                CornerRadius::same(u8::MAX),
+                &cx.part_state(self.item(index)),
+            ) {
                 draw.stroke(&shape, StrokeWidth::Thin, cx.resolve(&style.edge));
             }
             // A disabled item's part is inactive, which resolves the ink in its off state.

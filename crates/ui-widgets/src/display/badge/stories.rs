@@ -39,6 +39,23 @@ fn badge_solid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     tones(ui, Emphasis::Solid)
 }
 
+/// Small numbered tags on contrasting data colours.
+#[story(Badge, covers = [], drive = Drive::Never, group = "Shapes", title = "Coloured tags")]
+fn badge_tinted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let env = crate::runtime::env::Env::of(ui);
+    let color = &env.tokens.color;
+    Row::new()
+        .show(ui, |ui, _| {
+            for (number, tint) in [color.text.normal, color.accent.indicator, color.surface.sunken].into_iter().enumerate() {
+                Badge::new((number + 1).to_string())
+                    .shape(super::BadgeShape::Tag)
+                    .tint(crate::style::DataColor::new(egui::Color32::from(craft_theme::Srgba::from(tint))))
+                    .show(ui);
+            }
+        })
+        .into()
+}
+
 /// Counts below, at and above the cap, then the first count as a solid bad badge.
 #[story(Badge, covers = [], drive = Drive::Never, group = "Counts", title = "Counts")]
 fn badge_count(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

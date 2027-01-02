@@ -1,7 +1,7 @@
 //! Where fonts are installed: the platform's font folders and the suite's font store, worked out
 //! from a [`FontEnv`] value rather than the process environment, so tests can describe any system.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The platform family whose font folders apply.
@@ -97,10 +97,20 @@ impl FontEnv {
         }
     }
 
-    /// `path` (absolute, as on the real system) under [`FontEnv::root`].
+    /// `path` (absolute, as on the real system) under [`FontEnv::root`]. A `..` removes the part
+    /// before it without looking at the file system (links are not followed); a `..` at the top is
+    /// dropped, so the result stays under the root.
     pub(crate) fn rooted(&self, path: impl AsRef<Path>) -> PathBuf {
-        let path = path.as_ref();
-        let relative: PathBuf = path.components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
+        let mut relative = PathBuf::new();
+        for part in path.as_ref().components() {
+            match part {
+                std::path::Component::Normal(name) => relative.push(name),
+                std::path::Component::ParentDir => {
+                    relative.pop();
+                }
+                _ => {}
+            }
+        }
         if self.root.as_os_str().is_empty() { Path::new("/").join(relative) } else { self.root.join(relative) }
     }
 
@@ -146,6 +156,12 @@ pub fn font_store_dir(env: &FontEnv) -> Option<PathBuf> {
         Os::None => return None,
     };
     Some(base.join(store_name(env.os)))
+}
+
+/// Whether the folder `name` directly inside [`font_store_dir`] holds unfinished installs or
+/// removal backups. Their files can have font extensions, and none of them is installed.
+pub(crate) fn is_store_working_folder(name: &OsStr) -> bool {
+    name == ".removing" || name == ".staging"
 }
 
 /// The platform's font folders, the system's and the user's, without duplicates. Folders that

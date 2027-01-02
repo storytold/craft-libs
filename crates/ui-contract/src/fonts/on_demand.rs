@@ -1,24 +1,25 @@
 //! On-demand font registration: a face for a script is read and added to the stack the
 //! first time a visible character of that script has no glyph, instead of every candidate face
-//! being installed up front. It covers CJK and every other script the same way.
+//! being installed up front. CJK copies can be fitted to each family's rows.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use craft_host::Wake;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_host::target::Runtime;
 use craft_i18n::Han;
-use egui::{Context, FontData, Shape};
+use egui::{Context, FontData, FontDefinitions, FontFamily, Shape};
 use skrifa::MetadataProvider as _;
 use skrifa::raw::{FileRef, TableProvider as _};
 
-use super::faces::{baseline_fallback, set_weight};
+use super::CjkRows;
+use super::faces::{baseline_fallback, font_is_drawable_at_weight, is_text_face, set_weight};
 use super::script::{EMOJI, MATH, SYMBOLS, script_of};
-use super::stack::is_cjk;
+use super::stack::{cjk_ink_extent, fitted_name, into_row, is_cjk, row_face};
 use crate::runtime::egui::fonts as egui_fonts;
 use crate::runtime::egui::memory;
 
@@ -34,7 +35,8 @@ pub trait FontCandidates: Send + Sync {
     /// Files that may cover `script` (ISO 15924), most preferred first. For Han the `han`
     /// preference orders the regional faces (Japanese before Simplified for a `ja` locale).
     fn files(&self, script: &str, han: Option<Han>) -> Vec<PathBuf>;
-    /// The face index in `data` whose character map has `c`; `None` when none has it.
+    /// The face index in `data` that maps `c` to a drawable glyph (or any mapped glyph for
+    /// whitespace or invisible format characters); `None` when none covers it.
     fn covers(&self, data: &[u8], c: char) -> Option<u32>;
     /// A background lookup (fontconfig's CJK scan) is still running: the loader waits for the
     /// preferred script instead of falling through to another one.
@@ -104,47 +106,138 @@ pub const MAX_SCRIPT_READS: usize = 6;
 /// Skip absurdly large files: a corrupt or non-font path must not eat memory.
 const MAX_FONT_BYTES: u64 = 128 << 20;
 
+/// Weight applied to variable on-demand faces when registered (regular).
+const REGISTER_WEIGHT: u16 = 400;
+
 /// The loader that registers faces on demand, kept in the context's runtime store. A host installs one with
 /// [`OnDemandFonts::install`].
 ///
 /// After each pass it looks at the shapes drawn for a missing glyph, picks the script of the first such
 /// character, reads that script's candidates until one covers it, and registers that face after
-/// the craft faces of every family (lowest priority, so it follows the stack's own chain). A face
-/// is read once; a script whose candidates are exhausted is not tried again until the fonts are
-/// reinstalled.
+/// the craft faces of every family (lowest priority, so it follows the stack's own chain). It keeps
+/// the registration until the definitions drop the face and refits CJK copies when their rows change.
 ///
-/// The loader retains no font bytes: a file is read once, checked, and handed to egui as owned data, one
-/// face per file. Memory is bounded by `MAX_FONT_BYTES` per file and [`MAX_SCRIPT_READS`] files per script,
-/// so there is no blob budget to enforce. In a collection the face is chosen by character-map coverage, then by
-/// the Han region's family, and a face whose tables are malformed is skipped.
+/// The baseline copies used to refit CJK faces share their font bytes with egui. Memory is bounded by
+/// `MAX_FONT_BYTES` per file and [`MAX_SCRIPT_READS`] files per script. In a collection the face is chosen by
+/// character-map coverage, then by the Han region's family, and a face whose tables are malformed is skipped.
 pub struct OnDemandFonts {
     candidates: Arc<dyn FontCandidates>,
     han: Option<Han>,
     /// Scripts tried so far and how many files each has read. A script that ran out of
     /// candidates counts [`MAX_SCRIPT_READS`].
     reads: Vec<(String, usize)>,
-    /// Faces registered so far: (font name, file, face index).
-    registered: Vec<(String, PathBuf, u32)>,
-    /// The pass after an install registers nothing: egui applies `set_fonts` at the start of the
-    /// next pass, so this pass's shapes were laid out with the old stack.
+    registered: Vec<RegisteredFace>,
+    /// Face counts learned when reading candidate files, so a path is skipped once all its faces are registered.
+    face_counts: Vec<(PathBuf, u32)>,
+    /// Skips scanning a pass whose shapes may have used the previous definitions after an install or refit.
     skip_pass: bool,
     /// A face was registered by the last pass; egui adds it at the start of the next one.
     adding: bool,
     /// The candidates were asked to wake the UI when their running lookup ends.
     waiting: bool,
+    /// How rows treat the CJK faces it registers ([`OnDemandFonts::cjk_rows`]).
+    cjk_rows: CjkRows,
+}
+
+/// A registered file and the font copies added to the context.
+struct RegisteredFace {
+    name: String,
+    base_name: String,
+    path: PathBuf,
+    index: u32,
+    copies: Vec<String>,
+    /// The CJK face on the baseline before fitting, sharing its bytes with the installed copies.
+    baseline: Option<FontData>,
+    /// The row faces used to place the CJK copies, without retaining their data.
+    rows: Vec<(FontFamily, Option<Weak<FontData>>)>,
+}
+
+impl RegisteredFace {
+    /// Whether an installed copy needs different rows or must return to the baseline as the family lead.
+    fn stale(&self, definitions: &FontDefinitions, cjk_rows: CjkRows) -> bool {
+        if !self.copies.iter().any(|name| definitions.font_data.contains_key(name)) {
+            return false;
+        }
+        if self.rows.is_empty() {
+            return cjk_rows == CjkRows::Fit;
+        }
+        cjk_rows != CjkRows::Fit
+            || definitions.families.len() != self.rows.len()
+            || self.rows.iter().any(|(family, old)| {
+                let Some(chain) = definitions.families.get(family) else {
+                    return true;
+                };
+                if chain.first().is_some_and(|name| self.copies.contains(name)) {
+                    return old.is_some();
+                }
+                let active = row_face(definitions, family);
+                match old {
+                    Some(old) => active.is_none_or(|row| !std::ptr::eq(old.as_ptr(), Arc::as_ptr(row))),
+                    None => active.is_some(),
+                }
+            })
+    }
 }
 
 impl OnDemandFonts {
     /// A loader over `candidates`, with the Han preference of the effective locale.
     pub fn new(candidates: Arc<dyn FontCandidates>, han: Option<Han>) -> Self {
-        OnDemandFonts { candidates, han, reads: Vec::new(), registered: Vec::new(), skip_pass: false, adding: false, waiting: false }
+        OnDemandFonts {
+            candidates,
+            han,
+            reads: Vec::new(),
+            registered: Vec::new(),
+            face_counts: Vec::new(),
+            skip_pass: false,
+            adding: false,
+            waiting: false,
+            cjk_rows: CjkRows::default(),
+        }
     }
 
-    /// Installs the loader on `ctx`, replacing an earlier one: `set_fonts` drops the registered faces, so an earlier
-    /// loader's state is replaced rather than kept.
+    fn is_registered(&self, path: &Path, index: u32) -> bool {
+        self.registered.iter().any(|face| face.path == path && face.index == index)
+    }
+
+    fn all_faces_registered(&self, path: &Path) -> bool {
+        let Some((_, total)) = self.face_counts.iter().find(|(p, _)| p == path) else {
+            return false;
+        };
+        let registered = self.registered.iter().filter(|face| face.path == path && face.index < *total).count();
+        registered >= usize::try_from(*total).unwrap_or(usize::MAX)
+    }
+
+    fn record_face_count(&mut self, path: &Path, count: u32) {
+        match self.face_counts.iter_mut().find(|(p, _)| p == path) {
+            Some((_, total)) => *total = count,
+            None => self.face_counts.push((path.to_path_buf(), count)),
+        }
+    }
+
+    /// Sets whether CJK text fallbacks try to fit each family's first face's rows
+    /// ([`CjkRows::Fit`], the default) or keep their own metrics ([`CjkRows::Grow`]).
+    /// [`super::UiFonts::install`] passes the stack's setting.
+    pub fn cjk_rows(mut self, rows: CjkRows) -> Self {
+        self.cjk_rows = rows;
+        self
+    }
+
+    /// Installs the loader on `ctx`, carrying over a queued CJK face that may need to be refitted.
     pub fn install(mut self, ctx: &Context) {
         self.skip_pass = true;
-        memory::with::<Loader, _>(ctx, |loader| loader.0 = Some(self));
+        memory::with::<Loader, _>(ctx, |loader| {
+            // egui applies a queued insertion after the replacement definitions.
+            if let Some(mut old) = loader.0.take()
+                && old.adding
+                && let Some(face) = old.registered.pop()
+                && face.baseline.is_some()
+                && (self.cjk_rows == CjkRows::Fit || !face.rows.is_empty())
+            {
+                self.registered.push(face);
+                self.adding = true;
+            }
+            loader.0 = Some(self);
+        });
         egui_fonts::ensure_plugin(ctx);
     }
 
@@ -208,14 +301,14 @@ impl OnDemandFonts {
     /// Whether the stack was reinstalled since the last face was registered: egui's definitions
     /// no longer hold it.
     fn faces_dropped(&self, ctx: &Context) -> bool {
-        let Some((name, ..)) = self.registered.first() else { return false };
-        !self.adding && !egui_fonts::has_face(ctx, name)
+        let Some(face) = self.registered.first() else { return false };
+        !self.adding && !egui_fonts::has_face(ctx, &face.name)
     }
 
     /// The next face to register for `c`: the first unread candidate of its script whose
     /// character map has it. `None` when nothing is left, or while a background lookup may still
     /// add candidates for the preferred script.
-    fn next_face(&mut self, ctx: &Context, c: char, script: &'static str) -> Option<(String, FontData)> {
+    fn next_face(&mut self, ctx: &Context, c: char, script: &'static str) -> Option<(PathBuf, FontData)> {
         let cjk = is_cjk(script);
         let pending = cjk && self.candidates.pending();
         if pending && !self.waiting {
@@ -236,27 +329,34 @@ impl OnDemandFonts {
             if self.reads_of(script) >= MAX_SCRIPT_READS {
                 break;
             }
-            if self.registered.iter().any(|(_, p, _)| *p == path) {
+            if self.all_faces_registered(&path) {
                 continue;
             }
             let Some(bytes) = read_font(&path) else { continue };
-            self.count_read(script);
-            if !file_is_readable(&bytes) {
-                continue;
+            // A file with a registered face is read again only for its other faces; like the skip
+            // it replaces, that read uses up none of the script's bound.
+            if !self.registered.iter().any(|face| face.path == path) {
+                self.count_read(script);
             }
+            let Some(face_count) = file_face_count(&bytes) else {
+                continue;
+            };
+            self.record_face_count(&path, face_count);
             let Some(mut index) = self.candidates.covers(&bytes, c) else { continue };
-            if let Some(region) = region.filter(|_| cjk) {
-                index = regional_face(&bytes, c, region).unwrap_or(index);
+            if let Some(region) = region.filter(|_| cjk)
+                && let Some(regional) = regional_face(&bytes, c, region)
+            {
+                index = regional;
+            }
+            if self.is_registered(&path, index) {
+                continue;
             }
             if !face_is_readable(&bytes, index) {
                 continue;
             }
-            let name = format!("on-demand-{}", self.registered.len());
-            log::info!("UI font fallback: registered {} (face {index}) for {script} as {name}", path.display());
-            self.registered.push((name.clone(), path, index));
             let mut data = FontData::from_owned(bytes);
             data.index = index;
-            return Some((name, data));
+            return Some((path, data));
         }
         if pending {
             // The lookup may add a better candidate: try again, reading the same files.
@@ -277,17 +377,26 @@ impl OnDemandFonts {
             return;
         }
         if self.faces_dropped(ctx) {
-            *self = OnDemandFonts::new(self.candidates.clone(), self.han);
+            *self = OnDemandFonts::new(self.candidates.clone(), self.han).cjk_rows(self.cjk_rows);
             egui_fonts::wake(ctx);
             return;
         }
-        self.adding = false;
         let Some(c) = self.missing_char(ctx, shapes) else { return };
         let Some(script) = face_script(c) else { return };
         let pending = is_cjk(script) && self.candidates.pending();
         match self.next_face(ctx, c, script) {
-            Some((name, data)) => {
-                register(ctx, name, data);
+            Some((path, mut data)) => {
+                // A queued face carried over from a replaced loader can still use a later slot.
+                let mut slot = self.registered.len();
+                let mut name = format!("on-demand-{slot}");
+                while self.registered.iter().any(|face| face.base_name == name) {
+                    slot += 1;
+                    name = format!("on-demand-{slot}");
+                }
+                set_weight(&mut data, REGISTER_WEIGHT);
+                let face = register(ctx, name, path, baseline_fallback(data), self.cjk_rows, None);
+                log::info!("UI font fallback: registered {} (face {}) for {script} as {}", face.path.display(), face.index, face.name);
+                self.registered.push(face);
                 self.adding = true;
                 egui_fonts::wake(ctx);
             }
@@ -303,11 +412,9 @@ impl OnDemandFonts {
 #[derive(Default)]
 struct Loader(Option<OnDemandFonts>);
 
-/// Runs the installed loader after a pass that painted `shapes`. The loader is out of the store while it runs, so it
-/// reads and writes the context without holding the store's lock.
-pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
+fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
     let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.0.take()) else { return };
-    loader.scan(ctx, shapes);
+    run(&mut loader);
     memory::with::<Loader, _>(ctx, |slot| {
         if slot.0.is_none() {
             slot.0 = Some(loader);
@@ -315,18 +422,110 @@ pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
     });
 }
 
-/// The faces the context's loader registered so far (font name, file, face index), for the font list in
-/// Preferences and the tests.
-pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
-    memory::with::<Loader, _>(ctx, |loader| loader.0.as_ref().map(|loader| loader.registered.clone()).unwrap_or_default())
+/// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.
+pub(crate) fn before_pass(ctx: &Context) {
+    with_loader(ctx, |loader| {
+        // egui applies queued insertions before the begin-pass hook.
+        loader.adding = false;
+        if !loader.registered.iter().any(|face| face.baseline.is_some()) {
+            return;
+        }
+        let replacement = ctx.fonts(|fonts| {
+            let definitions = fonts.definitions();
+            let stale: Vec<_> = loader
+                .registered
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, face)| Some((slot, face.baseline.as_ref().filter(|_| face.stale(definitions, loader.cjk_rows))?.clone())))
+                .collect();
+            (!stale.is_empty()).then(|| (definitions.clone(), stale))
+        });
+        if let Some((mut definitions, stale)) = replacement {
+            for (slot, data) in stale {
+                let face = &mut loader.registered[slot];
+                let updated = register(ctx, face.base_name.clone(), face.path.clone(), data, loader.cjk_rows, Some((&mut definitions, &face.copies)));
+                for name in face.copies.iter().filter(|name| !updated.copies.contains(name)) {
+                    definitions.font_data.remove(name);
+                }
+                *face = updated;
+            }
+            egui_fonts::set_definitions(ctx, definitions);
+            loader.skip_pass = true;
+            egui_fonts::wake(ctx);
+        }
+    });
 }
 
-/// Adds `data` to every font family at the lowest priority, on the primary face's baseline and at
-/// regular weight (variable system faces often default to Thin).
-fn register(ctx: &Context, name: String, data: FontData) {
-    let mut data = baseline_fallback(data);
-    set_weight(&mut data, 400);
-    egui_fonts::add_face(ctx, name, data);
+/// Runs the installed loader after a pass that painted `shapes`. The loader is out of the store while it runs, so it
+/// reads and writes the context without holding the store's lock.
+pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
+    with_loader(ctx, |loader| loader.scan(ctx, shapes));
+}
+
+/// The proportional copy's name for the last registration if egui still has its insertion queued.
+pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
+    let name = memory::with::<Loader, _>(ctx, |slot| {
+        let loader = slot.0.as_ref().filter(|loader| loader.adding)?;
+        loader.registered.last().map(|face| face.name.clone())
+    })?;
+    // egui can apply an insertion immediately when the pass has yet to lay out text.
+    (!egui_fonts::has_face(ctx, &name)).then_some(name)
+}
+
+/// One record per registered file face (proportional copy's name, file, face index), for the font list in Preferences.
+/// Copies for other families have no separate records.
+pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
+    memory::with::<Loader, _>(ctx, |loader| {
+        loader.0.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
+    })
+}
+
+/// Registers `data` in every family. With Fit, CJK copies fit the first available face's rows when possible and get
+/// their own names. Copies that lead a family use the baseline data. Refits reuse the previous copies' slots.
+/// New copies have the lowest priority.
+fn register(
+    ctx: &Context,
+    base_name: String,
+    path: PathBuf,
+    data: FontData,
+    cjk_rows: CjkRows,
+    replacement: Option<(&mut FontDefinitions, &[String])>,
+) -> RegisteredFace {
+    let index = data.index;
+    let ink = is_text_face(&base_name, &data).then(|| cjk_ink_extent(&data)).flatten();
+    let fit = ink.filter(|_| cjk_rows == CjkRows::Fit);
+    let rows_in = |definitions: &FontDefinitions| {
+        definitions.families.keys().filter_map(|family| Some((family.clone(), Arc::clone(row_face(definitions, family)?)))).collect::<Vec<_>>()
+    };
+    let rows = fit.map_or_else(Vec::new, |_| match &replacement {
+        Some((definitions, copies)) => {
+            let mut rows = rows_in(definitions);
+            rows.retain(|(family, _)| !definitions.families[family].first().is_some_and(|name| copies.contains(name)));
+            rows
+        }
+        None => ctx.fonts(|fonts| rows_in(fonts.definitions())),
+    });
+    let mut copies = Vec::new();
+    let mut fitted_rows = Vec::new();
+    let place = |family: &FontFamily| {
+        let mut data = data.clone();
+        let mut name = base_name.clone();
+        if let Some(ink) = fit {
+            let row = rows.iter().find(|(f, _)| f == family).map(|(_, row)| row);
+            fitted_rows.push((family.clone(), row.map(Arc::downgrade)));
+            if let Some(row) = row
+                && into_row(row, &mut data, ink, 1.0)
+            {
+                name = fitted_name(&base_name, family);
+            }
+        }
+        if !copies.contains(&name) {
+            copies.push(name.clone());
+        }
+        (name, data)
+    };
+    let name = egui_fonts::add_face_per_family(ctx, replacement, (&base_name, &data), place);
+    RegisteredFace { name, base_name, path, index, copies, baseline: ink.map(|_| data), rows: fitted_rows }
 }
 
 /// The ISO 15924 script of a character that may need an on-demand face, or `None` for Latin,
@@ -349,12 +548,11 @@ fn read_font(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Whether the text engine can parse the file: it is a font or a collection with a face.
-fn file_is_readable(bytes: &[u8]) -> bool {
-    match FileRef::new(bytes) {
-        Ok(FileRef::Font(_)) => true,
-        Ok(FileRef::Collection(collection)) => !collection.is_empty(),
-        Err(_) => false,
+/// Face count in `bytes`, or `None` when the text engine cannot parse it or the collection is empty.
+fn file_face_count(bytes: &[u8]) -> Option<u32> {
+    match FileRef::new(bytes).ok()? {
+        FileRef::Font(_) => Some(1),
+        FileRef::Collection(collection) => Some(collection.len()).filter(|&n| n > 0),
     }
 }
 
@@ -365,20 +563,23 @@ fn face_is_readable(bytes: &[u8], index: u32) -> bool {
     font.head().is_ok() && font.hhea().is_ok() && font.maxp().is_ok() && font.cmap().is_ok()
 }
 
-/// The index of the first face in `bytes` (a font or a collection) whose character map has `c`.
-/// `None` for fonts without it and for data that doesn't parse.
+/// The index of the first face in `bytes` (a font or a collection) that maps `c` to a drawable
+/// glyph at [`REGISTER_WEIGHT`] supported by the active renderer (or any mapped glyph for
+/// whitespace or invisible format characters). `None` for fonts without it and for data that
+/// doesn't parse.
 fn covering_face(bytes: &[u8], c: char) -> Option<u32> {
     match FileRef::new(bytes).ok()? {
-        FileRef::Font(font) => font.charmap().map(c).map(|_| 0),
-        FileRef::Collection(collection) => {
-            collection.iter().position(|font| font.is_ok_and(|font| font.charmap().map(c).is_some())).and_then(|i| u32::try_from(i).ok())
-        }
+        FileRef::Font(font) => font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT).then_some(0),
+        FileRef::Collection(collection) => collection
+            .iter()
+            .position(|font| font.is_ok_and(|font| font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT)))
+            .and_then(|i| u32::try_from(i).ok()),
     }
 }
 
-/// In a collection of regional faces (Noto Sans CJK JP, SC, TC, HK, KR), the first face that has
-/// `c` and is the `region`'s: its family name ends with the region's code. `None` for a single
-/// font or a collection without such a face, which leaves the first covering face.
+/// In a collection of regional faces (Noto Sans CJK JP, SC, TC, HK, KR), the first face that draws
+/// `c` at [`REGISTER_WEIGHT`] and is the `region`'s: its family name ends with the region's code.
+/// `None` for a single font or a collection without such a face, which leaves the first covering face.
 fn regional_face(bytes: &[u8], c: char, region: Han) -> Option<u32> {
     let FileRef::Collection(collection) = FileRef::new(bytes).ok()? else { return None };
     let suffix = match region {
@@ -391,7 +592,7 @@ fn regional_face(bytes: &[u8], c: char, region: Han) -> Option<u32> {
     };
     let index = collection.iter().position(|font| {
         font.is_ok_and(|font| {
-            font.charmap().map(c).is_some()
+            font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT)
                 && font
                     .localized_strings(skrifa::string::StringId::FAMILY_NAME)
                     .english_or_first()

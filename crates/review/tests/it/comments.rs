@@ -10,8 +10,10 @@ use craft_review::comments::{
     CommentAnchor, CommentFilter, CommentMessage, CommentSort, CommentThread, PageOrder, ReviewStatus, ReviewerStatus, ThreadId,
 };
 use craft_review::ui::{CommentEdit, CommentsHeader, CommentsPanel, CommentsPanelState, comments_more_menu};
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, IconButtonStyle};
 use craft_ui::contract::{Entry, Role, SelectMode, Show as _};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Key, Modifiers, Rect};
 
@@ -491,8 +493,8 @@ fn deleting_the_edited_reply_brings_the_reply_box_back() {
 
 /// Deletes reply `deleted` of a selected thread with the replies `replies` while message `edited` is in the editor
 /// with a changed draft, then has the host drop the deleted reply without changing the selection. Gives the fixture
-/// and the edits the panel reported.
-fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: usize) -> (Fixture, Vec<CommentEdit>) {
+/// and the edits the panel reports, which go on collecting.
+fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: usize) -> (Fixture, Shared<Vec<CommentEdit>>) {
     let mut item = thread(1, 1, "Note 1.");
     item.messages.extend(replies.iter().map(|text| message("Bo", text)));
     let threads = Rc::new(RefCell::new(vec![item]));
@@ -526,7 +528,6 @@ fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: 
     threads.borrow_mut()[0].messages.remove(deleted);
     fixture.settle();
     assert_eq!(state.borrow().selected.lead, Some(ThreadId(1)), "the card stays the lead");
-    let edits = edits.borrow().clone();
     (fixture, edits)
 }
 
@@ -535,6 +536,7 @@ fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: 
 #[trial]
 fn deleting_the_edited_reply_leaves_the_next_reply_alone() {
     let (fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply"], 1, 1);
+    let edits = edits.borrow();
     assert!(fixture.by_label("Save").is_none(), "no editor is left on the card");
     assert!(fixture.texts().iter().any(|run| run.text == "Second reply"), "the following reply shows its own text");
     assert!(!fixture.texts().iter().any(|run| run.text.contains("Stale draft")), "the deleted reply's draft is gone");
@@ -542,14 +544,20 @@ fn deleting_the_edited_reply_leaves_the_next_reply_alone() {
     assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "nothing is saved over a reply: {edits:?}");
 }
 
-/// Deleting a reply before the edited one also ends the edit, whose index would otherwise name the reply after it.
+/// Deleting a reply before the edited one keeps the edit and its typed draft on the same reply, which moves up into
+/// the deleted reply's place: the reply after it keeps its own text, and Save replaces the edited reply alone.
 #[trial]
-fn deleting_an_earlier_reply_ends_the_edit() {
-    let (fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply", "Third reply"], 2, 1);
-    assert!(fixture.by_label("Save").is_none(), "no editor is left on the card");
+fn deleting_an_earlier_reply_keeps_the_edit_on_its_reply() {
+    let (mut fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply", "Third reply"], 2, 1);
+    assert!(!edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "the delete saves nothing");
     assert!(fixture.texts().iter().any(|run| run.text == "Third reply"), "the reply after the edited one shows its own text");
-    assert!(fixture.by_label("Add a reply").is_some(), "the card offers a reply");
-    assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "nothing is saved over a reply: {edits:?}");
+    let save = fixture.by_label("Save").expect("the edited reply is still in the editor");
+    fixture.click(&save).settle();
+    let saved: Vec<_> = edits.borrow().iter().filter(|edit| matches!(edit, CommentEdit::Edit { .. })).cloned().collect();
+    assert!(
+        matches!(saved.as_slice(), [CommentEdit::Edit { thread: ThreadId(1), index: 1, text, .. }] if text == "Stale draft"),
+        "Save writes the typed draft to the edited reply, now message 1: {saved:?}"
+    );
 }
 
 /// A value the rig and its trial share.
@@ -662,9 +670,29 @@ fn text_rect(fixture: &Fixture, text: &str) -> Option<Rect> {
 /// An empty panel says what to do next, under its "No comments yet." line.
 #[trial]
 fn an_empty_panel_says_what_to_do_next() {
-    let fixture = panel_of(Vec::new(), CommentsPanelState::default());
-    assert!(text_rect(&fixture, "No comments yet.").is_some(), "the empty line shows");
-    assert!(fixture.texts().iter().any(|run| run.text.contains("type above")), "a hint says to pick a tool or type above");
+    use crate::ui::comments::CommentsWords;
+    use craft_ui::runtime::env::Env;
+
+    let labels = Rc::new(RefCell::new(None));
+    let words = labels.clone();
+    let mut state = CommentsPanelState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        *words.borrow_mut() = Some(Env::of(ui).words::<CommentsWords>());
+        let _ = CommentsPanel::new("Comments", &[], &mut state).show(ui);
+    });
+    let hint_height = |fixture: &Fixture| {
+        let labels = labels.borrow();
+        let words = labels.as_ref().expect("the panel's resolved words");
+        let title = text_rect(fixture, words.empty.as_str()).expect("the empty-state title is painted");
+        let hint =
+            fixture.texts().iter().find(|run| run.text == words.empty_hint.as_str() && !run.elided).expect("the full empty-state hint is painted");
+        assert!(hint.rect.top() >= title.bottom(), "the hint sits below the empty-state title");
+        hint.rect.height()
+    };
+    fixture.in_room(Room::Panel).settle();
+    let wide_hint = hint_height(&fixture);
+    fixture.room(egui::vec2(160.0, Room::Panel.size().y)).settle();
+    assert!(hint_height(&fixture) > wide_hint, "the hint wraps in a narrow panel");
 }
 
 /// The replies form hides full-panel editing controls on populated, read-only and empty paths, while its lead
@@ -897,4 +925,40 @@ fn a_group_heading_of_the_author_sort_is_plain() {
     let fixture = panel_of(vec![thread(1, 1, "Note 1.")], state);
     assert!(text_rect(&fixture, "Ana").is_some(), "the group heading names the author");
     assert!(text_rect(&fixture, "1").is_none(), "the heading paints no count");
+}
+
+static BIG_BUTTONS: Adjust<IconButtonStyle> = Adjust::new("test.big-buttons", |style, _| style.metrics.min_size = egui::vec2(50.0, 50.0));
+
+/// The menu buttons of a card have the side an app gives its icon buttons, and the card's texts keep clear of them.
+#[trial]
+fn a_cards_buttons_are_as_large_as_an_apps_icon_buttons() {
+    let mut item = thread(1, 1, "A comment long enough to run across the whole width of its card in the panel");
+    item.messages.push(message("Bo", "A reply"));
+    let mut state = CommentsPanelState::default();
+    state.selected = Selection::single(ThreadId(1));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&BIG_BUTTONS),
+            |ui| {
+                let _ = CommentsPanel::new("Comments", std::slice::from_ref(&item), &mut state).show(ui);
+            },
+        );
+    });
+    fixture.room(egui::vec2(400.0, 900.0)).settle();
+    let card = card(&fixture, "A comment").expect("the card");
+    let tree = fixture.tree();
+    let more: Vec<Rect> = fixture
+        .by_role(Role::BUTTON)
+        .iter()
+        .filter(|button| card.contains(button.rect.center()) && tree.name_of(button.node).is_some_and(|name| name.starts_with("More")))
+        .map(|button| button.rect)
+        .collect();
+    assert_eq!(more.len(), 2, "the comment and its reply have a menu button each");
+    for button in &more {
+        assert!((button.size() - egui::Vec2::splat(50.0)).abs().max_elem() < 1.0, "the button {button:?}");
+        assert!(card.contains_rect(*button), "{button:?} in {card:?}");
+        let over = fixture.texts().iter().find(|text| text.rect.shrink(1.0).intersects(*button));
+        assert!(over.is_none(), "{over:?} runs into {button:?}");
+    }
 }

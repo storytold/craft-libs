@@ -20,6 +20,11 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
                 }
             });
         }
+        LabelPatch::RemoveClick { id } => {
+            if ctx.has_accesskit_node(*id) {
+                ctx.accesskit_node_builder(*id, |node| node.remove_action(accesskit::Action::Click));
+            }
+        }
         LabelPatch::DescribedBy { node, label } => {
             ctx.accesskit_node_builder(*node, |node| {
                 let mut described = node.described_by().to_vec();
@@ -48,6 +53,11 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
             });
         }
     }
+}
+
+/// The name of the node `id` as written so far in this pass; `None` for a node without one, and with AccessKit off.
+pub(crate) fn written_name(ctx: &Context, id: Id) -> Option<String> {
+    ctx.accesskit_node_builder(id, |node| node.label().map(str::to_owned)).flatten()
 }
 
 /// Writes a merged container's name, description and states into its child's node.
@@ -80,7 +90,8 @@ pub(crate) fn write_merge_patch(ctx: &Context, patch: &MergePatch) {
     });
 }
 
-/// Writes the place in its set of the node `id`, which the node's own report left to its roving group.
+/// Writes the place in its set of the node `id`, which the node's own report left to its roving group. The pass's
+/// output step moves the size to the node that holds the group (`sets::size_holders`).
 pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Option<usize>) {
     ctx.accesskit_node_builder(id, |node| {
         node.set_position_in_set(index);
@@ -91,6 +102,13 @@ pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Opti
     });
 }
 
+/// Writes `key` as the access key of the node `id`, when the node reported itself in this pass.
+pub(crate) fn write_access_key(ctx: &Context, id: Id, key: char) {
+    if ctx.has_accesskit_node(id) {
+        ctx.accesskit_node_builder(id, |node| node.set_access_key(key.to_string()));
+    }
+}
+
 /// The status node `id`: one live node holding `text`, none while there is nothing to say.
 pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
     crate::runtime::egui::widgets::note_node(ctx, id);
@@ -98,7 +116,9 @@ pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
         node.set_role(accesskit::Role::Status);
         node.set_live(if assertive { accesskit::Live::Assertive } else { accesskit::Live::Polite });
         node.set_live_atomic();
-        if !text.is_empty() {
+        if text.is_empty() {
+            node.clear_label();
+        } else {
             node.set_label(text);
         }
     });

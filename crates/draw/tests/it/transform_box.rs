@@ -3,12 +3,12 @@
 
 use super::presses::Presses;
 use craft_behavior::geometry::quad::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
-use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, SnapTargets};
+use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapSuspend, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, EditEvent, GesturePhase, PaintedCursor, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    BoundsReach, BoxLook, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput,
-    TransformEdit, TransformOverlay, TransformReach, TransformSession, TransformSettings,
+    BoundsReach, BoxLook, BoxReadout, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, LineSide, LineSideDrag, RotateZone,
+    TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach, TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{Canvas, RulerText, Snap};
@@ -68,12 +68,15 @@ struct Config {
     line: Option<LineLook>,
     /// Snap targets beside the guides at [`SNAP_XS`].
     targets: Vec<SnapTarget>,
+    past_spans: bool,
     /// The key that suspends the canvas's snapping.
     suspend: SnapSuspend,
     /// egui runs each frame twice and gives the frame's input to its first pass only.
     twice: bool,
     /// Free Transform's reference point pointer (`TransformOverlay::reference_point_pointer`).
     reference_pointer: bool,
+    /// Free Transform's arrow inside the box (`TransformOverlay::inside_arrow_pointer`).
+    inside_arrow: bool,
     /// What of the box takes the pointer and the keys.
     reach: TransformReach,
     /// Whether Enter and Escape from the canvas session are the box's.
@@ -81,6 +84,7 @@ struct Config {
     placement: HandlePlacement,
     snapshot: u64,
     enabled: bool,
+    read_only: bool,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -99,8 +103,12 @@ struct Host {
     guide_events: usize,
     /// The snap lines the last pass reported.
     snapped: usize,
+    /// Those lines.
+    snap_lines: Vec<SnapLine>,
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
+    /// Every drag of a line's side handle the passes reported.
+    line_sides: Vec<LineSideDrag>,
     turns: Vec<Option<f64>>,
     /// The host's value and the box the passes reported from a press.
     snapshots: Vec<(u64, Option<BoxState>)>,
@@ -136,14 +144,17 @@ fn defaults() -> Config {
         handle_side: None,
         line: None,
         targets: Vec::new(),
+        past_spans: false,
         suspend: SnapSuspend::Control,
         twice: false,
         reference_pointer: false,
+        inside_arrow: false,
         reach: TransformReach::Box,
         session_commit: true,
         placement: HandlePlacement::Document,
         snapshot: 1,
         enabled: true,
+        read_only: false,
     }
 }
 
@@ -172,7 +183,9 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         view: CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0),
         guide_events: 0,
         snapped: 0,
+        snap_lines: Vec::new(),
         line_ends: Vec::new(),
+        line_sides: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
     }));
@@ -184,6 +197,9 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
     }
     for target in &shown_config.borrow().targets {
         targets.add(*target);
+    }
+    if shown_config.borrow().past_spans {
+        targets = targets.reach_past_spans();
     }
     let targets = Arc::new(targets);
     let mut fixture = Fixture::new(move |ui| {
@@ -232,6 +248,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                     .reference_point(config.reference_point)
                     .centre_mark(config.centre_mark)
                     .reference_point_pointer(config.reference_pointer)
+                    .inside_arrow_pointer(config.inside_arrow)
                     .look(config.look)
             };
             if let Some(mods) = config.mods {
@@ -252,7 +269,8 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                 .handle_placement(config.placement)
                 .press_data(config.snapshot)
                 .automation_key("transform")
-                .enabled(config.enabled);
+                .enabled(config.enabled)
+                .read_only(config.read_only);
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -281,8 +299,12 @@ fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
     }
     host.turns.push(output.turn);
     host.snapped = output.snapped.len();
+    host.snap_lines.clone_from(&output.snapped);
     if let Some(drag) = output.line_end {
         host.line_ends.push(drag);
+    }
+    if let Some(drag) = output.line_side {
+        host.line_sides.push(drag);
     }
     host.id = output.edit.response.id;
     host.applied += usize::from(output.apply.is_some());
@@ -395,6 +417,31 @@ fn a_pixel_grid_box_fed_back_as_state_does_not_drift_over_a_drag() {
     assert!((h.state().quad[2].x - held.quad[2].x).abs() <= 1.0, "no drift from the held box to the committed one");
 }
 
+/// Rounding the box moves its sides, so a reference point on one of its nine points goes with them; a point placed by
+/// hand keeps its place.
+#[trial]
+fn a_box_rounded_to_the_pixel_grid_keeps_its_reference_point_on_its_place() {
+    use craft_behavior::Anchor9;
+    // Not the dragged corner itself: a press there takes the reference point.
+    for anchor in Anchor9::ALL.into_iter().filter(|&anchor| anchor != Anchor9::BottomRight) {
+        let start = BoxState::from_rect(RECT);
+        let start = BoxState::new(start.quad, start.point_at(anchor));
+        let mut h = harness(start, |config| config.pixel_grid = true);
+        // The scale keeps the proportions, so the box takes fractions of a unit that the grid rounds away.
+        let from = h.screen(start.quad[2]);
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + by(20.4, 15.4))]);
+        frame(&mut h, vec![pointer::moved(from + by(23.4, 17.4))]);
+        frame(&mut h, vec![pointer::release(from + by(23.4, 17.4))]);
+        frame(&mut h, Vec::new());
+        let state = h.state();
+        assert_ne!(state.quad[2], start.quad[2], "{anchor:?}: the drag scaled the box");
+        assert_eq!(state.quad[2], Point::new(state.quad[2].x.round(), state.quad[2].y.round()), "{anchor:?}: on whole units");
+        assert_eq!(state.anchor_of_pivot(), Some(anchor), "the reference point stays on its place of the box");
+    }
+}
+
 #[trial]
 fn a_release_with_the_pointer_gone_is_not_a_click_outside() {
     let mut h = upright();
@@ -459,6 +506,21 @@ fn drag(h: &mut Harness, from: Point, to: Point) {
     frame(h, vec![pointer::moved(end)]);
     frame(h, vec![pointer::release(end)]);
     frame(h, Vec::new());
+}
+
+/// The dragged edge itself snaps, not the pointer, from a press on either side of it: 3 short of the guide at 310 it
+/// lands on it, and short of the guide's reach it stays where the drag put it (storytold/photocraft#28326).
+#[trial]
+fn an_edge_pressed_beside_its_line_snaps_the_edge() {
+    for beside in [5.0, 0.0, -5.0] {
+        for (by, want) in [(7.0, 310.0), (-30.0, 270.0)] {
+            let mut h = harness(BoxState::from_rect(RECT), |config| config.snap = true);
+            let press = Point::new(RECT.x1 + beside, 150.0);
+            drag(&mut h, press, Point::new(press.x + by, press.y));
+            let right = h.state().quad[1].x;
+            assert!((right - want).abs() < 1e-6, "pressed {beside} beside the edge and dragged by {by}, it lies at {right}");
+        }
+    }
 }
 
 #[trial]
@@ -614,7 +676,8 @@ fn an_edge_band_grabs_a_side_from_inside_the_box_along_its_whole_length() {
     assert_eq!(h.host.borrow().hovered, None, "the middle of the box is past the band");
     drag(&mut h, inside, Point::new(314.0, 110.0));
     let quad = h.state().quad;
-    assert!((quad[1].x - 314.0).abs() < 1e-6 && (quad[2].x - 314.0).abs() < 1e-6, "the grab dragged the side as its handle: {quad:?}");
+    // As from its handle, the side moves by the drag (20 units) and keeps its distance to the pointer.
+    assert!((quad[1].x - 320.0).abs() < 1e-6 && (quad[2].x - 320.0).abs() < 1e-6, "the grab dragged the side as its handle: {quad:?}");
     assert!((quad[0].x - RECT.x0).abs() < 1e-6, "the far side stayed: {quad:?}");
 }
 
@@ -798,6 +861,94 @@ fn a_scale_drag_reads_its_size_in_the_ruler_unit_and_percent_only_in_percent_rul
     assert!(width.contains("150.0") && width.contains('%'), "the scale in percent: {width:?} in {texts:?}");
 }
 
+/// A skew, distort or perspective drag has one row, the skew angle behind an icon, and follows the pointer.
+#[trial]
+fn a_drag_that_leans_the_box_reads_its_skew_angle() {
+    let cases = [
+        (TransformMode::Skew, Point::new(200.0, 80.0), (28.0, 0.0), "-11.3°"),
+        (TransformMode::Distort, Point::new(100.0, 80.0), (28.0, 14.0), "0.0°"),
+        (TransformMode::Perspective, Point::new(100.0, 80.0), (28.0, 0.0), "11.3°"),
+    ];
+    for (mode, from, (dx, dy), want) in cases {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rules.mode = mode);
+        let start = h.screen(from);
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        // The decimal mark is the system's.
+        let texts = |h: &Harness| h.fixture.texts().iter().map(|run| run.text.replace(',', ".")).collect::<Vec<_>>();
+        frame(&mut h, vec![pointer::moved(start + by(dx / 2.0, dy / 2.0))]);
+        let halfway = texts(&h);
+        frame(&mut h, vec![pointer::moved(start + by(dx, dy))]);
+        let shown = texts(&h);
+        assert_eq!(shown, [want], "{mode:?}");
+        assert_eq!(halfway != shown, want != "0.0°", "{mode:?} is live: {halfway:?}");
+    }
+}
+
+/// Under `BoxReadout::Compact` a move reads as arrows with whole pixels, or with the digits of another ruler unit, and
+/// the box keeps its fractions.
+#[trial]
+fn a_compact_readout_of_a_move_shows_arrows_and_whole_pixels_only_in_pixel_rulers() {
+    let held = |ruler: RulerText, delta: Vec2| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rulers = Some(ruler));
+        h.fixture.root_value(BoxReadout::Compact);
+        let start = h.screen(Point::new(150.0, 120.0));
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        frame(&mut h, vec![pointer::moved(start + delta / 2.0)]);
+        frame(&mut h, vec![pointer::moved(start + delta)]);
+        let texts: Vec<String> = h.fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let after = |arrow: &str| texts.iter().position(|text| text == arrow).and_then(|at| texts.get(at + 1)).cloned();
+        let rows = ["←", "→", "↑", "↓"].map(after);
+        (rows, h.state().quad[0] - RECT.origin())
+    };
+    let pixels = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let ([left, right, up, down], moved) = held(pixels, by(-30.75, 20.25));
+    assert_eq!((left.as_deref(), down.as_deref()), (Some("31 px"), Some("20 px")));
+    assert_eq!((right, up), (None, None), "one arrow an axis");
+    assert!((moved.x + 30.75).abs() < 0.01 && (moved.y - 20.25).abs() < 0.01, "the box is not rounded: {moved:?}");
+
+    let ([left, right, up, _], _) = held(pixels, by(40.0, -0.25));
+    assert_eq!((left, up), (None, None), "a distance that reads as zero has no direction back");
+    assert_eq!(right.as_deref(), Some("40 px"));
+
+    let inches = RulerText::new(RulerUnits::new(0.01, Ticks::decimal(false)), UnitKind::Inches);
+    let ([left, ..], _) = held(inches, by(-150.0, 20.0));
+    assert!(left.as_deref().is_some_and(|text| text.starts_with("1.5") && text.len() > "1.5 in".len()), "inches keep their digits: {left:?}");
+}
+
+/// The bubble of a rotate drag shows the Angle field's value: a distorted box is read from its longer bottom.
+#[trial]
+fn a_rotate_drag_of_a_distorted_box_reads_the_angle_fields_value() {
+    let quad = [Point::new(100.0, 80.0), Point::new(300.0, 80.0), Point::new(360.0, 260.0), Point::new(100.0, 220.0)];
+    let mut h = harness(BoxState::new(quad, Point::new(215.0, 160.0)), |config| config.zone = RotateZone::Handle);
+    let grab = (1..80)
+        .map(|up| Point::new(200.0, 80.0 - f64::from(up)))
+        .filter(|&point| {
+            hover(&mut h, point);
+            h.host.borrow().hovered == Some(BoxPart::Outside)
+        })
+        .collect::<Vec<_>>();
+    let at = h.screen(grab[grab.len() / 2]);
+    frame(&mut h, vec![pointer::moved(at)]);
+    frame(&mut h, vec![pointer::press(at)]);
+    frame(&mut h, vec![pointer::moved(at + by(15.0, 0.0))]);
+    frame(&mut h, vec![pointer::moved(at + by(30.0, 0.0))]);
+    let texts: Vec<String> = h.fixture.texts().iter().map(|run| run.text.clone()).collect();
+    let label = texts.iter().position(|text| text == "Angle:").unwrap_or_else(|| panic!("no angle row: {texts:?}"));
+    let shown: f64 = texts[label + 1]
+        .replace(',', ".")
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        .collect::<String>()
+        .parse()
+        .expect("a number");
+    let state = h.state();
+    let field = state.parts(RECT, 0.0).angle;
+    assert!((field - state.angle()).abs() > 1.0, "the top edge turns another way: {state:?}");
+    assert!((shown - field).abs() < 0.11, "the bubble shows {shown}, the field {field}");
+}
+
 #[trial]
 fn the_whole_enlarged_overflow_handle_grabs_in_a_turned_view_and_a_short_box_keeps_its_middle_handles() {
     let turned = |state: BoxState| {
@@ -897,6 +1048,58 @@ fn a_move_only_overlay_takes_a_press_only_in_its_reach_and_moves_the_box() {
     let corner = session.borrow().quad()[2];
     let (at_press, _) = drag(Point::new(corner.x + 20.0, corner.y + 20.0), Point::new(corner.x + 40.0, corner.y + 30.0));
     assert_eq!(at_press, Some(BoxPart::Inside), "a press within the reach of a corner moves the box");
+}
+
+/// A box that offers only its rotate reach (storytold/photocraft#33075): a drag from beside a side or off a corner turns
+/// it about its centre and keeps its size, the pointer there says so, and a press inside, on a handle or past the reach
+/// is not the box's.
+#[trial]
+fn a_rotate_only_reach_turns_the_box_from_beside_it() {
+    let centre = RECT.center();
+    let turned = |from: Point| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = TransformReach::rotate_only(38.0));
+        // A quarter turn about the centre.
+        let to = Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x));
+        drag(&mut h, from, to);
+        h.state().quad
+    };
+    let start = BoxState::from_rect(RECT).quad;
+    for from in [Point::new(RECT.x1 + 20.0, centre.y), Point::new(centre.x, RECT.y1 + 20.0), Point::new(RECT.x1 + 15.0, RECT.y1 + 15.0)] {
+        for (now, was) in turned(from).iter().zip(start) {
+            let want = Point::new(centre.x - (was.y - centre.y), centre.y + (was.x - centre.x));
+            assert!((*now - want).hypot() < 0.5, "from {from:?}: {now:?}, a quarter turn is {want:?}");
+        }
+    }
+    for from in [Point::new(centre.x + 20.0, centre.y), Point::new(RECT.x1 - 3.0, RECT.y1 - 3.0), Point::new(RECT.x1 + 60.0, centre.y)] {
+        assert_eq!(turned(from), start, "from {from:?}: not the box's");
+    }
+    // A rotate zone narrower than the strips does not cut them short: the strips are the reach.
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reach = TransformReach::rotate_only(38.0);
+        config.zone = RotateZone::border(5.0);
+    });
+    let from = Point::new(RECT.x1 + 20.0, centre.y);
+    let (_, pointer) = hovered_cursor(&mut h, from);
+    assert!(turns(&pointer), "the pointer beyond a narrow rotate zone says the strip turns the box: {pointer:?}");
+    drag(&mut h, from, Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x)));
+    assert_ne!(h.state().quad, start, "a press beyond a narrow rotate zone still turns the box");
+    // Strips narrower than the pointer's hit target keep to their reach: a press just outside the frame turns the box,
+    // while one just inside it (the text under the strip) and one just past the reach are not the box's.
+    let narrow = |from: Point| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = TransformReach::rotate_only(4.0));
+        drag(&mut h, from, Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x)));
+        h.state().quad
+    };
+    assert_ne!(narrow(Point::new(RECT.x1 + 2.0, centre.y)), start, "a press within a narrow strip turns the box");
+    for from in [Point::new(RECT.x1 - 3.0, centre.y), Point::new(RECT.x1 + 10.0, centre.y)] {
+        assert_eq!(narrow(from), start, "from {from:?}: inside the frame or past a narrow reach is not the box's");
+    }
+    let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::rotate_only(38.0), true);
+    assert!(turns(&overlay_cursor(&mut fixture, &view, NEAR, egui::Modifiers::NONE)));
+    // Far from a corner the rotate zone's policy shows, as over the plain outside: Outside offers Alias there, though
+    // a drag on the strip still turns the box.
+    let mid = overlay_cursor(&mut fixture, &view, Point::new(RECT.x1 + 20.0, centre.y), egui::Modifiers::NONE);
+    assert_eq!(mid, Some(Cursor::System(CursorIcon::Alias)), "mid-strip under RotateZone::Outside");
 }
 
 /// The snap lines of a session box drag reach the tool host through `TransformTool`, as the crop frame's do: the host
@@ -1413,6 +1616,191 @@ fn a_box_moved_from_inside_snaps_its_edges() {
     assert!((moved - 10.0).abs() < 1e-6, "the box moved {moved}, its right edge onto 310");
 }
 
+/// With linked proportions, snapping one coordinate must put the corner itself on the target.
+#[trial]
+fn a_linked_corner_snaps_back_to_the_canvas_after_scaling_down() {
+    let canvas = Rect::new(30.0, 30.0, 222.0, 158.0);
+    let start = BoxState::from_rect(canvas);
+    let small_corner = Point::new(174.0, 126.0);
+    let targets = [
+        SnapTarget::new(craft_behavior::Axis::Y, canvas.x1, SnapKind::Bounds),
+        SnapTarget::new(craft_behavior::Axis::X, canvas.y1, SnapKind::Bounds),
+    ];
+    for (endpoint, lines) in [(Point::new(221.0, 150.0), 2), (Point::new(214.5, 157.5), 2), (Point::new(216.0, 152.0), 2)] {
+        let mut h = harness(start, |config| {
+            config.snap = true;
+            config.targets = targets.to_vec();
+        });
+        let full_corner = start.quad[2];
+        drag(&mut h, full_corner, small_corner);
+        assert!(h.state().quad[2].distance(small_corner) < 1e-6);
+
+        let from = h.screen(small_corner);
+        let to = h.screen(endpoint);
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(to)]);
+        assert!(h.state().quad[2].distance(full_corner) < 1e-6, "{endpoint:?}: {:?}", h.state().quad);
+        assert_eq!(h.host.borrow().snapped, lines);
+        frame(&mut h, vec![pointer::release(to)]);
+        assert!(h.state().quad[2].distance(full_corner) < 1e-6);
+    }
+}
+
+/// Drags `corner` of a [`RECT`] box, held down, to `endpoint` with `targets` to snap to.
+fn corner_held_at(corner: usize, endpoint: Point, mods: Mods, targets: Vec<SnapTarget>) -> Harness {
+    let start = BoxState::from_rect(RECT);
+    let mut h = harness(start, |config| {
+        config.snap = true;
+        config.mods = Some(mods);
+        config.targets = targets;
+    });
+    let (from, to) = (h.screen(start.quad[corner]), h.screen(endpoint));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(to)]);
+    h
+}
+
+/// The corner goes onto the line where the proportions put it, with the pointer itself beside the diagonal and out of
+/// the line's reach.
+#[trial]
+fn a_linked_corner_puts_its_edge_on_the_one_line_in_reach() {
+    let start = BoxState::from_rect(RECT);
+    for corner in 0..4 {
+        let (at, centre) = (start.quad[corner], start.pivot);
+        let out = (at - centre) / (at - centre).hypot();
+        let landing = centre + (at - centre) * 1.4;
+        for along in [craft_behavior::Axis::Y, craft_behavior::Axis::X] {
+            let vertical = along == craft_behavior::Axis::Y;
+            let (position, slope) = if vertical { (landing.x, out.x.abs()) } else { (landing.y, out.y.abs()) };
+            // Five units short of the line, and aside from the diagonal towards the side away from the line.
+            let free = landing - out * (5.0 / slope);
+            let mut aside = craft_behavior::kurbo::Vec2::new(-out.y, out.x) * 12.0;
+            if (if vertical { aside.x * out.x } else { aside.y * out.y }) > 0.0 {
+                aside = -aside;
+            }
+            for kind in [SnapKind::Grid, SnapKind::Guide, SnapKind::LayerEdge, SnapKind::Bounds] {
+                for alt in [false, true] {
+                    let mut target = SnapTarget::new(along, position, kind);
+                    if kind == SnapKind::LayerEdge {
+                        target.span = Some((0.0, 400.0));
+                    }
+                    let h = corner_held_at(corner, free + aside, Mods { alt, ..Mods::NONE }, vec![target]);
+                    let case = format!("corner {corner}, {along:?}, {kind:?}, alt {alt}");
+                    let quad = h.state().quad;
+                    assert!(quad[corner].distance(landing) < 1e-6, "{case}: {quad:?}");
+                    let (width, height) = (quad[0].distance(quad[1]), quad[1].distance(quad[2]));
+                    assert!((width / height - RECT.width() / RECT.height()).abs() < 1e-6, "{case}: {quad:?}");
+                    let opposite = (corner + 2) % 4;
+                    let fixed = if alt { centre + (centre - landing) } else { start.quad[opposite] };
+                    assert!(quad[opposite].distance(fixed) < 1e-6, "{case}: {quad:?}");
+                    let host = h.host.borrow();
+                    assert_eq!(host.snap_lines.len(), 1, "{case}");
+                    assert_eq!((host.snap_lines[0].along, host.snap_lines[0].position), (along, position), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// With a line in reach on each axis whose crossing misses the diagonal, a linked corner takes the nearer line and shows
+/// that one alone; an unlinked corner takes both.
+#[trial]
+fn a_linked_corner_takes_the_nearer_of_two_lines_and_an_unlinked_one_both() {
+    let (x, y) = (340.0, 244.0);
+    let targets = || vec![SnapTarget::new(craft_behavior::Axis::Y, x, SnapKind::Grid), SnapTarget::new(craft_behavior::Axis::X, y, SnapKind::Grid)];
+    let on_diagonal = |x: f64| Point::new(x, RECT.y0 + (x - RECT.x0) * RECT.height() / RECT.width());
+    for (endpoint, along) in [(on_diagonal(339.0), craft_behavior::Axis::Y), (on_diagonal(336.0), craft_behavior::Axis::X)] {
+        let h = corner_held_at(2, endpoint, Mods::NONE, targets());
+        let corner = h.state().quad[2];
+        let off = if along == craft_behavior::Axis::Y { corner.x - x } else { corner.y - y };
+        assert!(off.abs() < 1e-6, "{endpoint:?}: {corner:?}");
+        assert!(corner.distance(on_diagonal(corner.x)) < 1e-6, "{endpoint:?}: {corner:?}");
+        let shown: Vec<_> = h.host.borrow().snap_lines.iter().map(|line| line.along).collect();
+        assert_eq!(shown, [along], "{endpoint:?}");
+    }
+    let unlinked = corner_held_at(2, Point::new(337.0, 241.0), Mods { shift: true, ..Mods::NONE }, targets());
+    assert!(unlinked.state().quad[2].distance(Point::new(x, y)) < 1e-6);
+    assert_eq!(unlinked.host.borrow().snap_lines.len(), 2);
+}
+
+/// A line the corner cannot use does not hide one it can: a horizontal edge that ends short of the vertical line's
+/// position, and a farther line behind one whose extent the corner would leave.
+#[trial]
+fn a_linked_corner_tries_every_line_in_reach() {
+    let spanned = |along, position, span| {
+        let mut target = SnapTarget::new(along, position, SnapKind::LayerEdge);
+        target.span = Some(span);
+        target
+    };
+    let (vertical, horizontal) = (craft_behavior::Axis::Y, craft_behavior::Axis::X);
+    let at_x = |x: f64| Point::new(x, RECT.y0 + (x - RECT.x0) * RECT.height() / RECT.width());
+    let at_y = |y: f64| Point::new(RECT.x0 + (y - RECT.y0) * RECT.width() / RECT.height(), y);
+    let free = at_x(336.0);
+    for (targets, landing, along) in [
+        (vec![SnapTarget::new(vertical, 340.0, SnapKind::Guide), spanned(horizontal, 244.0, (330.0, 338.0))], at_y(244.0), horizontal),
+        (vec![spanned(vertical, 338.0, (200.0, 246.0)), spanned(vertical, 341.0, (200.0, 300.0))], at_x(341.0), vertical),
+    ] {
+        let h = corner_held_at(2, free, Mods::NONE, targets);
+        let corner = h.state().quad[2];
+        assert!(corner.distance(landing) < 1e-6, "{landing:?}: {corner:?}");
+        let shown: Vec<_> = h.host.borrow().snap_lines.iter().map(|line| line.along).collect();
+        assert_eq!(shown, [along], "{landing:?}");
+    }
+}
+
+fn linked_corner_at_edge(end: f64, past_spans: bool, competing: bool) -> Harness {
+    let start = BoxState::from_rect(Rect::new(30.0, 30.0, 174.0, 126.0));
+    let mut target = SnapTarget::new(craft_behavior::Axis::Y, 222.0, SnapKind::LayerEdge);
+    target.span = Some((140.0, end));
+    let mut h = harness(start, |config| {
+        config.snap = true;
+        config.past_spans = past_spans;
+        if competing {
+            let mut centre = SnapTarget::new(target.along, target.position, SnapKind::LayerCenter);
+            centre.span = Some((156.0, 180.0));
+            config.targets.push(centre);
+        }
+        config.targets.push(target);
+    });
+    let from = h.screen(start.quad[2]);
+    let to = h.screen(Point::new(221.0, 150.0));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(to)]);
+    h
+}
+
+#[trial]
+fn a_linked_corner_respects_the_edge_span_after_scaling() {
+    let short = linked_corner_at_edge(155.0, false, false);
+    assert!(short.state().quad[2].x < 222.0);
+    assert_eq!(short.host.borrow().snapped, 0);
+    let long = linked_corner_at_edge(160.0, false, false);
+    assert!(long.state().quad[2].distance(Point::new(222.0, 158.0)) < 1e-6);
+    assert_eq!(long.host.borrow().snapped, 1);
+}
+
+#[trial]
+fn a_linked_corner_keeps_the_edge_when_a_centre_also_reaches_the_landing() {
+    let h = linked_corner_at_edge(160.0, false, true);
+    assert!(h.state().quad[2].distance(Point::new(222.0, 158.0)) < 1e-6);
+    assert_eq!(h.host.borrow().snap_lines[0].span, Some((140.0, 160.0)));
+}
+
+#[trial]
+fn a_linked_corner_extends_the_smart_guide_to_the_snap() {
+    let h = linked_corner_at_edge(155.0, true, false);
+    let corner = h.state().quad[2];
+    assert!(corner.distance(Point::new(222.0, 158.0)) < 1e-6);
+    let (lo, hi) = h.host.borrow().snap_lines[0].span.unwrap();
+    assert!(lo <= 140.0 && hi >= corner.y);
+}
+
 /// Free Transform's corner snaps to a layer edge and a guide alike; an explicit Distort corner snaps to guides only,
 /// and a corner the folding rule stops short of a guide crossing claims no line.
 #[trial]
@@ -1650,6 +2038,124 @@ fn free_line_ends_move_one_end_and_report_the_drag_for_the_host_to_commit() {
     assert_eq!(h.host.borrow().discarded, 0, "Escape cancels the drag and does not close the box");
 }
 
+/// A line's side handles report their own drag, by side, and neither an end's drag nor an edit of the box.
+#[trial]
+fn a_lines_side_handle_reports_its_drag_for_the_host_to_commit() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let sides = [middle - across, middle + across];
+    for (handle, side) in sides.into_iter().zip([LineSide::Left, LineSide::Right]) {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some(sides)));
+        });
+        let dragged_to = handle + kurbo_vec(5.0, 9.0);
+        drag(&mut h, handle, dragged_to);
+        let host = h.host.borrow();
+        assert!(host.line_sides.iter().all(|drag| drag.side == side), "{side:?}: {:?}", host.line_sides);
+        assert_eq!(host.line_sides.first().map(|drag| drag.phase), Some(GesturePhase::Begin));
+        let Some(last) = host.line_sides.last() else { panic!("no drag reported") };
+        assert!(last.phase == GesturePhase::Commit && last.at.distance(dragged_to) < 1e-3, "{last:?}, expected {dragged_to:?}");
+        assert!(host.line_ends.is_empty() && host.events.is_empty(), "only the side is dragged");
+    }
+}
+
+/// A line-grip drag that began ends with a cancel, never a commit, when the box turns read-only before the release.
+#[trial]
+fn a_line_drag_cancels_when_the_box_turns_read_only() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let sides = [middle - across, middle + across];
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reference_point = false;
+        config.zone = RotateZone::Band;
+        config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some(sides)));
+    });
+    let (start, end) = (h.screen(sides[0]), h.screen(sides[0] + kurbo_vec(5.0, 9.0)));
+    frame(&mut h, vec![pointer::moved(start)]);
+    frame(&mut h, vec![pointer::press(start)]);
+    frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(end)]);
+    h.config.borrow_mut().read_only = true;
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "a read-only box cancels the drag at once: {phases:?}");
+    frame(&mut h, vec![pointer::release(end)]);
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.first(), Some(&GesturePhase::Begin), "{phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "{phases:?}");
+    assert!(!phases.contains(&GesturePhase::Commit), "nothing is committed: {phases:?}");
+}
+
+/// A line-grip drag that began ends with a cancel, never a commit, when the host takes its control away.
+#[trial]
+fn a_side_drag_ends_when_the_host_removes_the_side_handles() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let handle = middle - across;
+    let look = LineLook::new(from, to).ends(LineEnds::Free);
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reference_point = false;
+        config.zone = RotateZone::Band;
+        config.line = Some(look.with_sides(Some([handle, middle + across])));
+    });
+    let (start, end) = (h.screen(handle), h.screen(handle + kurbo_vec(5.0, 9.0)));
+    frame(&mut h, vec![pointer::moved(start)]);
+    frame(&mut h, vec![pointer::press(start)]);
+    frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(end)]);
+    h.config.borrow_mut().line = Some(look);
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "the drag ends at once: {phases:?}");
+    frame(&mut h, vec![pointer::release(end)]);
+    frame(&mut h, Vec::new());
+    let phases: Vec<GesturePhase> = h.host.borrow().line_sides.iter().map(|drag| drag.phase).collect();
+    assert_eq!(phases.first(), Some(&GesturePhase::Begin), "{phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Cancel), "{phases:?}");
+    assert!(!phases.contains(&GesturePhase::Commit), "nothing is committed: {phases:?}");
+}
+
+/// The host's value and the box at the press come back on every pass of a line-grip drag, the release included, though
+/// the host gives another value meanwhile; after the release nothing is reported.
+#[trial]
+fn a_line_grip_drag_hands_back_the_hosts_value_and_the_box_from_its_press() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let sides = [middle - across, middle + across];
+    let start = BoxState::from_rect(RECT);
+    for handle in sides {
+        let mut h = harness(start, |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some(sides)));
+        });
+        let (press, end) = (h.screen(handle), h.screen(handle + kurbo_vec(5.0, 9.0)));
+        frame(&mut h, vec![pointer::moved(press)]);
+        frame(&mut h, vec![pointer::press(press)]);
+        h.config.borrow_mut().snapshot = 2;
+        frame(&mut h, vec![pointer::moved(press + (end - press) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(end)]);
+        frame(&mut h, vec![pointer::release(end)]);
+        let during = h.host.borrow().snapshots.len();
+        frame(&mut h, Vec::new());
+        let host = h.host.borrow();
+        assert_eq!(host.snapshots.len(), during, "nothing is reported once the press has ended");
+        assert!(host.snapshots.len() >= 4, "the press, both moves and the release report it: {:?}", host.snapshots);
+        assert!(
+            host.snapshots.iter().all(|(value, state)| *value == 1 && *state == Some(start)),
+            "the press's own value and box: {:?}",
+            host.snapshots
+        );
+    }
+}
+
 /// The reference point snaps to the turned box's nine points and to nothing else, with the canvas's snapping on or
 /// off: 2 units off the guide at 160 it stays put.
 #[trial]
@@ -1669,9 +2175,29 @@ fn the_reference_point_snaps_to_the_turned_boxs_points_only() {
     }
 }
 
-/// The reference point's pointer: the system arrow with the target mark beside it.
+/// A press beside the reference point's middle keeps that offset through the drag: the point, not the pointer, snaps
+/// onto a place of the box, and away from the places it moves as far as the pointer does.
+#[trial]
+fn a_reference_point_pressed_beside_its_middle_lands_on_the_place_it_snaps_to() {
+    use craft_behavior::Anchor9;
+    let start = BoxState::from_rect(RECT);
+    let corner = start.point_at(Anchor9::TopRight);
+    let off = kurbo_vec(3.0, 3.0);
+    let mut h = upright();
+    drag(&mut h, start.pivot + off, corner + off + kurbo_vec(-2.0, 1.0));
+    assert_eq!(h.state().anchor_of_pivot(), Some(Anchor9::TopRight), "{:?}", h.state().pivot);
+
+    let mut h = upright();
+    let travel = kurbo_vec(40.0, 20.0);
+    drag(&mut h, start.pivot + off, start.pivot + off + travel);
+    assert_eq!(h.state().quad, start.quad, "the press took the reference point, so the box stays");
+    let pivot = h.state().pivot;
+    assert!(pivot.distance(start.pivot + travel) < 1e-6, "the point keeps its offset from the pointer: {pivot:?}");
+}
+
+/// The reference point's pointer: the black arrow with the target mark beside it.
 fn reference_pointer() -> Cursor {
-    PaintedCursor::badged(CursorIcon::Default, CursorBadge::Target).into()
+    PaintedCursor::badged_arrow(CursorBadge::Target).into()
 }
 
 /// The cursor the last pass settled on.
@@ -1802,6 +2328,32 @@ fn overlay(session: TransformSession<()>, reach: TransformReach, reference_point
     (fixture, view)
 }
 
+/// The first update of a turn already shows the angle the fields take from the turned corners: the slope of a slid edge,
+/// a V skew until then, is part of it (storytold/photocraft#28330).
+#[trial]
+fn the_overlays_first_turn_reading_counts_the_slope_of_a_slid_edge() {
+    let shown = |state: BoxState| {
+        let (mut fixture, view) = overlay(TransformSession::with_state(RECT, state), TransformReach::Box, false);
+        let at = view.borrow().to_screen(Point::new(RECT.x0 - 10.0, RECT.y0 - 10.0));
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        fixture.frame(vec![pointer::moved(at + by(40.0, 0.0))]);
+        fixture.frame(Vec::new());
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let label = texts.iter().position(|text| text == "Angle:").unwrap_or_else(|| panic!("no angle row: {texts:?}"));
+        let number: String = texts[label + 1].replace(',', ".").chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-')).collect();
+        number.parse::<f64>().expect("a number")
+    };
+    let plain = BoxState::from_rect(RECT);
+    let mut quad = plain.quad;
+    quad[1].y += 40.0;
+    quad[2].y += 40.0;
+    let slope = (40.0 / RECT.width()).atan().to_degrees();
+    let (turned, slid) = (shown(plain), shown(BoxState::new(quad, plain.pivot)));
+    assert!(turned > 1.0, "the drag turns the box: {turned}");
+    assert!((slid - turned - slope).abs() < 0.11, "the bubble shows {slid}, not {turned} and the slope {slope}");
+}
+
 /// The cursor after hovering the document point `at` with `held` down in the frames.
 fn overlay_cursor(fixture: &mut Fixture, view: &RefCell<CanvasView>, at: Point, held: egui::Modifiers) -> Option<Cursor> {
     let to = view.borrow().to_screen(at);
@@ -1830,6 +2382,90 @@ fn a_move_only_reach_keeps_the_move_pointer_with_alt() {
     let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::MoveOnly { points: 38.0 }, true);
     let at = Point::new(RECT.x1 + 24.0, 150.0);
     assert_eq!(overlay_cursor(&mut fixture, &view, at, egui::Modifiers::ALT), Some(Cursor::System(CursorIcon::Move)));
+}
+
+/// The Free Transform overlay with the inside arrow on: at rest the pointer inside is the black arrow. Held Ctrl or
+/// Alt, a drag that moves the box, the handles and the outside keep the pointers they have with it off.
+#[trial]
+fn the_inside_arrow_shows_only_inside_at_rest_without_a_modifier() {
+    let shown = |on: bool| {
+        let (session, settings) = (TransformSession::<()>::new(RECT), TransformSettings::default());
+        let view = Rc::new(RefCell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+        let shown_view = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let at = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            *shown_view.borrow_mut() = at;
+            Canvas::new("Document")
+                .view(at)
+                .show(ui, |ui, body| TransformOverlay::new("Transform", &session, &settings).inside_arrow_pointer(on).show_at(ui, body.rect));
+        });
+        fixture.settle();
+        (fixture, view)
+    };
+    let (mut on, on_view) = shown(true);
+    let (mut off, off_view) = shown(false);
+    let (none, arrow) = (egui::Modifiers::NONE, Some(Cursor::Painted(PaintedCursor::BlackArrow)));
+    assert_eq!(overlay_cursor(&mut on, &on_view, INSIDE, none), arrow, "at rest inside");
+    assert_eq!(overlay_cursor(&mut off, &off_view, INSIDE, none), Some(Cursor::System(CursorIcon::Move)), "off");
+
+    let (corner, edge) = (Point::new(RECT.x1, RECT.y1), Point::new(RECT.x1, 110.0));
+    for (at, held, what) in [
+        (INSIDE, egui::Modifiers::COMMAND, "Ctrl inside"),
+        (INSIDE, egui::Modifiers::ALT, "Alt inside"),
+        (corner, none, "a corner"),
+        (edge, none, "an edge"),
+        (NEAR, none, "outside near a corner"),
+        (corner, egui::Modifiers::COMMAND, "Ctrl over a corner"),
+    ] {
+        let with = overlay_cursor(&mut on, &on_view, at, held);
+        assert_ne!(with, arrow, "{what}");
+        assert_eq!(with, overlay_cursor(&mut off, &off_view, at, held), "{what}");
+    }
+
+    overlay_cursor(&mut on, &on_view, INSIDE, none);
+    let start = on_view.borrow().to_screen(INSIDE);
+    on.frame(vec![pointer::press(start)]);
+    on.frame(vec![pointer::moved(start + by(10.0, 6.0))]);
+    on.frame(vec![pointer::moved(start + by(20.0, 12.0))]);
+    assert_eq!(craft_ui::runtime::cursor::current(on.ctx()), Some(Cursor::System(CursorIcon::Move)), "during a move");
+}
+
+/// Alt is a held key also where it is the canvas's snap key and no drag reads it, so it keeps the move pointer; and
+/// the strips outside the frame that a move-only reach takes are not the inside.
+#[trial]
+fn the_inside_arrow_yields_to_an_alt_snap_key_and_to_a_move_only_reach() {
+    let arrow = Some(Cursor::Painted(PaintedCursor::BlackArrow));
+    let moves = (Some(BoxPart::Inside), Some(Cursor::System(CursorIcon::Move)));
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.inside_arrow = true;
+        config.snap = true;
+        config.suspend = SnapSuspend::Alt;
+    });
+    assert_eq!(hovered_cursor(&mut h, INSIDE), (Some(BoxPart::Inside), arrow), "no key held");
+    h.config.borrow_mut().mods = Some(Mods::ALT);
+    assert_eq!(hovered_cursor(&mut h, INSIDE), moves, "Alt, the snap key");
+    let mut strips = harness(BoxState::from_rect(RECT), |config| {
+        config.inside_arrow = true;
+        config.reach = TransformReach::MoveOnly { points: 38.0 };
+    });
+    assert_eq!(hovered_cursor(&mut strips, Point::new(RECT.x1 + 24.0, 150.0)), moves, "a move-only strip");
+}
+
+/// The centre's hit circle reaches past the outline of a short box with a hidden reference point: a press there
+/// moves the box, but the pointer is not inside the box, so it stays the move pointer.
+#[trial]
+fn the_inside_arrow_stays_within_the_outline_of_a_short_box() {
+    let short = Rect::new(100.0, 80.0, 300.0, 84.0);
+    let mut h = harness(BoxState::from_rect(short), |config| {
+        config.inside_arrow = true;
+        config.reference_point = false;
+    });
+    let arrow = Some(Cursor::Painted(PaintedCursor::BlackArrow));
+    assert_eq!(hovered_cursor(&mut h, Point::new(230.0, 82.0)), (Some(BoxPart::Inside), arrow), "within the outline");
+    let moves = (Some(BoxPart::Inside), Some(Cursor::System(CursorIcon::Move)));
+    assert_eq!(hovered_cursor(&mut h, Point::new(190.0, 78.0)), moves, "above the outline, within the centre's circle");
+    assert_eq!(hovered_cursor(&mut h, Point::new(190.0, 88.0)), moves, "below the outline, within the centre's circle");
 }
 
 // Without the reference point's pointer (every box but Free Transform's), Alt keeps today's pointers, though an Alt
@@ -1951,7 +2587,9 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         view: CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0),
         guide_events: 0,
         snapped: 0,
+        snap_lines: Vec::new(),
         line_ends: Vec::new(),
+        line_sides: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
     };
@@ -2334,4 +2972,102 @@ fn a_press_just_inside_a_large_handles_edge_grabs_it() {
     let quad = h.state().quad;
     assert!(quad[2].x > RECT.x1 + 1.0 && quad[2].y > RECT.y1 + 1.0, "the corner moved with the drag: {quad:?}");
     assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
+}
+
+/// A slow drag smaller than slop moves a line's free end by the drag, also from beside its middle, where a click does
+/// nothing, a slow one included.
+#[trial]
+fn a_slow_small_drag_moves_a_free_line_end() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let line = || {
+        harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free));
+        })
+    };
+    let slowly = |off: Vec2, by: Vec2| {
+        let mut h = line();
+        let at = h.screen(to) + off;
+        h.fixture.drag_slowly_at(at, by).settle();
+        let host = h.host.borrow();
+        host.line_ends.last().map(|drag| drag.at)
+    };
+    let (off, drift) = (by(3.0, 0.0), by(0.0, 1.0));
+    assert_eq!(slowly(off, Vec2::ZERO), None, "a slow click moves nothing");
+    let (centred, beside) = (slowly(Vec2::ZERO, drift).expect("a move"), slowly(off, drift).expect("a move"));
+    assert!((centred - beside).hypot() < 0.01, "the end moves by the drift alone: {beside:?}, {centred:?} from its middle");
+
+    let mut h = line();
+    let (at, by) = (h.screen(to), by(2.0, 2.0));
+    h.fixture.drag_at(at, by).settle();
+    assert!(h.host.borrow().line_ends.is_empty(), "a click moves nothing");
+    h.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    let host = h.host.borrow();
+    let last = host.line_ends.last().expect("the drag is reported");
+    assert!(last.phase == GesturePhase::Commit && last.end == LineEnd::To && last.at != to, "{last:?}");
+}
+
+/// A slow drag smaller than slop moves a line's side handle too, where a click does nothing, a slow one included.
+#[trial]
+fn a_slow_small_drag_moves_a_lines_side_handle() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let (middle, across) = (from.midpoint(to), kurbo_vec(12.0, 18.0));
+    let handle = middle + across;
+    let line = || {
+        harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some([middle - across, handle])));
+        })
+    };
+    let by = by(2.0, 2.0);
+    let mut h = line();
+    let at = h.screen(handle);
+    h.fixture.drag_at(at, by).settle();
+    h.fixture.advance(1.0).drag_slowly_at(at, Vec2::ZERO).settle();
+    assert!(h.host.borrow().line_sides.is_empty(), "a click moves nothing");
+    h.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    let host = h.host.borrow();
+    let last = host.line_sides.last().expect("the drag is reported");
+    assert!(last.phase == GesturePhase::Commit && last.side == LineSide::Right && last.at != handle, "{last:?}");
+}
+
+/// A middle drag over an open box pans the canvas by the distance dragged, wherever on the box or beside it the press
+/// starts, and the box reports no edit, no apply and no discard.
+#[trial]
+fn a_middle_drag_over_the_box_pans_the_canvas_and_leaves_the_box() {
+    let centre = RECT.center();
+    for (place, at) in [
+        ("inside", Point::new(centre.x + 30.0, centre.y + 20.0)),
+        ("the reference point", centre),
+        ("a corner", Point::new(RECT.x1, RECT.y1)),
+        ("a side", Point::new(RECT.x1, centre.y + 25.0)),
+        ("outside", Point::new(RECT.x1 + 60.0, RECT.y1 + 40.0)),
+    ] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::NOTHING, centre, 1.0)));
+        let reported = Rc::new(Cell::new(0));
+        let (kept, count) = (Rc::clone(&view), Rc::clone(&reported));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = kept.get();
+            given.rect = ui.available_rect_before_wrap();
+            let shown = Canvas::new("Document")
+                .view(given)
+                .show(ui, |ui, body| TransformBox::new("Free Transform", Bind::given(BoxState::from_rect(RECT)), RECT, 0.0).show_at(ui, body.rect));
+            kept.set(shown.output.view.unwrap_or(given));
+            if let Some(output) = shown.inner {
+                count.set(count.get() + output.edit.events.iter().count() + usize::from(output.apply.is_some()) + usize::from(output.discard));
+            }
+        });
+        fixture.settle();
+        let (from, by) = (view.get().to_screen(at), by(40.0, 30.0));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+        for event in [pointer::moved(from), button(from, true), pointer::moved(from + by), button(from + by, false)] {
+            fixture.frame(vec![event]);
+        }
+        fixture.settle();
+        let panned = view.get().to_screen(at) - from;
+        assert!((panned - by).length() < 0.01, "{place}: the canvas follows the drag: {panned:?}");
+        assert_eq!(reported.get(), 0, "{place}: the box reports nothing");
+    }
 }

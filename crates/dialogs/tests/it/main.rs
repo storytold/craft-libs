@@ -3,3 +3,4 @@
 #![allow(clippy::expect_used)]
 
 pub(crate) mod files;
+pub(crate) mod panels;

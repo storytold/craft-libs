@@ -117,8 +117,17 @@ fn coefficients(plane: &[f32], w: usize, h: usize) -> Vec<f64> {
     c
 }
 
-/// First tap and the four cubic B-spline weights for every output sample along one axis.
-fn taps(n_in: usize, u: usize) -> Vec<(i64, [f64; 4])> {
+/// Mirrored source indices and four cubic B-spline weights for every output sample along one axis.
+fn taps(n_in: usize, u: usize) -> Vec<([usize; 4], [f64; 4])> {
+    // Whole-sample mirror boundaries, matching the prefilter.
+    let clampi = |v: i64, n: usize| {
+        if n < 2 {
+            return 0;
+        }
+        let period = 2 * (n as i64 - 1);
+        let m = v.rem_euclid(period);
+        (if m < n as i64 { m } else { period - m }) as usize
+    };
     (0..n_in * u)
         .map(|i| {
             let x = (i as f64 + 0.5) / u as f64 - 0.5;
@@ -127,7 +136,9 @@ fn taps(n_in: usize, u: usize) -> Vec<(i64, [f64; 4])> {
             let t2 = t * t;
             let t3 = t2 * t;
             let w = [(1.0 - t).powi(3) / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0, (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0];
-            (i0 as i64 - 1, w)
+            let base = i0 as i64 - 1;
+            let indices = std::array::from_fn(|j| clampi(base + j as i64, n_in));
+            (indices, w)
         })
         .collect()
 }
@@ -140,22 +151,13 @@ pub(crate) fn upsample(plane: &[f32], w: usize, h: usize, u: usize) -> Vec<f32> 
     let coef = coefficients(plane, w, h);
     let (tx, ty) = (taps(w, u), taps(h, u));
     let ow = w * u;
-    // Whole-sample mirror boundaries, matching the prefilter.
-    let clampi = |v: i64, n: usize| {
-        if n < 2 {
-            return 0;
-        }
-        let period = 2 * (n as i64 - 1);
-        let m = v.rem_euclid(period);
-        (if m < n as i64 { m } else { period - m }) as usize
-    };
     let mut tmp = vec![0.0f64; h * ow];
     for y in 0..h {
         let row = coef.get(y * w..(y + 1) * w).unwrap_or(&[]);
-        for (ox, &(base, wt)) in tx.iter().enumerate() {
+        for (ox, &(indices, wt)) in tx.iter().enumerate() {
             let mut s = 0.0;
             for (j, wj) in wt.iter().enumerate() {
-                s += wj * row.get(clampi(base + j as i64, w)).copied().unwrap_or(0.0);
+                s += wj * row.get(indices[j]).copied().unwrap_or(0.0);
             }
             if let Some(d) = tmp.get_mut(y * ow + ox) {
                 *d = s;
@@ -163,8 +165,7 @@ pub(crate) fn upsample(plane: &[f32], w: usize, h: usize, u: usize) -> Vec<f32> 
         }
     }
     let mut out = vec![0.0f32; ow * h * u];
-    for (oy, &(base, wt)) in ty.iter().enumerate() {
-        let rows: [usize; 4] = std::array::from_fn(|j| clampi(base + j as i64, h));
+    for (oy, &(rows, wt)) in ty.iter().enumerate() {
         for ox in 0..ow {
             let mut s = 0.0;
             for (j, wj) in wt.iter().enumerate() {
@@ -181,6 +182,16 @@ pub(crate) fn upsample(plane: &[f32], w: usize, h: usize, u: usize) -> Vec<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpolation_taps_mirror_at_both_ends() {
+        let three = taps(3, 2);
+        assert_eq!(three.first().unwrap().0, [2, 1, 0, 1]);
+        assert_eq!(three.last().unwrap().0, [1, 2, 1, 0]);
+        let single = taps(1, 4);
+        assert_eq!(single.len(), 4);
+        assert!(single.iter().all(|(indices, _)| *indices == [0; 4]));
+    }
 
     #[test]
     fn a_constant_plane_stays_constant() {
