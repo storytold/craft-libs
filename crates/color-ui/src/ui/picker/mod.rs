@@ -28,7 +28,7 @@ pub(crate) mod web_hex_tests;
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, Value};
-use craft_theme::{ColorModel, LabModel, ModelValues, Srgba, builtin_models};
+use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, Srgba, builtin_models};
 use craft_ui::contract::{Bind, BindMut, BodyCx, EditResponse, Outcome, Props as _, Remember as _, ShowContainer};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Label;
@@ -368,6 +368,8 @@ struct Pass<'a> {
     initial_focus: bool,
     /// Whether the Lab lightness field is the initial field instead of hex.
     lab_lightness_first: bool,
+    /// Whether the HSB brightness field is the initial field instead of hex.
+    hsb_brightness_first: bool,
     /// Whether a typed Lab channel keeps the other Lab channels as their fields show them.
     lab_as_shown: bool,
 }
@@ -506,6 +508,9 @@ pub struct ColorPicker<'a> {
     /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
     #[prop]
     focus_lab_lightness: bool,
+    /// Focuses HSB brightness on the first show of a full picker that has an HSB model; Lab lightness wins when both are set.
+    #[prop]
+    focus_hsb_brightness: bool,
     /// In the Full layout, a typed Lab channel keeps the other Lab channels as their fields show them (whole numbers),
     /// not the unrounded values the colour converts to, so the Lab values the person sees are the ones kept: `L: 50` on
     /// ff8000 keeps a 45 and b 75. For a host whose document is Lab. The Compact layout's channel rows do not use it.
@@ -546,6 +551,7 @@ impl<'a> ColorPicker<'a> {
             space: None,
             copy: false,
             focus_lab_lightness: false,
+            focus_hsb_brightness: false,
             lab_values_as_shown: false,
             given: [None; 2],
         }
@@ -631,6 +637,7 @@ impl<'a> ColorPicker<'a> {
             system_panel,
             hosted_panel,
             focus_lab_lightness,
+            focus_hsb_brightness,
             lab_values_as_shown,
             given,
         } = self;
@@ -683,6 +690,7 @@ impl<'a> ColorPicker<'a> {
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
             space: space.as_mut().map(|held| held.reborrow()),
             focus_lab_lightness,
+            focus_hsb_brightness,
             lab_values_as_shown,
             given,
             constrain,
@@ -737,6 +745,7 @@ struct Run<'s, 'a> {
     /// The host's space of the Compact rows; without it the rows show the encoded colour.
     space: Option<BindMut<'s, ShownSpace>>,
     focus_lab_lightness: bool,
+    focus_hsb_brightness: bool,
     lab_values_as_shown: bool,
     /// Colors whose model values the host gave with them.
     given: [Option<PickedColor>; 2],
@@ -817,6 +826,8 @@ impl<'a> Run<'_, 'a> {
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
         let initial_focus = first_show && body.resolved.enabled && !self.parts.hex_unfocused;
         let lab_lightness_first = self.full && self.focus_lab_lightness && self.models.iter().any(|model| model.id() == LabModel.id());
+        let hsb_brightness_first =
+            self.full && self.focus_hsb_brightness && !lab_lightness_first && self.models.iter().any(|model| model.id() == HsbModel.id());
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
         // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
@@ -863,6 +874,7 @@ impl<'a> Run<'_, 'a> {
             compare,
             initial_focus,
             lab_lightness_first,
+            hsb_brightness_first,
             lab_as_shown: self.lab_values_as_shown,
         };
         let mut got = Collected { empty, ..Collected::default() };
