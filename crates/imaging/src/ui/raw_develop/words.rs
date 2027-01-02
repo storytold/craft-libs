@@ -113,6 +113,19 @@ craft_ui::words! {
         float: "rawDevelop.float" = "Float";
         /// The Dock action of the floating scope.
         dock: "rawDevelop.dock" = "Dock";
+        /// The photo info under the histogram: the ISO speed; `{n}` the speed.
+        photo_iso: template "rawDevelop.photoIso" = "ISO {n}";
+        /// The photo info: a zoom's focal range with the focal length used, in millimetres; `{short}` and `{long}` the
+        /// ends of the range, `{focal}` the focal length used.
+        photo_lens: template "rawDevelop.photoLens" = "{short}-{long}@{focal} mm";
+        /// The photo info: the focal length used, of a lens without a range; `{focal}` the millimetres.
+        photo_focal_length: template "rawDevelop.photoFocalLength" = "{focal} mm";
+        /// The photo info: the aperture; `{n}` the f-number.
+        photo_aperture: template "rawDevelop.photoAperture" = "f/{n}";
+        /// The photo info: a shutter speed that is one second over a whole number; `{n}` that number.
+        photo_shutter: template "rawDevelop.photoShutter" = "1/{n}s";
+        /// The photo info: any other shutter speed; `{n}` the seconds.
+        photo_shutter_seconds: template "rawDevelop.photoShutterSeconds" = "{n}s";
         /// The Demosaic select's name.
         demosaic: "rawDevelop.demosaic" = "Demosaic";
         /// The AHD demosaic.

@@ -18,8 +18,8 @@ use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::{Color32, ColorImage, Key, Modifiers, Ui};
 
 use super::{
-    Demosaic, RawDevelopOpen, RawDevelopPanel, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmstrip, RawFloatingScope, RawPreviewRequest,
-    RawScopeStrip, RawTarget,
+    Demosaic, RawDevelopOpen, RawDevelopPanel, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmMeta, RawFilmstrip, RawFloatingScope,
+    RawPreviewRequest, RawScopeStrip, RawTarget,
 };
 use crate::raw::RawDevelopSettings;
 use crate::scopes::ClippingMask;
@@ -110,8 +110,21 @@ fn source() -> Arc<dyn RawDevelopSource> {
     Arc::new(Pictures { after: MockImage::new([IMAGE.width, IMAGE.height]), before: Flat })
 }
 
+/// Three raws; the first has camera data, so the photo info stands under the histogram while it is shown.
 fn raws() -> Vec<RawFilmItem> {
-    ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].into_iter().map(RawFilmItem::new).collect()
+    let mut raws: Vec<RawFilmItem> = ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].into_iter().map(RawFilmItem::new).collect();
+    if let Some(first) = raws.first_mut() {
+        first.meta = RawFilmMeta {
+            camera: Some("Camera 1".to_owned()),
+            iso: Some(100.0),
+            focal_length: Some(24.0),
+            focal_range: Some([24.0, 105.0]),
+            aperture: Some(4.0),
+            shutter: Some(0.01),
+            ..RawFilmMeta::default()
+        };
+    }
+    raws
 }
 
 fn open(target: RawTarget) -> RawDevelopOpen {

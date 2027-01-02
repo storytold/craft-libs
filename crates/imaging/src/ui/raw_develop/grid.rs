@@ -103,7 +103,8 @@ impl RawLabel {
 }
 
 /// What the app knows of a raw besides its name, for sorting and filtering: what it has no data for stays `None`, and
-/// the sort and filter entries that need it are left out.
+/// the sort and filter entries that need it are left out. The photo info under the histogram shows the camera, ISO
+/// speed, focal length, aperture and shutter speed of the raw shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct RawFilmMeta {
@@ -118,6 +119,9 @@ pub struct RawFilmMeta {
     pub aperture: Option<f64>,
     /// The focal length in millimetres.
     pub focal_length: Option<f64>,
+    /// The shortest and the longest focal length of the lens in millimetres, as Exif's `LensSpecification` has them:
+    /// the photo info under the histogram shows a zoom's range before the focal length used (`24-105@24 mm`).
+    pub focal_range: Option<[f64; 2]>,
     /// The exposure time in seconds.
     pub shutter: Option<f64>,
     /// The ISO speed.
