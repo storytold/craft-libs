@@ -304,8 +304,14 @@ impl GreyNote {
 /// with pages in colour is printed in colour and noted, not refused: the driver's own monochrome
 /// request is all that is left.
 pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewrites: bool) -> Result<GreyNote, Error> {
-    if let Some(note) = unconverted_colour(validated, job, rewrites, offered(capabilities_xml))? {
+    let offered = offered(capabilities_xml);
+    if let Some(note) = unconverted_colour(validated, job, rewrites, offered)? {
         return Ok(note);
+    }
+    // Without the rewrites a monochrome-only printer that omitted its colour prints grey, so it is
+    // neither noted nor refused: the check below would refuse it, which this build does not do.
+    if !rewrites && job.grayscale && !job.grey_pages && offered.color == Some(false) {
+        return Ok(GreyNote::Quiet);
     }
     Ok(if verify_chosen_grey(validated, capabilities_xml, job)? { GreyNote::GreyPagesColorMode } else { GreyNote::Quiet })
 }

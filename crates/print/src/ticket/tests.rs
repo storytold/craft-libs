@@ -920,6 +920,11 @@ fn without_the_rewrites_a_colour_job_is_noted_not_refused() {
     let no_colour_option = without(&color, "PageOutputColor");
     assert_eq!(unconverted_colour(&no_colour_option, &gray, false, monochrome_only).unwrap(), None, "and a ticket with no colour");
     assert_eq!(unconverted_colour(&no_colour_option, &gray, false, Offered::default()).unwrap(), Some(GreyNote::ColorPages));
+    // The same ticket on a monochrome-only driver that offers grey prints grey: without the rewrites it
+    // is neither noted nor refused, with them the driver's dropped grey is refused as before.
+    let mono_caps = capabilities_xml(true, &["psk:Monochrome"], COLLATE);
+    assert_eq!(grey_note(&no_colour_option, &mono_caps, &gray, false).unwrap(), GreyNote::Quiet, "a monochrome-only printer");
+    assert!(grey_note(&no_colour_option, &mono_caps, &gray, true).is_err(), "with the rewrites it is refused");
     // The refusal itself is the build's: the same colour ticket for a grayscale job is accepted
     // without the rewrites and refused with them, whatever the driver offers.
     verify_job_options_for(&color, &gray, 1, Offered::default(), false).unwrap();
