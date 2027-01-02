@@ -138,7 +138,6 @@ pub mod essence_pcm;
 pub mod pcm_export;
 /// Interleaved PCM packet decoding.
 pub mod pcm_interleaved;
-/// Range-backed PCM WAVE access and a 16-bit PCM writer.
 pub mod wav_range;
 #[cfg(feature = "vorbis-encode")]
 pub use write::{OGG_BITRATES, OggVorbisOptions, encode_ogg, encode_ogg_vorbis, quality_for_bitrate};
