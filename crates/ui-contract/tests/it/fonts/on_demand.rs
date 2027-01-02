@@ -3,16 +3,17 @@
 //! lookup keeps its script waiting; registered faces are drawn at regular weight; a CJK face keeps each family's
 //! rows, and served documents get its baseline copy; the Han preference follows the UI language and then the OS
 //! locale; the deflated defaults are egui's default faces, led by Inter; the deflated egui definitions are those
-//! defaults without Inter; and an installed Ethiopic face (macOS Kefa III) is found.
+//! defaults without Inter; an installed Ethiopic face (macOS Kefa III) is found; and a language counts as covered when
+//! the loader finds its letters.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use craft_i18n::Han;
 use craft_ui::fonts::{
     CjkRows, FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, NoCandidates, OnDemandFonts, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts,
-    deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
+    covers_language, deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
 };
 use craft_ui::testing::{Frames, trial};
 use egui::epaint::text::FallbackAlign;
@@ -31,17 +32,21 @@ const CJK: &[u8] = include_bytes!("../../fonts/NotoSansCJKsc-test.otf");
 const SYMBOLS2: &[u8] = include_bytes!("../../fonts/NotoSansSymbols2-test.ttf");
 
 /// Candidate files per script, counting the character-map checks: one per readable file the loader read. `pending`
-/// stands for a running background lookup; `cover_all` makes every readable file map every character.
+/// stands for a running background lookup; `cover_all` makes every readable file map every character. `held` stops the
+/// next check: it says so on the first channel and goes on when the second one ends.
 struct Files {
     by_script: Vec<(&'static str, Vec<PathBuf>)>,
     checks: AtomicUsize,
     pending: AtomicBool,
+    wakes: Mutex<Vec<craft_host::Wake>>,
     cover_all: AtomicBool,
+    held: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Files {
     fn new(by_script: Vec<(&'static str, Vec<PathBuf>)>) -> Arc<Self> {
-        Arc::new(Files { by_script, checks: AtomicUsize::new(0), pending: AtomicBool::new(false), cover_all: AtomicBool::new(false) })
+        let (checks, pending, cover_all) = (AtomicUsize::new(0), AtomicBool::new(false), AtomicBool::new(false));
+        Arc::new(Files { by_script, checks, pending, cover_all, wakes: Mutex::default(), held: Mutex::new(None) })
     }
 
     fn checks(&self) -> usize {
@@ -56,10 +61,19 @@ impl FontCandidates for Files {
 
     fn covers(&self, data: &[u8], c: char) -> Option<u32> {
         self.checks.fetch_add(1, Ordering::Relaxed);
+        let held = self.held.lock().expect("lock").take();
+        if let Some((reached, go_on)) = held {
+            reached.send(()).expect("the test waits for this check");
+            let _ = go_on.recv();
+        }
         if self.cover_all.load(Ordering::Relaxed) {
             return Some(0);
         }
         SystemCandidates.covers(data, c)
+    }
+
+    fn wake_when_ready(&self, wake: craft_host::Wake) {
+        self.wakes.lock().expect("lock").push(wake);
     }
 
     fn pending(&self) -> bool {
@@ -148,6 +162,77 @@ fn a_candidate_is_read_once_per_install() {
     assert!(draws(&frames, 'ع'));
     assert_eq!(registered(&frames).len(), 1);
     assert_eq!(files.checks(), 4, "one more read of each readable candidate per install");
+}
+
+/// An app asks this before it switches its language, when no text of the language has loaded a face yet.
+#[trial]
+fn a_language_is_covered_when_the_loader_finds_its_letters() {
+    let cjk = write("language.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk.clone()]), ("Kana", vec![cjk])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    assert!(covers_language(&frames.ctx, "ja", true), "the candidates have Japanese");
+    assert!(!covers_language(&frames.ctx, "ja", false), "the stack's own faces don't");
+    assert!(!covers_language(&frames.ctx, "ko", true), "no candidate has Hangul");
+
+    show(&mut frames, "日ファ");
+    assert!("日ファ".chars().all(|c| draws(&frames, c)), "and Japanese text is drawn");
+}
+
+/// A file that is read again for another letter counts against the script's bound again, so the last file isn't reached.
+#[trial]
+fn a_language_is_not_covered_when_the_read_bound_ends_before_its_last_letter() {
+    let mut candidates = non_covering("language-bound", MAX_SCRIPT_READS - 2);
+    candidates.push(write("language-one-letter.ttf", &remap_one_glyph(ARABIC, 'ع', 'ع')));
+    candidates.push(write("language-arabic.ttf", ARABIC));
+    let files = Files::new(vec![("Arab", candidates)]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    assert!(!covers_language(&frames.ctx, "ar", true));
+
+    show(&mut frames, "عربي");
+    assert!(draws(&frames, 'ع') && !draws(&frames, 'ر'), "nor does the loader draw it");
+}
+
+/// The question may come from a worker while the app paints.
+#[trial]
+fn text_gets_its_face_while_another_thread_asks_about_a_language() {
+    let arabic = write("language-asked-beside.ttf", ARABIC);
+    let files = Files::new(vec![("Arab", vec![arabic])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    let (reached, reading) = mpsc::channel();
+    let (go_on, held) = mpsc::channel();
+    *files.held.lock().expect("lock") = Some((reached, held));
+
+    let ctx = frames.ctx.clone();
+    let asked = std::thread::spawn(move || covers_language(&ctx, "ar", true));
+    reading.recv_timeout(std::time::Duration::from_secs(10)).expect("the question reads a candidate");
+    show(&mut frames, "ع");
+    let drawn = draws(&frames, 'ع');
+    drop(go_on);
+    assert!(asked.join().expect("no panic"), "the candidates have Arabic");
+    assert!(drawn, "the passes in between had the loader");
+}
+
+#[trial]
+fn a_language_query_can_read_candidates_while_paint_owns_the_loader() {
+    let files = Files::new(vec![("Arab", vec![write("language-painted-beside.ttf", ARABIC)])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    let (reached, reading) = mpsc::channel();
+    let (go_on, held) = mpsc::channel();
+    *files.held.lock().expect("lock") = Some((reached, held));
+    let ctx = frames.ctx.clone();
+    let asked = std::thread::spawn(move || {
+        reading.recv_timeout(std::time::Duration::from_secs(10)).expect("paint reads a candidate");
+        let covered = covers_language(&ctx, "ar", true);
+        drop(go_on);
+        covered
+    });
+    show(&mut frames, "ع");
+    assert!(asked.join().expect("no panic"), "the installed candidates still have Arabic");
+    assert!(draws(&frames, 'ع'));
 }
 
 /// A collection of `faces`, with each face's table directory rewritten for offsets from the start of the collection.
@@ -279,6 +364,23 @@ fn unreadable_candidates_are_skipped_and_use_up_no_read_bound() {
     assert!(draws(&frames, 'ع'), "the candidate after the missing, empty, oversized, directory and non-font ones is reached");
     assert_eq!(registered(&frames), [(arabic, 0)]);
     assert_eq!(files.checks(), 1, "only a file that parses is checked for the character");
+}
+
+#[trial]
+fn paint_subscribes_to_the_lookup_after_a_language_query() {
+    let files = Files::new(vec![]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    files.pending.store(true, Ordering::Relaxed);
+    assert!(!covers_language(&frames.ctx, "ja", true));
+    show(&mut frames, "日");
+    let mut first = std::mem::take(&mut *files.wakes.lock().expect("lock"));
+    assert_eq!(first.len(), 1, "paint and the question share one subscription");
+
+    // Another lookup starts before the next frame, so paint never sees an idle source.
+    first.pop().expect("first lookup").wake();
+    show(&mut frames, "日");
+    assert_eq!(files.wakes.lock().expect("lock").len(), 1, "the second lookup must wake paint too");
 }
 
 #[trial]

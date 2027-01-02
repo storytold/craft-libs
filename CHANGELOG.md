@@ -2902,6 +2902,11 @@ Each is off, or as before, unless the app sets it.
 - The copy of usvg takes simplecss from `vendor/simplecss`. An app that patches usvg and simplecss sets both entries to
   the same `rev`.
 
+### craft-ui-contract: a language counts as covered when the on-demand loader finds its letters
+
+- `fonts::covers_language` with `with_system` also asks the loader of `UiFonts::on_demand`. An app built without a craft
+  face for Japanese refused to switch to it on a Mac or PC with a Japanese font, although its text would be drawn.
+
 ### craft-dxf: a damaged file is read within the caller's group-code limit
 
 - New `parse_recovering_with_limit` is `parse_recovering` with a group-code limit from the caller, as `parse_with_limit`

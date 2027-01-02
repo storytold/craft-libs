@@ -6,6 +6,7 @@
 mod files;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use craft_host::Wake;
@@ -17,7 +18,7 @@ use skrifa::MetadataProvider as _;
 use skrifa::raw::{FileRef, TableProvider as _};
 
 use super::CjkRows;
-use super::faces::{baseline_fallback, font_is_drawable_at_weight, is_text_face, set_weight};
+use super::faces::{baseline_fallback, font_is_drawable_at_weight, has_char, is_text_face, set_weight};
 use super::script::{EMOJI, MATH, SYMBOLS, script_of};
 use super::stack::{cjk_ink_extent, fitted_name, into_row, is_cjk, row_face};
 use crate::runtime::egui::fonts as egui_fonts;
@@ -134,7 +135,7 @@ pub struct OnDemandFonts {
     /// A face was registered by the last pass; egui adds it at the start of the next one.
     adding: bool,
     /// The candidates were asked to wake the UI when their running lookup ends.
-    waiting: bool,
+    waiting: Arc<AtomicBool>,
     /// How rows treat the CJK faces it registers ([`OnDemandFonts::cjk_rows`]).
     cjk_rows: CjkRows,
 }
@@ -190,7 +191,7 @@ impl OnDemandFonts {
             face_counts: Vec::new(),
             skip_pass: false,
             adding: false,
-            waiting: false,
+            waiting: Arc::default(),
             cjk_rows: CjkRows::default(),
         }
     }
@@ -227,7 +228,7 @@ impl OnDemandFonts {
         self.skip_pass = true;
         memory::with::<Loader, _>(ctx, |loader| {
             // egui applies a queued insertion after the replacement definitions.
-            if let Some(mut old) = loader.0.take()
+            if let Some(mut old) = loader.active.take()
                 && old.adding
                 && let Some(face) = old.registered.pop()
                 && face.baseline.is_some()
@@ -236,7 +237,8 @@ impl OnDemandFonts {
                 self.registered.push(face);
                 self.adding = true;
             }
-            loader.0 = Some(self);
+            loader.coverage = Some(self.unread());
+            loader.active = Some(self);
         });
         egui_fonts::ensure_plugin(ctx);
     }
@@ -311,12 +313,15 @@ impl OnDemandFonts {
     fn next_face(&mut self, ctx: &Context, c: char, script: &'static str) -> Option<(PathBuf, FontData)> {
         let cjk = is_cjk(script);
         let pending = cjk && self.candidates.pending();
-        if pending && !self.waiting {
-            self.waiting = true;
+        // Paint and coverage queries share a subscription for this install. Only the
+        // callback knows when it ends: the next frame may already see another lookup.
+        if pending && !self.waiting.swap(true, Ordering::Relaxed) {
+            let waiting = Arc::clone(&self.waiting);
             let ctx = ctx.clone();
-            self.candidates.wake_when_ready(Wake::new(move || egui_fonts::wake(&ctx)));
-        } else if !pending {
-            self.waiting = false;
+            self.candidates.wake_when_ready(Wake::new(move || {
+                waiting.store(false, Ordering::Relaxed);
+                egui_fonts::wake(&ctx);
+            }));
         }
         let reads_before = self.reads_of(script);
         let region = match script {
@@ -370,6 +375,28 @@ impl OnDemandFonts {
 }
 
 impl OnDemandFonts {
+    /// A loader over the same candidates that has read nothing yet, as after an install.
+    fn unread(&self) -> Self {
+        OnDemandFonts { waiting: Arc::clone(&self.waiting), ..OnDemandFonts::new(Arc::clone(&self.candidates), self.han) }
+    }
+
+    /// Whether this loader finds a face for each of `letters`. It goes through them as [`Self::scan`] does, one after the
+    /// other, but egui gets none of the faces: only an [`Self::unread`] copy is asked.
+    fn finds(&mut self, ctx: &Context, letters: &[char]) -> bool {
+        let mut found: Vec<FontData> = Vec::new();
+        letters.iter().all(|c| {
+            if found.iter().any(|face| has_char(face, *c)) {
+                return true;
+            }
+            let Some((path, mut data)) = face_script(*c).and_then(|script| self.next_face(ctx, *c, script)) else { return false };
+            set_weight(&mut data, REGISTER_WEIGHT);
+            let (name, base_name, index) = (String::new(), String::new(), data.index);
+            self.registered.push(RegisteredFace { name, base_name, path, index, copies: Vec::new(), baseline: None, rows: Vec::new() });
+            found.push(data);
+            true
+        })
+    }
+
     /// What a pass leaves to do: registers one face for the first drawn character without a glyph.
     fn scan(&mut self, ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
         if std::mem::take(&mut self.skip_pass) {
@@ -410,16 +437,30 @@ impl OnDemandFonts {
 
 /// The context's loader, if one is installed.
 #[derive(Default)]
-struct Loader(Option<OnDemandFonts>);
+struct Loader {
+    active: Option<OnDemandFonts>,
+    // A frame takes the mutable loader out of the store. Coverage queries still need its
+    // candidates, Han preference and wake subscription, without its per-frame state.
+    coverage: Option<OnDemandFonts>,
+}
 
 fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
-    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.0.take()) else { return };
+    let Some(mut loader) = memory::with::<Loader, _>(ctx, |loader| loader.active.take()) else { return };
     run(&mut loader);
     memory::with::<Loader, _>(ctx, |slot| {
-        if slot.0.is_none() {
-            slot.0 = Some(loader);
+        if slot.active.is_none() {
+            slot.active = Some(loader);
         }
     });
+}
+
+/// Whether the loader installed in `ctx` finds a face for each of `letters` once the stack is installed again and text
+/// draws them. `false` without a loader. A copy looks, so that a pass on another thread still has the loader meanwhile. A
+/// background lookup is started as for drawn text: what it may still add doesn't count until it ends, and then a frame is
+/// requested.
+pub(super) fn finds(ctx: &Context, letters: &[char]) -> bool {
+    let Some(mut copy) = memory::with::<Loader, _>(ctx, |loader| loader.coverage.as_ref().map(OnDemandFonts::unread)) else { return false };
+    copy.finds(ctx, letters)
 }
 
 /// Refits stale CJK copies before layout using the registered faces' baseline data, preserving their fallback order.
@@ -465,7 +506,7 @@ pub(crate) fn after_pass(ctx: &Context, shapes: &[egui::epaint::ClippedShape]) {
 /// The proportional copy's name for the last registration if egui still has its insertion queued.
 pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
     let name = memory::with::<Loader, _>(ctx, |slot| {
-        let loader = slot.0.as_ref().filter(|loader| loader.adding)?;
+        let loader = slot.active.as_ref().filter(|loader| loader.adding)?;
         loader.registered.last().map(|face| face.name.clone())
     })?;
     // egui can apply an insertion immediately when the pass has yet to lay out text.
@@ -476,7 +517,7 @@ pub(crate) fn queued_name(ctx: &Context) -> Option<String> {
 /// Copies for other families have no separate records.
 pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
     memory::with::<Loader, _>(ctx, |loader| {
-        loader.0.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
+        loader.active.iter().flat_map(|loader| &loader.registered).map(|face| (face.name.clone(), face.path.clone(), face.index)).collect()
     })
 }
 
