@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::quad::{BoxState, TransformMode};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
-use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed};
+use craft_behavior::{Anchor9, CancelReason, EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession, TransformWarp};
 use craft_ui::testing::trial;
 use std::sync::Arc;
@@ -84,6 +84,21 @@ fn a_canceled_gesture_keeps_the_box_only_after_a_change_by_the_app() {
         s.apply(TransformEdit::Box(EditEvent::cancel(id, reason, before)), 0.2);
         assert_eq!(s.state(), &left, "{case}");
     }
+}
+
+/// A canceled field leaves the row that its cancel gives, which keeps a reference point picked during the edit.
+#[trial]
+fn a_canceled_field_keeps_the_reference_point_picked_during_the_edit() {
+    let (mut s, id) = (session(), GestureId::new(1));
+    let start = *s.state();
+    let fields = |event| TransformEdit::Fields(Box::new(event));
+    s.apply(fields(begin(id)), 0.0);
+    s.apply(fields(update(id, TransformRow::new(moved(doc(15.0, 0.0)), 0.0))), 0.1);
+    s.apply(TransformEdit::Pivot(Anchor9::TopLeft), 0.2);
+    assert_eq!(s.state().pivot, Point::new(15.0, 0.0), "the pick moves the reference point");
+    let picked = BoxState::new(start.quad, start.quad[0]);
+    s.apply(fields(EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(TransformRow::new(picked, 0.0))))), 0.3);
+    assert_eq!(s.state(), &picked);
 }
 
 // A new session has no result and commits as CloseUntouched; a moved box gives Apply with the

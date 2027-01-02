@@ -73,20 +73,25 @@ struct Pair {
     styles: [StrokeStyle; 2],
     /// The styles that the strokes had when the running edit began.
     starts: [StrokeStyle; 2],
+    /// The styles that were set in one step.
+    sets: Vec<StrokeStyle>,
     open: bool,
 }
 
 /// A button over two strokes, its popover open. The value is mixed while the strokes differ. The host writes each value
 /// of an edit to both strokes, and gives each stroke its own style back when the edit is canceled.
 fn opened_pair(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
-    let pair = Rc::new(RefCell::new(Pair { starts: styles.clone(), styles, open: false }));
+    let pair = Rc::new(RefCell::new(Pair { starts: styles.clone(), styles, sets: Vec::new(), open: false }));
     let shown = Rc::clone(&pair);
     let mut fixture = Fixture::new(move |ui| {
         let mut pair = shown.borrow_mut();
-        let Pair { styles, starts, open } = &mut *pair;
+        let Pair { styles, starts, sets, open } = &mut *pair;
         let value = if styles[0] == styles[1] { Mixed::Same(styles[0].clone()) } else { Mixed::Mixed };
         let out = StrokeButton::new("Stroke Options", Bind::given(value), Bind::bound(open)).show(ui);
         for event in &out.events {
+            if let EditEvent::Set { after, .. } = event {
+                sets.push(after.clone());
+            }
             match event {
                 EditEvent::Begin { .. } => starts.clone_from(styles),
                 EditEvent::Cancel { .. } => styles.clone_from(starts),
@@ -102,6 +107,25 @@ fn opened_pair(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
     pair.borrow_mut().open = true;
     fixture.idle(3);
     (fixture, pair)
+}
+
+/// Over strokes that differ, a line style that is set in the pass in which a number is canceled or deleted stays. It sets
+/// the whole style of both strokes, without the number, in one step.
+#[trial]
+fn a_line_style_set_while_a_number_over_mixed_strokes_is_canceled_stays() {
+    let style = |miter_limit: f32| StrokeStyle { miter_limit, ..StrokeStyle::default() };
+    for end in [Key::Escape, Key::Backspace] {
+        let (mut fixture, pair) = opened_pair([style(3.0), style(8.0)]);
+        let miter = fixture.by_label("Miter limit").expect("the editor shows the miter limit");
+        fixture.click(&miter);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        assert_eq!(pair.borrow().styles, [style(7.0), style(7.0)], "{end:?}: both strokes take the typed number");
+        let preset = fixture.by_label("Dashed").expect("the editor shows the presets");
+        fixture.frame(vec![access_request_on(AccessActionKind::Click, &preset), key_press(end, Modifiers::NONE)]).settle();
+        let dashed = StrokeStyle::default().with_line_style(LineStyle::Dashed);
+        assert_eq!(pair.borrow().styles, [dashed.clone(), dashed.clone()], "{end:?}");
+        assert_eq!(pair.borrow().sets, [dashed], "{end:?}: the pick is one step");
+    }
 }
 
 /// A number typed over two strokes goes to both. While the field is empty each stroke has its own style again, with a

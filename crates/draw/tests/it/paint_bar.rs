@@ -758,6 +758,36 @@ fn type_without_commit(fixture: &mut Fixture, label: &str, text: &str) {
     fixture.settle();
 }
 
+/// Escape in a percent field, and its text deleted, give back exactly the fraction that the host stored: one below the
+/// range of the field, and one that has no exact percent.
+#[trial]
+fn a_canceled_or_emptied_percent_gives_the_stored_fraction_back() {
+    type Part = fn(&mut PaintValues<u32>) -> &mut f64;
+    let fields: [(PaintTool, &str, f64, Part); 3] = [
+        (PaintTool::MixerBrush, "Load", 0.0, |v| &mut v.mixer.load),
+        (PaintTool::MixerBrush, "Flow", 0.0, |v| &mut v.mixer.flow),
+        (PaintTool::Brush, "Opacity", 1.0 / 3.0, |v| &mut v.opacity),
+    ];
+    for (tool, label, stored, part) in fields {
+        for end in [Key::Escape, Key::Enter] {
+            let case = format!("{tool:?} {label}, {end:?}");
+            let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| *part(v) = stored);
+            if tool == PaintTool::MixerBrush {
+                page_to_end(&mut fixture);
+            }
+            let held = || *part(&mut host.borrow_mut().values);
+            type_without_commit(&mut fixture, label, "50");
+            assert_eq!(held(), 0.5, "{case}: the typed number applies");
+            if end == Key::Enter {
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(held(), stored, "{case}: while the field is empty");
+            }
+            fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!(held(), stored, "{case}: after the edit");
+        }
+    }
+}
+
 /// Opacity and Flow hold 1 to 100 % on every tool that shows them (photocraft#16809): a typed 0 or -5 keeps 1 % and
 /// 150 keeps 100 %, each reported once with a range that starts at 1 %. Smoothing still takes 0 with no alert.
 #[trial]
