@@ -115,3 +115,27 @@ fn enter_on_a_focused_checkbox_does_not_toggle_it_but_space_does() {
     fixture.idle(2);
     assert!(on.get(), "Space toggles the focused check box");
 }
+
+use craft_ui::choice::Switch;
+
+/// Enter on a focused switch does not toggle it (it belongs to the dialog's default button); Space toggles.
+#[trial]
+fn enter_on_a_focused_switch_does_not_toggle_it() {
+    let on = Rc::new(RefCell::new(false));
+    let shown = on.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Switch::new(Bind::bound(&mut *shown.borrow_mut())).label("Wi-Fi").show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(!*on.borrow(), "Enter leaves the switch for the dialog default");
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(*on.borrow(), "Space toggles the focused switch");
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(!*on.borrow(), "Space toggles the focused switch back");
+}
