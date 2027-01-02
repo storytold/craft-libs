@@ -263,6 +263,7 @@ impl Reader<'_> {
         let ctx = RunCtx::default();
         self.read_inline_children(sc, &mut pb, e, rels, &ctx, depth + 1);
         self.spill_fields(sc, &mut pb);
+        Self::placeholders_shown(&mut pb);
         if let Some(k) = mark_moves[0] {
             para.mark.del = Some(self.move_revision(false, k, true));
         }

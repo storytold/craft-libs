@@ -26,8 +26,61 @@ fn is_range_instr(instr: &str) -> bool {
 }
 
 /// `ASK` and `SET` only assign text to a bookmark: their result is never shown (ECMA-376 §17.16.5.4, §17.16.5.60).
-fn shows_nothing(instr: &str) -> bool {
+pub(super) fn shows_nothing(instr: &str) -> bool {
     instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("ASK") || name.eq_ignore_ascii_case("SET"))
+}
+
+/// A bookmark's, comment's, editable range's or content control's boundary in a field's result. It
+/// shows nothing, so its run properties aren't the result's. A nested field's boundaries don't count.
+pub(super) fn is_result_marker(item: &Item) -> bool {
+    matches!(item, Item::Obj(o) if o.is_marker() && !matches!(**o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd))
+}
+
+/// Which pieces of the result should precede the compact field? Of those before the first
+/// visible one, keep an opening whose range ends partway through the text after the
+/// field, but don't move an independent end with it. An end partway through the text whose
+/// start isn't in this result precedes the field: the range covers only a part of the field,
+/// and must not grow over the rest.
+fn leading_markers(buf: &[(Item, CharProps)], first: usize, last: usize) -> Vec<bool> {
+    #[derive(PartialEq, Eq, Hash)]
+    enum Range<'a> {
+        Bookmark(&'a str),
+        Comment(u32),
+        Permission(u32),
+    }
+    let mut before = vec![true; first];
+    before.resize(buf.len(), false);
+    let mut open: std::collections::HashMap<Range, Vec<usize>> = std::collections::HashMap::new();
+    let mut leading_end = false;
+    for (i, (item, _)) in buf.iter().enumerate() {
+        let Item::Obj(o) = item else { continue };
+        let (range, start) = match &**o {
+            InlineObject::BookmarkStart { name } => (Range::Bookmark(name), true),
+            InlineObject::BookmarkEnd { name } => (Range::Bookmark(name), false),
+            InlineObject::CommentStart { id } => (Range::Comment(*id), true),
+            InlineObject::CommentEnd { id } => (Range::Comment(*id), false),
+            InlineObject::PermStart { id, .. } => (Range::Permission(*id), true),
+            InlineObject::PermEnd { id } => (Range::Permission(*id), false),
+            _ => continue,
+        };
+        if start {
+            open.entry(range).or_default().push(i);
+        } else if i < first {
+            // A comment or permission at this edge has a position even if collapsed.
+            let paired = open.get_mut(&range).and_then(Vec::pop).is_some();
+            leading_end |= !paired || !matches!(range, Range::Bookmark(_));
+        } else if i < last {
+            match open.get_mut(&range).and_then(Vec::pop) {
+                Some(at) => before[at] = false,
+                None => before[i] = true,
+            }
+        }
+    }
+    // Empty bookmarks and empty controls alone still follow a compact field.
+    if !leading_end && open.values().flatten().all(|at| *at >= first) {
+        before[..first].fill(false);
+    }
+    before
 }
 
 impl Reader<'_> {
@@ -44,6 +97,7 @@ impl Reader<'_> {
             phase: Phase::Instr,
             spilled: false,
             buf: Vec::new(),
+            markers: 0,
             props,
             locked,
             dirty,
@@ -96,9 +150,10 @@ impl Reader<'_> {
         }
         // A `HYPERLINK` field with no result has no characters to carry its link (LibreOffice writes a link to
         // an anchor in another file this way, with the link's text after the field). Keep it as an empty range
-        // too, so the field stays in the document and is saved again.
-        let empty_link =
-            !nested_in_instr && hyperlink_target(&f.instr).is_some() && f.buf.iter().all(|(it, _)| matches!(it, Item::Text(t) if t.is_empty()));
+        // too, so the field stays in the document and is saved again. Markers in its result stay in that range.
+        let empty_link = !nested_in_instr
+            && hyperlink_target(&f.instr).is_some()
+            && f.buf.iter().all(|(it, _)| is_result_marker(it) || matches!(it, Item::Text(t) if t.is_empty()));
         if (f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr)) || empty_link {
             // A range field with no result yet.
             self.emit_obj(
@@ -107,6 +162,7 @@ impl Reader<'_> {
                 InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
                 &f.props,
             );
+            self.emit_result_markers(sc, pb, f.buf.into_iter());
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
@@ -114,12 +170,20 @@ impl Reader<'_> {
         // carrying the link, so a tab in it reaches its tab stop and the `PAGEREF` in a table of
         // contents entry (Word for the web writes them this way) stays a field of its own (#2174).
         if !nested_in_instr && let Some(target) = hyperlink_target(&f.instr) {
+            let mut before = None;
             for (it, mut p) in f.buf {
-                p.link.get_or_insert_with(|| target.clone());
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
+                match &it {
+                    // A content control's start keeps its own formatting and its end takes that
+                    // of the piece before it, as they read back: a link is written inside a
+                    // control, never round its start.
+                    Item::Obj(o) if matches!(**o, InlineObject::ControlStart { .. }) => {}
+                    Item::Obj(o) if matches!(**o, InlineObject::ControlEnd) => p.link = before,
+                    _ => {
+                        p.link.get_or_insert_with(|| target.clone());
+                    }
                 }
+                before = p.link.clone();
+                self.emit_piece(sc, pb, it, &p);
             }
             return;
         }
@@ -128,10 +192,36 @@ impl Reader<'_> {
         // stays in the document and is saved again. The linked source is never read.
         // A tracked insertion or deletion inside the result (one the field itself isn't wrapped
         // in) keeps the field a range too: a cached text result has one revision at most, so
-        // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037).
-        let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
-        // A uniform result needs one formatting revision; a mix needs independent runs.
-        let mixed_format_changes = f.buf.windows(2).any(|pair| pair[0].1.fmt_change != pair[1].1.fmt_change);
+        // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037). A marker
+        // between such wrappers isn't a run.
+        let tracked_inside = f.buf.iter().any(|(it, p)| !is_result_marker(it) && (p.ins, p.del) != (f.props.ins, f.props.del));
+        // So does a content control's boundary among the result's text or objects. With the
+        // control markers after a compact field a control begun in the result would lose its
+        // content, and one begun before the field would gain the text after its end. Markers
+        // alone (empty controls among them) never require a range field, nor does a result that
+        // is never shown.
+        let (mut control_depth, mut ended_from_before) = (0_usize, false);
+        let controlled_result = f.form.is_empty()
+            && !shows_nothing(&f.instr)
+            && f.buf.iter().any(|(item, _)| match item {
+                Item::Obj(o) if matches!(**o, InlineObject::ControlStart { .. }) => {
+                    control_depth += 1;
+                    false
+                }
+                Item::Obj(o) if matches!(**o, InlineObject::ControlEnd) => {
+                    match control_depth.checked_sub(1) {
+                        Some(depth) => control_depth = depth,
+                        None => ended_from_before = true,
+                    }
+                    false
+                }
+                Item::Text(text) => (control_depth > 0 || ended_from_before) && !text.is_empty(),
+                Item::Obj(o) => (control_depth > 0 || ended_from_before) && !o.is_marker(),
+            });
+        // A uniform result needs one formatting revision; a mix needs independent runs. Markers
+        // aren't runs of the result.
+        let format_changes = || f.buf.iter().filter(|(it, _)| !is_result_marker(it)).map(|(_, p)| &p.fmt_change);
+        let mixed_format_changes = format_changes().zip(format_changes().skip(1)).any(|(a, b)| a != b);
         // A text result keeps no run properties of its own: a break clearing floats keeps its run,
         // except in a result that is never shown, which a range would put in the visible text.
         let clearing_break = !shows_nothing(&f.instr) && f.buf.iter().any(|(_, p)| p.break_clear.is_some());
@@ -139,6 +229,7 @@ impl Reader<'_> {
             && (tracked_inside
                 || mixed_format_changes
                 || clearing_break
+                || controlled_result
                 || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
         {
             self.emit_obj(
@@ -148,19 +239,27 @@ impl Reader<'_> {
                 &f.props,
             );
             for (it, p) in f.buf {
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
+                self.emit_piece(sc, pb, it, &p);
             }
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
         let mut result = String::new();
-        for (it, _) in &f.buf {
-            match it {
-                Item::Text(t) => result.push_str(t),
-                Item::Obj(o) => result.push_str(o.plain_text()),
+        // The visible result owns the field's formatting; empty results keep the begin's.
+        let mut props = &f.props;
+        let (mut first, mut last) = (0, 0);
+        for (i, (it, p)) in f.buf.iter().enumerate() {
+            let text = match it {
+                Item::Text(t) => t.as_str(),
+                Item::Obj(o) => o.plain_text(),
+            };
+            if !text.is_empty() {
+                if result.is_empty() {
+                    first = i;
+                    props = p;
+                }
+                last = i;
+                result.push_str(text);
             }
         }
         let (instr, result) = match enclosure(&f) {
@@ -168,17 +267,6 @@ impl Reader<'_> {
             Some(e) => (e.instr(), if result.is_empty() { e.text } else { result }),
             None => (f.instr.trim().to_string(), result),
         };
-        // The visible result owns the field's formatting; empty results keep the begin's.
-        let props = f
-            .buf
-            .iter()
-            .find_map(|(it, p)| match it {
-                Item::Text(t) if !t.is_empty() => Some(p),
-                Item::Obj(o) if !o.plain_text().is_empty() => Some(p),
-                _ => None,
-            })
-            .unwrap_or(&f.props)
-            .clone();
         let obj = InlineObject::Field { instr, result, locked: f.locked, dirty: f.dirty, code: false, form: f.form };
         if let Some(parent) = sc.fields.last_mut()
             && !parent.spilled
@@ -187,7 +275,31 @@ impl Reader<'_> {
             parent.instr.push_str(obj.plain_text());
             return;
         }
+        // Keep both sides in source order. A whole-result range can wrap the field, and
+        // an end at the next field's leading edge need not include that field's text.
+        let props = props.clone();
+        let mut pieces = f.buf;
+        let mut before = leading_markers(&pieces, first, last).into_iter();
+        let leading = pieces.extract_if(.., |_| before.next().unwrap_or(false));
+        self.emit_result_markers(sc, pb, leading);
         self.emit_obj(sc, pb, obj, &props);
+        self.emit_result_markers(sc, pb, pieces.into_iter());
+    }
+
+    /// Put a piece of a field's result where the field goes.
+    fn emit_piece(&mut self, sc: &mut StoryCtx, pb: &mut PB, item: Item, props: &CharProps) {
+        let marker = is_result_marker(&item);
+        match item {
+            Item::Text(t) => self.emit_text(sc, pb, &t, props),
+            Item::Obj(o) if marker => self.emit_marker(sc, pb, *o, props),
+            Item::Obj(o) => self.emit_obj(sc, pb, *o, props),
+        }
+    }
+
+    fn emit_result_markers(&mut self, sc: &mut StoryCtx, pb: &mut PB, pieces: impl Iterator<Item = (Item, CharProps)>) {
+        for (item, props) in pieces.filter(|(item, _)| is_result_marker(item)) {
+            self.emit_piece(sc, pb, item, &props);
+        }
     }
 
     /// At a paragraph end, open fields can't keep buffering: emit them (empty result) and

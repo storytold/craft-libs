@@ -318,6 +318,49 @@ fn deeply_nested_controls_are_bounded() {
     assert_eq!(controls(&back).len(), 60);
 }
 
+/// A few kilobytes can nest over a hundred controls round megabytes of text: reading them holds
+/// no copy of the text for each. Compares the process's peak memory (`VmHWM`) with that of the
+/// same text in no control, so it runs in a fresh copy of the test binary.
+#[cfg(target_os = "linux")]
+#[test]
+fn nested_controls_do_not_each_copy_their_text() {
+    const CHILD: &str = "CRAFT_DOCX_NESTED_CONTROLS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("DOCX test executable"))
+            .args(["--exact", "content_controls::nested_controls_do_not_each_copy_their_text", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("read the nested controls in a fresh process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && stdout.contains("peak memory verified"), "{stdout}\n{stderr}");
+        return;
+    }
+    let peak = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        status.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.parse::<usize>().ok()).unwrap() * 1024
+    };
+    let text = "word".repeat(150_000);
+    read(&package(&p(&t(&text)))).unwrap();
+    let flat = peak();
+    // Every other control shows its placeholder, and each holds a small control before the next.
+    let nested = (0..100).fold(t(&text), |inner, i| {
+        let pr = if i % 2 == 0 { "<w:showingPlcHdr/>" } else { "" };
+        sdt(pr, &format!("{}{inner}", sdt("", &t("x"))))
+    });
+    let d = read(&package(&p(&nested))).unwrap();
+    let grown = peak().saturating_sub(flat);
+    assert!(grown < 25 * text.len(), "100 controls round {} bytes of text took {grown} bytes more", text.len());
+    // The small control's end isn't the end of the one round it.
+    let found = controls(&d);
+    assert_eq!(found.len(), 200);
+    for c in found {
+        let kept = if c.showing_placeholder { craft_wordmodel::control::MAX_CONTROL_TEXT } else { 0 };
+        assert_eq!(c.placeholder_text.len(), kept);
+    }
+    println!("peak memory verified");
+}
+
 /// A control's `w:rPr` (ECMA-376 §17.5.2.27) is read as the formatting entered text takes, and
 /// still written back as it was.
 #[test]
