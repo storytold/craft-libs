@@ -223,7 +223,15 @@ fn assert_control_kinds(d: &Document) {
     assert!(
         matches!(by_id(d, 10).kind, ControlKind::Date { ref full_date, ref format, .. } if full_date == "2026-10-11T00:00:00Z" && format == "d.M.yyyy")
     );
-    assert_eq!(by_id(d, 10).extra.len(), 1, "data binding kept");
+    assert_eq!(
+        by_id(d, 10).data_binding,
+        Some(craft_wordmodel::control::DataBinding {
+            xpath: "/root/when".into(),
+            store_item_id: "{00000000-0000-0000-0000-000000000001}".into(),
+            prefix_mappings: String::new(),
+        }),
+        "data binding kept"
+    );
     assert_eq!(by_id(d, 12).kind, ControlKind::RichText);
     assert!(matches!(by_id(d, 13).kind, ControlKind::Gallery { list: false, ref gallery, unique: true, .. } if gallery == "Cover Pages"));
     assert!(matches!(by_id(d, 20).kind, ControlKind::RepeatingSection { ref title, .. } if title == "Items"));

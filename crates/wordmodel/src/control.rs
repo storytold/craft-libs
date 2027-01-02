@@ -230,10 +230,46 @@ pub struct RadioState {
     pub default_selected: bool,
 }
 
+/// Custom XML data binding (`w:dataBinding`, ECMA-376 §17.5.2.6).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DataBinding {
+    /// XPath 1.0 expression (`w:xpath`) targeting the bound XML node.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub xpath: String,
+    /// Target store GUID (`w:storeItemID`) matching `ds:datastoreItem/@ds:itemID`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub store_item_id: String,
+    /// Namespace prefix bindings (`w:prefixMappings`), e.g. `xmlns:ns0='urn:...'`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prefix_mappings: String,
+}
+
+/// A digest of the value and binding a data-bound control had when its file was opened, so a later
+/// save can tell an edit or a rebinding from a value that was never refreshed. Saved with the document model (and copied
+/// with the control) but not written to file formats, and never makes two controls differ. The
+/// digest must be stable across builds. `None`, as for a control made by an app, means a save
+/// writes the control's value.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct OpenedDigest(pub Option<u64>);
+
+impl PartialEq for OpenedDigest {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+fn unset(opened: &OpenedDigest) -> bool {
+    opened.0.is_none()
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContentControl {
+    /// The value and binding when the file was opened (set by the reader for data-bound controls).
+    #[serde(skip_serializing_if = "unset")]
+    pub opened: OpenedDigest,
     /// `w:id` (unique in the document).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
@@ -256,6 +292,9 @@ pub struct ContentControl {
     pub placeholder_text: String,
     /// Around whole paragraphs rather than inside one.
     pub block: bool,
+    /// Custom XML data binding (`w:dataBinding`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_binding: Option<DataBinding>,
     /// The run properties of `w:sdtPr` (`w:rPr`), kept verbatim (XML).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rpr_xml: String,

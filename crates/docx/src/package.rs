@@ -65,19 +65,32 @@ pub const GLOSSARY_TYPES: [&str; 7] = ["none", "normal", "autoExp", "toolbar", "
 /// The insertion behaviours `w:behavior` takes (ST_DocPartBehavior); others aren't kept.
 pub const GLOSSARY_BEHAVIORS: [&str; 3] = ["content", "p", "pg"];
 
+/// 64-bit FNV-1a, for digests that are saved and so must not change between builds.
+pub(crate) struct Fnv(pub u64);
+
+impl Fnv {
+    pub fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+impl std::fmt::Write for Fnv {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.update(s.as_bytes());
+        Ok(())
+    }
+}
+
 /// A fingerprint of `glossary` (FNV-1a over its debug form): stable across runs and builds that
 /// keep the model's shape, and cheap (nothing is allocated).
 pub fn glossary_fingerprint(glossary: &[craft_wordmodel::BuildingBlock]) -> String {
-    struct Fnv(u64);
-    impl std::fmt::Write for Fnv {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            for b in s.bytes() {
-                self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-            }
-            Ok(())
-        }
-    }
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut h = Fnv::new();
     // Writing into `Fnv` never fails.
     let _ = std::fmt::Write::write_fmt(&mut h, format_args!("{glossary:?}"));
     format!("{:016x}", h.0)
