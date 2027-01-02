@@ -2740,3 +2740,21 @@ fn a_shift_click_still_adds_to_the_selection() {
         assert_eq!(tree.toggled_of(clip.node), Some(craft_behavior::Mixed::Same(panel.selection().contains(&id))), "{id:?}");
     }
 }
+
+/// The Pen shows its own pointer over a clip, as the drawing tools' Pen does, and none of its own on a locked track,
+/// where it adds nothing.
+#[trial]
+fn the_pen_shows_its_own_pointer_over_a_clip() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let mut panel = panel();
+    panel.set(|sequence| sequence.tool = TimelineTool::Pen);
+    let body = panel.at(V1, 4.0);
+    let pen = |panel: &mut Panel| {
+        panel.fixture.frame(vec![moved(body)]);
+        panel.fixture.frame(Vec::new());
+        matches!(craft_ui::runtime::cursor::current(panel.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { .. })))
+    };
+    assert!(pen(&mut panel), "the pen over a clip");
+    panel.set(|sequence| sequence.locked = vec![V1]);
+    assert!(!pen(&mut panel), "no pen on a locked track");
+}

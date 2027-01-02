@@ -497,6 +497,25 @@ fn the_draw_tool_adds_a_key_where_it_clicks_on_a_clips_line() {
     }
 }
 
+/// Where a click on a clip's line adds a key, the Pen shows its nib and Draw keeps the crosshair.
+#[trial]
+fn the_pen_and_draw_pointers_on_a_clips_line() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    let mut pointer_of = |tool: TimelineTool| {
+        seen.borrow_mut().tool = tool;
+        fixture.settle();
+        fixture.frame(vec![pointer::moved(place.at(4.0) + vec2(3.0, 0.0))]);
+        fixture.frame(Vec::new());
+        craft_ui::runtime::cursor::current(fixture.ctx())
+    };
+    let pen = pointer_of(TimelineTool::Pen);
+    assert!(matches!(pen, Some(Cursor::Painted(PaintedCursor::Tool { .. }))), "the Pen: {pen:?}");
+    let draw = pointer_of(TimelineTool::Draw);
+    assert!(matches!(draw, Some(Cursor::System(craft_behavior::CursorIcon::Crosshair))), "Draw: {draw:?}");
+}
+
 /// The pencil's click anywhere on a clip's body, off its line, adds a key at the click's time and height (LoopCraft's
 /// click anywhere on an automation clip adds a point there; above the line's band, at the top).
 #[trial]
