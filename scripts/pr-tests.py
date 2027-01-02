@@ -56,9 +56,9 @@ OTHER_SYSTEMS = {
         ("check", "craft-ai-core craft-atomic craft-crw craft-ecproj-format craft-font-store craft-geom craft-jpeg craft-pathops "
                   "craft-pcraft-format craft-proof craft-trace craft-vectorcraft-format"),
         ("check --all-features", "craft-audio craft-cdr craft-cfb craft-cms craft-doc craft-dxf craft-gcode craft-heif craft-media "
-                                 "craft-mesh craft-metafile craft-mime craft-pdf craft-pst craft-settings craft-silhouette-studio "
-                                 "craft-svg-paths craft-texture craft-theme craft-theme-editor craft-theme-store craft-tiff "
-                                 "craft-ui craft-video craft-xml"),
+                                 "craft-mesh craft-metafile craft-mime craft-pdf craft-pst craft-raster-codecs craft-settings "
+                                 "craft-silhouette-studio craft-svg-paths craft-texture craft-theme craft-theme-editor "
+                                 "craft-theme-store craft-tiff craft-ui craft-video craft-xml"),
         ("check --no-default-features --features lossless-encode", "craft-audio"),
         ("check --features egui", "craft-keymap"),
         ("check --features ui", "craft-font-manager"),
