@@ -117,9 +117,26 @@ pub(crate) fn lender(ctx: &Context) -> Option<StopKey> {
     with(ctx, |state| state.loan_in_use().and_then(|loan| loan.held))
 }
 
-/// Whether the focus is on loan.
-pub(crate) fn on_loan(ctx: &Context) -> bool {
-    with(ctx, |state| state.loan_in_use().is_some())
+/// Whether the focus is on loan to a field for its open list (`PartBuilder::borrows_focus`): it goes back to where it was
+/// once the list is closed. What follows the focus for longer than that, such as which panel is the current one, leaves
+/// such a focus out.
+pub fn on_loan(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    borrower(ctx).is_some()
+}
+
+/// The component that has the focus on loan; `None` without a loan.
+pub(crate) fn borrower(ctx: &Context) -> Option<Id> {
+    with(ctx, |state| state.loan_in_use().map(|loan| loan.borrower))
+}
+
+/// Where the focus goes back to from an app's own widget that takes it now and gives it back later with [`request`]
+/// (a command search in a title bar): the focused stop, or for a focus on loan the stop that lent it, unless the field holds
+/// typed text. `None` when nothing has the focus, or nothing lent it. Store this and not egui's focused widget, which is
+/// the field that has the focus on loan.
+pub fn resting(ctx: &Context) -> Option<FocusTarget> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    resting_stop(ctx).map(|(id, part)| part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)))
 }
 
 /// The stop that what takes the focus now gives it back to (`State::resting`). Reads the focus.

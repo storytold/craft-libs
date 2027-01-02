@@ -8,12 +8,12 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, take_for_bar};
+use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, resting, take_for_bar};
 use craft_ui::testing::focus::{AccessActionKind, key_release, pop_scope, push_scope};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
-use craft_ui::text::{NumberField, NumberPick, TextField, ZoomField};
+use craft_ui::text::{NumberField, NumberPick, StepArrows, TextField, ZoomField};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -863,4 +863,75 @@ fn a_field_that_leaves_its_row_gives_the_focus_back() {
     shown.borrow_mut().0 = false;
     fixture.settle();
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(lender));
+}
+
+/// A step half of a field that applies on commit sets the value at once while the field has the focus only for its open
+/// list, as without the focus: nobody edits the field. With text typed in it, the step changes the text, which waits for
+/// Enter.
+#[trial]
+fn a_step_on_a_borrowing_field_applies_at_once() {
+    // The first Escape closes the list, whose Enter would pick a row.
+    let ends: [(&str, f64, &[Key], f64); 2] = [("", 13.0, &[Key::Escape], 13.0), ("20", 12.0, &[Key::Escape, Key::Enter], 21.0)];
+    for (typed, stepped, keys, size) in ends {
+        let held = Rc::new(RefCell::new((Some(12.0), Id::NULL)));
+        let shown = Rc::clone(&held);
+        let mut fixture = Fixture::new(move |ui| {
+            let (size, id) = &mut *shown.borrow_mut();
+            let presets = [8.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
+            let field = NumberField::new("Size", Bind::bound(size)).presets(&presets).applies_on_commit().step_arrows(StepArrows::Trailing);
+            *id = field.show(ui).response.id;
+        });
+        fixture.settle();
+        let field = held.borrow().1;
+        let arrow = fixture.part_rect(field, PartKey::new("presets")).expect("the field's arrow").center();
+        fixture.click_at(arrow).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(field), "{typed:?}: the field has the focus on loan");
+        if !typed.is_empty() {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        }
+        let up = fixture.part_rect(field, NumberField::STEP_UP).expect("the upper step half").center();
+        fixture.click_at(up).settle();
+        assert_eq!(held.borrow().0, Some(stepped), "{typed:?}: after the step");
+        for key in keys {
+            fixture.key(*key, Modifiers::NONE).settle();
+        }
+        assert_eq!((held.borrow().0, fixture.focused_stop()), (Some(size), None), "{typed:?}: after {keys:?}");
+    }
+}
+
+/// The repeats of a key held since before the press on the arrow, such as the Space of the Hand, are no text of the field:
+/// the list stays open, and the focus goes back once it is closed. A fresh press types.
+#[trial]
+fn a_key_held_from_before_the_press_types_nothing() {
+    for (key, text) in [(Key::Space, " "), (Key::V, "v")] {
+        let mut scene = Scene::new(false);
+        let down = |event: Event| vec![event, Event::Text(text.to_owned())];
+        scene.fixture.frame(down(key_press(key, Modifiers::NONE)));
+        scene.click_arrow(FONT, "chevron");
+        for _ in 0..4 {
+            scene.fixture.frame(down(key_repeat(key, Modifiers::NONE)));
+        }
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", Some(FONT)), "{key:?}: the repeats type nothing");
+        assert!(list_open(&mut scene.fixture), "{key:?}: the list is open");
+        scene.fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        scene.type_text("v");
+        assert_eq!(scene.font(), "Arialv", "{key:?}: a fresh press types");
+        scene.key(Key::Escape);
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", None), "{key:?}");
+    }
+}
+
+/// An app's own widget that takes the focus and gives it back later asks where it belongs: to the lender, or to the field
+/// while that holds typed text.
+#[trial]
+fn an_app_reads_where_a_borrowed_focus_belongs() {
+    for lender in [None, Some(NOTE)] {
+        let mut scene = Scene::new(false);
+        scene.focus(lender);
+        let before = format!("{:?}", resting(scene.fixture.ctx()));
+        scene.click_arrow(FONT, "chevron");
+        assert_eq!(format!("{:?}", resting(scene.fixture.ctx())), before, "{lender:?}: with the list open");
+        scene.type_text("x");
+        assert_ne!(format!("{:?}", resting(scene.fixture.ctx())), before, "{lender:?}: with typed text");
+    }
 }

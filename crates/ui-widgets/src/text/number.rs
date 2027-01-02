@@ -588,8 +588,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// While the field has the focus, typing and the step keys (arrows, Page keys, the step halves, AccessKit
     /// Increment and Decrement) change only its text; the value changes once, when the text commits (Enter, Tab, a
     /// click elsewhere), and Escape puts the text back. A font size or a stroke width in an options bar. The wheel steps
-    /// a pending draft's text too; a step without the focus, the wheel with no draft, a scrub and the presets still
-    /// apply at once.
+    /// a pending draft's text too; a step without the focus, or with a focus the field has only for its open presets list
+    /// and no draft, the wheel with no draft, a scrub and the presets still apply at once.
     #[prop(flag)]
     applies_on_commit: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
@@ -1838,7 +1838,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             cx.commit();
         }
         let rule = self.rule();
-        let drafts = self.applies_on_commit && cx.is_focused();
+        // A field that has the focus only for its open presets list is not being edited, unless text is typed in it.
+        let drafts = self.applies_on_commit && cx.is_focused() && (!cx.focus_on_loan() || self.has_pending(cx));
         let typed = if drafts && !from_blank { self.drafted.or_else(|| self.pending_number(cx)) } else { None };
         let applied = if from_blank { None } else { typed.or_else(|| self.shown_number(cx.value())) };
         let from = applied.unwrap_or_else(|| rule.blank());

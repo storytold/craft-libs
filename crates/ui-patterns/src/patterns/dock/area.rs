@@ -32,7 +32,7 @@ use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Comman
 use crate::runtime::derived::derived;
 use crate::runtime::drag;
 use crate::runtime::env::{BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
-use crate::runtime::focus::FocusPolicy;
+use crate::runtime::focus::{FocusPolicy, on_loan};
 use crate::runtime::memory::{Facts, Remember as _};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
@@ -2744,8 +2744,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             Some(report.picks.iter().find(|(picked, _)| *picked == id).map_or(&group.panel, |(_, panel)| panel).clone())
         })
         .last();
-    // Key focus that leaves every group (a dialog, the menu bar) leaves the last group current.
-    if focused.is_some() {
+    // Key focus that leaves every group (a dialog, the menu bar) leaves the last group current, and so does one that a
+    // field in another group has only while its list is open.
+    if focused.is_some() && !on_loan(ctx) {
         memory.focused = focused.clone();
     }
     *body.memory::<AreaMemory<P>>() = memory;

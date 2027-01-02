@@ -1664,6 +1664,12 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::focus::set_draft_typed(&self.core.ctx, self.core.id, typed);
     }
 
+    /// Whether the key focus is on loan for an open list (`PartBuilder::borrows_focus`). A focused component that it is
+    /// true for got the focus from the arrow of its list, and nobody has clicked into it or asked for it since.
+    pub fn focus_on_loan(&self) -> bool {
+        crate::runtime::focus::on_loan(&self.core.ctx)
+    }
+
     /// Accepts candidate `at` of the text part's completion list in the next pass: a click on a row of the list.
     #[doc(hidden)]
     pub fn pick_completion(&mut self, at: usize) {

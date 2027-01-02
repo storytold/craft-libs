@@ -379,6 +379,9 @@ struct Released {
 enum HeldAcross {
     Modal,
     Popup,
+    /// Held since before a field got the focus on loan: the key is for what had the focus, and the field types none of
+    /// its repeats.
+    Loan,
 }
 
 /// A key press a following text event may belong to.
@@ -620,8 +623,8 @@ pub(crate) struct Stage {
     modal_open: bool,
     /// The popup that held or redirected the keyboard focus in the previous pass.
     keyboard_popup: Option<Id>,
-    /// The focus was on loan at the previous pass (`focus::on_loan`).
-    on_loan: bool,
+    /// The component that had the focus on loan at the previous pass (`focus::borrower`).
+    borrower: Option<Id>,
     /// Keys held across a modal or popup transition or the end of a loan, until their hold ends.
     held_over: Vec<(Key, HeldAcross)>,
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats

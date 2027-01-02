@@ -162,8 +162,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             })
     };
     let canvas_space = |press: &Press| plain_stop && ((over_canvas && fresh_space(press)) || (press.key == Key::Space && holds_command(press)));
-    let on_loan = focus::on_loan(ctx);
-    let held_over = capture_holds_across_layers(ctx, &batch, modal, keyboard_popup, on_loan);
+    let borrower = focus::borrower(ctx);
+    let held_over = capture_holds_across_layers(ctx, &batch, modal, keyboard_popup, borrower);
     // The app reads the chord of a command it runs itself from egui's input, so a repeat with the chord's modifiers stays
     // there, as a fresh press of the chord does.
     let command_owns = |chord: &Chord| {
@@ -174,7 +174,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         |key, place| held_over.iter().find(|&&(held, _, end)| held == key && end.is_none_or(|end| place < end)).map(|&(_, across, _)| across);
     let held_at = |key, mods: Mods, place| {
         hold_of(key, place).is_some_and(|across| match across {
-            HeldAcross::Modal => true,
+            HeldAcross::Modal | HeldAcross::Loan => true,
             HeldAcross::Popup => {
                 // Modified Enter can activate a row or submit a field, unless a command owns the chord.
                 (mods.is_none() && !(key == Key::Space && space_types)) || (key == Key::Enter && !command_owns(&Chord::new(mods, key)))
@@ -442,7 +442,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.pasted = pasted;
         stage.modal_open = modal;
         stage.keyboard_popup = keyboard_popup;
-        stage.on_loan = on_loan;
+        stage.borrower = borrower;
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
     });
@@ -494,18 +494,27 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
 }
 
-/// Captures holds already in progress at a layer transition, or where a focus on loan went back, as after the Enter that
-/// ended the borrower's typing. A repeat before the release still belongs to that hold.
-fn capture_holds_across_layers(ctx: &Context, batch: &Batch, modal: bool, popup: Option<Id>, on_loan: bool) -> Vec<(Key, HeldAcross, Option<usize>)> {
+/// Captures holds already in progress at a layer transition, or where a focus on loan came to the field `borrower` or went
+/// back, as after the Enter that ended the field's typing. A repeat before the release still belongs to that hold.
+fn capture_holds_across_layers(
+    ctx: &Context,
+    batch: &Batch,
+    modal: bool,
+    popup: Option<Id>,
+    borrower: Option<Id>,
+) -> Vec<(Key, HeldAcross, Option<usize>)> {
     current(ctx, |stage| {
         let modal_changed = modal != stage.modal_open;
-        let popup_changed = popup != stage.keyboard_popup || (stage.on_loan && !on_loan);
+        let popup_changed = popup != stage.keyboard_popup || (stage.borrower.is_some() && borrower.is_none());
+        let lent = borrower.is_some() && borrower != stage.borrower;
         let held: Vec<_> = batch
             .previous_holds
             .iter()
             .filter_map(|&(key, end)| {
                 let across = if modal_changed {
                     Some(HeldAcross::Modal)
+                } else if lent {
+                    Some(HeldAcross::Loan)
                 } else {
                     stage
                         .held_over

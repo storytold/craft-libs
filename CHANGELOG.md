@@ -17,7 +17,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   no keys then. New `KeyUse::lends_held` exempts a field that holds its draft only while its own list is open, as a
   `FontPicker` does.
 - New `PartBuilder::borrows_focus`, for other parts that open a dropdown, and `Cx::set_draft_typed`, which says
-  whether the draft in the field is typed text or one that the list put there.
+  whether the draft in the field is typed text or one that the list put there. New `Cx::focus_on_loan`, for a component
+  that treats a focus it has only for its open list differently.
+- New `focus::resting`, for an app whose own widget takes the focus and gives it back later: it names the stop the focus
+  belongs to, where egui's `Memory::focused` names the field that has it on loan. New `focus::on_loan`. A key held since
+  before the press on the arrow types nothing in the field, and a dock's current panel stays as it was.
 - A popover with such a field in it does not close when the field gives the focus back: for `Dismiss::focus_left`, a
   borrowed focus counts as where its lender is. A dialog, popover, panel or menu bar that takes the focus meanwhile gives
   it back to the lender, or to the field while that holds typed text. A text field that lends its focus applies its typed
