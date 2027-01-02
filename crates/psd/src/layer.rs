@@ -8,7 +8,7 @@ use crate::error::{PsdError, Result};
 use crate::header::{MAX_DIMENSION, Version};
 use crate::io::{Reader, Sink, WriteExt, append_with, decode_legacy_name, read_pascal, write_pascal};
 use crate::source::Stored;
-use crate::tagged::{BlockData, SectionDivider, SectionType, TaggedBlock, read_record_blocks, uses_long_length, write_blocks};
+use crate::tagged::{BlockData, SectionDivider, SectionType, TaggedBlock, read_record_blocks, uses_long_length, write_blocks_filtered};
 
 /// Channel id of the transparency mask.
 pub const CHANNEL_TRANSPARENCY: i16 = -1;
@@ -676,8 +676,8 @@ impl LayerRecord {
         if widen && c.compression == Some(Compression::Rle) { Ok(self.channel_rect(c.id).size()?.1) } else { Ok(0) }
     }
 
-    /// Bytes [`Self::write`] produces, computed without serializing. Errors where `write` would.
-    fn encoded_len(&self, version: Version) -> Result<u64> {
+    /// Bytes [`Self::write_filtered`] produces, computed without serializing. Errors where it would.
+    fn encoded_len_filtered(&self, version: Version, drop_foreign: bool) -> Result<u64> {
         let too_big = || PsdError::LimitExceeded("section too large for 32-bit length (use PSB)");
         u16::try_from(self.channels.len()).map_err(|_| PsdError::LimitExceeded("too many channels"))?;
         let channel_len: u64 = if version.is_psb() { 8 } else { 4 };
@@ -695,7 +695,7 @@ impl LayerRecord {
         let name = 1 + self.name.len().min(255) as u64;
         let name = name.next_multiple_of(4);
         let mut extra = (4 + mask).saturating_add(4 + ranges).saturating_add(name).saturating_add(self.extra_trailing.len() as u64);
-        for b in &self.blocks {
+        for b in self.blocks.iter().filter(|b| !(drop_foreign && b.is_foreign_order())) {
             if !uses_long_length(version, &b.key) && u32::try_from(b.data.len()).is_err() {
                 return Err(too_big());
             }
@@ -706,7 +706,9 @@ impl LayerRecord {
         Ok((16 + 2 + self.channels.len() as u64 * (2 + channel_len) + 8 + 4 + 4).saturating_add(extra))
     }
 
-    fn write(&self, out: &mut Vec<u8>, version: Version, widen: bool) -> Result<()> {
+    /// Serializes the record, leaving out the blocks in the other byte order when `drop_foreign` and
+    /// zeroing the padding of those kept (text there would fuse with the next signature).
+    fn write_filtered(&self, out: &mut Vec<u8>, version: Version, widen: bool, drop_foreign: bool) -> Result<()> {
         self.rect.write(out);
         let nch = u16::try_from(self.channels.len()).map_err(|_| PsdError::LimitExceeded("too many channels"))?;
         out.put_u16(nch);
@@ -733,7 +735,7 @@ impl LayerRecord {
         out.put_len(self.blending_ranges.data.len() as u64, false)?;
         out.put(&self.blending_ranges.data);
         write_pascal(out, &self.name, 4);
-        write_blocks(out, &self.blocks, version, 2)?;
+        write_blocks_filtered(out, &self.blocks, version, 2, drop_foreign)?;
         out.put(&self.extra_trailing);
         out.end_len(at, false)
     }
@@ -794,12 +796,17 @@ impl LayerInfo {
 
     /// [`Self::unpadded_len`] of the body written with its RLE count tables widened (`widen`).
     pub(crate) fn unpadded_len_as(&self, version: Version, widen: bool) -> Result<u64> {
+        self.unpadded_len_filtered(version, widen, false)
+    }
+
+    /// [`Self::unpadded_len_as`] of the body [`Self::write_unpadded_filtered`] writes.
+    pub(crate) fn unpadded_len_filtered(&self, version: Version, widen: bool, drop_foreign: bool) -> Result<u64> {
         // Computed from the field sizes: serializing the records just to measure them would copy
         // every tagged block. Widening changes channel data only: the record's length fields keep
         // their width.
         let mut n = 2u64;
         for l in &self.layers {
-            n = n.saturating_add(l.encoded_len(version)?);
+            n = n.saturating_add(l.encoded_len_filtered(version, drop_foreign)?);
         }
         for l in &self.layers {
             for c in l.channels.iter().filter(|c| c.compression.is_some()) {
@@ -825,6 +832,12 @@ impl LayerInfo {
         self.pad_len_as(version, false, align)
     }
 
+    /// [`Self::pad_len`] of the body [`Self::write_unpadded_filtered`] writes.
+    pub(crate) fn pad_len_filtered(&self, version: Version, align: u64, drop_foreign: bool) -> Result<usize> {
+        let len = self.unpadded_len_filtered(version, false, drop_foreign)?;
+        Ok(((align.max(1) - len % align.max(1)) % align.max(1)) as usize)
+    }
+
     /// [`Self::pad_len`] for the body written with its RLE count tables widened (`widen`).
     pub(crate) fn pad_len_as(&self, version: Version, widen: bool, align: u64) -> Result<usize> {
         let align = align.max(1);
@@ -845,8 +858,15 @@ impl LayerInfo {
     }
 
     /// Serializes the body without any trailing padding (the padding field is ignored).
+    #[cfg(test)]
     pub(crate) fn write_unpadded(&self, out: &mut Vec<u8>, version: Version) -> Result<()> {
-        append_with(out, |s| self.write_unpadded_to(s, version, false))
+        self.write_unpadded_filtered(out, version, false)
+    }
+
+    /// Serializes the body without any trailing padding, without the layer blocks in the other byte order when
+    /// `drop_foreign`, borrowing the channel data: nothing of the pixels is copied.
+    pub(crate) fn write_unpadded_filtered(&self, out: &mut Vec<u8>, version: Version, drop_foreign: bool) -> Result<()> {
+        append_with(out, |s| self.write_unpadded_to_filtered(s, version, false, drop_foreign))
     }
 
     /// Serializes the body (without a length field).
@@ -864,13 +884,23 @@ impl LayerInfo {
         version: Version,
         widen: bool,
     ) -> std::io::Result<()> {
+        self.write_unpadded_to_filtered(out, version, widen, false)
+    }
+
+    fn write_unpadded_to_filtered<W: std::io::Write + std::io::Seek + ?Sized>(
+        &self,
+        out: &mut Sink<'_, W>,
+        version: Version,
+        widen: bool,
+        drop_foreign: bool,
+    ) -> std::io::Result<()> {
         let n = i16::try_from(self.layers.len()).map_err(|_| PsdError::LimitExceeded("more than 32767 layers"))?;
         out.small(|o| {
             o.put_i16(if self.merged_alpha { -n } else { n });
             Ok(())
         })?;
         for l in &self.layers {
-            out.small(|o| l.write(o, version, widen))?;
+            out.small(|o| l.write_filtered(o, version, widen, drop_foreign))?;
         }
         for l in &self.layers {
             for c in &l.channels {

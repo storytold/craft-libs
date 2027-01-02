@@ -577,6 +577,7 @@ pub fn channel_restrictions_data(mask: u32) -> Option<Vec<u8>> {
 /// Reads tagged blocks until the reader is exhausted. Bytes that do not form
 /// a block (fewer than 12 bytes or no valid signature) are returned as
 /// trailing data.
+#[cfg(test)]
 pub(crate) fn read_blocks(r: &mut Reader<'_>, version: Version) -> Result<(Vec<TaggedBlock>, Vec<u8>)> {
     read_blocks_with(r, version, 2, |_, _, _, _, _| false)
 }
@@ -657,6 +658,24 @@ fn block_fits(r: &Reader<'_>, version: Version) -> bool {
 pub(crate) fn write_blocks(out: &mut Vec<u8>, blocks: &[TaggedBlock], version: Version, alignment: usize) -> Result<()> {
     for b in blocks {
         b.write(out, version, alignment)?;
+    }
+    Ok(())
+}
+
+/// [`write_blocks`] without the blocks in the other byte order when `drop_foreign`; the padding of
+/// the blocks kept is zeroed then, as text there would fuse with the next signature.
+pub(crate) fn write_blocks_filtered(out: &mut Vec<u8>, blocks: &[TaggedBlock], version: Version, alignment: usize, drop_foreign: bool) -> Result<()> {
+    if !drop_foreign {
+        return write_blocks(out, blocks, version, alignment);
+    }
+    for b in blocks.iter().filter(|b| !b.is_foreign_order()) {
+        b.write(out, version, alignment)?;
+        if let Some(p) = b.padding.as_deref()
+            && p.iter().any(|&x| x != 0)
+        {
+            let start = out.len() - p.len();
+            out[start..].fill(0);
+        }
     }
     Ok(())
 }
