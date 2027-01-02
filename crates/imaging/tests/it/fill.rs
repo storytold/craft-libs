@@ -616,6 +616,39 @@ fn fill_preview_explicit_zoom_stays_between_ten_and_thirty_two_hundred_percent()
     assert!(view.borrow().is_fit(), "Fit still uses the canvas's fitting policy");
 }
 
+/// Escape and deleted text put back the zoom from before the typing, also one outside the field's bounds, and a view
+/// that fitted the window fits it again.
+#[trial]
+fn a_canceled_zoom_edit_puts_the_view_back() {
+    for start in [None, Some(0.05), Some(64.0)] {
+        for is_deleted in [false, true] {
+            let view = Rc::new(RefCell::new(FullWindowView::new()));
+            let shown = Rc::clone(&view);
+            let mut framing = PreviewFraming::default();
+            let mut fixture = Fixture::new(move |ui| {
+                FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Grey).show(ui);
+            });
+            fixture.room(vec2(420.0, 500.0)).settle();
+            if let Some(zoom) = start {
+                view.borrow_mut().set_device_zoom(zoom);
+                fixture.settle();
+            }
+            let before = (view.borrow().zoom_percent(), view.borrow().is_fit());
+            let field = fixture.by_label("Zoom").expect("the preview zoom field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+            assert!((view.borrow().zoom_percent() - 50.0).abs() < 1e-6, "{start:?}: the typed zoom applies");
+            if is_deleted {
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, NONE).settle();
+            } else {
+                fixture.key(Key::Escape, NONE).settle();
+            }
+            let after = (view.borrow().zoom_percent(), view.borrow().is_fit());
+            assert!((after.0 - before.0).abs() < 1e-6 * before.0, "{start:?}, text deleted: {is_deleted}: {after:?} is {before:?}");
+            assert_eq!(after.1, before.1, "{start:?}, text deleted: {is_deleted}");
+        }
+    }
+}
+
 /// Queued explicit zoom commands retain their direction after the canvas moves outside their bounds.
 #[trial]
 fn fill_preview_queued_zoom_never_reverses_an_out_of_range_view() {

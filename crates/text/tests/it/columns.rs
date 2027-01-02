@@ -3,6 +3,7 @@
 use craft_text::ui::columns::{ColumnsApply, TextColumns, TextColumnsDialog};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
@@ -31,6 +32,43 @@ fn a_preset_thumbnail_applies_its_preset_and_the_preview_is_larger() {
     assert!(preview.rect.width() > tile.rect.width(), "preview {:?} over tile {:?}", preview.rect, tile.rect);
     fixture.click(&tile).idle(4);
     assert_eq!(dialog.borrow().edited().count, Some(2));
+}
+
+/// Escape in Spacing takes back only the spacing when assistive technology changed a width during the typing. The next
+/// column keeps the width change and gets back what the spacing took from it.
+#[trial]
+fn a_canceled_spacing_keeps_a_width_set_in_the_meantime() {
+    let widths = vec![(100.0, 36.0), (100.0, 36.0), (196.0, 0.0)];
+    for (is_deleted, is_one_frame) in [(false, false), (false, true), (true, true)] {
+        let case = format!("text deleted: {is_deleted}, in one frame: {is_one_frame}");
+        let columns = TextColumns { count: Some(3), spacing: Some(36.0), widths: widths.clone(), equal_width: Some(false), ..TextColumns::default() };
+        let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns).word(468.0)));
+        let shown = dialog.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(2);
+        // Number, then the width and the spacing of each column.
+        let mut fields = fixture.by_role(Role::SPIN_BUTTON).into_iter().skip(1);
+        let (width, spacing) = (fields.next().expect("the first width"), fields.next().expect("the first spacing"));
+        fixture.click(&spacing).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50pt").settle();
+        assert_eq!(dialog.borrow().edited().widths, [(100.0, 50.0), (86.0, 36.0), (196.0, 0.0)], "{case}: the typed spacing applies");
+        if is_deleted {
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+            assert_eq!(dialog.borrow().edited().widths, widths, "{case}: the deletion takes the spacing back");
+        }
+        let set = access_request_on(AccessActionKind::SetValue(120.0), &width);
+        // Setting the width moves the focus to it. The focus returns in the same frame, so the typing stays open.
+        let focus = access_request_on(AccessActionKind::Focus, &spacing);
+        if is_one_frame {
+            fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+        } else {
+            fixture.frame(vec![set, focus]).settle();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        }
+        assert_eq!(dialog.borrow().edited().widths, [(120.0, 36.0), (80.0, 36.0), (196.0, 0.0)], "{case}");
+    }
 }
 
 /// Columns with their own widths are the same again when the number typed into Number is deleted in the same frame in

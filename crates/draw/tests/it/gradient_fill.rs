@@ -11,8 +11,10 @@ use craft_draw::ui::gradient::{
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::presets::PresetState;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
 
 fn pair(from: f32, to: f32) -> GradientStops {
     GradientStops::new(vec![ColorStop::new(0.0, Srgba::rgb(from, from, from)), ColorStop::new(1.0, Srgba::rgb(to, to, to))])
@@ -110,6 +112,34 @@ fn each_row_reports_one_gesture_of_the_whole_fill() {
     expected.stops = preset();
     for value in events.iter().filter_map(EditEvent::value) {
         assert_eq!(value, &expected, "the preset replaces the stops with centred midpoints and keeps the rest");
+    }
+}
+
+/// A style picked in the pass in which an empty number field ends stays, and the field's number is the exact one from
+/// before the typing.
+#[trial]
+fn a_style_picked_while_an_empty_field_ends_stays() {
+    for name in ["Angle", "Scale"] {
+        let mut s = shown();
+        {
+            let mut fill = s.held.borrow_mut();
+            fill.angle = 30.123_456;
+            fill.scale = 0.512_345;
+        }
+        s.fixture.settle();
+        let start = s.held.borrow().clone();
+        let field = s.fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| s.fixture.tree().name_of(field.node) == Some(name));
+        s.fixture.click(&field.expect("the number field")).settle();
+        s.fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
+        assert_ne!(*s.held.borrow(), start, "{name}: the typed number applies");
+        s.fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(*s.held.borrow(), start, "{name}: the deleted number is back exactly");
+
+        let pick = s.fixture.by_label("Radial").expect("the style entries");
+        s.fixture.frame(vec![access_request_on(AccessActionKind::Click, &pick), key_press(Key::Escape, Modifiers::NONE)]).settle();
+        let mut picked = start;
+        picked.style = GradientStyle::Radial;
+        assert_eq!(*s.held.borrow(), picked, "{name}: the style stays");
     }
 }
 

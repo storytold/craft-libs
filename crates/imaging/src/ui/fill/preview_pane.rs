@@ -3,11 +3,11 @@
 use egui::{Response, Ui};
 
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CanvasView, IconId, ZoomScheme};
+use craft_behavior::{CanvasView, EditedPart, IconId, ZoomScheme};
 use craft_theme::ControlSize;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::canvas::{NavigationOptions, RasterSource, ViewCommands};
-use craft_ui::contract::{Bind, Pattern, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::{DialogWords, FullWindowCanvas, FullWindowStatus, FullWindowView};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
@@ -133,8 +133,14 @@ fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
             .snap_typed(true)
             .size(ControlSize::Sm)
             .show(ui);
-        if let Some(percent) = field.edit.events.landed_number() {
-            view.set_device_zoom(percent.clamp(*RANGE.start(), *RANGE.end()) / 100.0);
+        // The device zoom and whether the view is fitted. The bounds are for a new number only.
+        let mut zoom = (view.device_zoom(), view.is_fit());
+        let set = |zoom: &mut (f64, bool), percent: f64| *zoom = (percent.clamp(*RANGE.start(), *RANGE.end()) / 100.0, false);
+        if cx.memory::<EditedPart<(f64, bool)>>().land(&field.edit.events, field.empty_draft, &mut zoom, set) {
+            match zoom {
+                (_, true) => view.apply(ViewCommands::FitOnScreen),
+                (device, false) => view.set_device_zoom(device),
+            };
         }
         if clicked(&Button::new(words.full_window_fit_in_view.clone()).size(ControlSize::Sm).show(ui)) {
             view.apply(ViewCommands::FitOnScreen);

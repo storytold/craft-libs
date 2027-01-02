@@ -3,7 +3,7 @@
 //! [`TextColumnsDialog`], and Word's Layout > Columns menu ([`columns_menu`]).
 
 use super::length::{DocUnit, length_field, shown};
-use craft_behavior::{EditEvent, EditEvents, Metrics, Mixed, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, GestureId, Metrics, Mixed, NumberCodec};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Entry, FieldLayout, MeasureCx, PaintUi, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
@@ -141,6 +141,18 @@ impl ColumnsPreset {
     }
 }
 
+/// The events of a number field, lengths in points, and whether its text is deleted.
+type Typed = (EditEvents<Option<f64>>, bool);
+
+/// One running gesture of a number field: the columns and the field's number from before it, and both as the gesture last
+/// left them.
+#[derive(Clone, Debug)]
+struct FieldRun {
+    id: GestureId,
+    before: (TextColumns, Option<f64>),
+    left: (TextColumns, Option<f64>),
+}
+
 /// The Columns dialog: only what changed comes back.
 ///
 /// - [`word`](Self::word) off (PowerPoint): Number (1 to [`MAX_COLUMNS`]) and Spacing (0 to [`MAX_SPACING`] points);
@@ -156,8 +168,8 @@ pub struct TextColumnsDialog {
     max_columns: Option<u32>,
     apply_choices: Vec<ColumnsApply>,
     unit: DocUnit,
-    /// The edited columns from before the running gesture: Escape restores them.
-    draft: Option<TextColumns>,
+    /// The running gestures of the number fields: a cancel or deleted text takes back what its own gesture changed.
+    runs: Vec<FieldRun>,
     /// Whether OK files its result for the app to judge instead of closing.
     hold: bool,
     held: HeldAnswer<Option<TextColumns>>,
@@ -173,7 +185,7 @@ impl TextColumnsDialog {
             max_columns: None,
             apply_choices: Vec::new(),
             unit: DocUnit::default(),
-            draft: None,
+            runs: Vec::new(),
             hold: false,
             held: HeldAnswer::new(),
         }
@@ -368,28 +380,56 @@ impl TextColumnsDialog {
 }
 
 impl TextColumnsDialog {
-    /// Applies a field's event: every `Update` shows in the dialog, and Escape (`Cancel`) restores the columns from
-    /// before the gesture. `set` writes the field's value into the columns.
-    fn edit<V>(&mut self, events: impl IntoIterator<Item = EditEvent<V>>, set: impl Fn(&mut Self, V)) {
-        for event in events {
+    /// Applies a field's events: every `Update` shows in the dialog. Escape, an end without a number and deleted text take
+    /// back what the gesture changed. `get` reads the field's number from the columns, and `set` writes it into them.
+    fn edit(&mut self, (events, is_empty): Typed, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, f64)) {
+        for (at, event) in events.iter().enumerate() {
+            let is_emptied = is_empty && at + 1 == events.len();
+            let running = self.runs.iter().position(|run| event.id() == Some(run.id)).map(|at| self.runs.remove(at));
+            let now = (self.edited.clone(), get(self));
             match event {
-                EditEvent::Begin { .. } => self.draft = Some(self.edited.clone()),
-                EditEvent::Update { value, .. } => {
-                    self.draft.get_or_insert_with(|| self.edited.clone());
-                    set(self, value);
+                EditEvent::Begin { id, .. } => self.runs.push(FieldRun { id: *id, before: now.clone(), left: now }),
+                EditEvent::Update { id, value } => {
+                    let mut run = running.unwrap_or_else(|| FieldRun { id: *id, before: now.clone(), left: now });
+                    if self.edited != run.left.0 {
+                        // Another field changed the columns: its change belongs to what a later cancel leaves.
+                        self.put_back(&run, &get, &set);
+                        run.before = (self.edited.clone(), get(self));
+                    }
+                    match value {
+                        Some(number) if !is_emptied => set(self, *number),
+                        _ => self.put_back(&run, &get, &set),
+                    }
+                    run.left = (self.edited.clone(), get(self));
+                    self.runs.push(run);
                 }
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                    self.draft = None;
-                    set(self, after);
-                }
-                EditEvent::Cancel { .. } => {
-                    if let Some(before) = self.draft.take() {
-                        self.edited = before;
+                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => set(self, *number),
+                EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
+                    if let Some(run) = running {
+                        self.put_back(&run, &get, &set);
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Takes back what the gesture `run` changed. Columns that nothing else changed are again exactly the ones from before
+    /// it. After a change by another field, only the number of the gesture's own field goes back, unless the other change
+    /// wrote that number too.
+    fn put_back(&mut self, run: &FieldRun, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, f64)) {
+        if self.edited == run.left.0 {
+            self.edited = run.before.0.clone();
+        } else if get(self) == run.left.1
+            && let Some(number) = run.before.1
+        {
+            set(self, number);
+        }
+    }
+
+    /// The number of columns as Number shows it.
+    fn count_number(&self) -> Option<f64> {
+        self.edited.count.map(f64::from)
     }
 
     /// The message under Number when it is out of range, its bounds in the locale's digits.
@@ -400,7 +440,11 @@ impl TextColumnsDialog {
 
     /// The Number field's events. A field left empty keeps the columns.
     pub fn edit_count(&mut self, events: EditEvents<Option<f64>>) {
-        self.edit(events.filter_map_or_cancel(|count| count), |me, count| me.set_count(count.max(0.0) as u32));
+        self.edit_number((events, false));
+    }
+
+    fn edit_number(&mut self, typed: Typed) {
+        self.edit(typed, Self::count_number, |me, count| me.set_count(count.max(0.0) as u32));
     }
 
     /// The columns as edited so far.
@@ -444,7 +488,7 @@ impl TextColumnsDialog {
                         .show(ui)
                 })
                 .inner;
-            self.edit_count(edit.map(|out| out.edit.events).unwrap_or_default());
+            self.edit_number(edit.map(typed).unwrap_or_default());
             if self.word.is_none() {
                 let points = self.edited.spacing.map_or(Mixed::Mixed, |p| Mixed::Same(Some(f64::from(p))));
                 let range = 0.0..=f64::from(MAX_SPACING);
@@ -458,11 +502,11 @@ impl TextColumnsDialog {
                     .show(ui, |ui, _| {
                         let bind = Bind::given(points).check_with((range.clone(), message.as_str()), spacing_check);
                         let field = NumberField::length(words.spacing.clone(), bind, lengths).range(range.clone());
-                        in_points(field.show(ui))
+                        typed(field.show(ui))
                     })
                     .inner
                     .unwrap_or_default();
-                self.edit(edit, |me, spacing| me.edited.spacing = Some(spacing));
+                self.edit(edit, |me| me.edited.spacing.map(f64::from), |me, spacing| me.edited.spacing = Some(spacing as f32));
             }
         });
         if self.word.is_some() {
@@ -589,8 +633,8 @@ impl TextColumnsDialog {
     fn grid(&mut self, ui: &mut Ui, words: &TextColumnsWords, units: &Units) {
         let rows = self.rows();
         let equal = self.equal();
-        let mut width_edits: Vec<(usize, EditEvent<f32>)> = Vec::new();
-        let mut spacing_edits: Vec<(usize, EditEvent<f32>)> = Vec::new();
+        let mut width_edits: Vec<(usize, Typed)> = Vec::new();
+        let mut spacing_edits: Vec<(usize, Typed)> = Vec::new();
         let (width_name, spacing_name) = (bare(words.width.as_str()), bare(words.spacing.as_str()));
         for (i, (width, spacing)) in rows.iter().enumerate() {
             let number = units.number(i as f64 + 1.0, 0..=0);
@@ -600,36 +644,37 @@ impl TextColumnsDialog {
                 let (w, s) = Row::new()
                     .show(ui, |ui, cx| {
                         let width_field = self.length_cell(width_name, Some(*width), !equal || i == 0, 0.0..=MAX_SPACING);
-                        let w = in_points(cx.labelled(ui, "width", Label::from(width_name.to_owned()), SideLabel::new(), width_field));
+                        let w = typed(cx.labelled(ui, "width", Label::from(width_name.to_owned()), SideLabel::new(), width_field));
                         let spacing_field = self.length_cell(spacing_name, (!last).then_some(*spacing), !last, 0.0..=MAX_SPACING);
-                        let s = in_points(cx.labelled(ui, "spacing", Label::from(spacing_name.to_owned()), SideLabel::new(), spacing_field));
+                        let s = typed(cx.labelled(ui, "spacing", Label::from(spacing_name.to_owned()), SideLabel::new(), spacing_field));
                         (w, s)
                     })
                     .inner
                     .unwrap_or_default();
                 // A run of a row without events leaves the events an earlier run of it reported alone.
-                if !w.is_empty() {
+                if !w.0.is_empty() {
                     width_edits.retain(|(row, _)| *row != i);
-                    width_edits.extend(w.into_iter().map(|e| (i, e)));
+                    width_edits.push((i, w));
                 }
-                if !s.is_empty() {
+                if !s.0.is_empty() {
                     spacing_edits.retain(|(row, _)| *row != i);
-                    spacing_edits.extend(s.into_iter().map(|e| (i, e)));
+                    spacing_edits.push((i, s));
                 }
             });
         }
-        for (i, event) in width_edits {
-            self.edit([event], |me, width| me.set_width(i, width));
+        let cell = |me: &Self, row: usize| me.rows().get(row).copied();
+        for (i, typed) in width_edits {
+            self.edit(typed, |me| cell(me, i).map(|(width, _)| f64::from(width)), |me, width| me.set_width(i, width as f32));
         }
-        for (i, event) in spacing_edits {
-            self.edit([event], |me, spacing| me.set_spacing_after(i, spacing));
+        for (i, typed) in spacing_edits {
+            self.edit(typed, |me| cell(me, i).map(|(_, spacing)| f64::from(spacing)), |me, spacing| me.set_spacing_after(i, spacing as f32));
         }
     }
 }
 
-/// A length field's events in points. A field left empty keeps its length.
-fn in_points(out: NumberOutput) -> EditEvents<f32> {
-    out.edit.events.filter_map_or_cancel(|length| length.map(|points| points as f32))
+/// What the user did with a number field.
+fn typed(out: NumberOutput) -> Typed {
+    (out.edit.events, out.empty_draft)
 }
 
 /// A caption without its trailing colon: the name of a field whose row label carries the colon.

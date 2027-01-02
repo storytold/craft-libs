@@ -1083,8 +1083,8 @@ impl Component for SliderField<'_> {
         let can_focus = hands_off && cx.resolved.enabled && !cx.resolved.read_only;
         // The number field's edit target is `(edit_target, revision)` in every mode, so flipping the option between
         // passes keeps the draft and its history: the revision lives in the slot whichever mode reads it, and only a
-        // handoff moves it. The slot follows the option, not `can_focus`, so toggling enabled or read-only does not
-        // change the edit target (which would cancel its state).
+        // handoff or a slider set over deleted text moves it. The slot follows the option, not `can_focus`, so toggling
+        // enabled or read-only does not change the edit target (which would cancel its state).
         let (requested, revision) = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
             // The request is consumed in every mode: one left pending while the option is off must not fire when the
             // option comes back on with the slider still focused, since that is not a new release.
@@ -1103,8 +1103,8 @@ impl Component for SliderField<'_> {
             (requested, focus.revision)
         });
         // The slider already recorded the value edit. A handoff starts a fresh text session so editor Undo cannot
-        // repeat that edit instead of undoing the dialog's latest step. A field with no edit target and no handoff yet
-        // keeps none, so its text session is not cancelled when it is hidden and shown again.
+        // repeat that edit instead of undoing the dialog's latest step. A field with no edit target whose revision never
+        // moved keeps none, so its text session is not cancelled when it is hidden and shown again.
         let field_view = if edit_target.is_some() || revision != 0 { field_view.edit_target((edit_target, revision)) } else { field_view };
         let field_view = if requested { field_view.request_focus(FocusRequest::Take) } else { field_view };
         let mut pointer_released = false;
@@ -1112,6 +1112,8 @@ impl Component for SliderField<'_> {
         // inert composite arms no first-Down gesture in its child for a later writable release.
         let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
         let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
+        let mut slider_set = false;
+        let slider = slider.value_set(&mut slider_set);
         let (slider, field_view) = match cx.resolved.automation_key {
             Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),
             None => (slider, field_view),
@@ -1167,7 +1169,15 @@ impl Component for SliderField<'_> {
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
         self.invalid = typed.invalid;
-        self.empty_draft = typed.empty_draft && dragged.events.is_empty();
+        self.empty_draft = typed.empty_draft && !slider_set && dragged.events.is_empty();
+        if typed.empty_draft && slider_set {
+            // The number field's deleted text ends with the slider's value, also where the value is the one from before
+            // the typing. The next pass starts a new text session.
+            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+                focus.revision = focus.revision.wrapping_add(1);
+            });
+            frame::request_repaint(&cx.core.ctx);
+        }
         self.emptied = typed.emptied.clone();
         self.invalid_entry = typed.invalid_entry.clone();
         let start = *self.range.start();

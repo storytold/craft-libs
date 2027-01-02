@@ -5,6 +5,7 @@ use craft_pages::{PageRange, PageScope, Subset};
 use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamRows, set_param_field};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -191,6 +192,24 @@ fn a_last_page_set_while_the_first_is_typed_stays() {
     assert_eq!(range(), PageRange { from: 9, to: Some(12), ..start });
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(range(), PageRange { to: Some(12), ..start });
+}
+
+/// Assistive technology sets a page in the frame in which the typed page is deleted. The set page counts from the pages that
+/// the deletion put back, also where it is the page that the field showed before that frame.
+#[trial]
+fn a_page_set_after_a_deletion_in_one_frame_changes_the_range() {
+    let start = PageRange { scope: PageScope::Range, from: 3, to: Some(5), subset: Subset::All };
+    let expected = [PageRange { from: 9, to: Some(9), ..start }, PageRange { to: Some(9), ..start }];
+    for (index, expected) in expected.into_iter().enumerate() {
+        let (mut fixture, range) = range_fixture(start);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+        assert_eq!(range(), expected, "typing 9 in field {index} updates the range");
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        let set = access_request_on(AccessActionKind::SetValue(9.0), &field);
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
+        assert_eq!(range(), expected, "field {index} takes the page that was set");
+    }
 }
 
 /// In a document dialog the page range options read as production's: the heading over a column of radio buttons, the
