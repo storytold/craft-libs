@@ -446,12 +446,8 @@ mod tests {
 
         let missing: Vec<_> = all_files.difference(&files).collect();
         assert!(missing.is_empty(), "{missing:?}");
-        let shared: BTreeSet<String> = all_names
-            .iter()
-            .filter_map(|name| set.installed(name, &[]).filter(|files| files.len() > 1))
-            .flatten()
-            .map(|f| f.to_string_lossy().to_lowercase())
-            .collect();
+        let shared: BTreeSet<String> =
+            all_names.iter().filter_map(|name| set.installed(name, 2)).flatten().map(|f| f.to_string_lossy().to_lowercase()).collect();
         let added: Vec<_> = files.difference(&all_files).filter(|f| !shared.contains(*f)).collect();
         assert!(added.is_empty(), "{added:?}");
     }

@@ -2,8 +2,9 @@
 //!
 //! GDI's list names a font once for each character set it has, without its file. DirectWrite's set gives the file of each
 //! installed font at once. It can still hold a font that a program has just unloaded, and lack one that was just loaded.
-//! So a name takes its files from the set only when the set has as many fonts of that name as GDI lists, also for each
-//! full name, and all of them are in a folder of installed fonts.
+//! So a name takes its files from the set only when the set has as many fonts of that name as GDI lists, and all of them
+//! are in a folder of installed fonts. GDI is asked for such a name too when the full names of its fonts in the set do
+//! not account for each font that GDI lists.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -75,8 +76,8 @@ pub struct FontSet(BTreeMap<FontName, Named>);
 struct Named {
     /// The file of each font with the name. A file with two such fonts is in it twice.
     files: Vec<PathBuf>,
-    /// How many of these fonts have each full name.
-    full_names: BTreeMap<FullName, usize>,
+    /// The full names of each of these fonts.
+    full_names: Vec<BTreeSet<FullName>>,
     /// Whether a font with the name has no file in a folder of installed fonts.
     elsewhere: bool,
 }
@@ -93,9 +94,7 @@ impl FontSet {
                 match &file {
                     Some(file) => {
                         named.files.push(file.clone());
-                        for full_name in &font.full_names {
-                            *named.full_names.entry(*full_name).or_default() += 1;
-                        }
+                        named.full_names.push(font.full_names.clone());
                     }
                     None => named.elsewhere = true,
                 }
@@ -104,14 +103,24 @@ impl FontSet {
         Self(names)
     }
 
-    /// The files of the fonts with `name`, when all of them are installed and they can be the fonts that GDI lists.
-    /// `listed` has each full name that GDI lists for `name` once, with the number of its fonts. The set needs at least as
-    /// many fonts of each full name, and as many in all. Fonts that differ only in their metrics are not told apart.
-    pub fn installed(&self, name: &FontName, listed: &[(FullName, usize)]) -> Option<&[PathBuf]> {
-        let named = self.0.get(name).filter(|n| !n.elsewhere)?;
-        let enough = listed.iter().map(|(_, count)| count).sum::<usize>() <= named.files.len();
-        let each = listed.iter().all(|(full_name, count)| named.full_names.get(full_name).is_some_and(|has| has >= count));
-        (enough && each).then_some(named.files.as_slice())
+    /// The files of the fonts with `name`, when there are at least `count` and all of them are installed.
+    pub fn installed(&self, name: &FontName, count: usize) -> Option<&[PathBuf]> {
+        self.0.get(name).filter(|n| !n.elsewhere && n.files.len() >= count).map(|n| n.files.as_slice())
+    }
+
+    /// Whether the installed fonts with `name` have the full names in `missing`, each as often as its number says. A font
+    /// counts for one full name, and for none when several of its full names are in `missing`. Fonts that differ only in
+    /// their metrics are not told apart.
+    pub fn accounts_for(&self, name: &FontName, mut missing: BTreeMap<FullName, usize>) -> bool {
+        for full_names in self.0.get(name).iter().flat_map(|n| &n.full_names) {
+            let mut wanted = full_names.iter().filter(|n| missing.contains_key(*n));
+            if let (Some(full_name), None) = (wanted.next(), wanted.next())
+                && let Some(count) = missing.get_mut(full_name)
+            {
+                *count = count.saturating_sub(1);
+            }
+        }
+        missing.values().all(|&count| count == 0)
     }
 }
 
@@ -134,7 +143,8 @@ pub struct Plan<F> {
     pub ask: Vec<Entry<F>>,
 }
 
-/// Takes the files of installed fonts from `set`, and leaves the other names to ask GDI for. The fonts of a name
+/// Takes the files of installed fonts from `set`, and leaves the other names to ask GDI for. A name whose installed fonts
+/// lack a full name that GDI lists has its files taken and is asked for too. The fonts of a name
 /// are counted for each of its looks, as the most entries with that look for one character set. Fonts of one name can come
 /// from different files for different character sets, so a name is asked for once for each character set, or only once
 /// when GDI lists a single font of it. Without a set every name is asked for, once for each character set. Each lookup
@@ -150,15 +160,18 @@ pub fn plan<F>(entries: Vec<Entry<F>>, set: Option<&FontSet>) -> Plan<F> {
             // Sort only the count keys so entries with the same charset keep their GDI order.
             let mut appearances: Vec<_> = group.iter().map(|e| (&e.looks, e.charset)).collect();
             appearances.sort_unstable();
-            let listed: Vec<(FullName, usize)> = appearances
-                .chunk_by(|a, b| a.0.full_name == b.0.full_name)
-                .filter_map(|named| Some((named.first()?.0.full_name, fonts_listed(named))))
-                .collect();
-            if let Some(files) = set.installed(&name, &listed) {
+            let count = fonts_listed(&appearances);
+            if let Some(files) = set.installed(&name, count) {
                 plan.files.extend(files.iter().cloned());
-                continue;
+                let listed = appearances
+                    .chunk_by(|a, b| a.0.full_name == b.0.full_name)
+                    .filter_map(|named| Some((named.first()?.0.full_name, fonts_listed(named))))
+                    .collect();
+                if set.accounts_for(&name, listed) {
+                    continue;
+                }
             }
-            fonts_listed(&appearances) == 1
+            count == 1
         } else {
             false
         };
@@ -226,8 +239,9 @@ mod tests {
         assert_eq!(left, [Some(PathBuf::from(there)), None]);
     }
 
-    /// A name takes its files from the set when the set has as many installed fonts of it as GDI lists, also for each
-    /// full name: for each look the most entries for one character set, in any order of the list.
+    /// A name takes its files from the set when the set has as many installed fonts of it as GDI lists: for each look
+    /// the most entries for one character set, in any order of the list. It is asked for too when a listed full name has
+    /// no installed font of its own.
     #[test]
     fn a_name_needs_as_many_fonts_in_the_set_as_gdi_lists() {
         const A: &str = r"C:\WINDOWS\FONTS\A.TTF";
@@ -248,13 +262,14 @@ mod tests {
             (&[(0, 1)], &[(A, &[1]), (B, &[1])], &[A, B], &[]),
             (&[(0, 1), (0, 2), (0, 3)], &[(A, &[1]), (B, &[2])], &[], &[0]),
             // A spare installed font does not stand for a font with another full name.
-            (&[(0, 1), (2, 2)], &[(A, &[1]), (B, &[1])], &[], &[0, 2]),
-            (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2]), (C, &[2])], &[], &[0, 2]),
-            (&[(0, 2)], &[(A, &[1])], &[], &[0]),
-            (&[(0, 1)], &[(A, &[])], &[], &[0]),
-            // A font with full names in two languages counts once.
+            (&[(0, 1), (2, 2)], &[(A, &[1]), (B, &[1])], &[A, B], &[0, 2]),
+            (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2]), (C, &[2])], &[A, B, C], &[0, 2]),
+            (&[(0, 2)], &[(A, &[1])], &[A], &[0]),
+            (&[(0, 1)], &[(A, &[])], &[A], &[0]),
+            // A font with full names in two languages stands for one font.
             (&[(0, 2)], &[(A, &[1, 2])], &[A], &[]),
             (&[(0, 1), (2, 2)], &[(A, &[1, 2])], &[], &[0, 2]),
+            (&[(0, 1), (2, 2)], &[(A, &[1, 2]), (B, &[3])], &[A, B], &[0, 2]),
         ];
         for (entries, fonts, files, asked) in cases {
             let listed = entries.iter().map(|&(charset, look)| entry("Name", charset, look)).collect();
