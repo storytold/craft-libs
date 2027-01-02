@@ -20,22 +20,26 @@ struct Rig {
     selected: Rc<RefCell<Vec<u8>>>,
     /// Whether the rail opens its flyouts under the pointer.
     on: Rc<Cell<bool>>,
+    reveal_redo: Rc<Cell<bool>>,
 }
 
 /// A rail of a two-tool slot (Undo, Redo) and a one-tool slot (Cut) over the Edit Toolbar button.
 fn rig(on: bool) -> Rig {
     let selected = Rc::<RefCell<Vec<u8>>>::default();
     let on = Rc::new(Cell::new(on));
+    let reveal_redo = Rc::new(Cell::new(false));
+    let reveal = Rc::clone(&reveal_redo);
     let (seen, hover) = (Rc::clone(&selected), Rc::clone(&on));
     let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
     let last = Tracked::new(LastUsed::default());
     let mut fixture = Fixture::new(move |ui| {
         let rail = ToolRail::new("Tools", &slots, &UNDO, &last).edit_toolbar("Edit Toolbar…");
         let rail = if hover.get() { rail.hover_flyouts() } else { rail };
+        let rail = if reveal.take() { rail.reveal(&REDO) } else { rail };
         seen.borrow_mut().extend(rail.show_column(ui, |_, _| {}).select);
     });
     fixture.room(Vec2::new(500.0, 600.0)).settle();
-    Rig { fixture, selected, on }
+    Rig { fixture, selected, on, reveal_redo }
 }
 
 impl Rig {
@@ -70,6 +74,16 @@ impl Rig {
         let rows = self.fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
         rows.iter().find(|row| self.fixture.tree().name_of(row.node) == Some(name)).expect("the flyout lists the tool").center()
     }
+}
+
+#[trial]
+fn hovering_the_second_slot_replaces_a_flyout_revealed_in_the_same_pass() {
+    let mut rig = rig(true);
+    let single = rig.button(1).center();
+    rig.reveal_redo.set(true);
+    assert_eq!(rig.to(single).rows(), ["Cut"]);
+    assert!(rig.to(ASIDE).wait(LEFT).rows().is_empty(), "the revealed flyout did not stay behind");
+    assert!(rig.selected.borrow().is_empty());
 }
 
 #[trial]
