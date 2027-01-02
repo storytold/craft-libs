@@ -275,6 +275,8 @@ pub(super) struct Asked {
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
     pub(super) optimize_request: Option<OptimizeRequest>,
+    /// Automation asked for Remember.
+    pub(super) remember: bool,
     /// Output Settings… was pressed: the host opens its settings.
     pub(super) output_settings: bool,
 }
