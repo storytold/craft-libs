@@ -37,12 +37,20 @@ mod other;
 use other as imp;
 
 pub use imp::{hide_app, hide_other_apps, install_app_menu, install_app_menu_with, system_title};
+#[cfg(all(target_os = "macos", feature = "appkit"))]
+pub use mac::register_auxiliary_handler;
 
 /// Called when an item is chosen: the item's `id` and how it was chosen ([`Chosen`]: key press or
 /// click, and the modifiers held either way). The platform calls it between frames from the event
 /// that chose the item, on the main thread. An id the app does not know belongs to a platform item (Services, Zoom, …), which the
 /// platform already handled.
 pub type Handler = Arc<dyn Fn(&str, Chosen) + Send + Sync>;
+
+/// Receives events from an auxiliary native menu (for example a tray menu). Return `true` only
+/// for an ID owned by that menu; all other events continue to the application bar's handler.
+/// Use distinct, app-owned item IDs, not the command IDs used in the application menu bar.
+#[cfg(all(target_os = "macos", feature = "appkit"))]
+pub type AuxiliaryHandler = Arc<dyn Fn(&str, Chosen) -> bool + Send + Sync>;
 
 /// Called from any thread when menu tracking ends, so the app runs a frame that applies the changes it held back,
 /// and with [`Options::wake_on_open`] also when tracking begins, so a frame runs while the menu is open and can bring

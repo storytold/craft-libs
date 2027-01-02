@@ -288,7 +288,10 @@ craft_menu::mac::install_app_menu_with(&cc.egui_ctx, &LayoutOptions::new("WordCr
 ```
 
 craft-menu owns the process's menu event handler (muda keeps the first one set, in craft-window), so the
-crate sets it once and both `mac::install` and `mac::install_app_menu` use it; a later
+crate sets it once and both `mac::install` and `mac::install_app_menu` use it. An app with a separate
+muda-backed tray menu may register its handler once through `mac::register_auxiliary_handler`, returning
+`true` for the tray's own unique IDs and `false` for every other ID. Do not register another callback on
+muda itself. The application bar's handler is independent. A later
 `mac::install` replaces the minimal app menu, and a second `mac::install` returns `None`.
 Quit is never AppKit's predefined Quit: it is the app's item tagged `ItemRole::Quit`, or the item with
 `craft_quit::QUIT_MENU_ID`, which runs `craft_quit::on_menu_event` (the window is asked to close,
