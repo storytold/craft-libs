@@ -757,6 +757,29 @@ fn a_document_print_preview_stays_visible_beside_tall_controls() {
     }
 }
 
+/// The document layout's two columns fill the width they are given, so the dialog stops growing at its most width: on a
+/// large monitor it is no wider than in a window that already holds that width.
+#[trial]
+fn the_document_layout_keeps_its_width_on_a_large_monitor() {
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        let _ =
+            PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).layout(PrintLayout::Document).show(ui);
+    });
+    let mut width_in = |room: Vec2| {
+        fixture.room(room).settle();
+        fixture.by_role(craft_ui::contract::Role::DIALOG)[0].rect.width()
+    };
+    let usual = width_in(vec2(1400.0, 900.0));
+    for room in [vec2(2560.0, 1440.0), vec2(5120.0, 2880.0)] {
+        let width = width_in(room);
+        assert!((width - usual).abs() <= 1.0, "the dialog is {width} wide in {room:?}, and {usual} in a 1400 point window");
+    }
+}
+
 /// A message standing in for the sheet is read out as text where it is painted, inside the preview.
 #[trial]
 fn a_message_in_place_of_the_sheet_is_in_the_access_tree() {

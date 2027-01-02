@@ -1177,6 +1177,11 @@ impl<'a> PrintDialog<'a> {
         if !editor && !document {
             form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true).enabled(!ok_waits)]);
         }
+        if document {
+            // The two columns fill the width they are given, so without a most width the dialog grows with the window.
+            // `size.dialog.wide` is too narrow here: it cuts the settings column's longest rows.
+            form = form.shaped(|dialog| dialog.overlay(|overlay| overlay.most_width(craft_ui::contract::LeastWidth::Points(960))));
+        }
         if let Some(opened) = opened {
             form = form.opened(opened);
         }
