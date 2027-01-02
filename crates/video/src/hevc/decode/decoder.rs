@@ -141,6 +141,10 @@ pub struct Decoder {
     first_picture: bool,
     /// Pictures started by the current `decode` call (see [`MAX_PICTURES_PER_CALL`]).
     call_pictures: usize,
+    /// [`Decoder::take_failed`].
+    failed: Vec<i64>,
+    /// [`Decoder::leave_failed_pictures_out`].
+    left_out: bool,
     after_eos: bool,
     /// RASL pictures associated with the last IRAP are skipped (it had NoRaslOutputFlag = 1).
     skip_rasl: bool,
@@ -211,6 +215,8 @@ impl Decoder {
             active_sps: None,
             gray_reference: None,
             first_picture: true,
+            failed: Vec::new(),
+            left_out: false,
             call_pictures: 0,
             after_eos: false,
             skip_rasl: false,
@@ -304,12 +310,19 @@ impl Decoder {
         let mut result = Ok(());
         for nal in nals {
             if let Err(e) = self.handle_nal(nal, pts) {
+                // the picture it was part of lacks that slice (a slice that opens a picture is not part of the pending one)
+                let continues = nal.first().is_some_and(|h| (h >> 1) & 0x3f < 32) && nal.get(2).is_some_and(|b| b & 0x80 == 0);
+                if continues && let Some(p) = &self.pending {
+                    p.frame.set_damaged();
+                }
                 result = Err(e);
                 break;
             }
         }
         self.submit_pending();
-        if let Some(e) = self.take_error() {
+        if let Some(e) = self.take_error()
+            && !self.left_out
+        {
             result = result.and(Err(e));
         }
         if result.is_err() {
@@ -323,7 +336,7 @@ impl Decoder {
                 break;
             }
             let Some(o) = self.out_queue.pop_front() else { break };
-            pics.push(make_picture(&o));
+            pics.extend(self.sound(&o));
         }
         Ok(pics)
     }
@@ -331,7 +344,13 @@ impl Decoder {
     /// A caller that keeps feeding data after errors never drains the queue: keep the newest few.
     fn trim_queue_after_error(&mut self) {
         let excess = self.out_queue.len().saturating_sub(MAX_QUEUED_AFTER_ERROR);
-        self.out_queue.drain(..excess);
+        for o in self.out_queue.drain(..excess) {
+            // waits for the picture's rows, after which its damage is known
+            o.frame.wait_complete();
+            if o.frame.is_damaged() {
+                self.failed.push(o.meta.pts);
+            }
+        }
     }
 
     /// Output all remaining pictures (end of stream).
@@ -340,7 +359,10 @@ impl Decoder {
         let mut outs = Vec::new();
         self.dpb.flush(&mut outs);
         self.out_queue.extend(outs);
-        let pics = self.out_queue.drain(..).map(|o| make_picture(&o)).collect();
+        let mut pics = Vec::new();
+        while let Some(o) = self.out_queue.pop_front() {
+            pics.extend(self.sound(&o));
+        }
         while let Some(f) = self.in_flight.pop_front() {
             f.wait_complete();
         }
@@ -351,6 +373,32 @@ impl Decoder {
         self.first_picture = true;
         self.gray_reference = None;
         pics
+    }
+
+    /// `o` as a picture, unless it is damaged: such a picture is not handed out, its `pts` is kept for
+    /// [`Decoder::take_failed`].
+    fn sound(&mut self, o: &Output<FrameRef>) -> Option<Picture> {
+        // waits for the picture's rows, after which its damage is known
+        let picture = make_picture(o);
+        o.frame.wait_complete();
+        if o.frame.is_damaged() {
+            self.failed.push(o.meta.pts);
+            return None;
+        }
+        Some(picture)
+    }
+
+    /// Do not report a picture's decoding error from [`Decoder::decode`]: such a picture is left out of the output
+    /// and named by [`Decoder::take_failed`], and the caller goes on. It is reported late, from a later call, where
+    /// an error would end a run whose pictures are sound. Errors in the data handed to a call are returned as ever.
+    pub fn leave_failed_pictures_out(&mut self) {
+        self.left_out = true;
+    }
+
+    /// The `pts` of the pictures left out of the output since the last call: those with a slice that could not be
+    /// decoded. Pictures predicted from one are handed out.
+    pub fn take_failed(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.failed)
     }
 
     /// Statistics accumulated so far.
@@ -765,6 +813,7 @@ fn run_job_as<S: Sample>(job: PicJob, shared: &Arc<Shared>) {
         let mut first_err = None;
         for (s, &meta) in slices.iter().zip(&metas) {
             if let Err(e) = SliceDecoder::decode(&mut pic, s, meta) {
+                frame.set_damaged();
                 first_err.get_or_insert(e);
             }
         }
@@ -776,6 +825,7 @@ fn run_job_as<S: Sample>(job: PicJob, shared: &Arc<Shared>) {
         Ok(Some((pic, err))) => (Some(pic), err),
         Err(_) => {
             // make sure readers never block on this frame
+            frame.set_damaged();
             frame.publish_gray();
             (None, Some(Error::Invalid("internal error while decoding a picture".into())))
         }
@@ -865,6 +915,7 @@ mod tests {
         });
         for id in 0..(MAX_QUEUED_AFTER_ERROR as u32 * 4) {
             let frame = Arc::new(Frame::new(id, id as i32, 16, 16, ChromaFormat::C420, 4, 8, 8));
+            frame.publish_gray();
             decoder.out_queue.push_back(Output { frame, poc: id as i32, meta: meta.clone() });
         }
         decoder
@@ -903,6 +954,15 @@ mod tests {
         // a VPS NAL (type 32) with a truncated payload fails to parse
         assert!(decoder.decode(&[0, 0, 1, 0x40, 0x01, 0xFF], 0).is_err());
         assert_eq!(decoder.out_queue.len(), MAX_QUEUED_AFTER_ERROR);
+    }
+
+    #[test]
+    /// A damaged picture that the trim drops is still named.
+    fn a_damaged_picture_trimmed_off_the_queue_is_named() {
+        let mut decoder = decoder_with_full_queue();
+        decoder.out_queue[0].frame.set_damaged();
+        assert!(decoder.decode(&[0, 0, 1, 0x40, 0x01, 0xFF], 0).is_err());
+        assert_eq!(decoder.take_failed(), [0]);
     }
 
     #[test]

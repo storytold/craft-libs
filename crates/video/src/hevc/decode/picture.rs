@@ -3,6 +3,7 @@
 //! prediction.
 
 use crate::hevc::decode::{ChromaFormat, Plane};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Motion data of one 16x16 block of a decoded picture (8.5.3.2.9 uses the motion of the top-left
@@ -133,6 +134,7 @@ pub struct Frame {
     pub bit_depth: u32,
     pub bit_depth_c: u32,
     rows: Rows,
+    damaged: AtomicBool,
 }
 
 /// The value of a published row (waiting for it with the `threads` feature).
@@ -157,13 +159,37 @@ impl Frame {
         }
         let rows = if stores_u8(bit_depth, bit_depth_c) { cells::<u8>(n) } else { cells::<u16>(n) };
         let (sx, sy) = chroma.shifts();
-        Frame { id, poc, width, height, cwidth: width >> sx, cheight: height >> sy, chroma, log2_ctb, bit_depth, bit_depth_c, rows }
+        Frame {
+            id,
+            poc,
+            width,
+            height,
+            cwidth: width >> sx,
+            cheight: height >> sy,
+            chroma,
+            log2_ctb,
+            bit_depth,
+            bit_depth_c,
+            rows,
+            damaged: AtomicBool::new(false),
+        }
     }
 
     /// log2 of the chroma lines per CTB row (log2(CtbSizeY / SubHeightC)).
     #[inline(always)]
     pub fn log2_ctb_c(&self) -> u32 {
         self.log2_ctb - self.chroma.shifts().1
+    }
+
+    /// A slice of this picture could not be decoded. Said before the last row is published, so that whoever has
+    /// waited for the whole picture reads it.
+    pub fn set_damaged(&self) {
+        self.damaged.store(true, Ordering::Release);
+    }
+
+    /// See [`Frame::set_damaged`].
+    pub fn is_damaged(&self) -> bool {
+        self.damaged.load(Ordering::Acquire)
     }
 
     pub fn num_rows(&self) -> usize {
@@ -421,6 +447,7 @@ impl Frame {
             bit_depth: self.bit_depth,
             bit_depth_c: self.bit_depth_c,
             rows: self.rows.clone(),
+            damaged: AtomicBool::new(false),
         }
     }
 

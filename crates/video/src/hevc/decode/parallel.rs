@@ -587,6 +587,7 @@ impl<S: Sample> Job<S> {
     }
 
     fn fail(&self, e: Error) {
+        self.frame.set_damaged();
         lock(&self.error).get_or_insert(e);
     }
 

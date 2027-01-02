@@ -1068,6 +1068,14 @@ fn pictures_decode_and_flush_cannot_return_are_reported() {
     let e = dec.take_error();
     assert!(unsupported(&e), "{e:?}");
 
+    // a caller that leaves failed pictures out still hears of those `decode` cannot return
+    let mut dec = Decoder::with_threads(1);
+    dec.leave_failed_pictures_out();
+    dec.decode_pictures(&deep, 0).unwrap();
+    dec.decode(&plain, 1).unwrap();
+    let e = dec.decode(&[], 2).err();
+    assert!(unsupported(&e), "{e:?}");
+
     // `decode` after `decode_pictures`: the IDR of an 8-bit 4:2:0 period outputs the queued
     // pictures, and the next call returns the report
     let mut dec = Decoder::with_threads(1);
