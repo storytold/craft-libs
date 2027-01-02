@@ -61,6 +61,8 @@ pub mod g722;
 pub mod g726;
 #[cfg(any(feature = "gsm-decode", feature = "gsm-encode"))]
 pub mod gsm;
+/// ID3v2 tags to edit and write: text, comments, links, pictures and chapters.
+pub mod id3;
 mod layout;
 #[cfg(any(feature = "mp3-encode", feature = "mp3-decode"))]
 pub mod mp3;
@@ -99,6 +101,8 @@ mod read;
 pub mod s302m;
 #[cfg(feature = "sbc")]
 pub mod sbc;
+/// Lyrics and markers in ID3v2 tags and FLAC metadata blocks, without audio decoding.
+pub mod tags;
 #[cfg(any(
     feature = "aac-decode",
     feature = "alac-decode",
