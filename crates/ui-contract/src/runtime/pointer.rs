@@ -565,7 +565,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                     }
                     memory.secondary_origin = memory.secondary_origin.filter(|from| from.distance(*at) <= hit.slop);
                 }
-                PointerEvent::Released { button, pos } => {
+                PointerEvent::Released { button, pos, .. } => {
                     if *button == PointerButton::Secondary {
                         let origin = memory.secondary_origin.take().filter(|from| from.distance(*pos) <= hit.slop);
                         secondary_click = origin.map(|origin| (origin, *pos));
