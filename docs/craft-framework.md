@@ -601,7 +601,7 @@ A component one app needs starts in that app. When a second app needs it, it mov
 
 ### 4.7 Themes
 
-Seventeen built-in themes with 28 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers and an app-icon set that replaces the apps' own icons. The themes are listed in [Appendix A](#built-in-themes).
+Nineteen built-in themes with 31 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers and an app-icon set that replaces the apps' own icons. The themes are listed in [Appendix A](#built-in-themes).
 
 The theme file is also the document of the theme editor, ThemeCraft, a window of its own in storytold/themecraft. Five crates carry it:
 
@@ -1032,7 +1032,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 
 | Area | State |
 | --- | --- |
-| Token model, seventeen built-in themes, store, bridge | built |
+| Token model, nineteen built-in themes, store, bridge | built |
 | Primitives, controls, composites, patterns | built |
 | Canvas shell, docking with iconic column and flyouts, title bar | built |
 | Dialog frame, prompts, full-window dialogs, preferences window, typed dialog stack | built |
@@ -1078,7 +1078,7 @@ The accent fill pair (`accent.fill` under `text.on_accent_fill`) fills every acc
 
 | Setting | Options | Changes | Stored |
 | --- | --- | --- | --- |
-| Theme | 17 built-ins or a JSON file, per mode (`theme_light`, `theme_dark`) | Colours; shape for seven themes | Suite |
+| Theme | 19 built-ins or a JSON file, per mode (`theme_light`, `theme_dark`) | Colours; shape for nine themes | Suite |
 | Mode | light, dark, system | Palette | Suite |
 | Contrast | standard, high, system (default) | Contrast minimums | Suite |
 | Size | Compact, Comfortable | Heights, padding, gaps, type, corners | Suite |
@@ -1092,7 +1092,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Seventeen themes, 28 mode variants. The suite default is ArtCraft.
+Nineteen themes, 31 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -1113,6 +1113,8 @@ Seventeen themes, 28 mode variants. The suite default is ArtCraft.
 | Nord | dark | Cool arctic blue-greys, from a published palette |
 | One Dark | dark | Blue-grey with soft syntax colours, from a published palette |
 | Gruvbox | light, dark | Warm browns and creams, from a published palette |
+| LoopCraft Charcoal | dark | Blue-grey panels, violet accent |
+| LoopCraft Desk | light, dark | Near-black dark, cool grey light; violet accent |
 
 ### Generic or family placement
 
@@ -1884,7 +1886,7 @@ The theme model: colour, scale and token primitives, semantic tokens, contrast r
 | Module | Holds | State |
 | --- | --- | --- |
 | `app_sizes` | An app's size overrides (`sizes.json`) | exists |
-| `builtins` | The seventeen built-in themes | exists |
+| `builtins` | The nineteen built-in themes | exists |
 | `color`, `color_model` | sRGB, OKLab and OKLCH with gamut mapping; colour models a picker edits in; hex helpers | exists |
 | `contrast` | WCAG contrast and repair | exists |
 | `derive`, `ramp` | Seeds to ramps to tokens; 12-step ramps | exists |

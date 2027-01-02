@@ -5939,6 +5939,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Closing a whole group still gives its room to the neighbouring row. A row with several panels side by side and a
   layout no `DockArea` has drawn work as before.
 
+### craft-theme: LoopCraft's Charcoal and Desk as built-in themes
+
+- `builtins()` has two more themes at its end, `craft.loopcraft-charcoal` (dark) and `craft.loopcraft-desk` (light and
+  dark), with the colours LoopCraft gives them, except muted text, which stands out a little more. An app that lists the
+  built-ins offers them after a repin and changes nothing.
+
 ### craft-layers, craft-ui-contract, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
 
 - `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
