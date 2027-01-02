@@ -71,7 +71,8 @@ fn same_but_width(held: Option<&StrokeStyle>, seen: Option<&StrokeStyle>) -> boo
 ///   closes it.
 /// - The editor opens from the value, or from [`StrokeStyle::default`] when the value is mixed or fails
 ///   [`StrokeStyle::validate`]. An edit is the button's edit of the value. While the user has deleted the text of a
-///   number field, the value is the one from before the typing, so a mixed value is mixed again.
+///   number field, the value is the one from before the typing, so a mixed value is mixed again. A value that fails
+///   `validate` is the style that the editor opened from until Enter or Escape ends the edit.
 ///
 /// ```ignore
 /// let out = StrokeButton::new("Stroke", Bind::bound(&mut style), Bind::bound(&mut open)).closed(true).target(layer).show(ui);

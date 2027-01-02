@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-timeline, craft-ui-canvas, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
+### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-print, craft-review, craft-table, craft-text, craft-timeline, craft-ui-canvas, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
 
 - `EditEvent::filter_map_or_cancel` and `EditEvents::filter_map_or_cancel` map an edit to a type that cannot hold every
   value and keep its gesture complete. A `Commit` that the function gives no value for ends the gesture as a `Cancel`
@@ -12,13 +12,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is mixed, and an `Update` or a `Set` without a value is dropped. `filter_map_or_cancel(|number| number)` makes the edit
   of a `NumberField`, whose text can be empty, the edit of a number. `filter_map` drops every event without a value, as
   before.
+- `EditEvents::landed_number` gives an app that stores the number of a `NumberField` itself the number to store: the
+  latest one, or the one from before an edit that was canceled or that ended without a number.
+- Number fields of dialogs and bars that store the number themselves give back the number from before the typing when
+  the deletion and Enter arrive in the same frame, and after Escape. Before, they kept the typed number. These are the
+  fields of Export As, Save for Web, Save PDF, Image Size, New Guide, New Guide Layout, the shape size and slice
+  dialogs, Tabs, Save Images, the new plane of Vanishing Point, the full window zoom of Content-Aware Fill, `FillBar`,
+  `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of `AnnotationToolbar`, the votes of a voting session and the numbers of `ConditionBuilder`, only the
+  deletion in the same frame as Enter kept the typed number.
+- A field of `CurveEditor` in percent gives a point its own level back when the typed number is deleted. Before, the
+  point moved to the level that the rounded percent stands for.
+- The Opacity of `StrokeEditor` gives back exactly the opacity from before the typing.
 - Enter in a number field of a panel, a bar or a dialog whose text is deleted ends the edit as a cancel. Before, many of
   these fields committed the number that they showed, and an app wrote it to every item of the selection. In other
   fields the edit did not end. A dash or gap field of `StrokeEditor` after the first still ends the pattern there when
   its length is deleted.
 - A number row of `ParamRows` that is left empty keeps its number, and `ParamRowsOutput::events` ends the edit as a
   cancel. Before, these events had no end of the edit, and a row whose text was deleted in the same frame as Enter kept
-  the deleted number.
+  the deleted number. Escape gives the number back to the row too.
 - The Opacity of a color row, the cells of a grid row, the fields of a point row and an optional number keep their
   number too when they are left empty. Before, they kept the deleted number when the deletion and Enter arrived in
   the same frame.
@@ -55,6 +66,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   they were. What another field changed in the meantime stays. Before, the stop got the rounded number that the field
   had shown, a midpoint outside the range of the rules moved into it, and a gradient without opacity stops got two.
 - A number that is being typed into a field of `GradientEditor` stays on its stop when the fields turn to another stop.
+  Text that waits for Enter, such as an expression, is dropped.
   Before, the text stayed open when both stops had the same number, and Escape gave the other stop the old number of
   the first one.
 - Two fields of `GradientEditor` that report in the same pass both change the stops. Before, the later edit undid the

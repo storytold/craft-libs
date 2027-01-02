@@ -503,7 +503,7 @@ impl Kit {
                 .sizing(Sizing::Content)
                 .id_salt("field")
                 .show(ui);
-            if let Some(number) = shown.edit.value().copied().flatten() {
+            if let Some(&number) = shown.edit.events.landed_number() {
                 match which {
                     Dimension::Width => size.set_width(number),
                     Dimension::Height => size.set_height(number),

@@ -749,7 +749,7 @@ fn jpeg_quality_rows(
             .step(0.01)
             .commit_decimals(2)
             .range(BLUR);
-        if let Some(blur) = field.show(ui).edit.value().cloned().flatten() {
+        if let Some(&blur) = field.show(ui).edit.events.landed_number() {
             options.blur = held_blur(blur);
         }
     });
@@ -1200,7 +1200,7 @@ fn size_section(
                 .unit_label(words.size_unit.clone())
                 .range(range)
                 .show(ui);
-            if let Some(v) = field.edit.value().cloned().flatten() {
+            if let Some(&v) = field.edit.events.landed_number() {
                 link.set_width(v);
                 options.set_exact_size(link);
             }
@@ -1214,7 +1214,7 @@ fn size_section(
                 .unit_label(words.size_unit.clone())
                 .range(range)
                 .show(ui);
-            if let Some(v) = field.edit.value().cloned().flatten() {
+            if let Some(&v) = field.edit.events.landed_number() {
                 link.set_height(v);
                 options.set_exact_size(link);
             }
@@ -1227,7 +1227,7 @@ fn size_section(
             let field = NumberField::new(words.percent.clone(), Bind::given(Some(percent)))
                 .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), 2))
                 .range(LEAST_PERCENT..=MAX_PERCENT);
-            if let Some(v) = field.show(ui).edit.value().cloned().flatten() {
+            if let Some(&v) = field.show(ui).edit.events.landed_number() {
                 let v = if v.is_finite() { v.clamp(LEAST_PERCENT, MAX_PERCENT) } else { percent };
                 set_pixels(link, web_size_at(link.original(), v));
                 options.percent = v;

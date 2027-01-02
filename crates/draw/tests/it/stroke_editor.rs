@@ -333,6 +333,27 @@ fn pair_editor(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
     (fixture, pair)
 }
 
+/// An opacity that has no exact percent is the same again when the number typed over it is deleted, and after Enter.
+#[trial]
+fn an_empty_opacity_field_gives_the_exact_opacity_back() {
+    let start = 1.0_f32 / 3.0;
+    let style = Rc::new(RefCell::new(StrokeStyle { opacity: start, ..StrokeStyle::default() }));
+    let shown = Rc::clone(&style);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut style = shown.borrow_mut();
+        let _ = StrokeEditor::new("Stroke", Bind::bound(&mut *style)).sections(StrokeSections::PANEL | StrokeSections::OPACITY).show(ui);
+    });
+    fixture.room(vec2(400.0, 600.0)).settle();
+    let field = fixture.by_label("Opacity").expect("the Opacity field");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25").settle();
+    assert_eq!(style.borrow().opacity, 0.25, "the typed number applies");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(style.borrow().opacity, start, "the opacity from before the typing is back while the field is empty");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(style.borrow().opacity, start, "and after the edit");
+}
+
 /// A number typed over two strokes goes to both. While the field is empty each stroke has its own number, and a field
 /// left empty by Enter or Escape changes neither stroke. Enter in an empty gap field that had a length ends the pattern
 /// of both.

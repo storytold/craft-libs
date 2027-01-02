@@ -142,14 +142,13 @@ fn style_controls(ui: &mut Ui, body: &mut BodyCx<'_>, annotate: &mut AnnotateToo
     }
     body.memory::<PaletteOpen>().0 = open;
 
-    let mut width = Some(annotate.width);
-    NumberField::new(words.width.clone(), Bind::bound(&mut width))
+    let width = NumberField::new(words.width.clone(), Bind::given(Some(annotate.width)))
         .range(WIDTH_RANGE)
         .step(1.0)
         .commit_decimals(WIDTH_DECIMALS)
         .enabled(draws && !markup)
         .show(ui);
-    if let Some(value) = width {
+    if let Some(value) = width.edit.events.landed_number() {
         annotate.width = value.clamp(*WIDTH_RANGE.start(), *WIDTH_RANGE.end());
     }
 }

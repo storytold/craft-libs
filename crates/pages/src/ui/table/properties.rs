@@ -279,7 +279,7 @@ fn count(ui: &mut Ui, caption: &Label, value: usize, least: usize, change: fn(us
     let mut picked = None;
     Field::new(caption.clone()).show(ui, |ui, _| {
         let edit = NumberField::new(caption.clone(), Bind::given(Some(value as f64))).range(least as f64..=f64::INFINITY).fixed_decimals(0).show(ui);
-        picked = edit.value().copied().flatten().map(|n| change(n.round().max(least as f64) as usize));
+        picked = edit.edit.events.landed_number().map(|n| change(n.round().max(least as f64) as usize));
     });
     picked
 }
@@ -290,7 +290,7 @@ fn length(ui: &mut Ui, caption: &Label, points: Option<f64>, unit: UnitKind, cha
     Field::new(caption.clone()).show(ui, |ui, _| {
         let shown = points.map(|p| TableProperties::in_unit(p, unit));
         let edit = NumberField::new(caption.clone(), Bind::given(shown)).unit_kind(unit).range(0.0..=f64::INFINITY).show(ui);
-        picked = edit.value().copied().flatten().map(|value| change(TableProperties::in_points(value, unit)));
+        picked = edit.edit.events.landed_number().map(|value| change(TableProperties::in_points(*value, unit)));
     });
     picked
 }

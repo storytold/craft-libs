@@ -133,7 +133,7 @@ fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
             .snap_typed(true)
             .size(ControlSize::Sm)
             .show(ui);
-        if let Some(percent) = field.edit.events.value().copied().flatten() {
+        if let Some(percent) = field.edit.events.landed_number() {
             view.set_device_zoom(percent.clamp(*RANGE.start(), *RANGE.end()) / 100.0);
         }
         if clicked(&Button::new(words.full_window_fit_in_view.clone()).size(ControlSize::Sm).show(ui)) {

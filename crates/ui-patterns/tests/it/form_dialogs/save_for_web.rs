@@ -11,6 +11,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
@@ -92,6 +93,21 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
     web.answer_path(SAVE_PATH_KEY, PathBuf::from("wide.png"));
     let result = web.confirm(fixture.ctx()).expect("Save returns the exact unlinked size");
     assert_eq!((result.width, result.height), (3_601, 37));
+}
+
+/// A number typed into Blur goes back to the one from before the typing when the text is deleted in the same frame in
+/// which Tab leaves the field.
+#[trial]
+fn a_blur_left_empty_keeps_its_number() {
+    let mut options = SaveForWebOptions::default();
+    options.blur = 0.5;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).blur());
+    let field = fixture.by_label("Blur").expect("the Blur field");
+    fixture.click(&field).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").idle(4);
+    assert_eq!(current(&host).blur, 1.0, "the typed number applies");
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+    assert_eq!(current(&host).blur, 0.5, "the number from before the typing is back");
 }
 
 #[trial]

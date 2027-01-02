@@ -312,7 +312,8 @@ impl<'a> PrintPanel<'a> {
                                     rows(ui);
                                 }
                                 Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
-                                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                                    let copies = copies_field(&words.copies, now.copies).enabled(free).show(ui);
+                                    if let Some(copies) = copies.edit.events.landed_number() {
                                         now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
                                     }
                                 });
@@ -391,7 +392,8 @@ impl<'a> PrintPanel<'a> {
             let free = own_dialog.is_none();
             Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
                 Row::new().show(ui, |ui, cx| {
-                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                    let copies = copies_field(&words.copies, now.copies).enabled(free).show(ui);
+                    if let Some(copies) = copies.edit.events.landed_number() {
                         now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
                     }
                     // The Field's label names the copies field, so each check box shows its own text through the label step.

@@ -525,13 +525,8 @@ impl TabStopsDialog {
         let edit = Field::new(words.default_stops.clone())
             .show(ui, |ui, _| length_field(unit, words.default_stops.clone(), points, range.clone()).show(ui))
             .inner;
-        for event in edit.into_iter().flat_map(|out| out.edit.events) {
-            if !matches!(event, EditEvent::Update { .. } | EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                continue;
-            }
-            if let Some(Some(points)) = event.value() {
-                self.default_interval = *points as f32;
-            }
+        if let Some(points) = edit.and_then(|out| out.edit.events.landed_number().copied()) {
+            self.default_interval = points as f32;
         }
     }
 

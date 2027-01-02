@@ -1975,16 +1975,16 @@ fn a_row_drag_lifts_to_one_gesture_and_a_typed_value_to_the_fields_one() {
     assert_eq!(values.borrow().number("width"), Some(7.0), "that lands the typed value");
 }
 
-/// A number row whose typed text is deleted has its number from before the typing. The key that leaves the field ends
-/// the edit as a cancel that gives this number, also when it arrives in the same frame as the deletion.
-#[trial]
-fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
-    const START: f64 = 72.0;
+/// The number that each row of [`number_rows`] starts with.
+const START: f64 = 72.0;
+
+/// A row of each kind that edits one number, with the key `row`.
+fn number_rows() -> [(&'static str, Param); 9] {
     let row = |kind: ParamKind| Param::new("row", "Row", kind);
     let number = || row(ParamKind::number(Some(0.0), Some(100.0), START, 1.0, 0));
     let range = || row(ParamKind::range(0.0, 100.0, START, SliderScale::Linear));
     let inches = || vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)];
-    let kinds = [
+    [
         ("a number", number()),
         ("a number shown in its range", number().clamp_display()),
         ("a strict whole number", number().strict_whole()),
@@ -1994,8 +1994,31 @@ fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
         ("an angle", row(ParamKind::angle(START))),
         ("a number with a unit menu", Param::number_with_units("row", "Row", START, 1.0, 0, inches())),
         ("a number in a shared unit", Param::number_in_units("row", "Row", START, 1.0, 0, "units", inches())),
-    ];
-    for (kind, param) in kinds {
+    ]
+}
+
+/// Escape after a typed number gives a number row its number from before the typing, in the values and in the cancel.
+#[trial]
+fn escape_in_a_number_row_gives_its_number_back() {
+    for (kind, param) in number_rows() {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let (mut fixture, log) = logged_rows(vec![param], &values, false);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        assert_ne!(values.borrow().number("row"), Some(START), "{kind}: the typed number applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("row"), Some(START), "{kind}: the row has its number from before the typing");
+        let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.number("row"));
+        assert_eq!(given, Some(START), "{kind}: the cancel gives that number");
+    }
+}
+
+/// A number row whose typed text is deleted has its number from before the typing. The key that leaves the field ends
+/// the edit as a cancel that gives this number, also when it arrives in the same frame as the deletion.
+#[trial]
+fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
+    for (kind, param) in number_rows() {
         for (leave, one_frame) in [(Key::Enter, false), (Key::Enter, true), (Key::Tab, false), (Key::Tab, true)] {
             let case = format!("{kind}, {leave:?}, the deletion in the same frame: {one_frame}");
             let values = Rc::new(RefCell::new(DialogFields::new()));

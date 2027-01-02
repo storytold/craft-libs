@@ -340,6 +340,33 @@ fn the_fields_and_the_hint_show_under_the_graph_inside_the_editor() {
     }
 }
 
+/// In percent, one field value stands for several levels: the point at level 63 reads 25 percent, which alone means
+/// level 64. Deleting a typed number gives the point its own level back at once, and so does the end of the edit.
+#[trial]
+fn a_percent_field_gives_the_point_its_own_level_back() {
+    const POINTS: [[f32; 2]; 3] = [[0.0, 0.0], [63.0, 63.0], [255.0, 255.0]];
+    for end in [egui::Key::Enter, egui::Key::Escape] {
+        let curve = Rc::new(RefCell::new(Curve::smooth(POINTS.to_vec())));
+        let shared = curve.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shared.borrow().clone();
+            let _ = CurveEditor::new("Curve", Bind::bound(&mut value)).percent().selection(Some(1)).show(ui);
+            *shared.borrow_mut() = value;
+        });
+        fixture.in_room(Room::Panel);
+        fixture.settle();
+        let points = || curve.borrow().points().map(<[[f32; 2]]>::to_vec);
+        let input = fixture.by_label("Input").expect("the Input field");
+        fixture.click(&input).settle();
+        fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("40").settle();
+        assert_eq!(points(), Some(vec![POINTS[0], [102.0, 63.0], POINTS[2]]), "{end:?}: 40 percent of 255 levels is level 102");
+        fixture.key(egui::Key::A, egui::Modifiers::COMMAND).key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+        assert_eq!(points(), Some(POINTS.to_vec()), "{end:?}: the point has its own level while the field is empty");
+        fixture.key(end, egui::Modifiers::NONE).settle();
+        assert_eq!(points(), Some(POINTS.to_vec()), "{end:?}: and after the edit");
+    }
+}
+
 /// Hue points can all be removed and the sampled curve joins at the periodic seam.
 #[trial]
 fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {

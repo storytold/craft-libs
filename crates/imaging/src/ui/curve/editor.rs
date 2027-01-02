@@ -458,6 +458,10 @@ impl FieldsRow<'_> {
         for (axis, report) in reports {
             let make = |base: &Curve, i: usize, value: f64| {
                 let mut to = *base.points()?.get(i)?;
+                // A field value can stand for several levels. The one shown for the point stands for the point's own.
+                if value == self.to_field(to[axis]) {
+                    return None;
+                }
                 to[axis] = self.to_level(value);
                 self.rules.moved(base, i, to)
             };

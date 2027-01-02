@@ -1737,7 +1737,7 @@ impl Pass<'_> {
             };
             // A preset past the limit (500 percent of a 100000 pixel side) applies held to it and says so.
             scale_held = field.out_of_range.is_some() || picked.is_some_and(|picked| picked > top_scale);
-            scaled = picked.or_else(|| field.edit.value().copied().flatten()).map(|scale| scale.clamp(1.0, top_scale));
+            scaled = picked.or_else(|| field.edit.events.landed_number().copied()).map(|scale| scale.clamp(1.0, top_scale));
         });
         let mut resized = None;
         let lock = options.lock_aspect;
@@ -1753,7 +1753,7 @@ impl Pass<'_> {
                     .step(UnitKind::Pixels.step())
                     .range(min..=top)
                     .show(ui);
-                if let Some(typed) = field.edit.value().copied().flatten() {
+                if let Some(&typed) = field.edit.events.landed_number() {
                     // An edit is held to the linked limit, not to the value that was there: 200 pasted on that source is
                     // 74 pixels.
                     let held_to = typed.round().min(max);
