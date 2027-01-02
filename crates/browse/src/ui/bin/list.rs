@@ -130,12 +130,15 @@ where
         request_rename(ui.ctx(), id, &key);
     }
 
-    let accepts = |drag: &ListDrag<K>, over: Option<&K>, _insert: usize| {
-        // Over an empty bin the drop goes into the bin shown.
-        user_order || over.is_none_or(|over| model.is_bin(over) && !inside_any(model, over, &drag.keys))
-    };
+    // Sorted, a drop has no place among the rows, so the empty space below them is the bin shown at any indent, also under
+    // the last file of an open bin.
+    let reorder = ReorderRule::new().into_groups();
+    let reorder = if user_order { reorder } else { reorder.below_rows_at_top_level() };
     // A drag from elsewhere drops into a bin, or into the bin shown when the view is empty.
     let into_bin = |drag: &ListDrag<K>, at: &DropAt<K>| match at {
+        // The table's reorder refuses a dragged bin's own rows. Taken here, the drop moves nothing; left alone, it would
+        // fall to the view's background and take the bin out of its parent.
+        DropAt::Onto(row) if drag.list == id && inside_any(model, row, &drag.keys) => true,
         DropAt::Onto(bin) => model.is_bin(bin) && !inside_any(model, bin, &drag.keys),
         DropAt::Gap { key, .. } => key.is_none(),
         _ => false,
@@ -154,8 +157,9 @@ where
         .label_chip_column(NAME)
         .rows_stamp(stamp)
         .empty(empty)
-        .reorder(ReorderRule::new().into_groups())
-        .accepts(accepts)
+        // The table takes its own rows anywhere, sorted too: a drag it refused would fall to the view's background,
+        // which moves the rows out of their bin though they were let go inside it.
+        .reorder(reorder)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
     let table = if let Some(payload) = payload { table.carry(payload.clone()) } else { table };
@@ -290,7 +294,8 @@ where
         return user_order.then_some(BinEvent::Reorder(edit));
     };
     let held = model.parent(&mv.key).filter(|parent| Some(parent) != shown);
-    if !searching && held != mv.parent {
+    // Without User Order the grabbed row may already be where it lands while other dragged items are not.
+    if !searching && (held != mv.parent || !user_order) {
         let into = mv.parent.clone();
         let items = drop_items(model, into.as_ref().or(shown), &mv.keys)?;
         return Some(BinEvent::Drop { items, into });
@@ -324,14 +329,22 @@ pub(super) fn stack_event<K: Clone + PartialEq>(order: &[K], selected: &[K], for
     Some(BinEvent::Reorder(EditEvent::set(Mixed::Same(before), after, Arc::from("mediaBin.stack"), None)))
 }
 
-/// The `items` a drop into the bin `into` (`None`: the root) moves: those the model holds elsewhere. `None` when
-/// there are none or `into` is, or lies inside, one of `items`: no empty undo step and no bin inside itself. The
-/// background of the shown bin passes the shown bin as `into`.
+/// The `items` a drop into the bin `into` (`None`: the root) moves: those the model holds elsewhere. An item inside
+/// another of `items` travels with that one and is left out. `None` when there are none or `into` is, or lies inside, one
+/// of `items`: no empty undo step and no bin inside itself. The background of the shown bin passes the shown bin as
+/// `into`.
 pub(super) fn drop_items<K: Clone + PartialEq, M: BinModel<K> + ?Sized>(model: &M, into: Option<&K>, items: &[K]) -> Option<Vec<K>> {
     if into.is_some_and(|bin| inside_any(model, bin, items)) {
         return None;
     }
-    let moved: Vec<K> = items.iter().filter(|key| model.parent(key).as_ref() != into).cloned().collect();
+    let moved: Vec<K> = items
+        .iter()
+        .filter(|key| {
+            let parent = model.parent(key);
+            parent.as_ref() != into && !parent.is_some_and(|parent| inside_any(model, &parent, items))
+        })
+        .cloned()
+        .collect();
     (!moved.is_empty()).then_some(moved)
 }
 
