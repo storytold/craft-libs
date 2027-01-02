@@ -1195,6 +1195,24 @@ mod tests {
     use crate::color::{ColorTransform, Rgba};
     use crate::style::ColorRef;
 
+    /// Every series that names a data block gets its own copy of the block's number format, so a
+    /// format of any length would be copied once per series.
+    #[test]
+    fn a_number_format_shared_by_series_is_kept_short() {
+        let format = "0".repeat(10_000);
+        let series = (0..5)
+            .map(|i| {
+                format!(r#"<cx:series layoutId="boxWhisker"><cx:tx><cx:txData><cx:v>s{i}</cx:v></cx:txData></cx:tx><cx:dataId val="0"/></cx:series>"#)
+            })
+            .collect::<String>();
+        let xml = format!(
+            r#"<cx:chartSpace xmlns:cx="c"><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:lvl ptCount="1" formatCode="{format}"><cx:pt idx="0">1</cx:pt></cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#
+        );
+        let c = crate::chart::chartex::read_chartex_xml(xml.as_bytes()).expect("the part reads");
+        assert_eq!(c.series.len(), 5);
+        assert!(c.series.iter().all(|s| s.number_format.as_ref().is_some_and(|f| f.len() == 256)));
+    }
+
     /// Each series of an extended chart repeats the categories, so the series written are cut where
     /// their caches pass the budget; the first is always written.
     #[test]

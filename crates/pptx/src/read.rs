@@ -64,6 +64,9 @@ pub struct Imp<'a> {
     pub slide_shape_ids: HashSet<u32>,
     /// Warnings for content cut to fit a limit during import.
     pub warnings: Vec<String>,
+    /// Runs the text bodies read from here on may still hold, all slides, cells and notes together
+    /// (see `craft_drawingml::read::MAX_DOCUMENT_RUNS`).
+    pub text_runs_left: usize,
 }
 
 /// Import warnings kept; a hostile file with many oversized tables adds no more than this.
@@ -93,7 +96,19 @@ impl<'a> Imp<'a> {
             has_rels: HashMap::new(),
             slide_shape_ids: HashSet::new(),
             warnings: vec![],
+            text_runs_left: dml::MAX_DOCUMENT_RUNS,
         }
+    }
+    /// The text body `tx` of `part`, within the presentation's run budget. A body cut by it is
+    /// reported in the import warnings.
+    pub fn text_body(&mut self, part: &Part, tx: &El) -> TextBody {
+        let mut left = self.text_runs_left;
+        let (body, cut) = dml::text_body_within(&mut Src(self, part), tx, &mut left);
+        self.text_runs_left = left;
+        if cut {
+            self.warn(format!("a text body in {} has more runs than the presentation may hold; its last paragraphs were left out", part.name));
+        }
+        body
     }
     /// Record something the file lost, and log it.
     pub fn warn(&mut self, msg: String) {
@@ -1246,7 +1261,7 @@ fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
         }
     }
     let Some(tx) = selected else { return TextBody::default() };
-    let mut t = dml::text_body(&mut Src(imp, part), tx);
+    let mut t = imp.text_body(part, tx);
     // Notes keep only content: drop body formatting from the notes master placeholder.
     t.list_style = Default::default();
     if t.is_empty() { TextBody::default() } else { t }

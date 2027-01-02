@@ -296,7 +296,7 @@ fn sp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
         s.fill = Some(Fill::Background);
     }
     s.style = e.child(Local("style")).map(style);
-    s.text = e.child(Local("txBody")).map(|t| dml::text_body(&mut Src(imp, part), t));
+    s.text = e.child(Local("txBody")).map(|t| imp.text_body(part, t));
     s
 }
 
@@ -840,7 +840,7 @@ fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
         ..Default::default()
     };
     if let Some(tx) = tc.child(Local("txBody")) {
-        c.text = dml::text_body(&mut Src(imp, part), tx);
+        c.text = imp.text_body(part, tx);
     }
     if let Some(pr) = tc.child(Local("tcPr")) {
         if ["marL", "marR", "marT", "marB"].iter().any(|n| pr.attr_local(n).is_some()) {

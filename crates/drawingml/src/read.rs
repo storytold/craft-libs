@@ -512,6 +512,9 @@ pub fn ppr(src: &mut dyn Source, p: &El) -> (Option<u8>, ParaProps, Option<RunPr
     (lvl, pp, def)
 }
 
+/// Longest hyperlink target (address, program path or custom show name), in bytes, kept.
+const MAX_LINK_TARGET: usize = 2048;
+
 pub fn hyperlink(src: &mut dyn Source, h: &El) -> Option<Hyperlink> {
     let rid = h.attr_local("r:id").unwrap_or("");
     let rel = src.rel(rid);
@@ -552,6 +555,18 @@ pub fn hyperlink(src: &mut dyn Source, h: &El) -> Option<Hyperlink> {
     } else {
         return None;
     };
+    // Every run of a text keeps its own copy of the link: a target too long to be an address
+    // someone wrote is not kept (cutting it would point the link elsewhere).
+    let target_len = match &a {
+        Action::Url { url } => url.len(),
+        Action::Program { path } => path.len(),
+        Action::CustomShow { name, .. } => name.len(),
+        _ => 0,
+    };
+    if target_len > MAX_LINK_TARGET {
+        log::warn!("drawingml: a hyperlink whose target is {target_len} bytes long is left out");
+        return None;
+    }
     Some(Hyperlink {
         action: a,
         tooltip: h.attr_local("tooltip").unwrap_or("").chars().take(256).collect(),
@@ -642,6 +657,15 @@ pub fn list_style(src: &mut dyn Source, ls: &El) -> ListStyle {
 }
 
 pub fn text_body(src: &mut dyn Source, tx: &El) -> TextBody {
+    let mut runs_left = MAX_BODY_RUNS;
+    text_body_within(src, tx, &mut runs_left).0
+}
+
+/// [`text_body`] for a reader that holds many bodies: the body keeps no more runs than
+/// `runs_left`, the document's remaining budget (start it at [`MAX_DOCUMENT_RUNS`]), which is
+/// reduced by the runs the body keeps. Also says whether paragraphs were left out because a run
+/// limit was reached, so the caller can report the cut.
+pub fn text_body_within(src: &mut dyn Source, tx: &El, runs_left: &mut usize) -> (TextBody, bool) {
     let mut body = tx.child(Local("bodyPr")).map(body_pr).unwrap_or_default();
     if let Some(b) = tx.child(Local("bodyPr")) {
         let mut raw3d = String::new();
@@ -658,29 +682,34 @@ pub fn text_body(src: &mut dyn Source, tx: &El) -> TextBody {
     let list_style = tx.child(Local("lstStyle")).map(|l| list_style(src, l)).unwrap_or_default();
     // Each paragraph is capped at MAX_PARAGRAPH_RUNS, and a body at MAX_BODY_RUNS in all: runs
     // each hold a copy of their properties, so many full paragraphs would multiply a small file.
-    let paragraphs = paragraphs_within(src, tx, MAX_BODY_RUNS);
-    TextBody { body, list_style, paragraphs }
+    let (paragraphs, runs, cut) = paragraphs_within(src, tx, (*runs_left).min(MAX_BODY_RUNS));
+    *runs_left = runs_left.saturating_sub(runs);
+    (TextBody { body, list_style, paragraphs }, cut)
 }
 
 const MAX_PARAGRAPH_RUNS: usize = 10_000;
 /// Runs one text body keeps in all, paragraphs together (a paragraph is cut at [`MAX_PARAGRAPH_RUNS`]).
 /// A text of a million runs is not a text anyone wrote by hand.
 const MAX_BODY_RUNS: usize = 1_000_000;
+/// Runs all the text bodies of one document keep together, for a reader that passes a budget to
+/// [`text_body_within`]: many bodies of [`MAX_BODY_RUNS`] runs each would still exhaust memory.
+pub const MAX_DOCUMENT_RUNS: usize = 2_000_000;
 
-/// The paragraphs of `tx`, up to 100,000 of them, stopping once they hold `max_runs` runs.
-fn paragraphs_within(src: &mut dyn Source, tx: &El, max_runs: usize) -> Vec<Paragraph> {
+/// The paragraphs of `tx`, up to 100,000 of them, stopping once they hold `max_runs` runs; the
+/// runs they hold; and whether a paragraph was left out because the runs were spent.
+fn paragraphs_within(src: &mut dyn Source, tx: &El, max_runs: usize) -> (Vec<Paragraph>, usize, bool) {
     let mut runs = 0usize;
     let mut paragraphs = Vec::new();
     for p in tx.children(Local("p")).take(100_000) {
         if runs >= max_runs {
             log::warn!("drawingml: a text body's paragraphs stop after {runs} runs");
-            break;
+            return (paragraphs, runs, true);
         }
         let para = paragraph(src, p);
         runs = runs.saturating_add(para.runs.len());
         paragraphs.push(para);
     }
-    paragraphs
+    (paragraphs, runs, false)
 }
 
 /// The run properties of `e`'s `rPr` child, or the defaults.
@@ -774,10 +803,44 @@ mod tests {
     fn a_text_body_stops_adding_paragraphs_past_its_run_budget() {
         let para = "<a:p><a:r><a:t>a</a:t></a:r><a:r><a:t>b</a:t></a:r></a:p>".repeat(50);
         let d = parse(format!(r#"<p:txBody xmlns:a="a" xmlns:p="p">{para}</p:txBody>"#).as_bytes()).unwrap();
-        let all = paragraphs_within(&mut crate::part::NoSource, &d, usize::MAX);
-        assert_eq!(all.len(), 50);
-        let some = paragraphs_within(&mut crate::part::NoSource, &d, 10);
+        let (all, runs, cut) = paragraphs_within(&mut crate::part::NoSource, &d, usize::MAX);
+        assert_eq!((all.len(), runs, cut), (50, 100, false));
+        let (some, _, cut) = paragraphs_within(&mut crate::part::NoSource, &d, 10);
         assert_eq!(some.len(), 5, "a paragraph that starts within the budget is kept whole");
+        assert!(cut);
+        let (exact, _, cut) = paragraphs_within(&mut crate::part::NoSource, &d, 100);
+        assert_eq!((exact.len(), cut), (50, false), "a body that fills the budget exactly loses nothing");
+    }
+
+    #[test]
+    fn text_bodies_share_a_document_run_budget() {
+        let para = "<a:p><a:r><a:t>a</a:t></a:r><a:r><a:t>b</a:t></a:r></a:p>".repeat(10);
+        let d = parse(format!(r#"<p:txBody xmlns:a="a" xmlns:p="p">{para}</p:txBody>"#).as_bytes()).unwrap();
+        let mut left = 30;
+        let (first, cut) = text_body_within(&mut crate::part::NoSource, &d, &mut left);
+        assert_eq!((first.paragraphs.len(), cut, left), (10, false, 10));
+        let (second, cut) = text_body_within(&mut crate::part::NoSource, &d, &mut left);
+        assert_eq!((second.paragraphs.len(), cut, left), (5, true, 0), "the next body gets what is left");
+        let (third, cut) = text_body_within(&mut crate::part::NoSource, &d, &mut left);
+        assert_eq!((third.paragraphs.len(), cut, left), (0, true, 0), "a spent budget keeps no paragraph");
+        let empty = parse(br#"<p:txBody xmlns:a="a" xmlns:p="p"/>"#).unwrap();
+        assert!(!text_body_within(&mut crate::part::NoSource, &empty, &mut left).1, "a body without paragraphs loses nothing");
+    }
+
+    #[test]
+    fn strings_copied_into_every_run_are_cut_short() {
+        let long = "x".repeat(10_000);
+        let r = parse(format!(r#"<a:rPr xmlns:a="a" lang="{long}" altLang="{long}" u="{long}"/>"#).as_bytes()).unwrap();
+        let p = rpr(&mut crate::part::NoSource, &r);
+        for s in [&p.lang, &p.alt_lang, &p.underline] {
+            assert!(s.as_ref().is_some_and(|s| s.len() == 256), "kept {:?} bytes", s.as_ref().map(String::len));
+        }
+        let h =
+            parse(format!(r#"<a:hlinkClick xmlns:a="a" action="ppaction://hlinkshowjump?jump=nextslide" tooltip="{long}"/>"#).as_bytes()).unwrap();
+        assert_eq!(hyperlink(&mut crate::part::NoSource, &h).unwrap().tooltip.len(), 256);
+        let show = |id: &str| parse(format!(r#"<a:hlinkClick xmlns:a="a" action="ppaction://customshow?id={id}"/>"#).as_bytes()).unwrap();
+        assert!(hyperlink(&mut crate::part::NoSource, &show(&"7".repeat(MAX_LINK_TARGET))).is_some());
+        assert!(hyperlink(&mut crate::part::NoSource, &show(&"7".repeat(MAX_LINK_TARGET + 1))).is_none(), "a target is left out, not cut");
     }
 
     #[test]
