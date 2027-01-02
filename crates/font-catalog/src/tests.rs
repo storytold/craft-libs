@@ -513,8 +513,8 @@ fn a_named_store_font_that_another_folders_walk_found_is_the_stores() {
     }
 }
 
-/// The store's manifest also tells which build is listed when the fonts were found through a link to the store, on a
-/// system whose paths ignore case too.
+/// The store's manifest also tells which build is listed when the fonts were found through a link to the store, or when
+/// the manifest names their folder by a link in the store. This holds on a system whose paths ignore case too.
 #[cfg(unix)]
 #[test]
 fn the_stores_manifest_lists_named_fonts_found_through_a_link() {
@@ -526,6 +526,7 @@ fn the_stores_manifest_lists_named_fonts_found_through_a_link() {
     for file in &files {
         write(file, &bytes);
     }
+    std::os::unix::fs::symlink(store.join("Own-App"), store.join("alias")).unwrap();
     for os in [Os::Unix, Os::Windows] {
         let env = FontEnv { os, font_store: Some(store.clone()), local_app_data: Some(root.join("local")), ..linux_env(&root) };
         let fonts = if os == Os::Windows { root.join("local").join("Microsoft\\Windows\\Fonts") } else { root.join("home/.local/share/fonts") };
@@ -533,12 +534,12 @@ fn the_stores_manifest_lists_named_fonts_found_through_a_link() {
         std::os::unix::fs::symlink(&store, fonts.join("link")).unwrap();
         let named = files.to_vec();
         let cat = Catalog::new(env).with_font_service(false).with_lister(Arc::new(move || named.clone()));
-        for listed in ["Made-2.ttf", "Made-1.ttf"] {
-            let manifest = format!(r#"{{"version":1,"families":[{{"dir":"Own-App","files":[{{"name":"{listed}"}}]}}]}}"#);
+        for (dir, listed) in [("Own-App", "Made-2.ttf"), ("Own-App", "Made-1.ttf"), ("alias", "Made-2.ttf"), ("alias", "Made-1.ttf")] {
+            let manifest = format!(r#"{{"version":1,"families":[{{"dir":"{dir}","files":[{{"name":"{listed}"}}]}}]}}"#);
             write(&store.join("manifest.json"), manifest);
             cat.rescan();
             let styles: Vec<_> = cat.styles("Made Sans").iter().map(|f| (f.path.clone(), f.source)).collect();
-            assert_eq!(styles, [(Some(fonts.join("link/Own-App").join(listed)), Source::Store)], "{os:?}");
+            assert_eq!(styles, [(Some(fonts.join("link/Own-App").join(listed)), Source::Store)], "{os:?} {dir}");
         }
     }
 }

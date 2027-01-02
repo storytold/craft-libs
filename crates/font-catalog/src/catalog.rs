@@ -2181,10 +2181,7 @@ impl Catalog {
         // confined during the walk stays so here: its path can lead elsewhere since.
         let listed = font_store_dir(&self.env).and_then(|dir| {
             let confinement = walk.confinement.as_ref().filter(|confinement| store_confined || confinement.holds_dir(&dir));
-            let files = store_manifest_files(&dir, confinement)?;
-            // By key too, for a store file that was found by another path, as through a link to the store.
-            let keys = walk.store_file_keys(&dir, &files);
-            Some((files, keys))
+            store_manifest_files(&dir, confinement)
         });
         let mut parents = HashSet::new();
         for file in named {
@@ -2212,6 +2209,7 @@ impl Catalog {
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
+        let listed = listed.map(|files| walk.store_file_keys(&files, &walked));
         let list_dir = self.read_config().list_dir.clone();
         if let Some(dir) = &list_dir {
             // Faces from the list are new to the index, as ones read from the file are.
@@ -2235,8 +2233,7 @@ impl Catalog {
             let Look { stamp, hidden, mut found } = look;
             let WalkedFile { path, key, source, first, confined } = file;
             let confinement = walk.confinement.as_ref().filter(|_| confined);
-            let is_listed = |(files, keys): &(HashSet<PathBuf>, HashSet<PathBuf>)| files.contains(&path) || keys.contains(&key);
-            let unlisted = source == Source::Store && !listed.as_ref().is_none_or(is_listed);
+            let unlisted = source == Source::Store && listed.as_ref().is_some_and(|keys| !keys.contains(&key));
             let unread = matches!(found, Faces::Failed { refused: false } | Faces::Read { whole: false, .. });
             // Not when the file changed while it was read: its faces can be another version's. Faces say so themselves; a
             // read that gave none is checked here.
@@ -2671,10 +2668,19 @@ impl Walk {
         }
     }
 
-    /// The keys that the font store's files in `listed` have, each a path in `store`. Empty when the walk found no store.
-    fn store_file_keys(&self, store: &Path, listed: &HashSet<PathBuf>) -> HashSet<PathBuf> {
-        let Some(key) = &self.store_key else { return HashSet::new() };
-        listed.iter().filter_map(|file| Some(self.key_of(&key.join(file.strip_prefix(store).ok()?)))).collect()
+    /// The keys of the files that the font store's manifest lists. Only a file that is not in `walked` by the path in the
+    /// manifest is looked up, as when a link led to it first. A path that leaves the store has no key.
+    fn store_file_keys(&self, listed: &HashSet<PathBuf>, walked: &[WalkedFile]) -> HashSet<PathBuf> {
+        let keys: HashMap<&Path, &PathBuf> = walked.iter().map(|file| (file.path.as_path(), &file.key)).collect();
+        let in_store = |file: &Path| {
+            let inside = self.store.as_ref().and_then(|store| file.strip_prefix(store).ok());
+            inside.is_some_and(|path| path.components().all(|part| matches!(part, std::path::Component::Normal(_))))
+        };
+        let key = |file: &PathBuf| match keys.get(file.as_path()) {
+            Some(key) => Some((*key).clone()),
+            None => in_store(file).then(|| self.key(file)),
+        };
+        listed.iter().filter_map(key).collect()
     }
 
     /// What is at `file`'s path now: its faces, read unless `cached` (what the last scan remembers of it) still holds.
