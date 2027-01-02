@@ -113,6 +113,20 @@ fn no_real_point() {
     }
 }
 
+/// Tracking that follows something it did not recognise as a face reads 22 in the block; the label must not fall
+/// back to the AFTracking setting (Face tracking here).
+#[test]
+fn object_tracking_is_named_over_the_tracking_setting() {
+    let mut ifd = alpha1();
+    let mut block = vec![0u8; 0x40];
+    block[0x16] = encipher(0x83);
+    block[0x17] = encipher(22);
+    set(&mut ifd, TAG_9402, Value::Undefined(block));
+    let f = sony(&ifd, ByteOrder::Little, Orientation::Normal).unwrap();
+    assert_eq!(f.tracking.as_deref(), Some("Object Tracking"));
+    assert!(!f.words().iter().any(|w| w.contains("Face")), "{:?}", f.words());
+}
+
 #[test]
 fn a_centred_spot_is_a_real_point() {
     let mut ifd = alpha1();
