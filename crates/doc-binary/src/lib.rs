@@ -1174,19 +1174,21 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     // A symbol character (Insert › Symbol) is stored as the placeholder U+0028 with
     // sprmCSymbol carrying the font and the character code ([MS-DOC] §2.6.1).
     let symbol = if c == '(' { symbol_operand(grpprl) } else { None };
+    let c = symbol.and_then(|(_, xchar)| char::from_u32(u32::from(xchar))).unwrap_or(c);
+    // A character from the file is not an inline object. The model reserves U+FFFC for
+    // anchors paired with objects; leaving a stray one shifts every subsequent object.
+    if c == craft_wordmodel::para::OBJ {
+        return;
+    }
     if field.is_none() && symbol.is_none() {
         pb.push_shared(c, &m.props, st.generation);
         return;
     }
     let mut props = m.props.clone();
-    let mut c = c;
-    if let Some((ftc, xchar)) = symbol {
-        if let Some(font) = ctx.fonts.get(usize::from(ftc)) {
-            props.font = Some(font.clone());
-        }
-        if let Some(sym) = char::from_u32(u32::from(xchar)) {
-            c = sym;
-        }
+    if let Some((ftc, _)) = symbol
+        && let Some(font) = ctx.fonts.get(usize::from(ftc))
+    {
+        props.font = Some(font.clone());
     }
     match field {
         Some(f) => match f.sep.as_mut() {

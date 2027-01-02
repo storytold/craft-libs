@@ -1913,6 +1913,36 @@ fn fields_and_hyperlinks() {
     assert_eq!(result, "3");
 }
 
+/// Synthetic .doc stories: a reserved character in text, a link result or a symbol is not an object.
+#[test]
+fn stray_object_characters_do_not_shift_fields() {
+    use craft_wordmodel::para::InlineObject;
+    let text = "a\u{FFFC}b \u{13}PAGE\u{14}7\u{15} c\r";
+    let link = "\u{13}HYPERLINK http://x\u{14}a\u{FFFC}b\u{15} \u{13}PAGE\u{14}7\u{15} c\r";
+    let symbol = "a(b \u{13}PAGE\u{14}7\u{15} c\r";
+    let sym = [1u16.to_le_bytes(), 0xFFFCu16.to_le_bytes()].concat();
+    let symbol_spec = StructSpec {
+        chpx_runs: vec![(0, Vec::new()), (1, grpprl(&[(0x6A09, &sym)])), (2, Vec::new())],
+        ..structured_spec(symbol, symbol.chars().count() as u32)
+    };
+    for (spec, target) in [
+        (structured_spec(text, text.chars().count() as u32), None),
+        (structured_spec(link, link.chars().count() as u32), Some("http://x")),
+        (symbol_spec, None),
+    ] {
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let saved = read(&crate::write(&doc).expect("saves")).expect("reopens");
+        for doc in [doc, saved] {
+            let p = doc.body[0].as_para().expect("paragraph");
+            assert_eq!(p.text, "ab \u{FFFC} c");
+            assert_eq!(p.object_offsets().len(), p.objects.len());
+            assert!(matches!(p.objects.as_slice(), [InlineObject::Field { instr, result, .. }] if instr == "PAGE" && result == "7"));
+            assert_eq!(p.props_of_char(0).link.as_deref(), target);
+            assert_eq!(p.props_of_char(1).link.as_deref(), target);
+        }
+    }
+}
+
 #[test]
 fn hyperlink_target_sublocation_and_quotes() {
     assert_eq!(super::hyperlink_target(r#"HYPERLINK "http://example.com" \l "heading""#), Some("http://example.com#heading".into()));
