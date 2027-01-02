@@ -301,6 +301,12 @@ pub(super) struct Body<'a> {
     fmt: Vec<Fmt>,
     /// For each paragraph being read: the size its heading, title or code style gives its text.
     para_sizes: Vec<(Option<f32>, bool)>,
+    /// For each paragraph being read, for each equation put in its text, in their order: whether
+    /// it is in line with the text and only a formula not WordCraft's own calls it a display
+    /// equation (some writers say so of every formula object).
+    display_unsure: Vec<Vec<bool>>,
+    /// The open frame's formula is such a one.
+    frame_display_unsure: bool,
     /// That size for the paragraph being finished.
     para_size: Option<f32>,
     para: Option<Para>,
@@ -489,6 +495,8 @@ impl<'a> Body<'a> {
             spaces_left: MAX_EXTRA_SPACES,
             para_cont: false,
             para_sizes: Vec::new(),
+            display_unsure: Vec::new(),
+            frame_display_unsure: false,
             para_size: None,
             lists: Vec::new(),
             lists_saved: Vec::new(),
@@ -1226,6 +1234,7 @@ impl Body<'_> {
         }
         let kind_size = matches!(kind, Kind::Code | Kind::Heading(_) | Kind::Title).then(|| style.and_then(|s| self.styles.named_size(s))).flatten();
         self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s))));
+        self.display_unsure.push(Vec::new());
         self.fmt.push(base);
         // Drawings waiting outside a paragraph come first in it, when it is the text's own (not
         // a text box's, a note's or a cell's).
@@ -1244,6 +1253,7 @@ impl Body<'_> {
         self.index_marks.clear();
         let Some(mut p) = self.para.take() else { return };
         self.glue_connectors(&mut p);
+        drawing::equations_in_text(&mut p, &self.display_unsure.pop().unwrap_or_default());
         self.para_size = self.para_sizes.pop().and_then(|(size, stated)| size.filter(|_| stated));
         // A paragraph without text has its own text formatting as its mark's: its size is its
         // height, and its drawings' runs have it.
@@ -1843,7 +1853,10 @@ impl Body<'_> {
             if !ole {
                 let path = format!("{}/content.xml", href.trim_start_matches("./").trim_end_matches('/'));
                 if let Some(xml) = (self.zip)(&path) {
-                    fr.4 = read_formula(&xml);
+                    if let Some((equation, ours)) = read_formula(&xml) {
+                        self.frame_display_unsure = !ours;
+                        fr.4 = Some(equation);
+                    }
                     if fr.4.is_none() {
                         fr.5 = super::chart::read_chart(&xml);
                     }

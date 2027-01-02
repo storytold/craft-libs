@@ -8,7 +8,9 @@ use super::{Attrs, Body, Ev, FBlock, Inline, events, get, length, local, make_im
 /// it): the first MathML element named `math` in document order, with its
 /// subtree, passed to [`craft_math::mathml::read`]. `None` when there's no such element, it holds
 /// nothing, or the XML is malformed. Nesting and element count are bounded like other XML here.
-pub(in crate::text) fn read_formula(xml: &[u8]) -> Option<(String, bool)> {
+/// With the equation, whether the formula is one WordCraft wrote (it carries the linear format),
+/// whose `display` says which kind of equation it is.
+pub(in crate::text) fn read_formula(xml: &[u8]) -> Option<((String, bool), bool)> {
     use craft_math::mathml::{El, Item, MAX_NODES, local};
     let mut stack: Vec<El> = Vec::new();
     let mut math: Option<El> = None;
@@ -56,7 +58,39 @@ pub(in crate::text) fn read_formula(xml: &[u8]) -> Option<(String, bool)> {
             }
         }
     });
-    craft_math::mathml::read(&math?)
+    let math = math?;
+    let els = |e: &El, name: &str| -> Vec<El> {
+        e.children.iter().filter_map(|c| if let Item::El(c) = c { Some(c) } else { None }).filter(|c| local(&c.name) == name).cloned().collect()
+    };
+    let ours = els(&math, "semantics")
+        .iter()
+        .flat_map(|s| els(s, "annotation"))
+        .any(|a| a.attrs.iter().any(|(k, v)| local(k) == "encoding" && v.trim().eq_ignore_ascii_case(craft_math::mathml::UNICODEMATH)));
+    Some((craft_math::mathml::read(&math)?, ours))
+}
+
+/// Whether an inline shows words: text that is not hidden, or what a field, a ruby or a control
+/// shows.
+fn shows_words(i: &Inline) -> bool {
+    match i {
+        Inline::Text(t, f) => !t.trim().is_empty() && f.extra.as_ref().and_then(|x| x.hidden) != Some(true),
+        Inline::Field { result, .. } => !result.trim().is_empty(),
+        Inline::Ruby { base, ruby, .. } => !base.trim().is_empty() || !ruby.trim().is_empty(),
+        Inline::Control { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// The equations of a paragraph that also holds words, of which only a formula not WordCraft's
+/// own says they are display equations (`unsure`, one for each equation in the paragraph's text,
+/// in order), become equations in its text: a display equation is alone in its paragraph.
+pub(in crate::text) fn equations_in_text(p: &mut model::Para, unsure: &[bool]) {
+    if unsure.contains(&true) && p.inlines.iter().any(shows_words) {
+        let equations = p.inlines.iter_mut().filter_map(|i| if let Inline::Equation { display, .. } = i { Some(display) } else { None });
+        for (display, _) in equations.zip(unsure).filter(|(_, unsure)| **unsure) {
+            *display = false;
+        }
+    }
 }
 
 /// A frame being read: its width and height, picture bytes, alt text and the equation read from
@@ -173,6 +207,7 @@ impl Body<'_> {
                     Inline::Image(img)
                 }),
             };
+            let display_unsure = std::mem::take(&mut self.frame_display_unsure);
             if let Some(inline) = inline {
                 // A group's member goes into the group, at its place in it.
                 if let Some(((x, y), g)) = self.member_at.take().zip(self.group.as_mut().filter(|_| self.note.is_none())) {
@@ -180,7 +215,14 @@ impl Body<'_> {
                         g.members.push(model::Member { x, y, inline, link: None });
                     }
                 } else {
+                    let equation = if let Inline::Equation { display, .. } = &inline { Some(*display) } else { None };
                     self.push_inline(inline);
+                    // In line with the text, it is a display equation only alone in its paragraph.
+                    // (This is the one place an equation goes into a paragraph's text, so each has
+                    // its entry, in order.)
+                    if let Some((display, unsure)) = equation.zip(self.display_unsure.last_mut()) {
+                        unsure.push(display && display_unsure && in_line);
+                    }
                 }
             }
         }
