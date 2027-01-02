@@ -97,6 +97,23 @@ mod in_a_block {
     }
 }
 
+/// A module of the file's own under the name of the crate.
+mod under_the_name_of_the_crate {
+    use stand_in as craft_behavior;
+
+    mod stand_in {
+        pub mod placement {
+            pub fn monitor_of(name: &str) -> bool {
+                name.is_empty()
+            }
+        }
+    }
+
+    fn by_name() -> bool {
+        craft_behavior::placement::monitor_of("name")
+    }
+}
+
 /// Imports that name each other lead nowhere.
 mod in_a_circle {
     use first as second;

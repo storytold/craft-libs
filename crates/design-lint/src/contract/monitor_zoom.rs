@@ -130,13 +130,10 @@ impl Lookups<'_, '_> {
     }
 
     /// Whether `path` is the path of a lookup where the first `depth` scopes are around it. The innermost name counts: in
-    /// each scope an import or an item by that name comes before the glob imports. `used` has the imports on the way to
-    /// `path`. A named import, and the glob imports of one scope, count once on a way, so imports that name each other come
-    /// to an end.
+    /// each scope an import or an item by that name comes before the glob imports. A name that no scope has is a crate's.
+    /// `used` has the imports on the way to `path`. A named import, and the glob imports of one scope, count once on a way,
+    /// so imports that name each other come to an end.
     fn leads_to_lookup(&self, depth: usize, path: &[String], used: &mut Used) -> bool {
-        if is_lookup(path) {
-            return true;
-        }
         let Some((first, rest)) = path.split_first() else { return false };
         let around = self.scopes.get(..depth).unwrap_or_default();
         let module = around.iter().rposition(|scope| scope.module).unwrap_or(0);
@@ -163,7 +160,7 @@ impl Lookups<'_, '_> {
                 return true;
             }
         }
-        false
+        is_lookup(path)
     }
 
     /// Whether `path`, for which an import named `name` of the scope at `at` stands, is the path of a lookup there.
