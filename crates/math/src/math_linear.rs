@@ -78,7 +78,7 @@ pub fn closer(c: char) -> Option<char> {
     })
 }
 
-fn is_closer(c: char) -> bool {
+pub(crate) fn is_closer(c: char) -> bool {
     matches!(c, ')' | ']' | '}' | '⟩' | '〉' | '⌉' | '⌋' | '⟧' | '〗' | '┤')
 }
 
@@ -184,7 +184,8 @@ impl P {
                 '^' | '_' => {
                     let pre = match out.last() {
                         None => true,
-                        Some(MNode::Run(r)) => r.text == " " || r.text.chars().all(|c| is_boundary(c) && c != '#'),
+                        // A script after a stray closer is the closer's (`)^2`), not a pre-script.
+                        Some(MNode::Run(r)) => r.text == " " || r.text.chars().all(|c| is_boundary(c) && c != '#' && !is_closer(c)),
                         _ => false,
                     };
                     if pre {
@@ -692,12 +693,15 @@ impl P {
             Some(c) if is_prefix(c) || closer(c).is_some() => self.atom(stops),
             Some(c) if c.is_ascii_digit() || self.number_len() > 0 => {
                 // A number by `number_len`'s rule (`2.5`, `1,000`, `.5`; `x^2.` keeps the point out),
-                // and letters after it stay in the script (`V_10a`, #1609).
+                // and letters after it stay in the script (`V_10a`, #1609). A `,` belongs to the number
+                // only before any letter: `x_2a,3` ends at `a`.
                 let start = self.i;
+                let mut letters = false;
                 while let Some(k) = self.peek() {
                     if k.is_alphanumeric() {
+                        letters |= !k.is_ascii_digit();
                         self.i += 1;
-                    } else if matches!(k, '.' | ',') && self.peek_at(1).is_some_and(|n| n.is_ascii_digit()) {
+                    } else if (k == '.' || (k == ',' && !letters)) && self.peek_at(1).is_some_and(|n| n.is_ascii_digit()) {
                         self.i += 2;
                     } else {
                         break;
