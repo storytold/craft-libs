@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 23] = [
+const REJECT: [(&str, &[&str]); 25] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -45,6 +45,8 @@ const REJECT: [(&str, &[&str]); 23] = [
     ("style-token-read.rs", &["style/token-read"]),
     ("style-instance-setter.rs", &["style/instance-setter"]),
     ("style-to-egui.rs", &["style/to-egui"]),
+    ("style-open.rs", &["style/open"]),
+    ("style-text-role.rs", &["style/text-role"]),
     ("contract-entry.rs", &["contract/entry"]),
     ("contract-shadow.rs", &["contract/shadow"]),
     ("contract-widget.rs", &["contract/widget"]),
@@ -72,6 +74,27 @@ fn unsafe_allow_is_accepted_only_in_the_ffi_crates() {
         assert!(rules_at(&src, path, &scope()).is_empty(), "{path}");
     }
     assert_eq!(rules_at(&src, "crates/font-subset/src/lib.rs", &scope()), ["contract/unsafe-allow"]);
+}
+
+#[test]
+fn a_private_style_and_a_private_field_are_flagged_outside_stories() {
+    let src = fixture("reject", "style-open.rs");
+    let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
+    let named: Vec<_> = found.iter().filter_map(|f| f.message.split('`').nth(1)).collect();
+    assert_eq!(named, ["ChipStyle::gap", "FaceStyle", "CrateStyle", "PartStyle"], "{found:?}");
+    for path in ["crates/x/src/chips/stories.rs", "crates/x/src/chips/view_stories.rs", "crates/x/src/chips/testing/kit.rs"] {
+        assert!(rules_at(&src, path, &scope()).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn every_way_a_look_loses_all_but_its_role_is_flagged() {
+    let found = analyze_contract(&fixture("reject", "style-text-role.rs"), Path::new(FAMILY), &scope(), false);
+    let src = fixture("reject", "style-text-role.rs");
+    let expected: Vec<usize> = src.lines().enumerate().filter(|(_, line)| line.contains("// flagged")).map(|(at, _)| at + 1).collect();
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), expected, "{found:?}");
+    // Outside the layers a workspace maps (an app's own code) the rule says nothing.
+    assert!(rules_at(&src, "apps/x/src/panel.rs", &scope()).is_empty());
 }
 
 #[test]
@@ -144,6 +167,21 @@ fn the_ways_to_a_dialog_are_followed_up_to_a_limit() {
     };
     assert_eq!([returns(100), returns(5_000)].map(|between| reported(&between)), [true, false]);
     assert_eq!([either(3), either(14)].map(|between| reported(&between)), [true, false]);
+    let rounds = |count: usize| {
+        let numbers: Vec<_> = (0..count).map(|at| at.to_string()).collect();
+        format!("for number in [{}] {{ if number == LAST {{ Dialog::new(3).show(ui, body); }} }}", numbers.join(", "))
+    };
+    assert_eq!([rounds(3), rounds(20)].map(|between| reported(&between)), [true, false]);
+    let parts = |count: usize| (0..count).map(|at| format!("(one({at}) || other({at}))")).collect::<Vec<_>>().join(" && ");
+    let split = |count: usize| {
+        let all = parts(count);
+        format!("if {all} {{ Dialog::new(3).show(ui, body); }} if !({all}) {{ Dialog::new(4).show(ui, body); }}")
+    };
+    let accepted = |count: usize| {
+        let src = format!("fn f(ui: &mut Ui) {{ {}\nDialog::new(2).show(ui, body); }}", split(count));
+        !analyze_contract(&src, Path::new(FAMILY), &scope(), false).iter().any(|f| f.rule == "contract/dialog-id")
+    };
+    assert_eq!([2, 9].map(accepted), [true, true], "a condition with too many cases is compared as a whole");
 }
 
 #[test]
@@ -152,6 +190,12 @@ fn every_unwrapped_row_of_radio_buttons_is_flagged() {
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45, 53, 63, 75], "{found:?}");
 
     let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
+    // Each guard is read once. To read each one twice would take a trillion steps here.
+    let first = "Radio::new(1).show(ui).clicked()".to_owned();
+    let guards = (0..40).fold(first, |inner, _| format!("match n {{ _ if {inner} => true, _ => false }}"));
+    let guarded = row.replace("Radio::new(1).show(ui)", &guards);
+    let guarded = analyze_contract(&format!("fn f(ui: &mut Ui) {{ {guarded} }}"), Path::new(FAMILY), &scope(), false);
+    assert_eq!(guarded.iter().filter(|f| f.rule == "layout/radio-row").count(), 1, "{guarded:?}");
     for test in [
         format!("#[cfg(test)] mod tests {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
         format!("#[test] fn f() {{ {row} }}"),
@@ -201,6 +245,25 @@ fn a_call_in_any_test_only_item_is_test_code() {
         };
         assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
     }
+}
+
+/// A role read on its own is reported in shipped code only, whatever item holds it.
+#[test]
+fn a_role_read_in_any_test_only_item_is_accepted() {
+    let read = "|look: &TextLook| look.role";
+    for item in [
+        format!("fn f() {{ let _ = {read}; }}"),
+        format!("mod a {{ fn f() {{ let _ = {read}; }} }}"),
+        format!("impl A {{ fn f() {{ let _ = {read}; }} }}"),
+        format!("trait A {{ fn f() {{ let _ = {read}; }} }}"),
+        format!("const F: fn(&TextLook) -> TypeRole = {read};"),
+        format!("static F: fn(&TextLook) -> TypeRole = {read};"),
+    ] {
+        let hits = |src: &str| rules_at(src, FAMILY, &scope()).iter().filter(|rule| **rule == "style/text-role").count();
+        assert_eq!([hits(&item), hits(&format!("#[cfg(test)] {item}")), hits(&format!("#![cfg(test)] {item}"))], [1, 0, 0], "{item}");
+    }
+    let member = |owner: &str| format!("{owner} A {{ #[cfg(test)] fn f() {{ let _ = {read}; }} }}");
+    assert_eq!(["impl", "trait"].map(|owner| rules_at(&member(owner), FAMILY, &scope()).contains(&"style/text-role")), [false; 2]);
 }
 
 #[test]

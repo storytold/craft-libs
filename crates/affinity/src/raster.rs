@@ -314,6 +314,7 @@ fn source_pixels(src: Src<'_>, bytes: &[u8], width: u32, height: u32) -> Result<
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(Error::Limit("an embedded image of more than 64 megapixels"));
     }
+    craft_png::check_palette(bytes).map_err(|_| Error::Malformed("embedded image palette"))?;
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| Error::Malformed("embedded image format"))?;
     if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err(Error::Unsupported("embedded source pixel format"));
@@ -878,5 +879,11 @@ mod tests {
             assert!(rgba == image.to_rgba8().into_raw(), "{name}");
         }
         assert!(to_rgba8(&[], ColorType::Rgb32F, &mut []).is_err());
+    }
+
+    #[test]
+    fn an_embedded_png_with_a_cut_palette_is_an_error() {
+        let bytes = craft_png::test_support::cut_palette_png(3, 2).unwrap();
+        assert!(matches!(source_pixels(Src::Bytes(&[]), &bytes, 3, 2), Err(Error::Malformed(_))));
     }
 }

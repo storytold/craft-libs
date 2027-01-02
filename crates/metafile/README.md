@@ -93,6 +93,7 @@ decoder is where the size, pixel and work limits have to be enforced.
 | Group | Records |
 |---|---|
 | Headers | Placeable header, memory and disk metafile headers. |
+| Embedded EMF | The EMF a WMF was converted from, in `META_ESCAPE_ENHANCED_METAFILE` records. It is played in place of the WMF when the WMF draws nothing. It is also played when it has an `ALPHABLEND` picture and the WMF states a size and has no bitmap, not even one that cannot be read. The EMF must then reach its end record without a limit, a dropped image, a skipped record or a record that is not read in full (cut short, with a list or string longer than its limit, with an EMF+ object that misses a piece, or with text by glyph number), and with no more ignored clips or unplayed raster operations than the WMF. In a WMF without a placeable header the EMF fills the window, so the size stays in the WMF's logical units. When such a WMF has no window and draws nothing, the picture has the EMF's size. |
 | Mapping | `SETMAPMODE`, `SETWINDOWORG`, `SETWINDOWEXT`, `SETVIEWPORTORG`, `SETVIEWPORTEXT`, `OFFSETWINDOWORG`, `OFFSETVIEWPORTORG`, `SCALEWINDOWEXT`, `SCALEVIEWPORTEXT`, all map modes (text, metric, isotropic, anisotropic). A placeable file is played into its box the way Office plays it. |
 | State | `SAVEDC`, `RESTOREDC`, `SETPOLYFILLMODE`, `SETROP2`, `SETBKMODE`, `SETBKCOLOR`, `SETTEXTCOLOR`, `SETTEXTALIGN`. |
 | Objects | `CREATEPENINDIRECT` (style, cap and join bits), `CREATEBRUSHINDIRECT` (solid, null, hatched), `DIBCREATEPATTERNBRUSH`, `CREATEPATTERNBRUSH` (bitmaps of 1, 24 and 32 bits a pixel), `CREATEFONTINDIRECT`, `SELECTOBJECT`, `DELETEOBJECT`, stock objects, `CREATEREGION`. `CREATEPALETTE` takes its handle slot. |
@@ -211,11 +212,24 @@ drawn as it is in every pen mode. Lines and frames take a pattern's average colo
 leaves the invert verbs out (`skipped_records`) and draws the other modes that need a blend opaque
 (`unplayed_raster_ops`).
 
-`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read,
-with their transfer mode and mask region; other formats are counted in `dropped_images`. An image
-of 2 or 4 bits a pixel needs its color table in the picture, and `rle ` of 1 bit is not read.
-`UncompressedQuickTime` draws the pixel map inside it, placed by its matrix. A matte is not applied
-and is counted in `ignored_clips`.
+`CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza`, `smc `, `8BPS`
+(Planar RGB) and `cvid` (Cinepak) are read, with their transfer mode and mask region; other formats
+are counted in `dropped_images`. `rle ` of 1 bit is not read. The alpha channel of a `raw `, `rle `
+or `8BPS` image of 32 bits a pixel is not used: QuickTime's
+[alpha modes](https://developer.apple.com/documentation/quicktime-file-format/graphics_modes) are
+drawn as a copy and counted in `unplayed_raster_ops`. A `cvid` image without color parts holds
+palette indexes at 8 bits a pixel and gray levels at other depths, and one whose vectors do not code
+every block once is not read. So each of its strips ends on a whole block of four rows, except the
+last, which can end with the image. `UncompressedQuickTime` draws the pixel map inside it, placed by
+its matrix.
+
+A matte weighs the image against what is below it: black shows the image, white hides it, and the
+levels between are the item's alpha
+([CopyDeepMask](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-168.html)). A colored pixel
+weighs by the mean of its channels, and the drawing is counted in `unplayed_raster_ops`. So is an
+`addPin` or `subPin` drawing that the matte hides in part, which is not held to `OpColor`. A matte that
+cannot be read, does not cover the image's source rectangle, has clear pixels over it, or names a
+part of another size than that rectangle is not applied and is counted in `ignored_clips`.
 
 ## CGM
 
@@ -357,8 +371,8 @@ on the object, font and color tables, on nesting, and on `Picture::place`.
 `Limits::with_room(room)` checks the memory. The reader calls `room(bytes)` each time the picture
 grows past another 256 MiB, an image about to be decoded included, and `bytes` is 512 MiB for each of
 them. A list of items or path points counts with the room it has allocated. When `room` returns false, the
-parse gives an `io::Error` of the kind `OutOfMemory` and no picture. Without `with_room`, no memory is
-checked. The methods of `Limits` return what those of `PartReader` do: an `io::Result` around the
+parse gives an `io::Error` of the kind `OutOfMemory` and no picture. The exception is an EMF inside a WMF
+that draws something itself: the WMF's own drawing is given. Without `with_room`, no memory is checked. The methods of `Limits` return what those of `PartReader` do: an `io::Result` around the
 result of the function of the same name.
 
 ## What stays in the apps

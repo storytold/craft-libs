@@ -6,7 +6,7 @@
 
 use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
-use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
+use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip, style_of};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -348,16 +348,14 @@ impl<'a> ToolContext<'a> {
     /// Without a paint context or space, paints nothing.
     pub fn paint_marquee(&self, marquee: &crate::canvas_controls::Marquee) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        marquee.paint_in(painter, &space, style, env);
+        marquee.paint_in(painter, &space, &style_of(style, marquee), env);
     }
 
     /// Paints complete guides and measurements through the control painter in the scoped style.
     /// Without a paint context or space, paints nothing.
     pub fn paint_smart_guides(&self, guides: &crate::canvas_controls::SmartGuides<'_>) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        guides.paint_in(painter, &space, style, env);
+        guides.paint_in(painter, &space, &style_of(style, guides), env);
     }
 
     /// A context over the canvas `rect`, which shows its document through `space` (`None` for a canvas without a
@@ -394,6 +392,11 @@ impl<'a> ToolContext<'a> {
     pub(crate) fn in_pass(mut self, ctx: &'a egui::Context) -> Self {
         self.ctx = Some(ctx);
         self
+    }
+
+    /// Whether the root env's [`ShowReadouts`](super::ShowReadouts) gate allows value readouts to paint.
+    pub(crate) fn readouts_shown(&self) -> bool {
+        self.ctx.is_none_or(super::readout::shown)
     }
 
     /// A waker of the canvas's window, for work the tool started that ends outside a pass (a render on a worker, a
@@ -570,6 +573,11 @@ impl<'a> ToolContext<'a> {
         }
     }
 
+    /// Applies the ordinary scroll clamp that the host applies to a pan that moves the center.
+    pub(crate) fn pan_clamped(&self, view: CanvasView) -> CanvasView {
+        self.navigation.as_ref().map_or(view, |navigation| super::clamped_scroll_bounds(view, self.view_target, navigation))
+    }
+
     /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
     /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
     /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's
@@ -743,6 +751,16 @@ impl<'a> ToolContext<'a> {
         match self.env {
             Some(env) => env.tokens.size.icon.md,
             None => crate::runtime::frame::resolved_icon_side(&craft_theme::AppSizes::default()),
+        }
+    }
+
+    /// How thick a document window's scroll bars are (`CanvasScrollbars::document_chrome`), in screen points: what a tool
+    /// leaves out of the canvas along the right and bottom edges. [`icon_side`](Self::icon_side) for a context built
+    /// without an env.
+    pub fn document_bar(&self) -> f32 {
+        match (self.ctx, self.env) {
+            (Some(ctx), Some(env)) => super::scrollbars::CanvasScrollbars::strip(&StyleCx::of_env(ctx, env), true),
+            _ => self.icon_side(),
         }
     }
 

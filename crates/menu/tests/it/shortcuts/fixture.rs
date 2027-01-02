@@ -97,6 +97,11 @@ impl Rig {
         Rig::build(km, options, None, Some(holds))
     }
 
+    /// A Mac dialog over the fixture catalog with sets, whose hold setting is `holds`.
+    pub(crate) fn mac_with_sets_and_holds(profiles: Profiles, holds: HoldSetting) -> Rig {
+        Rig::build(keymap(Platform::Mac), options(), Some((profiles, builtins())), Some(holds))
+    }
+
     fn build(km: Keymap, options: Options, sets: Option<(Profiles, Vec<(&'static str, Overrides)>)>, holds: Option<HoldSetting>) -> Rig {
         let shared = Rc::new(RefCell::new(Shared { km, state: DialogState::new(), options, sets, holds, outcomes: Vec::new(), jobs: Vec::new() }));
         let pass = shared.clone();

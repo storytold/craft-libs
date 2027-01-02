@@ -34,6 +34,9 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
 | `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
 | `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
+| `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
+| `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
+| `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -610,3 +613,49 @@ Tests: `crates/pdf/tests/print_color.rs` (`a_registration_space_has_no_nchannel_
 `registration_shows_as_its_tint_of_the_process_inks`).
 
 Dropping the patch: remove it once Krilla has DeviceN colors with registration.
+
+## 28: PNG palettes that end inside a color
+
+`png` 0.18 panics when it expands a palette that ends inside a color. `Image::from_png` returns an error for an indexed PNG with such a palette, so the
+deferred decoder and the bitmap glyphs of a font don't get to it.
+
+Test: `a_png_with_a_cut_palette_is_refused` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once the `png` release Krilla uses returns an error.
+
+## 29: images in the tints of one spot color
+
+The tint transform of a DeviceN space (patch 06) is a PostScript calculator function, which PDF/A
+export refuses, so a PDF/A file can't have the images of patch 07. A Separation space has an
+exponential function, and its fallback color can be RGB or gray as well as CMYK.
+
+- `CustomImage::separation_space` (default `None`) gives an `ImageColorspace::DeviceN` image a
+  Separation space: one sample per pixel, 0 = no ink. `CustomImage::device_n_space` is then not
+  read. `ImageColorspace` has no new variant, so exhaustive matches still compile.
+- Images without it are written as before.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_separation_image_*`).
+
+Dropping the patch: remove it once Krilla has images in Separation spaces.
+
+## 30: replacement text over several draws
+
+`Surface::draw_glyphs` writes `/ActualText` for a cluster of several glyphs only when one call draws
+them all. The parts of a cluster that are turned by different angles, as on a curved path, need a
+call each. Each call wrote the text of the whole cluster, so readers repeated it for every part.
+
+- `Surface::start_replacement_text(text)` and `Surface::end_replacement_text()`, both returning
+  `KrillaResult<()>`, write `/Span << /ActualText (…) >> BDC` … `EMC` around the calls.
+- The calls inside, also those in a group, opacity or mask pushed there, write no `/ActualText` and
+  no `/ReversedChars`. They still set the character mappings of their glyphs
+  (`map_replaced_glyphs`), but a glyph with an empty text range gets none, so that a use of it
+  outside the replacement text can set one. The validators that require a mapping for every glyph
+  report a glyph without one.
+- The marks share the stack of the optional content marks (patch 12) and its rules, and return
+  `KrillaError::UnbalancedOptionalContent`. A replacement text inside another is refused too.
+- Text drawn without them is written as before.
+
+Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_has_one_replacement_text`,
+`a_replacement_text_left_open_is_an_error`).
+
+Dropping the patch: remove it once Krilla can write one replacement text around several draws.

@@ -238,40 +238,55 @@ struct Held {
 /// The files of one change of the item: what the change writes replaces the text it was read from, or nothing. Every
 /// read after the first fails when another window of the app has changed the item since, and the item is read again just
 /// before the backup, the write and the move of a damaged item. The change holds the files' lock, so on disk no window
-/// comes between; files without a lock have the last read and the write one after the other in one call.
+/// comes between; files without a lock have the last read and the write one after the other in one call. A blank item reads
+/// as missing, so a flush writes it also when the store has only its defaults.
 struct Unchanged {
     files: Arc<dyn SettingsFiles>,
-    /// The item's text as the change read it, once it has.
-    seen: Mutex<Option<Option<String>>>,
+    /// The item's path. Any other file reads as missing: the item's backup is older than what this window knows, so a
+    /// blank or damaged item is not restored from it here.
+    item: PathBuf,
+    /// The item's bytes as the change read them, once it has.
+    seen: Mutex<Option<Option<Vec<u8>>>>,
+}
+
+impl Unchanged {
+    /// Whether the item had nothing but white space when the change read it.
+    fn was_blank(&self) -> bool {
+        matches!(&*lock(&self.seen), Some(Some(bytes)) if is_blank(bytes))
+    }
+}
+
+/// Whether `bytes` are nothing but white space.
+fn is_blank(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| text.trim().is_empty())
 }
 
 impl SettingsFiles for Unchanged {
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        self.files.read_bytes(path)
-    }
-
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
-        let text = self.files.read(path)?;
-        if *lock(&self.seen).get_or_insert_with(|| text.clone()) != text {
+        if path != self.item {
+            return Ok(None);
+        }
+        let bytes = self.files.read_bytes(path)?;
+        if *lock(&self.seen).get_or_insert_with(|| bytes.clone()) != bytes {
             return Err(io::Error::other("another window of the app changed the theme drafts"));
         }
-        Ok(text)
+        Ok(bytes.filter(|bytes| !is_blank(bytes)))
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
-        self.read(path)?;
+        self.read_bytes(path)?;
         self.files.write(path, text)
     }
 
     fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
-        self.read(path)?;
+        self.read_bytes(path)?;
         let moved = self.files.move_aside(path)?;
         *lock(&self.seen) = Some(None);
         Ok(moved)
     }
 
     fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
-        self.read(path)?;
+        self.read_bytes(path)?;
         self.files.write_backup(path, text)
     }
 
@@ -338,17 +353,20 @@ impl SettingsBox {
         result
     }
 
-    /// One attempt of [`change`](Self::change). A damaged item says nothing about the records, so the change is made to
-    /// what this window last knew of them.
+    /// One attempt of [`change`](Self::change). A blank or damaged item says nothing about the records, so the change is
+    /// made to what this window last knew of them.
     fn attempt(&self, known: &mut Known, change: &mut impl FnMut(&mut DraftBox)) -> Result<(), String> {
-        let _lock = self.files.lock(&self.dir.join(CONFIG_FILE));
-        let files = Arc::new(Unchanged { files: Arc::clone(&self.files), seen: Mutex::default() });
-        let (mut store, report) = SettingsStore::<DraftBox>::open_with(OpenOptions::new(Location::Dir(self.dir.clone())).files(files));
+        let path = self.dir.join(CONFIG_FILE);
+        let _lock = self.files.lock(&path);
+        let files = Arc::new(Unchanged { files: Arc::clone(&self.files), item: path, seen: Mutex::default() });
+        let options = OpenOptions::new(Location::Dir(self.dir.clone())).files(Arc::clone(&files) as Arc<dyn SettingsFiles>);
+        let (mut store, report) = SettingsStore::<DraftBox>::open_with(options);
         if let Some(reason) = &report.read_only {
             return Err(reason.to_string());
         }
         // The records are the item's one section, so an error in a section means that they are no table.
-        known.lost = report.damaged.is_some() || !report.section_errors.is_empty() || (known.lost && report.source == Source::Defaults);
+        known.lost =
+            report.damaged.is_some() || files.was_blank() || !report.section_errors.is_empty() || (known.lost && report.source == Source::Defaults);
         if !known.lost {
             let mut item = store.get().clone();
             item.repair(&known.item);
@@ -357,8 +375,11 @@ impl SettingsBox {
         let mut item = known.item.clone();
         item.settle();
         change(&mut item);
+        // An empty set in place of the last draft is what the store has already for a blank item, whose backup would bring
+        // the draft back at the next start.
+        let emptied = files.was_blank() && item != known.item;
         store.set(item.clone());
-        if store.is_dirty() {
+        if store.is_dirty() || emptied {
             store.flush().map_err(|error| error.to_string())?;
         }
         *known = Known { item, lost: false };

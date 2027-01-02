@@ -1158,6 +1158,17 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_png_with_a_cut_palette_is_undecodable() {
+    use super::unix::{decode_image_bytes, image_matches};
+    use crate::clipboard::types::ClipboardError;
+
+    let png = craft_png::test_support::cut_palette_png(2, 1).unwrap();
+    assert_eq!(decode_image_bytes(&png, image::ImageFormat::Png, 64), Err(ClipboardError::Undecodable));
+    assert!(!image_matches(&png, 0, 2, 1, 8));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn wayland_html_bom_and_image_decoding_respect_limits() {
     use super::unix::{decode_html_bytes, decode_image_bytes};
     use crate::clipboard::types::ClipboardError;

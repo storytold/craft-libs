@@ -960,7 +960,22 @@ fn two_source_addresses_are_the_same_when_the_request_is() {
     assert!(same_source_address("https://example.com#a/b", "https://example.com/"));
     assert!(same_source_address("https://example.com?q", "https://example.com/?q"));
     assert!(same_source_address("https://[::1]:443/x", "https://[::1]/x#y"));
+    assert!(same_source_address("https://[2001:db8::1]/x", "https://[2001:0DB8:0:0:0:0:0:1]:443/x"));
+    assert!(!same_source_address("https://[2001:db8::1]/x", "https://[2001:db8::2]/x"));
     assert!(same_source_address("not an address", "not an address") && !same_source_address("not an address", "nor this"));
+}
+
+/// Cancels a call that waits for the store's lock, which the test holds, and checks that the wait ends. `waiting` is the
+/// receiver of `FontStore::lock_contended`: it hears of every failed try of the lock, so the check needs no clock.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cancel_the_wait(cancel: &Cancel, waiting: &std::sync::mpsc::Receiver<bool>) {
+    let check = |looks_for_a_cancel: bool| assert!(looks_for_a_cancel, "the call waits for the lock without looking for a cancel");
+    check(waiting.recv().expect("the call reached the held lock"));
+    cancel.cancel();
+    waiting.try_iter().for_each(check);
+    // The try that was under way at the cancel can still fail. The channel closes when the call ends and drops the store.
+    waiting.iter().take(1).for_each(check);
+    assert_eq!(waiting.iter().next(), None, "the call kept waiting for the lock after the cancel");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1104,8 +1119,6 @@ mod store {
 
     #[test]
     fn canceling_an_install_stops_waiting_for_the_store_lock() {
-        const HANG: Duration = Duration::from_secs(10);
-
         let server = Server::start();
         let fixture = fixture();
         server.serve_fixture(&fixture);
@@ -1117,20 +1130,13 @@ mod store {
         let cancel = Cancel::new();
         let flag = cancel.clone();
         let (contended, waiting) = std::sync::mpsc::channel();
-        let (done, finished) = std::sync::mpsc::channel();
         store.lock_contended = Some(contended);
-        let installer = std::thread::spawn(move || {
-            let family = index.family("Test Sans").unwrap();
-            let result = store.install_family(&index, family, &flag, &mut none);
-            done.send(result).unwrap();
-        });
+        let installer = std::thread::spawn(move || store.install_family(&index, index.family("Test Sans").unwrap(), &flag, &mut none));
 
-        waiting.recv_timeout(HANG).expect("the installer reached the held lock");
-        cancel.cancel();
-        let result = finished.recv_timeout(HANG).expect("the installer stopped while the lock was held");
+        cancel_the_wait(&cancel, &waiting);
+        let result = installer.join().unwrap();
         assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
         drop(lock);
-        installer.join().unwrap();
         assert_no_family_files(&dir);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1414,8 +1420,6 @@ mod store {
 
     #[test]
     fn canceling_a_source_download_stops_waiting_for_the_store_lock() {
-        const HANG: Duration = Duration::from_secs(10);
-
         let (server, dir) = (Server::start(), temp("source-cancel-lock"));
         server.serve("user", "a.json", Reply::Ok(studio_index()));
         let mut store = user_store(&server, &dir);
@@ -1426,16 +1430,13 @@ mod store {
         let cancel = Cancel::new();
         let flag = cancel.clone();
         let (contended, waiting) = std::sync::mpsc::channel();
-        let (done, finished) = std::sync::mpsc::channel();
         store.lock_contended = Some(contended);
-        let download = std::thread::spawn(move || done.send(store.fetch_user(&source, &flag)).unwrap());
+        let download = std::thread::spawn(move || store.fetch_user(&source, &flag));
 
-        waiting.recv_timeout(HANG).expect("the download reached the held lock");
-        cancel.cancel();
-        let result = finished.recv_timeout(HANG).expect("the download stopped while the lock was held");
+        cancel_the_wait(&cancel, &waiting);
+        let result = download.join().unwrap();
         assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
         drop(lock);
-        download.join().unwrap();
         assert!(!dir.join(crate::store::INDEX_CACHE).exists(), "a canceled download saves no index");
         assert_eq!(holder.user_sources().remove(0).last_sha256, None);
         std::fs::remove_dir_all(dir).unwrap();

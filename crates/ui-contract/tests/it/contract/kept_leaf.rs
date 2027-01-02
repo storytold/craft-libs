@@ -363,6 +363,26 @@ fn a_kept_size_follows_the_order_of_the_axis() {
     assert_eq!(width.get() - mirrored, WIDTHS.0 - WIDTHS.1, "the size is the one measured left to right");
 }
 
+#[trial]
+fn a_later_window_keeps_its_measurements_across_root_passes() {
+    let mut frames = craft_ui::testing::Frames::new();
+    let child = egui::ViewportId::from_hash_of("child");
+    let reads = Reads::default();
+    let measure = |ui: &mut Ui| {
+        let mut keeper = Keeper { common: Common::new(), reads: reads.clone() }.id_salt(ui.ctx().viewport_id());
+        keeper.measure_in(ui, Proposal::Ideal);
+    };
+
+    frames.idle(80, |_| {});
+    frames.frame_in_viewport(child, vec![], measure);
+    assert!(reads.borrow().measured.contains_key("kept size"));
+    frames.frame(vec![], measure);
+    reads.borrow_mut().measured.clear();
+
+    frames.frame_in_viewport(child, vec![], measure);
+    assert!(reads.borrow().measured.is_empty(), "the root's pass count must not expire the child's size");
+}
+
 /// A leaf that shows a `Reader` as the look of its one part; the face keeps an axis of its own when `kept`.
 #[derive(craft_ui::contract::Component)]
 struct Faced {

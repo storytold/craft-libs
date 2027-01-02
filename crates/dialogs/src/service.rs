@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use craft_host::{FileError, FileFilter, Files, PendingPick, PickAnswer, PickId, PickRequest, Wake, WriteIntent};
+use craft_host::{FileError, FileFilter, Files, PendingPick, PickAnswer, PickId, PickRequest, PickedAction, Wake, WriteIntent};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 #[cfg(feature = "ui")]
@@ -96,8 +96,8 @@ fn start_folder(request: &PickRequest, last: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The name a Save panel starts with. Where the panel adds the filter's extension itself
-/// (`adds_extension`, Windows), a lowercase extension is left off so the name does not end up
-/// doubled; an uppercase extension is the user's spelling and stays.
+/// (`adds_extension`, Windows), a nonempty extension with no ASCII capitals is left off if the
+/// stem has no extension of its own.
 // pc: apps/photocraft/src/services.rs:192 dialog_file_name
 pub(crate) fn dialog_file_name(suggested: &str, adds_extension: bool) -> Option<String> {
     let path = Path::new(suggested);
@@ -296,16 +296,48 @@ pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
     !ext.is_empty() && split.is_some_and(|(rest, end)| end.eq_ignore_ascii_case(ext) && rest.strip_suffix('.').is_some_and(|stem| !stem.is_empty()))
 }
 
+/// The case folding used to compare extensions in native Save panels that match non-ASCII case.
+pub(crate) fn fold_extension_case(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
+}
+
+#[derive(Clone, Copy)]
+enum ExtensionCase {
+    Ascii,
+    Unicode,
+}
+
+impl ExtensionCase {
+    fn matches(self, name: &str, extension: &str) -> bool {
+        match self {
+            Self::Unicode if !name.is_ascii() || !extension.is_ascii() => {
+                ends_with_extension(&fold_extension_case(name), &fold_extension_case(extension))
+            }
+            _ => ends_with_extension(name, extension),
+        }
+    }
+
+    fn key(self, extension: &str) -> String {
+        match self {
+            Self::Ascii => normal(extension),
+            Self::Unicode => fold_extension_case(extension.trim_start_matches('.')),
+        }
+    }
+}
+
 /// The type of a Save suggesting `name`, as an index into `types` (each one's extensions): the one that lists the
 /// longest literal suffix of the name, with the first type winning ties. `None` when no type lists one.
 #[cfg(any(feature = "ui", target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 pub(crate) fn suggested_type<'a>(types: impl Iterator<Item = &'a [String]>, name: &str) -> Option<usize> {
+    suggested_type_with(types, name, ExtensionCase::Ascii)
+}
+
+fn suggested_type_with<'a>(types: impl Iterator<Item = &'a [String]>, name: &str, case: ExtensionCase) -> Option<usize> {
     types
         .enumerate()
         .flat_map(|(index, extensions)| extensions.iter().map(move |extension| (index, extension)))
-        .filter(|(_, extension)| ends_with_extension(name, extension))
-        .filter_map(|(index, extension)| supported_suffix(extension).map(|suffix| (index, suffix.len())))
-        .max_by_key(|&(index, length)| (length, std::cmp::Reverse(index)))
+        .filter(|(_, extension)| case.matches(name, extension))
+        .max_by_key(|(index, extension)| (case.key(extension).len(), std::cmp::Reverse(*index)))
         .map(|(index, _)| index)
 }
 
@@ -315,11 +347,12 @@ pub(crate) fn suggested_type<'a>(types: impl Iterator<Item = &'a [String]>, name
 /// A suffix that matches the panel's opening suffix (`opened_with`) is replaced. Otherwise, a
 /// literal extension listed by any of the request's `filters` stays. The picked extension is
 /// appended in the remaining cases, such as a bare name or a name with an unlisted extension
-/// (`scan.2024`). Comparisons ignore ASCII case. To compare with the opening suffix, use the
-/// longest matching literal suffix (`tar.gz` before `gz`) or the part after the last dot.
+/// (`scan.2024`). For literal extensions, Windows Save panels also ignore non-ASCII case. To
+/// compare with the opening suffix, use the longest matching literal suffix (`tar.gz` before `gz`)
+/// or the part after the last dot.
 // PLAN: fl.F9 says `&[Filter]`; `settled_save_path` holds a `PickRequest`, whose filters are `FileFilter`s
 // pc: apps/photocraft/src/services.rs:161 with_chosen_type
-pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &[String], filters: &[FileFilter]) -> PathBuf {
+fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &[String], filters: &[FileFilter], case: ExtensionCase) -> PathBuf {
     let Some(first) = chosen.iter().find_map(|extension| supported_suffix(extension)) else { return path.to_path_buf() };
     let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let name = file_name(path);
@@ -333,13 +366,13 @@ pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &
     let suffix = |p: &Path| {
         let name = file_name(p);
         listed()
-            .filter(|e| ends_with_extension(&name, e))
-            .map(|e| normal(e))
+            .filter(|e| case.matches(&name, e))
+            .map(|e| case.key(e))
             .max_by_key(String::len)
-            .or_else(|| p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase))
+            .or_else(|| p.extension().and_then(|e| e.to_str()).map(|e| case.key(e)))
     };
     let opened_ext = opened_with.and_then(|n| suffix(Path::new(n)));
-    if chosen.iter().any(|e| ends_with_extension(&name, e)) {
+    if chosen.iter().any(|e| case.matches(&name, e)) {
         return path.to_path_buf();
     }
     match suffix(path) {
@@ -351,7 +384,7 @@ pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &
             name.push(first);
             PathBuf::from(name)
         }
-        Some(_) if filters.iter().any(|f| f.extensions.iter().any(|e| ends_with_extension(&name, e))) => path.to_path_buf(),
+        Some(_) if filters.iter().any(|f| f.extensions.iter().any(|e| case.matches(&name, e))) => path.to_path_buf(),
         _ => {
             let mut name = path.as_os_str().to_owned();
             name.push(".");
@@ -441,6 +474,8 @@ struct AskedChooser {
     /// How a Save answer is settled once the chooser is open; the chooser holds a copy.
     settling: Option<Settling>,
     dialog: Option<craft_ui::dialog::DialogId>,
+    /// Where the open chooser puts the press of one of the request's actions.
+    pressed: Option<Arc<Mutex<Option<PickedAction>>>>,
 }
 
 /// How a Save answer of the in-app chooser is settled: the policy when the chooser opened, which holds even if it
@@ -541,6 +576,8 @@ struct Inner {
     last_folder: HashMap<String, PathBuf>,
     /// The answers `Files::answer_next` gave, which the panels answer the next requests with.
     forced: VecDeque<Answer>,
+    /// The action presses that ended picks, for `Files::take_action`.
+    actions: HashMap<PickId, PickedAction>,
     /// The pick whose answer is being settled, out of `pending` while its file is checked and written; `None` again
     /// once its owner forgets it, so it is neither asked about nor answered.
     settling: Option<PickId>,
@@ -586,6 +623,7 @@ impl FileService {
             unasked: HashSet::new(),
             last_folder: HashMap::new(),
             forced: VecDeque::new(),
+            actions: HashMap::new(),
             settling: None,
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
@@ -749,9 +787,11 @@ impl FilePanels {
     /// ([`StandardPrompt::instance`](craft_ui::dialog::StandardPrompt::instance)), so the app's
     /// `take::<StandardPrompt>()` and its own prompts leave its answer alone.
     ///
-    /// A request with [`PickRequest::fallback`] set, and one whose native dialog answered
+    /// A request that [`wants_chooser`](PickRequest::wants_chooser) (it set [`PickRequest::fallback`], or carries
+    /// actions or a note the native dialogs cannot show), and one whose native dialog answered
     /// [`Answer::Unavailable`], is answered by the in-app [`FileChooser`] on the same host instead,
-    /// one chooser at a time; its answer is settled like a native one.
+    /// one chooser at a time; its answer is settled like a native one. A press of one of the request's actions
+    /// answers `Cancelled`, and [`Files::take_action`] tells which.
     // pc: crates/ui-egui/src/dialogs/replace_prompt.rs:23 open
     #[cfg(feature = "ui")]
     pub fn pump_with<W: HasWindowHandle + HasDisplayHandle>(&mut self, dialogs: &mut craft_ui::dialog::DialogHost, parent: Option<&W>) {
@@ -762,8 +802,17 @@ impl FilePanels {
                 if let Some(question) = self.finish(id, answer, false) {
                     self.prompts.push(AskedPrompt { id, question, dialog: None });
                 }
-            } else if request.fallback {
-                self.choosers.push(AskedChooser { id, request, cause: None, file_type: None, opened: false, settling: None, dialog: None });
+            } else if request.wants_chooser() {
+                self.choosers.push(AskedChooser {
+                    id,
+                    request,
+                    cause: None,
+                    file_type: None,
+                    opened: false,
+                    settling: None,
+                    dialog: None,
+                    pressed: None,
+                });
             } else {
                 self.ask_panel(id, &request);
             }
@@ -830,7 +879,7 @@ impl FilePanels {
             }
             request.file_name = Some(name);
         }
-        Ok(AskedChooser { id, request, cause: Some(why), file_type, opened, settling: None, dialog: None })
+        Ok(AskedChooser { id, request, cause: Some(why), file_type, opened, settling: None, dialog: None, pressed: None })
     }
 
     /// Opens the next waiting chooser when none is open. Its folder source lists the file system
@@ -856,6 +905,7 @@ impl FilePanels {
         }
         let asked = &mut self.choosers[at];
         asked.settling = settling;
+        asked.pressed = Some(chooser.pressed_slot());
         asked.dialog = Some(dialogs.open(chooser));
     }
 
@@ -892,6 +942,14 @@ impl FilePanels {
                     None => Answer::Cancelled,
                 },
             };
+            // An action press ends the pick as a Cancel; `take_action` tells the owner which button it was.
+            let pressed = asked.pressed.as_ref().and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+            if let Some(pressed) = pressed {
+                let mut inner = lock(&self.inner);
+                if inner.wanted(&asked.id) {
+                    inner.actions.insert(asked.id, pressed);
+                }
+            }
             let target = asked.settling.as_ref().and_then(Settling::take);
             let unasked = target.as_ref().is_some_and(|target| !target.replace);
             let answer = DialogAnswer { answer, settled_portal_path: target.map(|target| target.path), given: None };
@@ -1009,6 +1067,12 @@ impl FilePanels {
         inner.forced.pop_front()
     }
 
+    /// The type a Windows Save panel starts on: the one of the whole suggested name. The other panels find it themselves.
+    fn start_type(request: &PickRequest) -> Option<usize> {
+        let name = request.file_name.as_deref().filter(|_| cfg!(windows))?;
+        suggested_type_with(request.filters.iter().map(|f| f.extensions.as_slice()), name, ExtensionCase::Unicode)
+    }
+
     /// Queues the native panel of pick `id`.
     fn ask_panel(&mut self, id: PickId, request: &PickRequest) {
         let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
@@ -1017,9 +1081,10 @@ impl FilePanels {
         // whole name, extension included: a second panel opens only when the settled name differs from
         // the answered one, as after an edited extension or another type picked (see `finish`).
         let save = request.kind == PickKind::Save;
+        let sandboxed = (self.sandboxed)();
         let hint = SaveHint {
-            keeps_extension: save && (self.sandboxed)(),
-            filter: None,
+            keeps_extension: save && sandboxed,
+            filter: if save && !sandboxed { Self::start_type(request) } else { None },
             picked_type: save && self.request_extension_policy(request).picked_type,
         };
         self.dialogs.ask_save(dialog, hint, id);
@@ -1071,24 +1136,38 @@ impl FilePanels {
     /// `picked_type`). Then `"Photo"` becomes `"Photo.png"` with a
     /// suggested `png` (when `add_suggested`); `"Photo.PNG"` becomes `"Photo.png"` (when
     /// `lowercase`) unless a file named `"Photo.PNG"` already exists; a path with another known
-    /// extension is kept.
+    /// extension is kept. The lowercase step takes only ASCII capitals, except for a Windows Save
+    /// panel's answer, where it takes accented capitals too (`RÉS` becomes `rés`).
     ///
     /// An existing file keeps the spelling the panel answered: the panel has just asked whether to
     /// replace that entry, and `"PHOTO.png"` next to `"PHOTO.PNG"` on a file system that tells
     /// letter case apart is a second file, so the one the user picked would be left unchanged.
     // pc: crates/ui-egui/src/file_dialog.rs:210 lowercased_extension, :365 saved_path
     pub fn settled_save_path(policy: ExtensionPolicy, answered: &Path, request: &PickRequest, file_type: Option<usize>) -> PathBuf {
+        Self::settled_save_path_with(policy, answered, request, file_type, ExtensionCase::Ascii)
+    }
+
+    fn settled_save_path_with(
+        policy: ExtensionPolicy,
+        answered: &Path,
+        request: &PickRequest,
+        file_type: Option<usize>,
+        case: ExtensionCase,
+    ) -> PathBuf {
         let typed = if policy.picked_type {
             let chosen = chosen_type(&request.filters, file_type).and_then(|at| request.filters.get(at)).map_or(&[][..], |f| f.extensions.as_slice());
-            with_chosen_type(answered, request.file_name.as_deref(), chosen, &request.filters)
+            with_chosen_type(answered, request.file_name.as_deref(), chosen, &request.filters, case)
         } else {
             answered.to_path_buf()
         };
         let suggested = request.suggested_extension.as_deref();
+        // Windows Save panels match extensions without regard to non-ASCII case, so `RÉS` is lowercased to `rés` there.
+        let lowered = |ext: &str| match case {
+            ExtensionCase::Ascii => ext.to_ascii_lowercase(),
+            ExtensionCase::Unicode => ext.to_lowercase(),
+        };
         match typed.extension().and_then(|e| e.to_str()) {
-            Some(ext) if policy.lowercase && ext.bytes().any(|b| b.is_ascii_uppercase()) && !typed.exists() => {
-                typed.with_extension(ext.to_ascii_lowercase())
-            }
+            Some(ext) if policy.lowercase && lowered(ext) != ext && !typed.exists() => typed.with_extension(lowered(ext)),
             Some(_) => typed,
             None => match suggested {
                 Some(ext) if policy.add_suggested => typed.with_extension(ext),
@@ -1181,6 +1260,12 @@ impl FilePanels {
                     (None, Some(name)) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
                         Self::settled_save_path(policy, &path, &asked, filter)
+                    }
+                    // Compare with the name given to the Windows panel, which omits a simple lowercase
+                    // extension when file types are offered.
+                    (None, None) if cfg!(windows) && from_panel && !in_document_portal(&path) => {
+                        let asked = PickRequest { file_name: self.file_dialog(&request, None).file_name, ..request.clone() };
+                        Self::settled_save_path_with(policy, &path, &asked, filter, ExtensionCase::Unicode)
                     }
                     (None, None) => Self::settled_save_path(policy, &path, &request, filter),
                 };
@@ -1373,6 +1458,11 @@ impl Files for FileService {
         inner.settling = inner.settling.filter(|settling| *settling != id);
         inner.answered.retain(|a| a.id != id);
         inner.unasked.remove(&id);
+        inner.actions.remove(&id);
+    }
+
+    fn take_action(&self, id: PickId) -> Option<PickedAction> {
+        lock(&self.inner).actions.remove(&id)
     }
 
     // Tickets count up, so the smallest id is the oldest: the pick on screen. A forgotten pick whose panel was set
@@ -2464,7 +2554,11 @@ pub(crate) mod service_tests {
                 Some(at) => &filters[at].extensions,
                 None => &[],
             };
-            assert_eq!(with_chosen_type(Path::new(path), opened, chosen, filters), PathBuf::from(expected), "{path} with type {picked:?}");
+            assert_eq!(
+                with_chosen_type(Path::new(path), opened, chosen, filters, ExtensionCase::Ascii),
+                PathBuf::from(expected),
+                "{path} with type {picked:?}"
+            );
         }
     }
 
@@ -2710,5 +2804,78 @@ pub(crate) mod service_tests {
         assert_eq!(service.write(&present, b"data", WriteIntent::SaveAs), Ok(false));
         assert!(service.exists(&present));
         assert!(!service.exists(&missing));
+    }
+
+    #[trial]
+    fn windows_save_matches_non_ascii_extension_case() {
+        let name = "draft.TAR.K";
+        let request = PickRequest::save("export").file_name(name).filter("PNG", &["png"]).filter("Short", &["k"]).filter("Archive", &["tar.k"]);
+        let case = ExtensionCase::Unicode;
+        let initial = suggested_type_with(request.filters.iter().map(|f| f.extensions.as_slice()), name, case);
+        assert_eq!(initial, Some(2), "the longest matching suffix picks the initial type");
+
+        let shown = PickRequest { file_name: dialog_file_name(name, true), ..request };
+        let policy = ExtensionPolicy { lowercase: false, ..ExtensionPolicy::default() };
+        assert_eq!(FilePanels::settled_save_path_with(policy, Path::new(name), &shown, initial, case), Path::new(name));
+        assert_eq!(FilePanels::settled_save_path_with(policy, Path::new(name), &shown, Some(0), case), Path::new("draft.png"));
+        assert_eq!(FilePanels::settled_save_path_with(policy, Path::new("other.K"), &shown, Some(0), case), Path::new("other.K"));
+    }
+
+    #[trial]
+    fn windows_save_lowercases_non_ascii_extension_of_new_files_only() {
+        let scratch = scratch_dir("craft-dialogs-win-lowercase");
+        let dir = scratch.path();
+        let request = PickRequest::save("export").file_name("draft.v1.RÉS").filter("Archive", &["rés"]);
+        let policy = ExtensionPolicy::default();
+        assert!(policy.lowercase, "the default policy lowercases");
+        let case = ExtensionCase::Unicode;
+
+        let created = dir.join("new.v1.RÉS");
+        assert_eq!(FilePanels::settled_save_path_with(policy, &created, &request, Some(0), case), dir.join("new.v1.rés"));
+
+        let existing = dir.join("old.v1.RÉS");
+        std::fs::write(&existing, b"old").expect("existing target");
+        assert_eq!(FilePanels::settled_save_path_with(policy, &existing, &request, Some(0), case), existing);
+
+        let keep = ExtensionPolicy { lowercase: false, ..policy };
+        assert_eq!(FilePanels::settled_save_path_with(keep, &created, &request, Some(0), case), created);
+    }
+
+    // On Windows, a Save panel starts on the suggested name's type and compares the answer against
+    // the name shown to the panel (which omits a simple lowercase extension), so accepting a
+    // suggested name with capitals or a dotted stem keeps it, switching type updates it, and typing
+    // another known extension wins even if it matches the request's stripped extension.
+    #[cfg(windows)]
+    #[trial]
+    fn windows_save_starts_on_suggested_type_and_settles_against_shown_name() {
+        let scratch = scratch_dir("craft-dialogs-win-save");
+        let dir = scratch.path();
+        let req = |name: &str| {
+            PickRequest::save("export").file_name(name).filter("PNG", &["png"]).filter("JPEG", &["jpg", "jpeg"]).filter("Archive", &["rés"])
+        };
+
+        // Accepting DSC_1234.JPG, v1.2 cover.jpg or draft.v1.RÉS starts on its type and keeps the name.
+        // Switching to PNG on an untouched DSC_1234.JPG changes its extension to .png.
+        for (suggested, answer_name, expected_start, picked_filter, expected_name) in [
+            ("DSC_1234.JPG", "DSC_1234.JPG", Some(1), 1, "DSC_1234.JPG"),
+            ("v1.2 cover.jpg", "v1.2 cover.jpg", Some(1), 1, "v1.2 cover.jpg"),
+            ("draft.v1.RÉS", "draft.v1.RÉS", Some(2), 2, "draft.v1.RÉS"),
+            ("DSC_1234.JPG", "DSC_1234.JPG", Some(1), 0, "DSC_1234.png"),
+            ("photo.jpg", "photo.jpg", Some(1), 1, "photo.jpg"),
+            // Panel opened with "three" (stripped); picking JPEG and typing "four.png" keeps .png.
+            ("three.png", "four.png", Some(0), 1, "four.png"),
+        ] {
+            std::fs::write(dir.join(answer_name), b"old").expect("existing target");
+            let (service, mut panels, log) = service_with(vec![Answer::Saved { path: dir.join(answer_name), filter: Some(picked_filter) }]);
+            let id = service.pick(req(suggested));
+            panels.pump(NONE);
+            assert_eq!(save_panel(&log, &panels, 0).2.filter, expected_start, "start filter for {suggested}");
+            assert_eq!(
+                answered(&service, id),
+                Picked::Saved { path: dir.join(expected_name), file_type: Some(picked_filter) },
+                "settled path for {suggested} -> {answer_name} (filter {picked_filter})"
+            );
+            let _ = std::fs::remove_file(dir.join(answer_name));
+        }
     }
 }

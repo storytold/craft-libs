@@ -2,7 +2,7 @@ use craft_geom::{Point, SubPath, shapes};
 use proptest::prelude::*;
 
 use super::*;
-use crate::{PathfinderOp as Op, area, pathfinder_with, regions_with};
+use crate::{PathfinderOp as Op, area, pathfinder_with, regions_with, regions_within};
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PathData {
     shapes::rectangle(Rect::new(x0, y0, x1, y1))
@@ -147,13 +147,143 @@ fn contradicting_windings_are_reported() {
     }
 }
 
+/// Checks one operation whose contour passes fail: `find` gives the faces it finds, and `report` the same
+/// or an error.
+fn check_failing_passes<T: Clone + PartialEq + std::fmt::Debug>(
+    what: &str,
+    find: &dyn Fn() -> Vec<T>,
+    report: &dyn Fn() -> Result<Vec<T>, PathOpsError>,
+) {
+    use crate::boolean::with_failing_passes;
+    let whole = find();
+    // A batch that fails is found again in halves.
+    assert_eq!(with_failing_passes(0..1, find), whole, "{what}");
+    assert_eq!(with_failing_passes(0..1, report), Ok(whole.clone()), "{what}");
+    // The passes of its first half fail too, down to one of the two to four classes.
+    let found = with_failing_passes(0..3, find);
+    assert!(!found.is_empty() && found.len() < whole.len(), "{what}: {} of {}", found.len(), whole.len());
+    assert!(found.iter().all(|f| whole.contains(f)), "{what}");
+    assert_eq!(with_failing_passes(0..3, report), Err(PathOpsError::Degenerate), "{what}");
+    assert_eq!(with_failing_passes(0..usize::MAX, find), Vec::new(), "{what}");
+    assert_eq!(with_failing_passes(0..usize::MAX, report), Err(PathOpsError::Degenerate), "{what}");
+}
+
+/// The operations that give several shapes report the one that a failed contour pass leaves out, and
+/// without a report they give the others.
+#[test]
+fn a_contour_pass_that_fails_loses_no_other_faces() {
+    // Two pairs of squares apart from each other, whose classes share the contour passes.
+    let (mut shapes, mut weaves) = two();
+    shapes.extend([shape(rect(40.0, 0.0, 50.0, 10.0), 3), shape(rect(45.0, 0.0, 55.0, 10.0), 4)]);
+    weaves.push(weave(2, 2, vec![raised(0, rect(42.0, -5.0, 60.0, 5.0))]));
+    let mut cropped = shapes.clone();
+    cropped.push(shape(rect(2.0, 2.0, 53.0, 8.0), 5));
+    for weaves in [&weaves[..0], &weaves[..]] {
+        for op in [Op::Divide, Op::Trim, Op::Merge, Op::Crop, Op::HardMix, Op::SoftMix] {
+            let what = format!("{op:?} with {} weaves", weaves.len());
+            let shapes = if op == Op::Crop { &cropped } else { &shapes };
+            check_failing_passes(&what, &|| pathfinder_woven(op, shapes, weaves, 0.01), &|| try_pathfinder_woven(op, shapes, weaves, 0.01));
+        }
+        for split in [WovenSplit::Front, WovenSplit::Order] {
+            let what = format!("{split:?} with {} weaves", weaves.len());
+            check_failing_passes(&what, &|| regions_woven(&shapes, weaves, 0.01, split), &|| try_regions_woven(&shapes, weaves, 0.01, split));
+        }
+    }
+}
+
+#[test]
+fn a_fully_covered_shape_adds_no_crop_pass_or_error() {
+    use crate::boolean::{CONTOUR_PASSES, with_failing_passes};
+    let shapes = [shape(rect(2.0, 2.0, 8.0, 8.0), 1), shape(rect(0.0, 0.0, 10.0, 10.0), 2), shape(rect(20.0, 0.0, 30.0, 10.0), 3)];
+    CONTOUR_PASSES.with(|n| n.set(0));
+    assert_eq!(with_failing_passes(0..usize::MAX, || try_pathfinder_woven(Op::Crop, &shapes, &[], 0.01)), Ok(vec![]));
+    assert_eq!(CONTOUR_PASSES.with(std::cell::Cell::get), 0);
+}
+
+/// One face whose contours cannot be found costs a few more passes, however many others share its pass.
+#[test]
+fn one_failing_face_among_many_costs_few_passes() {
+    use crate::boolean::{CONTOUR_PASSES, with_failing_passes};
+    let shapes: Vec<Shape> = (0..64).map(|i| 20.0 * f64::from(i)).map(|x| shape(rect(x, 0.0, x + 10.0, 10.0), 1)).collect();
+    let arr = arrangement_of(outlines(&shapes), 0.01).unwrap();
+    CONTOUR_PASSES.with(|n| n.set(0));
+    // The passes of 64, 32, 16, 8, 4, 2 and 1 of the faces fail, and the other half of each does not.
+    let (faces, outcome) = with_failing_passes(0..7, || regions_found(&arr));
+    assert_eq!((faces.len(), outcome), (63, Err(PathOpsError::Degenerate)));
+    assert_eq!(CONTOUR_PASSES.with(std::cell::Cell::get), 13);
+}
+
+#[test]
+fn regions_within_counts_only_faces_it_finds() {
+    use crate::boolean::with_failing_passes;
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 10.0), 1), shape(rect(20.0, 0.0, 30.0, 10.0), 2), shape(rect(40.0, 0.0, 50.0, 10.0), 3)];
+    let found = with_failing_passes(0..2, || regions_within(&shapes, 2)).unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(with_failing_passes(0..2, || regions_within(&shapes, 1)), None);
+}
+
+/// When every pass fails, the passes over parts of a batch stop at their limit.
+#[test]
+fn many_failing_faces_stop_at_the_limit_of_passes() {
+    use crate::boolean::{CONTOUR_PASSES, with_failing_passes};
+    let count = 2_500;
+    let shapes: Vec<Shape> = (0..count)
+        .map(|i| 20.0 * f64::from(i))
+        .map(|x| {
+            let mut path = rect(x, x, x + 10.0, x + 10.0);
+            path.subpaths.extend_from_within(..);
+            shape(path, 1)
+        })
+        .collect();
+    let arr = arrangement_of(outlines(&shapes), 0.01).unwrap();
+    let limit = super::super::repeat_pass_limit(&arr);
+    assert!(limit < super::super::MAX_EDGES_WALKED_AGAIN / arr.top.segment_indices().count());
+    assert!(limit < 2 * shapes.len() - 2, "{limit}");
+    CONTOUR_PASSES.with(|n| n.set(0));
+    let (faces, outcome) = with_failing_passes(0..usize::MAX, || regions_found(&arr));
+    assert_eq!((faces.len(), outcome), (0, Err(PathOpsError::Degenerate)));
+    assert_eq!(CONTOUR_PASSES.with(std::cell::Cell::get), 1 + limit);
+}
+
+/// When the contour passes that split a piece by the raised areas fail, the pieces stay whole and the
+/// error is reported.
+#[test]
+fn a_piece_that_cannot_be_split_stays_whole() {
+    use crate::boolean::with_failing_passes;
+    let (mut shapes, weaves) = two();
+    shapes.push(shape(PathData::single(SubPath::polyline(&[Point::new(-1.0, 2.0), Point::new(16.0, 2.0)], false)), 3));
+    let divide = |weaves: &[Weave]| pathfinder_woven(Op::Divide, &shapes, weaves, 0.01);
+    let plain = areas(&divide(&[]));
+    assert_ne!(areas(&divide(&weaves)), plain);
+    let unsplit = with_failing_passes(0..usize::MAX, || divide(&weaves));
+    assert_eq!(areas(&unsplit), plain);
+    let report = || try_pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01);
+    assert_eq!(report().map(|pieces| areas(&pieces)), Ok(areas(&divide(&weaves))));
+    assert_eq!(with_failing_passes(0..usize::MAX, report), Err(PathOpsError::Degenerate));
+}
+
+#[test]
+fn a_piece_that_stays_whole_leaves_the_next_piece_to_split() {
+    use crate::boolean::with_failing_passes;
+    let square = rect(0.0, 0.0, 10.0, 10.0);
+    let cut = PathData::single(SubPath::polyline(&[Point::new(-1.0, 5.0), Point::new(11.0, 5.0)], false));
+    let shapes = [shape(square.clone(), 1), shape(square, 2), shape(cut, 3)];
+    let weaves = [weave(0, 2, vec![raised(0, rect(-1.0, -1.0, 4.0, 11.0))])];
+    // The first piece gets one face before its second pass fails.
+    let divided = with_failing_passes(1..2, || pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01));
+    assert_eq!(areas(&divided), [(1, 20.0), (2, 30.0), (2, 50.0)]);
+    assert_eq!(with_failing_passes(1..2, || try_pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01)), Err(PathOpsError::Degenerate));
+}
+
 #[test]
 fn divide_with_open_paths_reports_refusals_and_keeps_the_complexity_fallback() {
     let square = shape(rect(0.0, 0.0, 10.0, 10.0), 1);
     let line = SubPath::polyline(&[Point::new(0.0, 5.0), Point::new(f64::INFINITY, 5.0)], false);
     let line = shape(PathData::single(line), 3);
     let shapes = [square.clone(), line.clone()];
-    assert_eq!(try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01), Err(PathOpsError::NonFinite));
+    let divide = || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01);
+    assert_eq!(divide(), Err(PathOpsError::NonFinite));
+    assert_eq!(crate::boolean::with_failing_passes(0..usize::MAX, divide), Err(PathOpsError::NonFinite));
     // The operation without a report still divides the filled areas, also with a raised one.
     let (mut shapes, weaves) = two();
     let divided = areas(&pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01));
@@ -164,7 +294,38 @@ fn divide_with_open_paths_reports_refusals_and_keeps_the_complexity_fallback() {
     let retraced: Vec<_> = [Point::new(0.0, 0.0), Point::new(9.0, 9.0)].into_iter().cycle().take(1_501).collect();
     let line = SubPath::polyline(&retraced, false);
     let shapes = [square, shape(PathData::single(line), 2)];
-    assert_eq!(try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01).map(|pieces| pieces.len()), Ok(1));
+    let divide = || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01).map(|pieces| pieces.len());
+    assert_eq!(divide(), Ok(1));
+    // The filled area is missing when its contour passes fail, which is an error.
+    assert_eq!(crate::boolean::with_failing_passes(0..usize::MAX, divide), Err(PathOpsError::Degenerate));
+}
+
+#[test]
+fn divide_checks_coordinates_past_the_segment_limit_when_the_filled_area_is_missing() {
+    use crate::boolean::with_failing_passes;
+    let square = shape(rect(0.0, 0.0, 10.0, 10.0), 1);
+    let segments = crate::SHAPE_BUILDER_MAX_SEGMENTS + 1;
+    let mut points: Vec<_> = (0..=segments).map(|i| Point::new(i as f64, 20.0)).collect();
+    for (x, error, line_error) in
+        [(f64::INFINITY, PathOpsError::NonFinite, PathOpsError::NonFinite), (segments as f64, PathOpsError::Degenerate, PathOpsError::TooComplex)]
+    {
+        points[segments].x = x;
+        let line = PathData::single(SubPath::polyline(&points, false));
+        let shapes = [square.clone(), shape(line, 2)];
+        assert_eq!(with_failing_passes(0..usize::MAX, || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01)), Err(error));
+        assert_eq!(try_pathfinder_woven(Op::Divide, &shapes[1..], &[], 0.01), Err(line_error));
+    }
+}
+
+#[test]
+fn capped_divide_keeps_the_filled_piece_it_finds() {
+    use crate::boolean::with_failing_passes;
+    let segments = crate::SHAPE_BUILDER_MAX_SEGMENTS + 1;
+    let points: Vec<_> = (0..=segments).map(|i| Point::new(i as f64, 20.0)).collect();
+    let line = PathData::single(SubPath::polyline(&points, false));
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 10.0), 1), shape(rect(20.0, 0.0, 30.0, 10.0), 2), shape(line, 3)];
+    assert_eq!(with_failing_passes(0..2, || pathfinder_woven(Op::Divide, &shapes, &[], 0.01)).len(), 1);
+    assert_eq!(with_failing_passes(0..2, || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01)), Err(PathOpsError::Degenerate));
 }
 
 /// An area that raises nothing over another shape changes no result.

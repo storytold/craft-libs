@@ -305,7 +305,10 @@ Hostile-input bounds (CodeRabbit findings):
   are refused, and a declared count longer than the data is refused before any entry is
   inserted, so a tiny stream cannot declare billions of entries.
 - Each object stream's `/N` header pairs are parsed once per document and cached beside its
-  decoded data, instead of on every compressed-object lookup.
+  decoded data, instead of on every compressed-object lookup. Both are kept by the number of the
+  stream and the offset that the table has for it, so after a repair the copy that the rebuilt table
+  found is read, and an object whose read repairs the table is looked up again in the rebuilt one
+  (`Craft patch (repaired object streams)`).
 - An embedded JBIG2 page over the document's pixel limit (2^28 by default) is refused before the output buffer is allocated,
   and that buffer is reserved fallibly (`Bitmap::reinitialize` allocates before touching the
   existing bitmap, so a failed reservation leaves it intact). A `JBIG2Globals` stream with an image filter is
@@ -409,6 +412,10 @@ ported.
   debug builds and can mean billions of code blocks in release builds. Test:
   `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
   hayro-syntax.
+- A panic in the JPEG 2000 decoder counts as an error of the decoder, so the image is refused and the
+  rest of the page is drawn. Only the second decode of deep palette indices keeps the image, with its
+  indices rounded to 8 bits. This needs the `std` feature and a target where panics unwind. Test:
+  `filter::jpx::tests::an_image_that_makes_the_decoder_panic_is_refused` in hayro-syntax.
 - A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
   With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
   components, with at most four components. Otherwise the palette output uses the channel count
@@ -805,6 +812,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a
@@ -873,7 +885,7 @@ A craft-libs patch, labeled `Craft patch (knockout groups)` in code comments of 
 
 `hayro`'s renderer draws each element once (`Renderer::paint_path`), so a render budget (`RenderSettings::max_coverage`) has room for all of an element or for none. A path goes straight into the group where that gives the same pixels. A group that blends in DeviceCMYK is drawn on canvases of its own, and inside a knockout group a third pass there finds its shape; the bands it is drawn in are a third smaller for that. Its color and its shape are two draws, so `RenderContext::room_to_draw_twice` tells first whether both fit the budget. 
 
-The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases.
+The shape of a tiling pattern is that of what its cell draws (§8.7.3): nothing in a gap, and all of a paint that has an opacity in the cell. Inside a knockout group the cell is drawn a second time, over an opaque fill that it knocks out, which gives its shape less its alpha (`Renderer::tiling_cell` with `rest`). `Renderer::add_tiling_shape` adds that to the shape of the pattern in a second draw, which is left out where every paint of the cell is opaque. The render budget must have room for two draws in both cases. A paint in the `None` colorant is not drawn at all (`is_none_color`), so it has no shape in a group or in a cell (§8.6.6.4). That includes the text of an uncolored cell: `StencilPatternDevice` in `hayro-interpret` hands on glyphs in the paint of the pattern (`Craft patch (uncolored cells)`), as it does paths. Before, they had the initial black (`crates/pdf/tests/text_fill_stroke.rs`).
 
 The transparent frame of a Type 3 glyph's image (`GLYPH_IMAGE_FRAME`) is told from the image by its alpha alone. In a knockout group an image whose alpha is not shape is therefore drawn without the frame, as it is outside a glyph (`Renderer::prepare_raster`).
 
@@ -882,3 +894,19 @@ Tests: `crates/pdf/tests/knockout_shape.rs` (expected colors computed from the f
 ## What stays in a content stream
 
 A craft-libs patch, labeled `Craft patch (stream state)` in code comments of `hayro-interpret`. `Context::enter_stream` and `leave_stream` keep the state of a page, form, pattern cell or glyph procedure that `q` and `Q` do not save apart from that of its caller. They did so for the pending text clip, the text object, `AIS` and the unmatched `Q`. They now also do it for the current path, for the clip that a `W` or `W*` leaves pending, and for marked content: an `EMC` without a sequence in the same stream is ignored, and a sequence that is still open at the end of its stream ends there, also for the device (ISO 32000-2 §14.6.1). Hidden content that a form left open hid the rest of the page before. This replaces the copy of the visibility stack that #4898 kept for its knockout groups. Tests: `hayro-interpret/src/marked_content_tests.rs`.
+
+## Codes a CMap leaves unmapped
+
+A craft-libs patch, labeled `Craft patch (unmapped codes)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/cid.rs` and `font/mod.rs`, PdfCraft #11907). A character code that lies in the CMap's codespace but has no CID takes all its bytes and draws `.notdef` (ISO 32000-2 §9.7.6.3); `CMap::in_codespace` tells whether a code of a length is in a codespace range. Before, it was stepped over by one byte, and its other bytes joined the next code. A code that has a CID is read whether or not a codespace range holds it, and a byte that starts neither kind of code is still stepped over alone. A code keeps its length after it is read (`CharCode`), so `<41>` and `<0041>` each have their own CID and width. For a character-code-indexed `/ToUnicode` map, `CMap::lookup_bf_string_of_len` first reads bf entries of the code's length. If another length has the same code value and a CID, the fallback uses `CMap::lookup_cid_code_in_ranges` to read numeric destinations of the code's own length from CID and `.notdef` ranges, including inherited ranges. Otherwise, the fallback uses the length-independent lookup. Tests: `crates/pdf/tests/interpretation/unmapped_codes.rs`.
+
+## CMaps that use another CMap
+
+A craft-libs patch, labeled `Craft patch (used CMaps)` in code comments of `hayro-cmap` and `hayro-interpret` (`font/mod.rs` and `font/cid.rs`). `read_cmap` reads the CMap that the `/UseCMap` entry of an embedded CMap's stream dictionary names or holds (ISO 32000-2 §9.7.5.3), for `/Encoding` and for `/ToUnicode` (§9.10.3). That CMap gives the codes, and where its user has no codespace ranges also the ranges, that the user leaves out. Its writing mode does not count. A CMap that the data of the stream names with `usecmap` counts where the dictionary gives none, or one that can't be read or has no entries. With the `logging` feature of `hayro-interpret`, a `/UseCMap` entry that can't be used is logged as a warning. A stream that uses itself through the `/UseCMap` entries of other streams is read once. Any chain is read up to `hayro_cmap::MAX_NESTING_DEPTH` CMaps, and a binary CMap that uses one past that limit is left out too. A CID above 65535 has no glyph. Its code draws `.notdef`, except in a substitute font that has a glyph for the text of the code. Bytes of a `/CIDToGIDMap` stream after the entry of CID 65535 are ignored. `CMap::parse_with_base` takes the used CMap, and `CMap::is_empty` tells one that gives nothing. A `.notdef` range is for the codes that no CMap of the chain maps (§9.7.6.3), so it does not hide a CID of the used CMap. Tests: `crates/pdf/tests/interpretation/used_cmaps.rs`.
+
+## Glyphs that several codes show with different widths
+
+A craft-libs patch, labeled `Craft patch (outline widths)` in code comments of `hayro-interpret` (`font/`). A font that stands in for one the PDF doesn't embed fits a glyph to the width of the character code that it is drawn for. In one of the 14 standard fonts that is the width in the standard metrics, in another simple font the `/Widths` entry where it is narrower than the glyph, and in a composite font with an OpenType substitute the `/W` entry of the CID. All other glyphs keep their own width. `OutlineFont::outline_width` returns the width given for a code, and `OutlineGlyph::identifier` includes it, so the renderer's outline cache keeps an outline for each of these widths. Tests: `crates/pdf/tests/interpretation/outline_widths.rs`.
+
+## PNG palettes that end inside a color
+
+A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.
