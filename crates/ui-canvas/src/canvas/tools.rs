@@ -220,6 +220,8 @@ pub struct ViewTarget {
     /// The view's edges that chrome drawn over the canvas covers, which fitting and the Overscroll-off clamp keep the
     /// document clear of. Default: none.
     pub covered: CoveredEdges,
+    /// Space left on each side when fitting a layer, in points.
+    layers_margin: Vec2,
     /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
     /// canvas.
     pub(crate) fit_margin: f64,
@@ -250,6 +252,7 @@ impl ViewTarget {
             fit: ViewFit::Editor,
             scroll: ScrollBounds::Document,
             covered: CoveredEdges::default(),
+            layers_margin: LAYERS_MARGIN,
             fit_margin: FIT_MARGIN,
             fit_margin_override: None,
             fit_area: None,
@@ -336,6 +339,15 @@ impl ViewTarget {
         self
     }
 
+    /// The room Fit Layers leaves on each side, in points. Defaults to 20. Zero fills the uncovered view.
+    #[must_use]
+    pub fn layers_margin(mut self, margin: f64) -> Self {
+        if margin.is_finite() && margin >= 0.0 {
+            self.layers_margin = Vec2::new(margin, margin);
+        }
+        self
+    }
+
     /// The room Fit on Screen leaves around the document on each side, in points.
     #[must_use]
     pub fn fit_margin(mut self, margin: f64) -> Self {
@@ -385,6 +397,7 @@ impl From<Size> for ViewTarget {
 /// The bounds Fit Layer(s) on Screen shows (the selected layers' content), in document units, asked only when the
 /// command runs: an app finds them by walking its layers' pixels, which no other pass needs. The app gives it to
 /// [`Canvas::layer_bounds`](super::Canvas::layer_bounds); `None` from it changes nothing.
+/// On a bounded document, return `Some(Rect::ZERO)` to use Fit on Screen instead.
 pub type LayerBounds<'a> = &'a dyn Fn() -> Option<Rect>;
 
 /// A rect with area, or none.
@@ -519,12 +532,16 @@ impl ViewCommands {
                 }
             }
             ViewCommands::FitLayers => {
-                if let Some(bounds) = with_area(layers.and_then(|layers| layers())) {
+                let bounds = layers.and_then(|layers| layers());
+                if bounds == Some(Rect::ZERO) && !target.is_unbounded() {
+                    return Self::FitOnScreen.apply(view, target, None, pixels_per_point, scheme);
+                }
+                if let Some(bounds) = with_area(bounds) {
                     // A graph's layers are capped by the fit ceiling: the scheme's greatest zoom would let one node
                     // fill the canvas.
                     let ceiling = if target.is_unbounded() { target.fit_ceiling } else { scheme.max_device() };
                     in_uncovered(view, target.covered, |view| {
-                        zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
+                        zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, target.layers_margin, scheme);
                     });
                 }
             }
