@@ -1,3 +1,4 @@
+use crate::filter::guarded;
 use crate::object::Dict;
 use crate::object::dict::keys::COLOR_TRANSFORM;
 use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
@@ -61,7 +62,8 @@ pub(crate) fn decode(
     }
 
     decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(out_colorspace));
-    let mut decoded = decoder.decode().ok()?;
+    // Craft patch: an image that makes the decoder panic is refused, as one that it cannot read is.
+    let mut decoded = guarded(|| decoder.decode())?.ok()?;
 
     if out_colorspace == ColorSpace::YCCK {
         // See <https://github.com/mozilla/pdf.js/blob/69595a29192b7704733404a42a2ebb537601117b/src/core/jpg.js#L1331>
@@ -178,4 +180,87 @@ fn find_sof_marker(data: &[u8]) -> Option<usize> {
     }
 
     None
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::{ZCursor, decode};
+    use crate::object::stream::ImageDecodeParams;
+    use crate::object::{Dict, FromBytes};
+    use std::vec;
+    use std::vec::Vec;
+
+    /// A JPEG of 8 x 8 pixels with three components whose samples are all 128. The frame is baseline
+    /// for the marker 0xc0 and progressive for 0xc2. `factors` has the sampling factors of each
+    /// component, and `scans` the numbers of the components in each scan.
+    fn gray_jpeg(frame: u8, factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
+        let segment = |marker: u8, body: &[u8]| {
+            let length = (body.len() as u16 + 2).to_be_bytes();
+            [&[0xff, marker][..], &length, body].concat()
+        };
+        // The only code of each Huffman table is one zero bit, for the symbol 0. It stands for a
+        // difference of zero from the DC coefficient before it, and for the end of a block.
+        let huffman = |class: u8| segment(0xc4, &[&[class << 4, 1][..], &[0; 16]].concat());
+        let [first, second, third] = factors;
+        let mut file = [
+            vec![0xff, 0xd8],
+            segment(0xdb, &[&[0][..], &[1; 64]].concat()),
+            segment(frame, &[8, 0, 8, 0, 8, 3, 1, first, 0, 2, second, 0, 3, third, 0]),
+            huffman(0),
+            huffman(1),
+        ]
+        .concat();
+        let last_coefficient = if frame == 0xc2 { 0 } else { 63 };
+        for scan in scans {
+            let mut header = vec![scan.len() as u8];
+            header.extend(scan.iter().flat_map(|&component| [component, 0]));
+            header.extend([0, last_coefficient, 0]);
+            file.extend(segment(0xda, &header));
+            // One block for a scan of one component, or as many of each component as its sampling
+            // factors say. A block has one zero bit, and another one for its end when the scan has all
+            // coefficients. Ones fill the last byte.
+            let blocks: usize = if scan.len() == 1 {
+                1
+            } else {
+                let factors = scan.iter().map(|&component| factors[usize::from(component) - 1]);
+                factors.map(|factor| usize::from(factor >> 4) * usize::from(factor & 15)).sum()
+            };
+            let bits = if last_coefficient == 0 { blocks } else { 2 * blocks };
+            file.extend(vec![0; bits / 8]);
+            if bits % 8 > 0 {
+                file.push(0xff >> (bits % 8));
+            }
+        }
+        file.extend([0xff, 0xd9]);
+        file
+    }
+
+    /// The samples that the filter gives for an image whose color space has `components` components.
+    fn samples(jpeg: &[u8], components: u8) -> Option<Vec<u8>> {
+        let params = ImageDecodeParams {
+            width: 8,
+            height: 8,
+            num_components: Some(components),
+            ..Default::default()
+        };
+        let image = decode(jpeg, &Dict::from_bytes(b"<<>>").unwrap(), &params)?;
+        Some(image.data.into_owned())
+    }
+
+    /// zune-jpeg 0.5.15 panics on a frame with more components than the color space, and on some
+    /// frames whose first component has smaller sampling factors than another one.
+    #[test]
+    fn an_image_that_makes_the_decoder_panic_is_refused() {
+        let ordinary = gray_jpeg(0xc0, [0x22, 0x11, 0x11], &[&[1, 2, 3]]);
+        assert_eq!(samples(&ordinary, 3), Some(vec![128; 8 * 8 * 3]));
+        assert_eq!(samples(&ordinary, 2), None);
+
+        let small_first = |frame, scans: &[&[u8]]| gray_jpeg(frame, [0x11, 0x22, 0x11], scans);
+        for jpeg in [small_first(0xc0, &[&[1], &[2], &[3]]), small_first(0xc2, &[&[1, 2, 3]])] {
+            // A release of the decoder that reads the frame gives its samples here.
+            let read = || zune_jpeg::JpegDecoder::new(ZCursor::new(&jpeg[..])).decode();
+            let expected = std::panic::catch_unwind(read).ok().map(Result::unwrap);
+            assert_eq!(samples(&jpeg, 3), expected);
+        }
+    }
 }

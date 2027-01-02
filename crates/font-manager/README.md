@@ -156,6 +156,12 @@ The wheel steps one family a whole notch, and the smaller turns of a trackpad or
 A wheel gesture that the device cancels drops its queued notches, and a picker that becomes read-only
 or disabled drops its queued steps.
 
+Steps that follow one another are one run, and the recent families keep the last family it picks. A run that ends on a
+host row adds no family. When something else changes the recent families between two steps, the family of the earlier step
+stays. A run goes on while the field keeps the focus, or while the pointer stays over a field without the focus. A family
+or a host row that the host sets, a pick from the list and a typed name end it. `FontPickerOutput::picked_by` tells a step
+from a pick in the list and from a typed name.
+
 ## Strings
 
 Every interface string is a word of the Host's `I18n` (`craft_ui::words!`), so the panel is in the Host's

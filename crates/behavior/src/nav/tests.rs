@@ -542,3 +542,19 @@ fn a_ragged_tree_opens_and_closes_its_groups_and_moves_between_cells() {
         "a plain ragged grid keeps its moves"
     );
 }
+
+/// A page longer than the rows goes to the last row or the first one, up to the largest page a state holds.
+#[test]
+fn a_page_longer_than_a_grid_stops_at_its_first_and_last_rows() {
+    let wrapped = Wrapped { open: [true; 6] };
+    let flat = Rows::flat(7);
+    let grids: [(NavShape, &dyn NavOutline, [usize; 4]); 2] =
+        [(NavShape::RaggedGrid, &wrapped, [2, 5, 5, 0]), (NavShape::bounded_grid(3), &flat, [1, 6, 6, 0])];
+    for (shape, outline, [from, last, back, first]) in grids {
+        for page in [10, usize::MAX] {
+            let go = |lead: usize, mv: NavMove| step(shape, outline, &mut NavState::at(lead).page(page), mv, MoveMods::PLAIN);
+            assert_eq!(go(from, NavMove::PageDown), NavStep::Moved(last), "{shape:?}, a page of {page}: Page Down");
+            assert_eq!(go(back, NavMove::PageUp), NavStep::Moved(first), "{shape:?}, a page of {page}: Page Up");
+        }
+    }
+}

@@ -919,6 +919,12 @@ pub(crate) fn host_button(ui: &Ui, id: egui::Id, rect: Rect) -> bool {
     ui.interact(rect, id, egui::Sense::click()).clicked()
 }
 
+/// A host's own egui button with the text `name`, which egui reports as a button of that name.
+#[cfg(any(test, feature = "suite"))]
+pub(crate) fn host_named_button(ui: &mut Ui, name: &str) {
+    ui.add(egui::Button::new(name));
+}
+
 /// A host's own egui drag area `id` at `rect`; returns whether egui reports it dragged and whether its drag stopped
 /// this pass.
 #[cfg(feature = "suite")]

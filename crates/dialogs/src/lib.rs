@@ -16,7 +16,8 @@
 //!
 //! On macOS, Open and Folder show as a free-standing panel that doesn't block the window, as
 //! native apps do; Save and message boxes show as a sheet on the parent window. Elsewhere every
-//! dialog is a modal owned by the parent window.
+//! dialog is a modal owned by the parent window, except that in a Wayland session outside GNOME the
+//! Open, Folder and Save dialogs of a window that runs through XWayland have no parent.
 #![warn(missing_docs)]
 
 #[cfg(windows)]
@@ -425,7 +426,8 @@ impl<T> Dialogs<T> {
 
     /// Shows the next queued request unless a dialog is open. Call it on the main thread at the end
     /// of every frame, with the window as `parent`. On macOS, Save and message boxes need the
-    /// parent (they show as its sheet) and answer [`Answer::Unavailable`] without one.
+    /// parent (they show as its sheet) and answer [`Answer::Unavailable`] without one. In a Wayland
+    /// session outside GNOME, file dialogs ignore a `parent` that runs through XWayland.
     pub fn show_pending<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>) {
         self.poll();
         while self.open.is_none() {

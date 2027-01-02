@@ -33,8 +33,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if self.lead.key.as_ref() != Some(&key) {
                 self.lead.rested = None;
             }
-            self.lead.key = Some(key);
-            self.lead.at = at;
+            self.lead.move_to(key, at);
         }
         // The app asks as it shows the collection, not with the pass's input.
         self.reveal_spot(layout, Spot { row, column }, Moment::now());

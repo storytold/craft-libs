@@ -2,9 +2,9 @@
 
 use super::background::background_cells;
 use super::bar::SIDE;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PickTarget, PreviewedPreset, preset_entries, targeted};
 use craft_behavior::EditEvents;
-use craft_behavior::kurbo::{Rect, Size};
+use craft_behavior::kurbo::Rect;
 use craft_ui::contract::{Bind, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Remember as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
@@ -57,12 +57,23 @@ pub struct ArtboardProperties<'a> {
     board: &'a ArtboardItem,
     presets: &'a [ArtboardPreset],
     preset: Option<&'a str>,
+    /// The app's key for the board, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a> ArtboardProperties<'a> {
     /// The section of `board`, with the app's `presets`.
     pub fn new(board: &'a ArtboardItem, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardProperties { board, presets, preset: None }
+        ArtboardProperties { board, presets, preset: None, edit_target: None }
+    }
+
+    /// Identifies the board the section edits, such as the app's id of it with its document. Keep the key while the
+    /// board is resized, moved or renamed. Changing it ends a Size pick that runs and discards a value typed into W, H,
+    /// X or Y and not yet committed, also when both boards have the same values. Without a key Size tells boards apart
+    /// by their name, corner and stored preset, and the number fields keep typed text until the shown value changes.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// The name of the board's stored preset. When that preset has the board's size, Size shows it; otherwise Size
@@ -86,11 +97,13 @@ impl<'a> ArtboardProperties<'a> {
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 Field::new(words.size.clone()).show(ui, |ui, cx| {
-                    let current = cx.memory::<PreviewedPreset>().shown(self.presets, Size::new(width, height), self.preset);
-                    let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
+                    let target = PickTarget::board(self.board, self.preset).keyed(self.edit_target);
+                    let edited = cx.memory::<PreviewedPreset>().edit_target(&target);
+                    let current = cx.memory::<PreviewedPreset>().shown(self.presets, target);
+                    let pick = Select::new(words.size.clone(), Bind::given(current), &presets).edit_target(edited).show(ui);
                     // Only a committed pick names the board; a preview the user may still cancel does not. The pick's
                     // events reach `rect` whole: a cancel too, with the rect the pick began at.
-                    let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, Size::new(width, height), self.preset);
+                    let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, target);
                     preset_picked = picked.preset;
                     rect_events.extend(picked.size.map(|size| Rect::new(rect.x0, rect.y0, rect.x0 + size.width, rect.y0 + size.height)));
                 });
@@ -100,12 +113,8 @@ impl<'a> ArtboardProperties<'a> {
                     Field::new(name.clone())
                         .side(side)
                         .show(ui, |ui, _| {
-                            NumberField::new(name.clone(), Bind::given(Some(value)))
-                                .range(range.clone())
-                                .unit_kind(UnitKind::Pixels)
-                                .show(ui)
-                                .edit
-                                .events
+                            let number = NumberField::new(name.clone(), Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels);
+                            targeted(number, self.edit_target).show(ui).edit.events
                         })
                         .inner
                         .unwrap_or_default()

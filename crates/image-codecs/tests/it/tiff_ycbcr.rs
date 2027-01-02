@@ -63,6 +63,36 @@ fn jpeg_compressed_ycbcr_with_subsampled_chroma_reads_as_rgb() {
     assert!(worst <= 2, "largest difference from the oracle: {worst}");
 }
 
+/// A TIFF of 8 x 8 pixels in one strip that holds the JPEG of [`craft_testkit::jpeg::gray`].
+pub fn gray_jpeg_strip(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
+    let mut dir = compressed(strips(8, 8, 8, 3, 6, 8, &[]), 7).tag(SUBSAMPLING, SHORT, &[2, 2]);
+    dir.chunks = vec![craft_testkit::jpeg::gray(factors, scans)];
+    build(true, false, &[dir], &[0]).bytes
+}
+
+/// A TIFF of 16 x 8 pixels in two tiles that each hold the JPEG of [`craft_testkit::jpeg::gray`].
+fn gray_jpeg_tiles(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
+    let tile = craft_testkit::jpeg::gray(factors, scans);
+    let dir = Dir { entries: base(16, 8, 8, 3, 6), chunks: vec![tile; 2], tiled: true };
+    let dir = compressed(dir, 7).tag(SUBSAMPLING, SHORT, &[2, 2]).tag(322, SHORT, &[8]).tag(323, SHORT, &[8]);
+    build(true, false, &[dir], &[0]).bytes
+}
+
+/// zune-jpeg 0.5.15 panics on the strip or the tiles of the second file. Another release can read it.
+#[test]
+fn a_jpeg_strip_or_tile_that_makes_the_decoder_panic_is_refused() {
+    type TiffFixtureBuilder = fn([u8; 3], &[&[u8]]) -> Vec<u8>;
+    let file: [TiffFixtureBuilder; 2] = [gray_jpeg_strip, gray_jpeg_tiles];
+    for (file, width) in file.into_iter().zip([8, 16]) {
+        let gray = vec![128; width * 8 * 3];
+        assert_eq!(rgb(&decode(&file([0x22, 0x11, 0x11], &[&[1, 2, 3]])).unwrap()), gray);
+        match decode(&file([0x11, 0x22, 0x11], &[&[1], &[2], &[3]])) {
+            Ok(img) => assert_eq!(rgb(&img), gray),
+            Err(e) => assert!(matches!(e, CodecError::Malformed { format: Format::Tiff, .. }), "{e:?}"),
+        }
+    }
+}
+
 #[test]
 fn uncompressed_ycbcr_uses_the_default_conversion() {
     // Black, white, mid gray and JFIF's pure red, without subsampling.
