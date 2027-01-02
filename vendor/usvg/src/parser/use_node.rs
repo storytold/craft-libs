@@ -6,7 +6,7 @@ use std::sync::Arc;
 use svgtypes::{Length, LengthUnit};
 
 use super::svgtree::{AId, EId, SvgNode};
-use super::{converter, style};
+use super::{converter, style, units};
 use crate::tree::ContextElement;
 use crate::{Group, IsValidLength, Node, NonZeroRect, Path, Size, Transform, Units, ViewBox};
 
@@ -316,14 +316,18 @@ fn symbol_size(use_node: SvgNode, symbol: SvgNode, state: &converter::State) -> 
     (side(AId::Width), side(AId::Height))
 }
 
-/// The length `aid` of `node`, when it has a valid one.
+/// The width or height `aid` of `node`, when it has a valid one. A negative one is read as `auto`.
 fn own_length(node: SvgNode, aid: AId, state: &converter::State) -> Option<f32> {
     node.try_convert_length(aid, Units::UserSpaceOnUse, state)
+        .filter(|length| length.is_finite() && *length >= 0.0)
 }
 
-/// The length `aid` of `node`, or all of the viewport.
+/// The width or height `aid` of `node`, or all of the viewport.
 fn length_or_full(node: SvgNode, aid: AId, state: &converter::State) -> f32 {
-    node.convert_user_length(aid, state, Length::new(100.0, LengthUnit::Percent))
+    own_length(node, aid, state).unwrap_or_else(|| {
+        let full = Length::new(100.0, LengthUnit::Percent);
+        units::convert_user_length(full, node, aid, state)
+    })
 }
 
 /// What the `viewBox` of the `symbol` or `svg` element `node` does to its content in a viewport of `w`

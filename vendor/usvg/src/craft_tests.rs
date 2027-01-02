@@ -740,6 +740,19 @@ fn a_symbol_makes_the_viewport_of_its_content() {
             [0.0, 0.0, 10.0, 10.0],
             Some([0.0, 0.0, 20.0, 20.0]),
         ),
+        // A negative side and one too large for a number are none, so the next size counts.
+        (
+            sized,
+            r#"width="-40" height="-5%""#,
+            [0.0, 0.0, 10.0, 10.0],
+            Some([0.0, 0.0, 20.0, 20.0]),
+        ),
+        (
+            r#"viewBox="0 0 10 10" width="-10" height="1e39""#,
+            "",
+            [0.0, 0.0, 50.0, 50.0],
+            Some([0.0, 0.0, 100.0, 100.0]),
+        ),
         // The `viewBox` is in the middle of the wider viewport.
         (
             sized,
@@ -826,11 +839,32 @@ fn a_nested_svg_has_its_own_size() {
             of(100.0, 100.0),
             vec![],
         ),
-        // `auto` leaves the size to the `svg`.
+        // `auto` and a negative size leave the size to the `svg`, and a negative one there is 100%.
         (
             format!(r##"{used}<use href="#o" width="auto"/>"##),
             of(10.0, 10.0),
             vec![of(10.0, 10.0), of(20.0, 20.0)],
+        ),
+        (
+            format!(r##"{used}<use href="#o" width="-5"/>"##),
+            of(10.0, 10.0),
+            vec![of(10.0, 10.0), of(20.0, 20.0)],
+        ),
+        (
+            format!(r#"<svg width="-5" height="20">{all}</svg>"#),
+            of(100.0, 20.0),
+            vec![of(100.0, 20.0)],
+        ),
+        // Either one alone is clipped at 100%.
+        (
+            format!(r#"<svg width="auto">{all}</svg>"#),
+            of(100.0, 100.0),
+            vec![of(100.0, 100.0)],
+        ),
+        (
+            format!(r#"<svg width="-5">{all}</svg>"#),
+            of(100.0, 100.0),
+            vec![of(100.0, 100.0)],
         ),
         (
             format!(

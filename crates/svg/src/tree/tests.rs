@@ -94,6 +94,10 @@ fn every_limit_refuses_the_file_past_it() {
     // Depth in the text: the root, four groups and the rectangle are six levels.
     assert!(try_parse(&text, &Limits { depth: 6, ..shallow() }).is_ok());
     assert_eq!(try_parse(&text, &Limits { depth: 5, ..shallow() }).err(), Some(Error::TooDeep(5)));
+    // The depth is the reason also where more elements declare a namespace than the next check follows.
+    let declaring = svg(&format!("{}{}", "<g xmlns='x'>".repeat(70_000), "</g>".repeat(70_000)));
+    assert!(guard::too_wide(&declaring, usize::MAX, usize::MAX));
+    assert_eq!(try_parse(&declaring, &shallow()).err(), Some(Error::TooDeep(24)));
     // Depth by reference: no element is nested, each <use> holds the next.
     let chain: String = (0..20).map(|i| format!("<g id='g{i}'><use xlink:href='#g{}'/></g>", i + 1)).collect();
     let uses = svg(&format!("<defs>{chain}<rect id='g20' width='1' height='1'/></defs><use xlink:href='#g0'/>"));

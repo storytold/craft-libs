@@ -431,6 +431,8 @@ pub const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SVG_NODES: usize = 100_000;
 pub const MAX_SVG_DEPTH: usize = 128;
 const MAX_SVG_INSTANCES: usize = 10_000;
+/// Longest `width` or `height` of a `<symbol>` that is read. Each `<use>` element reads it again.
+const MAX_SYMBOL_SIZE_BYTES: usize = 64;
 
 #[derive(Clone)]
 struct ImportState<K> {
@@ -488,15 +490,17 @@ pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 ///
 /// What cannot be represented is skipped with a line in [`Imported::warnings`]: `<text>` (no
 /// fonts here), masks and filters (the art comes unmasked and unfiltered), ignored CSS at-rules
-/// and selectors, and clip paths that cannot be applied. A caller that must lose nothing
-/// refuses an import with warnings.
+/// and selectors, clip paths that cannot be applied, and a size of a `<symbol>` that is not read,
+/// such as `50%`. A caller that must lose nothing refuses an import with warnings.
 ///
 /// Physical root dimensions accept unitless SVG px, `px`, `mm`, `cm`, `in`, `pt` and `pc`; a
 /// `viewBox` maps its user coordinates onto that physical viewport, following
 /// `preserveAspectRatio`. Without physical dimensions, `viewBox` units are read as millimetres,
 /// and so is a fragment without an SVG root. Local `<use>` references instantiate supported
 /// shapes, groups and `<symbol>` templates with viewBox sizing; external references and
-/// percentage lengths are not expanded.
+/// percentage lengths are not expanded. A `<symbol>` is shown in the size of the `<use>` element,
+/// or else in its own. Where neither has one, or the symbol's own is not read, it has the size of
+/// its `viewBox`, also where SVG fills the drawing with it.
 ///
 /// `name` (a file name, say) prefixes every error message.
 pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
@@ -910,6 +914,11 @@ fn import_symbol<'a, 'input, K: Kind>(
     }
     state.inherited_style = inheritable(&style);
 
+    let side = |attribute: &str| symbol_side(symbol, use_node, attribute, context.user_units_mm, context.path_name);
+    let (width, height) = (side("width"), side("height"));
+    if [&width, &height].into_iter().any(|side| matches!(side, Ok(Side::Length(length)) if *length == 0.0)) {
+        return Ok(());
+    }
     if let Some(raw_view_box) = symbol.attribute("viewBox") {
         let values = parse_number_list(raw_view_box)
             .filter(|values| values.len() == 4)
@@ -921,18 +930,15 @@ fn import_symbol<'a, 'input, K: Kind>(
         if vb_w <= 0.0 || vb_h <= 0.0 {
             return Err(svg_error(context.path_name, "<symbol> viewBox dimensions must be positive"));
         }
-        // The symbol's own size counts where the <use> has none, and the viewBox where neither has one.
-        let side = |attribute: &str, view_box: f64| -> Result<f64, Error> {
-            if let Some(length) = use_viewport_length(use_node, attribute, context.user_units_mm, context.path_name)? {
-                return Ok(length);
+        let mut length = |side: Side, attribute: &str, view_box: f64| match side {
+            Side::Length(length) => length,
+            Side::None => view_box,
+            Side::Unread => {
+                context.warn(format!("{}: its {attribute} is not a length that can be read here; that of its viewBox is used", label(symbol)));
+                view_box
             }
-            let own = plain_attribute(symbol, attribute).and_then(|raw| parse_length_user_units(raw, context.user_units_mm));
-            Ok(own.filter(|length| (0.0..=1.0e9).contains(length)).unwrap_or(view_box))
         };
-        let (width, height) = (side("width", vb_w)?, side("height", vb_h)?);
-        if width == 0.0 || height == 0.0 {
-            return Ok(());
-        }
+        let (width, height) = (length(width?, "width", vb_w), length(height?, "height", vb_h));
         let preserve = symbol.attribute("preserveAspectRatio").unwrap_or("xMidYMid meet");
         let viewport = preserve_viewbox_transform(min_x, min_y, vb_w, vb_h, width, height, preserve)
             .map_err(|message| svg_error(context.path_name, &format!("<symbol>: {message}")))?;
@@ -949,6 +955,44 @@ fn import_symbol<'a, 'input, K: Kind>(
     let result = import_children(symbol, state, depth, context);
     context.reference_stack.pop();
     result
+}
+
+/// A side of the viewport that a `<symbol>` has where a `<use>` element shows it.
+enum Side {
+    /// In user units.
+    Length(f64),
+    /// Neither element has one that SVG allows, or it is all of the viewport around the `<use>` element.
+    None,
+    /// The symbol has one that is not read here, such as `50%`.
+    Unread,
+}
+
+/// The side `attribute` of `symbol` where `use_node` shows it: that of the `<use>` element, or else its own.
+fn symbol_side(
+    symbol: roxmltree::Node<'_, '_>,
+    use_node: roxmltree::Node<'_, '_>,
+    attribute: &str,
+    user_units_mm: bool,
+    path_name: &str,
+) -> Result<Side, Error> {
+    if let Some(length) = use_viewport_length(use_node, attribute, user_units_mm, path_name)? {
+        return Ok(Side::Length(length));
+    }
+    let Some(own) = plain_attribute(symbol, attribute) else {
+        return Ok(Side::None);
+    };
+    if own.len() > MAX_SYMBOL_SIZE_BYTES {
+        return Ok(Side::Unread);
+    }
+    let own = own.trim();
+    // A size of 0 is 0 in every unit, and a negative one is negative.
+    let in_any_unit = || ["%", "em", "ex"].into_iter().find_map(|unit| own.strip_suffix(unit)?.parse::<f64>().ok()).filter(|number| *number <= 0.0);
+    Ok(match parse_length_user_units(own, user_units_mm).or_else(in_any_unit) {
+        Some(length) if length < 0.0 => Side::None,
+        Some(length) if length <= 1.0e9 => Side::Length(length),
+        None if matches!(own, "auto" | "100%") => Side::None,
+        _ => Side::Unread,
+    })
 }
 
 /// The attribute `name` of `node` that has no prefix. `Node::attribute` also finds one with a prefix.
@@ -2521,16 +2565,24 @@ mod tests {
     #[test]
     fn a_symbol_has_its_own_size_where_the_use_element_has_none() {
         let own = r#"width="20" height="20""#;
-        for (symbol, by, side) in [
-            (own, "", 20.0),
-            (own, r#"width="40" height="40""#, 40.0),
-            ("", "", 10.0),
-            // A percentage is not read here, so the viewBox is the size.
-            (r#"width="100%" height="100%""#, "", 10.0),
+        let long = format!(r#"width="{}20" height="20""#, " ".repeat(MAX_SYMBOL_SIZE_BYTES));
+        for (symbol, by, side, warnings) in [
+            (own, "", 20.0, 0),
+            (own, r#"width="40" height="40""#, 40.0, 0),
+            ("", "", 10.0, 0),
+            // All of the viewport is what a symbol without a size has too.
+            (r#"width="100%" height=" auto ""#, "", 10.0, 0),
             // A size that SVG does not allow counts as none.
-            (r#"width="-1" height="2e9""#, "", 10.0),
+            (r#"width="-1" height="-5mm""#, "", 10.0, 0),
+            (r#"width="-50%" height="-2em""#, "", 10.0, 0),
+            // Sizes that are not read here: the viewBox is the size, with a warning for each.
+            (r#"width="50%" height="2em""#, "", 10.0, 2),
+            (r#"width="2e9" height="100%""#, "", 10.0, 1),
+            (long.as_str(), "", 10.0, 1),
+            // They do not count where the use element has a size.
+            (r#"width="50%" height="2em""#, r#"width="40" height="40""#, 40.0, 0),
             // An attribute of another namespace is no size.
-            (r#"m:width="30" m:height="30" width="20" height="20""#, r#"m:width="40" m:height="40""#, 20.0),
+            (r#"m:width="30" m:height="30" width="20" height="20""#, r#"m:width="40" m:height="40""#, 20.0, 0),
         ] {
             let got = read(&format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:m="urn:m" viewBox="0 0 100 100">
@@ -2541,6 +2593,33 @@ mod tests {
             assert_eq!(got.shapes.len(), 1);
             let shape = bounds(&got, 0);
             assert!(near(shape.width(), side) && near(shape.height(), side), "{symbol}, {by}: {shape:?}");
+            assert_eq!(got.warnings.len(), warnings, "{symbol}, {by}: {:?}", got.warnings);
+        }
+    }
+
+    #[test]
+    fn a_symbol_with_a_side_of_0_has_no_shapes() {
+        for (symbol, by, shapes) in [
+            (r#"viewBox="0 0 10 10" width="0""#, "", 0),
+            (r#"width="0""#, "", 0),
+            (r#"height="0""#, r#"width="5""#, 0),
+            ("", r#"height="0""#, 0),
+            // 0 is 0 in every unit.
+            (r#"viewBox="0 0 10 10" width="0%""#, "", 0),
+            (r#"height="0em""#, "", 0),
+            // The size of the use element counts first.
+            (r#"width="0""#, r#"width="5""#, 1),
+            // Without a viewBox nothing is scaled, so a size that is not read changes nothing.
+            (r#"height="50%""#, r#"width="50%""#, 1),
+        ] {
+            let got = read(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+              <symbol id="s" {symbol}><rect width="10" height="10"/></symbol>
+              <use href="#s" {by}/>
+            </svg>"##
+            ));
+            assert_eq!(got.shapes.len(), shapes, "{symbol}, {by}");
+            assert!(got.warnings.is_empty(), "{symbol}, {by}: {:?}", got.warnings);
         }
     }
 

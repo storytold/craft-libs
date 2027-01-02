@@ -499,8 +499,9 @@ pub const MAX_ATTRIBUTE_WORK: usize = 1 << 28;
 /// entities can hold elements, and the elements in an entity's value count again at each
 /// reference to it, with as many namespaces around them as there can be. Also true when an
 /// entity's name is longer than 256 bytes, as its value isn't read, when the file refers to
-/// an entity whose value has a start tag without its end tag or the reverse, and when entities with
-/// elements refer to one another more than 16 deep.
+/// an entity whose value has a start tag without its end tag or the reverse, when entities with
+/// elements refer to one another more than 16 deep, and when more than 65,536 elements that declare a
+/// namespace are in one another.
 pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
     document_attribute_work(svg, most, most_work).is_none()
 }
@@ -527,7 +528,8 @@ pub(crate) fn document_attribute_work(svg: &str, most: usize, most_work: usize) 
     let mut leading: Vec<(&str, usize)> =
         entities.iter().map(|(name, values)| (*name, declared_in(values))).filter(|(_, declared)| *declared > 0).collect();
     if !leading.is_empty() {
-        let referenced: HashSet<&str> = references(svg).collect();
+        let wanted: HashSet<&str> = leading.iter().map(|(name, _)| *name).collect();
+        let referenced: HashSet<&str> = references(svg).filter(|name| wanted.contains(name)).collect();
         leading.retain(|(name, _)| referenced.contains(name));
     }
     let around = leading.iter().fold(names, |sum, (_, declared)| sum.saturating_add(*declared));
@@ -638,6 +640,10 @@ impl Element {
 /// element with more, as they keep no more than 65,536 namespaces and no name twice.
 const MAX_DECLARED: usize = 1 << 16;
 
+/// The most elements that declare a namespace [`each_element`] follows into one another, so that what
+/// it keeps of them stays small in a document of millions. Real files nest a few dozen elements.
+const MAX_DECLARING: usize = 1 << 16;
+
 /// The names that have a namespace at one place of an XML text.
 #[derive(Default)]
 struct Scope<'d> {
@@ -650,16 +656,21 @@ struct Scope<'d> {
 }
 
 impl<'d> Scope<'d> {
-    /// Goes into an element that declares the names `own`.
-    fn open(&mut self, own: Vec<&'d [u8]>) {
+    /// Goes into an element that declares the names `own`. False when that is one more than
+    /// [`MAX_DECLARING`].
+    fn open(&mut self, own: Vec<&'d [u8]>) -> bool {
         self.depth += 1;
         if own.is_empty() {
-            return;
+            return true;
+        }
+        if self.declaring.len() >= MAX_DECLARING {
+            return false;
         }
         for name in &own {
             *self.names.entry(*name).or_default() += 1;
         }
         self.declaring.push((self.depth, own));
+        true
     }
 
     /// Goes out of the innermost element. False when none is open.
@@ -691,9 +702,11 @@ fn attribute_name(text: &[u8]) -> &[u8] {
 }
 
 /// Gives `stop` each element in the XML text `data`, and ends at the first it is true of. A
-/// document type is one element, with half its quotes as attributes. None when `stop` ended it,
-/// and else whether each start tag has an end tag and the reverse; a start tag that the text
-/// doesn't close counts as neither.
+/// document type is one element, with half its quotes as attributes. None when `stop` ended it or
+/// more than [`MAX_DECLARING`] elements that declare a namespace are in one another, and else whether
+/// each start tag has an end tag and the reverse. A start tag that the text doesn't close counts as
+/// neither. An end tag that it doesn't close counts only where it ends an element, as it is text in
+/// the value of an attribute.
 fn each_element<'d>(data: &'d [u8], mut stop: impl FnMut(&Element) -> bool) -> Option<bool> {
     let (mut scope, mut paired) = (Scope::<'d>::default(), true);
     let mut i = 0usize;
@@ -718,12 +731,14 @@ fn each_element<'d>(data: &'d [u8], mut stop: impl FnMut(&Element) -> bool) -> O
             i = past(data, i + 2, b"?>");
         } else if rest.starts_with(b"<!") {
             i = past(data, i + 2, b">");
-        } else if rest.starts_with(b"</") {
-            paired &= scope.close();
-            i = past(data, i + 2, b">");
-        } else if !starts_name(rest.strip_prefix(b"<")) {
+        } else if !starts_name(rest.strip_prefix(b"</").or_else(|| rest.strip_prefix(b"<"))) {
             // Every tag has a name, so this is a `<` in text, which an entity's value may hold.
             i += 1;
+        } else if rest.starts_with(b"</") {
+            let end = rest.iter().position(|c| *c == b'>');
+            let ended = scope.close();
+            paired &= ended || end.is_none();
+            i = end.map_or(data.len(), |n| i + n + 1);
         } else {
             // A start tag: to its `>` outside quotes.
             let (mut quote, mut j, mut attributes) = (None, i + 1, 0usize);
@@ -755,8 +770,8 @@ fn each_element<'d>(data: &'d [u8], mut stop: impl FnMut(&Element) -> bool) -> O
                 j += 1;
             }
             let (closed, declares, around) = (j < data.len(), !own.is_empty(), scope.names.len());
-            if closed {
-                scope.open(own);
+            if closed && !scope.open(own) {
+                return None;
             }
             if stop(&Element { attributes, closed, declares, around, names: scope.names.len(), lookups }) {
                 return None;
@@ -1085,6 +1100,22 @@ mod tests {
         let names: String = (0..4000).map(|i| format!(" xmlns:n{i}=\"{i}\"")).collect();
         let text = declaring(&format!("<!ENTITY e '<g/>'><!ENTITY f '<g{names}/>'>"), &"&e;".repeat(100_000));
         assert!(!too_wide(&text, usize::MAX, MAX_ATTRIBUTE_WORK));
+    }
+
+    #[test]
+    fn elements_that_declare_a_namespace_are_followed_only_so_far_into_one_another() {
+        let file = |start: &str, count: usize| format!("{}{}", start.repeat(count), "</g>".repeat(count));
+        for (start, count, refused) in [
+            ("<g xmlns='x'>", MAX_DECLARING, false),
+            ("<g xmlns='x'>", MAX_DECLARING + 1, true),
+            // Nothing is kept of an element that declares none.
+            ("<g>", MAX_DECLARING + 1, false),
+        ] {
+            assert_eq!(too_wide(&file(start, count), usize::MAX, usize::MAX), refused, "{count} times {start}");
+        }
+        // Side by side they are never in one another.
+        let many = format!("<svg>{}</svg>", "<g xmlns='x'/>".repeat(MAX_DECLARING + 1));
+        assert!(!too_wide(&many, usize::MAX, usize::MAX));
     }
 
     #[test]
@@ -1477,8 +1508,11 @@ mod tests {
     fn a_less_than_sign_that_starts_no_name_is_no_tag_of_an_entity_value() {
         let file = |value: &str| format!("<!DOCTYPE svg [<!ENTITY a \"{value}\">]><svg id=\"&a;\"/>");
         for value in ["<->", "1 < 2 > 0", "<", "1 </ 2>", "</g"] {
-            assert!(reads(&file(value)) && !too_deep(&file(value)), "{value}");
+            assert!(reads(&file(value)) && !too_deep(&file(value)) && !wide(&file(value)), "{value}");
         }
+        // The last tag has no `>`, and no element is left open without it.
+        assert!(reads(&file("<g></g")) && !wide(&file("<g></g")));
+        assert!(wide(&file("1 </ 2></g>")), "the tags after one are counted");
         assert!(too_deep(&file(&format!("< {}", entity_groups()))), "the tags after one are counted");
         assert!(too_deep(&file("<é>")), "a name may start past ASCII");
     }
