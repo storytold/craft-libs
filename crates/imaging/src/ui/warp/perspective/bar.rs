@@ -19,6 +19,7 @@ craft_ui::words! {
         mode: "perspectiveBar.mode" = "Mode";
         planes: count "perspectiveBar.planes" = "{n} plane" | "{n} planes";
         remove_planes: "perspectiveBar.removePlanes" = "Remove Planes";
+        remove_warp: "perspectiveBar.removeWarp" = "Remove Warp";
         straighten: "perspectiveBar.straighten" = "Straighten";
         straighten_tip: "perspectiveBar.straightenTip" = "Automatically straighten near-vertical line segments";
         level: "perspectiveBar.level" = "Level";
@@ -31,7 +32,7 @@ craft_ui::words! {
 }
 
 /// Perspective Warp's options bar, in Tab order: the Layout and Warp tabs (Warp disabled with no plane); in Layout the
-/// plane count ("2 planes") and Remove Planes; in Warp Straighten, Level and Both with their tooltips; then cancel and
+/// plane count ("2 planes") and Remove Planes; in Warp Straighten, Level, Both and Remove Warp; then cancel and
 /// commit at the reading end. The bar never changes the session: it reports edits for [`PerspectiveSession::apply`].
 #[derive(craft_ui::contract::Pattern)]
 pub struct PerspectiveBar<'a> {
@@ -49,6 +50,10 @@ pub struct PerspectiveBarOutput {
     /// Cancel pressed.
     pub discard: bool,
 }
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "remove_warp_tests.rs"]
+pub(crate) mod remove_warp_tests;
 
 impl<'a> PerspectiveBar<'a> {
     /// The bar of `session`.
@@ -87,6 +92,11 @@ fn body(ui: &mut Ui, session: &PerspectiveSession, words: &PerspectiveBarWords, 
                 if clicked(&Button::new(label.clone()).tooltip(tip.clone()).show(ui)) {
                     edits.push(PerspectiveEdit::Straighten(how));
                 }
+            }
+            let changed = session.planes().iter().any(|plane| plane.source != plane.target);
+            if clicked(&Button::new(words.remove_warp.clone()).enabled(changed).show(ui)) {
+                let reset = session.planes().iter().map(|plane| super::Plane::identity(plane.source)).collect();
+                edits.push(PerspectiveEdit::replace(session.planes(), reset, words.remove_warp.as_str()));
             }
         }
         PlaneMode::Layout => {
