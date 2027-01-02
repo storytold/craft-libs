@@ -15,6 +15,10 @@ use egui::{Color32, ColorImage, Mesh, Response, Shape, TextureOptions, Vec2, pos
 
 use crate::scopes::{ChannelMask, ClippingMask};
 
+#[cfg(test)]
+#[path = "shadow_warning_tests.rs"]
+pub(crate) mod shadow_warning_tests;
+
 /// The share of a warning button's side that its triangle is inset from each edge.
 const INSET_SHARE: f32 = 1.0 / 6.0;
 
@@ -34,7 +38,7 @@ pub struct ClippingFrame {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ClippingWarnings {
-    /// The shadow warning (U): shadow-clipped pixels in `data.blue`.
+    /// The shadow warning (U): pixels clipped at zero in all three channels in `data.blue`.
     pub shadows: bool,
     /// The highlight warning (O): highlight-clipped pixels in `data.red`.
     pub highlights: bool,
@@ -60,7 +64,7 @@ pub enum ClippingMode {
     #[default]
     None,
     /// The warnings that are on: highlight-clipped pixels in `data.red` (they win), else
-    /// shadow-clipped ones in `data.blue`, else transparent.
+    /// pixels clipped in all three shadow channels in `data.blue`, else transparent.
     Warnings(ClippingWarnings),
     /// Shadow diagnostics: each pixel in the data colour of the channels *not* clipped at 0
     /// (`RGB ^ shadows`).
@@ -259,7 +263,7 @@ impl<'a> ClippingOverlay<'a> {
                     ClippingMode::Warnings(warnings) => {
                         if warnings.highlights && !clipped.highlights.is_empty() {
                             inks.color(ChannelMask::R)
-                        } else if warnings.shadows && !clipped.shadows.is_empty() {
+                        } else if warnings.shadows && clipped.shadows == ChannelMask::RGB {
                             inks.color(ChannelMask::B)
                         } else {
                             Color32::TRANSPARENT
