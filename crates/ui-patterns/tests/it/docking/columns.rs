@@ -83,6 +83,7 @@ fn a_group_stays_within_its_most_height_while_another_can_take_the_room() {
     let mut minimized = capped(100.0);
     minimized.minimized = true;
     let roomy = DockHeights::new(250.0).compact(100.0);
+    let fitting = DockHeights::new(140.0).compact(100.0);
     let cases: [(&str, Vec<GroupSize>, f32, Vec<f32>); 19] = [
         ("alone", vec![capped(100.0)], ROOM, vec![ROOM]),
         ("a default height that is not a number", vec![asks(DockHeights::new(f32::NAN), open(MIN)), open(MIN)], ROOM, vec![MIN, ROOM - MIN]),
@@ -114,7 +115,13 @@ fn a_group_stays_within_its_most_height_while_another_can_take_the_room() {
         ),
         ("a saved height over the most height", vec![saved(300.0, capped(100.0)), open(MIN)], ROOM, vec![100.0, 300.0]),
         ("a default height over the most height", vec![asks(roomy, capped(150.0)), open(MIN)], ROOM, vec![150.0, 250.0]),
-        ("a fill height over the most height", vec![asks(roomy, open(MIN)), asks(roomy.fill(200.0), capped(120.0))], ROOM, vec![280.0, 120.0]),
+        // The last group asks for its most height, not for its fill height, so the others keep their default heights.
+        (
+            "a fill height over the most height",
+            vec![asks(fitting, open(MIN)), asks(fitting, open(MIN)), asks(roomy.fill(200.0), capped(120.0))],
+            ROOM,
+            vec![140.0, 140.0, 120.0],
+        ),
         ("a most height under the minimum", vec![capped(10.0), open(MIN)], ROOM, vec![MIN, ROOM - MIN]),
         ("a most height that is not a number", vec![capped(f32::NAN), open(MIN)], ROOM, vec![200.0, 200.0]),
         ("under a minimized group", vec![minimized, capped(100.0), open(MIN)], ROOM, vec![STRIP, 100.0, 280.0]),
@@ -1680,12 +1687,17 @@ fn expanded_column_ids_survive_the_scrolling_boundary() {
     }
 }
 
+/// The first panel of [`FloorSpecs`] with a most height.
+const CAPPED: u32 = 20;
+
 #[derive(PlainData)]
 struct FloorSpecs;
 
 impl PanelSpecs<u32> for FloorSpecs {
     fn spec(&self, panel: &u32) -> PanelSpec {
-        let spec = PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 80.0)));
+        let (least, most) = (Vec2::new(0.0, 80.0), Vec2::new(SizeLimits::BOUND, 120.0));
+        let limits = if *panel >= CAPPED { SizeLimits::new(least, most) } else { SizeLimits::at_least(least) };
+        let spec = PanelSpec::new(format!("Panel {panel}")).limits(limits);
         if *panel == 11 { spec.heights(DockHeights::new(380.0).compact(380.0)) } else { spec }
     }
 }
@@ -1722,11 +1734,17 @@ impl DockPanels<u32> for FloorViews {
 
 /// A workspace with a dock column of three open groups with the saved heights `saved`.
 fn floor_workspace(saved: [Option<f32>; 3]) -> Arc<Workspace<u32>> {
-    let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
-    for (group, saved) in groups.iter_mut().zip(saved) {
+    column_workspace((10..13).zip(saved))
+}
+
+/// A workspace with a dock column of open groups, each of one panel and with the height saved for it.
+fn column_workspace(groups: impl IntoIterator<Item = (u32, Option<f32>)>) -> Arc<Workspace<u32>> {
+    let group = |(panel, saved)| {
+        let mut group = Group::new(vec![panel], 0);
         group.height = saved;
-    }
-    let dock = Node::dock(DockEdge::End, vec![Column::new(groups)]);
+        group
+    };
+    let dock = Node::dock(DockEdge::End, vec![Column::new(groups.into_iter().map(group).collect())]);
     let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), dock);
     Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
 }
@@ -1742,7 +1760,13 @@ type HostedWorkspace = Rc<RefCell<Option<Arc<Workspace<u32>>>>>;
 
 /// [`floor_area`], with the workspace the host draws.
 fn hosted_floor_area(saved: [Option<f32>; 3]) -> (Fixture, ShownViews, HostedWorkspace) {
-    let hosted = Rc::new(RefCell::new(Some(floor_workspace(saved))));
+    hosted_column_area(floor_workspace(saved))
+}
+
+/// The area of `workspace`, whose resizes the host applies each pass, the views it showed last and the workspace the host
+/// draws.
+fn hosted_column_area(workspace: Arc<Workspace<u32>>) -> (Fixture, ShownViews, HostedWorkspace) {
+    let hosted = Rc::new(RefCell::new(Some(workspace)));
     let host = Rc::clone(&hosted);
     let shown = ShownViews::default();
     let mut panels = FloorViews { shown: Rc::clone(&shown), apart: false };
@@ -2151,6 +2175,83 @@ fn a_drag_along_a_divider_in_a_column_that_fits_saves_no_height() {
     fixture.room(Vec2::new(900.0, 1200.0)).idle(2);
     fixture.release_at(grip + along).settle();
     assert_eq!([0, 1].map(|group| saved_height(&hosted, group)), [None, Some(300.0)], "no group was resized");
+}
+
+/// A column with a group at its most height at each end, and between them the groups of panels 10 and 11 with a saved
+/// height of 150 each. In a tall window the group of panel 10 takes the room that the others leave.
+fn grown_group_area() -> (Fixture, ShownViews, HostedWorkspace) {
+    let (mut fixture, shown, hosted) =
+        hosted_column_area(column_workspace([(CAPPED, None), (10, Some(150.0)), (11, Some(150.0)), (CAPPED + 1, None)]));
+    fixture.room(Vec2::new(900.0, 1000.0)).settle();
+    let grown = shown_heights(&shown)[1];
+    assert!(grown > 160.0, "the group of panel 10 is taller than its saved height: {grown}");
+    (fixture, shown, hosted)
+}
+
+/// The height of each group's view in the last pass, from the top.
+fn shown_heights(shown: &ShownViews) -> Vec<f32> {
+    shown.borrow().iter().map(|(_, rect, _)| rect.height()).collect()
+}
+
+/// A divider moves only the groups beside it where another group is taller than its saved height, because the last group
+/// is at its most height: that group does not give the room back pass by pass during the drag, nor at its end, so the
+/// divider stays where the pointer or the key put it.
+#[trial]
+fn a_divider_moves_no_group_that_is_taller_than_its_saved_height() {
+    for keyed in [false, true] {
+        let (mut fixture, shown, hosted) = grown_group_area();
+        let (before, grip, down) = (shown_heights(&shown), last_grip(&shown), Vec2::new(0.0, 30.0));
+        if keyed {
+            focus_last_divider(&mut fixture, &shown);
+            fixture.key(egui::Key::PageDown, Modifiers::NONE);
+        } else {
+            fixture.drag_hold_at(grip, down).idle(4);
+            assert!((last_grip(&shown).y - grip.y - down.y).abs() < 1.0, "the divider is at the pointer: {:?}", shown_heights(&shown));
+            assert_eq!(saved_height(&hosted, 1), Some(150.0), "the drag has not ended");
+            fixture.release_at(grip + down);
+        }
+        fixture.settle();
+        let after = shown_heights(&shown);
+        let moved = after[2] - before[2];
+        assert!(moved > 1.0 && (keyed || (moved - down.y).abs() < 1.0), "keyed {keyed}: the group above grows: {before:?} to {after:?}");
+        assert!((after[3] - before[3] + moved).abs() < 1.0, "keyed {keyed}: the last group gives the height: {before:?} to {after:?}");
+        for group in [0, 1] {
+            assert!((after[group] - before[group]).abs() < 1.0, "keyed {keyed}: group {group} stays: {before:?} to {after:?}");
+        }
+    }
+}
+
+/// A drag there that goes back to where it began before the release leaves the height saved for the taller group.
+#[trial]
+fn a_drag_and_back_leaves_the_saved_height_of_a_taller_group() {
+    let (mut fixture, shown, hosted) = grown_group_area();
+    let (before, grip) = (shown_heights(&shown), last_grip(&shown));
+    fixture.drag_hold_at(grip, Vec2::new(0.0, 30.0)).idle(2);
+    fixture.frame(vec![pointer::moved(grip)]).frame(Vec::new());
+    fixture.release_at(grip).settle();
+    assert_eq!([0, 1].map(|group| saved_height(&hosted, group)), [None, Some(150.0)], "the release saves neither");
+    let after = shown_heights(&shown);
+    assert!(after.iter().zip(&before).all(|(after, before)| (after - before).abs() < 1.0), "the groups are as before: {before:?} to {after:?}");
+}
+
+/// In a scrolling column a drag makes the last group taller than its most height only by what the end of the scroll takes
+/// back, so the release leaves the divider where the drag showed it.
+#[trial]
+fn a_scrolled_columns_divider_stops_where_the_release_leaves_it() {
+    let room = Vec2::new(900.0, 450.0);
+    let (mut fixture, shown, _) = hosted_column_area(column_workspace([(11, Some(400.0)), (CAPPED, None)]));
+    fixture.room(room).settle();
+    let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+    assert!(!fits(), "the column scrolls: {:?}", shown.borrow());
+    let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -250.0));
+    fixture.drag_hold_at(grip, up).idle(4);
+    let held = last_grip(&shown).y;
+    assert!(held < grip.y - 1.0 && held > grip.y + up.y + 1.0, "the divider stops on the way to the pointer: {held} from {}", grip.y);
+    fixture.release_at(grip + up).settle();
+    assert!(fits(), "the column no longer scrolls: {:?}", shown.borrow());
+    assert!((last_grip(&shown).y - held).abs() < 1.0, "the release moves the divider from {held}: {:?}", shown.borrow());
+    let foot = shown.borrow().last().map(|(_, rect, _)| rect.bottom());
+    assert!(foot.is_some_and(|foot| (foot - room.y).abs() < 1.0), "the last group fills the column: {foot:?}");
 }
 
 /// The last move of a quick drag can come in the frame of its release: the divider goes to where the button went up, in

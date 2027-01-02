@@ -172,10 +172,11 @@ pub struct DockColumnOutput<P> {
     /// the column back the sizes the drag began with. `None` when the host ended the press, which keeps the sizes.
     pub canceled: Option<CancelReason>,
     /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
-    /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
-    /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
-    /// from the pointer. When the groups fit without a scroll after the drag or the key, the host saves the heights that
-    /// would change, so neither the end of the scroll nor a new share of the room moves the divider.
+    /// shown height of each open group but the last that was never resized or is taller than the height saved for it,
+    /// named by the group's first panel. A host that scrolls the column makes it no shorter until the drag ends, so the
+    /// scroll does not move the divider away from the pointer. When the groups fit without a scroll after the drag or the
+    /// key, the host saves the heights that would change, so neither the end of the scroll nor a new share of the room
+    /// moves the divider.
     pub dividing: Option<Vec<(P, f32)>>,
 }
 
@@ -281,10 +282,11 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// last one may move down past that minimum and make the groups longer than the body.
     #[prop]
     saved_height_floors: bool,
-    /// The height of the view a column with [`saved_height_floors`](DockColumn::saved_height_floors) scrolls in. A
-    /// divider then moves up only as far as the groups fill that view with the last one at its most height, which is
-    /// where it stays at the release. Without it the last group takes any height during a drag.
-    #[prop]
+    /// The height of the view a column with [`saved_height_floors`](DockColumn::saved_height_floors) scrolls in. During a
+    /// drag the last group then grows past its most height by no more than the column is longer than the view, which is
+    /// the height the release can take back. Without it, or with one that is negative or not finite, the last group takes
+    /// any height during a drag.
+    #[prop(quantity = "points, the view's height")]
     view_height: Option<f32>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
@@ -525,8 +527,10 @@ pub fn group_rects<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, rect: 
 
 /// How much taller the column in `rect` is than the view it scrolls in, from whether it scrolls
 /// ([`DockColumn::saved_height_floors`]) and the height of the view ([`DockColumn::view_height`]): `None` for a column
-/// that does not scroll, `f32::INFINITY` where the height of the view is not known.
+/// that does not scroll, `f32::INFINITY` where the height of the view is not known. A negative height and one that is not
+/// finite count as not known.
 fn scrolled_past((scrolls, view): (bool, Option<f32>), rect: Rect) -> Option<f32> {
+    let view = view.filter(|view| view.is_finite() && *view >= 0.0);
     scrolls.then(|| view.map_or(f32::INFINITY, |view| (rect.height() - view).max(0.0)))
 }
 
@@ -756,8 +760,12 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         self.dividing = dividing.get().then(|| {
             let above_last = plan.open.split_last().map_or(&[][..], |(_, above)| above);
-            let unsized_groups = above_last.iter().filter(|at| self.column.groups.get(**at).is_some_and(|group| group.height.is_none()));
-            unsized_groups.filter_map(|at| Some((self.anchor(*at)?.clone(), *plan.heights.get(*at)?))).collect()
+            let shown = above_last.iter().filter_map(|at| {
+                let (group, height) = (self.column.groups.get(*at)?, *plan.heights.get(*at)?);
+                let unsaved = group.height.is_none_or(|saved| saved < height);
+                unsaved.then(|| Some((self.anchor(*at)?.clone(), height))).flatten()
+            });
+            shown.collect()
         });
         // The groups whose height the drag or the keys changed, each named by its first panel. In a scrolling column the
         // last open group takes the room a drag frees until the release, which is no height the user gave it.

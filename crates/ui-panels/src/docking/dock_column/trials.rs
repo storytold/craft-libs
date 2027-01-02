@@ -25,6 +25,9 @@ const ROOM: Vec2 = Vec2::new(500.0, 400.0);
 /// The minimum panel size in the scrolling and drop-region trials.
 const PANEL_MINIMUM: Vec2 = Vec2::new(0.0, 80.0);
 
+/// The most height of the limited panel in the divider trial, without the tab strip.
+const PANEL_MOST_HEIGHT: f32 = 120.0;
+
 /// The column width in the scrolling height trials.
 const SCROLLING_COLUMN_WIDTH: f32 = 200.0;
 
@@ -346,12 +349,10 @@ fn a_scrolling_columns_divider_lengthens_the_column() {
 fn a_divider_stops_at_the_most_height_of_a_group() {
     use crate::contract::SizeLimits;
     use crate::docking::{ColumnBar, stacked_height};
-    /// The most height of panel 1, without the strip.
-    const MOST: f32 = 120.0;
     let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
     let spec = |panel: &u8| {
-        let limits =
-            if *panel == 1 { SizeLimits::new(PANEL_MINIMUM, Vec2::new(SizeLimits::BOUND, MOST)) } else { SizeLimits::at_least(PANEL_MINIMUM) };
+        let most = Vec2::new(SizeLimits::BOUND, PANEL_MOST_HEIGHT);
+        let limits = if *panel == 1 { SizeLimits::new(PANEL_MINIMUM, most) } else { SizeLimits::at_least(PANEL_MINIMUM) };
         PanelSpec::new("Panel").limits(limits)
     };
     // `view` is the height of the view a scrolling column shows in.
@@ -392,6 +393,26 @@ fn a_divider_stops_at_the_most_height_of_a_group() {
     let mut column = stacked([1, 2]);
     column.groups[0].height = Some(700.0);
     assert_eq!(stacked_height(&column, &spec, &sizes), 240.0, "the saved height counts as the most height");
+}
+
+/// The height of a view limits how far the last group of a scrolling column grows in a drag. One that is negative or not
+/// finite counts as not known and sets no limit.
+#[trial]
+fn a_view_height_that_is_no_height_counts_as_not_known() {
+    let column = Rect::from_min_size(Pos2::ZERO, ROOM);
+    let unknown = f32::INFINITY;
+    for (view, past) in [
+        (Some(ROOM.y - 50.0), 50.0),
+        (Some(0.0), ROOM.y),
+        (Some(ROOM.y + 50.0), 0.0),
+        (None, unknown),
+        (Some(-1.0), unknown),
+        (Some(f32::NAN), unknown),
+        (Some(f32::INFINITY), unknown),
+    ] {
+        assert_eq!(super::scrolled_past((true, view), column), Some(past), "view {view:?}");
+        assert_eq!(super::scrolled_past((false, view), column), None, "view {view:?}: a column that does not scroll");
+    }
 }
 
 /// A rounding error between a column's room and the height its groups need does not start a scroll; a shortfall that
