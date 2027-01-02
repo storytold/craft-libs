@@ -649,6 +649,10 @@ fn repeated_pointer_positions_preserve_the_keyboard_menu_row() {
             assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(lit.borrow()["Bravo"].1), "keyboard focus follows the row");
             fixture.frame(Vec::new());
             assert_eq!(active(), ["Bravo"], "idle input preserves the row");
+            fixture.frame(vec![pointer::moved(bravo)]);
+            fixture.frame(vec![pointer::moved(file.center())]);
+            assert_eq!(active(), ["Bravo"], "crossing the row already chosen by keyboard must not clear it on exit");
+            assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(lit.borrow()["Bravo"].1));
             fixture.frame(vec![pointer::gone(), pointer::moved(alpha)]);
             assert_eq!(active(), ["Alpha"], "entry at the old position takes over");
             fixture.frame(vec![pointer::moved(bravo)]);

@@ -727,6 +727,9 @@ fn the_menu_highlight_moves_to_the_next_row_in_the_frame_the_pointer_reaches_it(
     let shapes = fixture.frame_shapes_with(vec![pointer::moved(redo.center())]);
     assert_eq!(fills_in(&shapes, redo), [lit], "the row the pointer reached paints the full highlight at once");
     assert!(fills_in(&shapes, undo).is_empty(), "the row the pointer left paints no highlight at once: {:?}", fills_in(&shapes, undo));
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(opener.rect.center())]);
+    assert!(fills_in(&shapes, redo).is_empty(), "leaving the popup clears the pointer highlight");
+    assert!(fixture.by_label("Redo").is_some(), "the menu stays open");
 }
 
 /// The fill of an open menu's row under the pointer, with `highlight` set at the root or the default.

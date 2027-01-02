@@ -83,6 +83,8 @@ struct LevelState {
     submenu: bool,
     open_submenu: Option<OpenSubmenu>,
     active: Option<Id>,
+    /// Leaving a row clears a pointer highlight, but keeps the row chosen by keys or a field.
+    pointer_lead: bool,
     pointer: Option<Pos2>,
     previous_pointer: Option<Pos2>,
     /// The padding of the popup around the rows, as the menu that set the level has it.
@@ -250,6 +252,7 @@ impl MenuLevel {
                 state.open_submenu = None;
                 state.active = None;
                 state.width = None;
+                state.pointer_lead = false;
             }
         });
     }
@@ -464,23 +467,39 @@ impl MenuLevel {
         self.with(|state| {
             let changed = state.active != Some(id);
             state.active = Some(id);
+            state.pointer_lead = false;
             changed
         })
     }
 
     /// Clears the level's active row. Returns whether it had one.
     pub(super) fn clear_active(&self) -> bool {
-        self.with(|state| state.active.take().is_some())
+        self.with(|state| {
+            state.pointer_lead = false;
+            state.active.take().is_some()
+        })
     }
 
     /// Makes the enabled row `under` names, among the rows as the user last saw them, the active row: the row the
     /// pointer moved onto. Returns whether that changed it.
     pub(super) fn follow_pointer(&self, under: impl Fn(Id) -> bool) -> bool {
         self.with(|state| {
-            let Some(row) = state.shown.iter().find(|row| row.enabled && under(row.id)).map(|row| row.id) else { return false };
-            let changed = state.active != Some(row);
-            state.active = Some(row);
-            changed
+            let hovered = state.shown.iter().find(|row| under(row.id));
+            if hovered.is_some_and(|row| !row.enabled) {
+                return false;
+            }
+            let row = hovered.map(|row| row.id);
+            // Passing over the keyboard's current row does not hand selection to the pointer.
+            if state.active == row {
+                return false;
+            }
+            // Preserve the active path while crossing the gap into a submenu.
+            if row.is_none() && (!state.pointer_lead || state.open_submenu.is_some()) {
+                return false;
+            }
+            state.active = row;
+            state.pointer_lead = row.is_some();
+            true
         })
     }
 
@@ -512,6 +531,7 @@ impl MenuLevel {
                 _ => return false,
             };
             state.active = Some(rows[to]);
+            state.pointer_lead = false;
             true
         })
     }
