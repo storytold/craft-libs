@@ -192,7 +192,8 @@ pub enum DocxError {
     /// A part is not well-formed XML.
     #[error("malformed XML: {0}")]
     Xml(String),
-    /// The input exceeds a safety limit (size, nesting, element count).
+    /// The input exceeds a safety limit (size, nesting, element count), or a save would write a file
+    /// that does.
     #[error("limit exceeded: {0}")]
     Limit(String),
     /// The package is readable but isn't a WordprocessingML document.

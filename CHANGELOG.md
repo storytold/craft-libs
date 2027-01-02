@@ -1262,6 +1262,16 @@ Each is off, or as before, unless the app sets it.
   app that highlights a closed group for something selected inside it leaves the group where it is. `List::drags_with` asks
   the same of any list.
 
+### craft-docx: a save never gives a file that is too large to open again
+
+- A very large document could be saved without an error as a file that `read` then refused, or read without its notes or
+  another part. Each save (`write`, `write_as`, `write_flat`, `write_wordml2003` and the variants with options) now
+  checks the file against the limits of the reader.
+- Where only the splitting of runs of mixed direction takes the file over a limit, the runs are written unsplit: the text
+  is all there, but Word may order a line of mixed Hebrew and Latin text differently. A document that is still over a
+  limit is `DocxError::Limit`.
+- A Word XML file of a document with an unusually large custom XML part opens again.
+
 ### craft-ui-contract: a slow click renames nothing once the user went on elsewhere
 
 - In every list and grid that renames on a slow second click, `TileGrid` included, a press or key focus that goes

@@ -45,6 +45,8 @@ pub(crate) struct EmbedWriter<'d> {
     markup_bytes: u64,
     /// Parts to write: (name, bytes, content type, relationships).
     pub parts: Vec<(String, Vec<u8>, String, PartRels)>,
+    /// Those of `parts` made here from the model (charts and SmartArt), not kept from the file.
+    modelled: HashSet<String>,
     /// Leave out the main document's kept glossary (it's written from the model instead).
     pub drop_glossary: bool,
     /// Kept parts written with these bytes instead of their own (see [`Self::scrub_glossary`]).
@@ -126,11 +128,17 @@ impl<'d> EmbedWriter<'d> {
             copy_bytes: MAX_COPY_BYTES,
             markup_bytes: MAX_MARKUP_BYTES,
             parts: Vec::new(),
+            modelled: HashSet::new(),
             drop_glossary: false,
             scrubbed: HashMap::new(),
             chart_cut: false,
             font_table,
         }
+    }
+
+    /// The names of the parts to write that come from the file.
+    pub fn kept_names(&self) -> HashSet<String> {
+        self.parts.iter().map(|(name, ..)| name).filter(|name| !self.modelled.contains(*name)).cloned().collect()
     }
 
     /// Write the font table kept from a file, with the fonts it embeds, relating it from `rels`.
@@ -470,6 +478,7 @@ impl super::Writer<'_> {
         ];
         let mut ids = Vec::new();
         for (name, xml, ct, kind) in parts {
+            self.embeds.modelled.insert(name.clone());
             self.embeds.parts.push((name.clone(), xml.into_bytes(), ct.to_string(), PartRels::default()));
             ids.push(rels.add(kind, &relative(STORY_PART, name), false));
         }
@@ -503,6 +512,7 @@ impl super::Writer<'_> {
             log::warn!("docx: a chart has more series or points than a chart part holds; the rest are left out of the file");
         }
         let bytes = xml.into_bytes();
+        self.embeds.modelled.insert(name.clone());
         self.embeds.parts.push((name.clone(), bytes, crate::chart_spec::CHART_CT.to_string(), PartRels::default()));
         let id = rels.add(crate::package::rt::CHART, &relative(STORY_PART, &name), false);
         let mut w = xml::W::default();

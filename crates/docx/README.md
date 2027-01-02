@@ -42,6 +42,10 @@ written back as it was read.
 `write(doc)`, `write_as(doc, Flavor)` for `.docx`, `.docm`, `.dotx` and `.dotm`; `write_flat`
 and `write_wordml2003` for the XML forms; `encrypt` for a password.
 
+A save never gives a file that the reader refuses for its size. When splitting runs of mixed
+direction would take the file over a limit above, they are written unsplit; a document that is
+still over it is `DocxError::Limit`.
+
 ODT radio groups retain separate default/current selections in `ContentControl::radio` and
 the checkbox state. A DOCX checkbox SDT has no group membership, so package writes refuse
 these controls by default. A caller that warns about the loss of interactivity may opt into

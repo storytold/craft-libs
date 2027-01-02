@@ -1,7 +1,7 @@
 //! OPC package access: bounded zip reading, relationships, part names.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::DocxError;
@@ -234,9 +234,17 @@ pub struct Package {
     /// What [`Package::reset_budget`] restores: the cap the package was opened with (the default,
     /// or a smaller one from [`Package::open_limited_within`]).
     budget_cap: usize,
+    /// The most elements one part may have.
+    part_cap: usize,
+    /// The parts refused for their size in this read, by stored name.
+    refused: RefCell<BTreeSet<String>>,
 }
 
 impl Package {
+    fn new(opc: craft_opc::Package, part_cap: usize, budget_cap: usize) -> Package {
+        Package { opc, budget: Cell::new(budget_cap), budget_cap, part_cap, refused: RefCell::default() }
+    }
+
     pub fn open(bytes: &[u8]) -> Result<Package, DocxError> {
         Package::open_limited(bytes, MAX_PART, MAX_TOTAL)
     }
@@ -252,9 +260,7 @@ impl Package {
     /// container's, tests use a small one).
     pub fn open_limited_within(bytes: &[u8], max_part: u64, max_total: u64, max_elements: usize) -> Result<Package, DocxError> {
         let limits = craft_opc::Limits::new(MAX_ENTRIES, max_part, max_total);
-        craft_opc::Package::open(bytes, &limits)
-            .map(|opc| Package { opc, budget: Cell::new(max_elements), budget_cap: max_elements })
-            .map_err(opc_error)
+        craft_opc::Package::open(bytes, &limits).map(|opc| Package::new(opc, xml::MAX_ELEMENTS, max_elements)).map_err(opc_error)
     }
 
     /// The bytes of all its parts.
@@ -270,12 +276,30 @@ impl Package {
     /// A package from parts already in memory (a Flat OPC file, a converted document), by part
     /// name without the leading `/`.
     pub fn from_parts(files: BTreeMap<String, Vec<u8>>) -> Package {
-        Package { opc: craft_opc::Package::from_parts(files), budget: Cell::new(xml::MAX_ELEMENTS_TOTAL), budget_cap: xml::MAX_ELEMENTS_TOTAL }
+        Package::from_parts_within(files, xml::MAX_ELEMENTS, xml::MAX_ELEMENTS_TOTAL)
+    }
+
+    /// [`Package::from_parts`] with room for `part_elements` XML elements in one part, and for
+    /// `max_elements` in all.
+    pub(crate) fn from_parts_within(files: BTreeMap<String, Vec<u8>>, part_elements: usize, max_elements: usize) -> Package {
+        Package::new(craft_opc::Package::from_parts(files), part_elements, max_elements)
     }
 
     /// Start a read's element budget over: the budget is per read, not per package's lifetime.
     pub(crate) fn reset_budget(&self) {
         self.budget.set(self.budget_cap);
+        self.refused.borrow_mut().clear();
+    }
+
+    /// Whether a part other than those `kept` names was refused for its size in this read, and which.
+    pub(crate) fn refused_besides<'k>(&self, kept: impl IntoIterator<Item = &'k String>) -> Option<String> {
+        let mut refused = self.refused.borrow().clone();
+        for name in kept {
+            if let Some(stored) = self.opc.canonical(name) {
+                refused.remove(stored);
+            }
+        }
+        refused.pop_first()
     }
 
     /// The XML elements left of the package's budget: nested documents open within it.
@@ -311,46 +335,36 @@ impl Package {
         self.opc.get_shared(name)
     }
 
-    /// [`Package::xml`] for the main document part: malformed XML is an error, not a truncated read.
-    pub fn xml_strict(&self, name: &str) -> Result<Option<El>, DocxError> {
-        match self.get(name) {
-            Some(b) => {
-                // The parser stops at the remaining budget or the per-part cap, whichever is less:
-                // a part over what is left of the package's budget is refused before the whole
-                // per-part tree is built.
-                let (el, count) = xml::parse_strict_counted(b, self.budget.get().min(xml::MAX_ELEMENTS))?;
-                self.charge(count)?;
-                Ok(Some(el))
-            }
-            None => Ok(None),
+    /// The part `name` as `parse` reads it, given the most elements it may build. Every read that
+    /// takes from the element budget comes through here: the parser stops at the remaining budget
+    /// or the per-part cap, whichever is less, so a part over what is left is refused before its
+    /// whole tree is built, and the count it built is charged after.
+    fn parsed<T>(&self, name: &str, parse: impl FnOnce(&[u8], usize) -> Result<(T, usize), DocxError>) -> Result<Option<T>, DocxError> {
+        let Some(bytes) = self.get(name) else { return Ok(None) };
+        let read = parse(bytes, self.budget.get().min(self.part_cap)).and_then(|(tree, count)| self.charge(count).map(|()| Some(tree)));
+        if let Err(DocxError::Limit(_)) = &read
+            && let Some(stored) = self.opc.canonical(name)
+        {
+            self.refused.borrow_mut().insert(stored.to_string());
         }
+        read
     }
 
-    /// A package part as a parsed XML tree, charged against the element budget: the parser
-    /// stops at what is left of the budget or the per-part cap, whichever is less, and the
-    /// count it built is charged after. A lenient read: malformed XML is a truncated one.
+    /// [`Package::xml`] for the main document part: malformed XML is an error, not a truncated read.
+    pub fn xml_strict(&self, name: &str) -> Result<Option<El>, DocxError> {
+        self.parsed(name, xml::parse_strict_counted)
+    }
+
+    /// A package part as a parsed XML tree, charged against the element budget. A lenient read:
+    /// malformed XML is a truncated one.
     pub fn xml(&self, name: &str) -> Result<Option<El>, DocxError> {
-        match self.get(name) {
-            Some(b) => {
-                let (el, count) = xml::parse_counted(b, self.budget.get().min(xml::MAX_ELEMENTS))?;
-                self.charge(count)?;
-                Ok(Some(el))
-            }
-            None => Ok(None),
-        }
+        self.parsed(name, xml::parse_counted)
     }
 
     /// [`Package::xml`] with the names and namespace declarations as written
     /// ([`xml::parse_as_written_counted`]), charged against the same budget.
     pub(crate) fn xml_as_written(&self, name: &str) -> Result<Option<craft_xml::El>, DocxError> {
-        match self.get(name) {
-            Some(b) => {
-                let (el, count) = xml::parse_as_written_counted(b, self.budget.get().min(xml::MAX_ELEMENTS))?;
-                self.charge(count)?;
-                Ok(Some(el))
-            }
-            None => Ok(None),
-        }
+        self.parsed(name, xml::parse_as_written_counted)
     }
 
     /// Read only XML attributes, once per canonical package part. This never invokes

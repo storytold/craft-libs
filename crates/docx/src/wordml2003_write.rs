@@ -17,14 +17,14 @@
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use craft_wordmodel::Document;
 
 use crate::flat::W2003_NS;
-use crate::package::{Package, Rels, rt};
-use crate::xml::{El, MAX_DEPTH, Node};
+use crate::package::{MAX_ENTRIES, MAX_PART, MAX_TOTAL, Package, Rels, rt};
+use crate::xml::{self, El, MAX_DEPTH, Node};
 use crate::{DocxError, Flavor};
 
 const AUX_NS: &str = "http://schemas.microsoft.com/office/word/2003/auxHint";
@@ -35,6 +35,9 @@ const W10_NS: &str = "urn:schemas-microsoft-com:office:word";
 
 /// Most pictures written (the reader takes as many).
 const MAX_MEDIA: usize = 4096;
+/// More than the parts the reader makes of a file besides its headers, footers and pictures: the
+/// document, notes, comments, styles, lists, properties and what relates them.
+const OTHER_PARTS: usize = 20;
 /// Most header, footer, footnote, endnote and comment stories written.
 const MAX_STORIES: usize = 50_000;
 /// Most bytes of header and footer parts inlined, all sections together.
@@ -42,19 +45,99 @@ const MAX_INLINED_BYTES: usize = 64 << 20;
 /// A picture's longest side, points (a corrupt extent must not give a huge frame).
 const MAX_PICT_PT: f64 = 31_680.0;
 
+/// What the writer keeps to, so that nothing is lost on the way to the file or when it is opened.
+struct Limits {
+    /// XML elements of the file, which the reader takes as one part.
+    elements: usize,
+    /// XML elements of one part of the package the file is made from, and of those read together:
+    /// what the parser gives a tree for.
+    part_elements: usize,
+    parts_elements: usize,
+    /// A relationships part of that package.
+    rels: craft_xml::Limits,
+    /// Bytes the reader takes of one picture, and of all of them.
+    picture: u64,
+    pictures: u64,
+}
+
+const LIMITS: Limits = Limits {
+    elements: xml::MAX_ELEMENTS,
+    part_elements: xml::MAX_ELEMENTS,
+    parts_elements: xml::MAX_ELEMENTS_TOTAL,
+    // `craft_opc::Rels` reads with the defaults.
+    rels: craft_xml::Limits::DEFAULT,
+    picture: MAX_PART,
+    pictures: MAX_TOTAL,
+};
+
 /// Write `doc` as a Word 2003 XML Document.
+///
+/// A document over what [`crate::read_xml`] accepts is [`DocxError::Limit`]: the file could not be
+/// opened again.
 pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
-    let parts: BTreeMap<String, Vec<u8>> = crate::write::write_parts(doc, Flavor::Document, crate::WriteOptions::default())?.into_iter().collect();
-    let pkg = Package::from_parts(parts);
+    write_within(doc, &LIMITS)
+}
+
+/// [`write`] within `limits`. The package the file is made from is never saved, so how many parts
+/// and bytes it has doesn't matter: most of what makes one large (embedded objects, custom XML) is
+/// not in the file. What does matter is that every part the conversion reads can be read.
+fn write_within(doc: &Document, limits: &Limits) -> Result<Vec<u8>, DocxError> {
+    let attempt = |split_directions| {
+        let parts = crate::write::package_parts(doc, Flavor::Document, crate::WriteOptions::default(), split_directions)?;
+        let (file, headers) = convert(doc, parts.list, limits)?;
+        if file.len() > crate::MAX_XML_FILE {
+            return Err(crate::write::too_large(&format!("it would be larger than {} bytes", crate::MAX_XML_FILE)));
+        }
+        // The whole document is one XML file here, with the room of one part of a package.
+        if !xml::within(&file, xml::limits(limits.elements)) {
+            return Err(crate::write::too_large("it would have too many XML elements"));
+        }
+        // The reader makes a package of the file again, with a part for each header and footer, its
+        // relationships and each picture. Only a file that may have too many is read to find out.
+        if 2 * headers + MAX_MEDIA + OTHER_PARTS > MAX_ENTRIES {
+            crate::read_xml(&file).map_err(|_| crate::write::too_large("it would have too many headers and footers"))?;
+        }
+        Ok(file)
+    };
+    match attempt(true) {
+        Err(over @ DocxError::Limit(_)) => {
+            log::warn!("docx: {over}; trying without splitting runs by direction");
+            attempt(false)
+        }
+        written => written,
+    }
+}
+
+/// The part `path` of `pkg`; an error when it can't be read, as the file would be without it.
+fn read_part(pkg: &Package, path: &str) -> Result<Option<El>, DocxError> {
+    pkg.xml(path).map_err(|e| match e {
+        DocxError::Limit(_) => crate::write::too_large(&format!("{path} would have too many XML elements")),
+        e => e,
+    })
+}
+
+/// The relationships of the part `path` of `pkg`; an error when it has too many to read, as the file
+/// would be without its links and pictures.
+fn read_rels(pkg: &Package, path: &str, limits: &Limits) -> Result<Rels, DocxError> {
+    if pkg.get(&craft_opc::rels_path(path)).is_some_and(|b| !xml::within(b, limits.rels)) {
+        return Err(crate::write::too_large(&format!("{path} would have too many relationships")));
+    }
+    Ok(pkg.rels(path))
+}
+
+/// The package `parts` of `doc` as a Word 2003 XML Document, and the number of headers and footers
+/// in it.
+fn convert(doc: &Document, parts: Vec<(String, Vec<u8>)>, limits: &Limits) -> Result<(Vec<u8>, usize), DocxError> {
+    let pkg = Package::from_parts_within(parts.into_iter().collect(), limits.part_elements, limits.parts_elements);
     let doc_part = pkg
         .rels("_rels/.rels")
         .by_type(rt::OFFICE_DOC)
         .map(|r| r.target.clone())
         .filter(|t| pkg.get(t).is_some())
         .unwrap_or_else(|| "word/document.xml".to_string());
-    let mut c = Conv::new(&pkg, &doc_part);
+    let mut c = Conv::new(&pkg, &doc_part, limits)?;
 
-    let body = match pkg.xml(&doc_part)? {
+    let body = match read_part(&pkg, &doc_part)? {
         Some(root) => {
             let rels = c.doc_rels.clone();
             match root.child("w:body") {
@@ -64,9 +147,6 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
         }
         None => Vec::new(),
     };
-    if c.over_budget {
-        return Err(DocxError::Limit(format!("headers and footers inlined past {MAX_INLINED_BYTES} bytes")));
-    }
 
     let mut kids: Vec<Node> = vec![Node::El(core_props(doc))];
     if let Some(f) = c.default_fonts() {
@@ -81,6 +161,10 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
         vec![Node::El(attr_el("w:view", &[("w:val", "print")])), Node::El(attr_el("w:zoom", &[("w:percent", "100")]))],
     )));
     kids.push(Node::El(plain("w:body", vec![Node::El(plain("wx:sect", body))])));
+    if let Some(e) = c.failed {
+        return Err(e);
+    }
+    let headers = c.headers;
 
     let attrs = [
         ("xmlns:w", W2003_NS),
@@ -97,7 +181,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let root = El { name: "w:wordDocument".into(), attrs: attrs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(), kids };
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<?mso-application progid=\"Word.Document\"?>\n");
     s.push_str(&root.to_xml());
-    Ok(s.into_bytes())
+    Ok((s.into_bytes(), headers))
 }
 
 fn plain(name: &str, kids: Vec<Node>) -> El {
@@ -138,6 +222,7 @@ fn core_props(doc: &Document) -> El {
 
 struct Conv<'a> {
     pkg: &'a Package,
+    limits: &'a Limits,
     doc_rels: Rels,
     footnotes: HashMap<String, El>,
     endnotes: HashMap<String, El>,
@@ -149,6 +234,8 @@ struct Conv<'a> {
     numbering_part: Option<El>,
     /// Picture part path → `wordml://` name, for the pictures already given a `w:binData`.
     media: HashMap<String, String>,
+    /// Bytes of those pictures.
+    media_bytes: u64,
     /// `w:binData` elements waiting for the `w:pict` being written.
     bins: Vec<El>,
     /// Annotation ids: (kind, original id) → the id written (one number space, as in 2003).
@@ -156,6 +243,8 @@ struct Conv<'a> {
     next_ann: i64,
     next_shape: i64,
     stories: usize,
+    /// Those of them that are headers or footers.
+    headers: usize,
     in_note: bool,
     /// Notes and comments already inlined: (kind, id). A repeated reference does not copy the body again.
     inlined_notes: HashSet<(char, String)>,
@@ -163,20 +252,19 @@ struct Conv<'a> {
     hf_in_effect: HashMap<(bool, &'static str), String>,
     /// Bytes of header and footer parts inlined so far.
     inlined_bytes: usize,
-    /// A header or footer did not fit in `MAX_INLINED_BYTES`; the export fails.
-    over_budget: bool,
+    /// Something the file should have can't be read or doesn't fit; the export fails.
+    failed: Option<DocxError>,
 }
 
 impl<'a> Conv<'a> {
-    fn new(pkg: &'a Package, doc_part: &str) -> Conv<'a> {
-        let doc_rels = pkg.rels(doc_part);
+    /// Reads the parts the file is made from, all but the headers and footers. They are in memory
+    /// together, so they share the element budget of a package.
+    fn new(pkg: &'a Package, doc_part: &str, limits: &'a Limits) -> Result<Conv<'a>, DocxError> {
+        let doc_rels = read_rels(pkg, doc_part, limits)?;
         let part_of = |kind: &str| doc_rels.by_type(kind).map(|r| r.target.clone());
-        let notes = |kind: &str, local: &str| -> (HashMap<String, El>, Rels) {
-            let Some(path) = part_of(kind) else { return (HashMap::new(), Rels::default()) };
-            let map = pkg
-                .xml(&path)
-                .ok()
-                .flatten()
+        let notes = |kind: &str, local: &str| -> Result<(HashMap<String, El>, Rels), DocxError> {
+            let Some(path) = part_of(kind) else { return Ok((HashMap::new(), Rels::default())) };
+            let map = read_part(pkg, &path)?
                 .map(|root| {
                     root.els()
                         .filter(|e| e.name == local)
@@ -185,16 +273,17 @@ impl<'a> Conv<'a> {
                         .collect()
                 })
                 .unwrap_or_default();
-            (map, pkg.rels(&path))
+            Ok((map, read_rels(pkg, &path, limits)?))
         };
-        let (footnotes, foot_rels) = notes(rt::FOOTNOTES, "w:footnote");
-        let (endnotes, end_rels) = notes(rt::ENDNOTES, "w:endnote");
-        let (comments, comment_rels) = notes(rt::COMMENTS, "w:comment");
-        let load = |kind: &str| part_of(kind).and_then(|p| pkg.xml(&p).ok().flatten());
-        Conv {
+        let (footnotes, foot_rels) = notes(rt::FOOTNOTES, "w:footnote")?;
+        let (endnotes, end_rels) = notes(rt::ENDNOTES, "w:endnote")?;
+        let (comments, comment_rels) = notes(rt::COMMENTS, "w:comment")?;
+        let load = |kind: &str| part_of(kind).map_or(Ok(None), |p| read_part(pkg, &p));
+        Ok(Conv {
             pkg,
-            styles_part: load(rt::STYLES),
-            numbering_part: load(rt::NUMBERING),
+            limits,
+            styles_part: load(rt::STYLES)?,
+            numbering_part: load(rt::NUMBERING)?,
             doc_rels,
             footnotes,
             endnotes,
@@ -203,17 +292,24 @@ impl<'a> Conv<'a> {
             end_rels,
             comment_rels,
             media: HashMap::new(),
+            media_bytes: 0,
             bins: Vec::new(),
             ann_ids: HashMap::new(),
             next_ann: 0,
             next_shape: 1025,
             stories: 0,
+            headers: 0,
             in_note: false,
             inlined_notes: HashSet::new(),
             hf_in_effect: HashMap::new(),
             inlined_bytes: 0,
-            over_budget: false,
-        }
+            failed: None,
+        })
+    }
+
+    /// Makes the export fail with `e`, or with what it failed with before.
+    fn fail(&mut self, e: DocxError) {
+        self.failed.get_or_insert(e);
     }
 
     /// The annotation id for `(kind, id)`: the same each time it is asked.
@@ -305,6 +401,13 @@ impl<'a> Conv<'a> {
             return None;
         }
         let bytes = self.pkg.get(target)?;
+        let size = bytes.len() as u64;
+        self.media_bytes = self.media_bytes.saturating_add(size);
+        // The reader measures a picture by its base64, in steps of three bytes.
+        if size.div_ceil(3) * 3 > self.limits.picture || self.media_bytes > self.limits.pictures {
+            self.fail(crate::write::too_large(&format!("its pictures would be too large ({target})")));
+            return None;
+        }
         let name = format!("wordml://0300{:04}.{ext}", self.media.len() + 1);
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         let bin = El {
@@ -510,14 +613,25 @@ impl<'a> Conv<'a> {
                 let size = self.pkg.get(&path).map_or(0, |b| b.len());
                 if self.inlined_bytes.saturating_add(size) > MAX_INLINED_BYTES {
                     // Skipping would leave later sections inheriting the wrong story: fail instead.
-                    self.over_budget = true;
+                    self.fail(DocxError::Limit(format!("headers and footers inlined past {MAX_INLINED_BYTES} bytes")));
                     continue;
                 }
-                let Some(root) = self.pkg.xml(&path).ok().flatten() else { continue };
+                // `MAX_INLINED_BYTES` bounds these reads. Within the package's element budget, a
+                // header used by many sections would spend it, and later ones would be left out.
+                self.pkg.reset_budget();
+                let story = read_part(self.pkg, &path).and_then(|root| Ok((root, read_rels(self.pkg, &path, self.limits)?)));
+                let (root, story_rels) = match story {
+                    Ok((Some(root), rels)) => (root, rels),
+                    Ok((None, _)) => continue,
+                    Err(e) => {
+                        self.fail(e);
+                        continue;
+                    }
+                };
                 self.stories += 1;
+                self.headers += 1;
                 self.inlined_bytes = self.inlined_bytes.saturating_add(size);
                 self.hf_in_effect.insert((footer, ty), path.clone());
-                let story_rels = self.pkg.rels(&path);
                 let name = if footer { "w:ftr" } else { "w:hdr" };
                 let was = std::mem::replace(&mut self.in_note, true);
                 let kids = self.kids(&root, &story_rels, name, depth + 1);
@@ -981,5 +1095,121 @@ fn switch(v: &str) -> String {
         "1" | "true" | "on" => "on".into(),
         "0" | "false" | "off" => "off".into(),
         other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{InlineObject, Paragraph, PartKind, para_block};
+
+    fn elements(file: &[u8]) -> usize {
+        xml::count_within(file, xml::limits(xml::MAX_ELEMENTS)).unwrap()
+    }
+
+    /// The document is one part here, so it can be over the reader's limit where its package isn't.
+    #[test]
+    fn a_word_2003_file_over_the_readers_limit_loses_its_direction_splits_or_is_an_error() {
+        let within = |elements: usize| Limits { elements, ..LIMITS };
+        let text = "\u{5D0}a".repeat(500);
+        let doc = Document::from_text(&text);
+        let split = write(&doc).unwrap();
+        let most = elements(&split);
+        assert_eq!(write_within(&doc, &within(most)).unwrap(), split, "at the limit the splits stay");
+        let plain = write_within(&doc, &within(most - 1)).unwrap();
+        let least = elements(&plain);
+        assert!(least * 2 < most, "{least} and {most} elements");
+        let back = crate::read_xml(&plain).unwrap();
+        assert_eq!(back.body.first().and_then(|b| b.as_para()).map(|p| p.text.as_str()), Some(text.as_str()));
+        assert_eq!(write_within(&doc, &within(least)).unwrap(), plain);
+        assert!(matches!(write_within(&doc, &within(least - 1)), Err(DocxError::Limit(_))));
+        // The splits go as well where only the conversion can't read the main part with them.
+        assert_eq!(write_within(&doc, &Limits { part_elements: least + 500, ..LIMITS }).unwrap(), plain);
+    }
+
+    fn stories(paragraphs: impl Fn(&str) -> usize) -> Document {
+        let blocks = |story: &str| {
+            let text = |i: usize| para_block(Paragraph::with_text(&format!("{story} {i}"), CharProps::default()));
+            (0..paragraphs(story)).map(text).collect::<craft_wordmodel::Blocks>()
+        };
+        let mut doc = Document::new();
+        doc.body = blocks("body");
+        doc.last_section.headers.default = Some(doc.add_part(PartKind::Header, blocks("header")));
+        let note = |kind, id| InlineObject::NoteRef { kind, id, custom: String::new() };
+        let foot = note(NoteKind::Footnote, doc.add_part(PartKind::Footnote, blocks("footnote")));
+        let end = note(NoteKind::Endnote, doc.add_part(PartKind::Endnote, blocks("endnote")));
+        let mut p = Paragraph::with_text("notes", CharProps::default());
+        p.insert_object(0, foot, &CharProps::default()).unwrap();
+        p.insert_object(0, end, &CharProps::default()).unwrap();
+        doc.body.push(para_block(p));
+        doc
+    }
+
+    /// Each part the file is made from is either read whole or makes the export fail: the file is
+    /// never written without one.
+    #[test]
+    fn a_part_the_conversion_cannot_read_is_an_error() {
+        let parts = |doc: &Document| crate::write::package_parts(doc, Flavor::Document, Default::default(), true).unwrap().list;
+        let count = |bytes: &[u8]| elements(bytes);
+        for (story, part) in
+            [("body", "word/document.xml"), ("header", "word/header1.xml"), ("footnote", "word/footnotes.xml"), ("endnote", "word/endnotes.xml")]
+        {
+            let doc = stories(|s| if s == story { 2_000 } else { 1 });
+            let of_part = parts(&doc).iter().find(|(n, _)| n == part).map(|(_, b)| count(b)).unwrap();
+            let within = |part_elements: usize| write_within(&doc, &Limits { part_elements, ..LIMITS });
+            let whole = within(of_part).unwrap();
+            assert!(String::from_utf8(whole).unwrap().contains(&format!("{story} 1999")), "{story}");
+            let cut = within(of_part - 1);
+            assert!(matches!(&cut, Err(DocxError::Limit(e)) if e.contains(part)), "{story}: {:?}", cut.map(|f| f.len()));
+        }
+        // The styles are the largest part of a short document.
+        let doc = stories(|_| 1);
+        let styles = parts(&doc).iter().find(|(n, _)| n == "word/styles.xml").map(|(_, b)| count(b)).unwrap();
+        assert!(write_within(&doc, &Limits { part_elements: styles, ..LIMITS }).is_ok());
+        assert!(matches!(write_within(&doc, &Limits { part_elements: styles - 1, ..LIMITS }), Err(DocxError::Limit(e)) if e.contains("styles")));
+
+        // Those read together, all but the header.
+        let read = ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml", "word/styles.xml", "word/numbering.xml"];
+        let all = parts(&doc).iter().filter(|(n, _)| read.contains(&n.as_str())).map(|(_, b)| count(b)).sum::<usize>();
+        assert!(write_within(&doc, &Limits { parts_elements: all, ..LIMITS }).is_ok());
+        assert!(matches!(write_within(&doc, &Limits { parts_elements: all - 1, ..LIMITS }), Err(DocxError::Limit(_))));
+    }
+
+    /// A story whose relationships can't be read would lose its links; the reader takes only so much
+    /// of pictures. What isn't in the file doesn't count.
+    #[test]
+    fn links_and_pictures_the_file_would_lose_are_an_error() {
+        let png = b"\x89PNG\r\n\x1a\n and some more".to_vec();
+        let mut doc = stories(|_| 1);
+        for (key, bytes) in [("a.png", &png), ("b.png", &png)] {
+            doc.media.insert(key.into(), std::sync::Arc::new(bytes.clone()));
+            let picture = InlineObject::Image {
+                media: key.into(),
+                w: 10.0,
+                h: 10.0,
+                alt: String::new(),
+                float: Default::default(),
+                crop: [0.0; 4],
+                fx: Default::default(),
+                ole: None,
+            };
+            let mut p = Paragraph::with_text("", CharProps::default());
+            p.insert_object(0, picture, &CharProps::default()).unwrap();
+            doc.body.push(para_block(p));
+        }
+        doc.passthrough.insert("word/vbaProject.bin".into(), std::sync::Arc::new(vec![0; 10_000]));
+        let (one, both) = ((png.len().div_ceil(3) * 3) as u64, 2 * png.len() as u64);
+        let file = write_within(&doc, &Limits { picture: one, pictures: both, ..LIMITS }).unwrap();
+        assert_eq!(crate::read_xml(&file).unwrap().media.len(), 2);
+        let rels = craft_xml::Limits { max_nodes: 3, ..craft_xml::Limits::DEFAULT };
+        for (what, over) in [
+            ("one picture", Limits { picture: one - 1, ..LIMITS }),
+            ("both pictures", Limits { pictures: both - 1, ..LIMITS }),
+            ("relationships", Limits { rels, ..LIMITS }),
+        ] {
+            assert!(matches!(write_within(&doc, &over), Err(DocxError::Limit(_))), "{what}");
+        }
     }
 }

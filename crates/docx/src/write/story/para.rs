@@ -130,20 +130,28 @@ impl Writer<'_> {
         w.close("w:p");
     }
 
+    /// The runs of `p` as they are written: split where their direction changes.
+    fn run_spans<'p>(&self, p: &'p Paragraph) -> Vec<(std::ops::Range<usize>, std::borrow::Cow<'p, CharProps>)> {
+        if !self.split_directions {
+            return p.run_ranges().map(|(range, props)| (range, std::borrow::Cow::Borrowed(props))).collect();
+        }
+        // Runs of mixed direction are split so Word orders them as WordCraft does (#1543).
+        let rtl_para = self.doc.styles.resolve_para(&p.props).bidi;
+        let styles = &self.doc.styles;
+        let para_style = p.props.style.as_deref();
+        let para_lang = crate::write::bidi::para_inherits_lang_bidi(styles, para_style);
+        crate::write::bidi::direction_spans(&p.text, rtl_para, p.run_ranges(), |c| {
+            para_lang || crate::write::bidi::char_style_has_lang_bidi(styles, c)
+        })
+    }
+
     fn para_content(&mut self, w: &mut W, p: &Paragraph, rels: &mut PartRels, depth: usize) {
         // Taken first: a text box in this paragraph writes paragraphs of its own.
         let inline = std::mem::take(&mut self.inline_controls);
         // Split into pieces with their props.
         let mut pieces: Vec<(Piece, &CharProps)> = Vec::new();
         let mut k = 0usize;
-        // Runs of mixed direction are split so Word orders them as WordCraft does (#1543).
-        let rtl_para = self.doc.styles.resolve_para(&p.props).bidi;
-        let styles = &self.doc.styles;
-        let para_style = p.props.style.as_deref();
-        let para_lang = crate::write::bidi::para_inherits_lang_bidi(styles, para_style);
-        let spans = crate::write::bidi::direction_spans(&p.text, rtl_para, p.run_ranges(), |c| {
-            para_lang || crate::write::bidi::char_style_has_lang_bidi(styles, c)
-        });
+        let spans = self.run_spans(p);
         for (range, props) in &spans {
             let props: &CharProps = props;
             let range = range.clone();
