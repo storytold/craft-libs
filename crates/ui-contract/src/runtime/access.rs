@@ -902,6 +902,13 @@ impl SubNode {
         self
     }
 
+    /// Whether the node offers neither Expand nor Collapse, as it does in a read-only component. A component that
+    /// declares its nodes through `Access` needs no call: the report step fills it there.
+    pub fn refuses_expand(&mut self, on: bool) -> &mut Self {
+        self.refuses_expand = on;
+        self
+    }
+
     /// The sub-node is the current one of its set: the current page of a trail.
     pub fn current(&mut self, on: bool) -> &mut Self {
         self.current = on;

@@ -13,19 +13,19 @@ use egui::{Key, Modifiers, Pos2, Vec2, pos2, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const MIDDLE: Pos2 = pos2(400.0, 300.0);
+pub(super) const MIDDLE: Pos2 = pos2(400.0, 300.0);
 
 #[derive(Default)]
-struct State {
-    open: Option<Pos2>,
-    items: Vec<RadialItem>,
+pub(super) struct State {
+    pub(super) open: Option<Pos2>,
+    pub(super) items: Vec<RadialItem>,
     picked: Vec<String>,
-    closed: usize,
-    last_closed: Option<CloseReason>,
-    held: Option<KeymapKey>,
+    pub(super) closed: usize,
+    pub(super) last_closed: Option<CloseReason>,
+    pub(super) held: Option<KeymapKey>,
     /// The app opens the ring where a secondary press goes down, in the press's own pass.
     open_on_press: bool,
-    read_only: bool,
+    pub(super) read_only: bool,
 }
 
 fn items() -> Vec<RadialItem> {
@@ -42,7 +42,12 @@ fn items() -> Vec<RadialItem> {
 }
 
 fn ring(direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
-    let state = Rc::new(RefCell::new(State { items: items(), ..State::default() }));
+    ring_of(items(), direction)
+}
+
+/// A ring of `items`, open around the middle of the window.
+pub(super) fn ring_of(items: Vec<RadialItem>, direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
+    let state = Rc::new(RefCell::new(State { items, ..State::default() }));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut state = shared.borrow_mut();
@@ -97,20 +102,20 @@ fn held_open() -> (Fixture, Rc<RefCell<State>>) {
     (fixture, state)
 }
 
-fn key(fixture: &mut Fixture, key: Key, modifiers: Modifiers) {
+pub(super) fn key(fixture: &mut Fixture, key: Key, modifiers: Modifiers) {
     fixture.key(key, modifiers);
     fixture.idle(2);
 }
 
-fn item_center(fixture: &Fixture, label: &str) -> Pos2 {
+pub(super) fn item_center(fixture: &Fixture, label: &str) -> Pos2 {
     fixture.by_label(label).unwrap_or_else(|| panic!("the item {label}")).center()
 }
 
-fn picked(state: &Rc<RefCell<State>>) -> Vec<String> {
+pub(super) fn picked(state: &Rc<RefCell<State>>) -> Vec<String> {
     state.borrow().picked.clone()
 }
 
-fn is_open(state: &Rc<RefCell<State>>) -> bool {
+pub(super) fn is_open(state: &Rc<RefCell<State>>) -> bool {
     state.borrow().open.is_some()
 }
 

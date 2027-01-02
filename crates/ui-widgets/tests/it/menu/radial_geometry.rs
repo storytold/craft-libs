@@ -2,8 +2,8 @@
 //! sizes.
 
 use craft_ui::menu::{
-    BUTTON_IN_CONTROLS, MAX_ITEMS, RADIUS_IN_CONTROLS, RadialRing, RingHit, caption_rect, fit_center, hit, nearest_enabled, slot_angle,
-    slot_direction,
+    BUTTON_IN_CONTROLS, MAX_FOLDER_ITEMS, MAX_ITEMS, RADIUS_IN_CONTROLS, RadialRing, RingHit, caption_rect, fit_center, hit, nearest_enabled,
+    slot_angle, slot_direction,
 };
 use craft_ui::testing::trial;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -82,12 +82,13 @@ fn a_point_hits_the_item_in_its_direction() {
 
 #[trial]
 fn small_sizes_keep_items_apart_and_inside_their_sectors() {
-    for size in [ring().radius(0.0).button_size(0.0), ring().radius(0.0).button_size(60.0), ring().radius(30.0).button_size(200.0)] {
-        let (inner, outer) = (size.inner_radius(), size.outer_radius());
-        assert!(outer > inner, "{size:?}");
-        // Each round button, sampled around its edge.
-        let radius = size.button() / 2.0;
+    for size in [ring(), ring().radius(0.0).button_size(0.0), ring().radius(0.0).button_size(60.0), ring().radius(30.0).button_size(200.0)] {
         for count in 1..=MAX_ITEMS {
+            let size = size.items(count);
+            let (inner, outer) = (size.inner_radius(), size.outer_radius());
+            assert!(outer > inner, "{size:?}");
+            // Each round button, sampled around its edge.
+            let radius = size.button() / 2.0;
             let centers: Vec<Pos2> = (0..count).map(|i| size.item_center(MIDDLE, i, count, false)).collect();
             for (i, at) in centers.iter().enumerate() {
                 assert!(at.distance(MIDDLE) - radius > inner, "{size:?}: item {i} of {count} over the close button");
@@ -98,6 +99,57 @@ fn small_sizes_keep_items_apart_and_inside_their_sectors() {
                 for (j, other) in centers.iter().enumerate().skip(i + 1) {
                     assert!(at.distance(*other) >= 2.0 * radius - 1e-3, "{size:?}: items {i} and {j} of {count} overlap");
                 }
+            }
+        }
+    }
+}
+
+#[trial]
+fn a_ring_grows_only_for_more_than_eight_items() {
+    let asked = [ring(), ring().radius(0.0), ring().radius(200.0), ring().button_size(60.0), RadialRing::new(40.0)];
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(180.0, 180.0));
+    for size in asked {
+        for count in 0..=8 {
+            assert_eq!(size.items(count), size, "{count} items keep the sizes of eight");
+        }
+        assert_eq!(size.items(MAX_ITEMS + 1), size.items(MAX_ITEMS), "no ring has more than the most items");
+        for count in 9..=MAX_ITEMS {
+            for (ring, rtl) in [(size.items(count), false), (size.items(count), true), (size.items(count).fitted(small), false)] {
+                let centers: Vec<Pos2> = (0..count).map(|at| ring.item_center(MIDDLE, at, count, rtl)).collect();
+                for at in 0..count {
+                    let apart = centers[at].distance(centers[(at + 1) % count]);
+                    assert!(apart >= ring.button() - 1e-3, "{ring:?}: items {at} and the next of {count} overlap, {apart} apart");
+                }
+                assert!(ring.ring_radius() >= ring.items(8).ring_radius());
+            }
+        }
+    }
+    // Twelve items are 30 degrees apart: on the smallest radius each touches the next.
+    let twelve = ring().radius(0.0).items(12);
+    let touching = twelve.button() / 2.0 / 15.0_f32.to_radians().sin();
+    assert!((twelve.ring_radius() - touching).abs() < 1e-2, "the smallest radius for twelve: {twelve:?}");
+    assert_eq!(ring().items(12).radius(200.0).ring_radius(), 200.0, "a radius with room for twelve is kept");
+}
+
+#[trial]
+fn the_items_of_a_fan_clear_each_other_and_the_ring() {
+    for size in [ring(), ring().radius(0.0).button_size(0.0), ring().radius(0.0).button_size(200.0), ring().items(12)] {
+        for of in 1..=MAX_FOLDER_ITEMS {
+            for rtl in [false, true] {
+                let centers: Vec<Pos2> = (0..of).map(|at| size.fan_item_center(MIDDLE, (1, 8), (at, of), rtl)).collect();
+                let folder = size.item_center(MIDDLE, 1, 8, rtl);
+                for (at, center) in centers.iter().enumerate() {
+                    assert!(center.distance(MIDDLE) - size.button() / 2.0 > size.outer_radius(), "{size:?}: item {at} of {of} is on the disc");
+                    assert!(center.distance(MIDDLE) + size.button() / 2.0 < size.fan_outer_radius());
+                    for other in &centers[at + 1..] {
+                        assert!(center.distance(*other) >= size.button(), "{size:?}: two of {of} items overlap");
+                    }
+                    let (ahead, out) = (*center - MIDDLE, folder - MIDDLE);
+                    assert!(ahead.dot(out) > 0.0, "{size:?}: item {at} of {of} lies on the folder's side");
+                }
+                let middle = centers[0].lerp(centers[of - 1], 0.5) - MIDDLE;
+                let side = middle.normalized().dot((folder - MIDDLE).normalized());
+                assert!(side > 0.999, "{size:?}: the fan of {of} is centered on the folder's direction: {side}");
             }
         }
     }

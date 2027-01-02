@@ -35,8 +35,8 @@ pub use popup::{
     CompanionLayerStyle, Menu, MenuFieldRow, MenuFieldRowOutput, MenuFieldRowStyle, MenuOutput, MenuPick, MenuRow, MenuStep, MenuStyle, menu_rows,
 };
 pub use radial::{
-    BUTTON_IN_CONTROLS, MAX_ITEMS, RADIUS_IN_CONTROLS, RadialItem, RadialMenu, RadialMenuStyle, RadialOutput, RadialRing, RingHit, caption_rect,
-    fit_center, hit, nearest_enabled, sector, slot_angle, slot_direction,
+    BUTTON_IN_CONTROLS, MAX_FOLDER_ITEMS, MAX_ITEMS, RADIUS_IN_CONTROLS, RadialItem, RadialMenu, RadialMenuStyle, RadialOutput, RadialRing, RingHit,
+    caption_rect, fit_center, hit, nearest_enabled, sector, slot_angle, slot_direction,
 };
 pub use search::{HelpEntry, SearchIndex, SearchWords, Synonyms, rank};
 pub use words::MenuWords;

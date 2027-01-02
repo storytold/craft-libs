@@ -34,6 +34,7 @@ pub(crate) mod overflow;
 pub(crate) mod pick_focus;
 
 pub(crate) mod radial;
+pub(crate) mod radial_fan;
 pub(crate) mod radial_geometry;
 
 pub(crate) mod rows;
