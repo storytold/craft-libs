@@ -1894,7 +1894,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     if let Some(Slot::Action(at)) = chosen {
         picker.action = Some(*at);
         end_preview(picker, cx);
-        cx.set_draft_typed(false);
+        cx.end_typing();
         popup.close(cx);
     } else if let Some(Slot::Host { row, .. }) = chosen
         && !matches!(row.kind, HostFontKind::Notice)
@@ -1902,10 +1902,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         picker.host_picked = Some(row.key.clone());
         end_preview(picker, cx);
         // A host pick writes no family, so a typed query goes back to the field's text.
-        if drafting {
-            cx.set_draft(None);
-        }
-        cx.set_draft_typed(false);
+        cx.end_typing();
         popup.close(cx);
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
@@ -1935,10 +1932,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 cx.commit();
             }
         }
-        if drafting {
-            cx.set_draft(None);
-        }
-        cx.set_draft_typed(false);
+        cx.end_typing();
         popup.close(cx);
     }
 }

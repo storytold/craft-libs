@@ -551,12 +551,16 @@ enum Sizes {
     HostCommits,
 }
 
-/// A number field with the presets 8, 12 and 24 over `value`, and its id.
+/// The number the host of [`sized`] gives its choice "Auto".
+const AUTO: f64 = 14.0;
+
+/// A number field with the presets 8, 12, 24 and "Auto" over `value`, and its id.
 fn sized(value: &Rc<RefCell<Mixed<Option<f64>>>>, sizes: Sizes) -> (Fixture, Id) {
     let (held, id) = (Rc::clone(value), Rc::new(Cell::new(Id::NULL)));
     let shown = Rc::clone(&id);
     let mut fixture = Fixture::new(move |ui| {
         let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
+        let presets: Vec<_> = presets.into_iter().chain([Entry::new(NumberPick::Choice(0), "Auto")]).collect();
         let value = &mut *held.borrow_mut();
         let bind = if sizes == Sizes::HostCommits { Bind::given(*value) } else { Bind::bound_mixed(value) };
         let field = NumberField::new("Size", bind).presets(&presets);
@@ -569,6 +573,9 @@ fn sized(value: &Rc<RefCell<Mixed<Option<f64>>>>, sizes: Sizes) -> (Fixture, Id)
         shown.set(out.response.id);
         if let Some(size) = out.events.committed().filter(|_| sizes == Sizes::HostCommits) {
             *value = Mixed::Same(*size);
+        }
+        if out.preset == Some(NumberPick::Choice(0)) {
+            *value = Mixed::Same(Some(AUTO));
         }
     });
     fixture.settle();
@@ -626,6 +633,98 @@ fn a_preset_picked_over_typed_text_is_the_value() {
                 assert_eq!(*value.borrow(), Mixed::Same(Some(*preset)), "{case}: after Enter and a click elsewhere");
             }
         }
+    }
+}
+
+/// Composes `text` in the focused field, as an input method does before the user confirms it.
+fn compose(fixture: &mut Fixture, text: &str) {
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })]).settle();
+}
+
+/// Text that an input method still composes as a row is picked goes as typed text does, with the field's focus on loan or its
+/// own, and so does the commit that the input method makes of it after the pick.
+#[trial]
+fn a_pick_ends_the_composition_in_the_field() {
+    for focused_before in [false, true] {
+        for over_all in [false, true] {
+            let case = format!("focused before {focused_before}, over the whole text {over_all}");
+            let select = |fixture: &mut Fixture| {
+                if over_all {
+                    fixture.key(Key::A, Modifiers::COMMAND).settle();
+                }
+            };
+            let mut scene = Scene::new(false);
+            if focused_before {
+                request(scene.fixture.ctx(), FocusTarget::Id(scene.id(FONT)));
+                scene.fixture.settle();
+            }
+            scene.click_arrow(FONT, "chevron");
+            select(&mut scene.fixture);
+            compose(&mut scene.fixture, "か");
+            assert!(list_open(&mut scene.fixture), "{case}: the list stays open");
+            scene.click_text("Georgia");
+            assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", focused_before.then_some(FONT)), "{case}");
+            scene.fixture.frame(vec![Event::Ime(ImeEvent::Commit("か".to_owned()))]).settle();
+            scene.click(EMPTY);
+            assert_eq!(scene.font(), "Georgia", "{case}: after the late commit and a click elsewhere");
+
+            let value = Rc::new(RefCell::new(Mixed::Same(Some(12.0))));
+            let (mut fixture, field) = sized(&value, Sizes::Plain);
+            if focused_before {
+                request(fixture.ctx(), FocusTarget::Id(field));
+                fixture.settle();
+            }
+            let arrow = fixture.part_rect(field, PartKey::new("presets")).expect("the field's arrow").center();
+            fixture.click_at(arrow).settle();
+            select(&mut fixture);
+            compose(&mut fixture, "99");
+            let row = fixture.by_label("24 pt").expect("the preset's row").center();
+            fixture.click_at(row).settle();
+            fixture.click_at(EMPTY).settle();
+            assert_eq!(*value.borrow(), Mixed::Same(Some(24.0)), "{case}: the number");
+        }
+    }
+}
+
+/// Input in the frame after a pick over typed text finds the picked value in a field that had the focus already: Enter
+/// commits nothing of the old text, and a letter starts new typing.
+#[trial]
+fn input_right_after_a_pick_finds_the_picked_value() {
+    for (typed, preset, then) in [("+8", "12 pt", None), ("20", "24 pt", Some("5"))] {
+        let value = Rc::new(RefCell::new(Mixed::Same(Some(12.0))));
+        let (mut fixture, field) = sized(&value, Sizes::Plain);
+        request(fixture.ctx(), FocusTarget::Id(field));
+        fixture.settle();
+        let arrow = fixture.part_rect(field, PartKey::new("presets")).expect("the field's arrow").center();
+        fixture.click_at(arrow).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        let row = fixture.by_label(preset).expect("the preset's row").center();
+        fixture.frame(vec![moved(row)]).frame(vec![press(row)]).frame(vec![release(row)]);
+        if let Some(text) = then {
+            fixture.frame(vec![Event::Text(text.to_owned())]).settle();
+            assert!(fixture.texts().iter().any(|shown| shown.text.contains(text)), "{typed:?}: {text:?} is typed in the field");
+        } else {
+            fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]).settle();
+            assert_eq!(*value.borrow(), Mixed::Same(Some(12.0)), "{typed:?}: the pick stays");
+        }
+    }
+}
+
+/// A preset that no number stands for, whose value the host gives, ends the typing too: nothing of the text comes back over
+/// the host's value.
+#[trial]
+fn a_choice_picked_over_typed_text_leaves_the_hosts_value() {
+    for typed in ["20", "+8", "14"] {
+        let value = Rc::new(RefCell::new(Mixed::Same(Some(12.0))));
+        let (mut fixture, field) = sized(&value, Sizes::Plain);
+        let arrow = fixture.part_rect(field, PartKey::new("presets")).expect("the field's arrow").center();
+        fixture.click_at(arrow).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        let row = fixture.by_label("Auto").expect("the choice's row").center();
+        fixture.click_at(row).settle();
+        assert_eq!((*value.borrow(), fixture.focused_stop()), (Mixed::Same(Some(AUTO)), None), "{typed:?}");
+        fixture.click_at(EMPTY).settle();
+        assert_eq!(*value.borrow(), Mixed::Same(Some(AUTO)), "{typed:?}: after a click elsewhere");
     }
 }
 

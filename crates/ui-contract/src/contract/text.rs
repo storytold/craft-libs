@@ -1341,6 +1341,7 @@ pub(crate) fn run<C: Component>(
     if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
         adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
     }
+    adapter::end_typing(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
     }
@@ -1664,22 +1665,34 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::focus::set_draft_typed(&self.core.ctx, self.core.id, typed);
     }
 
+    /// Ends the typing in the text part without a commit: the draft goes, and so does the text an input method composes, whose
+    /// composition is interrupted. What the draft had applied stays. The next pass starts from the value before it reads its
+    /// own input.
+    pub fn end_typing(&mut self) {
+        let memory = self.core.memory.shown::<TextMemory>(state_id(self.core.id));
+        memory.text.change = Some(adapter::DraftChange::End);
+        let composes = memory.part.filter(|_| memory.text.preedit.is_some());
+        if let Some(part) = composes {
+            // Now, and not with the next pass's input: that may bring the commit the input method makes of a press.
+            crate::runtime::ime::request_interrupt(&self.core.ctx, adapter::text_id(self.core.id, part));
+        }
+        self.set_draft_typed(false);
+        crate::runtime::egui::repaint::request(&self.core.ctx);
+    }
+
     /// Sets the value picked in the component's list, in place of what is typed in its text part. A pick over typed text is
-    /// the one commit of that typing: it takes the place of what applied as it was typed, and the draft goes without a commit
-    /// of its own, also where the pick is the value from before the typing. Without typed text this is [`Edit::set`](super::Edit::set).
+    /// the one commit of that typing: it takes the place of what applied as it was typed, and the rest goes without a commit
+    /// of its own ([`end_typing`](Self::end_typing)), also where the pick is the value from before the typing. Without typed
+    /// text this is [`Edit::set`](super::Edit::set).
     pub fn set_picked(&mut self, value: ValueOf<C>) {
         let drafting = self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.draft.is_some();
-        let applied = self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id)).is_running();
-        if drafting && applied {
+        if drafting && self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id)).is_running() {
             self.propose(value);
             self.commit();
         } else {
             self.set(value);
         }
-        if drafting {
-            self.set_draft(None);
-        }
-        self.set_draft_typed(false);
+        self.end_typing();
     }
 
     /// Whether the key focus is on loan for an open list (`PartBuilder::borrows_focus`). A focused component that it is

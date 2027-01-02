@@ -93,8 +93,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             } else {
                 // The host gives the value of this choice: the typing ends, and what applied of it is committed.
                 cx.commit();
-                cx.set_draft(None);
-                cx.set_draft_typed(false);
+                cx.end_typing();
             }
             self.picked = Some(pick);
         }

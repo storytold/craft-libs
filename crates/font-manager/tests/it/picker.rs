@@ -4309,6 +4309,23 @@ fn a_pick_after_a_query_ends_the_loan() {
     assert_eq!((seen.borrow().family.as_str(), seen.borrow().picks.len()), ("Inter", 1), "one pick, and the letter went elsewhere");
 }
 
+/// Text that an input method still composes as a row is picked is none of the family, whether the row is a family's or an
+/// action's. The plain box would take it as the name of a family.
+#[trial]
+fn a_pick_ends_the_composition_in_the_name() {
+    for action in [false, true] {
+        let (mut fx, seen) = plain_rig(catalog_of(&[INTER_REGULAR]), "Inter", &[], vec![Label::from("Add Font…")], None);
+        let id = seen.borrow().id.expect("the picker ran");
+        let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+        fx.click_at(arrow).settle();
+        fx.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "か".into(), active_range_chars: None })]).settle();
+        let row = fx.by_label(if action { "Add Font…" } else { "Inter" }).expect("the row").center();
+        fx.click_at(row).settle();
+        fx.click_at(egui::pos2(620.0, 460.0)).settle();
+        assert_eq!((seen.borrow().family.as_str(), fx.focused_stop()), ("Inter", None), "action {action}");
+    }
+}
+
 /// A query typed over the family is none of its value after a pick that leaves the family as it is: of its own row, or of
 /// an action's row, which shows once the query is deleted again.
 #[trial]

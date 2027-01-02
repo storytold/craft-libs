@@ -39,13 +39,15 @@ pub(crate) enum End {
     },
 }
 
-/// A change of the draft the component asked for, applied in the next pass (`Cx::set_draft`).
+/// A change of the draft the component asked for, applied in the next pass (`Cx::set_draft`, `Cx::end_typing`).
 #[derive(Clone, Debug)]
 pub(crate) enum DraftChange {
     /// The draft becomes this text, as a change of the typing run.
     Text(String),
     /// The run ends with the text from before it.
     Revert,
+    /// The run and the composition end with the value as it is, before the pass reads its input (`end_typing`).
+    End,
 }
 
 /// The composing text and where it sits in the draft, in characters.
@@ -233,6 +235,23 @@ pub(crate) fn restart(ctx: &Context, widget: Id) {
 pub(crate) fn clear_history(ctx: &Context, widget: Id, state: &mut TextState) {
     text_edit::clear_history(ctx, widget);
     state.seed_history = true;
+}
+
+/// Applies `DraftChange::End` to the state a pass of the text widget `widget` begins with.
+pub(crate) fn end_typing(ctx: &Context, widget: Id, state: &mut TextState) {
+    if !matches!(state.change, Some(DraftChange::End)) {
+        return;
+    }
+    state.change = None;
+    (state.draft, state.start, state.normalised) = (None, None, None);
+    (state.dirty, state.invalid, state.misread) = (false, false, false);
+    (state.access_edits, state.access_start) = (None, None);
+    state.composing_selection = None;
+    if state.preedit.take().is_some() {
+        text_edit::discard_display_cursor(ctx, widget);
+    }
+    // The composing text of a part that lost the focus with the pick would otherwise go into the draft.
+    let _ = ime::take_leaving(ctx, widget);
 }
 
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
@@ -1278,7 +1297,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
-        None => {}
+        Some(DraftChange::End) | None => {}
     }
     handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();

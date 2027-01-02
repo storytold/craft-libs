@@ -32,9 +32,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it back to the lender, or to the field while that holds typed text. A text field that lends its focus applies its typed
   text, as when another field is pressed, and gets its caret and selection back with the focus.
 - A preset picked in a `NumberField` and an option picked in a `ComboBox` take the place of what is typed in the field. The
-  pick is the one commit of that typing, also where it is the value from before. Before, text that waits for the commit
-  (`+8`, a sum, a number over a mixed value, any text with `applies_on_commit`), and any text in a `ComboBox` whose app
-  applies only commits, could stay in the field and be committed over the pick later. New `Cx::set_picked`, for other
+  pick is the one commit of that typing, also where it is the value from before. For a preset that no value stands for
+  (`NumberPick::Choice`), whose value the app gives, what applied of the typing is committed first. Before, text that waits
+  for the commit (`+8`, a sum, a number over a mixed value, any text with `applies_on_commit`), and any text in a `ComboBox`
+  whose app applies only commits, could stay in the field and be committed over the pick later. Text that an input method
+  still composes goes with the pick too, in a `FontPicker` as well. New `Cx::set_picked` and `Cx::end_typing`, for other
   components with a list beside a text part.
 
 ### craft-pdf: `optional-content` reads and edits layers
