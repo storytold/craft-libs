@@ -20,7 +20,7 @@ use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetPicker, PresetRow, PresetSource, PresetWords,
+    NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetPicker, PresetRow, PresetSource, PresetWords, same_name,
 };
 use crate::pickers::{Select, UnitSelect};
 
@@ -385,9 +385,9 @@ pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPrese
     }
 }
 
-/// Why a preset cannot have the name `typed`: one of `names` has it.
+/// Why a preset cannot have the name `typed`: one of `names` has it in any letter case, accented letters included.
 fn name_error(names: &&[String], typed: &str) -> Option<PresetError> {
-    names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
+    names.iter().any(|name| same_name(name, typed)).then_some(PresetError::NameTaken)
 }
 
 /// Prefer the selected preset when more than one preset has the current settings.
@@ -496,8 +496,8 @@ fn save_settings_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, l
     let menu_words = env.words::<PresetMenuWords>();
     let preset_words = env.words::<PresetWords>();
     let Some(mut draft) = live.save_settings.clone() else { return };
-    let names: Vec<&str> = kit.presets.iter().map(|preset| preset.name.as_str()).collect();
-    let check = NameCheck::new(names, |names, typed| names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken));
+    let names: Vec<String> = kit.presets.iter().map(|preset| preset.name.clone()).collect();
+    let check = NameCheck::new(names.as_slice(), name_error);
     let naming = Naming::new(Some(&check), &preset_words.name_taken, &preset_words.name_invalid);
     let (mut submitted, mut escaped) = (false, false);
     row(ui, &menu_words.settings_name, "settings-name", |ui| {

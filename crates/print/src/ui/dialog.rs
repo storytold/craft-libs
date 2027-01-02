@@ -895,13 +895,13 @@ fn preset_row(
     events: &mut Vec<NamedPresetEvent<String>>,
 ) {
     let preset_words = Env::of(ui).words::<PresetWords>();
-    let names: Vec<&str> = presets.rows.iter().map(|row| row.label.as_str()).chain(presets.built_in.iter().map(String::as_str)).collect();
+    let items = || presets.rows.iter().filter(|row| !row.is_group());
+    let names: Vec<&str> = items().map(|row| row.label.as_str()).chain(presets.built_in.iter().map(String::as_str)).collect();
     let taken = |names: &Vec<&str>, typed: &str| {
         let typed = typed.to_lowercase();
         names.iter().any(|name| name.trim().to_lowercase() == typed).then_some(PresetError::NameTaken)
     };
     // A built-in name is the key of its preset item, else the name that the item shows.
-    let items = || presets.rows.iter().filter(|row| !row.is_group());
     let row_of = |name: &String| items().find(|row| row.key == *name).or_else(|| items().find(|row| row.label == *name));
     let built_in: Vec<String> = presets.built_in.iter().filter_map(row_of).map(|row| row.key.clone()).collect();
     let source = PresetSource::named(presets.rows, &built_in, names, taken, &preset_words);

@@ -14,12 +14,13 @@ use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
     ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, PreviewView, ResetFooter, ResetPick, set_param_field,
 };
-use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource};
+use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource, PresetWords};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::PathKind;
 use craft_ui::sections::{DialogFooterLook, DialogRole, FooterButton};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::value_drag::SliderScale;
@@ -3545,6 +3546,60 @@ fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
     assert!(taken.is_empty(), "{taken:?}");
     let deleted = run(|fixture| delete(fixture, "Hard"));
     assert!(matches!(deleted.as_slice(), [NamedPresetEvent::Delete(key)] if key == "hard"), "{deleted:?}");
+}
+
+// The heading of a group in the preset list is no preset's name: a preset takes it from the open list, from the Rename
+// prompt and from New…. The name of another preset is refused in all three.
+#[trial]
+fn a_preset_can_take_the_name_of_a_group_in_the_list() {
+    let taken_reason = PresetWords::default().name_taken;
+    for way in ["open list", "rename prompt", "new prompt"] {
+        for (preset, typed, filed) in [("Proof", "PROOF", true), ("Hard", "Nature", true), ("Hard", "Proof", false)] {
+            // A new preset named PROOF has the name of the preset Proof, not only that of the group.
+            let filed = filed && (way, typed) != ("new prompt", "PROOF");
+            let case = format!("{way}: {preset} to {typed}");
+            let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+            let mut fixture = host_fixture(&host, &twice);
+            let ctx = fixture.ctx().clone();
+            let of = |name: &str| DialogFields::from_pairs([("radius", if name == "Proof" { 2.0 } else { 60.0 })]);
+            host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", of(preset), blur));
+            let rows = vec![
+                PresetRow::item("Proof".to_owned(), "Proof", 0),
+                PresetRow::item("Hard".to_owned(), "Hard", 0),
+                PresetRow::group("group-1".to_owned(), "PROOF", 0),
+                PresetRow::group("group-2".to_owned(), "Nature", 0),
+            ];
+            let values = ["Proof", "Hard"].map(|name| (name.to_owned(), of(name))).to_vec();
+            on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+            fixture.idle(6);
+            if way == "open list" {
+                open_list(&mut fixture, "Preset");
+                rename(&mut fixture, preset, typed);
+            } else {
+                if way == "rename prompt" {
+                    let picker = fixture.by_label("Preset").expect("the preset field");
+                    fixture.access(AccessActionKind::Focus, &picker).settle();
+                    fixture.key(Key::F2, Modifiers::NONE).settle();
+                } else {
+                    let new = fixture.by_label("New…").expect("the button after the preset list");
+                    fixture.click(&new).settle();
+                }
+                fixture.type_text(typed).settle();
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+            }
+
+            let refused = fixture.texts().iter().any(|run| run.text == taken_reason.as_str());
+            assert_eq!(refused, !filed, "{case}");
+            let events = on_dialog(&host, HostedParamDialog::take_preset_events).expect("the dialog is open");
+            let name = match events.as_slice() {
+                [NamedPresetEvent::Rename { key, text, .. }] if way != "new prompt" && key == preset => Some(text.as_str()),
+                [NamedPresetEvent::Create { name, .. }] if way == "new prompt" => Some(name.as_str()),
+                [] => None,
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(name, filed.then_some(typed), "{case}");
+        }
+    }
 }
 
 // A preset saved before its rows took fewer decimals applies as the rows show it, from the picker or by automation,

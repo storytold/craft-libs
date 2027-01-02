@@ -254,7 +254,8 @@ fn a_refused_print_keeps_the_dialog_open_and_presets_are_named() {
 
 /// Rename… and Delete in the menu of a row of the open preset list reach the app by the preset's key. A listed name and
 /// one that the app's check refuses, another case of the preset's own name included, file nothing and show the reason,
-/// which goes with the row's next event. Both items are grayed for a built-in preset, which the app names by its name.
+/// which goes with the row's next event. A preset can take the name of a group. Both items are grayed for a built-in
+/// preset, which the app names by its name.
 #[trial]
 fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
     use craft_ui::contract::Role;
@@ -265,7 +266,11 @@ fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
         let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("Marks", Vec::new())])
             .layout(PrintLayout::Sections)
             .check_name(|name| name.starts_with(['.', 'p']).then_some(PresetError::InvalidName));
-        let rows = vec![PresetRow::item("builtin-1".to_owned(), "Default", 0), PresetRow::item("saved-7".to_owned(), "Proof", 0)];
+        let rows = vec![
+            PresetRow::item("builtin-1".to_owned(), "Default", 0),
+            PresetRow::item("saved-7".to_owned(), "Proof", 0),
+            PresetRow::group("group-1".to_owned(), "Posters", 0),
+        ];
         dialog.set_presets(rows, None, vec!["Default".to_owned()]);
         let (mut fixture, host) = hosted_dialog(dialog);
         let field = fixture.by_label("Print Preset").expect("the preset field");
@@ -293,9 +298,14 @@ fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
     let events = |host: &Rc<RefCell<DialogHost>>| on_print(host, HostedPrint::take_preset_events).expect("the dialog is open");
     let shown = |fixture: &Fixture| [taken, invalid].map(|why| fixture.texts().iter().any(|run| run.text == why));
 
-    for (typed, refused) in
-        [("Draft", [false; 2]), ("PROOF", [false; 2]), ("default", [true, false]), ("proof", [false, true]), (".draft", [false, true])]
-    {
+    for (typed, refused) in [
+        ("Draft", [false; 2]),
+        ("PROOF", [false; 2]),
+        ("POSTERS", [false; 2]),
+        ("default", [true, false]),
+        ("proof", [false, true]),
+        (".draft", [false, true]),
+    ] {
         let (mut fixture, host) = open();
         open_menu(&mut fixture, "Proof");
         let rename = item(&fixture, "Rename…");

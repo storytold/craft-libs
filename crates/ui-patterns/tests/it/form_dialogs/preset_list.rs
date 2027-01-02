@@ -153,7 +153,7 @@ fn save_pdf_grays_rename_and_delete_of_a_built_in_preset() {
     }
 }
 
-/// Save for Web on the saved preset Mine, beside the built-in JPEG Medium and the saved Warm.
+/// Save for Web on the saved preset Mine, beside the built-in JPEG Medium and the saved Warm and Épreuve.
 fn web() -> (Rc<RefCell<DialogHost>>, Fixture) {
     let format = |format: WebFormat| {
         let mut options = SaveForWebOptions::default();
@@ -162,7 +162,12 @@ fn web() -> (Rc<RefCell<DialogHost>>, Fixture) {
     };
     let mut built_in = WebPreset::new("JPEG Medium", SaveForWebOptions::default());
     built_in.built_in = true;
-    let presets = vec![built_in, WebPreset::new("Mine", format(WebFormat::Png24)), WebPreset::new("Warm", format(WebFormat::Gif))];
+    let presets = vec![
+        built_in,
+        WebPreset::new("Mine", format(WebFormat::Png24)),
+        WebPreset::new("Warm", format(WebFormat::Gif)),
+        WebPreset::new("Épreuve", format(WebFormat::Gif)),
+    ];
     let texture = SizedTexture::new(egui::TextureId::Managed(1), Vec2::new(200.0, 100.0));
     let dialog = HostedSaveForWeb::new("poster.psd", PixelSize::new(200, 100), texture).options(format(WebFormat::Png24)).presets(presets);
     let (host, _, fixture) = opened(|host| host.open(dialog));
@@ -176,7 +181,8 @@ fn web_events(host: &Rc<RefCell<DialogHost>>) -> Vec<WebPresetEvent> {
 /// Save for Web files a rename and a deletion from the open list, and refuses a listed name where it is typed.
 #[trial]
 fn save_for_web_renames_and_deletes_a_preset_from_its_open_list() {
-    for (typed, refusal) in [("Rose", None), ("MINE", None), ("warm", Some("taken")), ("jpeg medium", Some("taken"))] {
+    let cases = [("Rose", None), ("MINE", None), ("warm", Some("taken")), ("épreuve", Some("taken")), ("jpeg medium", Some("taken"))];
+    for (typed, refusal) in cases {
         let (host, mut fixture) = web();
         open_list(&mut fixture, "Preset");
         rename(&mut fixture, "Mine", typed);

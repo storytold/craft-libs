@@ -142,15 +142,18 @@ fn repopulate_views_asks_for_the_panes_again() {
 /// Save Settings… asks for a name and reports the current settings under it; a name the list has waits.
 #[trial]
 fn save_settings_asks_for_a_name_and_reports_a_preset() {
-    let (host, _, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(png24()).presets(vec![built_in()]));
+    let presets = vec![built_in(), WebPreset::new("Épreuve", SaveForWebOptions::default())];
+    let (host, _, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(png24()).presets(presets));
     open_menu(&mut fixture);
     assert!(enabled(&fixture, "Save Settings…"), "unnamed settings can be saved");
     choose(&mut fixture, "Save Settings…");
     fixture.idle(2);
 
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("jpeg medium").idle(2);
-    let save = fixture.by_label("Save").expect("the Save button of the name rows");
-    assert!(fixture.tree().is_disabled_key(save.node), "a name the list has cannot be saved");
+    for (typed, refused) in [("jpeg medium", true), ("Fresh", false), ("épreuve", true)] {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(2);
+        let save = fixture.by_label("Save").expect("the Save button of the name rows");
+        assert_eq!(fixture.tree().is_disabled_key(save.node), refused, "{typed}: only a name the list has cannot be saved");
+    }
 
     fixture.key(Key::A, Modifiers::COMMAND).type_text("Mine").key(Key::Enter, Modifiers::NONE).idle(4);
     let events = with_web(&host, HostedSaveForWeb::take_preset_events);

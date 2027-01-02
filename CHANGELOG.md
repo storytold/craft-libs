@@ -581,6 +581,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   for a built-in preset.
 - The open list refuses a name that another preset has and shows the reason at the field. In Print, a new name from the
   list that the app's `check_name` refuses files no event, and the reason shows under the preset row.
+- Save for Web, Save Settings… in its menu included, refuses a listed name that differs only in the case of an accented
+  letter. Before, it filed the event.
+- In a `HostedParamDialog` and in Print, a preset can take the name of a group in the list. Before, New… and Rename… of a
+  `HostedParamDialog` refused it.
 - `NamedPresetOutput::into_events` gives the events of a `NamedPresetRow` together with the renames and deletes from its
   open list. An app with its own `NamedPresetRow` that reads `events` alone can call it instead.
 - `PresetSource::named` lists the presets of such a row: built-in presets cannot be renamed or deleted in the open list,

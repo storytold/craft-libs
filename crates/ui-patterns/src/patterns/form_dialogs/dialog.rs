@@ -1270,7 +1270,8 @@ fn show_presets(
         PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
     );
     let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
-    let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
+    let listed = presets.rows.iter().filter(|row| !row.is_group()).map(|row| row.label.as_str());
+    let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(listed).collect();
     let check = NameCheck::new(taken, |taken, name| {
         let name = name.to_lowercase();
         taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
@@ -1308,11 +1309,12 @@ fn show_presets(
     }
 }
 
-/// Whether a built-in preset, or a row other than that of `key`, has `name` in any letter case.
+/// Whether a built-in preset, or a preset of `rows` other than `key`, has `name` in any letter case. The heading of a
+/// group is no preset's name.
 fn name_used(rows: &[PresetRow<String>], built_in: &[String], key: &str, name: &str) -> bool {
     let name = name.trim().to_lowercase();
     built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
-        || rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name)
+        || rows.iter().any(|row| !row.is_group() && row.key != key && row.label.trim().to_lowercase() == name)
 }
 
 /// The current preset of `values`. While they hold the `applied` one as it applies, it is that one, under a new name
