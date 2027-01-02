@@ -373,34 +373,68 @@ pub fn median_hv(p: &Plane, r: usize) -> Plane {
     if r == 0 || p.data.is_empty() {
         return p.clone();
     }
-    let rows = |src: &Plane| {
-        let mut out = Plane::new(src.width, src.height);
-        for_rows(&mut out.data, src.width, |y, row| median_row(src.row(y), row, r));
-        out
-    };
-    transpose(&rows(&transpose(&rows(p))))
+    let (w, h) = (p.width, p.height);
+    let mut rows = Plane::new(w, h);
+    for_rows(&mut rows.data, w, |y, row| median_row(p.row(y), row, r));
+    let mut result = Plane::new(w, h);
+    // Transpose only a small strip into contiguous scratch. Adjacent columns
+    // share cache lines and neither full-frame transpose needs to be materialized.
+    const BAND: usize = 96;
+    let strip = if r <= BASE_DETAIL_MAX { 16.min(w) } else { 1 };
+    for_rows(&mut result.data, w.saturating_mul(BAND), |band, output| {
+        let y0 = band * BAND;
+        let height = output.len() / w;
+        let mut keys = vec![0; (height + 2 * r) * strip];
+        let mut column = vec![0.0; height];
+        let pitch = height + 2 * r;
+        for x0 in (0..w).step_by(strip) {
+            let width = (w - x0).min(strip);
+            for dy in 0..pitch {
+                let row = rows.row((y0 + dy).saturating_sub(r).min(h - 1));
+                for (dx, &v) in row[x0..x0 + width].iter().enumerate() {
+                    keys[dx * pitch + dy] = total_key(v);
+                }
+            }
+            for (dx, k) in keys.chunks_exact(pitch).take(width).enumerate() {
+                median_keys(k, &mut column, r);
+                for (row, &v) in output.chunks_mut(w).zip(&column) {
+                    row[x0 + dx] = v;
+                }
+            }
+        }
+    });
+    result
 }
 
-/// Running median of `src` over `2r+1` taps (clamped edges) into `out`: a sorted window that
-/// drops the leaving value and inserts the entering one.
 fn median_row(src: &[f32], out: &mut [f32], r: usize) {
-    let n = src.len();
-    if n == 0 {
-        return;
+    let mut keys = Vec::with_capacity(src.len() + 2 * r);
+    keys.resize(r, total_key(src[0]));
+    keys.extend(src.iter().copied().map(total_key));
+    keys.resize(src.len() + 2 * r, total_key(src[src.len() - 1]));
+    median_keys(&keys, out, r);
+}
+
+/// Keys include r clamped samples on each side. Most radii fit a stack window.
+fn median_keys(keys: &[i32], out: &mut [f32], r: usize) {
+    let count = 2 * r + 1;
+    match count {
+        0..=9 => return median_small::<9>(keys, out, r),
+        10..=19 => return median_small::<19>(keys, out, r),
+        20..=31 => return median_small::<31>(keys, out, r),
+        32..=49 => return median_small::<49>(keys, out, r),
+        _ => {}
     }
-    let at = |i: isize| total_key(src[i.clamp(0, n as isize - 1) as usize]);
-    let r_ = r as isize;
-    let mut win: Vec<i32> = (-r_..=r_).map(at).collect();
+    let mut win = vec![0; count];
+    win.copy_from_slice(&keys[..count]);
     win.sort_unstable();
-    for (x, o) in out.iter_mut().enumerate() {
-        *o = f32::from_bits(total_key_inv(win[r]));
-        let (old, new) = (at(x as isize - r_), at(x as isize + r_ + 1));
+    out[0] = f32::from_bits(total_key_inv(win[r]));
+    for ((o, &old), &new) in out[1..].iter_mut().zip(keys).zip(&keys[count..]) {
         if old != new {
             // Ranks by counting the smaller keys in one branch-free pass the compiler vectorizes.
             // Binary searches here mispredicted on most steps and, with `remove` + `insert`, cost
             // 2.4 s per 24 MP at r = 9 on one core.
             let (mut i, mut j) = (0u32, 0u32);
-            for &v in &win {
+            for &v in win.iter() {
                 i += u32::from(v < old);
                 j += u32::from(v < new);
             }
@@ -414,6 +448,38 @@ fn median_row(src: &[f32], out: &mut [f32], r: usize) {
                 win[j] = new;
             }
         }
+        *o = f32::from_bits(total_key_inv(win[r]));
+    }
+}
+
+/// Replace the outgoing key by shifting each affected rank toward its neighbour.
+/// Fixed-size rank lanes let the compiler do these comparisons in parallel.
+/// Padding above the real keys stays at the maximum key.
+fn median_small<const N: usize>(keys: &[i32], out: &mut [f32], r: usize) {
+    let count = 2 * r + 1;
+    let mut window = [i32::MAX; N];
+    window[..count].copy_from_slice(&keys[..count]);
+    window[..count].sort_unstable();
+    out[0] = f32::from_bits(total_key_inv(window[r]));
+    for ((o, &old), &new) in out[1..].iter_mut().zip(keys).zip(&keys[count..]) {
+        if old < new {
+            for i in 0..N - 1 {
+                let key = window[i];
+                if key >= old {
+                    window[i] = key.max(window[i + 1].min(new));
+                }
+            }
+            window[N - 1] = window[N - 1].max(new);
+        } else if old > new {
+            for i in (1..N).rev() {
+                let key = window[i];
+                if key <= old {
+                    window[i] = key.min(window[i - 1].max(new));
+                }
+            }
+            window[0] = window[0].min(new);
+        }
+        *o = f32::from_bits(total_key_inv(window[r]));
     }
 }
 
@@ -427,17 +493,6 @@ fn total_key(v: f32) -> i32 {
 /// The bits [`total_key`] came from (the transform is its own inverse: it keeps the sign bit).
 fn total_key_inv(k: i32) -> u32 {
     (k ^ (((k >> 31) as u32) >> 1) as i32) as u32
-}
-
-fn transpose(p: &Plane) -> Plane {
-    let (w, h) = (p.width, p.height);
-    let mut t = Plane::new(h, w);
-    for_rows(&mut t.data, h, |x, row| {
-        for (y, v) in row.iter_mut().enumerate() {
-            *v = p.data[y * w + x];
-        }
-    });
-    t
 }
 
 /// Detail scale of the highlights/shadows base from process V2, as a fraction of the long edge:
@@ -947,6 +1002,28 @@ pub fn airlight_of(mut v: Vec<f32>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_medians_match_sorted_neighbourhoods() {
+        for (w, h, r) in [(1, 7, 1), (17, 3, 24), (33, 101, 4), (19, 9, 25), (33, 19, 7), (17, 9, 14)] {
+            let image = Plane::from_fn(w, h, |x, y| [0.0, -0.0, 3.0, -2.0, f32::from_bits(0x7fc0_0001)][(x * 3 + y * 7 + x * y) % 5]);
+            let pass = |p: &Plane, vertical: bool| {
+                Plane::from_fn(w, h, |x, y| {
+                    let mut taps: Vec<_> =
+                        (0..=2 * r)
+                            .map(|k| {
+                                if vertical { p.row((y + k).saturating_sub(r).min(h - 1))[x] } else { p.row(y)[(x + k).saturating_sub(r).min(w - 1)] }
+                            })
+                            .collect();
+                    taps.sort_by(f32::total_cmp);
+                    taps[r]
+                })
+            };
+            let expected = pass(&pass(&image, false), true);
+            let actual = median_hv(&image, r);
+            assert!(expected.data.iter().zip(&actual.data).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
     /// Edits saved under V1 to V5 keep main's colour noise reduction (blurred chromaticity); V6 gets
     /// the joint method of `nrc_joint`.
     #[test]
