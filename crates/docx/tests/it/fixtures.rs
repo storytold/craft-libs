@@ -2269,6 +2269,36 @@ fn ole_object_round_trips() {
     assert!(matches!(paras(&back)[0].objects.first(), Some(InlineObject::Image { w: 144.0, ole: Some(_), .. })));
 }
 
+/// An embedded object stays visible as its picture in Word 2003 XML, whether that is VML or DrawingML.
+#[test]
+fn an_embedded_object_keeps_its_picture_in_word_2003_xml() {
+    let vml =
+        r##"<v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:72pt;height:36pt" o:ole=""><v:imagedata r:id="rId8" o:title=""/></v:shape>"##;
+    let dml = r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="7" name="Object 7"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId8"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#;
+    let picture = "\u{89}PNG stand-in";
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>"#;
+    // With both, the VML picture counts, as when the document is read; here the other one is no image.
+    let both = format!("{vml}{}", dml.replace("rId8", "rId9"));
+    for shown in [vml, dml, &both] {
+        let body = format!(
+            r#"<w:p><w:r><w:object w:dxaOrig="1440" w:dyaOrig="720">{shown}<o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001" r:id="rId9"/></w:object></w:r></w:p>"#
+        );
+        let bytes = docx(
+            &body,
+            &[("rId8", "image", "media/image1.png"), ("rId9", "oleObject", "embeddings/oleObject1.bin")],
+            &[("[Content_Types].xml", types), ("word/media/image1.png", picture), ("word/embeddings/oleObject1.bin", "opaque OLE storage")],
+        );
+        let doc = craft_docx::read(&bytes).unwrap();
+        assert!(matches!(paras(&doc)[0].objects.first(), Some(InlineObject::Image { ole: Some(_), .. })));
+        let old = craft_docx::write_wordml2003(&doc).unwrap();
+        assert!(!String::from_utf8_lossy(&old).contains("OLEObject"), "no reference to data that isn't there");
+        let back = craft_docx::read_xml(&old).unwrap();
+        let Some(InlineObject::Image { media, w, h, .. }) = paras(&back)[0].objects.first() else { panic!("{:?}", paras(&back)[0].objects) };
+        assert_eq!((*w, *h), (72.0, 36.0));
+        assert_eq!(back.media[media].as_slice(), picture.as_bytes());
+    }
+}
+
 #[test]
 fn an_unqualified_relationship_attribute_round_trips() {
     // A producer that left the relationship prefix out: the VML picture names its image with an

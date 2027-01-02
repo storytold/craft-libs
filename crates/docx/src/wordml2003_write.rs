@@ -13,7 +13,7 @@
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
 //! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
 //! floating position (pictures become inline), content controls (their content stays), math,
-//! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
+//! theme colours and fonts, custom XML, macros, the data of embedded objects (their picture stays) and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
 
@@ -250,7 +250,8 @@ impl<'a> Conv<'a> {
             "w:drawing" => return self.picture(e, rels),
             // A VML fallback is kept for what the modern drawing could not be.
             "mc:AlternateContent" => return e.child("mc:Fallback").map(|c| self.kids(c, rels, parent, depth)).unwrap_or_default(),
-            "w:object" | "w:txbxContent" => return Vec::new(),
+            "w:object" => return self.object_picture(e, rels, depth),
+            "w:txbxContent" => return Vec::new(),
             "w:footnoteReference" | "w:endnoteReference" => return self.note(e, depth),
             "w:commentReference" => return self.comment(e, depth),
             "w:commentRangeStart" | "w:commentRangeEnd" | "w:bookmarkStart" | "w:bookmarkEnd" => return self.range_marker(e),
@@ -377,6 +378,24 @@ impl<'a> Conv<'a> {
         let mut all: Vec<Node> = std::mem::take(&mut self.bins).into_iter().map(Node::El).collect();
         all.extend(kids);
         plain("w:pict", all)
+    }
+
+    /// An embedded or linked object (`w:object`) as the picture that stands for it: a document
+    /// shows that picture, and the object's own data has no place here yet. As in the reader, its
+    /// VML picture comes before a DrawingML one.
+    fn object_picture(&mut self, e: &El, rels: &Rels, depth: usize) -> Vec<Node> {
+        let mut shapes = plain("w:object", e.els().filter(|k| k.name.starts_with("v:")).cloned().map(Node::El).collect());
+        for k in &mut shapes.kids {
+            if let Node::El(shape) = k {
+                shape.attrs.retain(|(name, _)| name != "o:ole");
+            }
+        }
+        // An image that can't be written leaves no `v:imagedata` behind.
+        let pict = self.vml_pict(&shapes, rels, depth);
+        if pict.find("v:imagedata").is_some() {
+            return vec![Node::El(pict)];
+        }
+        e.child("w:drawing").map(|drawing| self.picture(drawing, rels)).unwrap_or_default()
     }
 
     fn hyperlink(&mut self, e: &El, rels: &Rels, depth: usize) -> El {
