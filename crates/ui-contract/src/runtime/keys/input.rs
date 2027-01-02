@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::{is_arrow, layout_of, leaves_field, undeclared_arrow};
+use super::route::{is_arrow, layout_of, leaves_field, types_text, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -771,6 +771,20 @@ impl Strip<'_> {
             || (!repeats && (!batch.claimed.is_empty() || !batch.escapes.is_empty() || !batch.clips.is_empty() || batch.presses.iter().any(acts)))
     }
 
+    /// Whether `chord` types text behind a key of `batch` that can open a list with a search field from the focused control:
+    /// Enter, Space, or Up or Down with Alt. The field takes the focus after the pass that opens the list, so the text waits
+    /// for it. In a text field the text belongs to that field.
+    fn follows_opening(&self, batch: &Batch, chord: Chord) -> bool {
+        let opens = |press: &Press| match press.key {
+            Key::Enter | Key::Space => !(press.mods.cmd || press.mods.ctrl || press.mods.alt),
+            Key::ArrowDown | Key::ArrowUp => press.mods.alt,
+            _ => false,
+        };
+        self.stop_keys.is_some_and(|keys| keys.owner != OwnerClass::Text)
+            && types_text(chord)
+            && batch.presses.iter().any(|press| !press.repeat && opens(press))
+    }
+
     /// Where the input behind a press of `key` with `mods` at `place` starts to wait for the next frame, when the press takes
     /// the focus off a text field (`leaves_field`): behind the press, or behind the end of a composition that runs in the
     /// field (`ime::split_behind`).
@@ -788,7 +802,8 @@ impl Strip<'_> {
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
     /// press of it for the first one's step (`repeats_step`). Another key, a claimed chord, an Escape or a clipboard event
     /// waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before it that a component reads apart from
-    /// its nudges (`nudge_waits`), so a move, an undo and a move run in that order. Nudges with the same modifiers do not
+    /// its nudges (`nudge_waits`), so a move, an undo and a move run in that order. A key that types text waits for a key
+    /// before it that can open a list (`follows_opening`). Nudges with the same modifiers do not
     /// wait for one another. The auto-repeats of a held key do not wait for one another either: they run in one pass, so
     /// the key does not go on after its release when frames are slow.
     /// `down` are the keys held before `event`.
@@ -829,7 +844,10 @@ impl Strip<'_> {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
                     PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods, repeats),
                     PressUse::Press => {
-                        !repeats && (nudged() || ((typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods)))
+                        !repeats
+                            && (nudged()
+                                || self.follows_opening(batch, Chord::new(input.mods, *key))
+                                || ((typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods)))
                     }
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
                         edited

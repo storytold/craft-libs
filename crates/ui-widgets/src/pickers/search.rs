@@ -18,8 +18,8 @@ struct Query {
 }
 
 /// Shows the search field of `popup`, named after its picker `owner`, driving the popup's list `list`, and returns
-/// the query. The dropdown leaves the key focus on the picker; the field takes it once the layer has recorded the
-/// picker as its opener, so typing reaches the field.
+/// the query. The dropdown leaves the key focus on the picker in the pass that opens it, which records the picker as the
+/// layer's opener. The field takes the focus as the next pass begins, so it gets the text typed from then on.
 pub(super) fn show<C: Component>(ui: &mut Ui, body: &mut BodyCx<'_>, popup: PopupHandle, cx: &Cx<'_, C>, owner: &Label, list: Id) -> String {
     show_named(ui, body, popup, cx, owner, (None, false), list)
 }
@@ -47,7 +47,9 @@ pub(super) fn show_named<C: Component>(
     let taken = &mut body.memory::<Query>().focused;
     if field.response.has_focus() {
         *taken = true;
-    } else if !*taken && !opening {
+    } else if opening {
+        focus::request_next_pass(ui.ctx(), FocusTarget::Id(field.response.id));
+    } else if !*taken {
         focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
     }
     query

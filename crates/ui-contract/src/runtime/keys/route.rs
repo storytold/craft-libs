@@ -832,6 +832,11 @@ fn text_route(rec: &StopRec, driven: Option<Driven>, text: &str) -> Vec<(Id, Int
     route
 }
 
+/// Whether a press of `chord` types text (`text_of`).
+pub(super) fn types_text(chord: Chord) -> bool {
+    text_of(chord).is_some()
+}
+
 /// The text a press of `chord` types: a space, or the character of a letter, digit or symbol key, pressed with no Cmd,
 /// Ctrl or Alt held (`Chord::is_plain`, the chords typing would trigger).
 fn text_of(chord: Chord) -> Option<&'static str> {

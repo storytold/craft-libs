@@ -80,8 +80,8 @@ pub use spec::{WindowLevel, WindowSpec};
 #[cfg(feature = "testing")]
 pub(crate) use stacking::corrected as corrected_order;
 pub(crate) use viewport::{
-    PopupOpen, SizeOwner, ViewportOpen, close_popup, keep_focus_in_opener, place_popup, popup_opener, show_popup, show_viewport, take_close_request,
-    unplaced,
+    PopupOpen, SizeOwner, ViewportOpen, close_popup, keep_focus_in_opener, note_typing, place_popup, popup_opener, show_popup, show_viewport,
+    take_close_request, typed_from, typing_popup, unplaced,
 };
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
@@ -1027,6 +1027,9 @@ pub(crate) struct Record {
     popup_had_focus: bool,
     /// What such a popup window needed the keys for in its opener's last pass.
     key_need: crate::runtime::focus::KeyNeed,
+    /// A text field in such a popup window has the key focus, or takes it in the window's next pass: the keys that arrive
+    /// in the opener's window are for it ([`typing_popup`]).
+    types: bool,
     /// Such a popup window's layer took the need for the keys, and its window waits for the opener's to have the focus to
     /// take it from there.
     wants_focus: bool,

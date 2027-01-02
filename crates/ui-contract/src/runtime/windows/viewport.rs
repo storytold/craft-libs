@@ -1099,6 +1099,33 @@ pub(crate) fn popup_opener(ctx: &Context, viewport: ViewportId) -> Option<Viewpo
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.opener.filter(|_| !record.lifted && record.marks.is_none())).flatten()
 }
 
+/// Notes whether a text field in the popup window of layer `id` takes what is typed in its opener's window until the OS
+/// focus has moved: `need` is what the window needs the keys for, `None` while the layer closes.
+pub(crate) fn note_typing(ctx: &Context, id: Id, need: Option<KeyNeed>) {
+    let viewport = viewports::viewport_id(id);
+    let asked = need.is_some() && crate::runtime::focus::request_pending_in(ctx, viewport);
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.types = asked || need == Some(KeyNeed::Typing) || (need == Some(KeyNeed::Unsettled) && record.types);
+    });
+}
+
+/// The popup window opened from `opener` whose text field takes what is typed in `opener` ([`note_typing`]), unless a modal
+/// blocks the opener.
+pub(crate) fn typing_popup(ctx: &Context, opener: ViewportId) -> Option<ViewportId> {
+    let mut popup = None;
+    PerViewport::<Record>::each_viewport(ctx, |viewport, record| {
+        if record.types && record.opener == Some(opener) && !record.under_modal {
+            popup = Some(viewport);
+        }
+    });
+    popup.filter(|_| !crate::runtime::overlay::modal_elsewhere(ctx, opener))
+}
+
+/// The window whose typed keys the popup window `viewport` takes ([`typing_popup`]).
+pub(crate) fn typed_from(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.opener.filter(|_| record.types)).flatten()
+}
+
 /// Keeps the OS focus in the running viewport, the opener of the popup window of layer `id`, which opened without it: the
 /// popup window hands back the focus a press in it, or the window system, gave it, unless its layer needs the keys
 /// (`need`). It hands the focus back once for each time it gets the focus or a press, so a control the user moves to with

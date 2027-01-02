@@ -1526,9 +1526,25 @@ fn request_from(ctx: &Context, target: FocusTarget, origin: FocusOrigin) -> bool
         apply(ctx, acts);
         return true;
     }
+    request_at_begin(ctx, target, origin);
+    true
+}
+
+/// [`request`] that moves the focus at the begin hook of the running viewport's next pass also when a pass runs: the
+/// rest of the running pass reads the old focus, and the next pass routes its keys and text to `target`.
+#[doc(hidden)]
+pub fn request_next_pass(ctx: &Context, target: FocusTarget) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::request_next_pass") {
+        return false;
+    }
+    request_at_begin(ctx, target, FocusOrigin::Request);
+    true
+}
+
+/// Leaves the move to `target` to the begin hook of the next pass of the current viewport.
+fn request_at_begin(ctx: &Context, target: FocusTarget, origin: FocusOrigin) {
     with(ctx, |state| state.pending = Some((target, origin, Moment::now())));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
-    true
 }
 
 /// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running

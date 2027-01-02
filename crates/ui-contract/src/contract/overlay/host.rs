@@ -529,6 +529,9 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
     let mut keys = focus::KeyNeed::Unsettled;
+    if layer.exiting {
+        windows::note_typing(ctx, layer.id, None);
+    }
     windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
@@ -573,6 +576,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
         if dismissed.is_none() {
             windows::keep_focus_in_opener(ctx, layer.id, keys);
         }
+        windows::note_typing(ctx, layer.id, dismissed.is_none().then_some(keys));
     }
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);

@@ -123,9 +123,65 @@ pub(crate) struct HeldInput {
     /// Marked text of a new composition went to the open system modal after the clear that ended the app's, so the next
     /// commit is not for the cleared one.
     modal_composes: bool,
+    /// The keys and text of the running frame for the text field of a popup window opened from this one
+    /// (`windows::typing_popup`), until that window's input hook takes them.
+    handed: Option<(ViewportId, Vec<Arrived>)>,
 }
 
 impl HeldInput {
+    /// Moves the keys, text and clipboard events out of `events` for the input hook of `popup`. The keys in `down`, whose
+    /// presses this window read before, stay with their repeats, the text of a repeat and their releases. A modifier change
+    /// goes to both windows. Returns whether any event left.
+    pub(crate) fn hand_over(&mut self, popup: ViewportId, events: &mut Vec<Arrived>, mut down: Vec<Key>) -> bool {
+        let mut handed = Vec::new();
+        let mut text_stays = false;
+        events.retain(|arrived| {
+            let goes = match &arrived.event {
+                Event::Key { key, physical_key, pressed, .. } => {
+                    let held = down.iter().position(|down| *down == physical_key.unwrap_or(*key));
+                    if let Some(at) = held.filter(|_| !pressed) {
+                        down.swap_remove(at);
+                    }
+                    text_stays = *pressed && held.is_some();
+                    held.is_none()
+                }
+                Event::Text(_) => !std::mem::take(&mut text_stays),
+                Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => true,
+                Event::ModifiersChanged(_) => {
+                    handed.push(arrived.clone());
+                    false
+                }
+                _ => false,
+            };
+            if goes {
+                handed.push(arrived.clone());
+            }
+            !goes
+        });
+        let left = handed.iter().any(|arrived| !matches!(arrived.event, Event::ModifiersChanged(_)));
+        self.handed = (!handed.is_empty()).then_some((popup, handed));
+        left
+    }
+
+    /// The events handed over to `popup`, once.
+    pub(crate) fn take_handed(&mut self, popup: ViewportId) -> Vec<Arrived> {
+        self.handed.take_if(|(to, _)| *to == popup).map(|(_, events)| events).unwrap_or_default()
+    }
+
+    /// Takes back what a popup window that did not run any more left: this window reads it first in its next frame.
+    pub(crate) fn take_back(&mut self) {
+        if let Some((_, mut events)) = self.handed.take() {
+            // This window has read the modifier changes.
+            events.retain(|arrived| !matches!(arrived.event, Event::ModifiersChanged(_)));
+            self.hold_ahead(events);
+        }
+    }
+
+    /// Holds `events`, which the opener's window handed over, behind the events held already.
+    pub(crate) fn hold_behind(&mut self, mut events: Vec<Arrived>) {
+        self.events.append(&mut events);
+    }
+
     /// Holds `events`, which a later step of this pass's input hook cut, for the next frame, ahead of the events held
     /// already: they arrived before them.
     pub(crate) fn hold_ahead(&mut self, mut events: Vec<Arrived>) {
