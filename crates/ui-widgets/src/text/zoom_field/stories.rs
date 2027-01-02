@@ -54,6 +54,12 @@ fn zoom_field_scrub_by_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     row.inner.unwrap_or_default()
 }
 
+/// A zoom field with preset zoom percentages in its dropdown.
+#[story(ZoomField, covers = [], drive = Drive::Never)]
+fn zoom_field_presets(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown(ui, data, |view| ZoomField::new("Zoom", Some(view), DOCUMENT).presets(&[25.0, 50.0, 100.0, 200.0, 400.0]))
+}
+
 /// No view is known: the field is empty and disabled.
 #[story(ZoomField, covers = [Empty], drive = Drive::Never)]
 fn zoom_field_no_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
