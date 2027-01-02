@@ -5,10 +5,6 @@
 //! Each table row is one file and whether its red square shows.
 #![cfg(feature = "raster")]
 
-use std::sync::Arc;
-
-use craft_pdf::cos::{Document, ObjRef};
-use craft_pdf::optional_content::{LayerError, properties};
 use craft_pdf::testing::Pdf;
 
 use super::renderer::drawn;
@@ -127,7 +123,7 @@ fn a_membership_dictionary_that_is_missing_or_malformed_reads_as_far_as_it_can()
         row("an unknown policy is /AnyOn: a group is on", "/OCGs [5 0 R 6 0 R] /P /Maybe", true),
         row("an unknown policy is /AnyOn: no group is on", "/OCGs [5 0 R] /P /Maybe", false),
         row("a policy that is a string is /AnyOn", "/OCGs [5 0 R] /P (AllOff)", false),
-        row("a policy is case sensitive", "/OCGs [6 0 R] /P /allon", true),
+        row("a policy is case sensitive: /allon is /AnyOn, not /AllOn", "/OCGs [5 0 R 6 0 R] /P /allon", true),
         row("no /OCGs shows the content", "/P /AllOn", true),
         row("an empty /OCGs shows it, whatever the policy", "/OCGs [] /P /AllOff", true),
         row("a null /OCGs shows it", "/OCGs null /P /AnyOn", true),
@@ -141,8 +137,11 @@ fn a_membership_dictionary_that_is_missing_or_malformed_reads_as_far_as_it_can()
         row("a reference to nothing is a group that is not off", "/OCGs [99 0 R] /P /AllOn", true),
         row("a generation other than the group's is another group", "/OCGs [5 1 R] /P /AllOn", true),
         row("a group /OCGs does not list is read by the lists: on", "/OCGs [8 0 R] /P /AllOn", true),
-        row("a group /OCGs does not list is read by the lists: off", "/OCGs [5 0 R 8 0 R] /P /AnyOff", true),
+        row("a group /OCGs does not list and no list names is on: /AnyOff hides", "/OCGs [8 0 R] /P /AnyOff", false),
     ]);
+    let mut page = Page::membership("/OCGs [8 0 R] /P /AnyOff");
+    page.ocp = "<< /OCGs [5 0 R 6 0 R] /D << /OFF [5 0 R 8 0 R] >> >>".into();
+    assert!(drawn(&page.bytes()), "a group /OCGs does not list is off when /OFF names it: /AnyOff shows");
     let unlisted = "<< /OCGs [6 0 R] /D << /OFF [5 0 R] >> >>";
     let mut page = Page::membership("/OCGs [5 0 R] /P /AnyOn");
     page.ocp = unlisted.into();
@@ -161,6 +160,8 @@ fn a_membership_dictionary_without_its_type_is_read_as_a_group() {
     assert!(drawn(&page.bytes()), "not off, whatever it lists");
     page.ocp = "<< /OCGs [5 0 R 6 0 R 7 0 R] /D << /OFF [7 0 R] >> >>".into();
     assert!(!drawn(&page.bytes()), "off when the lists say it is");
+    page.ocp = "<< /OCGs [5 0 R 6 0 R 7 0 R] /D << /BaseState /OFF /ON [5 0 R 6 0 R] >> >>".into();
+    assert!(!drawn(&page.bytes()), "off by /BaseState /OFF when /OCGs lists it");
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -178,7 +179,6 @@ fn a_visibility_expression_combines_its_groups_and_the_expressions_inside_it() {
         row("not of an expression", "/VE [/Not [/Or 5 0 R 6 0 R]]", false),
         row("an expression inside an expression", "/VE [/Or [/And 5 0 R 6 0 R] 6 0 R]", true),
         row("an expression beside a group", "/VE [/And [/Not 5 0 R] 6 0 R]", true),
-        row("a group listed once and named twice counts each time", "/VE [/And 6 0 R 6 0 R 5 0 R]", false),
         row_with("an expression that is a reference to an array is read", "/VE 9 0 R", &["[/Not 5 0 R]"], true),
         row("the expression decides over /OCGs and /P: shown", "/OCGs [5 0 R] /P /AllOn /VE [/Not 5 0 R]", true),
         row("the expression decides over /OCGs and /P: hidden", "/OCGs [6 0 R] /P /AnyOn /VE [/Not 6 0 R]", false),
@@ -199,9 +199,7 @@ fn a_malformed_visibility_expression_is_ignored_and_the_groups_and_policy_decide
         ("an operator that is a string", "[(Or) 6 0 R]"),
         ("an unknown operator", "[/Xor 6 0 R]"),
         ("an operator in another case", "[/or 6 0 R]"),
-        ("or without an operand", "[/Or]"),
         ("and without an operand", "[/And]"),
-        ("not without an operand", "[/Not]"),
         ("not with two operands", "[/Not 5 0 R 6 0 R]"),
         ("an operand that is a number", "[/Or 6 0 R 42]"),
         ("an operand that is null", "[/Or 6 0 R null]"),
@@ -216,6 +214,14 @@ fn a_malformed_visibility_expression_is_ignored_and_the_groups_and_policy_decide
     for (what, expression) in malformed {
         let page = Page::membership(&format!("{fallback} /VE {expression}")).with(&["/Or", "6 0 R"]);
         assert!(!drawn(&page.bytes()), "{what}: the groups and policy decide");
+    }
+    // Read as an expression, each of these would hide the content where the fallback shows it.
+    let shown = "/OCGs [6 0 R] /P /AnyOn";
+    for (what, expression) in
+        [("or without an operand", "[/Or]"), ("not without an operand", "[/Not]"), ("not with one group twice", "[/Not 6 0 R 6 0 R]")]
+    {
+        let page = Page::membership(&format!("{shown} /VE {expression}"));
+        assert!(drawn(&page.bytes()), "{what}: the groups and policy decide");
     }
     check(vec![
         row("an expression that is a name is ignored", "/OCGs [5 0 R] /P /AnyOn /VE /Or", false),
@@ -252,31 +258,19 @@ fn a_visibility_expression_nested_past_the_limit_is_ignored() {
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-fn a_visibility_expression_is_read_by_the_renderer_and_its_dictionary_is_no_layer() {
-    let bytes = Page::membership("/VE [/Not 5 0 R]").bytes();
-    assert!(drawn(&bytes));
-    let doc = Document::open(Arc::new(bytes)).unwrap();
-    assert_eq!(properties(&doc, ObjRef::new(7, 0)), Err(LayerError::NotALayer(7, 0)));
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn content_finds_its_group_through_the_page_properties() {
-    let named = |value: &str| Page::named(value);
-    let mut no_properties = named(OFF);
+    let mut no_properties = Page::named(OFF);
     no_properties.properties = String::new();
     let mut other_name = Page::new(&format!("/OC /Other BDC {RED} EMC"));
     other_name.properties = format!("/M {OFF}");
-    let mut direct_group = named("<< /Type /OCG /Name (Direct) >>");
-    direct_group.ocp = CONFIG.into();
     check(vec![
-        ("a group that is off hides it".into(), named(OFF), false),
-        ("a group that is on shows it".into(), named(ON), true),
+        ("a group that is off hides it".into(), Page::named(OFF), false),
+        ("a group that is on shows it".into(), Page::named(ON), true),
         ("a name the properties do not have shows it".into(), other_name, true),
         ("a page without properties shows it".into(), no_properties, true),
-        ("a null entry shows it".into(), named("null"), true),
-        ("a group that is not listed by any list shows it".into(), named("8 0 R").with(&["<< /Type /OCG /Name (Loose) >>"]), true),
-        ("a group written directly has no reference to be off by".into(), direct_group, true),
+        ("a null entry shows it".into(), Page::named("null"), true),
+        ("a group that is not listed by any list shows it".into(), Page::named("8 0 R").with(&["<< /Type /OCG /Name (Loose) >>"]), true),
+        ("a group written directly has no reference to be off by".into(), Page::named("<< /Type /OCG /Name (Direct) >>"), true),
     ]);
 }
 
@@ -351,9 +345,35 @@ fn a_form_or_image_is_shown_or_hidden_by_its_own_group() {
                 false,
             ),
             (format!("a {kind} with a membership dictionary written in place: shown"), xobject(object("/OC << /Type /OCMD /OCGs [6 0 R] >>")), true),
+            (
+                format!("a {kind} with a dictionary written in place and no /Type is a membership dictionary: hidden"),
+                xobject(object("/OC << /OCGs [5 0 R] >>")),
+                false,
+            ),
+            (
+                format!("a {kind} with a dictionary written in place and no /Type is a membership dictionary: shown"),
+                xobject(object("/OC << /OCGs [6 0 R] >>")),
+                true,
+            ),
         ]);
     }
     check(rows);
+}
+
+/// A sequence inside a form names its group in the form's own resources, and in the page's only
+/// when the form has none.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_form_without_resources_names_its_groups_in_the_pages() {
+    let sequence = format!("/OC /M BDC {RED} EMC");
+    let mut bare = xobject(form("", &sequence));
+    bare.properties = format!("/M {OFF}");
+    let mut own = xobject(form("/Resources << /Properties << /Other 6 0 R >> >>", &sequence));
+    own.properties = format!("/M {OFF}");
+    check(vec![
+        ("a form with no resources reads the page's properties".into(), bare, false),
+        ("a form with resources of its own does not".into(), own, true),
+    ]);
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]

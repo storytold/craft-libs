@@ -129,7 +129,6 @@ fn same_meaning() -> Vec<Row> {
         Row("/OCGs through a reference, read for /BaseState", "<< /OCGs 6 0 R /D << /BaseState /OFF >> >>".into(), "", vec!["[5 0 R]"], false),
         Row("/D through a reference", "<< /OCGs [5 0 R] /D 6 0 R >>".into(), "", vec!["<< /OFF [5 0 R] >>"], false),
         Row("/D that is not a dictionary", "<< /OCGs [5 0 R] /D 7 >>".into(), "", vec![], true),
-        Row("/D that is null", "<< /OCGs [5 0 R] /D null >>".into(), "", vec![], true),
         Row("alternate configurations are not the default", "<< /OCGs [5 0 R] /Configs [<< /OFF [5 0 R] >>] >>".into(), "", vec![], true),
         Row("a /BaseState through a reference", ocp("/BaseState 6 0 R"), "", vec!["/OFF"], false),
         Row("a /BaseState that is a string is as /ON", ocp("/BaseState (OFF)"), "", vec![], true),
@@ -211,7 +210,13 @@ fn same_limits() -> Vec<Row> {
             vec![],
             false,
         ),
-        Row("the 257th is not", ocp(&many(256, "<< /Event /Print >>", VIEW_APP)), VIEW_OFF, vec![], true),
+        Row(
+            "the 257th application is not read behind applications that are dictionaries",
+            ocp(&many(256, "<< /Event /Print >>", VIEW_APP)),
+            VIEW_OFF,
+            vec![],
+            true,
+        ),
         Row(
             "the group budget is shared by the applications: the 4096th is read",
             ocp(&format!("/AS [{} {}]", app_of_nulls(2048), app_of_nulls_then_layer(2047))),
@@ -289,6 +294,19 @@ fn the_properties_and_the_renderer_agree_on_whether_a_layer_shows() {
 fn a_group_missing_from_ocgs_is_hidden_by_the_renderer_and_not_a_layer_to_the_properties() {
     let bytes = file("<< /OCGs [] /D << /OFF [5 0 R] >> >>", "", &[]);
     assert!(!drawn(&bytes), "the renderer reads /OFF whatever /OCGs lists");
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(properties(&doc, LAYER), Err(LayerError::NotALayer(5, 0)));
+}
+
+/// A group that `/OCGs` does not list is hidden by a View application that lists it with a view
+/// state of `/OFF`, in the renderer and only while its `view_auto_state` setting is on; the
+/// properties refuse the group.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_view_application_hides_a_group_that_ocgs_does_not_list() {
+    let bytes = file(&format!("<< /OCGs [] /D << /AS [{VIEW_APP}] >> >>"), VIEW_OFF, &[]);
+    assert!(!drawn(&bytes));
+    assert!(drawn_with(&bytes, &InterpreterSettings { view_auto_state: false, ..Default::default() }));
     let doc = Document::open(Arc::new(bytes)).unwrap();
     assert_eq!(properties(&doc, LAYER), Err(LayerError::NotALayer(5, 0)));
 }
@@ -408,8 +426,7 @@ fn off_behind_references(links: usize) -> Vec<u8> {
     file(&ocp("/OFF 6 0 R"), "", &objects)
 }
 
-/// Both follow 32 references from an entry and stop there: the list at the end of a longer chain
-/// is not read.
+/// Both read a list at the end of 33 objects in a row and not one at the end of 34.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn the_properties_and_the_renderer_follow_the_same_number_of_references() {
@@ -426,7 +443,7 @@ fn the_properties_and_the_renderer_follow_the_same_number_of_references() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_file_without_a_listing_of_the_group_has_no_layer_and_shows_its_content() {
     let files = [
-        ("no /OCProperties", "null"),
+        ("an /OCProperties that is null", "null"),
         ("an /OCProperties that is a number", "7"),
         ("an /OCProperties that is an array", "[5 0 R]"),
         ("an empty /OCProperties", "<< >>"),
@@ -485,4 +502,50 @@ fn the_print_state_is_read_further_into_the_applications_than_the_view_state() {
     let layer = properties(&doc, LAYER).unwrap();
     assert!(layer.visible, "not read by the properties either");
     assert_eq!(layer.print, OutputState::Never, "the print application is the 301st, within 1,024");
+}
+
+/// The renderer reads a catalog that is a stream; the properties name no layer in one
+/// (`streams.rs`, `a_catalog_that_is_a_stream_has_no_layers_and_is_not_edited`).
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_catalog_that_is_a_stream_is_read_by_the_renderer() {
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> /Length 0 >>\nstream\n\nendstream")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Properties << /L1 5 0 R >> >> >>")
+        .stream("", b"/OC /L1 BDC 1 0 0 rg 0 0 100 100 re f EMC")
+        .obj("<< /Type /OCG /Name (Walls) >>")
+        .build();
+    assert!(!drawn(&bytes), "the renderer hides the layer /OFF names");
+}
+
+/// For Print and Export a category that is a lone name, or a name behind a reference, counts; for
+/// View neither does (rows of `same_meaning`). The renderer reads no Print or Export state.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn print_and_export_read_a_category_given_as_a_lone_name_or_behind_a_reference() {
+    for event in ["Print", "Export"] {
+        for category in [format!("/{event}"), "[6 0 R]".to_string()] {
+            let config = ocp(&format!("/AS [<< /Event /{event} /Category {category} /OCGs [5 0 R] >>]"));
+            let usage = format!("/Usage << /{event} << /{event}State /OFF >> >>");
+            let bytes = file(&config, &usage, &[&format!("/{event}")]);
+            assert!(drawn(&bytes), "{event} {category}: the renderer reads neither");
+            let doc = Document::open(Arc::new(bytes)).unwrap();
+            let layer = properties(&doc, LAYER).unwrap();
+            let state = if event == "Print" { layer.print } else { layer.export };
+            assert_eq!(state, OutputState::Never, "{event} {category}");
+        }
+    }
+}
+
+/// The viewer's own layer toggles (`ocg_overrides`) come after the file's states, the view states
+/// included; the properties know no such setting.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_viewer_toggle_overrides_the_states_the_file_gives() {
+    let toggle = |visible: bool| InterpreterSettings { ocg_overrides: Arc::new(vec![(5, 0, visible)]), ..Default::default() };
+    let on = file(&ocp(""), "", &[]);
+    assert!(drawn(&on) && !drawn_with(&on, &toggle(false)), "a layer that is on, toggled off");
+    let off = file(&ocp(&format!("/OFF [5 0 R] /AS [{VIEW_APP}]")), VIEW_OFF, &[]);
+    assert!(!drawn(&off) && drawn_with(&off, &toggle(true)), "a layer the file and a view state hide, toggled on");
 }

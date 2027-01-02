@@ -17,7 +17,7 @@
 //!
 //! The interpreter that draws a page (`interpret`, `raster`) reads the same default
 //! configuration, with its own code. Where both read it they agree on the rows that
-//! `tests/optional_content/renderer.rs` draws and compares (70 rows, each read by [`properties`] and
+//! `tests/optional_content/renderer.rs` draws and compares (each row read by [`properties`] and
 //! drawn; the rules, the limits and the open differences are in
 //! `docs/pdf-layer-interpretation-contract.md`):
 //! - no `/D`: every group shows (a file with no `/OCProperties` has no layers here, so
