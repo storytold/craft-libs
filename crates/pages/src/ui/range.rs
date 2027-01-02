@@ -251,6 +251,20 @@ struct PageRun {
     left: Ends,
 }
 
+impl PageRun {
+    /// Takes in the pages `now`: a page that differs from the one that the edit left was changed by something else, and a
+    /// cancel keeps it.
+    fn take_in(&mut self, now: Ends) {
+        if now.from != self.left.from {
+            self.start.from = now.from;
+        }
+        if now.to != self.left.to {
+            self.start.to = now.to;
+        }
+        self.left = now;
+    }
+}
+
 /// From and To each store their own running edit.
 #[derive(Clone, Copy, Debug, Default)]
 struct PageEdit(Option<PageRun>);
@@ -258,7 +272,8 @@ struct PageEdit(Option<PageRun>);
 impl PageEdit {
     /// Applies the `events` of a field to the current pages `now`, each event to the pages that the one before it left.
     /// The function `shown` gives the page that the field shows for a range. The `set` function applies a page to the
-    /// edit's starting range. `last` is the last page of the document.
+    /// edit's starting range. `last` is the last page of the document. Call it in every pass, also in one without an event:
+    /// the app can change a page and later set it back to the one that the edit left.
     fn edited(
         &mut self,
         events: EditEvents<Option<f64>>,
@@ -267,6 +282,9 @@ impl PageEdit {
         last: usize,
         set: impl Fn(Ends, usize) -> Ends,
     ) -> Ends {
+        if let Some(run) = &mut self.0 {
+            run.take_in(now);
+        }
         for event in events.filter_map_or_cancel(|page| page) {
             let id = event.id();
             // A cancel and deleted text report the page that the field showed when the edit began. The other field can
@@ -277,13 +295,8 @@ impl PageEdit {
             };
             let fresh = PageRun { id, shown: opening, start: now, left: now };
             let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(fresh);
-            // A page that another edit changed in the meantime stays.
-            if now.from != run.left.from {
-                run.start.from = now.from;
-            }
-            if now.to != run.left.to {
-                run.start.to = now.to;
-            }
+            // A `Set` among the events changes the pages without being part of the running edit.
+            run.take_in(now);
             if let Some(&page) = event.landed() {
                 // A page past the end of the document takes the last page, so the field has no range of its own.
                 let whole = (page.round() as usize).clamp(1, last);

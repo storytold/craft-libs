@@ -290,11 +290,39 @@ fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
     }
 }
 
+/// Landscape and Mirror margins change in one frame while the top margin is typed, and the typed margins are all equal.
+/// Escape puts back the margins from before the typing, turned with the page, and keeps the mirroring.
+#[trial]
+fn a_turn_with_mirrored_margins_in_one_frame_turns_the_margins_that_escape_puts_back() {
+    let margins = Margins { top: 50.0, bottom: 216.0, left: 216.0, right: 216.0 };
+    let start = PageSetup { width: 600.0, height: 800.0, margins, ..PageSetup::default() };
+    let state = Rc::new(RefCell::new(start.clone()));
+    let seen = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
+    });
+    fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+    let [top, landscape, mirror] = ["Top", "Landscape", "Mirror margins"].map(|name| fixture.by_label(name).expect("the control"));
+    fixture.click(&top).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    let typed = PageSetup { margins: Margins { top: 216.0, ..margins }, ..start.clone() };
+    assert_eq!(*state.borrow(), typed, "the typed margin applies");
+    // The focus returns to Top in the same frame, so the typing stays open.
+    let requests = [(AccessActionKind::Click, &landscape), (AccessActionKind::Click, &mirror), (AccessActionKind::Focus, &top)];
+    fixture.frame(requests.map(|(action, control)| access_request_on(action, control)).to_vec()).settle();
+    let landscape = PageSetup { width: 800.0, height: 600.0, orientation: Orientation::Landscape, mirrored: true, ..typed };
+    assert_eq!(*state.borrow(), landscape, "the page is turned and the margins are mirrored");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let margins = Margins { top: 216.0, bottom: 216.0, left: 216.0, right: 50.0 };
+    assert_eq!(*state.borrow(), PageSetup { margins, ..landscape });
+}
+
 /// The app swaps the width and the height while the top margin is typed, which does not turn the margins. Escape puts the
-/// top margin back in its place, also where the typed margins are all equal.
+/// top margin back in its place, also where the typed margins are all equal, and where the Landscape button turned the
+/// same page before the typing and the app turned it back.
 #[trial]
 fn a_size_that_the_app_swaps_during_a_margin_edit_leaves_the_margins_in_their_places() {
-    for others in [[60.0, 70.0, 80.0], [216.0; 3]] {
+    for (others, turned_before) in [([60.0, 70.0, 80.0], false), ([216.0; 3], false), ([216.0; 3], true)] {
         let [bottom, left, right] = others;
         let margins = Margins { top: 50.0, bottom, left, right };
         let start = PageSetup { width: 600.0, height: 800.0, margins, ..PageSetup::default() };
@@ -304,6 +332,15 @@ fn a_size_that_the_app_swaps_during_a_margin_edit_leaves_the_margins_in_their_pl
             PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
         });
         fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        if turned_before {
+            state.borrow_mut().margins.top = 216.0;
+            fixture.settle();
+            let landscape = fixture.by_label("Landscape").expect("the Landscape button");
+            fixture.access(AccessActionKind::Click, &landscape).settle();
+            assert_eq!(state.borrow().orientation, Orientation::Landscape, "the button turns the page");
+            *state.borrow_mut() = start.clone();
+            fixture.settle();
+        }
         let top = fixture.by_label("Top").expect("the Top field");
         fixture.click(&top).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
@@ -312,7 +349,7 @@ fn a_size_that_the_app_swaps_during_a_margin_edit_leaves_the_margins_in_their_pl
         fixture.settle();
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         let want = PageSetup { width: 800.0, height: 600.0, orientation: Orientation::Landscape, ..start };
-        assert_eq!(*state.borrow(), want, "{others:?}");
+        assert_eq!(*state.borrow(), want, "{others:?}, turned before: {turned_before}");
     }
 }
 
