@@ -30,7 +30,7 @@ fn find_audio(index: &Path, folders: &[PathBuf], aaf_file_package_umid: [u8; 32]
 
 Use a local index per host. Each scan recursively visits the designated absolute paths in one SQLite transaction. Incremental scans reuse unchanged file observations and probe new or changed files. Size, timestamps and platform file metadata are scan hints. Rebuild scans probe online files again even when those hints agree. A cancelled scan or filesystem error rolls back the transaction. The scan report lists malformed media separately so other recordings can still be indexed.
 
-The most specific designated folder owns a nested file. Scans skip symbolic links. Removing a designation forgets its inventory. A missing designated folder retains its last-known inventory. On Unix the catalog also recognizes a previously mounted filesystem whose empty mountpoint remains visible. With a fresh index only mounted media can be rediscovered. To reconstruct the index from scratch, close it, open a new database and pass the saved folder list to a rebuild scan.
+The most specific designated folder owns a nested file. Scans skip symbolic links. Removing a designation forgets its inventory. A missing designated folder retains its last-known inventory. On Unix the catalog also recognizes a previously mounted filesystem whose empty mountpoint remains visible. `Catalog::forget_mount` drops that memory for one folder, for a user who chose to use the directory that is there now; the next scan then reads it. With a fresh index only mounted media can be rediscovered. To reconstruct the index from scratch, close it, open a new database and pass the saved folder list to a rebuild scan.
 
 ## Identity and verification
 

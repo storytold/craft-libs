@@ -209,30 +209,64 @@ fn op_atom_picture_keeps_its_file_and_material_roles_offline() {
     assert_eq!(media.material_package_umid, Some(package.material.0));
 }
 
+/// Model a previous scan of `root` on a mounted volume. The mountpoint is now an ordinary
+/// directory on its parent's device. The test needs no mount privileges.
+#[cfg(unix)]
+fn was_mounted(db: &Path, root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mount = fs::canonicalize(root).unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute("INSERT OR REPLACE INTO mounts VALUES(?,?)", [root.as_os_str().as_bytes(), mount.as_os_str().as_bytes()])
+        .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn an_empty_mountpoint_after_disconnect_keeps_the_last_inventory() {
-    use std::os::unix::ffi::OsStrExt;
-
     let dirs = Folders::new();
     let take = PackageIds::from_seed("mounted disk", "mono");
     let file = dirs.roots[0].join("take.mxf");
     mxf(&file, &take, 1);
     let mut catalog = Catalog::open(&dirs.db).unwrap();
     catalog.scan(&dirs.roots, ScanMode::Incremental, || false).unwrap();
-    // Model a previous scan on a mounted volume. The mountpoint is now an ordinary
-    // directory on its parent's device. The test needs no mount privileges.
-    let mount = fs::canonicalize(&dirs.roots[0]).unwrap();
-    rusqlite::Connection::open(&dirs.db)
-        .unwrap()
-        .execute("INSERT OR REPLACE INTO mounts VALUES(?,?)", [dirs.roots[0].as_os_str().as_bytes(), mount.as_os_str().as_bytes()])
-        .unwrap();
+    was_mounted(&dirs.db, &dirs.roots[0]);
     fs::remove_file(file).unwrap();
     let report = catalog.scan(&dirs.roots, ScanMode::Rebuild, || false).unwrap();
     assert_eq!(report.offline_roots, [dirs.roots[0].clone()]);
     let result = catalog.lookup(Identity::MxfFilePackage(take.file.0)).unwrap();
     assert_eq!(result.outcome, Match::Offline);
     assert_eq!(result.candidates.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_mount_is_forgotten_is_scanned_as_it_is_and_the_others_stay_offline() {
+    let dirs = Folders::new();
+    let [on_drive, elsewhere, local] = ["on drive", "elsewhere", "local"].map(|seed| PackageIds::from_seed(seed, "mono"));
+    let uid = |ids: &PackageIds| Identity::MxfFilePackage(ids.file.0);
+    let take = dirs.roots[0].join("take.mxf");
+    mxf(&take, &on_drive, 1);
+    mxf(&dirs.roots[1].join("take.mxf"), &elsewhere, 2);
+    let mut catalog = Catalog::open(&dirs.db).unwrap();
+    catalog.scan(&dirs.roots, ScanMode::Incremental, || false).unwrap();
+    for root in &dirs.roots {
+        was_mounted(&dirs.db, root);
+    }
+    fs::remove_file(&take).unwrap();
+    let new = dirs.roots[0].join("new.mxf");
+    mxf(&new, &local, 3);
+    assert_eq!(catalog.scan(&dirs.roots, ScanMode::Incremental, || false).unwrap().offline_roots, dirs.roots);
+
+    // A trailing separator names the same folder.
+    catalog.forget_mount(&dirs.roots[0].join("")).unwrap();
+    let report = catalog.scan(&dirs.roots, ScanMode::Incremental, || false).unwrap();
+    assert_eq!(report.offline_roots, [dirs.roots[1].clone()]);
+    let found = catalog.lookup(uid(&local)).unwrap();
+    assert_eq!((found.outcome, &found.candidates[0].path), (Match::Unique, &new));
+    assert_eq!(catalog.lookup(uid(&on_drive)).unwrap().outcome, Match::Missing);
+    assert_eq!(catalog.lookup(uid(&elsewhere)).unwrap().outcome, Match::Offline);
 }
 
 #[cfg(windows)]
