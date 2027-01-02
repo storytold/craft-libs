@@ -88,11 +88,17 @@ impl Seen {
 /// Property rows (or a detail row) over `specs`, with `selected` keys selected; a detail row's list cell is
 /// `detail_height` tall.
 fn rows_in(specs: Vec<Spec>, selected: &[u64], detail_height: f32) -> (Fixture, Rc<RefCell<Seen>>) {
-    rows_with(specs, selected, detail_height, Rc::new(std::cell::Cell::new(None)))
+    rows_with(specs, selected, detail_height, Rc::new(std::cell::Cell::new(None)), Rc::new(std::cell::Cell::new(true)))
 }
 
-/// `rows_in`, with the row keyed by `off` turned off while it holds one.
-fn rows_with(specs: Vec<Spec>, selected: &[u64], detail_height: f32, off: Rc<std::cell::Cell<Option<u64>>>) -> (Fixture, Rc<RefCell<Seen>>) {
+/// `rows_in`, with the row keyed by `off` turned off while it holds one, and the lanes shown while `lanes` holds.
+fn rows_with(
+    specs: Vec<Spec>,
+    selected: &[u64],
+    detail_height: f32,
+    off: Rc<std::cell::Cell<Option<u64>>>,
+    lanes: Rc<std::cell::Cell<bool>>,
+) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::new(selected)));
     let shown = seen.clone();
     let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
@@ -121,6 +127,7 @@ fn rows_with(specs: Vec<Spec>, selected: &[u64], detail_height: f32, off: Rc<std
         let selection = seen.selection.clone();
         let out = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut seen.key_drag), Bind::bound(&mut *view), format(), seconds(10.0))
             .list_width(LIST_WIDTH)
+            .lanes(lanes.get())
             .show(ui, |ui, _, cell| {
                 if matches!(cell, Cell::DetailList) {
                     ui.allocate_space(vec2(10.0, detail_height));
@@ -464,6 +471,50 @@ fn the_list_lane_divider_takes_the_hosts_key_and_resizes_the_list() {
     assert!(last > LIST_WIDTH + 40.0, "the list widened by the drag: {last}");
 }
 
+/// Without its lanes the list fills the rows' width, with no divider and no lane cell, and neither the rows nor a
+/// detail row's list move sideways; with them again the list has the host's width.
+#[trial]
+fn rows_without_lanes_give_their_width_to_the_list() {
+    let lanes = Rc::new(std::cell::Cell::new(true));
+    let (show, seen) = (lanes.clone(), Rc::new(RefCell::new((Vec::<SeenRow>::new(), Vec::<Cell>::new()))));
+    let shown = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut drag, mut view) = (Tick::ZERO, TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::property(Some(true), None, None, true), "Scale".to_owned()),
+            PropertyRowInfo::new(RowKey::new(2), RowKind::Detail, "Scale graph".to_owned()),
+        ];
+        let selection = Selection::default();
+        let mut cells = Vec::new();
+        let out = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .divider_key("fx.divider")
+            .lanes(show.get())
+            .show(ui, |_, _, cell| cells.push(cell));
+        *shown.borrow_mut() = (out.items.shown.iter().map(|row| (row.key, row.rect, row.cells.clone())).collect(), cells);
+    });
+    fixture.room(ROOM).settle();
+    let list_of = |row: &SeenRow| row.2.iter().find(|(key, _)| *key == LIST).map(|(_, rect)| *rect).expect("a list cell");
+    let before = seen.borrow().0.iter().map(list_of).collect::<Vec<_>>();
+    assert!(seen.borrow().1.contains(&Cell::DetailLane));
+
+    lanes.set(false);
+    fixture.settle();
+    assert!(fixture.tree().find_key("fx.divider").is_empty(), "no divider without lanes");
+    assert!(!seen.borrow().1.contains(&Cell::DetailLane), "the host fills no lane");
+    assert_eq!(seen.borrow().0.len(), before.len());
+    for (row, narrow) in seen.borrow().0.iter().zip(&before) {
+        assert!(row.2.iter().all(|(key, _)| *key != LANE), "no lane cell: {row:?}");
+        let list = list_of(row);
+        assert!(list.width() > narrow.width() && (list.right() - row.1.right()).abs() < 1.0, "the list fills the row: {row:?}");
+        assert!(list.right() <= ROOM.x, "and the row fits the room, so nothing scrolls sideways: {row:?}");
+    }
+
+    lanes.set(true);
+    fixture.settle();
+    assert_eq!(seen.borrow().0.iter().map(list_of).collect::<Vec<_>>(), before);
+}
+
 /// A property row whose value widget the host keys with the row's key gives the key to it: the key names the value
 /// widget alone, inside its row, and the row's parts still compose from it. A group row keeps the key on its own node.
 #[trial]
@@ -635,7 +686,13 @@ fn a_keyed_rows_keys_are_keyed_under_the_row_by_their_hosts_tail() {
 #[trial]
 fn a_drag_on_a_row_turned_off_mid_drag_ends_cancelled() {
     let off = Rc::new(std::cell::Cell::new(None));
-    let (mut fixture, seen) = rows_with(vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 6.0)])], &[11], 0.0, off.clone());
+    let (mut fixture, seen) = rows_with(
+        vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 6.0)])],
+        &[11],
+        0.0,
+        off.clone(),
+        Rc::new(std::cell::Cell::new(true)),
+    );
     let from = seen.borrow().key_at(1, 2.0);
     fixture.drag_hold_at(from, vec2(80.0, 0.0));
     assert_ne!(seen.borrow().key_drag, Tick::ZERO, "premise: the drag shows its delta while it runs");
@@ -647,6 +704,45 @@ fn a_drag_on_a_row_turned_off_mid_drag_ends_cancelled() {
     assert_eq!(seen.key_drag, Tick::ZERO, "no preview stays behind");
     let ends: Vec<_> = seen.gesture.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
     assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "the drag ends once, cancelled: {:?}", seen.gesture);
+}
+
+/// A key drag whose lanes are hidden mid-drag still ends, as a row turned off does: cancelled, once, with no preview
+/// left behind, though its lane is gone.
+#[trial]
+fn a_drag_whose_lanes_hide_mid_drag_ends_cancelled() {
+    // hidden for one frame or for 5 frames over a second, then until the release or back again for a few frames
+    // while the pointer is still held
+    for (hidden, back) in [(1, None), (1, Some(1)), (1, Some(5)), (5, None), (5, Some(1))] {
+        let lanes = Rc::new(std::cell::Cell::new(true));
+        let none = Rc::new(std::cell::Cell::new(None));
+        let (mut fixture, seen) = rows_with(vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 6.0)])], &[11], 0.0, none, lanes.clone());
+        let from = seen.borrow().key_at(1, 2.0);
+        fixture.drag_hold_at(from, vec2(80.0, 0.0));
+        assert_ne!(seen.borrow().key_drag, Tick::ZERO, "premise: the drag shows its delta while it runs");
+        lanes.set(false);
+        for _ in 0..hidden {
+            fixture.frame(vec![pointer::moved(from + vec2(90.0, 0.0))]);
+            if hidden > 1 {
+                fixture.advance(0.25);
+            }
+        }
+        if let Some(frames) = back {
+            lanes.set(true);
+            for _ in 0..frames {
+                fixture.frame(vec![pointer::moved(from + vec2(95.0, 0.0))]);
+            }
+        }
+        fixture.release_at(from + vec2(95.0, 0.0));
+        fixture.settle();
+        let seen = seen.borrow();
+        assert_eq!(seen.key_drag, Tick::ZERO, "no preview stays behind ({hidden} hidden, {back:?})");
+        let ends: Vec<_> = seen.gesture.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+        assert!(
+            matches!(ends.as_slice(), [EditEvent::Cancel { .. }]),
+            "the drag ends once, cancelled ({hidden} hidden, {back:?}): {:?}",
+            seen.gesture
+        );
+    }
 }
 
 /// A group row's effect switch shows the suite's `fx` unless the app asks for the large one.
