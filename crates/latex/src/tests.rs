@@ -665,6 +665,17 @@ fn a_tabular_row_keeps_the_cells_a_table_row_holds() {
     assert_eq!(t.rows.get(1).map(Vec::len), Some(2));
 }
 
+/// #4076: older math forms are read, not kept as text that every save escapes once more.
+#[test]
+fn older_math_forms_are_the_same_after_two_saves() {
+    let src = r"Let $f \stackrel{\rm def}{=} {a+b \over c+d}x$ and \[ \underline{y} = \left( {\bf u} \over 2 \right)^2 \emph{ if } z \]";
+    let first = export(&import(src.as_bytes()));
+    assert!(first.contains(r"$f \overset{def}{=} \frac{a+b}{c+d}x$"), "{first}");
+    assert!(first.contains(r"\[ \underline{y} = (u/2)^2 if z \]"), "{first}");
+    assert!(first.contains(r"\usepackage{amsmath}") && !first.contains("backslash"), "{first}");
+    assert_eq!(export(&import(first.as_bytes())), first);
+}
+
 #[test]
 fn a_script_on_a_script_exports_as_a_tex_group() {
     use craft_math::math::{MNode, MRun, ScriptKind, to_linear};

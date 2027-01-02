@@ -2,7 +2,7 @@
 //! nesting, column specs and labels are bounded and linear, the export carries no TeX commands
 //! from the document, and text survives a round trip.
 
-use craft_latex::{export, import, linear_to_latex};
+use craft_latex::{export, import, latex_to_linear, linear_to_latex};
 use craft_wordmodel::Document;
 
 fn text(tex: &str) -> String {
@@ -25,6 +25,19 @@ fn deep_nesting_is_bounded() {
     assert_eq!(linear_to_latex(&nested).len(), 200_001);
     assert_eq!(linear_to_latex("(a)/(b)"), "\\frac{a}{b}");
     assert_eq!(linear_to_latex("((a)/(b))/(c)"), "\\frac{\\frac{a}{b}}{c}");
+}
+
+/// The reader marks fractions with three noncharacters. In a source they are dropped, also after a
+/// backslash: they nested without limit (a stack overflow) and doubled the output at each level.
+#[test]
+fn private_marks_in_the_source_are_dropped() {
+    assert_eq!(latex_to_linear("x\\\u{FDD0}a\\\u{FDD1}b\\\u{FDD2}y {c \\over\u{FDD1} d}"), r"x\a \b \y (c)/(d)");
+    for n in [20, 20_000] {
+        let src = "\\\u{FDD0}\\\u{FDD2}".repeat(n) + &"\\\u{FDD1}".repeat(n);
+        assert!(latex_to_linear(&src).len() <= src.len());
+    }
+    let src = "\\\u{FDD0}".repeat(60_000) + &"\\\u{FDD1}\\\u{FDD2}".repeat(60_000);
+    assert!(latex_to_linear(&src).len() <= src.len());
 }
 
 /// What a document says in an equation or a bookmark name is not written to the exported file as
