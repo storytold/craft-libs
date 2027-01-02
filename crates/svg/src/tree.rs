@@ -75,8 +75,8 @@ pub struct Limits {
     pub refuse_entity_markup: bool,
     /// Attributes one element may have ([`guard::too_wide`]).
     pub attributes: usize,
-    /// The sum over all elements of their attribute count squared ([`guard::too_wide`]). The SVG
-    /// documents embedded in `<image>` data URLs may come to as much again, all of them together.
+    /// The sum over all elements of their attribute count squared and the steps for their
+    /// namespaces ([`guard::too_wide`]). The SVG documents embedded in `<image>` data URLs may come to as much again, all of them together.
     pub attribute_work: usize,
     /// Nodes the XML may hold once entities are expanded. The SVG documents embedded in `<image>`
     /// data URLs may hold as many again, all of them together.

@@ -21,7 +21,8 @@ pub struct Limits {
     pub refuse_entity_markup: bool,
     /// Attributes on one element.
     pub attributes: usize,
-    /// Sum of squared attribute counts across the document.
+    /// Sum of squared attribute counts across the document, and the steps for its namespaces
+    /// ([`crate::guard::too_wide`]).
     pub attribute_work: usize,
     /// Maximum XML nodes after entity expansion.
     pub xml_nodes: u32,
