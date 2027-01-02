@@ -240,4 +240,7 @@ fn a_loaded_lut_comes_back_with_the_bytes_it_was_read_from() {
     assert_eq!(load(unparsed), (Some(false), Some(broken)), "a file that reads but does not parse still comes back as read");
     let missing = ScriptedFiles::answering([Picked::Paths(vec![PathBuf::from("/luts/gone.cube")])]);
     assert_eq!(load(missing), (Some(false), None), "an unreadable file: an error and no bytes");
+    let failed = ScriptedFiles::answering([Picked::Failed("gone.cube could not be read".into())]);
+    assert_eq!(load(failed), (Some(false), None), "a file the browser could not read: an error and no bytes");
+    assert_eq!(load(ScriptedFiles::answering([Picked::Cancelled])), (None, None), "a cancelled picker reports nothing");
 }
