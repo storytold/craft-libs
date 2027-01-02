@@ -3942,6 +3942,13 @@ Each is off, or as before, unless the app sets it.
   enables the command and checks it when the swatches are visible. `states` disables the command.
 - `HarmonyPanel::plain_drawn` sets the color Black and White draw, and `plain_payload` sets what each swatch drags.
 
+### craft-gpu: on Linux, the graphics device is asked for no more than the adapter has
+
+- On Linux, `configure` and every mode of `startup::apply` lower each limit the adapter misses to what it has. wgpu
+  refused the device on a Raspberry Pi 5, which passes 15 values between shader stages where 16 were asked for
+  (storytold/soundcraft#3977). Apps that already call them change nothing and can drop their own copy.
+- `keep_within_adapter` does the same alone, for an app that makes its own start-up choices.
+
 ### craft-ui-contract: page keys scroll a dialog from its buttons
 
 - Page Up, Page Down, Home and End scroll the body of a dialog or another layer while a control of its header, end

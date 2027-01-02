@@ -13,7 +13,8 @@ pub(crate) mod macos;
 pub(crate) mod windows;
 
 /// Sets the GPU start-up choices of the running platform on `setup`: the backends, the power preference, the DX12
-/// shader compiler and, on Linux, the DRM device to render on. Call it before eframe creates the wgpu instance.
+/// shader compiler and, on Linux, the DRM device to render on and limits within that device's
+/// ([`keep_within_adapter`]). Call it before eframe creates the wgpu instance.
 pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     #[cfg(windows)]
     windows::configure(setup);
@@ -22,10 +23,25 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     #[cfg(target_os = "linux")]
     {
         setup.native_adapter_selector = Some(std::sync::Arc::new(linux::pick_adapter));
+        keep_within_adapter(setup);
     }
     // Other platforms keep egui-wgpu's own choices.
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = setup;
+}
+
+/// Lowers each limit `setup`'s device descriptor requires to what the adapter has. wgpu refuses the whole device over
+/// one limit, and egui-wgpu asks for fixed ones that a Raspberry Pi 5 misses. Limits the adapter meets stay as asked for.
+///
+/// [`configure`] does this on Linux. Don't call it on Windows before [`configure`] or `startup::apply`: they leave out
+/// adapters below the required limits, and with it none is.
+pub fn keep_within_adapter(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    let describe = std::sync::Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = describe(adapter);
+        descriptor.required_limits = descriptor.required_limits.or_worse_values_from(&adapter.limits());
+        descriptor
+    });
 }
 
 /// Sets the DirectX 12 shader compiler the default mode uses on Windows; other platforms have no DirectX 12.

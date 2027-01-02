@@ -67,6 +67,8 @@ pub const LADDER: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 pub fn apply(setup: &mut egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
     if mode != Mode::Default {
         crate::device::configure_indirect_validation(setup);
+        #[cfg(target_os = "linux")]
+        crate::device::keep_within_adapter(setup);
     }
     match mode {
         #[cfg(all(windows, not(target_arch = "x86")))]
