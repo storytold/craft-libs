@@ -1044,6 +1044,9 @@ struct Player {
     run_length: usize,
     /// The encoding of the strings that are not drawn, such as font names.
     strings: Encoding,
+    /// The last font name read and what it gave, so that a long name is scanned once, not for
+    /// every text run that uses it.
+    last_font: Option<(String, Font)>,
 }
 
 impl Player {
@@ -1066,6 +1069,18 @@ impl Player {
             input_len: 0,
             run_length: 0,
             strings: Encoding::Latin1,
+            last_font: None,
+        }
+    }
+
+    fn font(&mut self, name: &str, size: f64) -> Font {
+        match &self.last_font {
+            Some((last, font)) if last == name => Font { height: -(size as f32), ..font.clone() },
+            _ => {
+                let font = font(name, size);
+                self.last_font = Some((name.to_string(), font.clone()));
+                font
+            }
         }
     }
 
@@ -2215,11 +2230,17 @@ impl Player {
         };
         let at = map.pt(t.at);
         let transform = [bx, by, dx, dy, at[0] + dx * drop, at[1] + dy * drop];
-        let font = font(&t.name, height / CAP_HEIGHT);
-        // Parallel up and base vectors map the text to a line.
+        // Parallel up and base vectors map the text to a line. A run dropped for that is decided
+        // before `font` scans its name, which costs time a dropped run would otherwise spend
+        // without touching any budget.
         let parallel = parallel(t.base, t.up);
-        let finite = transform.iter().all(|v| v.is_finite()) && height.is_finite() && font.height.is_finite();
+        let finite = transform.iter().all(|v| v.is_finite()) && height.is_finite();
         if !finite || height <= 0.0 || parallel {
+            self.damaged();
+            return;
+        }
+        let font = self.font(&t.name, height / CAP_HEIGHT);
+        if !font.height.is_finite() {
             self.damaged();
             return;
         }
@@ -2816,6 +2837,32 @@ mod tests {
         params.push(text.len() as u8);
         params.extend(text.bytes());
         params
+    }
+
+    /// A long font name is not scanned for a run that is dropped, and is scanned once for the runs
+    /// that are kept (#5711).
+    #[test]
+    fn a_long_font_name_is_scanned_once_and_not_for_a_dropped_run() {
+        let mut player = Player::new(576.0);
+        player.seen_picture = true;
+        player.begin_body();
+        let name = "Helvetica-".repeat(1600) + "Bold";
+        player.st.fonts = Arc::new(vec![name.clone()]);
+        player.st.up = [1.0, 0.0];
+        player.st.base = [2.0, 0.0];
+        player.element(&element(4, 4, text_params(true, true, "ab")));
+        assert_eq!(player.notes.damaged_elements, 1);
+        assert!(player.last_font.is_none(), "the dropped run's font name was scanned");
+
+        player.st.up = [0.0, 1.0];
+        player.element(&element(4, 4, text_params(true, true, "ab")));
+        let first = player.last_font.clone().expect("the kept run's font");
+        assert_eq!(first.0, name);
+        player.last_font.as_mut().unwrap().1.family = "cached".into();
+        player.element(&element(4, 4, text_params(true, true, "cd")));
+        let families: Vec<_> =
+            player.pic.items.iter().filter_map(|i| if let Item::Text(t) = i { Some(t.font.family.as_str()) } else { None }).collect();
+        assert_eq!(families, [first.1.family.as_str(), "cached"], "the second run scanned the name again");
     }
 
     #[test]
