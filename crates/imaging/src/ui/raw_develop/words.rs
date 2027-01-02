@@ -223,6 +223,8 @@ craft_ui::words! {
         mixer_saturation: "rawDevelop.mixerSaturation" = "Saturation";
         /// The Color Mixer's Luminance tab.
         mixer_luminance: "rawDevelop.mixerLuminance" = "Luminance";
+        /// The Color Mixer's All tab.
+        mixer_all: "rawDevelop.mixerAll" = "All";
         /// The Reds band.
         band_reds: "rawDevelop.bandReds" = "Reds";
         /// The Oranges band.
