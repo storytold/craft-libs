@@ -854,8 +854,9 @@ impl StackDialog for HostedSaveForWeb {
         !self.finish_held() && self.reset.can_reset(&self.options)
     }
 
-    /// Restores the settings, after Remember the ones it stored. The view, the frame, the download speed and the destination stay. Settings that change the
-    /// palette's reduction drop the edits of the generated table, as a field does.
+    /// Restores the opening settings, or after Remember the ones it stored. The view, the frame, the download speed and the
+    /// destination stay. Settings that change the palette's reduction drop the edits of the generated table, as a field
+    /// does.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
         if self.finish_held() {
             return false;
