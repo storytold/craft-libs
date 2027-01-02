@@ -806,19 +806,26 @@ pub(crate) fn release_on_escape(ctx: &Context) {
     let control = !rec.stop.text && !rec.stop.host && rec.stop.keys.owner != OwnerClass::Text && !focus::is_canvas_member(ctx, &rec);
     let facts = EscapeFacts::new().in_row_child(focus::in_row_child(ctx)).control_focused(control);
     if escape_step(facts, CancelRule::Ignore) == EscapeStep::ReleaseFocus {
-        let (mut released, mut handed) = (0, false);
+        // Each press keeps its own modifiers. The window's document canvas keeps its Escape rule: it only lets go.
+        let hands_on = !rec.stop.keys.chrome_key;
+        let mut handed = Vec::new();
         current(ctx, |stage| {
-            while take_from(stage, Some(rec.stop.id), &Intent::Cancel) {
-                released += 1;
+            if let Some(routed) = stage.routed.get_mut(&Some(rec.stop.id)) {
+                routed.items.retain(|item| {
+                    let cancel = item.intent.same_kind(&Intent::Cancel);
+                    if cancel {
+                        handed.push(item.source.as_ref().map_or(Mods::NONE, |source| source.mods));
+                    }
+                    !cancel
+                });
             }
-            if !stage.cancel_offered {
-                let mods = stage.escape_mods.unwrap_or(Mods::NONE);
-                stage.handed_cancels.extend(std::iter::repeat_n(mods, released));
-                handed = true;
+            if stage.cancel_offered || !hands_on {
+                handed.clear();
             }
+            stage.handed_cancels.extend(handed.iter().copied());
         });
         focus::surrender_stop(ctx, rec.stop.key());
-        if handed {
+        if !handed.is_empty() {
             crate::runtime::egui::repaint::request(ctx);
         }
     }

@@ -620,7 +620,7 @@ pub(crate) struct Stage {
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
     /// are the canvas's too, whether or not its press fired a command that holds the key.
     canvas_space_down: bool,
-    /// The modifiers of the last Escape of the pass that became a `Cancel`.
+    /// The modifiers of the Escape behind the pass's last `Cancel`, pressed in this pass or handed on to it.
     escape_mods: Option<Mods>,
     /// A reader of the window's intents was offered the focused stop's unused Escape in this pass
     /// (`intents::offer_window_intents`), so the app has had that press, taken or not.

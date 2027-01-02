@@ -448,7 +448,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     escapes
 }
 
-/// The Alt and Shift held at the press of the pass's last Escape that became a `Cancel`; `None` when the pass had none.
+/// The Alt and Shift held at the press of the Escape behind the pass's last `Cancel`; `None` when the pass had none.
+/// The press was made in this pass, or handed on from the pass before: by a floated window to the one it was opened
+/// from, or by a focused control that let it go. [`escape_places`](super::escape_places) names only a press of this pass.
 pub fn escape_mods(ctx: &Context) -> Option<Mods> {
     current(ctx, |stage| stage.escape_mods)
 }
