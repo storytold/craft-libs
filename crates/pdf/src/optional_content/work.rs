@@ -440,6 +440,40 @@ mod tests {
         assert!(outputs >= 2 * weight, "two copies: {outputs} values, the trailer is {weight}");
     }
 
+    /// A trailer that fits one charged copy but not two: a plain edit copies it once, the edit of
+    /// an output state twice and is refused whole, and neither the edit nor the count of holders
+    /// that precedes it copies it where no charge sees.
+    #[test]
+    fn a_trailer_that_fits_one_charged_copy_but_not_two_is_copied_once_by_a_plain_edit() {
+        let mut doc = Document::new_empty();
+        let mut group = Dict::new();
+        group.set("Type", Object::name("OCG"));
+        let layer = doc.add(Object::Dict(group));
+        let mut ocp = Dict::new();
+        ocp.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
+        let mut catalog = Dict::new();
+        catalog.set("OCProperties", Object::Dict(ocp));
+        let root = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set("Root", Object::Ref(root));
+        let allowed = Work::of(&doc).opened.get();
+        doc.trailer_mut().set("Big", nulls(allowed - 1000));
+        let weight = {
+            let work = Work::with_limits(usize::MAX, 0);
+            work.charge_dict(doc.trailer()).unwrap();
+            usize::MAX - work.opened.get()
+        };
+        assert!(weight < allowed && weight > allowed / 2 + 1000, "one copy fits, two do not: {weight} of {allowed}");
+        assert!(doc.object_reader().document.shares_trailer_with(&doc), "the scan of the holders copies no trailer");
+        let before = doc.read_state();
+        let plain = LayerEdit { locked: Some(true), ..LayerEdit::default() };
+        assert_eq!(set_properties_all(&mut doc, &[layer], &plain), Ok(()));
+        assert!(!before.matches(&doc));
+        let outputs = LayerEdit { print: Some(OutputState::Never), ..LayerEdit::default() };
+        let before = doc.read_state();
+        assert_eq!(set_properties_all(&mut doc, &[layer], &outputs), Err(LayerError::TooMuchWork));
+        assert!(before.matches(&doc), "a refused edit leaves the document as it was");
+    }
+
     #[test]
     fn a_measure_stops_at_its_limit() {
         assert_eq!(values_in(&nulls(10), 11), Some(11));

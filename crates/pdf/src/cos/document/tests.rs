@@ -3676,3 +3676,19 @@ fn a_spaced_key_read_from_a_clone_edit_is_not_listed_for_the_source() {
     assert!(doc.repaired_objects().is_empty(), "{:?}", doc.repaired_objects());
     assert!(doc.get(ObjRef::new(3, 0)).as_dict().is_some_and(|d| d.get(b"Universal PDF").is_none()));
 }
+
+/// A scan reads through a private clone; the trailer is the one value a clone could copy whole, and
+/// that copy would be outside any limit the caller keeps on its own copies.
+#[test]
+fn a_scan_shares_the_trailer_and_a_clone_copies_it_only_when_the_trailer_is_edited() {
+    let mut doc = Document::new_empty();
+    doc.trailer_mut().set("Big", Object::Array(vec![Object::Null; 1000]));
+    assert!(doc.object_reader().document.shares_trailer_with(&doc));
+    assert!(doc.clone().shares_trailer_with(&doc));
+    let mut edited = doc.clone();
+    edited.trailer_mut().set("Other", Object::Null);
+    assert!(!edited.shares_trailer_with(&doc));
+    assert!(doc.trailer().get(b"Other").is_none(), "the edit is the clone's alone");
+    assert!(doc.clone().object_reader().document.shares_trailer_with(&doc));
+    assert!(doc.read_state().matches(&doc) && !doc.read_state().matches(&edited));
+}

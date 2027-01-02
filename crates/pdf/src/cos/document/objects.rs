@@ -29,7 +29,7 @@ impl Document {
     /// What the document reads as now (see [`ReadState`]): unlike [`Self::source_identity`], it
     /// changes with every edit, so a value derived from the document can be cached against it.
     pub fn read_state(&self) -> ReadState {
-        ReadState { source: self.source_identity(), trailer: self.trailer.clone(), overlay: self.overlay.clone() }
+        ReadState { source: self.source_identity(), trailer: Arc::clone(&self.trailer), overlay: self.overlay.clone() }
     }
 
     pub fn version(&self) -> &str {
@@ -46,7 +46,7 @@ impl Document {
     }
 
     pub fn trailer_mut(&mut self) -> &mut Dict {
-        &mut self.trailer
+        Arc::make_mut(&mut self.trailer)
     }
 
     pub fn revisions(&self) -> &[Revision] {
@@ -762,6 +762,14 @@ impl Document {
         self.limits.stream_bytes < crate::cos::object::MAX_DECODED
     }
 
+    /// Whether `other` holds this document's trailer itself, not a copy of it: a clone shares it until one is edited.
+    #[cfg(test)]
+    pub(crate) fn shares_trailer_with(&self, other: &Document) -> bool {
+        Arc::ptr_eq(&self.trailer, &other.trailer)
+    }
+
+    /// A private reader of this document whose caches are its own. It shares the trailer and the
+    /// edited objects as allocations: it copies no value, only the table of the edited numbers.
     pub(crate) fn object_reader(&self) -> ObjectReader {
         let mut document = self.clone();
         document.cache = Arc::default();
