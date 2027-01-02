@@ -1734,6 +1734,12 @@ Each is off, or as before, unless the app sets it.
   `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
   kept the wrong transform and clip.
 
+### craft-ical: a time zone with commas in its name is found
+
+- `TimeZones::get` finds the definition of a zone such as Outlook.com's "(UTC+01:00) Amsterdam, Berlin, Bern, Rome,
+  Stockholm, Vienna". The name has its commas escaped in the `VTIMEZONE` and not in the times that refer to it, so it was
+  not found. `VTimezone::tzid` gives the name without the escapes, and `write_vtimezone` writes it with them.
+
 ### craft-ui-patterns: Save for Web tells the app which preset was picked
 
 - Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
