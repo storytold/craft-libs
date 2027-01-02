@@ -233,7 +233,7 @@ fn a_click_that_follows_one_on_another_list_narrows_the_selection() {
 /// empty space below it is not the first click of one there.
 #[trial]
 fn a_click_on_a_disabled_row_is_none_on_the_empty_space() {
-    let rows = Marked { len: 2, disabled: vec![1], headers: Vec::new() };
+    let rows = Marked { len: 2, disabled: vec![1], headers: Vec::new(), stops: false };
     let run = Run::default();
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
