@@ -385,7 +385,11 @@ jobs:
       timeout-minutes: 15
       dev-debug: ""
       # ci-root turns on the features that only the tests need, and a library that lacks one of them would pass with it.
-      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --exclude ci-root --lib --all-features --locked
+      # The second command checks craft-ui with the feature `snapshot` and without `suite`, as an app that renders
+      # stories to images builds it. With all features, code that `snapshot` needs but only `suite` compiles would pass.
+      command: |
+        python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --exclude ci-root --lib --all-features --locked
+        python scripts/ci-deny-warnings.py --allow lints-cargo cargo check -p craft-ui --lib --features snapshot --locked
 
   wasm:
     name: UI and settings WASM
