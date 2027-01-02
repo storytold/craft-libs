@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: form fields keep their settings in Word 2003 XML
+
+- Text, check box and drop-down form fields keep their name, settings and choices when a document is opened from or saved
+  as Word 2003 XML (storytold/wordcraft#7362). The reader turns a field's `w:fldData` into `w:ffData`, and the writer
+  does the reverse. Before, both dropped them.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

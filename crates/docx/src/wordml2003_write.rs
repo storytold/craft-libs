@@ -8,7 +8,7 @@
 //! moved back inline: hyperlink targets (`w:hlink`), footnotes and endnotes (inside their
 //! reference run), headers and footers (inside `w:sectPr`), comments, bookmarks and tracked
 //! changes (`aml:annotation`), lists (`w:listPr` and a `w:lists` block), pictures (`w:pict` with
-//! `w:binData` in base64) and the core properties (`o:DocumentProperties`).
+//! `w:binData` in base64), form field settings (`w:fldData` in base64) and the core properties (`o:DocumentProperties`).
 //!
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
 //! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
@@ -269,6 +269,7 @@ impl<'a> Conv<'a> {
             "w:numFmt" if parent == "w:lvl" => return vec![Node::El(nfc(e))],
             "w:sectPr" => return vec![Node::El(self.section(e, rels, depth))],
             "w:pict" => return vec![Node::El(self.vml_pict(e, rels, depth))],
+            "w:ffData" => return crate::ff_data::to_fld_data(e).map(|d| Node::El(text_el("w:fldData", &d))).into_iter().collect(),
             "w:tblLook" => {
                 return match e.attr("w:val") {
                     Some(v) => vec![Node::El(attr_el("w:tblLook", &[("w:val", v)]))],

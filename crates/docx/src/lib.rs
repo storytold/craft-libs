@@ -17,6 +17,7 @@ mod bibliography;
 mod chart_spec;
 mod crypt;
 mod custom;
+mod ff_data;
 mod flat;
 mod fonts;
 mod mail_merge;

@@ -7,7 +7,8 @@
 //! renames what changed (hyphenated names, `w:hlink`, `w:listPr`, `w:nfc`, `w:vmerge`…), moves
 //! what 2003 keeps inline into parts (lists into numbering, headers and footers, footnotes,
 //! endnotes, comments, `w:binData` pictures into media) and turns `aml:annotation` bookmarks,
-//! comments and tracked insertions, deletions and formatting revisions into their ECMA-376 elements. Bounded: the parser
+//! comments and tracked insertions, deletions and formatting revisions into their ECMA-376 elements,
+//! and a form field's `w:fldData` into `w:ffData`. Bounded: the parser
 //! caps depth and element count, pictures are capped in number and size.
 
 use std::collections::{BTreeMap, HashMap};
@@ -232,6 +233,12 @@ impl Conv {
             "aml:annotation" => return self.annotation(e, part, parent, depth),
             "w:sectPr" => return vec![Node::El(self.section(e, part, depth))],
             "w:nfc" => return vec![Node::El(num_fmt(e))],
+            // A form field's settings; other field data stays as it is.
+            "w:fldData" => {
+                if let Some(form) = crate::ff_data::from_fld_data(&e.text()) {
+                    return vec![Node::El(form)];
+                }
+            }
             _ => {}
         }
         if !keep(&e.name) {
