@@ -61,7 +61,7 @@ pub struct Entry<F> {
 pub struct SetFont {
     /// Its Win32 family names in all languages.
     pub families: BTreeSet<Family>,
-    /// Its full names in all languages. GDI gives one of them.
+    /// Its full names in all languages and its PostScript name. GDI gives one of them as the full name.
     pub full_names: BTreeSet<FullName>,
     pub weight: i32,
     pub italic: bool,
