@@ -4,6 +4,7 @@
 mod apply;
 mod library;
 
+pub(crate) use library::same_name;
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
 use crate::list::ThumbAspect;

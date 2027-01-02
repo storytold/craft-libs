@@ -43,3 +43,6 @@ pub use picker::{PickerField, PickerHead, PresetPicker, PresetPickerOutput, Pres
 pub use source::{AcceptsFn, PresetFns, PresetSource, ThumbFn};
 pub use state::{DefaultOpen, PresetState, PresetView, default_is_open};
 pub use words::PresetWords;
+
+// How the dialogs of this crate compare the names of presets.
+pub(crate) use model::same_name;

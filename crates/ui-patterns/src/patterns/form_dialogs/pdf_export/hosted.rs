@@ -3,16 +3,17 @@
 use super::sections::enabled;
 use super::{
     ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportMode, PdfExportResult, PdfExportWords, PdfPresetEvent, PdfSection,
-    PresetDraft, apply_standard, apply_version, check_range, leaves_out_tags, submission, submitted, summary_text, warning_lines,
+    PresetDraft, SummaryPage, apply_standard, apply_version, bleed_opens_linked, check_range, compared, leaves_out_tags, reset_settings, submission,
+    submitted, warning_lines,
 };
-use crate::contract::Bind;
+use crate::contract::{Bind, retire_drafts};
 use crate::dialog::{
     DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
-use crate::patterns::presets::PresetError;
+use crate::patterns::presets::{PresetError, same_name};
 use crate::runtime::env::{Label, UnitKind};
 use crate::runtime::overlay::CloseReason;
-use craft_pdf::settings::{ColorMode, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets, default_preset_name};
+use craft_pdf::settings::{ColorMode, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_preset, builtin_presets, default_preset_name};
 use egui::{Context, Ui};
 use serde_json::Value;
 use std::sync::Arc;
@@ -39,8 +40,6 @@ pub struct HostedPdfExport {
     id: DialogId,
     app: String,
     settings: PdfSettings,
-    /// The preset the dialog opens on; the app's default preset without one.
-    opening_preset: Option<String>,
     /// The preset the settings started from or were last filled from.
     chosen: Option<String>,
     saved_presets: Vec<PdfPreset>,
@@ -59,6 +58,9 @@ pub struct HostedPdfExport {
     check_name: Option<NameChecker>,
     section: PdfSection,
     switches: PasswordSwitches,
+    /// Whether the four bleed sides move together; `None` until the sides are read.
+    bleed_linked: Option<bool>,
+    /// Custom flattener options are in effect, until a flattener preset takes their place.
     custom_flattener: bool,
     /// The app writes tagged PDFs.
     tagging: bool,
@@ -68,6 +70,8 @@ pub struct HostedPdfExport {
     custom_pressed: bool,
     save_summary: Option<String>,
     held: HeldAnswer<PdfExportAnswer>,
+    /// The focus scope of the fields, from the first pass on.
+    scope: Option<egui::Id>,
 }
 
 /// The artboard choice a dialog that opens with `artboards` starts from.
@@ -87,7 +91,6 @@ impl HostedPdfExport {
             chosen: Some(default_preset_name(&app)),
             app,
             settings,
-            opening_preset: None,
             saved_presets: Vec::new(),
             flattener_presets: Vec::new(),
             profiles: Vec::new(),
@@ -103,6 +106,7 @@ impl HostedPdfExport {
             check_name: None,
             section: PdfSection::default(),
             switches: PasswordSwitches::default(),
+            bleed_linked: None,
             custom_flattener: false,
             tagging: false,
             host_warnings: Vec::new(),
@@ -110,15 +114,14 @@ impl HostedPdfExport {
             custom_pressed: false,
             save_summary: None,
             held: HeldAnswer::new(),
+            scope: None,
         }
     }
 
-    /// The preset the settings start from, by name.
+    /// The preset the settings start from, by name; the app's default preset without it.
     #[must_use]
     pub fn preset(mut self, name: impl Into<String>) -> Self {
-        let name = name.into();
-        self.chosen = Some(name.clone());
-        self.opening_preset = Some(name);
+        self.chosen = Some(name.into());
         self
     }
 
@@ -232,9 +235,16 @@ impl HostedPdfExport {
         self.flattener_presets = names;
     }
 
-    /// Whether the flattener select shows `[Custom]`, which also marks the chosen preset as modified.
+    /// Whether custom flattener options are in effect: the flattener select then shows `[Custom]`, and the chosen preset
+    /// is marked as modified.
     pub fn set_custom_flattener(&mut self, on: bool) {
         self.custom_flattener = on;
+    }
+
+    /// Whether custom flattener options are in effect. Reset, a preset and a flattener preset, picked in the dialog or
+    /// set by automation, turn them off: an app that had turned them on drops its options when it reads `false` here.
+    pub fn custom_flattener(&self) -> bool {
+        self.custom_flattener
     }
 
     /// The warnings of the host, shown after the settings' own.
@@ -257,11 +267,14 @@ impl HostedPdfExport {
         self.save_summary.take()
     }
 
-    /// The Summary's text for the dialog's settings, as Save Summary… saves it, worded by `words`.
+    /// The Summary as text, as Save Summary… saves it, worded by `words`: each heading of the section with the lines under
+    /// it, an empty line between two groups, and LF line breaks.
     pub fn summary_text(&self, words: &PdfExportWords) -> String {
         let left_out = leaves_out_tags(&self.settings, self.mode, self.tagging);
         let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), left_out, &self.host_warnings);
-        summary_text(words, &self.settings, &self.base(), &warnings)
+        let presets = self.presets();
+        let compared = compared(&presets, &self.app, self.mode, self.chosen.as_deref());
+        SummaryPage::new(words, &self.app, &self.settings, compared, self.custom_flattener, warnings).text(words)
     }
 
     /// The answer OK filed for the app to write, once; `None` when none is filed or it was taken already.
@@ -290,13 +303,23 @@ impl HostedPdfExport {
         presets
     }
 
-    /// The settings the Summary compares with: the chosen preset's (the default preset's in the editor).
-    fn base(&self) -> PdfSettings {
-        let name = match self.mode {
-            PdfExportMode::PresetEditor => Some(default_preset_name(&self.app)),
-            _ => self.chosen.clone(),
-        };
-        self.presets().into_iter().find(|preset| Some(&preset.name) == name.as_ref()).map(|preset| preset.settings).unwrap_or_default()
+    /// The preset that `name` names: the listed one of exactly this name, then without the spaces around it, else a
+    /// built-in one, then a saved one, in any letter case. `default` is the app's default preset unless a listed preset has
+    /// exactly that name.
+    fn preset_named(&self, name: &str) -> Option<PdfPreset> {
+        let listed = self.presets();
+        let typed = name.trim();
+        let exact = [name, typed].into_iter().find_map(|name| listed.iter().find(|preset| preset.name == name)).cloned();
+        exact.or_else(|| builtin_preset(typed, &self.app)).or_else(|| listed.into_iter().find(|preset| same_name(&preset.name, typed)))
+    }
+
+    /// Puts a preset's `settings` in the dialog. The password check boxes are then off, the bleed link is read from the
+    /// sides again, and the preset's flattener preset takes the place of custom options.
+    fn fill(&mut self, settings: PdfSettings) {
+        self.settings = settings;
+        self.switches = PasswordSwitches::default();
+        self.bleed_linked = None;
+        self.custom_flattener = false;
     }
 
     /// The artboards the answer names.
@@ -332,10 +355,9 @@ impl HostedPdfExport {
         range_bad || name_refused || options.check(catalog).and_then(|()| options.check_destination(catalog, self.color_mode)).is_err()
     }
 
-    /// Whether the four bleed sides are equal, which is what the link between them means.
+    /// Whether the four bleed sides move together.
     fn bleed_linked(&self) -> bool {
-        let [top, rest @ ..] = self.settings.bleed.values();
-        rest.iter().all(|side| *side == top)
+        self.bleed_linked.unwrap_or_else(|| bleed_opens_linked(&self.settings, self.document_bleed))
     }
 }
 
@@ -387,6 +409,7 @@ impl StackDialog for HostedPdfExport {
             .chosen_preset(Bind::bound(&mut self.chosen))
             .artboard_choice(Bind::bound(&mut self.choice))
             .password_switches(Bind::bound(&mut self.switches))
+            .bleed_linked(Bind::bound(&mut self.bleed_linked))
             .custom_flattener(self.custom_flattener)
             .tagging(self.tagging)
             .host_warnings(&self.host_warnings)
@@ -394,9 +417,7 @@ impl StackDialog for HostedPdfExport {
             .finish_held(finish)
             // OK waits for the app's answer: a second OK cannot file over the held one.
             .ok_enabled(!self.held.is_waiting());
-        if let Some(name) = &self.opening_preset {
-            dialog = dialog.preset(name.clone());
-        }
+        dialog.hosted = true;
         if let Some(count) = self.artboard_count {
             dialog = dialog.artboard_count(count);
         }
@@ -407,9 +428,14 @@ impl StackDialog for HostedPdfExport {
             dialog = dialog.refusal(refusal);
         }
         let shown = dialog.show(ui);
+        self.scope = shown.scope;
         // A pass reports a press only in the pass that took the input, so a second pass of the frame adds none.
         self.events.extend(shown.presets);
         self.custom_pressed |= shown.custom_flattener;
+        if shown.custom_flattener_replaced {
+            self.custom_flattener = false;
+            ui.ctx().request_repaint();
+        }
         if shown.save_summary.is_some() {
             self.save_summary = shown.save_summary;
         }
@@ -452,6 +478,23 @@ impl StackDialog for HostedPdfExport {
         self.held.state()
     }
 
+    /// Whether the chosen preset is listed: Reset puts its settings back.
+    fn can_reset(&self) -> bool {
+        self.presets().iter().any(|preset| Some(&preset.name) == self.chosen.as_ref())
+    }
+
+    /// Runs the dialog's Reset: the chosen preset's settings come back, without passwords and custom flattener options,
+    /// and a text typed in a field and not applied yet goes. The section, the artboards, and the name and description
+    /// of a preset editor stay. `false`, with the dialog as it was, while the chosen preset is not listed.
+    fn reset(&mut self, ctx: &Context) -> bool {
+        let Some(settings) = reset_settings(&self.presets(), self.chosen.as_deref()) else { return false };
+        if let Some(scope) = self.scope {
+            retire_drafts(ctx, scope, None);
+        }
+        self.fill(settings);
+        true
+    }
+
     /// The settings (`tagged` only in an app that writes tagged PDFs), `section`, `preset`, `artboards`, `range`,
     /// `bleedLinked`, and `name` and `description` in the editor.
     fn json_fields(&self) -> Option<Value> {
@@ -479,16 +522,17 @@ impl StackDialog for HostedPdfExport {
     }
 
     /// Sets one of the fields `json_fields` lists, else a settings field, or one of the two passwords, which the settings
-    /// never serialise and `json_fields` never lists; a write to a disabled setting is refused.
+    /// never serialise and `json_fields` never lists; a write to a disabled setting is refused. A write to the bleed
+    /// turns the link on when the sides are equal and off when they differ, and `flattenerPreset` takes the place of
+    /// custom flattener options, as a pick in the list does. `preset` takes a name in any letter case, and `default` for
+    /// the app's default preset.
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         match field {
             "section" => self.section = value.as_str().and_then(section_of).ok_or_else(rejects)?,
             "preset" => {
-                let name = value.as_str().ok_or_else(rejects)?;
-                let preset = self.presets().into_iter().find(|preset| preset.name == name).ok_or_else(rejects)?;
-                self.settings = preset.settings;
-                self.switches = PasswordSwitches::default();
+                let preset = value.as_str().and_then(|name| self.preset_named(name)).ok_or_else(rejects)?;
+                self.fill(preset.settings);
                 self.chosen = Some(preset.name);
             }
             "artboards" => match value.as_str() {
@@ -507,6 +551,7 @@ impl StackDialog for HostedPdfExport {
                     let bleed = &mut self.settings.bleed;
                     (bleed.bottom, bleed.left, bleed.right) = (bleed.top, bleed.top, bleed.top);
                 }
+                self.bleed_linked = Some(linked);
             }
             "security.openPassword" | "security.permissionsPassword" => {
                 if !enabled(&self.settings, field) {
@@ -545,19 +590,27 @@ impl StackDialog for HostedPdfExport {
                     }
                 }
                 self.settings = next;
+                match field.split('.').next() {
+                    Some("bleed") => self.bleed_linked = None,
+                    Some("flattenerPreset") => self.custom_flattener = false,
+                    _ => {}
+                }
             }
         }
         Ok(())
     }
 
     /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the settings with
-    /// their passwords, the chosen preset, the password check boxes, the artboard choice, the draft and the section as
-    /// they were before the first: setting the preset again would replace the settings edited over it.
+    /// their passwords, the chosen preset, the password check boxes, the bleed link, the custom flattener options, the
+    /// artboard choice, the draft and the section as they were before the first: setting the preset again would replace
+    /// the settings edited over it.
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let before = (self.settings.clone(), self.chosen.clone(), self.switches, self.choice.clone(), self.draft.clone(), self.section);
+        let filled = (self.settings.clone(), self.chosen.clone(), self.switches, self.bleed_linked, self.custom_flattener);
+        let kept = (self.choice.clone(), self.draft.clone(), self.section);
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.settings, self.chosen, self.switches, self.choice, self.draft, self.section) = before;
+                (self.settings, self.chosen, self.switches, self.bleed_linked, self.custom_flattener) = filled;
+                (self.choice, self.draft, self.section) = kept;
                 return Err(refusal);
             }
         }

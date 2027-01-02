@@ -1,9 +1,11 @@
-//! The Summary's list of options that differ from the chosen preset, and the artboard range.
+//! What the Summary shows: the options, the ones that differ from the chosen preset, and the warnings. Also the check of
+//! the artboard range.
 
-use super::PdfSection;
+use super::sections::{flattener_label, flattener_name};
 use super::words::PdfExportWords;
+use super::{PdfExportMode, PdfSection};
 use crate::runtime::env::Label;
-use craft_pdf::settings::{Choice, ImageCompression, PdfSettings, ProfileCatalog, UNSET_CHOICE};
+use craft_pdf::settings::{Choice, ImageCompression, PdfPreset, PdfSettings, ProfileCatalog, UNSET_CHOICE, default_preset_name};
 
 /// The value of one setting as the Summary compares and words it.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +19,73 @@ enum Shown {
         id: &'static str,
         label: &'static str,
     },
+    /// A flattener preset, by its listed name.
+    Flattener(String),
+    /// Custom flattener options in place of a flattener preset.
+    CustomFlattener,
+}
+
+/// The preset the Summary compares the settings with, out of `presets`: the one named `chosen`, or the default preset of
+/// the application `app` in the preset editor and while no preset is chosen or listed by that name.
+pub(super) fn compared<'p>(presets: &'p [PdfPreset], app: &str, mode: PdfExportMode, chosen: Option<&str>) -> Option<&'p PdfPreset> {
+    let named = |name: &str| presets.iter().find(|preset| preset.name == name);
+    chosen.filter(|_| mode != PdfExportMode::PresetEditor).and_then(named).or_else(|| named(&default_preset_name(app)))
+}
+
+/// The Summary in words: its section shows it and Save Summary… writes it.
+pub(super) struct SummaryPage {
+    /// The standard, the version and the encryption, each with its row's id and its label.
+    pub options: [(&'static str, Label, Label); 3],
+    /// One line for each option that differs from the preset.
+    pub changed: Vec<String>,
+    /// The line that stands in place of `changed` while it is empty.
+    pub unchanged: String,
+    /// The warnings of the settings, then the host's.
+    pub warnings: Vec<String>,
+}
+
+impl SummaryPage {
+    /// The Summary of `settings` against the preset `compared` of the application `app`. With `custom_flattener` the
+    /// flattener preset differs, whatever its name.
+    pub fn new(
+        words: &PdfExportWords,
+        app: &str,
+        settings: &PdfSettings,
+        compared: Option<&PdfPreset>,
+        custom_flattener: bool,
+        warnings: Vec<String>,
+    ) -> Self {
+        let standard = words.choice("standard", settings.standard.id(), settings.standard.label());
+        let compatibility = words.choice("compatibility", settings.compatibility.id(), settings.compatibility.label());
+        let encryption = settings.encryption().map_or_else(|| words.no_encryption.clone(), |encryption| Label::from(encryption.label()));
+        let base = compared.map(|preset| preset.settings.clone()).unwrap_or_default();
+        let name = compared.map_or_else(Label::default, |preset| words.preset_name(&preset.name, app));
+        SummaryPage {
+            options: [
+                ("standard", words.standard.clone(), standard),
+                ("compatibility", words.compatibility.clone(), compatibility),
+                ("encryption", words.encryption.clone(), encryption),
+            ],
+            changed: changed_lines(words, settings, &base, custom_flattener),
+            unchanged: words.summary_matches.fill(&[("preset", name.as_str())]),
+            warnings,
+        }
+    }
+
+    /// The Summary as text: each heading with its lines under it, and an empty line between two groups. Its line breaks
+    /// are LF (CR and CRLF in values become LF), and it ends in one.
+    pub fn text(&self, words: &PdfExportWords) -> String {
+        let line = |label: &Label, value: &Label| words.difference.fill(&[("setting", label.as_str()), ("value", value.as_str())]);
+        let options: Vec<String> = self.options.iter().map(|(_, label, value)| line(label, value)).collect();
+        let lines_or = |lines: &[String], none: &str| if lines.is_empty() { none.to_owned() } else { lines.join("\n") };
+        let groups = [
+            (&words.options, options.join("\n")),
+            (&words.summary_changes, lines_or(&self.changed, &self.unchanged)),
+            (&words.summary_warnings, lines_or(&self.warnings, words.no_warnings.as_str())),
+        ];
+        let groups = groups.map(|(heading, lines)| format!("{}\n{lines}\n", heading.as_str()));
+        groups.join("\n").replace("\r\n", "\n").replace('\r', "\n")
+    }
 }
 
 /// The warnings of `settings` against `catalog`, worded, the one about tags the app leaves out, then the host's: what
@@ -34,17 +103,6 @@ pub(super) fn warning_lines(
     }
     lines.extend(host.iter().cloned());
     lines
-}
-
-/// The Summary's lines for `settings` against `base`, then the `warnings`, with LF line breaks (CR and CRLF in values
-/// become LF) and a final LF: what the Summary section shows and Save Summary… writes.
-pub fn summary_text(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, warnings: &[String]) -> String {
-    let mut text = String::new();
-    for line in differences(words, settings, base).iter().chain(warnings) {
-        text.push_str(&line.replace("\r\n", "\n").replace('\r', "\n"));
-        text.push('\n');
-    }
-    text
 }
 
 fn choice<T: Choice + PartialEq>(kind: &'static str, value: T) -> Shown {
@@ -96,8 +154,8 @@ fn leaves(settings: &PdfSettings) -> Vec<(&'static str, Shown)> {
         ("viewAfterSaving", Shown::Flag(settings.view_after_saving)),
         ("createLayers", Shown::Flag(settings.create_layers)),
         ("includeNonPrinting", Shown::Flag(settings.include_non_printing)),
+        ("longPagesInPoints", Shown::Flag(settings.long_pages_in_points)),
         ("tagged", Shown::Flag(settings.tagged)),
-        ("flattenerPreset", Shown::Text(settings.flattener_preset.clone())),
     ];
     image(&mut out, &COLOR, &settings.compression.color);
     image(&mut out, &GRAY, &settings.compression.gray);
@@ -146,6 +204,7 @@ fn leaves(settings: &PdfSettings) -> Vec<(&'static str, Shown)> {
         ("advanced.fontSubsetPercent", Shown::Number(advanced.font_subset_percent)),
         ("advanced.outlineText", Shown::Flag(advanced.outline_text)),
         ("advanced.overprint", choice("overprint", advanced.overprint)),
+        ("flattenerPreset", Shown::Flattener(flattener_name(&settings.flattener_preset).to_owned())),
     ]);
     let security = &settings.security;
     out.extend([
@@ -158,13 +217,13 @@ fn leaves(settings: &PdfSettings) -> Vec<(&'static str, Shown)> {
     out
 }
 
-/// The section a setting belongs to.
+/// The section that has a setting's row.
 fn section_of(path: &str) -> PdfSection {
     match path.split('.').next().unwrap_or_default() {
         "compression" => PdfSection::Compression,
         "marks" | "bleed" => PdfSection::Marks,
         "output" => PdfSection::Output,
-        "advanced" => PdfSection::Advanced,
+        "advanced" | "flattenerPreset" => PdfSection::Advanced,
         "security" => PdfSection::Security,
         _ => PdfSection::General,
     }
@@ -182,6 +241,7 @@ fn leaf_label<'a>(words: &'a PdfExportWords, path: &str) -> Option<&'a Label> {
         "viewAfterSaving" => &words.view_after_saving,
         "createLayers" => &words.create_layers,
         "includeNonPrinting" => &words.include_non_printing,
+        "longPagesInPoints" => &words.long_pages,
         "tagged" => &words.tagged,
         "flattenerPreset" => &words.flattener_preset,
         "downsample" => &words.downsampling,
@@ -265,17 +325,26 @@ fn value_text(words: &PdfExportWords, shown: &Shown) -> String {
         Shown::Number(number) => number.to_string(),
         Shown::Text(text) => text.clone(),
         Shown::Choice { kind, id, label } => words.choice(kind, id, label).as_str().to_owned(),
+        Shown::Flattener(name) => flattener_label(words, name).as_str().to_owned(),
+        Shown::CustomFlattener => words.custom_flattener.as_str().to_owned(),
     }
 }
 
 /// One "Section › Setting: value" line for every setting of `settings` that differs from `base`, in the order of the
 /// sections. Passwords are never part of the comparison.
 pub fn differences(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings) -> Vec<String> {
+    changed_lines(words, settings, base, false)
+}
+
+/// [`differences`], with the flattener preset worded as the custom options that replace it while `custom_flattener`.
+fn changed_lines(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, custom_flattener: bool) -> Vec<String> {
     let base = leaves(base);
-    let mut diff: Vec<(&'static str, Shown)> = leaves(settings)
-        .into_iter()
-        .filter(|(path, shown)| base.iter().find(|(other, _)| other == path).is_none_or(|(_, held)| held != shown))
-        .collect();
+    let mut shown = leaves(settings);
+    if let Some((_, value)) = shown.iter_mut().find(|(path, _)| custom_flattener && *path == "flattenerPreset") {
+        *value = Shown::CustomFlattener;
+    }
+    let mut diff: Vec<(&'static str, Shown)> =
+        shown.into_iter().filter(|(path, shown)| base.iter().find(|(other, _)| other == path).is_none_or(|(_, held)| held != shown)).collect();
     diff.sort_by_key(|(path, _)| section_of(path));
     diff.iter()
         .map(|(path, shown)| words.difference.fill(&[("setting", option_label(words, path).as_str()), ("value", value_text(words, shown).as_str())]))
