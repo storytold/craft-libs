@@ -1875,6 +1875,18 @@ impl<P: Clone + PartialEq> DividedGroup<P> {
     fn shorter_applied(column: &Column<P>, shown: &[Self]) -> Column<P> {
         Self::applied(column, shown.iter().filter(|shown| shown.is_shorter()))
     }
+
+    /// Adds the groups of `column` that a pass reports as `reported` (`DockColumnOutput::dividing`) to `shown`. A group
+    /// that `shown` has takes the height it shows at now, and its record keeps the height that was saved for it.
+    fn merge(shown: &mut Vec<Self>, column: &Column<P>, reported: Vec<(P, f32)>) {
+        for (panel, height) in reported {
+            let Some(group) = column.groups.iter().find(|group| group.panels.contains(&panel)) else { continue };
+            match shown.iter_mut().find(|shown| group.panels.contains(&shown.panel)) {
+                Some(shown) => shown.height = height,
+                None => shown.push(DividedGroup { panel, saved: group.height, height }),
+            }
+        }
+    }
 }
 
 impl<P: Clone> Shift for Divided<P> {
@@ -5369,10 +5381,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let scrolls = column_scrolls(height, cell.height());
             // The window grew past the height the drag holds, or the column did not scroll when it began: the groups whose
             // heights are not the saved ones keep those the drag showed, and only the release saves them.
-            let held =
-                divided.as_ref().filter(|_| !scrolls).map(|divided| (DividedGroup::applied(column, divided.shown.iter()), divided.shown.clone()));
+            let held = divided.as_ref().filter(|_| !scrolls).map(|divided| DividedGroup::applied(column, divided.shown.iter()));
             let mut output = if !scrolls {
-                show(ui, cell, false, held.as_ref().map_or(column, |(held, _)| held), self)
+                show(ui, cell, false, held.as_ref().unwrap_or(column), self)
             } else {
                 // Groups whose least heights are taller than the column scroll, so each group keeps its minimum and
                 // every group stays reachable in a short window.
@@ -5405,8 +5416,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // The saved heights are taller than the column, which shows its last group shorter than the height saved for
                 // it instead of scrolling. A move there saves the height that group shows.
                 let shortened = !scrolls && !output.resized.is_empty() && last_shortened;
-                // The column drew its held heights as saved ones, so it does not report those groups: the drag's record has
-                // them, also when a key moves a divider in the pass of the release.
+                // The column drew its held heights as saved ones, so it reports only the groups that show at another height:
+                // the drag's record has the others, also when a key moves a divider in the pass of the release.
                 let holding = held.is_some();
                 let scrolled = scrolls || divided.as_ref().is_some_and(|divided| divided.height > 0.0);
                 let tight = scrolls || shortened || was_tight;
@@ -5414,14 +5425,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // a move is held wherever the column shows one. A group the move resized keeps the height it got.
                 let dividing = output.dividing.take().filter(|heights| tight || holding || !heights.is_empty());
                 let shown = dividing.map(|heights| {
-                    let saved_for = |panel: &P| column.groups.iter().find(|group| group.panels.contains(panel)).and_then(|group| group.height);
-                    let reported = || heights.into_iter().map(|(panel, height)| DividedGroup { saved: saved_for(&panel), panel, height }).collect();
-                    let mut shown: Vec<DividedGroup<P>> = held.map_or_else(reported, |(_, shown)| shown);
-                    // A scrolling column drew the shorter groups at the heights they show at, and does not report them.
-                    if let Some(divided) = divided.as_ref().filter(|_| scrolls) {
-                        let stands = |shown: &&DividedGroup<P>| shown.is_shorter() && column.groups.iter().any(|group| shown.matches(group));
-                        shown.extend(divided.shown.iter().filter(stands).cloned());
+                    let mut shown = divided.as_ref().map_or_else(Vec::new, |divided| divided.shown.clone());
+                    // A scrolling column drew only the shorter groups at the heights they show at, and reports the others.
+                    if scrolls {
+                        shown.retain(|shown| shown.is_shorter() && column.groups.iter().any(|group| shown.matches(group)));
                     }
+                    // A window resized during the drag gives the groups other heights than the record has.
+                    DividedGroup::merge(&mut shown, column, heights);
                     shown.retain(|group| output.resized.iter().all(|(resized, _)| *resized != group.panel));
                     shown
                 });

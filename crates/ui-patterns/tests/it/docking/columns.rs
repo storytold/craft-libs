@@ -2303,6 +2303,58 @@ fn a_scroll_during_a_drag_keeps_the_height_of_a_shorter_group() {
     stays("after the release");
 }
 
+/// Groups that a window made shorter during a drag makes shorter keep those heights when the divider moves on, and at the
+/// release: one that was never resized and one that showed at its saved height until then.
+#[trial]
+fn a_divider_moves_no_group_that_a_shorter_window_squeezed_during_the_drag() {
+    let saved = 200.0;
+    let (mut fixture, shown, hosted) = hosted_column_area(column_workspace([(10, None), (13, Some(saved)), (11, Some(300.0)), (12, None)]));
+    fixture.room(Vec2::new(900.0, 900.0)).settle();
+    let (before, grip) = (shown_heights(&shown), last_grip(&shown));
+    fixture.drag_hold_at(grip, Vec2::new(0.0, -10.0));
+    fixture.room(Vec2::new(900.0, 760.0)).idle(3);
+    assert!(shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "the column does not scroll: {:?}", shown.borrow());
+    let squeezed = shown_heights(&shown);
+    for group in [0, 1] {
+        assert!(squeezed[group] < before[group] - 2.0, "group {group} gives way: {before:?} to {squeezed:?}");
+    }
+    let to = last_grip(&shown) - Vec2::new(0.0, 60.0);
+    fixture.frame(vec![pointer::moved(to)]).idle(4);
+    let stays = |step: &str| {
+        let heights = shown_heights(&shown);
+        for group in [0, 1] {
+            assert!((heights[group] - squeezed[group]).abs() < 1.0, "{step}: group {group} stays: {squeezed:?} to {heights:?}");
+        }
+        assert!((heights[2] - squeezed[2] + 60.0).abs() < 1.0, "{step}: the group above shrinks by the move: {squeezed:?} to {heights:?}");
+    };
+    stays("during the drag");
+    assert_eq!([0, 1].map(|group| saved_height(&hosted, group)), [None, Some(saved)], "the drag has not ended");
+    fixture.release_at(to).settle();
+    stays("after the release");
+}
+
+/// A group that shows shorter than its saved height when a drag begins, and grows past that height in a window made
+/// taller during the drag, keeps the height saved for it at the release.
+#[trial]
+fn a_group_that_grows_back_during_a_drag_keeps_its_saved_height() {
+    let saved = 300.0;
+    let (mut fixture, shown, hosted) = hosted_column_area(column_workspace([(11, None), (13, Some(120.0)), (10, Some(saved)), (CAPPED, None)]));
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let before = shown_heights(&shown);
+    assert!(before[2] < saved - 12.0, "the group of panel 10 gives way: {before:?}");
+    let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -30.0));
+    fixture.drag_hold_at(grip, up).idle(2);
+    fixture.room(Vec2::new(900.0, 1000.0)).idle(3);
+    let held = shown_heights(&shown);
+    assert!(held[2] > saved + 12.0, "the group grows past its saved height: {before:?} to {held:?}");
+    assert!((held[0] - before[0] - up.y).abs() < 1.0, "the divider is at the pointer: {before:?} to {held:?}");
+    fixture.release_at(grip + up).settle();
+    assert_eq!(saved_height(&hosted, 2), Some(saved), "the release saves no height for the group");
+    let after = shown_heights(&shown);
+    assert_eq!(after.len(), held.len(), "every group shows");
+    assert!(after.iter().zip(&held).all(|(after, held)| (after - held).abs() < 1.0), "the release moves nothing: {held:?} to {after:?}");
+}
+
 /// In a scrolling column a drag makes the last group taller than its most height only by what the end of the scroll takes
 /// back, so the release leaves the divider where the drag showed it.
 #[trial]

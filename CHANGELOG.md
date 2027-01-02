@@ -544,8 +544,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockColumn::view_height` is new: the height of the view a column with `saved_height_floors` scrolls in. A divider then
   stops where it stays at the release.
 - `DockColumnOutput::dividing` also lists the groups that are taller than the height saved for them, and those that are
-  shorter than it while their most height allows more. A host that shows a `DockColumn` itself saves those heights at the
-  end of a drag as it does for groups that were never resized.
+  shorter than it while their most height allows more. A host that shows a `DockColumn` itself handles a key's move in
+  the pass that reports it and a drag when it ends, as `DockArea` does. It saves nothing for a canceled drag, or for a
+  drag that moved nothing in a column with room for its groups. Otherwise, where the groups fit without a scroll, it saves
+  only the heights that keep the shown layout: those of groups that would change, and that of a shorter group whose saved
+  height would make the column scroll.
+- In a window resized during a drag, a `DockArea` keeps the heights the groups show at then when the divider moves on and
+  at the release.
 
 ### craft-ui: windows stay within the monitor they are on, also at an interface zoom
 

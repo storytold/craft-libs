@@ -176,8 +176,10 @@ pub struct DockColumnOutput<P> {
     /// shorter than that height within its most height, named by the group's first panel. A host that scrolls the column
     /// makes it no shorter until the drag ends, so the scroll does not move the divider away from the pointer. When the
     /// groups fit without a scroll after the drag or the key, the host saves the heights that would change, so neither the
-    /// end of the scroll nor a new share of the room moves the divider. To tell whether they fit, a group that shows
-    /// shorter than its saved height counts at the height it shows.
+    /// end of the scroll nor a new share of the room moves the divider, and the height of a shorter group whose saved
+    /// height would make the column scroll. To tell whether they fit, a group that shows shorter than its saved height
+    /// counts at the height it shows. The host saves nothing after a canceled drag ([`canceled`](Self::canceled)), or
+    /// after a drag that moved nothing in a column with room for its groups.
     pub dividing: Option<Vec<(P, f32)>>,
 }
 
