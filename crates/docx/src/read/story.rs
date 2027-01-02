@@ -26,6 +26,8 @@ mod locked_canvas;
 mod runs;
 mod vml;
 
+pub(crate) use drawing::drawing_place;
+
 const INK_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingInk";
 const INK_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
 /// The `a:graphicData` URI of an Office 2016 chart (`cx:chart`).

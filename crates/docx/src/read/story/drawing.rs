@@ -706,6 +706,13 @@ struct Frame<'a> {
     float: Float,
 }
 
+/// Where a `w:drawing` stands (its `wp:inline` or `wp:anchor`) and its stacking order in the file.
+pub(crate) fn drawing_place(d: &El) -> Option<(Float, u32)> {
+    let float = drawing_frame(d, Default::default())?.float;
+    let order = float.z.saturating_sub(1);
+    Some((float, order))
+}
+
 fn drawing_frame(d: &El, file_orders: craft_wordmodel::para::FileOrders) -> Option<Frame<'_>> {
     let (c, anchored) = match d.child("wp:inline") {
         Some(c) => (c, false),

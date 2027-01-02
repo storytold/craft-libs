@@ -22,6 +22,8 @@ mod para;
 mod section;
 mod toc;
 
+pub(crate) use object::{vml_place, vml_wrap};
+
 pub(super) use drawing::spin_attrs;
 pub(super) use section::note_pr_inner;
 pub(crate) use toc::written_toc_span;

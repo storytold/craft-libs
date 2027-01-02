@@ -11,8 +11,7 @@
 //! `w:binData` in base64) and the core properties (`o:DocumentProperties`).
 //!
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
-//! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture rotation and
-//! floating position (pictures become inline), content controls (their content stays), math,
+//! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture rotation, content controls (their content stays), math,
 //! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
@@ -21,9 +20,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::Engine as _;
 use craft_wordmodel::Document;
+use craft_wordmodel::para::Wrap;
 
 use crate::flat::W2003_NS;
 use crate::package::{Package, Rels, rt};
+use crate::read::drawing_place;
+use crate::write::{vml_place, vml_wrap};
 use crate::xml::{El, MAX_DEPTH, Node};
 use crate::{DocxError, Flavor};
 
@@ -317,7 +319,7 @@ impl<'a> Conv<'a> {
         Some(name)
     }
 
-    /// A DrawingML picture as a `w:pict` (inline, at its extent); any other drawing is dropped.
+    /// A DrawingML picture as a `w:pict` (at its extent, in the line or where its anchor puts it); any other drawing is dropped.
     fn picture(&mut self, drawing: &El, rels: &Rels) -> Vec<Node> {
         let Some(blip) = drawing.find("a:blip") else { return Vec::new() };
         let Some(id) = blip.attr("r:embed") else { return Vec::new() };
@@ -327,7 +329,13 @@ impl<'a> Conv<'a> {
             let emu = drawing.find("wp:extent").and_then(|x| x.attr(k)).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
             (if emu.is_finite() { emu / 12700.0 } else { 0.0 }).clamp(0.0, MAX_PICT_PT)
         };
-        let style = format!("width:{}pt;height:{}pt", trim_num(pt("cx")), trim_num(pt("cy")));
+        let (float, order) = drawing_place(drawing).unwrap_or_default();
+        let mut style = vec![format!("width:{}pt", trim_num(pt("cx"))), format!("height:{}pt", trim_num(pt("cy")))];
+        style.extend(vml_place(&float, order));
+        if float.hidden {
+            style.push("visibility:hidden".into());
+        }
+        let style = style.join(";");
         let alt = drawing.find("wp:docPr").and_then(|d| d.attr("descr")).unwrap_or("").to_string();
         let shape_id = format!("_x0000_i{}", self.next_shape);
         self.next_shape = self.next_shape.saturating_add(1);
@@ -350,6 +358,12 @@ impl<'a> Conv<'a> {
                 data.attrs.push(("gain".into(), fixed(gain)));
                 data.attrs.push(("blacklevel".into(), fixed(black)));
             }
+        }
+        if float.wrap != Wrap::Inline {
+            shape.attrs.push(("o:allowincell".into(), (if float.outside_cell { "f" } else { "t" }).into()));
+        }
+        if let Some(wrap) = vml_wrap(&float) {
+            shape.kids.push(Node::El(attr_el("w10:wrap", &wrap)));
         }
         kids.push(Node::El(shape));
         vec![Node::El(plain("w:pict", kids))]
