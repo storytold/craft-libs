@@ -43,6 +43,9 @@ pub(crate) struct Request {
     grayscale: bool,
     grey_pages: bool,
     shrink: bool,
+    /// [`crate::Scaling::ActualSize`]; `shrink` is then set too.
+    #[serde(default)]
+    actual_size: bool,
     title: String,
     options: Vec<(String, String)>,
     /// The printer the driver's settings were chosen for, and their DEVMODE as hex.
@@ -65,7 +68,8 @@ impl Request {
             }),
             grayscale: job.grayscale,
             grey_pages: job.grey_pages,
-            shrink: job.scaling == crate::Scaling::ShrinkToFit,
+            shrink: matches!(job.scaling, crate::Scaling::ShrinkToFit | crate::Scaling::ActualSize),
+            actual_size: job.scaling == crate::Scaling::ActualSize,
             title: job.title.clone(),
             options: job.options.clone(),
             driver_settings: job.driver_settings.as_ref().map(|settings| (settings.printer().to_owned(), settings.dev_mode().to_hex())),
@@ -90,7 +94,11 @@ impl Request {
             }),
             grayscale: self.grayscale,
             grey_pages: self.grey_pages,
-            scaling: if self.shrink { crate::Scaling::ShrinkToFit } else { crate::Scaling::Exact },
+            scaling: match (self.shrink, self.actual_size) {
+                (_, true) => crate::Scaling::ActualSize,
+                (true, false) => crate::Scaling::ShrinkToFit,
+                (false, false) => crate::Scaling::Exact,
+            },
             title: self.title,
             options: self.options,
             driver_settings,
