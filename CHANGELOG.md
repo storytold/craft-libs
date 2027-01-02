@@ -9474,6 +9474,14 @@ Breaking (migrate as shown):
 - A Linux scanner driver that a signal ends while it scans, with no stop asked for or by another signal than the
   interrupt a stop sent, leaves the device waiting for its check (`check_before_retry`), as a driver killed here does.
 
+### craft-scraft-format: an insert can hold several samples
+
+- New field `Insert::samples`, a map from a key that the instrument names to a session audio source, for an instrument that
+  plays one file per drum pad. A session that uses it declares format version 7, which older builds refuse to open. Every other
+  session keeps its version.
+- Breaking for code that builds an `Insert` with every field named. In SoundCraft that is `window_view` in
+  `crates/ui-egui/src/panels/plugins.rs`.
+
 ### craft-scraft-format: a plugin's own values of driven parameters
 
 - `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`

@@ -456,6 +456,10 @@ pub struct Insert {
     /// The session audio source a sample-playing instrument (the built-in Sampler) plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<SourceId>,
+    /// The session audio sources of an instrument that plays several, such as one per drum pad. The
+    /// instrument names the keys.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub samples: BTreeMap<String, SourceId>,
 }
 
 fn yes() -> bool {
@@ -473,6 +477,7 @@ impl Insert {
             state: None,
             own_params: BTreeMap::new(),
             sample: None,
+            samples: BTreeMap::new(),
         }
     }
 

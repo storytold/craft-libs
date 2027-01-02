@@ -152,6 +152,9 @@ mod session_io_tests {
         assert_eq!(written(&session), Some(6), "plugin-owned values need v6 through the bounded writer");
         let len = session_json_len(&session).unwrap();
         assert!(write_session(&session, len - 1).is_err());
+        session.track_mut(track).unwrap().instrument.as_mut().unwrap().samples.insert("p1".into(), SourceId(1));
+        assert_eq!(written(&session), Some(7), "an instrument's samples need v7 through the bounded writer");
+        session.track_mut(track).unwrap().instrument.as_mut().unwrap().samples.clear();
         session.track_mut(track).unwrap().instrument.as_mut().unwrap().set_state_bytes(&[]);
         assert_eq!(written(&session), Some(5), "clearing the new feature preserves the existing version floor");
     }

@@ -521,7 +521,7 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = Self::OWN_PARAMS_FORMAT_VERSION;
+    pub const FORMAT_VERSION: u32 = Self::INSERT_SAMPLES_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -547,6 +547,9 @@ impl Session {
 
     /// A reader through v5 drops the user's pre-automation plugin parameter values on save.
     const OWN_PARAMS_FORMAT_VERSION: u32 = 6;
+
+    /// A reader through v6 drops `Insert::samples` on save.
+    const INSERT_SAMPLES_FORMAT_VERSION: u32 = 7;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -916,6 +919,7 @@ impl Session {
     /// A session with group default attributes or a group that follows them declares v5: an
     /// older reader would drop the relationship when it saves.
     /// Plugin-owned parameter values declare v6, since older builds would lose the user's settings.
+    /// The samples of an instrument that plays several declare v7, since older builds would lose them.
     /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
         let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
@@ -924,13 +928,13 @@ impl Session {
             .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
             .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
             .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
-            .max(needs(Self::OWN_PARAMS_FORMAT_VERSION, self.uses_own_params()))
+            .max(needs(Self::OWN_PARAMS_FORMAT_VERSION, self.any_plugin(|insert| !insert.own_params.is_empty())))
+            .max(needs(Self::INSERT_SAMPLES_FORMAT_VERSION, self.any_plugin(|insert| !insert.samples.is_empty())))
     }
 
-    fn uses_own_params(&self) -> bool {
-        self.tracks
-            .iter()
-            .any(|track| track.mixer.inserts.iter().flatten().chain(track.instrument.iter()).any(|insert| !insert.own_params.is_empty()))
+    /// Whether `test` holds for an insert or the instrument of any track.
+    fn any_plugin(&self, test: impl Fn(&crate::Insert) -> bool) -> bool {
+        self.tracks.iter().any(|track| track.mixer.inserts.iter().flatten().chain(track.instrument.iter()).any(&test))
     }
 
     fn uses_group_attribute_defaults(&self) -> bool {
@@ -1651,14 +1655,36 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_6_and_refuses_7() {
+    fn this_build_reads_up_to_version_7_and_refuses_8() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for ver in [5, 6] {
+        for ver in [5, 6, 7] {
             v["format_version"] = serde_json::json!(ver);
             assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(ver));
         }
-        v["format_version"] = serde_json::json!(7);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(7)));
+        v["format_version"] = serde_json::json!(8);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(8)));
+    }
+
+    #[test]
+    fn the_samples_of_a_plugin_come_back_and_declare_v7_only_while_present() {
+        let mut s = Session::default();
+        let effect = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let kit = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let plain = crate::Insert::new("clap:x");
+        let mut filled = plain.clone();
+        filled.samples = [("p1".to_string(), crate::SourceId(4)), ("p3".to_string(), crate::SourceId(9))].into();
+        for (insert, instrument, version) in [(&plain, &plain, 1), (&filled, &plain, 7), (&plain, &filled, 7)] {
+            s.track_mut(effect).unwrap().mixer.inserts[0] = Some(insert.clone());
+            s.track_mut(kit).unwrap().instrument = Some(instrument.clone());
+            let text = s.to_json().unwrap();
+            assert_eq!(text.contains("\"samples\""), version == 7, "an empty map is not written");
+            let back = Session::from_json(&text).unwrap();
+            assert_eq!(back.format_version, version);
+            assert_eq!(back.track(effect).unwrap().mixer.inserts[0].as_ref(), Some(insert));
+            assert_eq!(back.track(kit).unwrap().instrument.as_ref(), Some(instrument));
+        }
+        s.track_mut(effect).unwrap().mixer.inserts[0].as_mut().unwrap().own_params.insert("cutoff".into(), 0.7);
+        assert_eq!(Session::from_json(&s.to_json().unwrap()).unwrap().format_version, 7, "samples need more than own values do");
     }
 
     #[test]
@@ -1733,7 +1759,7 @@ mod tests {
         assert!(twice("name").starts_with("duplicate field `name` at line 1 column "), "{}", twice("name"));
         assert!(twice("format_version").starts_with("duplicate field `format_version` at line 1 column "), "{}", twice("format_version"));
         // A newer version is refused even when the rest would not parse.
-        assert_eq!(Session::from_json(r#"{"format_version":7,"tracks":5}"#), Err(SessionError::Version(7)));
+        assert_eq!(Session::from_json(r#"{"format_version":8,"tracks":5}"#), Err(SessionError::Version(8)));
         // An older or the current version loads as it did.
         for ver in 0..=Session::FORMAT_VERSION {
             v["format_version"] = serde_json::json!(ver);
