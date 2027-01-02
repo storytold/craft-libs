@@ -1335,6 +1335,43 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     assert!(rig.tool_mut().events().is_empty(), "retracting commits nothing");
 }
 
+// The cursor shows the close badge while Cmd is held, so a Cmd-click closes the outline wherever it is: its point is
+// fastened first, along the edge or with Alt by a straight line (#6829).
+#[trial]
+fn a_cmd_click_adds_its_point_to_the_magnetic_outline_and_closes_it() {
+    let closed_at = |angle: f64, mods: Mods| {
+        let (mut rig, _) = magnetic();
+        click(&mut rig, pt(on(0.0)), NONE);
+        glide_along(&mut rig, 0.0, 1.5);
+        rig.fixture().advance(1.0);
+        click(&mut rig, pt(on(angle)), mods);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{mods:?} at {angle}");
+        committed_polygon(&rig.tool_mut().events())
+    };
+    let (cmd, cmd_alt) = (Mods { cmd: true, ..NONE }, Mods { cmd: true, alt: true, ..NONE });
+    let holds = |points: &[Point], angle: f64| points.iter().any(|p| p.distance(on(angle)) < 0.5);
+    // The points between the clicked one and the start, where the outline closes.
+    let closing = |points: &[Point], angle: f64| {
+        let clicked = points.iter().rposition(|p| p.distance(on(angle)) < 0.5).expect("the click's point");
+        points[clicked + 1..].iter().filter(|p| p.distance(on(0.0)) > 0.5).count()
+    };
+
+    let points = closed_at(2.0, cmd);
+    assert!(holds(&points, 2.0) && points.iter().all(|&p| on_circle(p)), "{points:?}");
+    assert!(closing(&points, 2.0) > 10, "the outline closes along the edge: {points:?}");
+    let straight = closed_at(3.0, cmd_alt);
+    assert!(holds(&straight, 3.0) && !holds(&straight, 2.5), "Alt makes the last segment straight: {straight:?}");
+    assert_eq!(closing(&straight, 3.0), 0, "and the closing one: {straight:?}");
+
+    // On the first point the click closes as a plain one does.
+    let (mut rig, _) = magnetic();
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, std::f64::consts::TAU);
+    rig.fixture().advance(1.0);
+    click(&mut rig, pt(on(0.0)), cmd);
+    assert!(committed_polygon(&rig.tool_mut().events()).iter().all(|&p| on_circle(p)));
+}
+
 /// The Magnetic Lasso's live segment is the straight line from the outline's last point to `pointer`.
 fn straight_to(rig: &mut Rig<MagneticLassoTool<Circle>>, pointer: Point) -> bool {
     let mut owned = rig.tool_mut();

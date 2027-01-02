@@ -5451,6 +5451,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   drag moves it as a corner. An app that maps `PathEdit::MoveCurvature` to a command of its own must read its new
   `corner` field, or the anchor stays smooth on release. `PathEdit::move_curvature_corner` makes one.
 
+### craft-imaging: a Cmd+click closes the Magnetic Lasso's outline
+
+- With an outline open, `MagneticLassoTool` takes a Cmd+click (Ctrl+click on Windows and Linux) as the last point and
+  closes the outline, as the Polygonal Lasso does. The cursor already showed the close badge while the key is held, but
+  the click only added a point. Apps change nothing.
+
 ### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
 
 - With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
