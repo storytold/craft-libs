@@ -555,17 +555,25 @@ impl<'a> WarpGrid<'a> {
         {
             cx.memory::<Slot>().toggle_anchor(index);
         }
-        let mut by = craft_behavior::kurbo::Vec2::ZERO;
+        // The rule takes the arrows one after the other, and the edit names the sum of those that changed the mesh.
+        let (mut moved, mut total) = (None, craft_behavior::kurbo::Vec2::ZERO);
         while let Some((direction, mods)) = cx.intents().take_nudge() {
-            by += space.view.unmap_vec(direction) * if mods.shift { NUDGE_FAR } else { NUDGE };
-        }
-        if by != craft_behavior::kurbo::Vec2::ZERO {
+            let by = space.view.unmap_vec(direction) * if mods.shift { NUDGE_FAR } else { NUDGE };
+            if by == craft_behavior::kurbo::Vec2::ZERO {
+                continue;
+            }
             let group = &cx.memory::<Slot>().selected_anchors;
             let group = if group.contains(&index) { group.as_slice() } else { &[] };
-            let edit = WarpEdit::Point { index, by };
-            let moved = self.move_point_or_group(mesh, index, by, group);
+            let previous = moved.as_ref().unwrap_or(mesh);
+            let next = self.move_point_or_group(previous, index, by, group);
+            if next != *previous {
+                moved = Some(next);
+                total += by;
+            }
+        }
+        if let Some(moved) = moved.filter(|moved| moved != mesh) {
             cx.set(moved);
-            self.report.edit = Some(edit);
+            self.report.edit = Some(WarpEdit::Point { index, by: total });
         }
         if let Some(tool) = self.split
             && let Some(anchor) = mesh.anchor_of(index)

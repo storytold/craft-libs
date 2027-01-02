@@ -558,7 +558,7 @@ pub enum WarpSplit {
 
 /// A warp drag or nudge, in document units. A drag's `by` is the whole move from its press, which
 /// the host applies to the mesh it had at the press; a nudge's (a `Set`) is
-/// one step from the mesh it has.
+/// the move from the mesh it has by all arrow presses of the frame that changed the mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WarpEdit {

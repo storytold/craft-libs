@@ -7,7 +7,7 @@ use craft_imaging::ui::warp::{
     CylinderValues, CylinderWarp, GUIDE_LINES_MAX, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpGrid, WarpGridChoice, WarpGuides,
     WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
 };
-use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
+use craft_ui::canvas::{Canvas, CanvasTool, NUDGE, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::Menu;
 use craft_ui::testing::{Fixture, Target, ToolFixture, pointer, trial};
@@ -58,6 +58,12 @@ fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuid
 
 /// [`harness_in`], its points the keyboard's alone with `by_keyboard`.
 fn harness_of(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>, by_keyboard: bool) -> Harness {
+    harness_with_rule(mesh, rotation, flip, guides, by_keyboard, None)
+}
+
+type GridRule = fn(&WarpMesh, &WarpEdit) -> WarpMesh;
+
+fn harness_with_rule(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>, by_keyboard: bool, rule: Option<GridRule>) -> Harness {
     let id = Rc::new(Cell::new(Id::NULL));
     let mesh = Rc::new(RefCell::new(mesh));
     let view = Rc::new(Cell::new(None));
@@ -80,6 +86,9 @@ fn harness_of(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuid
             }
             if let Some(guides) = guides {
                 grid = grid.guides(guides);
+            }
+            if let Some(rule) = rule {
+                grid = grid.rule(rule);
             }
             grid.show_at(ui, body.rect)
         });
@@ -178,6 +187,37 @@ fn selected_warp_anchors_move_together_by_drag_and_arrow() {
     for index in selected {
         assert!((last.points[index] - nudged.points[index] - delta * 3.0).hypot() < 1e-6, "every press moves the group");
     }
+}
+
+#[trial]
+fn warp_grid_applies_the_edge_rule_to_each_arrow_in_a_frame() {
+    let before = WarpMesh::identity(RECT, 1, 1);
+    let mut h = harness_with_rule(
+        before.clone(),
+        0.0,
+        false,
+        None,
+        false,
+        Some(|mesh, edit| {
+            let next = mesh.edited(edit);
+            if next.points[0].x > RECT.x0 { mesh.clone() } else { next }
+        }),
+    );
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    assert_eq!(h.picked.get(), Some(0));
+    let sets = h.count(Seen::Set);
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let taps = |keys: [Key; 2]| keys.into_iter().flat_map(|key| [press(key, Modifiers::NONE), release(key, Modifiers::NONE)]).collect();
+    h.fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+    let left = h.mesh();
+    assert_eq!(left.points[0], before.points[0] - doc_shift(NUDGE, 0.0));
+    assert_eq!(h.count(Seen::Set), sets + 1);
+
+    h.edit.set(None);
+    h.fixture.frame(taps([Key::ArrowRight, Key::ArrowLeft])).settle();
+    assert_eq!(h.mesh(), left);
+    assert_eq!(h.count(Seen::Set), sets + 1);
+    assert_eq!(h.edit.get(), None);
 }
 
 #[trial]

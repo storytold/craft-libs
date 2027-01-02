@@ -335,13 +335,13 @@ impl PerspectiveWarp<'_> {
             if toward.hypot() > 0.0 {
                 let by = toward / toward.hypot() * step;
                 let moved = nudged.get_or_insert_with(|| planes.to_vec());
-                for c in group_of(planes, corner) {
+                for c in group_of(moved, corner) {
                     let at = corners(&moved[c.plane], !layout)[c.corner] + by;
                     place(moved, &[c], at, layout);
                 }
             }
         }
-        if let Some(moved) = nudged {
+        if let Some(moved) = nudged.filter(|moved| moved.as_slice() != planes) {
             cx.set(moved);
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));

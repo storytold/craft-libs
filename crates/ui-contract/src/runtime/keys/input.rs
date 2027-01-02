@@ -819,9 +819,10 @@ impl Strip<'_> {
     /// (`split_behind`) or a text field replacement that must commit before the next draft. Editors apply replacements in
     /// input order.
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
-    /// press of it for the first one's step (`repeats_step`). Another key, text without a press of its own, a claimed
-    /// chord, an Escape or a clipboard event waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before
-    /// it that a component reads apart from its nudges (`nudge_waits`), so a move, an undo and a move run in that order.
+    /// press of it for the first one's step (`repeats_step`). A canvas Space, another key, text without a press of its
+    /// own, a claimed chord, an Escape or a clipboard event waits for a nudge before it (`is_nudge`). A nudge waits for
+    /// the keys before it that a component reads apart from its nudges (`nudge_waits`), so a move, an undo and a move run
+    /// in that order.
     /// Text and a key that types text wait for a key before them that can open a list (`opens_list`,
     /// `text_follows_opening`), and for an edit before them that ends a composition (`edited_beside_marked`). Nudges with the
     /// same modifiers do not wait for one another. The auto-repeats of a held key do not wait for one another either: they
@@ -875,7 +876,7 @@ impl Strip<'_> {
                             || (!repeats && Self::repeats_step(ctx, viewport, batch, command))
                             || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
                     }
-                    PressUse::Claimed { .. } | PressUse::Edit(..) | PressUse::Escape => nudged(),
+                    PressUse::Claimed { .. } | PressUse::CanvasSpace | PressUse::Edit(..) | PressUse::Escape => nudged(),
                     _ => false,
                 };
                 after_move || held || waits_for_access() || waits_for_leave()

@@ -17,8 +17,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `CanvasSpace::take_nudges` returns all arrows that are left for the body of a canvas. Use it in place of a loop over
   `CanvasSpace::take_nudge`.
 - A text field keeps text that arrives in the same frame as an input method's composition or commit, in the order in which
-  it was typed. Text that is typed while a composition runs takes the place of the marked text, and the end of that
-  composition inserts nothing more.
+  it was typed. Text that is typed while a composition runs takes the place of the marked text. The end of that
+  composition then inserts nothing more when it is empty or has the same text. A commit of other text is inserted.
 - The letters typed right after the key that opens a searchable list are all in its search field, also where the list opens
   in a window of its own, which gets the system's focus some frames later.
 
