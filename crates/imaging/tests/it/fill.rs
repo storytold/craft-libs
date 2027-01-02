@@ -616,12 +616,13 @@ fn fill_preview_explicit_zoom_stays_between_ten_and_thirty_two_hundred_percent()
     assert!(view.borrow().is_fit(), "Fit still uses the canvas's fitting policy");
 }
 
-/// Escape and deleted text put back the zoom from before the typing, also one outside the field's bounds, and a view
-/// that fitted the window fits it again.
+/// Escape during a drag on the zoom field puts back the zoom from before the drag, also one outside the field's bounds,
+/// and a view that fitted the window fits it again. A typed zoom waits for Enter, so Escape, and Enter after the text is
+/// deleted, leave the view as it is.
 #[trial]
 fn a_canceled_zoom_edit_puts_the_view_back() {
     for start in [None, Some(0.05), Some(64.0)] {
-        for is_deleted in [false, true] {
+        for edit in ["a drag", "typing", "deleted text"] {
             let view = Rc::new(RefCell::new(FullWindowView::new()));
             let shown = Rc::clone(&view);
             let mut framing = PreviewFraming::default();
@@ -635,16 +636,24 @@ fn a_canceled_zoom_edit_puts_the_view_back() {
             }
             let before = (view.borrow().zoom_percent(), view.borrow().is_fit());
             let field = fixture.by_label("Zoom").expect("the preview zoom field");
-            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
-            assert!((view.borrow().zoom_percent() - 50.0).abs() < 1e-6, "{start:?}: the typed zoom applies");
-            if is_deleted {
-                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, NONE).settle();
+            if edit == "a drag" {
+                let (from, by) = (field.center(), vec2(40.0, 0.0));
+                fixture.drag_hold_at(from, by);
+                let dragged = view.borrow().zoom_percent();
+                assert!((dragged - before.0).abs() > 1.0 && !view.borrow().is_fit(), "{start:?}: the drag zooms from {before:?} to {dragged}");
+                fixture.key(Key::Escape, NONE).release_at(from + by).settle();
             } else {
-                fixture.key(Key::Escape, NONE).settle();
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+                assert_eq!((view.borrow().zoom_percent(), view.borrow().is_fit()), before, "{start:?}: the typed zoom waits for Enter");
+                if edit == "typing" {
+                    fixture.key(Key::Escape, NONE).settle();
+                } else {
+                    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, NONE).key(Key::Enter, NONE).settle();
+                }
             }
             let after = (view.borrow().zoom_percent(), view.borrow().is_fit());
-            assert!((after.0 - before.0).abs() < 1e-6 * before.0, "{start:?}, text deleted: {is_deleted}: {after:?} is {before:?}");
-            assert_eq!(after.1, before.1, "{start:?}, text deleted: {is_deleted}");
+            assert!((after.0 - before.0).abs() < 1e-6 * before.0, "{start:?}, {edit}: {after:?} is {before:?}");
+            assert_eq!(after.1, before.1, "{start:?}, {edit}");
         }
     }
 }
@@ -693,8 +702,8 @@ impl RasterSource for Small {
     }
 }
 
-/// The app fits the view while the zoom of the fit is typed. The field shows the same number before and after the fit, and
-/// Escape leaves the view fitted.
+/// The app fits the view while a drag on the zoom field holds the zoom of the fit. The field shows the same number before
+/// and after the fit, and Escape leaves the view fitted.
 #[trial]
 fn a_fit_by_the_app_during_a_zoom_edit_stays() {
     use craft_ui::canvas::ViewCommands;
@@ -706,17 +715,19 @@ fn a_fit_by_the_app_during_a_zoom_edit_stays() {
         FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Small).show(ui);
     });
     fixture.room(vec2(420.0, 500.0)).settle();
-    view.borrow_mut().set_device_zoom(2.0);
+    view.borrow_mut().set_device_zoom(3.8);
     fixture.settle();
     let held = || (view.borrow().zoom_percent().round(), view.borrow().is_fit());
-    assert_eq!(held(), (200.0, false), "the view starts at a zoom of its own");
+    assert_eq!(held(), (380.0, false), "the view starts at a zoom of its own");
     let field = fixture.by_label("Zoom").expect("the preview zoom field");
-    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("400").settle();
-    assert_eq!(held(), (400.0, false), "the typed zoom applies");
+    // Each point of the drag is one percent.
+    let (from, by) = (field.center(), vec2(20.0, 0.0));
+    fixture.drag_hold_at(from, by);
+    assert_eq!(held(), (400.0, false), "the dragged zoom applies");
     view.borrow_mut().apply(ViewCommands::FitOnScreen);
     fixture.settle();
     assert_eq!(held(), (400.0, true), "the fit gives the same number");
-    fixture.key(Key::Escape, NONE).settle();
+    fixture.key(Key::Escape, NONE).release_at(from + by).settle();
     assert_eq!(held(), (400.0, true), "Escape leaves the view fitted");
 }
 

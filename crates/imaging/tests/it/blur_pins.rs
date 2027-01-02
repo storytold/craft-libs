@@ -197,61 +197,67 @@ fn blur_pins_ring_drag_turns_the_amount_over_several_frames() {
     assert!((amount - 390.0).abs() < 1.0, "{amount}");
 }
 
-/// Escape in the amount field puts the pin's amount back. After the app selected another pin with the typed amount, it
-/// leaves that pin alone.
+/// Two pins of 15 and 30 px under the panel, with a drag that holds the first pin's amount slider. Gives the fixture, the
+/// pins, where the pointer holds and the amount that the drag gave the pin.
+fn held_amount() -> (Fixture, Rc<RefCell<BlurPins>>, Pos2, f64) {
+    let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
+    let shown = Rc::clone(&pins);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = BlurPinsPanel::new(&mut shown.borrow_mut()).show(ui);
+    });
+    fixture.settle();
+    let (from, by) = (fixture.by_role(Role::SLIDER)[0].center(), egui::Vec2::new(30.0, 0.0));
+    fixture.drag_hold_at(from, by);
+    let amount = pins.borrow().pins[0].amount;
+    assert!(![15.0, 30.0].contains(&amount), "the dragged amount shows at once: {amount}");
+    (fixture, pins, from + by, amount)
+}
+
+/// Escape during an edit of the amount puts the pin's amount back. After the app selected another pin with the same
+/// amount, it leaves both pins alone.
 #[trial]
 fn escape_in_the_amount_field_changes_only_the_pin_that_was_edited() {
-    for (app_selects, expected) in [(false, [15.0, 30.0]), (true, [30.0, 30.0])] {
-        let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
-        let shown = Rc::clone(&pins);
-        let mut fixture = Fixture::new(move |ui| {
-            let _ = BlurPinsPanel::new(&mut shown.borrow_mut()).show(ui);
-        });
-        fixture.settle();
-        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
-        assert_eq!(pins.borrow().pins[0].amount, 30.0, "the typed amount shows at once");
+    for app_selects in [false, true] {
+        let (mut fixture, pins, at, amount) = held_amount();
         if app_selects {
-            pins.borrow_mut().selected = Some(1);
-            fixture.settle();
+            let mut pins = pins.borrow_mut();
+            pins.pins[1].amount = amount;
+            pins.selected = Some(1);
         }
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle();
         let amounts = pins.borrow().pins.iter().map(|pin| pin.amount).collect::<Vec<_>>();
+        let expected = if app_selects { [amount, amount] } else { [15.0, 30.0] };
         assert_eq!(amounts, expected, "the app selects another pin: {app_selects}");
     }
 }
 
-/// A change of the pins by the app.
-type PinChange = fn(&mut BlurPins);
+/// A change of the pins by the app, which gets the amount that the edit gave the first pin.
+type PinChange = fn(&mut BlurPins, f64);
 
-/// The app removes the first pin, or replaces it, while its amount is typed. The pin that is then at its index has the typed
-/// amount too, and Escape leaves that pin alone. After the app adds a pin behind it, Escape still puts the amount back.
+/// The app removes the first pin, or replaces it, during an edit of its amount. The pin that is then at its index has the
+/// edited amount too, and Escape leaves that pin alone. After the app adds a pin behind it, Escape still puts the amount
+/// back.
 #[trial]
 fn escape_leaves_a_pin_that_took_the_place_of_the_edited_one() {
-    let remove: PinChange = |pins| {
+    let remove: PinChange = |pins, amount| {
+        pins.pins[1].amount = amount;
         pins.pins.remove(0);
     };
-    let replace: PinChange = |pins| pins.pins[0] = BlurPin::new(0.9, 0.9, 30.0);
-    let add: PinChange = |pins| pins.pins.push(BlurPin::new(0.9, 0.9, 50.0));
-    for (case, change, expected) in
-        [("removes", remove, vec![30.0]), ("replaces", replace, vec![30.0, 30.0]), ("adds one behind", add, vec![15.0, 30.0, 50.0])]
-    {
-        let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
-        let shown = Rc::clone(&pins);
-        let mut fixture = Fixture::new(move |ui| {
-            let _ = BlurPinsPanel::new(&mut shown.borrow_mut()).show(ui);
-        });
-        fixture.settle();
-        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
-        assert_eq!(pins.borrow().pins[0].amount, 30.0, "the typed amount shows at once");
-        change(&mut pins.borrow_mut());
+    let replace: PinChange = |pins, amount| pins.pins[0] = BlurPin::new(0.9, 0.9, amount);
+    let add: PinChange = |pins, _| pins.pins.push(BlurPin::new(0.9, 0.9, 50.0));
+    for (case, change) in [("removes", remove), ("replaces", replace), ("adds one behind", add)] {
+        let (mut fixture, pins, at, amount) = held_amount();
+        change(&mut pins.borrow_mut(), amount);
         assert_eq!(pins.borrow().selected, Some(0), "the app {case} the pin and keeps the selected index");
         fixture.settle();
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(at).settle();
         let amounts = pins.borrow().pins.iter().map(|pin| pin.amount).collect::<Vec<_>>();
+        let expected = match case {
+            "removes" => vec![amount],
+            "replaces" => vec![amount, 30.0],
+            _ => vec![15.0, 30.0, 50.0],
+        };
         assert_eq!(amounts, expected, "the app {case} the pin");
     }
 }

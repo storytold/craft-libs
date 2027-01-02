@@ -2465,23 +2465,34 @@ fn an_access_click_on_the_mix_level_selects_its_value_for_typing() {
     assert_eq!(typed, Some(7.0), "the typed number replaced the selected level");
 }
 
-/// A level typed into the Mix row and deleted in the same frame in which Enter ends the edit gives a cancel with the
-/// level from before the typing.
+/// A level typed into the Mix row waits for Enter. Deleted in the same frame in which Enter ends the edit, it reports no
+/// edit, and the next typed level is one edit from the level before both.
 #[trial]
-fn a_mix_level_left_empty_cancels_its_edit() {
+fn a_mix_level_left_empty_reports_no_edit() {
     let mut panel = panel_with(named(&[(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), Some(-3.0));
+    let sequence = Rc::clone(&panel.sequence);
+    let volumes = || {
+        let sequence = sequence.borrow();
+        let events = sequence.edits.iter().filter_map(|edit| match edit {
+            TimelineEdit::MasterVolume(event) => Some(event.clone()),
+            _ => None,
+        });
+        events.collect::<Vec<_>>()
+    };
     let level = keyed_target(&panel.fixture, "timeline.mix.volume");
     panel.fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &level).settle();
     panel.fixture.type_text("5").settle();
+    assert_eq!(volumes(), [], "the typed level waits for Enter");
     panel.fixture.frame([Key::Backspace, Key::Enter].map(|key| craft_ui::testing::input::key_press(key, Modifiers::NONE)).to_vec()).settle();
-    let sequence = panel.sequence.borrow();
-    let last = sequence.edits.iter().rev().find_map(|edit| match edit {
-        TimelineEdit::MasterVolume(event) => Some(event),
-        _ => None,
-    });
+    assert_eq!(volumes(), [], "the field left empty keeps the level");
+
+    let level = keyed_target(&panel.fixture, "timeline.mix.volume");
+    panel.fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &level).settle();
+    panel.fixture.type_text("5").key(Key::Enter, Modifiers::NONE).settle();
+    let typed = volumes();
     assert!(
-        matches!(last, Some(EditEvent::Cancel { before: Some(craft_behavior::Mixed::Same(before)), .. }) if *before == -3.0),
-        "the edit ends as a cancel with the level from before the typing: {last:?}"
+        matches!(typed.as_slice(), [EditEvent::Set { before: craft_behavior::Mixed::Same(before), after, .. }] if (*before, *after) == (-3.0, 5.0)),
+        "Enter sets the next typed level once: {typed:?}"
     );
 }
 

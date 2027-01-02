@@ -6,7 +6,7 @@ use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -144,25 +144,37 @@ fn a_spacing_that_changes_a_typed_width_keeps_both_numbers() {
 }
 
 /// Escape in the Spacing of text boxes with different spacings leaves the spacings different, also when assistive
-/// technology sets the number of columns in the same frame.
+/// technology sets the number of columns in the same frame. A drag on the field gives every box its spacing at once, and
+/// a number typed over different spacings waits for the end of the typing.
 #[trial]
 fn a_canceled_mixed_spacing_stays_mixed_when_the_number_changes() {
-    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(TextColumns { count: Some(2), ..TextColumns::default() })));
-    let shown = dialog.clone();
-    let mut fixture = Fixture::new(move |ui| {
-        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
-    });
-    fixture.idle(2);
-    let fields = fixture.by_role(Role::SPIN_BUTTON);
-    let (number, spacing) = (fields[0], fields[1]);
-    fixture.click(&spacing).settle();
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("50pt").settle();
-    assert_eq!(dialog.borrow().edited().spacing, Some(50.0), "the typed spacing applies");
-    // Setting the number moves the focus to it. The focus returns in the same frame, so the typing stays open.
-    let set = access_request_on(AccessActionKind::SetValue(3.0), &number);
-    let focus = access_request_on(AccessActionKind::Focus, &spacing);
-    fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
-    assert_eq!(*dialog.borrow().edited(), TextColumns { count: Some(3), ..TextColumns::default() });
+    for is_typed in [false, true] {
+        let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(TextColumns { count: Some(2), ..TextColumns::default() })));
+        let shown = dialog.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(2);
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        let (number, spacing) = (fields[0], fields[1]);
+        let (from, by) = (spacing.center(), vec2(30.0, 0.0));
+        if is_typed {
+            fixture.click(&spacing).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("50pt").settle();
+            assert_eq!(dialog.borrow().edited().spacing, None, "the typed spacing waits");
+        } else {
+            fixture.drag_hold_at(from, by);
+            assert!(dialog.borrow().edited().spacing.is_some_and(|spacing| spacing > 0.0), "the dragged spacing applies");
+        }
+        // Setting the number moves the focus to it. The focus returns in the same frame, so the edit stays open.
+        let set = access_request_on(AccessActionKind::SetValue(3.0), &number);
+        let focus = access_request_on(AccessActionKind::Focus, &spacing);
+        fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+        if !is_typed {
+            fixture.release_at(from + by).settle();
+        }
+        assert_eq!(*dialog.borrow().edited(), TextColumns { count: Some(3), ..TextColumns::default() }, "typed: {is_typed}");
+    }
 }
 
 /// Columns with their own widths are the same again when the number typed into Number is deleted in the same frame in

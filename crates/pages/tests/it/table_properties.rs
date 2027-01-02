@@ -40,7 +40,10 @@ fn two_fields_that_change_in_one_pass_both_report() {
     assert_eq!(values.borrow().rows, 7, "the typed number applies");
     passes.borrow_mut().clear();
     let height = fixture.by_label("Height").expect("the Height field");
-    fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE), access_request_on(AccessActionKind::SetValue(24.0), &height)]).settle();
+    // Setting the height moves the focus to it. The focus returns in the same frame, so Escape still ends the typing.
+    let set = access_request_on(AccessActionKind::SetValue(24.0), &height);
+    let focus = access_request_on(AccessActionKind::Focus, &rows);
+    fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
     assert_eq!((values.borrow().rows, values.borrow().row_height), (4, Some(24.0)));
     assert_eq!(passes.borrow().first(), Some(&vec![TableChange::Rows(4), TableChange::RowHeight(24.0)]), "one pass reports both");
 }

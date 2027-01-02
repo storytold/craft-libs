@@ -2,7 +2,7 @@
 //! change of width. Its number fields over two strokes: an empty field gives each stroke its own style back.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_draw::ui::stroke::{LineCap, LineStyle, StrokeButton, StrokeStyle};
+use craft_draw::ui::stroke::{LineCap, LineStyle, StrokeButton, StrokeSections, StrokeStyle};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
@@ -16,14 +16,14 @@ struct Host {
     open: bool,
 }
 
-/// The button of an open path, which takes caps, over the host's style and open flag, its popover open.
-fn opened() -> (Fixture, Rc<RefCell<Host>>) {
+/// The button of an open path, which takes caps, over the host's style and open flag, its popover open with `sections`.
+fn opened(sections: StrokeSections) -> (Fixture, Rc<RefCell<Host>>) {
     let host = Rc::new(RefCell::new(Host { style: StrokeStyle::default(), open: false }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         let Host { style, open } = &mut *host;
-        let _ = StrokeButton::new("Stroke Options", Bind::bound(style), Bind::bound(open)).closed(false).show(ui);
+        let _ = StrokeButton::new("Stroke Options", Bind::bound(style), Bind::bound(open)).closed(false).sections(sections).show(ui);
     });
     fixture.settle();
     host.borrow_mut().open = true;
@@ -35,7 +35,7 @@ fn opened() -> (Fixture, Rc<RefCell<Host>>) {
 
 #[trial]
 fn popover_closes_on_a_change_from_outside_only() {
-    let (mut fixture, host) = opened();
+    let (mut fixture, host) = opened(StrokeSections::POPOVER);
 
     let dashed = fixture.by_label("Dashed").expect("the editor shows the presets");
     fixture.click(&dashed);
@@ -58,13 +58,17 @@ fn popover_closes_on_a_change_from_outside_only() {
 /// Escape in a number field takes back the typed number alone: a cap that is picked in the same pass stays.
 #[trial]
 fn escape_in_a_number_field_keeps_what_another_control_set() {
-    let (mut fixture, host) = opened();
+    // With icons each cap is a button of its own. Without them the caps are in a closed list.
+    let (mut fixture, host) = opened(StrokeSections::POPOVER | StrokeSections::ICONS);
     let miter = fixture.by_label("Miter limit").expect("the editor shows the miter limit");
     fixture.click(&miter).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
     assert_eq!(host.borrow().style, StrokeStyle { miter_limit: 7.0, ..StrokeStyle::default() }, "the typed number applies");
     let square = fixture.by_label("Square").expect("the Square cap");
-    fixture.frame(vec![access_request_on(AccessActionKind::Click, &square), key_press(Key::Escape, Modifiers::NONE)]).settle();
+    // The click moves the focus to the cap. The focus returns in the same frame, so Escape still ends the typing.
+    let pick = access_request_on(AccessActionKind::Click, &square);
+    let focus = access_request_on(AccessActionKind::Focus, &miter);
+    fixture.frame(vec![pick, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
     assert_eq!(host.borrow().style, StrokeStyle { cap: LineCap::Square, ..StrokeStyle::default() });
 }
 

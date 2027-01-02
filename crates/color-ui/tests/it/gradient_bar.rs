@@ -525,7 +525,8 @@ fn transparency_stop_fields_edit_the_opacity_turned_round_and_remove_the_stop() 
 
 /// Escape in a number field, a deleted number and Enter in the empty field leave the stops exactly as they were. That
 /// holds for a number that the field shows rounded, for a midpoint outside the range of its field and for a gradient
-/// without opacity stops.
+/// without opacity stops. A typed transparency waits for Enter, and Escape during a drag on its slider puts the stops
+/// back too.
 #[trial]
 fn a_number_field_left_without_an_edit_gives_the_stops_back_exactly() {
     const THIRD: f32 = 1.0 / 3.0;
@@ -559,13 +560,21 @@ fn a_number_field_left_without_an_edit_gives_the_stops_back_exactly() {
             let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| access::name(fixture.tree(), field.node) == Some(name));
             let field = field.unwrap_or_else(|| panic!("{marker} has the number field {name}"));
             fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("60").settle();
-            assert_ne!(*stops.borrow(), start, "{name} of {marker}: the typed number applies");
+            assert_eq!(*stops.borrow() == start, name == "Transparency", "{name} of {marker}: only a typed transparency waits");
             if end == Key::Enter {
                 fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
                 assert_eq!(*stops.borrow(), start, "{name} of {marker}: the number is deleted");
             }
             fixture.key(end, Modifiers::NONE).settle();
             assert_eq!(*stops.borrow(), start, "{name} of {marker}: {end:?} ends the edit");
+        }
+        if name == "Transparency" {
+            let slider = fixture.by_role(Role::SLIDER).into_iter().find(|slider| access::name(fixture.tree(), slider.node) == Some(name));
+            let (from, by) = (slider.expect("the Transparency slider").center(), vec2(20.0, 0.0));
+            fixture.drag_hold_at(from, by);
+            assert_ne!(*stops.borrow(), start, "the dragged transparency applies");
+            fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+            assert_eq!(*stops.borrow(), start, "Escape ends the drag");
         }
     }
 }
@@ -711,7 +720,8 @@ fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
             // The second stop has the typed number already.
             let target = field(&fixture);
             fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
-            assert_ne!(stop(1), Some(start.color[0]), "{case}: the typed number applies");
+            let waits = name == "Transparency";
+            assert_eq!(stop(1) == Some(start.color[0]), waits, "{case}: only a typed transparency waits for Enter");
             if removed {
                 // The selection keeps its index, which is the second stop's now.
                 let gone = stops.borrow_mut().color.remove(0);
@@ -728,6 +738,9 @@ fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
             let (first, second) = (stop(1), stop(2));
             let target = field(&fixture);
             fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("75").settle();
+            if waits {
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+            }
             assert_eq!(stop(1), first, "{case}: the first stop stays as it is");
             assert_ne!(stop(2), second, "{case}: the second stop gets the next number");
         }
