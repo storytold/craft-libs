@@ -16,6 +16,8 @@ craft_ui::words! {
         name: "perspectiveBar.name" = "Perspective Warp options";
         layout: "perspectiveBar.layout" = "Layout";
         warp: "perspectiveBar.warp" = "Warp";
+        layout_tip: "perspectiveBar.layoutTip" = "Draw or adjust planes (L)";
+        warp_tip: "perspectiveBar.warpTip" = "Warp the image using the planes (W)";
         mode: "perspectiveBar.mode" = "Mode";
         planes: count "perspectiveBar.planes" = "{n} plane" | "{n} planes";
         remove_planes: "perspectiveBar.removePlanes" = "Remove Planes";
@@ -71,7 +73,10 @@ impl<'a> PerspectiveBar<'a> {
 
 fn body(ui: &mut Ui, session: &PerspectiveSession, words: &PerspectiveBarWords, env: &Env, edits: &mut Vec<PerspectiveEdit>) {
     let planes = session.planes().len();
-    let modes = [Entry::new(PlaneMode::Layout, words.layout.clone()), Entry::new(PlaneMode::Warp, words.warp.clone()).enabled(planes > 0)];
+    let modes = [
+        Entry::new(PlaneMode::Layout, words.layout.clone()).description(words.layout_tip.clone()),
+        Entry::new(PlaneMode::Warp, words.warp.clone()).description(words.warp_tip.clone()).enabled(planes > 0),
+    ];
     let tabs = Segmented::new(words.mode.clone(), Bind::given(session.mode()), &modes).show(ui);
     if let Some(&mode) = tabs.value().filter(|&&mode| mode != session.mode()) {
         edits.push(PerspectiveEdit::Mode(mode));
