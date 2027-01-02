@@ -14,7 +14,7 @@ use crate::form::slider_field::grown_caption;
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
-use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{EditEvent, EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
 use craft_i18n::Format;
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
@@ -155,7 +155,7 @@ impl<const N: usize> Deref for LinkedOutput<N> {
 /// is one `[Option<f64>; N]`, so a linked edit is one gesture and one event. Every value a gesture reports is built from
 /// the values at its start, so a scrub or a value typed digit by digit keeps the starting ratio. Unlinked, a field
 /// moves alone. While a field is open with its text deleted, every field has its value from before the typing
-/// ([`LinkedOutput::empty_draft`]).
+/// ([`LinkedOutput::empty_draft`]). When two fields report an edit in one pass, both edits apply.
 ///
 /// Turning the link on in `LinkMode::Equal` sets every field to the first one's value in one step; in
 /// `LinkMode::Ratio` it changes no value. A field that is blank or mixed takes no part in a ratio. A field is blank
@@ -172,6 +172,9 @@ pub struct LinkedFields<'a, const N: usize> {
     /// The link child's event of this pass and the state it showed, kept from `paint` to `finish`.
     link_event: EditEvents<bool>,
     link_shown: Option<bool>,
+    /// The parts that the running edit of a field is built from, kept from `paint` to `finish`. `None` in a pass without
+    /// an event of such an edit.
+    gesture_base: Option<Parts<N>>,
     /// The field whose caption link was clicked, kept from `paint` to `finish`.
     caption_link: Option<usize>,
     /// Whether any dimension or percentage child has a draft that cannot be accepted.
@@ -239,6 +242,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             link,
             link_event: EditEvents::new(),
             link_shown: None,
+            gesture_base: None,
             caption_link: None,
             unparsed: false,
             empty_draft: false,
@@ -270,6 +274,43 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
         self.link_shown = link.shown.as_ref().map(is_on);
         self.link_event = link.edit.events;
         self.link_shown == Some(true)
+    }
+
+    /// Adopts the edits that the shown fields `children` report in this pass. The first is built from `base`, and each
+    /// later one from the parts that the one before it left. An edit that goes on after the pass comes last, so its later
+    /// values are built from the parts of the others. `lines` is the number of value fields that show.
+    fn adopt_edits(&mut self, cx: &Cx<'_, Self>, children: &[Part], base: Parts<N>, linked: bool, lines: usize) {
+        let mode = self.mode;
+        let ranges: [RangeInclusive<f64>; N] = std::array::from_fn(|i| self.range_of(i));
+        let (running, ended): (Vec<_>, Vec<_>) = children.iter().enumerate().partition(|(_, child)| child.is_running());
+        let mut held = base;
+        for (at, child) in ended.into_iter().chain(running) {
+            // A field whose text is deleted reports its value from before the typing. Every other field goes back with it.
+            let emptied = child.empty_draft();
+            if emptied && !self.empty_draft {
+                // The edit of another field is built from those values, so it gives them back itself.
+                continue;
+            }
+            let (changed, scale) = self.view(lines, at);
+            let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
+            let start = held;
+            let parts = |value: Option<f64>| {
+                if emptied { start } else { follow(mode, linked, start, changed, value.map(unscaled), &ranges) }
+            };
+            held = match child {
+                Part::Number(out) => {
+                    cx.adopt(&out.edit, &start, |value: &Option<f64>, mine| *mine = parts(*value));
+                    landed_parts(&out.edit.events, start, |value| parts(*value))
+                }
+                Part::Slider(out) => {
+                    cx.adopt(&out.edit, &start, |value: &f64, mine| *mine = parts(Some(*value)));
+                    landed_parts(&out.edit.events, start, |value| parts(Some(*value)))
+                }
+            };
+            if child.is_running() {
+                self.gesture_base = Some(start);
+            }
+        }
     }
 
     /// Whether the fields show as one slider line: the `Sliders` layout with a `LinkMode::Equal` link that is on.
@@ -507,6 +548,14 @@ impl Part {
             Part::Slider(out) => !out.edit.events.is_empty(),
         }
     }
+
+    /// Whether the field reported an edit in this pass that goes on after it.
+    fn is_running(&self) -> bool {
+        match self {
+            Part::Number(out) => matches!(out.edit.events.last(), Some(EditEvent::Begin { .. } | EditEvent::Update { .. })),
+            Part::Slider(out) => matches!(out.edit.events.last(), Some(EditEvent::Begin { .. } | EditEvent::Update { .. })),
+        }
+    }
 }
 
 impl<const N: usize> Component for LinkedFields<'_, N> {
@@ -631,8 +680,6 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let base = cx.recall::<Memo<N>>().base.unwrap_or(shown);
         let group = cx.label();
         let words = cx.words::<LinkedWords>();
-        let ranges: [RangeInclusive<f64>; N] = std::array::from_fn(|i| self.range_of(i));
-        let mode = self.mode;
         // Read once: the link child below may write the link's binding.
         let lines = self.lines();
         let link = self.link_room().then_some(self.link_side);
@@ -715,23 +762,15 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         self.unparsed = children.iter().any(Part::unparsed);
         // The edit of another field in this pass is not the empty field's.
         self.empty_draft = children.iter().any(Part::empty_draft) && !children.iter().any(|child| child.edited() && !child.empty_draft());
-        for (i, child) in children.iter().enumerate() {
-            let (changed, scale) = self.view(lines, i);
-            let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
-            // A field whose text is deleted reports its value from before the typing. Every other field goes back with it.
-            let emptied = child.empty_draft();
-            let parts = |value: Option<f64>| {
-                if emptied { base } else { follow(mode, linked, base, changed, value.map(unscaled), &ranges) }
-            };
-            match child {
-                Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| *mine = parts(*value)),
-                Part::Slider(out) => cx.adopt(&out.edit, &base, |value: &f64, mine| *mine = parts(Some(*value))),
-            }
-        }
+        self.adopt_edits(cx, &children, base, linked, lines);
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> LinkedOutput<N> {
-        cx.memory::<Memo<N>>().seen = self.link_shown;
+        let memo = cx.memory::<Memo<N>>();
+        memo.seen = self.link_shown;
+        if self.gesture_base.is_some() {
+            memo.base = self.gesture_base;
+        }
         let mut edit = cx.edit_response();
         edit.unparsed |= self.unparsed;
         LinkedOutput { edit, link: self.link_event, caption_link: self.caption_link, empty_draft: self.empty_draft }
@@ -836,6 +875,15 @@ fn arrange(layout: LinkedLayout, n: usize, link: Option<f32>, size: Vec2, gap: f
 /// The value of the fields when the binding shows none: every part mixed.
 fn shown_of<const N: usize>(shown: Option<&Parts<N>>) -> Parts<N> {
     shown.copied().unwrap_or([Mixed::Mixed; N])
+}
+
+/// The parts after `events` of one field, which started from `start`. `parts` gives the parts for a value of the field, and
+/// a canceled edit leaves `start`.
+fn landed_parts<V, const N: usize>(events: &EditEvents<V>, start: Parts<N>, parts: impl Fn(&V) -> Parts<N>) -> Parts<N> {
+    events.iter().fold(start, |now, event| match event {
+        EditEvent::Cancel { .. } => start,
+        _ => event.value().map_or(now, &parts),
+    })
 }
 
 /// The parts after field `changed` became `new`, under the link: `base` are the parts the gesture began with. The

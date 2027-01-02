@@ -224,7 +224,7 @@ impl<'a> ConstraintFields<'a> {
                     _ => Constraint::Free,
                 }
             };
-            let mut now = before;
+            let mut styled = before;
             let ratio = if aspect_ratio_label { &words.constraint_fixed_aspect_ratio } else { &words.constraint_fixed_ratio };
             let styles = [
                 Entry::new(StyleChoice::Normal, words.constraint_normal.clone()),
@@ -234,9 +234,9 @@ impl<'a> ConstraintFields<'a> {
             let styles = if unavailable { &styles[..1] } else { &styles[..] };
             Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
                 let pick = Select::new(words.constraint_style.clone(), Bind::given(StyleChoice::of(before)), styles).show(ui);
-                pick.apply_to(&mut now, |now, picked| {
-                    if *picked != StyleChoice::of(*now) {
-                        *now = picked.constraint();
+                pick.apply_to(&mut styled, |styled, picked| {
+                    if *picked != StyleChoice::of(*styled) {
+                        *styled = picked.constraint();
                     }
                 });
             });
@@ -249,22 +249,30 @@ impl<'a> ConstraintFields<'a> {
             };
             let cells = Cells { size_units, points_per_inch };
             let width_cell = Cell { key: "width", caption: &words.constraint_width, first: true, enabled: enabled && !free };
+            // The cells can report in one pass, so each edit applies to what the others left of the shown constraint.
+            let mut now = before;
             if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut width_unit_picked) {
-                now = with_side(before, edit, true);
+                now = with_side(now, edit, true);
             }
+            let mut swapped = false;
             if swap {
                 let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).enabled(enabled && !free).show(ui);
-                if clicked(&swap) {
-                    now = match before {
-                        Constraint::Ratio(w, h) => Constraint::Ratio(h, w),
-                        Constraint::Size(w, h) => Constraint::Size(h, w),
-                        other => other,
-                    };
-                }
+                swapped = clicked(&swap);
             }
             let height_cell = Cell { key: "height", caption: &words.constraint_height, first: false, enabled: enabled && !free };
             if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut height_unit_picked) {
-                now = with_side(before, edit, false);
+                now = with_side(now, edit, false);
+            }
+            if swapped {
+                now = match now {
+                    Constraint::Ratio(w, h) => Constraint::Ratio(h, w),
+                    Constraint::Size(w, h) => Constraint::Size(h, w),
+                    other => other,
+                };
+            }
+            // A number of the old style has no meaning in a picked one, which begins with its own sides.
+            if styled != before {
+                now = styled;
             }
             if !unavailable && now != before {
                 let _ = constraint.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), now, name.clone(), None));
@@ -307,10 +315,10 @@ impl Conversion {
     }
 }
 
-/// `before` with one side set to `value`: Width when `first`, else Height.
-fn with_side(before: Constraint, value: f64, first: bool) -> Constraint {
+/// `held` with one side set to `value`: Width when `first`, else Height.
+fn with_side(held: Constraint, value: f64, first: bool) -> Constraint {
     let set = |w: f64, h: f64| if first { (value, h) } else { (w, value) };
-    match before {
+    match held {
         Constraint::Ratio(w, h) => {
             let (w, h) = set(w, h);
             Constraint::Ratio(w, h)
