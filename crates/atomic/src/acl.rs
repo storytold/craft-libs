@@ -278,11 +278,14 @@ mod tests {
         acl
     }
 
-    /// Set the ACL attribute `name` on `path`; `false` when its file system keeps no ACLs.
+    /// Set the ACL attribute `name` on `path`; `false`, and a line about it, when its file system keeps no ACLs.
     fn set_acl(path: &Path, name: &str, value: &[u8]) -> Result<bool, Errno> {
         match setxattr(path, name, value, XattrFlags::empty()) {
             Ok(()) => Ok(true),
-            Err(e) if e == Errno::NOTSUP => Ok(false),
+            Err(e) if e == Errno::NOTSUP => {
+                eprintln!("SKIPPED: the file system of {} keeps no ACLs", path.display());
+                Ok(false)
+            }
             Err(e) => Err(e),
         }
     }

@@ -11,7 +11,7 @@ use craft_plate_test::{gs, scene};
 #[ignore = "needs Ghostscript; run scripts/plate-check.sh"]
 fn every_scene_separates_as_expected() {
     let Some(version) = gs::version() else {
-        println!("note: Ghostscript ({:?}) not found; set {} or install gs", gs::program(), gs::GS_ENV);
+        println!("SKIPPED: Ghostscript ({:?}) does not run; set {} or install gs", gs::program(), gs::GS_ENV);
         return;
     };
     let scenes = scene::load_dir(&scene::scenes_dir()).unwrap();

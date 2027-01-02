@@ -1087,8 +1087,8 @@ mod tests {
         let tool = script(bin.path(), "tool", "echo ok");
         std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::metadata(work.path().join("x")).err().map(|e| e.kind()) != Some(io::ErrorKind::PermissionDenied) {
-            // A privileged user can still enter the directory, so the fixture tests nothing.
             std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            eprintln!("SKIPPED: root can enter a directory whatever its mode is");
             return;
         }
         let path = bin.path().as_os_str().to_owned();

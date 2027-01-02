@@ -126,6 +126,19 @@ pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(c
     if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
 }
 
+/// Counts the primary press `start` as one on the item `key` of the collection `collection` and returns how many presses
+/// in a row went down on that item, this one included. The item step counts the presses on the rows. A collection whose
+/// own part stands for an item that is no row (a tab that peeks out before the overflow button) counts the presses
+/// there, so that a double click whose first click brings the item into the rows is one on the item.
+pub fn count_item_press<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ctx: &Context,
+    collection: Id,
+    key: &K,
+    start: craft_behavior::PressStart,
+) -> u32 {
+    crate::runtime::pointer::presses_on(ctx, item_id(ctx, collection, key), start)
+}
+
 /// The hash that stands for the item `key` of the collection `id` in its part indexes, access nodes and measures: the
 /// hash of the key's hash and its place among the keys of that hash ([`item_id`]), place 0 included, so a key whose own
 /// hash equals another key's hash and place does not take that key's parts.

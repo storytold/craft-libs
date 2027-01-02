@@ -1033,7 +1033,7 @@ proptest! {
         s.opacity = opacity;
         let d = Drawing { pages: vec![Page { size: Some((w, h)), layers: vec![layer("A", vec![Object::Shape(Box::new(s))])] }], ..everything() };
         if let Ok(file) = write(&d, Limits::default()) {
-            prop_assert!(read(&file, Limits::default()).is_ok());
+            read(&file, Limits::default()).unwrap();
         }
     }
 }

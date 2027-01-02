@@ -143,6 +143,8 @@ pub struct GroupGripOutput {
     /// The second press of a double click went down on the grip this pass. Its first press went down on the grip too: a
     /// click on a control beside it is no first press.
     pub double_pressed: bool,
+    /// Enter, Space or an assistive tool activated the grip this pass; an auto-repeat of a held key does not count.
+    pub key_pressed: bool,
     /// A drag of the whole group started on the grip this pass.
     pub drag_started: bool,
     /// Where the press that started that drag went down, in the grip's layer space; `None` without a drag start.
@@ -241,6 +243,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
         GroupGripOutput {
             response: cx.response.clone(),
             double_pressed: self.double,
+            key_pressed: cx.activation().is_some_and(|activation| activation.by_key && !activation.repeat),
             drag_started: self.started.is_some(),
             drag_origin: self.started,
         }

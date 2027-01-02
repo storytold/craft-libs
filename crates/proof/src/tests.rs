@@ -60,6 +60,7 @@ fn scowl_embedded() -> bool {
 #[test]
 fn unreadable_english_dictionary_is_reported_and_skipped() {
     if scowl_embedded() {
+        eprintln!("SKIPPED: this build has an English dictionary of its own");
         return;
     }
     crate::hold_dictionary_tests();

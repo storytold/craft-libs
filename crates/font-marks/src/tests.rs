@@ -296,7 +296,8 @@ fn a_file_without_permission_is_read_once_it_has_it() {
     let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     allow(0o000);
     if std::fs::File::open(&path).is_ok() {
-        return; // The superuser reads it anyway.
+        eprintln!("SKIPPED: root can read a file whatever its mode is");
+        return;
     }
     let mut reader = LibraryReader::open_at(dir.path());
     assert!(matches!(reader.library().state, LibraryState::Unreadable(_)), "{:?}", reader.library().state);
@@ -575,7 +576,8 @@ fn an_unreadable_font_is_retried_when_the_catalog_is_unchanged() {
     let allow = |mode| std::fs::set_permissions(&sans_path, std::fs::Permissions::from_mode(mode)).unwrap();
     allow(0o000);
     if std::fs::File::open(&sans_path).is_ok() {
-        return; // The superuser reads it anyway.
+        eprintln!("SKIPPED: root can read a file whatever its mode is");
+        return;
     }
 
     let serif = id_of(&serif, "MarkSerif-Regular");

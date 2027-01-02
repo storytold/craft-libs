@@ -3,7 +3,7 @@
 
 use craft_ui::contract::{Entry, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
-use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent};
+use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Vec2};
 use std::cell::RefCell;
@@ -73,6 +73,28 @@ fn a_chosen_row_reaches_the_host_as_a_command_on_its_preset() {
         events.iter().any(|event| matches!(event, PresetEvent::Menu { target: 2, command, .. } if command == "rename")),
         "the command names the preset it was chosen for: {events:?}"
     );
+}
+
+/// A command chosen for a preset is dropped when the preset becomes a group before the app takes it. A command chosen for
+/// a row that was a group already stays.
+#[trial]
+fn a_command_on_a_preset_that_became_a_group_is_dropped() {
+    let (host, mut fixture) = opened();
+    let rows = |chalk: PresetRow<usize>| vec![PresetRow::item(0, "Soft Round", 0), chalk, PresetRow::group(2, "Hard Edge", 0)];
+    let set = |rows| host.borrow_mut().get_mut::<Manager>().expect("the manager is open").rows(rows);
+    set(rows(PresetRow::item(1, "Chalk", 0)));
+    fixture.idle(2);
+    for label in ["Soft Round", "Chalk", "Hard Edge"] {
+        secondary_click(&mut fixture, label);
+        let delete = fixture.by_label("Delete Mark").expect("the host's row");
+        fixture.click(&delete).idle(4);
+    }
+
+    set(rows(PresetRow::group(1, "Chalk", 0)));
+    let events = host.borrow_mut().get_mut::<Manager>().map(|manager| manager.take().events).unwrap_or_default();
+    let targets: Vec<usize> =
+        events.iter().filter_map(|event| if let PresetEvent::Menu { target, .. } = event { Some(*target) } else { None }).collect();
+    assert_eq!(targets, [0, 2], "only the command on Chalk is gone: {events:?}");
 }
 
 /// A selection made while the manager had its own rows does not come back when the host removes the rows and sets

@@ -68,9 +68,10 @@ impl BodyCx<'_> {
         !self.memory.is_peek() && pointer::primary_press_in(ctx, ui.layer_id(), self.rect).is_some()
     }
 
-    /// Whether the press of [`surface_pressed`](Self::surface_pressed) is the second press of a double click: no child
-    /// or part takes it and its click count is two or more. One own-surface signal for every container (an empty
-    /// workspace opens a file on it). A measuring run sees none, for the reason
+    /// Whether the press of [`surface_pressed`](Self::surface_pressed) is the second press of a double click on the
+    /// surface: no child or part takes either press, and no control that takes none (disabled, loading) lies on top
+    /// where they go down. A click on a control that leaves the surface bare is not the first of them. One own-surface
+    /// signal for every container (an empty workspace opens a file on it). A measuring run sees none, for the reason
     /// [`band_double_pressed`](Self::band_double_pressed) gives.
     pub fn surface_double_pressed(&self) -> bool {
         !self.memory.is_peek() && self.memory.recall::<SurfacePress>(sub(self.id, "surface_press")).double
@@ -107,7 +108,7 @@ impl BodyHooks<'_> {
     /// (`BodyCx::surface_pressed`): no shape of last pass under the press takes it, nor a component's text widget
     /// egui gives it to (a focused field's), nor an app's own egui widget (a raw text field or canvas in the body), and
     /// the press lies in the container's rect on its layer; and whether that press is the second of a double click
-    /// (`BodyCx::surface_double_pressed`), read from the same press's click count; and whether this pass's primary
+    /// (`BodyCx::surface_double_pressed`), whose first press went down there too; and whether this pass's primary
     /// release ends a press that went down there (`BodyCx::surface_clicked`). The press origin waits in the press slot
     /// until the release; Escape and a blur clear it, and so does any pass with no button held.
     pub(super) fn surface_press(&self, sensed: bool, core: &mut CxCore<'_>) {
@@ -142,9 +143,10 @@ impl BodyHooks<'_> {
                 pointer::hold_surface_press(&ctx);
             }
         }
+        let double = surface.is_some_and(|press| pointer::second_press_on(&ctx, state_id, press));
         let shown = core.memory.shown::<SurfacePress>(state_id);
         shown.pressed = surface.is_some();
-        shown.double = surface.is_some_and(|press| press.clicks >= 2);
+        shown.double = double;
         shown.clicked = clicked;
     }
 

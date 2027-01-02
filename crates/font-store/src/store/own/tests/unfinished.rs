@@ -202,7 +202,8 @@ fn a_removal_that_stopped_is_undone_whatever_became_of_its_place() {
                     std::os::unix::fs::symlink(&stage, &above).unwrap();
                     // Not every Windows account may make a link.
                     #[cfg(windows)]
-                    if std::os::windows::fs::symlink_dir(&stage, &above).is_err() {
+                    if let Err(e) = std::os::windows::fs::symlink_dir(&stage, &above) {
+                        eprintln!("SKIPPED: this account cannot make a link to a folder: {e}");
                         continue;
                     }
                 }

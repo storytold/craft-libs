@@ -370,6 +370,9 @@ const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f2001
 /// The SHA-256 of `abc` and a line end of Windows, as `shasum -a 256` gives it.
 const ABC_CRLF: &str = "552bab6864c7a7b69a502ed1854b9245c0e1a30f008aaa0b281da62585fdb025";
 
+/// The files of the copy in [`workspace_with_copy`], each with its SHA-256.
+const FILES_OF_THE_COPY: [(&str, &str); 3] = [("src/a.rs", ABC), ("src/b.rs", ABC), ("src/crlf.rs", ABC_CRLF)];
+
 /// A workspace with a copy that has this `SOURCE.json`. The copy has `src/a.rs` and `src/b.rs` with the text `abc`, and
 /// `src/crlf.rs` with a line end of Windows after it.
 fn workspace_with_copy(sources: &str) -> TempDir {
@@ -400,7 +403,7 @@ fn stale_hashes(sources: &str) -> Vec<(usize, String)> {
 fn a_file_of_a_copy_with_another_hash_than_the_recorded_one_is_found() {
     let entry = |path: &str, hash: &str| format!(r#"{{ "path": "{path}", "source_sha256": "{ABC}", "sha256": "{hash}" }}"#);
     let sources = |entries: &[String]| format!("{{ \"local_patches\": [{{ \"path\": \"src/b.rs\" }}], \"files\": [\n{}\n] }}", entries.join(",\n"));
-    assert_eq!(stale_hashes(&sources(&[entry("src/a.rs", ABC), entry("src/crlf.rs", ABC_CRLF)])), []);
+    assert_eq!(stale_hashes(&sources(&[entry("src/a.rs", ABC), entry("src/b.rs", ABC), entry("src/crlf.rs", ABC_CRLF)])), []);
 
     let found = stale_hashes(&sources(&[
         entry("src/crlf.rs", ABC),
@@ -428,13 +431,120 @@ fn a_file_of_a_copy_with_another_hash_than_the_recorded_one_is_found() {
     assert!(found[0].1.contains(ABC_CRLF), "the message gives the hash to record: {}", found[0].1);
 }
 
+#[test]
+fn a_rust_source_of_a_copy_without_an_entry_is_found() {
+    let sources = format!(r#"{{ "files": [{{ "path": "src/a.rs", "sha256": "{ABC}" }}, {{ "path": "src/c.rs" }}] }}"#);
+    let workspace = workspace_with(&[
+        ("vendor/copy/SOURCE.json", sources.as_str()),
+        ("vendor/copy/README.craft.md", "# copy\n"),
+        ("vendor/copy/rustfmt.toml", ""),
+        ("vendor/copy/patches/1.patch", "abc"),
+        ("vendor/copy/build.rs", "abc"),
+        ("vendor/copy/src/a.rs", "abc"),
+        ("vendor/copy/src/b.rs", "abc\r\n"),
+        ("vendor/copy/src/c.rs", "abc"),
+        ("vendor/copy/src/b.rs.orig", "abc"),
+        ("vendor/copy/src/target/a.rs", "abc"),
+        ("vendor/copy/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"),
+        ("vendor/copy/target/debug/build/made.rs", "abc"),
+        ("vendor/copy/marked/CACHEDIR.TAG", ""),
+        ("vendor/copy/marked/a.rs", "abc"),
+        ("vendor/no-record/src/a.rs", "abc"),
+    ]);
+    let found = stale_in(&workspace);
+    let named: Vec<_> = found.iter().map(|(line, message)| (*line, message.split('`').nth(1).unwrap_or_default())).collect();
+    // The entry of `src/c.rs` has no hash. That is one finding, and the file is not also one without an entry.
+    assert_eq!(named, [(1, "src/c.rs"), (1, "build.rs"), (1, "marked/a.rs"), (1, "src/b.rs"), (1, "src/target/a.rs")]);
+    let hashes = [ABC, ABC, ABC_CRLF, ABC];
+    for ((_, message), hash) in found.iter().skip(1).zip(hashes) {
+        assert!(message.contains(hash), "the message gives the hash to record: {message}");
+    }
+}
+
+#[test]
+fn an_entry_with_other_capitals_than_its_rust_source_is_to_be_corrected() {
+    // An entry can have the separators of Windows there.
+    let (in_json, path) = if cfg!(windows) { (r"src\\A.rs", r"src\A.rs") } else { ("src/A.rs", "src/A.rs") };
+    let sources = format!(r#"{{ "files": [{{ "path": "{in_json}", "sha256": "{ABC}" }}] }}"#);
+    let workspace = workspace_with(&[("vendor/copy/SOURCE.json", sources.as_str()), ("vendor/copy/src/a.rs", "abc")]);
+    // Where capitals make another file, the entry is also one without a file.
+    let found = stale_in(&workspace);
+    let (_, message) = found.last().expect("the source is found");
+    assert!(message.contains(&format!("`src/a.rs` has the entry `{path}`")), "{message}");
+}
+
+/// The test has nothing to check when the fixture filesystem treats both names as one file.
+#[cfg(unix)]
+#[test]
+fn an_entry_of_another_file_with_other_capitals_stays() {
+    use std::os::unix::fs::symlink;
+
+    let sources = format!(r#"{{ "files": [{{ "path": "src/A.RS", "sha256": "{ABC}" }}] }}"#);
+    let workspace =
+        workspace_with(&[("vendor/copy/SOURCE.json", sources.as_str()), ("vendor/copy/src/A.RS", "abc"), ("vendor/copy/src/a.rs", "abc")]);
+    let src = workspace.path().join("vendor/copy/src");
+    if std::fs::read_dir(&src).unwrap().count() == 1 {
+        eprintln!("SKIPPED: the file system of {} does not tell capitals apart", src.display());
+        return;
+    }
+    let found = stale_in(&workspace);
+    assert!(matches!(&found[..], [(1, message)] if message.contains("`src/a.rs` has no entry")), "{found:?}");
+
+    let listed = src.join("A.RS");
+    std::fs::remove_file(&listed).unwrap();
+    symlink("a.rs", &listed).unwrap();
+    let found = stale_in(&workspace);
+    assert!(matches!(&found[..], [(1, message)] if message.contains("`src/a.rs` has no entry")), "{found:?}");
+
+    let sources = format!(r#"{{ "files": [{{ "path": "other/a.rs", "sha256": "{ABC}" }}, {{ "path": "Src/a.rs", "sha256": "{ABC}" }}] }}"#);
+    let workspace =
+        workspace_with(&[("vendor/copy/SOURCE.json", sources.as_str()), ("vendor/copy/src/a.rs", "abc"), ("vendor/copy/other/a.rs", "abc")]);
+    symlink("other", workspace.path().join("vendor/copy/Src")).unwrap();
+    let found = stale_in(&workspace);
+    assert!(matches!(&found[..], [(1, message)] if message.contains("`src/a.rs` has no entry")), "{found:?}");
+}
+
+/// macOS and Windows do not create a file with such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rust_source_whose_name_is_not_unicode_is_to_be_renamed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let sources = format!(r#"{{ "files": [{{ "path": "src/a.rs", "sha256": "{ABC}" }}] }}"#);
+    let workspace = workspace_with(&[("vendor/copy/SOURCE.json", sources.as_str()), ("vendor/copy/src/a.rs", "abc")]);
+    std::fs::write(workspace.path().join("vendor/copy/src").join(OsStr::from_bytes(b"b\xff.rs")), "abc").unwrap();
+    let found = stale_in(&workspace);
+    assert!(matches!(&found[..], [(1, message)] if message.contains(r"b\xFF.rs") && message.contains("rename")), "{found:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_source_of_a_copy_without_an_entry_is_found_and_a_linked_folder_is_not_searched() {
+    use std::os::unix::fs::symlink;
+
+    let sources = format!(r#"{{ "files": [{{ "path": "src/a.rs", "sha256": "{ABC}" }}] }}"#);
+    let workspace =
+        workspace_with(&[("vendor/copy/SOURCE.json", sources.as_str()), ("vendor/copy/src/a.rs", "abc"), ("vendor/other/src/a.rs", "abc")]);
+    let copy = workspace.path().join("vendor/copy");
+    symlink("a.rs", copy.join("src/inside.rs")).unwrap();
+    symlink("../../other/src/a.rs", copy.join("src/outside.rs")).unwrap();
+    symlink("../other/src", copy.join("linked")).unwrap();
+    symlink(".", copy.join("src/again")).unwrap();
+    symlink("../other/src", copy.join("linked.rs")).unwrap();
+    let found = stale_in(&workspace);
+    let named: Vec<_> = found.iter().map(|(_, message)| (message.split('`').nth(1).unwrap_or_default(), message.contains(ABC))).collect();
+    assert_eq!(named, [("src/inside.rs", true), ("src/outside.rs", false)]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_in_a_copy_counts_as_a_file_only_when_it_stays_in_the_copy() {
     use std::os::unix::fs::symlink;
 
-    let entry = |path: &str| format!(r#"{{ "path": "{path}", "sha256": "{ABC}" }}"#);
-    let entries = ["src/inside.rs", "src/outside.rs", "linked/a.rs"].map(entry).join(",\n");
+    let entry = |(path, hash): (&str, &str)| format!(r#"{{ "path": "{path}", "sha256": "{hash}" }}"#);
+    let links = [("src/inside.rs", ABC), ("src/outside.rs", ABC), ("linked/a.rs", ABC)];
+    let entries = links.into_iter().chain(FILES_OF_THE_COPY).map(entry).collect::<Vec<_>>().join(",\n");
     let workspace = workspace_with_copy(&format!("{{ \"files\": [\n{entries}\n] }}"));
     let copy = workspace.path().join("vendor/copy");
     symlink("a.rs", copy.join("src/inside.rs")).unwrap();
@@ -453,12 +563,17 @@ fn a_link_in_a_copy_counts_as_a_file_only_when_it_stays_in_the_copy() {
 
 #[test]
 fn a_record_of_a_copy_that_cannot_be_read_is_found() {
-    for sources in ["", "{}", "[]", r#"{ "files": null }"#, r#"{ "files": {} }"#, r#"{ "files": [] }"#] {
+    for sources in ["", "{}", "[]", r#"{ "files": null }"#, r#"{ "files": {} }"#] {
         let lines: Vec<_> = stale_hashes(sources).into_iter().map(|(line, _)| line).collect();
         assert_eq!(lines, [1], "{sources}");
     }
+    // An empty list is one finding, and each source of the copy is another.
+    let found = stale_hashes(r#"{ "files": [] }"#);
+    let named: Vec<_> = found.iter().map(|(line, message)| (*line, message.split('`').nth(1).unwrap_or_default())).collect();
+    assert_eq!(named, [(1, "files"), (1, "src/a.rs"), (1, "src/b.rs"), (1, "src/crlf.rs")]);
+    let complete = FILES_OF_THE_COPY.map(|(path, hash)| format!(r#"{{ "path": "{path}", "sha256": "{hash}" }}"#)).join(", ");
     for entry in ["1", "{}", r#"{ "path": 1 }"#] {
-        let found = stale_hashes(&format!("{{ \"files\": [{entry}, {{ \"path\": \"src/a.rs\", \"sha256\": \"{ABC}\" }}] }}"));
+        let found = stale_hashes(&format!("{{ \"files\": [{entry}, {complete}] }}"));
         assert!(matches!(&found[..], [(1, message)] if message.contains("`path`")), "{entry}: {found:?}");
     }
 }
