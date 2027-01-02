@@ -245,8 +245,10 @@ impl std::ops::Deref for PhotoFilterOutput {
 ///   it stays enabled while Color is selected, and picking a preset selects Filter. The Properties panel keeps it
 ///   disabled under Color.
 /// - The preset select lists [`PhotoFilterPreset::ALL`], with "Custom" first while the colour is no preset (the colour
-///   a running gesture began with, so the open list keeps its entries); picking one is a `Set` of its colour. The arrow keys in the open list preview the entry they reach as a running edit,
-///   which Escape cancels: the colour goes back and Filter or Color stays as it was.
+///   a running gesture began with, so the open list keeps its entries). A pick is a `Set` of its colour, or the
+///   `Commit` of a running preview: the arrow keys in the open list preview the entry they reach as a running edit
+///   (`Begin`, `Update`), which Enter, Tab or the end of a wheel run commits and Escape cancels: the colour goes back
+///   and Filter or Color stays as it was.
 /// - The swatch asks for a colour through [`PhotoFilterOutput::pick_color`].
 /// - Density 0..100 % in the dialog, default 25 on a reset; Preserve Luminosity a `Set`.
 /// - In the Properties panel ([`AdjustContext::properties`]) Density runs 1..100 % and its field takes whole numbers:
