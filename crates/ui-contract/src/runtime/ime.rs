@@ -52,6 +52,7 @@ struct Engine {
     before_hook: (bool, bool),
     /// The framework text stop and the egui widget the focus was on at the last end hook.
     focus: (Option<Id>, Option<Id>),
+    /// The number of remaining frames in which keys that can confirm a composition are guarded.
     guard: u8,
     /// The commits queued this pass that have not been dropped; the key guard ends with the last of them.
     guarded_commits: usize,
@@ -66,9 +67,11 @@ struct Engine {
     ran: bool,
     /// The preedit of the owner that lost focus, for its adapter to append as typed text.
     leaving: Option<(Id, String)>,
-    /// The typed text that ended the composition (`end_by_typing`), until the next composition starts or the guard ends:
-    /// a commit of the same text is that composition's end and inserts nothing.
+    /// The typed text that ended a composition. A matching commit with nothing marked inserts nothing if it arrives in
+    /// the same frame or the next, before another composition starts.
     typed_end: Option<String>,
+    /// The number of subsequent frames that can still ignore a matching commit.
+    typed_end_frames: u8,
     preedit: String,
     /// The marked text of the composition that the queued `EditorInput::EndComposition` ends.
     ended: String,
@@ -481,12 +484,14 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     }
     with(ctx, viewport, |engine| {
         engine.before_hook = (engine.host.is_some_and(|host| host.composing), engine.cleared);
-        // A repeated pass of the frame the clear arrived in is not the next frame.
+        // A repeated pass of the frame the clear arrived in is not the next frame, and input that waits is still of the
+        // frame it arrived in.
         if engine.hooked.replace(frame) != Some(frame) && !waiting {
             engine.cleared = false;
-            if engine.guard == 0 {
+            if engine.typed_end_frames == 0 {
                 engine.typed_end = None;
             }
+            engine.typed_end_frames = engine.typed_end_frames.saturating_sub(1);
         }
         let take = engine.takes();
         let host_resets = engine.host_resets.clone();
@@ -969,9 +974,9 @@ pub(crate) fn request_interrupt(ctx: &Context, owner: Id) {
     });
 }
 
-/// The editor `owner` put the typed text `typed` in the place of its marked text, which ends the composition as a commit of
-/// `typed` does. The input method is not interrupted: its end of the composition can still follow and inserts nothing, and
-/// the next marked text starts a composition of its own. Nothing happens for an editor that does not own the IME.
+/// The editor `owner` ends the composition by replacing its marked text with `typed`. If `typed` matches the marked text,
+/// it confirms the composition and guards the confirming key. A matching commit can still follow in the same frame or
+/// the next and inserts nothing while there is no marked text. This applies only to the editor that owns the IME.
 pub(crate) fn end_by_typing(ctx: &Context, owner: Id, typed: String) {
     current(ctx, |engine| {
         if engine.owner != Some(owner) {
@@ -979,9 +984,12 @@ pub(crate) fn end_by_typing(ctx: &Context, owner: Id, typed: String) {
         }
         engine.composing = false;
         engine.cleared = false;
+        if typed == engine.preedit {
+            engine.guard = GUARD_FRAMES;
+        }
         engine.preedit.clear();
-        engine.guard = GUARD_FRAMES;
         engine.typed_end = Some(typed);
+        engine.typed_end_frames = 1;
     });
 }
 

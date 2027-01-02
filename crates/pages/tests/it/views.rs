@@ -1784,6 +1784,21 @@ fn every_arrow_press_of_a_frame_turns_or_scrolls_the_view() {
 }
 
 #[trial]
+fn page_down_then_right_in_one_frame_turns_two_pages() {
+    use craft_ui::testing::input::key_press;
+    let (mut fixture, state, _) = layout_rig(
+        5,
+        state_with(|s| {
+            s.continuous = false;
+            s.fit = Fit::Page;
+        }),
+    );
+    focus_canvas(&mut fixture);
+    fixture.frame(vec![key_press(Key::PageDown, Modifiers::NONE), key_press(Key::ArrowRight, Modifiers::NONE)]).idle(2);
+    assert_eq!(state.borrow().current, 2, "Page Down and Right each turn a page");
+}
+
+#[trial]
 fn zoom_in_zooms_a_focused_view_with_animated_zoom() {
     let (mut fixture, state, _) = layout_rig(3, PageViewState::default());
     focus_canvas(&mut fixture);

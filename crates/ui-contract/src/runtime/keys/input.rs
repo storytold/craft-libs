@@ -762,11 +762,11 @@ impl Strip<'_> {
         takes && is_arrow(key) && !((mods.cmd || mods.ctrl || mods.alt) && (self.bound)(&Chord::new(mods, key)))
     }
 
-    /// Whether a nudge with `mods` waits for the keys in `batch`: for a nudge with other modifiers, and for a key that acts
-    /// at the component that reads the nudges (a claimed chord, an Escape, an edit command, an Enter, a Delete or a
-    /// Backspace).
+    /// A nudge with `mods` waits for an earlier nudge with other modifiers or a key that acts on the component.
+    /// These keys include claimed chords, Escape, edit commands, Enter, Delete, Backspace, Page Up, Page Down, Home and End.
     fn nudge_waits(&self, batch: &Batch, mods: Mods) -> bool {
-        let acts = |press: &Press| matches!(press.key, Key::Enter | Key::Delete | Key::Backspace);
+        let acts =
+            |press: &Press| matches!(press.key, Key::Enter | Key::Delete | Key::Backspace | Key::PageUp | Key::PageDown | Key::Home | Key::End);
         batch.presses.iter().any(|press| press.mods != mods && self.is_nudge(press.key, press.mods))
             || !batch.claimed.is_empty()
             || !batch.escapes.is_empty()

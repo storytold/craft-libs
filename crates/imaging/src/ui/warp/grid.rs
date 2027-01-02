@@ -598,7 +598,8 @@ impl<'a> WarpGrid<'a> {
 pub struct WarpGridOutput {
     /// The edit of the mesh: a drag is one `Begin` to `Commit`; a nudge or a split is a `Set`.
     pub mesh: EditResponse<WarpMesh>,
-    /// The edit the mesh last received this pass, as the pointer or the keys meant it.
+    /// The edit the mesh last received this pass, as the pointer or the keys meant it. Several arrow presses of one frame
+    /// are one edit by their sum. A rule that limits each edit has run for each of them, so `mesh` has the result.
     pub edit: Option<WarpEdit>,
     /// The control point the keys act on, picked by the pointer or the Page keys.
     pub picked: Option<usize>,

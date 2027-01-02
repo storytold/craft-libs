@@ -245,6 +245,9 @@ fn text_typed_beside_a_composition_stays_in_order() {
         // A paste keeps the marked text, and the text typed after the paste follows both.
         (&[&[marked("7")], &[Event::Paste("5".to_owned()), typed("8")]], "758"),
         (&[&[marked("7"), Event::Paste("5".to_owned()), typed("8")]], "758"),
+        // Backspace can delete the replacement in the next frame. A matching commit in a later frame inserts text again.
+        (&[&[marked("7")], &[typed("8")], &[key_press(Key::Backspace, Modifiers::NONE)]], ""),
+        (&[&[marked("7")], &[typed("8")], &[], &[done("8")]], "88"),
     ];
     for (row, (frames, insert)) in cases.into_iter().enumerate() {
         let (kind, selected) = field_of_row(row);
