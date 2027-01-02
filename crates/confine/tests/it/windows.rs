@@ -6,7 +6,8 @@ use std::os::windows::fs::{symlink_dir, symlink_file};
 use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use craft_confine::Reason;
@@ -100,27 +101,41 @@ fn create_requires_the_requested_windows_leaf_to_be_new() {
 }
 
 /// Opens and creates under a folder that another thread keeps swapping between a real folder and a
-/// junction to the outside folder. Each attempt must either stay inside the write root or be refused:
-/// no outside bytes are read and no file is created outside. The loops are bounded so CI stays fast.
+/// junction to the outside folder. Both workers start together at a barrier, and the reader stops the
+/// swapper when it is done. Each attempt must either stay inside the write root or be refused: no outside
+/// bytes are read and no file is created outside. The test also requires that attempts ran while swapping
+/// was still active and while a junction was in place, so a race that never overlapped cannot pass.
 #[test]
 fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     const ATTEMPTS: usize = 200;
-    const SWAPS: usize = 40;
+    const MAX_ATTEMPTS: usize = 1000;
+    const MAX_SWAPS: usize = 400;
 
     let layout = Layout::new();
     let sub = layout.write.join("sub");
     make_real_folder(&sub);
     let _link = Junction(sub.clone());
+    let start = Barrier::new(2);
+    let stop = AtomicBool::new(false);
+    let swapping = AtomicBool::new(true);
+    let junction_live = AtomicBool::new(false);
     let junctions = AtomicUsize::new(0);
+    let swapping_attempts = AtomicUsize::new(0);
+    let junction_attempts = AtomicUsize::new(0);
 
     thread::scope(|scope| {
         scope.spawn(|| {
+            start.wait();
             let mut junction = false;
-            for _ in 0..SWAPS {
+            for _ in 0..MAX_SWAPS {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 if junction {
                     // Removes the link only. Only a successful removal lets the real folder come back.
                     if fs::remove_dir(&sub).is_ok() {
                         junction = false;
+                        junction_live.store(false, Ordering::SeqCst);
                         make_real_folder(&sub);
                     }
                 } else {
@@ -135,17 +150,23 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                         let line = format!("/d /c mklink /J \"{}\" \"{}\"", sub.display(), layout.outside.display());
                         if Command::new("cmd").raw_arg(line).output().is_ok_and(|out| out.status.success()) {
                             junction = true;
-                            junctions.fetch_add(1, Ordering::Relaxed);
+                            junction_live.store(true, Ordering::SeqCst);
+                            junctions.fetch_add(1, Ordering::SeqCst);
                         } else {
                             make_real_folder(&sub);
                         }
                     }
                 }
             }
+            swapping.store(false, Ordering::SeqCst);
         });
         scope.spawn(|| {
+            start.wait();
             let confinement = layout.confinement();
-            for attempt in 0..ATTEMPTS {
+            let mut attempt = 0;
+            while attempt < MAX_ATTEMPTS && (attempt < ATTEMPTS || junction_attempts.load(Ordering::SeqCst) == 0) {
+                let live = junction_live.load(Ordering::SeqCst);
+                let active = swapping.load(Ordering::SeqCst);
                 if let Ok(opened) = confinement.open_read("sub/secret.txt") {
                     let mut text = String::new();
                     let mut file: &File = opened.as_file();
@@ -154,11 +175,21 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                 }
                 let _ = confinement.create(format!("sub/new-{attempt}.txt"));
                 assert!(!layout.outside.join(format!("new-{attempt}.txt")).exists(), "attempt {attempt} created outside the root");
+                if live {
+                    junction_attempts.fetch_add(1, Ordering::SeqCst);
+                }
+                if active && swapping.load(Ordering::SeqCst) {
+                    swapping_attempts.fetch_add(1, Ordering::SeqCst);
+                }
+                attempt += 1;
             }
+            stop.store(true, Ordering::SeqCst);
         });
     });
 
-    assert!(junctions.load(Ordering::Relaxed) > 0, "the swap never produced a junction, so the race did not run");
+    assert!(junctions.load(Ordering::SeqCst) > 0, "the swap never produced a junction, so the race did not run");
+    assert!(swapping_attempts.load(Ordering::SeqCst) > 0, "no attempt ran while swapping was active");
+    assert!(junction_attempts.load(Ordering::SeqCst) > 0, "no attempt started while a junction was in place");
     let mut outside: Vec<String> = fs::read_dir(&layout.outside)
         .expect("outside folder")
         .map(|entry| entry.expect("outside entry").file_name().to_string_lossy().into_owned())
