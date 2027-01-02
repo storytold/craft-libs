@@ -4,7 +4,7 @@
 
 use super::{ExportWords, Revisions, SizeEstimate};
 use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::form::Field;
 use crate::layout_components::{Row, Stack};
 use crate::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, PreviewRequest, open_fields, set_param_field};
@@ -341,6 +341,8 @@ const COMPRESSION: &str = "compression";
 const PYRAMID: &str = "pyramid";
 const TRANSPARENCY: &str = "transparency";
 const MIPMAPS: &str = "mipmaps";
+/// The field automation lists and sets the Preview check box under, in a dialog that previews.
+const PREVIEW: &str = "preview";
 
 /// What a format options dialog reports.
 #[derive(Debug)]
@@ -350,6 +352,11 @@ pub struct FormatOptionsOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
+    /// Whether the Preview check box is on: the app shows the picture as the options would save it while it is.
+    /// False in a dialog that does not preview. Holding the box to compare leaves it as it was until the release.
+    pub preview_on: bool,
+    /// Whether the Preview check box is on and held: the app shows the original picture while it is.
+    pub comparing: bool,
     /// The options, the pass the dialog closed as OK.
     pub result: Option<FormatOptions>,
 }
@@ -370,6 +377,12 @@ impl Outcome for FormatOptionsOutput {
 ///   Holding Alt turns Cancel into Reset, which restores the options the dialog opened with.
 /// - Opens with `initial` when it is the options of the dialog's format (the quality a JPEG document was saved with,
 ///   32 bits for an image with alpha), else with [`FormatOptions::default_for`].
+/// - Preview: with [`previews`](FormatOptionsDialog::previews) the dialog has the Preview check box, on when it opens.
+///   The app shows the picture as the options would save it while [`FormatOptionsOutput::preview_on`], and the
+///   original while the box is held ([`FormatOptionsOutput::comparing`]). The box stands where the app's
+///   [`DialogLayout`](crate::patterns::form_dialogs::DialogLayout) has it in a dialog that previews: under the
+///   buttons, in their column beside the rows, with the estimated size under it; or at the start of the buttons'
+///   line, before the estimated size.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct FormatOptionsDialog<'a> {
@@ -384,6 +397,13 @@ pub struct FormatOptionsDialog<'a> {
     /// the app has no estimate ("—"), else the size.
     #[prop]
     estimate: Option<Option<SizeEstimate>>,
+    /// Whether the dialog has the Preview check box: the app shows the picture as the options would save it while the
+    /// box is on. Off by default.
+    #[prop]
+    previews: bool,
+    /// The Preview check box's value; without it the dialog keeps it, and every open starts with the box on.
+    #[prop]
+    preview_on: Option<Bind<'a, bool>>,
     /// The TIFF rows the document has.
     tiff: TiffDocument,
     /// The values the hosted dialog keeps; without them the parameter dialog keeps its own.
@@ -395,7 +415,17 @@ pub struct FormatOptionsDialog<'a> {
 impl<'a> FormatOptionsDialog<'a> {
     /// The dialog for the options of `kind`.
     pub fn new(kind: ExportOptionsKind) -> Self {
-        FormatOptionsDialog { kind, open: None, initial: None, estimate: None, tiff: TiffDocument::default(), values: None, opening: None }
+        FormatOptionsDialog {
+            kind,
+            open: None,
+            initial: None,
+            estimate: None,
+            previews: false,
+            preview_on: None,
+            tiff: TiffDocument::default(),
+            values: None,
+            opening: None,
+        }
     }
 
     /// Offers the TIFF rows of a document: Discard Layers when it has `layered`, Save Transparency when it is
@@ -408,7 +438,7 @@ impl<'a> FormatOptionsDialog<'a> {
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> FormatOptionsOutput {
-        let FormatOptionsDialog { kind, open, initial, estimate, tiff, values, opening } = self;
+        let FormatOptionsDialog { kind, open, initial, estimate, previews, preview_on, tiff, values, opening } = self;
         let env = Env::of(ui);
         let words = env.words::<FormatOptionsWords>();
         let start = start_of(kind, initial);
@@ -420,7 +450,10 @@ impl<'a> FormatOptionsDialog<'a> {
         };
         let key = options_key(kind);
         let note = estimate_note(&env.words::<ExportWords>(), &env.units(), estimate);
-        let mut dialog = ParamDialog::new(key, title, params(&words, start, tiff)).footer_note(note);
+        let mut dialog = ParamDialog::new(key, title, params(&words, start, tiff)).footer_note(note).previews(previews);
+        if let Some(on) = preview_on {
+            dialog = dialog.preview_on(on);
+        }
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -432,7 +465,7 @@ impl<'a> FormatOptionsDialog<'a> {
         }
         let shown = dialog.show(ui);
         let result = shown.result.as_ref().map(|result| answer(start, &result.fields));
-        FormatOptionsOutput { response: shown.response, closed: shown.closed, result }
+        FormatOptionsOutput { response: shown.response, closed: shown.closed, preview_on: shown.preview_on, comparing: shown.comparing, result }
     }
 }
 
@@ -478,6 +511,13 @@ pub struct HostedFormatOptions {
     initial: Option<FormatOptions>,
     tiff: TiffDocument,
     open: bool,
+    /// Whether the dialog has the Preview check box ([`previews`](HostedFormatOptions::previews)).
+    previews: bool,
+    /// The Preview check box's value, bound to the dialog's: on from construction, so it is known before the first
+    /// pass.
+    preview_on: bool,
+    /// Whether the Preview check box was held down in the last pass.
+    comparing: bool,
     /// The words of the rows, from the root when the dialog was made.
     words: Arc<FormatOptionsWords>,
     /// The values of the rows, open from construction: the dialog edits them in place, and automation reads and writes
@@ -519,6 +559,9 @@ impl HostedFormatOptions {
             initial: None,
             tiff: TiffDocument::default(),
             open: true,
+            previews: false,
+            preview_on: true,
+            comparing: false,
             words: Env::of_root(ctx).words::<FormatOptionsWords>(),
             fields: DialogFields::new(),
             opening: DialogFields::new(),
@@ -566,6 +609,27 @@ impl HostedFormatOptions {
         self
     }
 
+    /// Gives the dialog the Preview check box ([`FormatOptionsDialog::previews`]), on when the dialog opens. The hosted
+    /// dialog keeps the box: [`is_previewing`](HostedFormatOptions::is_previewing) tells the app whether to show the
+    /// picture as the options would save it, and automation lists and sets the box as the field `preview`.
+    #[must_use]
+    pub fn previews(mut self, previews: bool) -> Self {
+        self.previews = previews;
+        self
+    }
+
+    /// Whether the dialog previews and its Preview check box is on: the app shows the picture as the options would
+    /// save it while it is. The box starts on, so this holds from construction, before the first pass.
+    pub fn is_previewing(&self) -> bool {
+        self.previews && self.preview_on
+    }
+
+    /// Whether the Preview check box was held down in the last pass: the app shows the original picture meanwhile, to
+    /// compare.
+    pub fn is_comparing(&self) -> bool {
+        self.comparing
+    }
+
     /// The format whose options the dialog edits.
     pub fn kind(&self) -> ExportOptionsKind {
         self.kind
@@ -580,24 +644,35 @@ impl StackDialog for HostedFormatOptions {
         Some(answer(self.start(), &self.fields))
     }
 
-    /// The values by parameter key, as [`DialogFields`] serializes them.
+    /// The values by parameter key, as [`DialogFields`] serializes them, with the Preview check box under `preview`
+    /// for a dialog that previews.
     fn json_fields(&self) -> Option<serde_json::Value> {
-        serde_json::to_value(&self.fields).ok()
+        let mut fields = serde_json::to_value(&self.fields).ok()?;
+        if self.previews
+            && let Some(map) = fields.as_object_mut()
+        {
+            map.insert(PREVIEW.to_owned(), serde_json::Value::Bool(self.preview_on));
+        }
+        Some(fields)
     }
 
     /// Sets the value of the row `field` names when the row is shown, takes input and takes the value, as editing it
-    /// would.
+    /// would. In a dialog that previews, `preview` sets the Preview check box.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if self.previews && field == PREVIEW {
+            self.preview_on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            return Ok(());
+        }
         set_param_field(&self.params(), &mut self.fields, field, value)
     }
 
     /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values as they
-    /// were before the first, those of rows that are hidden or take no input included.
+    /// were before the first, those of rows that are hidden or take no input included, and the Preview check box.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
-        let before = self.fields.clone();
+        let before = (self.fields.clone(), self.preview_on);
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                self.fields = before;
+                (self.fields, self.preview_on) = before;
                 return Err(refusal);
             }
         }
@@ -614,6 +689,8 @@ impl StackDialog for HostedFormatOptions {
             open: Some(Bind::bound(&mut self.open)),
             initial: self.initial,
             estimate: self.estimate.map(|(_, estimate)| estimate),
+            previews: self.previews,
+            preview_on: Some(Bind::bound(&mut self.preview_on)),
             tiff: self.tiff,
             values: Some(Bind::bound(&mut self.fields)),
             opening: Some(self.opening.clone()),
@@ -623,6 +700,7 @@ impl StackDialog for HostedFormatOptions {
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);
         }
+        self.comparing = shown.comparing;
         if let Some(request) = self.revisions.request(&answer(self.start(), &self.fields)) {
             self.wanted = Some(request);
         }
