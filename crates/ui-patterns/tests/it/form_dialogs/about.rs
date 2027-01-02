@@ -1,6 +1,7 @@
 //! About's Contributors tab (the grab bag of name links and the Table view and its order), the hosted dialog's `tab`
 //! field and the app's own tabs.
 
+use super::new_document::icon_images;
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
@@ -9,7 +10,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
-use egui::{Event, Key, Modifiers, Vec2};
+use egui::{Color32, ColorImage, Event, Key, Modifiers, Rect, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -263,6 +264,113 @@ fn the_branded_about_groups_the_identity_and_wraps_its_actions_from_one_edge() {
     let website = fixture.by_label("Website").expect("the website action");
     fixture.click(&website).idle(4);
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()], "a click on an action reports its URL");
+}
+
+/// An app's icon as pixels, every one different, tinted by `blue`.
+fn icon(blue: u8) -> Arc<ColorImage> {
+    Arc::new(ColorImage::new([4, 4], (0..16).map(|at| Color32::from_rgb(at * 16, 255 - at * 16, blue)).collect()))
+}
+
+/// The pictures of the app in the dialog: the ones a screen reader is told of by the name of the icon or of the mark.
+fn app_pictures(fixture: &Fixture) -> Vec<(String, Rect)> {
+    let name = |target: &craft_ui::testing::Target| access::name(fixture.tree(), target.node).unwrap_or_default().to_owned();
+    let images = fixture.by_role(Role::IMAGE);
+    images.iter().map(|image| (name(image), image.rect)).filter(|(name, _)| name.starts_with("PhotoCraft")).collect()
+}
+
+// Every layout shows the app's icon in the place of the mark: above the first line or beside the name. A mark wins over
+// the icon, and an app with neither, or with an icon that has no pixels, has no picture.
+#[trial]
+fn every_about_layout_shows_the_icon_of_an_app_without_a_mark() {
+    let layouts = [
+        (AboutLayout::Centred, AboutColumn::Centred, "An image editor."),
+        (AboutLayout::Listed, AboutColumn::Centred, "PhotoCraft"),
+        (AboutLayout::Branded, AboutColumn::Centred, "PhotoCraft"),
+        (AboutLayout::Column, AboutColumn::Centred, "PhotoCraft"),
+        (AboutLayout::Column, AboutColumn::Start, "PhotoCraft"),
+    ];
+    let marked = || INFO.clone().mark(AboutImage::svg("PhotoCraft mark", MARK));
+    let mut cut = ColorImage::clone(&icon(0));
+    cut.pixels.truncate(4);
+    let cases = [
+        ("an icon", INFO.clone().icon(icon(0)), Some("PhotoCraft")),
+        ("a mark", marked(), Some("PhotoCraft mark")),
+        ("a mark and an icon", marked().icon(icon(0)), Some("PhotoCraft mark")),
+        ("neither", INFO.clone(), None),
+        ("an icon without pixels", INFO.clone().icon(Arc::new(ColorImage::default())), None),
+        ("an icon with too few pixels for its size", INFO.clone().icon(Arc::new(cut)), None),
+    ];
+    for (layout, column, first) in layouts {
+        for (case, info, expected) in cases.clone() {
+            let what = format!("{layout:?} {column:?} with {case}");
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = AboutDialog::new(&info, &CREDITS).layout(layout).column(column).show(ui);
+            });
+            fixture.record_paint().room(Vec2::new(1400.0, 1000.0)).idle(30);
+            let pictures = app_pictures(&fixture);
+            assert_eq!(pictures.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), Vec::from_iter(expected), "{what}: the pictures");
+            let Some((name, rect)) = pictures.first().cloned() else { continue };
+            let line = fixture.texts().iter().find(|painted| painted.text == first).expect("the first line shows").rect;
+            if matches!(layout, AboutLayout::Listed | AboutLayout::Branded) {
+                assert!(rect.right() <= line.left(), "{what}: the picture stands beside the name: {rect:?}, {line:?}");
+            } else {
+                assert!(rect.bottom() <= line.top(), "{what}: the picture stands above the first line: {rect:?}, {line:?}");
+            }
+            let painted = icon_images(&mut fixture, rect);
+            assert_eq!(painted.len(), 1, "{what}: one picture is painted");
+            if name == "PhotoCraft" {
+                assert_eq!(painted[0], icon(0), "{what}: the icon's pixels");
+            } else {
+                let [width, height] = painted[0].size;
+                assert_eq!(painted[0][(width / 2, height / 2)], Color32::from_rgb(0x33, 0x66, 0xcc), "{what}: the mark's color");
+            }
+        }
+    }
+}
+
+// An app that gives another icon of the same size while the dialog is open sees the new one.
+#[trial]
+fn a_changed_icon_replaces_the_one_the_open_about_shows() {
+    let info = Rc::new(RefCell::new(INFO.clone().icon(icon(0))));
+    let shown = Rc::clone(&info);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&shown.borrow(), &CREDITS).show(ui);
+    });
+    fixture.record_paint().room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(app_pictures(&fixture).len(), 1, "the first icon shows");
+    info.borrow_mut().icon = Some(icon(255));
+    fixture.idle(4);
+    let rect = app_pictures(&fixture).first().expect("the second icon shows").1;
+    assert_eq!(icon_images(&mut fixture, rect), [icon(255)], "the second icon's pixels");
+}
+
+// Beside the picture, a nightly's long version breaks into lines and shows whole inside the dialog of a narrow window. In
+// the listed layout a mark sixteen times as wide as it is high leaves the same room.
+#[trial]
+fn a_long_version_beside_the_picture_stays_inside_a_narrow_about() {
+    const WIDE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 32"><rect width="512" height="32" fill="#36c"/></svg>"##;
+    let info = || AboutInfo::new("PhotoCraft", "An image editor.", "0.25.0-nightly.20261205 (commit 3f9c2a1e8b7d, 2026-12-05)");
+    let cases = [
+        (AboutLayout::Listed, info().icon(icon(0))),
+        (AboutLayout::Listed, info().mark(AboutImage::svg("PhotoCraft mark", WIDE))),
+        (AboutLayout::Branded, info().icon(icon(0))),
+    ];
+    for (layout, info) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(layout).show(ui);
+        });
+        fixture.window(Vec2::new(320.0, 800.0)).idle(30);
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        assert!(dialog.left() >= 0.0 && dialog.right() <= 320.0, "{layout:?}: the dialog stays inside the window: {dialog:?}");
+        let picture = app_pictures(&fixture).first().expect("the picture shows").1;
+        let text = |start: &str| fixture.texts().iter().find(|painted| painted.text.starts_with(start)).cloned().expect("the text shows");
+        let (line, blurb) = (text("Version 0.25.0"), text("An image editor."));
+        let version = line.rect;
+        assert!(!line.elided && version.height() > 1.5 * blurb.rect.height(), "{layout:?}: the version breaks into lines: {line:?}");
+        assert!(line.clip.expand(1.0).contains_rect(version), "{layout:?}: no part of the version is cut off: {line:?}");
+        assert!(picture.right() <= version.left(), "{layout:?}: the version stands beside the picture: {picture:?}, {version:?}");
+        assert!(dialog.left() <= picture.left() && version.right() <= dialog.right(), "{layout:?}: {picture:?}, {version:?} in {dialog:?}");
+    }
 }
 
 // The branded actions wrap in their row: when they do not fit one line, the next line starts at the edge of the first.
