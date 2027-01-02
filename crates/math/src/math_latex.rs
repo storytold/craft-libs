@@ -144,7 +144,7 @@ pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
 /// The nodes, and the first input they don't carry.
 fn parse(s: &str) -> (Arg, Option<String>) {
     let (t, cut) = tokenize(s);
-    let mut p = Lp { t, i: 0, depth: 0, lost: RefCell::new(None), pending_color: None };
+    let mut p = Lp { t, i: 0, depth: 0, lost: RefCell::new(None), pending_color: None, row_tags: Some(Vec::new()) };
     let mut out = Vec::new();
     while p.i < p.t.len() {
         out.extend(p.seq(false));
@@ -156,6 +156,9 @@ fn parse(s: &str) -> (Arg, Option<String>) {
             _ => {}
         }
         p.i += 1;
+    }
+    if let Some(tags) = p.row_tags.take() {
+        out.extend(tags);
     }
     if cut {
         // Past everything read, so an earlier loss is still the first.
@@ -181,6 +184,9 @@ struct Lp {
     /// A `\color` an argument-taking command read ahead; the enclosing `seq` colours the rest of
     /// its group with it.
     pending_color: Option<Rgb>,
+    /// Deferred `\tag` / `\tag*` nodes collected anywhere in the current equation row and appended
+    /// after the row's content (none inside matrices or optional arguments).
+    row_tags: Option<Vec<MNode>>,
 }
 
 impl Lp {
@@ -241,6 +247,10 @@ impl Lp {
                         *lim_loc = Some(crate::math::LimLoc::UndOvr);
                     }
                 }
+                Tok::Cmd(ref c) if c == "tag" && self.row_tags.is_some() => {
+                    self.i += 1;
+                    let _ = self.defer_tag(color);
+                }
                 _ => {
                     out.extend(paint_if_set(self.atom(), color, &self.lost));
                 }
@@ -249,7 +259,7 @@ impl Lp {
         self.depth -= 1;
         self.pending_color = outer_pending;
         // Big operators take the following term as their operand.
-        lift_nary_number_marks(nary_operands(out, self.depth), 0)
+        nary_operands(out, self.depth)
     }
 
     /// Read the `\color` declarations next, for a command that looks for a script or an operand
@@ -315,7 +325,7 @@ impl Lp {
             }
             toks.push(t);
         }
-        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: RefCell::new(None), pending_color: None };
+        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: RefCell::new(None), pending_color: None, row_tags: None };
         let a = p.seq(false);
         if let Some(lost) = p.lost.into_inner() {
             self.lose(lost);
@@ -564,17 +574,7 @@ impl Lp {
                     self.apply(name, color)
                 }
             }
-            "tag" => {
-                let starred = self.peek() == Some(&Tok::Ch('*'));
-                if starred {
-                    self.i += 1;
-                }
-                let t = self.raw_arg(true);
-                let num_str = if starred { format!("#{t}") } else { format!("# ({t})") };
-                let mut r = MRun::new(num_str);
-                r.lit = false;
-                vec![MNode::Run(r)]
-            }
+            "tag" => self.defer_tag(None),
             "mathrm" | "rm" => {
                 let a = self.arg();
                 styled(a, Some(MSty::Plain), MScr::Roman, false)
@@ -770,6 +770,33 @@ impl Lp {
         vec![MNode::Func { name, e }]
     }
 
+    /// Parse `\tag{…}` / `\tag*{…}` after `\tag`, deferring it to the current row's end when
+    /// `row_tags` is active. A second tag on the same row is kept as literal text (never dropped)
+    /// and reported to [`parse_latex_checked`].
+    fn defer_tag(&mut self, color: Option<Rgb>) -> Arg {
+        let starred = self.peek() == Some(&Tok::Ch('*'));
+        if starred {
+            self.i += 1;
+        }
+        let t = self.raw_arg(true);
+        let num_str = if starred { format!("#{t}") } else { format!("# ({t})") };
+        let mut r = MRun::new(num_str);
+        r.lit = false;
+        if let Some(has_tag) = self.row_tags.as_ref().map(|t| !t.is_empty()) {
+            if has_tag {
+                self.lose("A second \\tag in the same row".into());
+                r.lit = true;
+            }
+            let painted = paint_if_set(vec![MNode::Run(r)], color, &self.lost);
+            if let Some(tags) = self.row_tags.as_mut() {
+                tags.extend(painted);
+            }
+            Vec::new()
+        } else {
+            vec![MNode::Run(r)]
+        }
+    }
+
     fn environment(&mut self, env: &str) -> Arg {
         let base = env.trim_end_matches('*');
         // Keep the permissive equation-array fallback, but do not claim it represents an unknown environment.
@@ -816,8 +843,14 @@ impl Lp {
         } else if base == "aligned" {
             let _ = self.opt();
         }
+        let is_matrix = matches!(base, "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "smallmatrix" | "array" | "tabular");
+        let outer_tags = self.row_tags.take();
         // Rows of `&`-separated cells up to `\end{…}`.
         let mut rows: Vec<Vec<Arg>> = vec![vec![]];
+        let mut row_tag_lists: Vec<Vec<MNode>> = vec![Vec::new()];
+        if !is_matrix {
+            self.row_tags = Some(Vec::new());
+        }
         loop {
             let cell = self.seq(false);
             if let Some(r) = rows.last_mut() {
@@ -827,7 +860,14 @@ impl Lp {
                 Some(Tok::Amp) => self.i += 1,
                 Some(Tok::Row) => {
                     self.i += 1;
+                    if !is_matrix
+                        && let Some(tags) = self.row_tags.replace(Vec::new())
+                        && let Some(slot) = row_tag_lists.last_mut()
+                    {
+                        *slot = tags;
+                    }
                     rows.push(vec![]);
+                    row_tag_lists.push(Vec::new());
                 }
                 Some(Tok::Cmd(k)) if k == "end" => {
                     self.i += 1;
@@ -839,9 +879,17 @@ impl Lp {
                 None => break,
             }
         }
+        if !is_matrix
+            && let Some(tags) = self.row_tags.take()
+            && let Some(slot) = row_tag_lists.last_mut()
+        {
+            *slot = tags;
+        }
+        self.row_tags = outer_tags;
         // A trailing `\\` leaves an empty last row.
-        if rows.len() > 1 && rows.last().is_some_and(|r| r.iter().all(|c| c.is_empty())) {
+        if rows.len() > 1 && rows.last().is_some_and(|r| r.iter().all(|c| c.is_empty())) && row_tag_lists.last().is_some_and(Vec::is_empty) {
             rows.pop();
+            row_tag_lists.pop();
         }
         let delims = match base {
             "pmatrix" => Some((Some('('), Some(')'))),
@@ -859,6 +907,16 @@ impl Lp {
             shp_match: false,
             elems: vec![vec![inner]],
         };
+        let eq_rows = |rows: Vec<Vec<Arg>>, tag_lists: Vec<Vec<MNode>>| -> Vec<Arg> {
+            rows.into_iter()
+                .zip(tag_lists)
+                .map(|(cells, tags)| {
+                    let mut row = join_cells(cells);
+                    row.extend(tags);
+                    merge_runs(row)
+                })
+                .collect()
+        };
         match base {
             "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "smallmatrix" | "array" | "tabular" => {
                 let m = MNode::Matrix { rows, col_jc };
@@ -868,14 +926,14 @@ impl Lp {
                 }
             }
             "cases" | "dcases" => {
-                let eq = MNode::EqArr { rows: rows.into_iter().map(join_cells).collect() };
+                let eq = MNode::EqArr { rows: eq_rows(rows, row_tag_lists) };
                 vec![wrap(eq, Some('{'), None)]
             }
             "rcases" => {
-                let eq = MNode::EqArr { rows: rows.into_iter().map(join_cells).collect() };
+                let eq = MNode::EqArr { rows: eq_rows(rows, row_tag_lists) };
                 vec![wrap(eq, None, Some('}'))]
             }
-            _ => vec![MNode::EqArr { rows: rows.into_iter().map(join_cells).collect() }],
+            _ => vec![MNode::EqArr { rows: eq_rows(rows, row_tag_lists) }],
         }
     }
 }
@@ -931,7 +989,8 @@ fn nary_operands(a: Arg, depth: usize) -> Arg {
                 while let Some(next) = it.peek() {
                     let stop = match next {
                         MNode::Run(r) => r.text.chars().next().is_some_and(|c| {
-                            matches!(math_class(c), crate::math::MClass::Rel | crate::math::MClass::Bin | crate::math::MClass::Punct) || c == '&'
+                            matches!(math_class(c), crate::math::MClass::Rel | crate::math::MClass::Bin | crate::math::MClass::Punct)
+                                || (matches!(c, '&' | '#') && !r.lit && !r.nor)
                         }),
                         _ => false,
                     };
@@ -1389,50 +1448,6 @@ fn accent_node(character: char, expression: &[MNode], output: &mut String, depth
     braced(expression, output, depth);
 }
 
-/// Keep equation-number marks (`#` with `!lit && !nor`, e.g. from `\tag`) outside n-ary operands
-/// so `E=\sum_i x_i\tag{1}` keeps its number mark at row level while literal `\#` stays inside.
-fn lift_nary_number_marks(nodes: Arg, depth: usize) -> Arg {
-    if depth > MAX_DEPTH {
-        return nodes;
-    }
-    let mut out = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        match node {
-            MNode::Nary { chr, lim_loc, grow, sub_hide, sup_hide, sub, sup, e } => {
-                let e = lift_nary_number_marks(e, depth + 1);
-                let mut kept = Vec::with_capacity(e.len());
-                let mut lifted = Vec::new();
-                let mut it = e.into_iter();
-                while let Some(child) = it.next() {
-                    if let MNode::Run(r) = &child
-                        && !r.lit
-                        && !r.nor
-                        && let Some(b) = r.text.find('#')
-                    {
-                        if b > 0 {
-                            let mut left = r.clone();
-                            left.text.truncate(b);
-                            kept.push(MNode::Run(left));
-                            let mut right = r.clone();
-                            right.text = r.text.get(b..).unwrap_or("").to_string();
-                            lifted.push(MNode::Run(right));
-                        } else {
-                            lifted.push(child);
-                        }
-                        lifted.extend(it);
-                        break;
-                    }
-                    kept.push(child);
-                }
-                out.push(MNode::Nary { chr, lim_loc, grow, sub_hide, sup_hide, sub, sup, e: kept });
-                out.extend(lifted);
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 fn plain_tag_run(run: &MRun) -> bool {
     !run.nor
         && !run.lit
@@ -1887,6 +1902,88 @@ mod tests {
             "{rows:#?}"
         );
         assert_eq!(to_latex(&colored_sum), r"E=\sum_{i} {{x}_{i}}\tag{1}");
+    }
+
+    #[test]
+    fn tag_anywhere_in_row_moves_to_row_end() {
+        // `\tag` / `\tag*` at the start, middle, inside `{…}`, or before an n-ary operand moves to row end.
+        for (input, expected_tex) in [
+            (r"\tag{1} x=y", r"x=y\tag{1}"),
+            (r"\tag*{A} x=y", r"x=y\tag*{A}"),
+            (r"x \tag{1} = y", r"x=y\tag{1}"),
+            (r"{\tag{1}} x=y", r"x=y\tag{1}"),
+            (r"\tag{1} \sum_i x_i", r"\sum_{i} {{x}_{i}}\tag{1}"),
+            (r"\sum_i \tag{1} x_i", r"\sum_{i} {{x}_{i}}\tag{1}"),
+            (r"\tag{1} {a+b}", r"a+b\tag{1}"),
+            (r"{a+b} \tag{1}", r"a+b\tag{1}"),
+            (r"\tag{1} \text{if } x=y", r"\text{if }x=y\tag{1}"),
+            (r"\tag{1} \sum_i \# S_i", r"\sum_{i} {\#{S}_{i}}\tag{1}"),
+        ] {
+            let nodes = parse_latex_checked(input).expect("checked deferred tag");
+            let [MNode::EqArr { rows }] = &nodes[..] else { panic!("{input} -> {nodes:#?}") };
+            assert_eq!(rows.len(), 1, "{input}");
+            assert!(crate::math::has_number_mark(&rows[0]), "{input} -> {nodes:#?}");
+            let tex = to_latex(&nodes);
+            assert_eq!(tex, expected_tex, "{input}");
+            assert_eq!(parse_latex_checked(&tex), Ok(nodes), "{input} round-trip via {tex}");
+        }
+
+        // Across `&` and n-ary operators inside multi-line `align`.
+        for (input, expected_tex) in [
+            (r"\begin{align} \tag{1} a &= b \\ c \tag*{A} &= d \end{align}", r"\begin{align*}a&=b\tag{1}\\c&=d\tag*{A}\end{align*}"),
+            (
+                r"\begin{align} a \tag{1} &= \sum_i x_i \\ b &= \int_0^1 \tag*{B} f dx \end{align}",
+                r"\begin{align*}a&=\sum_{i} {{x}_{i}}\tag{1}\\b&=\int_{0}^{1} {fdx}\tag*{B}\end{align*}",
+            ),
+        ] {
+            let nodes = parse_latex_checked(input).expect("checked aligned deferred tag");
+            let [MNode::EqArr { rows }] = &nodes[..] else { panic!("{input} -> {nodes:#?}") };
+            assert_eq!(rows.len(), 2, "{input}");
+            let tex = to_latex(&nodes);
+            assert_eq!(tex, expected_tex, "{input}");
+            assert_eq!(parse_latex_checked(&tex), Ok(nodes), "{input} round-trip via {tex}");
+        }
+
+        // Multiple `\tag` in one row: keep both (nothing silently lost), report in `parse_latex_checked`,
+        // and fall back cleanly instead of merging into one broken `\tag`.
+        let multi = parse_latex(r"\tag{1} x=y \tag{2}");
+        assert!(parse_latex_checked(r"\tag{1} x=y \tag{2}").is_err());
+        let lin = crate::math::to_linear(&multi);
+        assert!(lin.contains("(1)") && lin.contains("(2)") && lin.contains("x=y"), "{lin}");
+        let multi_tex = to_latex(&multi);
+        assert!(!multi_tex.contains(r"\tag{") && multi_tex.contains("(1)") && multi_tex.contains("(2)"), "{multi_tex}");
+
+        // Counter-checks: typed linear `#` already at the end (plain `#1` -> `\tag*{1}`, parenthesised
+        // `#(1)` stays a `Delim` fallback as before), and `\tag` inside a matrix cell does not leak.
+        for (lin, expected_tex, expected_lin) in [
+            ("E=mc^2#1", r"E=m{c}^{2}\tag*{1}", "E=mc^2#1"),
+            ("E=∑_i▒x_i#1", r"E=\sum_{i} {{x}_{i}}\tag*{1}", "E=∑_i▒(x_i)#1"),
+            ("E=mc^2#(1)", r"E=m{c}^{2}\#\left(1\right)", "E=mc^2#(1)"),
+        ] {
+            let nodes = crate::math::parse_linear(lin);
+            assert_eq!(to_latex(&nodes), expected_tex, "{lin}");
+            let out_lin = crate::math::to_linear(&nodes);
+            assert_eq!(out_lin, expected_lin, "{lin}");
+            assert_eq!(crate::math::parse_linear(&out_lin), nodes, "{lin} linear round-trip via {out_lin}");
+        }
+        // Bare `#` after an n-ary operator ends the operand and stays at row level; literal `\#` stays inside.
+        for (input, expected_tex) in [
+            ("E=mc^2 # (1)", r"E=m{c}^{2}\tag*{(1)}"),
+            (r"E=\sum_i x_i # (1)", r"E=\sum_{i} {{x}_{i}}\tag*{(1)}"),
+            (r"E=\sum_i x_i #\ (1)", r"E=\sum_{i} {{x}_{i}}\tag{1}"),
+            (r"\sum_i \prod_j x_j # (1)", r"\sum_{i} {\prod_{j} {{x}_{j}}}\tag*{(1)}"),
+        ] {
+            let nodes = parse_latex_checked(input).expect("checked bare hash");
+            let [MNode::EqArr { rows }] = &nodes[..] else { panic!("{input} -> {nodes:#?}") };
+            assert!(crate::math::has_number_mark(&rows[0]), "{input} -> {nodes:#?}");
+            let tex = to_latex(&nodes);
+            assert_eq!(tex, expected_tex, "{input}");
+            assert_eq!(parse_latex_checked(&tex), Ok(nodes), "{input} round-trip via {tex}");
+        }
+
+        let in_matrix = parse_latex(r"\begin{pmatrix} a \tag{1} & b \end{pmatrix}");
+        assert!(matches!(in_matrix.as_slice(), [MNode::Delim { .. }]), "matrix tag must not leak to top-level EqArr: {in_matrix:#?}");
+        assert!(!to_latex(&in_matrix).contains(r"\tag"));
     }
 
     #[test]
