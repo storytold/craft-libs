@@ -49,11 +49,54 @@ fn tag(name: &str) -> Tag {
         "table:covered-table-cell" => Tag::Covered,
         "text:p" | "text:h" => Tag::Paragraph,
         "text:span" | "text:a" | "text:meta" | "text:meta-field" | "text:ruby" | "text:ruby-base" => Tag::Inline,
+        name if is_field(name) => Tag::Inline,
         "text:s" => Tag::Space,
         "text:tab" => Tag::Tab,
         "text:line-break" => Tag::Break,
         _ => Tag::Other,
     }
+}
+
+/// A field that shows something about the document (ODF 1.3 §7.3, §7.5): its content is the text
+/// it shows. Left out: page numbers, page notices and chapters, which a cell may not show, and the
+/// fields of §7.4, §7.6 and §7.7.
+fn is_field(name: &str) -> bool {
+    name.strip_prefix("text:").is_some_and(|field| {
+        field.starts_with("sender-")
+            || matches!(
+                field,
+                "date"
+                    | "time"
+                    | "author-name"
+                    | "author-initials"
+                    | "file-name"
+                    | "template-name"
+                    | "sheet-name"
+                    | "initial-creator"
+                    | "creation-date"
+                    | "creation-time"
+                    | "description"
+                    | "user-defined"
+                    | "print-time"
+                    | "print-date"
+                    | "printed-by"
+                    | "title"
+                    | "subject"
+                    | "keywords"
+                    | "editing-cycles"
+                    | "editing-duration"
+                    | "modification-time"
+                    | "modification-date"
+                    | "creator"
+                    | "page-count"
+                    | "paragraph-count"
+                    | "word-count"
+                    | "character-count"
+                    | "table-count"
+                    | "image-count"
+                    | "object-count"
+            )
+    })
 }
 
 struct SheetDraft {
