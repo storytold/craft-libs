@@ -44,7 +44,8 @@ const MAX_INSTR: usize = 2 * 1024 * 1024;
 /// Longest legacy form field definition (`w:ffData`) we keep.
 const MAX_FORM: usize = 64 * 1024;
 
-/// Inherited run context (from `w:hyperlink`, `w:ins`, `w:del` wrappers).
+/// Inherited run context (from `w:hyperlink`, `w:ins`, `w:del` wrappers, and an enclosing `w:r`
+/// when a `w:fldSimple` sits inside one).
 #[derive(Clone, Default)]
 pub struct RunCtx {
     link: Option<String>,
@@ -53,6 +54,9 @@ pub struct RunCtx {
     link_history: Option<craft_wordmodel::props::LinkHistory>,
     ins: Option<u32>,
     del: Option<u32>,
+    /// Formatting from an enclosing `w:r` (no link/revision marks), used by a nested run without
+    /// its own `w:rPr`.
+    base: Option<Arc<CharProps>>,
 }
 
 #[derive(PartialEq)]

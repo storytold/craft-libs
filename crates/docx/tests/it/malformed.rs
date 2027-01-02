@@ -143,6 +143,21 @@ fn deep_nesting_is_rejected() {
     all_text(&d.body, &mut s);
     assert!(s.contains("deep"), "{s}");
     write(&d).unwrap();
+    // Alternating run -> simple field nesting near the XML depth cap must return without stack overflow.
+    let mut nested = format!("<w:document {W_NS}><w:body><w:p>");
+    for _ in 0..125 {
+        nested.push_str(r#"<w:r><w:fldSimple w:instr=" DATE ">"#);
+    }
+    nested.push_str("<w:r><w:t>deep</w:t></w:r>");
+    for _ in 0..125 {
+        nested.push_str("</w:fldSimple></w:r>");
+    }
+    nested.push_str("</w:p></w:body></w:document>");
+    let d = read(&doc_zip(nested.as_bytes())).unwrap();
+    assert!(d.plain_text(craft_wordmodel::StoryRef::Body).contains("deep"), "alternating 125-level nesting lost its text");
+    let out = write(&d).unwrap();
+    let reopened = read(&out).unwrap();
+    assert!(reopened.plain_text(craft_wordmodel::StoryRef::Body).contains("deep"));
 }
 
 #[test]
