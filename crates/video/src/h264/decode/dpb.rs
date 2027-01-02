@@ -232,17 +232,17 @@ impl<F: Clone> Dpb<F> {
                         2 => (long.iter().copied().find(|e| e.long_term_frame_idx == m.value), true),
                         _ => continue,
                     };
-                    let Some(target) = target else {
-                        // Missing picture: keep the list unchanged (error concealment).
-                        list.pop();
-                        ref_idx += 1;
-                        continue;
-                    };
                     for c in (ref_idx + 1..=n).rev() {
                         list[c] = list[c - 1];
                     }
-                    list[ref_idx] = Some(target);
+                    list[ref_idx] = target;
                     ref_idx += 1;
+                    let Some(target) = target else {
+                        // Missing picture (lost, or before the start of decoding): its index stays
+                        // empty, so the pictures after it keep the indices the stream gives them.
+                        list.truncate(n);
+                        continue;
+                    };
                     let mut nidx = ref_idx;
                     for c in ref_idx..=n {
                         let keep = match list[c] {
@@ -538,6 +538,24 @@ mod tests {
                 assert!(dpb.build_ref_lists(&sh, 0, 16, |entry| entry.frame).is_err());
             }
         }
+    }
+
+    /// A list modification that names a picture the DPB does not hold (lost, or from before the
+    /// start of decoding) leaves its index to concealment; the others keep theirs (8.2.4.3.1).
+    #[test]
+    fn missing_picture_in_a_list_modification_keeps_its_index() {
+        use crate::h264::decode::slice::RefPicListMod;
+        let mut dpb: Dpb<u32> = Dpb::new();
+        let m = meta();
+        dpb.fill_frame_num_gap(9, 12, 16, 4, &mut |f| (f, 0, m.clone()), &mut |_| {});
+        let mut sh = reference_slice();
+        sh.frame_num = 12;
+        sh.num_ref_idx_active = [3, 0];
+        // PicNum 12 - 5 = 7 first
+        sh.ref_pic_list_mod[0].push(RefPicListMod { idc: 0, value: 4 });
+        let [list, _] = dpb.build_ref_lists(&sh, 0, 16, |entry| entry.frame).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[1..], [11, 10]);
     }
 
     /// A huge frame_num jump must only materialise the frames the sliding window keeps (#2779).

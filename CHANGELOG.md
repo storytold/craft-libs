@@ -8895,6 +8895,12 @@ Breaking (migrate as shown):
   what a frame counts for.
 - The `mjpeg` feature turns on `craft-media`, so the crate builds with `mjpeg` as its only feature. It failed to compile
   before, because `TrackDecoder` takes `craft_media::CodecParams`.
+- H.264 decoding starts at a picture that is not an IDR picture whatever its `frame_num`, as in broadcasts and
+  camcorder recordings cut or sought to an I picture. With a `frame_num` above 17 the decoder refused that picture and
+  those after it as a frame number gap; with a smaller one, B pictures after the start could predict from a gray
+  stand-in and came out wrong. The pictures shown from the start on are now those of a decode from the IDR picture. An
+  inter picture with no reference before it (a stream with a gradual refresh) predicts from gray instead of failing.
+- An H.264 SPS with another `frame_num` length that no IDR picture activates no longer makes the decoder overflow.
 
 ### craft-image-codecs, craft-jpeg: JPEG decoding and TIFF encoding report memory they cannot get
 

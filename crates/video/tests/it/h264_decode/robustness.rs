@@ -2,7 +2,7 @@
 
 use super::common;
 
-use craft_media::bitstream::annexb_nals;
+use craft_media::bitstream::{BitReader, annexb_nals};
 use craft_video::h264::decode::Decoder;
 
 /// Build an avcC record and length-prefixed samples from an Annex-B stream.
@@ -181,6 +181,54 @@ fn reset_mid_stream_matches_a_new_decoder() {
         let got = decode_all(&mut dec, &samples, 0);
         let want = decode_all(&mut Decoder::from_avcc(&avcc).unwrap(), &samples, 0);
         assert_same(&got, &want);
+    }
+}
+
+/// Whether the first slice of `au` is an I slice (7.3.3).
+fn starts_with_an_i_slice(au: &[u8]) -> bool {
+    let Some(slice) = annexb_nals(au).into_iter().find(|n| n.first().is_some_and(|h| matches!(h & 0x1f, 1 | 5))) else { return false };
+    let mut r = BitReader::new(&slice[1..]);
+    r.read_ue().unwrap(); // first_mb_in_slice
+    matches!(r.read_ue().unwrap(), 2 | 7)
+}
+
+/// An open-GOP stream with one IDR picture, at the start. Its frame_num counts on from there over the
+/// I pictures, as in broadcasts and camcorder recordings.
+const ONE_IDR: common::Fixture = common::Fixture {
+    name: "one_idr_open_gops",
+    source: "testsrc2",
+    width: 176,
+    height: 144,
+    frames: 180,
+    filter: "noise=alls=12:allf=t+u",
+    args: &[
+        "-profile:v",
+        "high",
+        "-x264-params",
+        "open-gop=1:keyint=15:min-keyint=15:scenecut=0:bframes=5:b-pyramid=normal:ref=16:direct=temporal:repeat-headers=1",
+    ],
+};
+
+/// Decoding from any I picture gives the pictures shown from that one on exactly as decoding from
+/// the IDR picture does.
+#[test]
+fn decoding_starts_at_every_i_picture() {
+    let Some((h264, _)) = common::ensure(&ONE_IDR) else { return };
+    let data = std::fs::read(h264).unwrap();
+    let aus = common::split_access_units(&data);
+    let whole = decode_all(&mut Decoder::with_threads(3), &aus, 0);
+    assert_eq!(whole.len(), aus.len());
+    let starts: Vec<usize> = (1..aus.len()).filter(|&i| starts_with_an_i_slice(aus[i])).collect();
+    assert!(starts.len() >= 8 && starts.iter().all(|&i| !is_idr(aus[i])), "I pictures at {starts:?}");
+    let shown_from = |pics: &[craft_video::h264::decode::Picture], start: usize| pics.iter().position(|p| p.pts == start as i64).unwrap();
+    for start in starts {
+        let got = decode_all(&mut Decoder::with_threads(3), &aus[start..], start);
+        // the pictures before the I picture in output order refer to pictures before the start
+        let (got, want) = (&got[shown_from(&got, start)..], &whole[shown_from(&whole, start)..]);
+        assert_eq!(got.iter().map(|p| p.pts).collect::<Vec<_>>(), want.iter().map(|p| p.pts).collect::<Vec<_>>(), "start {start}");
+        for (p, q) in got.iter().zip(want) {
+            assert!(p.y == q.y && p.u == q.u && p.v == q.v, "start {start}: picture {} differs", p.pts);
+        }
     }
 }
 

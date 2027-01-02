@@ -20,6 +20,9 @@ oracles and fixture generators.
 - Slice header: all fields incl. reference list modification, prediction weight table and
   decoded reference picture marking. POC types 0, 1, 2. `frame_num` gap handling ("non-existing"
   frames).
+- Random access: decoding starts at any picture, IDR or not. The `frame_num` of the first one is where
+  counting starts, so it is no gap. What refers to pictures from before the start is approximate: an
+  inter slice with no reference picture at all predicts from a gray frame (D.2.8).
 - Entropy coding: CAVLC and CABAC (all syntax elements needed for frame coding, 4:2:0 and 4:2:2).
 - Sample formats: 4:2:0 and 4:2:2 at 8 to 10 bits, luma and chroma depths independent (Baseline,
   Main, High, High 10, High 4:2:2 and their intra profiles). For 4:2:2 (ChromaArrayType 2) the
@@ -146,6 +149,8 @@ with ffmpeg + libx264; tests print a message and skip when `/opt/homebrew/bin/ff
   and CABAC. Expected output is computed independently and checked against ffmpeg where it has
   the raw format. The 2x4 chroma DC dequantisation is checked against the matrix form of
   8-325..8-330 (`transform.rs`).
+- Random access: an open-GOP stream decoded from each of its I pictures gives, from that picture on
+  in output order, the same pictures as decoding from its IDR picture.
 - Robustness: avcC input with pts round trip; randomly corrupted, truncated and garbage input never
   panics or deadlocks (single- and multi-threaded), also for 4:2:2 8- and 10-bit seeds (decoded
   with `decode_pictures`).
