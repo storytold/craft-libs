@@ -25,7 +25,10 @@
 
 use std::borrow::Cow;
 
+use quick_xml::events::{BytesStart, Event};
+
 use super::{Order, ifd0_entries, tiff_body, upright_exif, upright_xmp};
+use crate::xmp::{MAX_DEPTH, MAX_NODES, MAX_OPAQUE_NAME_BYTES, canonical_name, check_scopes, entity, unescape_attr};
 
 const TAG_X_RESOLUTION: u16 = 282;
 const TAG_Y_RESOLUTION: u16 = 283;
@@ -488,11 +491,257 @@ const XMP_X: &str = "tiff:XResolution";
 const XMP_Y: &str = "tiff:YResolution";
 const XMP_UNIT: &str = "tiff:ResolutionUnit";
 
-/// The resolution (pixels per inch) in an XMP packet's `tiff:XResolution` / `tiff:YResolution`
-/// (with `tiff:ResolutionUnit`, 2 when absent, 3 converted from centimetres), or `None`.
-pub fn xmp_resolution(xmp: &str) -> Option<(f32, f32)> {
-    let first = |key: &str| xmp_values(xmp, key).first().and_then(|&(a, b)| xmp.get(a..b));
-    let unit = match first(XMP_UNIT) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XmpResField {
+    X,
+    Y,
+    Unit,
+}
+
+impl XmpResField {
+    fn from_canonical(name: &str) -> Option<Self> {
+        match name {
+            XMP_X => Some(Self::X),
+            XMP_Y => Some(Self::Y),
+            XMP_UNIT => Some(Self::Unit),
+            _ => None,
+        }
+    }
+}
+
+struct XmpResMatch {
+    field: XmpResField,
+    /// Raw byte span of the value inside the input packet, when it can be rewritten in place.
+    span: Option<(usize, usize)>,
+    /// Unescaped text value for numeric parsing.
+    value: String,
+}
+
+enum ScanElem {
+    Wrapper,
+    Description,
+    Property { field: XmpResField, raw_name: Vec<u8>, content_start: usize, text: String, has_child: bool },
+    Nested,
+}
+
+/// Advance `cursor` (relative to `tag`) past the next XML attribute matching `raw_key` and
+/// return the byte span of its raw value inside the packet (between its quotes).
+fn next_attr_value_span(tag: &str, base: usize, cursor: &mut usize, raw_key: &[u8], raw_val: &[u8]) -> Option<(usize, usize)> {
+    let bytes = tag.as_bytes();
+    let mut i = *cursor;
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    if bytes.get(i..i.checked_add(raw_key.len())?) != Some(raw_key) {
+        return None;
+    }
+    i += raw_key.len();
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'=') {
+        return None;
+    }
+    i += 1;
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    let quote = *bytes.get(i)?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    i += 1;
+    let val_start = i;
+    let val_end = val_start.checked_add(raw_val.len())?;
+    if bytes.get(val_start..val_end) != Some(raw_val) || bytes.get(val_end) != Some(&quote) {
+        return None;
+    }
+    *cursor = val_end + 1;
+    Some((base.checked_add(val_start)?, base.checked_add(val_end)?))
+}
+
+struct RawAttr {
+    key: String,
+    value: String,
+    span: Option<(usize, usize)>,
+}
+
+struct TagAttrs {
+    scope: Vec<(String, String)>,
+    attrs: Vec<RawAttr>,
+}
+
+/// Parse a start/empty tag's attributes once, collecting namespace declarations into `scope` and
+/// returning non-`xmlns` attributes with their raw value spans inside `xmp`.
+fn parse_tag_attrs(xmp: &str, before: usize, after: usize, e: &BytesStart<'_>) -> Option<TagAttrs> {
+    let tag = xmp.get(before..after)?;
+    let name = e.name();
+    let name_bytes = name.as_ref();
+    let mut cursor =
+        (tag.as_bytes().first() == Some(&b'<') && tag.as_bytes().get(1..1 + name_bytes.len()) == Some(name_bytes)).then_some(1 + name_bytes.len());
+    let mut scope = Vec::new();
+    let mut attrs = Vec::new();
+    for attr in e.attributes().with_checks(false) {
+        let Ok(a) = attr else { return None };
+        let span = cursor.and_then(|mut c| {
+            let s = next_attr_value_span(tag, before, &mut c, a.key.as_ref(), a.value.as_ref());
+            cursor = s.map(|_| c);
+            s
+        });
+        let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+        let value = unescape_attr(&String::from_utf8_lossy(a.value.as_ref()));
+        if key == "xmlns" {
+            scope.push((String::new(), value));
+        } else if let Some(prefix) = key.strip_prefix("xmlns:") {
+            scope.push((prefix.to_owned(), value));
+        } else {
+            attrs.push(RawAttr { key, value, span });
+        }
+    }
+    Some(TagAttrs { scope, attrs })
+}
+
+/// Record any TIFF resolution attributes on an `rdf:Description` element.
+fn collect_description_attrs(
+    attrs: Vec<RawAttr>,
+    scopes: &[Vec<(String, String)>],
+    opaque_budget: &mut usize,
+    out: &mut Vec<XmpResMatch>,
+) -> Option<()> {
+    for attr in attrs {
+        // XML Namespaces 1.0 §6.2: default `xmlns` does not apply to unprefixed attributes.
+        if !attr.key.contains(':') {
+            continue;
+        }
+        let canon = canonical_name(&attr.key, scopes, &[], opaque_budget).ok()?;
+        if let Some(field) = XmpResField::from_canonical(&canon) {
+            out.push(XmpResMatch { field, span: attr.span, value: attr.value });
+        }
+    }
+    Some(())
+}
+
+/// Scan an XMP packet with `quick-xml` and `crate::xmp`'s namespace URI lookup, returning every
+/// TIFF resolution property (attribute or element form) in document order with its value byte span.
+fn scan_xmp_xml(xmp: &str) -> Option<Vec<XmpResMatch>> {
+    // `quick-xml` strips a leading UTF-8 BOM without advancing `buffer_position()`; scan the
+    // BOM-free suffix and shift every span back into `xmp` so rewrites preserve leading BOMs.
+    let body = xmp.trim_start_matches('\u{feff}');
+    let bom_len = xmp.len() - body.len();
+    let mut reader = quick_xml::Reader::from_str(body);
+    reader.config_mut().check_end_names = false;
+    let mut stack: Vec<ScanElem> = Vec::new();
+    let mut scopes: Vec<Vec<(String, String)>> = vec![vec![("xml".into(), "http://www.w3.org/XML/1998/namespace".into())]];
+    let mut count = 0usize;
+    let mut opaque_budget = MAX_OPAQUE_NAME_BYTES;
+    let mut out = Vec::new();
+    loop {
+        let before = bom_len.checked_add(usize::try_from(reader.buffer_position()).ok()?)?;
+        let ev = reader.read_event().ok()?;
+        let after = bom_len.checked_add(usize::try_from(reader.buffer_position()).ok()?)?;
+        match ev {
+            Event::Start(ref e) | Event::Empty(ref e) => {
+                count += 1;
+                if count > MAX_NODES || stack.len() > MAX_DEPTH {
+                    return None;
+                }
+                let empty = matches!(ev, Event::Empty(_));
+                let TagAttrs { scope, attrs } = parse_tag_attrs(xmp, before, after, e)?;
+                scopes.push(scope);
+                check_scopes(&scopes).ok()?;
+                let raw_name = e.name().as_ref().to_vec();
+                let canon = canonical_name(&String::from_utf8_lossy(&raw_name), &scopes, &[], &mut opaque_budget).ok()?;
+                let next = match stack.last_mut() {
+                    Some(ScanElem::Property { has_child, .. }) => {
+                        *has_child = true;
+                        ScanElem::Nested
+                    }
+                    Some(ScanElem::Nested) => ScanElem::Nested,
+                    Some(ScanElem::Description) => match XmpResField::from_canonical(&canon) {
+                        Some(field) if !empty => ScanElem::Property { field, raw_name, content_start: after, text: String::new(), has_child: false },
+                        _ => ScanElem::Nested,
+                    },
+                    None | Some(ScanElem::Wrapper) => {
+                        if canon == "rdf:Description" {
+                            collect_description_attrs(attrs, &scopes, &mut opaque_budget, &mut out)?;
+                            ScanElem::Description
+                        } else if stack.is_empty()
+                            && !empty
+                            && let Some(field) = XmpResField::from_canonical(&canon)
+                        {
+                            ScanElem::Property { field, raw_name, content_start: after, text: String::new(), has_child: false }
+                        } else {
+                            ScanElem::Wrapper
+                        }
+                    }
+                };
+                if empty {
+                    scopes.pop();
+                } else {
+                    stack.push(next);
+                }
+            }
+            Event::End(ref e) => {
+                if let Some(elem) = stack.pop() {
+                    scopes.pop();
+                    if let ScanElem::Property { field, raw_name, content_start, text, has_child } = elem
+                        && !has_child
+                        && e.name().as_ref() == raw_name.as_slice()
+                    {
+                        out.push(XmpResMatch { field, span: Some((content_start, before)), value: text });
+                    }
+                }
+            }
+            Event::Text(t) => {
+                if let Some(ScanElem::Property { text, has_child: false, .. }) = stack.last_mut() {
+                    text.push_str(&t.decode().ok()?);
+                }
+            }
+            Event::CData(t) => {
+                if let Some(ScanElem::Property { text, has_child: false, .. }) = stack.last_mut() {
+                    text.push_str(&String::from_utf8_lossy(&t));
+                }
+            }
+            Event::GeneralRef(r) => {
+                if let Some(ScanElem::Property { text, has_child: false, .. }) = stack.last_mut() {
+                    let name = String::from_utf8_lossy(&r);
+                    match entity(&name) {
+                        Some(c) => text.push(c),
+                        None => {
+                            text.push('&');
+                            text.push_str(&name);
+                            text.push(';');
+                        }
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// Locate TIFF resolution properties in `xmp` by namespace URI (`http://ns.adobe.com/tiff/1.0/`).
+/// Tagless fragments (no `<`) keep the linear literal fallback for bare `tiff:` attributes.
+fn scan_xmp_resolution(xmp: &str) -> Vec<XmpResMatch> {
+    if xmp.contains('<') {
+        return scan_xmp_xml(xmp).unwrap_or_default();
+    }
+    let mut out = Vec::new();
+    for (field, key) in [(XmpResField::X, XMP_X), (XmpResField::Y, XMP_Y), (XmpResField::Unit, XMP_UNIT)] {
+        for (a, b) in xmp_values(xmp, key) {
+            if let Some(raw) = xmp.get(a..b) {
+                out.push(XmpResMatch { field, span: Some((a, b)), value: unescape_attr(raw) });
+            }
+        }
+    }
+    out
+}
+
+fn xmp_resolution_from_matches(matches: &[XmpResMatch]) -> Option<(f32, f32)> {
+    let first = |field: XmpResField| matches.iter().find(|m| m.field == field).map(|m| m.value.as_str());
+    let unit = match first(XmpResField::Unit) {
         None => 2.0,
         Some(u) => xmp_number(u)?,
     };
@@ -503,23 +752,43 @@ pub fn xmp_resolution(xmp: &str) -> Option<(f32, f32)> {
     } else {
         return None;
     };
-    ppi_pair(xmp_number(first(XMP_X)?)? * scale, xmp_number(first(XMP_Y)?)? * scale)
+    ppi_pair(xmp_number(first(XmpResField::X)?)? * scale, xmp_number(first(XmpResField::Y)?)? * scale)
 }
 
-/// `xmp` with its `tiff:` resolution properties set to `ppi` (and the unit to 2, inch),
-/// borrowed when it has none or already says so.
+/// The resolution (pixels per inch) in an XMP packet's TIFF `XResolution` / `YResolution`
+/// properties (`http://ns.adobe.com/tiff/1.0/`, with any bound prefix; `ResolutionUnit` 2 when
+/// absent, 3 converted from centimetres), or `None`.
+pub fn xmp_resolution(xmp: &str) -> Option<(f32, f32)> {
+    xmp_resolution_from_matches(&scan_xmp_resolution(xmp))
+}
+
+/// `xmp` with its TIFF resolution properties (`http://ns.adobe.com/tiff/1.0/`, under any bound
+/// prefix) set to `ppi` (and the unit to 2, inch), borrowed when it has none or already says so.
 pub fn xmp_with_resolution(xmp: &str, ppi: (f32, f32)) -> Cow<'_, str> {
-    if ppi_pair(f64::from(ppi.0), f64::from(ppi.1)).is_none() || xmp_resolution(xmp).is_some_and(|r| same(r, ppi)) {
+    if ppi_pair(f64::from(ppi.0), f64::from(ppi.1)).is_none() {
+        return Cow::Borrowed(xmp);
+    }
+    let matches = scan_xmp_resolution(xmp);
+    if matches.is_empty() || xmp_resolution_from_matches(&matches).is_some_and(|r| same(r, ppi)) {
         return Cow::Borrowed(xmp);
     }
     let text = |v: f32| {
         let (n, d) = rational(v);
         format!("{n}/{d}")
     };
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for (key, value) in [(XMP_X, text(ppi.0)), (XMP_Y, text(ppi.1)), (XMP_UNIT, "2".to_owned())] {
-        edits.extend(xmp_values(xmp, key).into_iter().map(|(a, b)| (a, b, value.clone())));
-    }
+    let (x_text, y_text, unit_text) = (text(ppi.0), text(ppi.1), "2".to_owned());
+    let mut edits: Vec<(usize, usize, &str)> = matches
+        .iter()
+        .filter_map(|m| {
+            let (a, b) = m.span?;
+            let replacement = match m.field {
+                XmpResField::X => x_text.as_str(),
+                XmpResField::Y => y_text.as_str(),
+                XmpResField::Unit => unit_text.as_str(),
+            };
+            Some((a, b, replacement))
+        })
+        .collect();
     if edits.is_empty() {
         return Cow::Borrowed(xmp);
     }
@@ -532,7 +801,7 @@ pub fn xmp_with_resolution(xmp: &str, ppi: (f32, f32)) -> Cow<'_, str> {
             continue;
         }
         out.push_str(xmp.get(at..a).unwrap_or_default());
-        out.push_str(&v);
+        out.push_str(v);
         at = b;
     }
     out.push_str(xmp.get(at..).unwrap_or_default());
