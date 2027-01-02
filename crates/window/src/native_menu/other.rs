@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 
-use super::{AppMenu, Bar, Handler, Options, Wake};
+use super::{AppMenu, Bar, Handler, Menu, Options, SystemPanelGuard, Wake};
 
 /// No menu bar here, so no menu is ever open.
 pub(super) fn menu_tracking() -> bool {
@@ -75,3 +75,12 @@ pub fn hide_app() {}
 
 /// Hide the other applications. Does nothing here.
 pub fn hide_other_apps() {}
+
+/// No native modal panel menu on this platform.
+pub(super) fn begin_system_panel(_: &AppMenu, _: &Menu, _: Wake) -> Option<SystemPanelGuard> {
+    None
+}
+
+pub(super) fn system_panel_active() -> bool {
+    false
+}

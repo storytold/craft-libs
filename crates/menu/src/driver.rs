@@ -52,6 +52,10 @@ pub enum ClipboardKeys {
     /// Key presses like any other key equivalent, for an app that runs its clipboard commands
     /// from the keys itself.
     Raw,
+    /// Use ordinary key presses for application clipboard shortcuts (including a remapped
+    /// Cmd+V when the system clipboard is empty), but real clipboard events for a focused
+    /// text field. The current gate decides for every key equivalent.
+    RawUnlessTextEditing,
 }
 
 /// What may run from the menus this frame, set by the app. As props of the runtime's command gate, every flag feeds
@@ -478,7 +482,9 @@ impl NativeMenu {
     /// release, so the key stage's repeat rules apply to it.
     fn add_key(&mut self, host: &WindowHost, chord: &Chord, repeat: bool) {
         let tap = if repeat { KeyEquivalent::Repeat(*chord) } else { KeyEquivalent::Tap(*chord) };
-        let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
+        let clipboard = (self.clipboard == ClipboardKeys::Egui || self.clipboard == ClipboardKeys::RawUnlessTextEditing && self.gate.text_editing)
+            && chord.mods == Mods::CMD
+            && !self.gate.recording_shortcut;
         let key_window = host.key_window();
         let (equivalent, to) = match chord.key {
             Key::C if clipboard => (KeyEquivalent::Copy, key_window),

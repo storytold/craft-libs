@@ -229,6 +229,26 @@ fn menu_bar() {
     assert_eq!(nsapp.windowsMenu().map(|m| m.title().to_string()).as_deref(), Some("Window"), "AppKit knows the Window menu");
     assert_eq!(nsapp.helpMenu().map(|m| m.title().to_string()).as_deref(), Some("Help"), "AppKit knows the Help menu");
 
+    // A synchronous Open/Save panel may start before egui can observe its key window.
+    // The standard responder menu must already be installed, and stay installed across
+    // nested/worker-held guards and menu sync. Restoring preserves AppKit's registrations.
+    let first = mac::system_panel(&frames.ctx, &options).expect("native panel menu");
+    let panel = main_menu(&nsapp);
+    let panel_edit = submenu(&panel, "Edit");
+    let paste = panel_edit.itemAtIndex(index(&panel_edit, "Paste")).expect("standard Paste");
+    assert_eq!(paste.keyEquivalent().to_string(), "v");
+    assert_eq!(paste.keyEquivalentModifierMask(), NSEventModifierFlags::Command);
+    assert_eq!(panel.numberOfItems(), 2, "no document commands in a modal panel");
+    let second = mac::system_panel(&frames.ctx, &options).expect("nested guard");
+    drop(first);
+    menu.sync_with(&0_u64, || layout(1));
+    assert_eq!(Retained::as_ptr(&panel), Retained::as_ptr(&main_menu(&nsapp)));
+    std::thread::spawn(move || drop(second)).join().expect("panel worker");
+    menu.poll(&frames.ctx);
+    assert_eq!(Retained::as_ptr(&main), Retained::as_ptr(&main_menu(&nsapp)));
+    assert_eq!(nsapp.windowsMenu().map(|m| m.title().to_string()).as_deref(), Some("Window"));
+    assert_eq!(nsapp.helpMenu().map(|m| m.title().to_string()).as_deref(), Some("Help"));
+
     // A gate change greys File › New in place: same NSMenu, no rebuild.
     let new_enabled = |bar: &NSMenu| {
         let file = submenu(bar, "File");
