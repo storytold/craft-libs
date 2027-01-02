@@ -967,6 +967,31 @@ fn prolog_keeps_builtin_cmyk_with_where() {
 }
 
 #[test]
+fn letters_that_cannot_be_drawn_are_warned_about_once_per_font() {
+    let (_, conv) = run("/C 3 dict dup begin /CIDFontName /Odd def /CIDFontType 1 def /FontMatrix [0.001 0 0 0.001 0 0] def end def \
+         /T0 << /FontType 0 /FMapType 9 /FontMatrix [1 0 0 1 0 0] /Encoding [0] /CMap /Identity-H /CMap findresource \
+         /FDepVector [C] >> definefont 20 scalefont setfont \
+         10 20 moveto <00010002> show 10 40 moveto <0003> show 0 0 5 5 rectfill");
+    assert_eq!(conv.warnings, ["font Odd: letters not drawn"]);
+
+    let setup = "0 0 5 5 rectfill /Missing findfont 10 scalefont setfont 10 20 moveto";
+    let (_, conv) = run(&format!("{setup} /A glyphshow (A) show"));
+    assert_eq!(conv.warnings, ["font Missing: letters not drawn"]);
+    // Nothing visible is lost with a space, a measured string or the null device.
+    let (_, conv) = run(&format!("{setup} ( ) show /space glyphshow (A) stringwidth pop pop gsave nulldevice (A) show grestore"));
+    assert!(conv.warnings.is_empty(), "{:?}", conv.warnings);
+}
+
+#[test]
+fn a_rewritten_font_name_does_not_grow_the_warnings() {
+    // One long string as the name, changed before each glyph: every warning differs.
+    let (_, conv) = run("0 0 5 5 rectfill /S 60000 string def /Missing findfont dup /FontName S put 10 scalefont setfont \
+         10 20 moveto 0 1 149 { S 0 3 -1 roll put /A glyphshow } for");
+    assert_eq!(conv.warnings.len(), 100);
+    assert!(conv.warnings.iter().all(|w| w.ends_with(": letters not drawn") && w.len() < 1000));
+}
+
+#[test]
 fn readline_partial_line_and_eof() {
     let (c, conv) = run("/s 16 string def currentfile 0 (END) /SubFileDecode filter s readline\n\
          okEND { (ok) eq { 0 0 10 10 rectfill } if } { pop } ifelse");
