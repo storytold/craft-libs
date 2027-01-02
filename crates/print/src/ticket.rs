@@ -255,6 +255,14 @@ fn gray_option_in(root: roxmltree::Node<'_, '_>) -> bool {
         .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
 }
 
+/// Whether the ticket's PageOutputColor option names colour output (`psk:Color`).
+fn colour_option_in(root: roxmltree::Node<'_, '_>) -> bool {
+    root.children()
+        .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageOutputColor"))
+        .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
+        .is_some_and(|n| named(n, "Color"))
+}
+
 /// Read the driver's standard output mode without inferring it from rendered page colors.
 pub(crate) fn ticket_is_grey(xml: &str) -> Result<bool, Error> {
     Ok(gray_option_in(crate::xml::parse(xml).map_err(spool_error)?.root_element()))
@@ -317,12 +325,16 @@ pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewr
 }
 
 /// The note for a job whose colour pages this build does not convert: a grayscale job, without
-/// grey pages, whose driver ticket is not grey. Needs no chosen driver settings, so a job that
-/// has none gets the note too. `None` when the build converts the pages (`rewrites`), and when
-/// the printer is monochrome-only (`offered.color == Some(false)`): its pages cannot be in colour.
+/// grey pages, whose driver ticket positively names colour output. Needs no chosen driver
+/// settings, so a job that has none gets the note too. `None` when the build converts the pages
+/// (`rewrites`), when the printer is monochrome-only (`offered.color == Some(false)`: its pages
+/// cannot be in colour), and when the final ticket names no colour: the receipt only claims the
+/// colour the driver's own output shows, never one it could only have assumed (an unknown offer,
+/// or a ticket without a colour option).
 pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool, offered: Offered) -> Result<Option<GreyNote>, Error> {
     let monochrome_only = offered.color == Some(false);
-    Ok((!rewrites && !monochrome_only && job.grayscale && !job.grey_pages && !ticket_is_grey(validated)?).then_some(GreyNote::ColorPages))
+    let names_colour = colour_option_in(crate::xml::parse(validated).map_err(spool_error)?.root_element());
+    Ok((!rewrites && !monochrome_only && job.grayscale && !job.grey_pages && names_colour).then_some(GreyNote::ColorPages))
 }
 
 /// The receipt's note for the colour that actually prints, read from the driver's final ticket or

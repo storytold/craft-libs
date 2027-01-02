@@ -919,7 +919,11 @@ fn without_the_rewrites_a_colour_job_is_noted_not_refused() {
     assert_eq!(unconverted_colour(&color, &gray, false, monochrome_only).unwrap(), None, "a monochrome-only printer");
     let no_colour_option = without(&color, "PageOutputColor");
     assert_eq!(unconverted_colour(&no_colour_option, &gray, false, monochrome_only).unwrap(), None, "and a ticket with no colour");
-    assert_eq!(unconverted_colour(&no_colour_option, &gray, false, Offered::default()).unwrap(), Some(GreyNote::ColorPages));
+    // With the offers unknown and no colour named by the final ticket, nothing is claimed: the receipt
+    // says colour only when the driver's output names it (a ticket without the option may be monochrome).
+    assert_eq!(unconverted_colour(&no_colour_option, &gray, false, Offered::default()).unwrap(), None, "no colour named");
+    // A monochrome ticket on a driver whose offers could not be read is not reported as colour either.
+    assert_eq!(unconverted_colour(&ticket_xml(&gray, false), &gray, false, Offered::default()).unwrap(), None, "monochrome output, offers unknown");
     // The same ticket on a monochrome-only driver that offers grey prints grey: without the rewrites it
     // is neither noted nor refused, with them the driver's dropped grey is refused as before.
     let mono_caps = capabilities_xml(true, &["psk:Monochrome"], COLLATE);
