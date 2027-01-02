@@ -167,6 +167,10 @@ fn escape_mods_says_whether_shift_or_alt_was_held() {
     let mut show = |ui: &mut egui::Ui| {
         control(ui, "a");
         seen.set(escape_mods(ui.ctx()).map(|mods| (mods.shift, mods.alt)));
+        // The component takes its Escape: one it left would be the window's in the next pass, with its modifiers.
+        let mut intents = intents_of(ui.ctx(), Some(id("a")), false);
+        intents.take(Intent::Cancel);
+        settle(ui.ctx(), Some(id("a")), &intents);
     };
     frames.idle(2, &mut show);
     focus(&mut frames, "a", &mut show);

@@ -599,6 +599,10 @@ fn offer_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents
             }
         }
     }
+    // The app has had the focused stop's Escape once a reader here was offered it, whether or not it took it.
+    if lent.iter().any(|(intent, _)| *intent == Intent::Cancel) && !crate::runtime::measure::active(ctx) {
+        current(ctx, |stage| stage.cancel_offered = true);
+    }
     let taken = take(&mut window);
     for (intent, at) in lent.into_iter().rev() {
         let (_, lent_taken) = window.items.remove(at);
@@ -785,6 +789,12 @@ pub(crate) fn hand_on_cancel(ctx: &Context) {
 /// text field, the app's own widget and a canvas keep their own Escape rules. As for the hand-on, a popup or a modal
 /// open in the running window keeps the Escapes it leaves: its focus stays where it is (an alert that ignores Escape
 /// keeps its button focused), and the pass whose Escape closes a menu leaves the focus the menu gives back.
+///
+/// The control had no use for that Escape, so the press is the window's. An app that read the window's intents in
+/// this pass was offered it there (`with_window_intents` lends a focused control's unused Escape), taken or not. One
+/// that did not, because it leaves its own keys alone while a control has the keyboard, gets it as the window's
+/// `Cancel` in the next pass, which is requested, as an Escape with nothing focused is: it closes its window or ends its
+/// command with the one press. The app is offered each press once.
 pub(crate) fn release_on_escape(ctx: &Context) {
     if crate::runtime::measure::active(ctx) || crate::runtime::overlay::popup_or_modal_open(ctx) {
         return;
@@ -796,8 +806,28 @@ pub(crate) fn release_on_escape(ctx: &Context) {
     let control = !rec.stop.text && !rec.stop.host && rec.stop.keys.owner != OwnerClass::Text && !focus::is_canvas_member(ctx, &rec);
     let facts = EscapeFacts::new().in_row_child(focus::in_row_child(ctx)).control_focused(control);
     if escape_step(facts, CancelRule::Ignore) == EscapeStep::ReleaseFocus {
-        current(ctx, |stage| take_from(stage, Some(rec.stop.id), &Intent::Cancel));
+        // Each press keeps its own modifiers. The window's document canvas keeps its Escape rule: it only lets go.
+        let hands_on = !rec.stop.keys.chrome_key;
+        let mut handed = Vec::new();
+        current(ctx, |stage| {
+            if let Some(routed) = stage.routed.get_mut(&Some(rec.stop.id)) {
+                routed.items.retain(|item| {
+                    let cancel = item.intent.same_kind(&Intent::Cancel);
+                    if cancel {
+                        handed.push(item.source.as_ref().map_or(Mods::NONE, |source| source.mods));
+                    }
+                    !cancel
+                });
+            }
+            if stage.cancel_offered || !hands_on {
+                handed.clear();
+            }
+            stage.handed_cancels.extend(handed.iter().copied());
+        });
         focus::surrender_stop(ctx, rec.stop.key());
+        if !handed.is_empty() {
+            crate::runtime::egui::repaint::request(ctx);
+        }
     }
 }
 
