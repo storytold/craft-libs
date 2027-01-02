@@ -138,11 +138,17 @@ impl Bins {
         // The last run starting at or before `fc`. It stays the answer for every FC from its own
         // start up to the smallest start after it (also in a page whose starts do not ascend).
         let j = (0..crun).rev().find(|&j| rgfc(j).is_some_and(|f| f <= fc));
+        // `rgfc[crun]` is where the last run ends: text from there on (stored after what the page
+        // formats) is a run after the last one, with no formatting of its own.
+        let j = rgfc(crun).filter(|&end| end <= fc && page_lo <= page_hi).map(|_| crun).or(j);
         let first_after = j.map_or(0, |j| j + 1);
-        let hi = (first_after..crun).filter_map(rgfc).min().map_or(page_hi, |m| m.min(page_hi));
+        let hi = (first_after..=crun).filter_map(rgfc).min().map_or(page_hi, |m| m.min(page_hi));
         let lo = j.and_then(rgfc).map_or(page_lo, |f| f.max(page_lo));
         let run = |grpprl: &'w [u8]| ChpxRun { grpprl, lo, hi };
         let Some(j) = j else { return run(&[]) };
+        if j == crun {
+            return run(&[]);
+        }
         let Some(&off) = page.get(rgb_at + j) else { return run(&[]) };
         if off == 0 {
             return run(&[]);
