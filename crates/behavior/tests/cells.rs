@@ -306,7 +306,7 @@ fn tab_to_an_adjacent_cell_does_not_scan_the_hidden_prefix() {
 #[test]
 fn a_walk_passes_hidden_lines_as_a_whole() {
     const LINES: u32 = 2000;
-    let rows = Positions::new(LINES as usize);
+    let rows = Positions::new(LINES);
     let shown = c(LINES / 2, LINES / 2);
     let all = r((0, 0), (LINES - 1, LINES - 1));
     for (along, hides_rows, hides_columns) in

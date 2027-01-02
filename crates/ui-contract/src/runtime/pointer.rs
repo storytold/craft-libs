@@ -208,6 +208,8 @@ pub(crate) struct Memory {
     target_presses: SmallVec<[TargetPress; 4]>,
     /// Where the secondary press that is down went down, until the pointer moves past slop.
     secondary_origin: Option<Pos2>,
+    /// The pass in which Escape ended a secondary press that nothing captured ([`end_secondary_press`]).
+    secondary_ended: Option<u64>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
     /// The modifiers of each button's latest release, kept for a press that reports its release in a later pass.
@@ -895,11 +897,29 @@ pub fn secondary_lost(ctx: &Context) -> bool {
 pub fn secondary_click_on(ctx: &Context, root: Id, part: PartRef) -> Option<(Pos2, Pos2)> {
     // The tracked read that the release steps: a memoized view runs again on it.
     crate::runtime::replay::note_input(ctx, Input::Press);
-    if cancel_of_pass(ctx).is_some() {
+    let viewport = pass::current_viewport(ctx);
+    let ended = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.secondary_ended) == Some(pass::pass_nr(ctx, viewport));
+    if ended || cancel_of_pass(ctx).is_some() {
         return None;
     }
     let (origin, up) = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.secondary_click))?;
-    hover_at(ctx, root, up).filter(|hit| hit.owner == root && hit.part == Some(part)).map(|_| (origin, up))
+    hovers_part(ctx, root, part, up).then_some((origin, up))
+}
+
+/// Where the secondary press that goes down on `part` of `root` in this pass does so, in the viewport's coordinates, also
+/// while another button is down there: the origin that [`secondary_click_on`] reports with its release. `None` where
+/// something else lies on top of the part.
+#[doc(hidden)]
+pub fn secondary_press_on(ctx: &Context, root: Id, part: PartRef) -> Option<Pos2> {
+    // The tracked read that the press steps: a memoized view runs again on it.
+    crate::runtime::replay::note_input(ctx, Input::Press);
+    let press = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.press))?;
+    (press.button == PointerButton::Secondary && hovers_part(ctx, root, part, press.origin)).then_some(press.origin)
+}
+
+/// Whether `part` of `root` hovers at `at`, a screen point, with nothing else on top of it there ([`hover_at`]).
+fn hovers_part(ctx: &Context, root: Id, part: PartRef, at: Pos2) -> bool {
+    hover_at(ctx, root, at).is_some_and(|hit| hit.owner == root && hit.part == Some(part))
 }
 
 /// Where `start` went down in the running viewport's coordinates. A member of a transformed body reads its press in the
@@ -1124,6 +1144,19 @@ pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: Press
         // The release that is still to come is no click on what it comes up on.
         memory.secondary_origin = None;
     });
+}
+
+/// Ends the secondary press that is down, which nothing captured: its release, also one that comes in this pass, is no
+/// click on what it comes up on ([`secondary_click_on`]). A press that goes down in this pass stays, as a press is the
+/// last input of its pass.
+pub(crate) fn end_secondary_press(ctx: &Context) {
+    let press = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.press));
+    if press.is_some_and(|press| press.button == PointerButton::Secondary) {
+        return;
+    }
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.secondary_origin, memory.secondary_ended) = (None, Some(pass_nr)));
 }
 
 /// Whether the arena of `root` resolves the presses and hover of the next pass without its members' shapes. A canvas

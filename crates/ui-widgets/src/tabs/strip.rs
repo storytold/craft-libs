@@ -356,6 +356,17 @@ impl<K> Default for PeekHeld<K> {
     }
 }
 
+/// The tab that peeked out where the latest secondary press went down on its part, also while the primary button was down,
+/// and where that press went down in the viewport.
+#[derive(Clone)]
+struct PeekSecondary<K>(Option<(K, Pos2)>);
+
+impl<K> Default for PeekSecondary<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
 /// What the fit reads besides the tabs' widths: the shown tab, the kind's rule, the tabs kept ahead of the others and
 /// the end items.
 #[derive(Clone, Debug)]
@@ -1319,6 +1330,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             crate::contract::count_item_press(&cx.core.ctx, cx.core.id, key, start);
         }
         self.ask_peek_menu(cx);
+        // After the request: a pass can hold the release of one secondary press and the next press.
+        if phase.is_some()
+            && let Some(origin) = crate::runtime::pointer::secondary_press_on(&cx.core.ctx, cx.core.id, PEEK.into())
+        {
+            cx.keep::<PeekSecondary<K>>().0 = peeked.clone().map(|key| (key, origin));
+        }
         let source = cx.part_activated(PEEK);
         let held = &mut cx.keep::<PeekHeld<K>>().0;
         if let Some(source) = source {
@@ -1339,26 +1356,33 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     /// click on that tab only where the press went down on the same one. A tab that is disabled by then asks for none.
     fn ask_peek_menu(&mut self, cx: &mut Cx<'_, Self>) {
         let clicked = cx.part_if_declared(PEEK).is_some_and(|part| part.press.phase.is_click());
-        // The last value: whether a secondary press that went down on the part itself ends there as a click.
-        let asked = cx.part_context_menu(PEEK).map(|(at, by_pointer)| (at, by_pointer, by_pointer && clicked));
-        let asked = asked.or_else(|| self.released_onto_peek(cx).map(|(at, own)| (at, true, own)));
-        let Some((at, by_pointer, clicked)) = asked else { return };
+        // The last value: the tab a secondary press went down on, where the press ends as a click.
+        let asked = if let Some((at, by_pointer)) = cx.part_context_menu(PEEK) {
+            let pressed = cx.keep::<PeekHeld<K>>().0.clone().filter(|_| by_pointer && clicked);
+            Some((at, by_pointer, pressed))
+        } else {
+            self.released_onto_peek(cx).map(|(origin, at)| {
+                let pressed = cx.keep::<PeekSecondary<K>>().0.clone().filter(|(_, from)| *from == origin);
+                (at, true, pressed.map(|(key, _)| key))
+            })
+        };
+        let Some((at, by_pointer, pressed)) = asked else { return };
         // A release past the part is on a tab of the row, which asks for its own menu, or on the overflow button.
         let under = self.peek_rect(cx).filter(|(key, rect)| self.leads(key) && (!by_pointer || rect.contains(at)));
         let Some((key, rect)) = under else { return };
-        let same = cx.keep::<PeekHeld<K>>().0.as_ref() == Some(&key);
+        let same = pressed.as_ref() == Some(&key);
         let to_screen = cx.response.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default();
         let mut request = ContextMenuRequest::new(key, to_screen * rect.left_bottom());
         request.pointer = by_pointer.then(|| to_screen * at);
-        request.click = clicked && same && !crate::runtime::pointer::secondary_lost(&cx.core.ctx);
+        request.click = same && !crate::runtime::pointer::secondary_lost(&cx.core.ctx);
         self.peek_menu = Some(request);
     }
 
-    /// Where a secondary press that no part of the tab that peeks out reports comes up on that tab in this pass, and
-    /// whether it went down on the part in sight: it went down elsewhere on the strip, within slop, or while the primary
-    /// button was down on the tab. Any other press on the tab reports its own release, and a strip that is disabled by
-    /// the release takes none.
-    fn released_onto_peek(&self, cx: &Cx<'_, Self>) -> Option<(Pos2, bool)> {
+    /// Where a secondary press that no part of the tab that peeks out reports went down, in the viewport's coordinates,
+    /// and where it comes up on that tab in this pass: it went down elsewhere on the strip, within slop, or while the
+    /// primary button was down on the tab. Any other press on the tab reports its own release, and a strip that is
+    /// disabled by the release takes none.
+    fn released_onto_peek(&self, cx: &Cx<'_, Self>) -> Option<(Pos2, Pos2)> {
         if !cx.core.resolved.enabled {
             return None;
         }
@@ -1368,9 +1392,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         }
         let (origin, up) = crate::runtime::pointer::secondary_click_on(&cx.core.ctx, cx.core.id, PEEK.into())?;
         let to_layer = cx.response.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default().inverse();
-        let origin = to_layer * origin;
-        let own = self.peek_rect(cx).is_some_and(|(_, rect)| rect.contains(origin));
-        cx.response.interact_rect.contains(origin).then(|| (to_layer * up, own))
+        cx.response.interact_rect.contains(to_layer * origin).then(|| (origin, to_layer * up))
     }
 
     /// The leave motion of a ribbon strip with `roles`: every contextual tab the source lists drives its own keyed

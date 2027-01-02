@@ -3631,6 +3631,16 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true)]);
     fixture.key(Key::Escape, Modifiers::NONE).frame(vec![secondary(at, false)]).settle();
     assert_eq!(menus.take(), [], "Escape ends the press, so its release asks for no menu");
+    // Nothing takes a secondary press on the overflow button beside the tab: Escape ends that press, too.
+    let edge = end - egui::vec2(1.5, 0.0);
+    for (escape, asked) in [(false, vec![(hidden, false, Some(edge))]), (true, vec![])] {
+        fixture.advance(1.0).frame(vec![moved(past)]).frame(vec![secondary(past, true)]);
+        if escape {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.frame(vec![secondary(edge, false)]).settle();
+        assert_eq!(menus.take(), asked, "a press on the overflow button, ended by Escape: {escape}");
+    }
     fixture.advance(1.0).frame(vec![moved(at)]);
 
     fixture.frame(vec![secondary(at, true)]);
@@ -3648,6 +3658,18 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
         fixture.frame(vec![moved(from), secondary(from, true)]);
         fixture.frame(vec![moved(inside), release(inside), secondary(inside, false)]).settle();
         assert_eq!(menus.take(), [(hidden, click, Some(inside))], "the secondary press went down on the tab: {click}");
+    }
+
+    // The tab under the secondary press counts, not the one that peeked out where the primary button went down.
+    for (at_release, under, click) in [(None, hidden, false), (Some(hidden), hidden + 1, true)] {
+        swapped.set(None);
+        fixture.advance(1.0).settle();
+        fixture.frame(vec![moved(inside)]).frame(vec![press(inside)]);
+        swapped.set(Some(hidden));
+        fixture.frame(vec![]).frame(vec![secondary(inside, true)]);
+        swapped.set(at_release);
+        fixture.frame(vec![]).frame(vec![release(inside), secondary(inside, false)]).settle();
+        assert_eq!(menus.take(), [(under, click, Some(inside))], "the tab under the release is the one under the secondary press: {click}");
     }
 }
 
