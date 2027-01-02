@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the CRW, Opus and PhotoCraft corpus downloads when a host fails, without network access."""
+"""Exercise the CRW, Opus and PhotoCraft corpus downloads when a host fails, without network access, the files that main
+stored, and the choice of the pull requests that need the CRW samples."""
 
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import importlib.util
@@ -19,12 +21,20 @@ import unittest
 from unittest.mock import MagicMock, patch
 import urllib.error
 import urllib.parse
+import zipfile
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("fetch_crw_samples", SCRIPTS / "fetch-crw-samples.py")
-crw = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(crw)
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+crw, stored, package = load("fetch-crw-samples"), load("fetch-stored-files"), load("package-changed")
 URL = "https://example.invalid/sample.crw"
 MIRROR = "https://mirror.invalid/sample.crw"
 RAW = hashlib.sha256(b"raw").hexdigest()
@@ -200,11 +210,28 @@ class CrwTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "kept.crw").write_bytes(b"raw")
             (Path(folder) / "changed.crw").write_bytes(b"other")
-            with patch.object(crw.json, "loads", return_value=samples), patch.object(sys, "argv", ["fetch", folder]):
-                crw.main()
-            self.assertEqual({path.name: path.read_bytes() for path in Path(folder).iterdir()},
-                             {"kept.crw": b"raw", "changed.crw": b"raw"})
+            # The second run finds both files.
+            for downloaded in (1, 0):
+                with tempfile.TemporaryDirectory() as outputs:
+                    output = Path(outputs) / "output"
+                    with (patch.object(crw.json, "loads", return_value=samples), patch.object(sys, "argv", ["fetch", folder]),
+                          patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)})):
+                        crw.main()
+                    self.assertEqual(output.read_text(encoding="utf-8"), f"downloaded={downloaded}\n")
+                self.assertEqual({path.name: path.read_bytes() for path in Path(folder).iterdir()},
+                                 {"kept.crw": b"raw", "changed.crw": b"raw"})
         self.assertEqual(self.asked(), [URL, MIRROR])
+
+    def test_files_that_the_manifest_does_not_name_are_removed_on_request(self):
+        samples = [{"name": "kept.crw", "source": URL, "archive": MIRROR, "sha256": RAW, "license": "CC0-1.0"}]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "kept.crw").write_bytes(b"raw")
+            (Path(folder) / "former.crw").write_bytes(b"raw")
+            for options, names in (([], {"kept.crw", "former.crw"}), (["--prune"], {"kept.crw"})):
+                with (self.subTest(options=options), patch.object(crw.json, "loads", return_value=samples),
+                      patch.object(sys, "argv", ["fetch", *options, folder])):
+                    crw.main()
+                    self.assertEqual({path.name for path in Path(folder).iterdir()}, names)
 
     def test_every_sample_has_two_hosts(self):
         samples = json.loads((SCRIPTS.parent / "crates/crw/tests/samples.json").read_text(encoding="utf-8"))
@@ -326,6 +353,349 @@ class CorpusTests(ScriptTests):
         result, sleeps = self.fetch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sleeps, [])
+
+
+class StoredTests(unittest.TestCase):
+    NOW = datetime(2026, 5, 31, tzinfo=timezone.utc)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.destination = self.folder / "deep/files"
+        for target, name, new in ((sys, "stdout", io.StringIO()), (stored.time, "sleep", MagicMock()),
+                                  (stored.subprocess, "run", MagicMock(side_effect=self.gh))):
+            patcher = patch.object(target, name, new)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.artifacts, self.archives, self.failures, self.asked = [], {}, 0, []
+
+    def gh(self, command, stdout, **_):
+        """Stand in for `gh api PATH`: a failed request leaves a part of an answer."""
+        self.assertEqual(command[:2], ["gh", "api"])
+        self.asked.append(command[2])
+        if self.failures > 0:
+            self.failures -= 1
+            # Longer than a whole answer, so bytes that stay in the file break the next one.
+            stdout.write(b"part of an answer" * 1000)
+            raise subprocess.CalledProcessError(1, command)
+        listed = command[2] == "repos/o/r/actions/artifacts?per_page=100&name=samples"
+        stdout.write(json.dumps({"artifacts": self.artifacts}).encode() if listed
+                     else self.archives[command[2].removeprefix("repos/o/r/actions/artifacts/")])
+
+    def store(self, number, files, age=timedelta(days=1), branch="main", repository=1, expired=False, size=100):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        self.archives[f"{number}/zip"] = packed.getvalue()
+        self.artifacts.append({
+            "id": number, "size_in_bytes": size, "expired": expired,
+            "created_at": (self.NOW - age).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "workflow_run": {"repository_id": 1, "head_repository_id": repository, "head_branch": branch},
+        })
+
+    def fetch(self):
+        return stored.fetch("o/r", "samples", self.destination, self.NOW)
+
+    def files(self):
+        return {path.name: path.read_bytes() for path in self.destination.iterdir()} if self.destination.exists() else None
+
+    def test_the_newest_files_of_main_are_unpacked(self):
+        self.store(1, {"a": b"old"}, age=timedelta(days=9))
+        self.store(2, {"a": b"new", "b": b""}, age=timedelta(days=3))
+        self.store(3, {"a": b"branch"}, branch="other")
+        self.store(4, {"a": b"fork"}, repository=2)
+        self.store(5, {"a": b"expired"}, expired=True)
+        self.assertEqual(self.fetch(), "fresh")
+        self.assertEqual(self.files(), {"a": b"new", "b": b""})
+        self.assertEqual([path.name for path in self.destination.parent.iterdir()], ["files"])
+
+    def test_files_over_30_days_old_are_used_and_reported(self):
+        for age, state in ((timedelta(days=30), "fresh"), (timedelta(days=30, seconds=1), "old")):
+            with self.subTest(age=age):
+                self.artifacts.clear()
+                self.store(1, {"a": b"raw"}, age=age)
+                self.assertEqual(self.fetch(), state)
+                self.assertEqual(self.files(), {"a": b"raw"})
+                shutil.rmtree(self.destination)
+
+    def test_a_failed_request_is_repeated_without_its_partial_answer(self):
+        self.store(1, {"a": b"raw"})
+        self.failures = 2
+        self.assertEqual(self.fetch(), "fresh")
+        self.assertEqual(self.files(), {"a": b"raw"})
+        self.assertEqual(len(self.asked), 4)
+
+    def run_main(self):
+        output = self.folder / "output"
+        output.unlink(missing_ok=True)
+        with (patch.object(sys, "argv", ["fetch", "samples", str(self.destination)]),
+              patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "o/r"})):
+            stored.main()
+        return output.read_text(encoding="utf-8")
+
+    def test_without_usable_files_the_job_goes_on_and_nothing_is_left(self):
+        def outage():
+            self.failures = 3
+
+        def damaged():
+            self.store(1, {"a": b"raw", "b": b"raw"})
+            # The second of the two files: the first one is unpacked before the damage is found.
+            first, second, rest = self.archives["1/zip"].split(b"raw", 2)
+            self.archives["1/zip"] = first + b"raw" + second + b"war" + rest
+
+        def undecompressible():
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("a", b"raw" * 100)
+                data = archive.getinfo("a").header_offset + 30 + len("a")
+            self.store(1, {})
+            # 0xff starts a block of a type that DEFLATE does not have.
+            self.archives["1/zip"] = packed.getvalue()[:data] + b"\xff" + packed.getvalue()[data + 1:]
+
+        cases = {
+            "nothing stored": lambda: None,
+            "only a pull request stored some": lambda: self.store(1, {"a": b"raw"}, branch="other"),
+            "GitHub does not answer": outage,
+            "the archive is damaged": damaged,
+            "a file cannot be decompressed": undecompressible,
+            "no archive": lambda: (self.store(1, {"a": b"raw"}), self.archives.update({"1/zip": b"<html>"})),
+            "too large": lambda: self.store(1, {"a": b"raw"}, size=stored.MAX_PACKED + 1),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name):
+                self.artifacts.clear()
+                self.failures = 0
+                prepare()
+                self.assertEqual(self.run_main(), "state=none\n")
+                self.assertIsNone(self.files())
+        with patch.object(stored, "MAX_UNPACKED", 2):
+            self.artifacts.clear()
+            self.store(1, {"a": b"raw"})
+            self.assertEqual(self.run_main(), "state=none\n")
+            self.assertIsNone(self.files())
+
+    def test_files_that_are_there_are_kept(self):
+        self.store(1, {"a": b"raw"})
+        self.destination.mkdir(parents=True)
+        # An empty folder is filled. `main` takes the age from the computer's clock, and NOW is a fixed day.
+        self.assertRegex(self.run_main(), r"\Astate=(fresh|old)\n\Z")
+        self.assertEqual(self.files(), {"a": b"raw"})
+        (self.destination / "a").write_bytes(b"mine")
+        self.assertEqual(self.run_main(), "state=none\n")
+        self.assertEqual(self.files(), {"a": b"mine"})
+
+
+class PackageManifestTests(unittest.TestCase):
+    def test_a_readable_namesake_cannot_hide_an_unreadable_decoder(self):
+        manifest = '[workspace]\nmembers = ["crates/crw"]\nexclude = ["fixtures/crw"]\n'
+        lock = 'version = 4\n[[package]]\nname = "craft-crw"\nversion = "0.1.0"\n'
+        decoder = "crates/crw/src/lib.rs"
+        manifests = {
+            "Cargo.toml": manifest,
+            "crates/crw/Cargo.toml": '[package]\nname = "craft-crw"\n[unterminated\n',
+            "fixtures/crw/Cargo.toml": '[package]\nname = "craft-crw"\nversion = "0.1.0"\n',
+        }
+
+        def git(_root, command, *arguments, **_options):
+            if command == "show":
+                return lock if arguments[0].endswith(":Cargo.lock") else manifest
+            if command == "grep":
+                commit = arguments[arguments.index("--") - 1]
+                return "".join(f"{commit}:{path}\0{line}\n"
+                               for path, text in manifests.items() for line in text.splitlines())
+            if command == "diff":
+                return f"{decoder}\0" if ":(literal)crates/crw" in arguments else ""
+            self.fail(f"unexpected git command {command}")
+
+        with patch.object(package, "git", side_effect=git):
+            self.assertIn(decoder, package.changes(SCRIPTS.parent, "craft-crw", "HEAD^1", []))
+
+
+class PackageTests(unittest.TestCase):
+    """package-changed.py on a small workspace: `app` needs `helper` (local) and `dep`, which needs `deep`. `other` needs
+    `far`."""
+
+    MANIFEST = """[workspace]
+members = ["crates/app", "crates/other"]
+[workspace.dependencies]
+dep = "1"
+renamed = { package = "deep", version = "1" }
+far = "1"
+[profile.release]
+opt-level = 3
+"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.git("init", "--quiet")
+        self.base = {
+            "Cargo.toml": self.MANIFEST,
+            "Cargo.lock": self.lock(),
+            **{f"{path}/Cargo.toml": f'[package]\nname = "{name}"\n'
+               for name, path in (("app", "crates/app"), ("other", "crates/other"), ("helper", "vendor/help"))},
+            "crates/app/src/lib.rs": "", "crates/other/src/lib.rs": "", "vendor/help/lib.rs": "", "scripts/get.py": "",
+        }
+        self.commit(self.base)
+
+    def git(self, *arguments):
+        names = {f"GIT_{who}_{what}": "a@example.invalid" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", *arguments], cwd=self.root,
+                       env={**environment, **names}, check=True, capture_output=True)
+
+    def commit(self, files):
+        """A commit of exactly these files."""
+        for path in self.root.iterdir():
+            if path.name != ".git":
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
+        for path, text in files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text, encoding="utf-8", newline="\n")
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--allow-empty", "--message", "files")
+
+    @staticmethod
+    def lock(deep="1.0.0", far="1.0.0", second_deep=False):
+        """Cargo.lock. With a second version of `deep`, which `other` needs, each dependency on it names the version."""
+        version = f" {deep}" if second_deep else ""
+        packages = [
+            ("app", "0.1.0", ["dep", "helper"]), ("helper", "0.1.0", []), ("dep", "1.0.0", [f"deep{version}"]),
+            ("deep", deep, []), ("other", "0.1.0", ["far", *(["deep 9.0.0"] if second_deep else [])]), ("far", far, []),
+            *([("deep", "9.0.0", [])] if second_deep else []),
+        ]
+        text = "version = 4\n"
+        for name, number, needs in packages:
+            text += f'[[package]]\nname = "{name}"\nversion = "{number}"\n'
+            if name not in ("app", "helper", "other"):
+                text += f'source = "registry"\nchecksum = "{name}{number}"\n'
+            text += f"dependencies = {json.dumps(needs)}\n"
+        return text
+
+    def changes(self, files, package_name="app", base="HEAD^1"):
+        self.commit({**self.base, **files})
+        found = package.changes(self.root, package_name, base, ["scripts/get.py"])
+        self.commit(self.base)
+        return found
+
+    def test_a_change_that_cannot_reach_the_package_is_none(self):
+        cases = {
+            "nothing": {},
+            "another package of Cargo.lock": {"Cargo.lock": self.lock(far="2.0.0")},
+            "a second version for another package": {"Cargo.lock": self.lock(second_deep=True)},
+            "a new member": {"Cargo.toml": self.MANIFEST.replace('"crates/other"', '"crates/other", "crates/new"')},
+            "another package is excluded": {"Cargo.toml": self.MANIFEST.replace("members", 'exclude = ["crates/other"]\nmembers')},
+            "a dependency line of another package": {"Cargo.toml": self.MANIFEST.replace('far = "1"', 'far = "2"')},
+            "a file of another package": {"crates/other/src/lib.rs": "// new"},
+            "a folder whose name starts the same": {"crates/app-more/lib.rs": "// new"},
+        }
+        for name, files in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.changes(files), [])
+
+    def test_a_change_that_can_reach_the_package_is_named(self):
+        setting = ["Cargo.toml: a setting that reaches the package"]
+        cases = {
+            "its own file": ({"crates/app/src/lib.rs": "// new"}, ["crates/app/src/lib.rs"]),
+            "a file of a local dependency": ({"vendor/help/lib.rs": "// new"}, ["vendor/help/lib.rs"]),
+            # `dep` is named too, since it now needs another `deep`.
+            "a dependency of a dependency": ({"Cargo.lock": self.lock(deep="1.0.1")},
+                                             ["Cargo.lock: deep 1.0.0", "Cargo.lock: deep 1.0.1", "Cargo.lock: dep 1.0.0"]),
+            "other bytes of the same version": ({"Cargo.lock": self.lock().replace("dep1.0.0", "dep-again")},
+                                                ["Cargo.lock: dep 1.0.0"]),
+            "a dependency line": ({"Cargo.toml": self.MANIFEST.replace('dep = "1"', 'dep = { version = "1", features = ["x"] }')},
+                                  setting),
+            "a renamed dependency line": ({"Cargo.toml": self.MANIFEST.replace('"deep", version = "1"', '"deep", version = "1.0"')},
+                                          setting),
+            "a profile": ({"Cargo.toml": self.MANIFEST.replace("opt-level = 3", "opt-level = 1")}, setting),
+            "it is excluded": ({"Cargo.toml": self.MANIFEST.replace("members", 'exclude = ["./crates/app/"]\nmembers')}, setting),
+            "a folder above a local dependency is excluded": (
+                {"Cargo.toml": self.MANIFEST.replace("members", 'exclude = ["vendor"]\nmembers')}, setting),
+            "it is no member": ({"Cargo.toml": self.MANIFEST.replace('"crates/app", ', "")}, setting),
+            "a path of the command": ({"scripts/get.py": "# new"}, ["scripts/get.py"]),
+            "the settings of cargo": ({".cargo/config.toml": "# new"}, [".cargo/config.toml"]),
+        }
+        for name, (files, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.changes(files), expected)
+
+    def test_a_package_is_found_by_its_parsed_name(self):
+        new = {"crates/app/src/lib.rs": "// new"}
+        for manifest in ('[package]\n"name" = "app"\n', 'package.name = "app"', "[package]\r\nname = '''app'''\r\n"):
+            with self.subTest(manifest=manifest):
+                # The second manifest is a template that is not TOML.
+                self.base |= {"crates/app/Cargo.toml": manifest, "crates/a-template/Cargo.toml": "{{ name }}\n"}
+                self.commit(self.base)
+                self.assertEqual(self.changes(new), list(new))
+
+    def test_a_manifest_that_cannot_be_read_counts_as_a_change(self):
+        self.base["vendor/help/Cargo.toml"] = '[package]\nname = "helper"\nmetadata = {\n  a = not TOML\n}\n'
+        self.commit(self.base)
+        self.assertEqual(self.changes({}), [f"{commit} has no readable Cargo.toml of helper" for commit in ("HEAD", "HEAD^1")])
+
+    def test_the_git_configuration_of_the_user_does_not_matter(self):
+        for key, value in (("grep.lineNumber", "true"), ("grep.column", "true"), ("color.ui", "always")):
+            self.git("config", key, value)
+        self.assertEqual(self.changes({}), [])
+        self.assertEqual(self.changes({"vendor/help/lib.rs": "// new"}), ["vendor/help/lib.rs"])
+
+    def test_a_removed_file_is_a_change(self):
+        self.commit({path: text for path, text in self.base.items() if path != "crates/app/src/lib.rs"})
+        self.assertEqual(package.changes(self.root, "app", "HEAD^1", []), ["crates/app/src/lib.rs"])
+
+    def test_a_base_that_cannot_be_read_counts_as_a_change(self):
+        found = self.changes({}, base="0" * 40)
+        self.assertEqual(len(found), 1)
+        self.assertIn("cannot be read", found[0])
+
+    def test_an_unknown_package_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no package nothing"):
+            self.changes({}, package_name="nothing")
+
+    def test_the_answer_is_written_for_the_workflow(self):
+        for reasons, changed in (([], "false"), (["Cargo.lock: dep 1.0.0"], "true")):
+            with self.subTest(changed=changed):
+                output, summary = self.root / "output", self.root / "summary"
+                output.unlink(missing_ok=True)
+                summary.unlink(missing_ok=True)
+                with (patch.object(package, "changes", return_value=reasons), patch.object(sys, "stdout", io.StringIO()),
+                      patch.object(sys, "argv", ["changed", "app", "HEAD^1"]),
+                      patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)})):
+                    package.main()
+                self.assertEqual(output.read_text(encoding="utf-8"), f"changed={changed}\n")
+                self.assertEqual("Cargo.lock: dep 1.0.0" in summary.read_text(encoding="utf-8"), bool(reasons))
+
+
+class CrwWorkflowTests(unittest.TestCase):
+    def test_the_crw_decoder_reaches_its_dependencies_and_not_every_package(self):
+        root = SCRIPTS.parent
+        found = package.closure(package.toml_at(root, "HEAD", "Cargo.lock"), "craft-crw")
+        names = {name for name, _, _ in found}
+        self.assertLessEqual({"craft-crw", "thiserror", "sha2", "digest"}, names)
+        self.assertNotIn("craft-heif", names)
+        folders = package.folders(root, "HEAD", {name for name, _, source in found if not source})
+        self.assertIn("crates/crw", folders)
+        self.assert_workflow_covers_dependencies(folders)
+
+    def test_workflow_filters_do_not_require_unreadable_manifests(self):
+        manifests = 'HEAD:crates/crw/Cargo.toml\0[package]\nHEAD:crates/crw/Cargo.toml\0name = "craft-crw"\n'
+        manifests += "HEAD:crates/a-template/Cargo.toml\0{{ name }}\n"
+        with patch.object(package, "git", return_value=manifests):
+            folders = package.folders(SCRIPTS.parent, "HEAD", {"craft-crw"})
+        self.assertIsNone(folders["crates/a-template"])
+        self.assert_workflow_covers_dependencies(folders)
+
+    def assert_workflow_covers_dependencies(self, folders):
+        workflow = (SCRIPTS.parent / ".github/workflows/crw.yml").read_text(encoding="utf-8")
+        filters = [json.loads(line) for line in re.findall(r"^    paths: (\[.*\])$", workflow, flags=re.M)]
+        self.assertEqual(len(filters), 2)
+        required = {f"{folder}/**" for folder, name in folders.items() if name is not None}
+        required |= {".cargo/**", "rust-toolchain*"}
+        for paths in filters:
+            self.assertLessEqual(required, set(paths))
 
 
 if __name__ == "__main__":

@@ -3,9 +3,9 @@ name: Shared audio
 on:
   push:
     branches: [main]
-    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
+    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", "scripts/fetch-stored-files.py",".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
   pull_request:
-    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
+    paths: ["crates/audio/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/skrifa/**", "scripts/fetch-opus-vectors.sh", "scripts/fetch-stored-files.py",".config/cargo-dev.toml", ".config/cargo-ci.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/audio.yml"]
   workflow_dispatch:
 
 permissions:
@@ -145,6 +145,10 @@ jobs:
     # Pinned for the ffmpeg its apt ships (8.0), so the files the oracle tests write do not change
     # with the runner image.
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      # Reads the Opus vectors that a run on main stored.
+      actions: read
     # As the Workspace gate builds its tests (`dev-strip`): no debug info or symbols. A panic still
     # names its file and line.
     env:
@@ -167,12 +171,18 @@ jobs:
         with:
           key: audio-${{ hashFiles('.config/cargo-dev.toml', '.config/cargo-ci.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Restore the Opus vectors
+      - name: Get the Opus vectors that main stored
+        id: stored
+        # The name has the start of the archive's SHA-256, which scripts/fetch-opus-vectors.sh checks.
+        run: python3 scripts/fetch-stored-files.py opus-testvectors-rfc8251-6b26a22f "$RUNNER_TEMP/media-fixtures/opus/vectors"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Restore the Opus vectors from the cache
         id: opus
+        if: steps.stored.outputs.state == 'none'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/media-fixtures/opus/vectors
-          # The archive's SHA-256 (scripts/fetch-opus-vectors.sh checks it).
           key: opus-testvectors-rfc8251-6b26a22f
       - name: Install FFmpeg
         uses: storytold/craft-common-actions/actions/install-apt-packages@main
@@ -181,20 +191,33 @@ jobs:
       # Both cargo commands pass the Workspace gate's profile files, so the second one builds nothing.
       # They build the codecs at opt-level 1: at 0 the Opus vectors alone take up to 6 minutes.
       - name: Build tests while fetching the Opus vectors
+        id: vectors
         run: |
           scripts/fetch-opus-vectors.sh "$RUNNER_TEMP/media-fixtures/opus/vectors" > "$RUNNER_TEMP/vectors.log" 2>&1 &
           fetch=$!
           cargo test -p craft-audio --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --no-run
           wait "$fetch" || { cat "$RUNNER_TEMP/vectors.log"; exit 1; }
           ffmpeg -hide_banner -version | sed -n 1p
-      # Only main saves them. Every branch and pull request can restore main's entry.
-      - name: Save the Opus vectors
-        if: github.ref == 'refs/heads/main' && steps.opus.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/media-fixtures/opus/vectors
-          key: ${{ steps.opus.outputs.cache-primary-key }}
       - run: cargo test -p craft-audio --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
         env:
           CRAFT_MEDIA_REQUIRE_ORACLES: "1"
           CRAFT_MEDIA_FIXTURES_DIR: ${{ runner.temp }}/media-fixtures
+      # Only main stores them, when there are none or they are over 30 days old. Every pull request can read them. This
+      # comes after the tests, so a failed upload does not keep them from running, and the other way round.
+      - name: Store the Opus vectors
+        if: github.ref == 'refs/heads/main' && !cancelled() && steps.vectors.outcome == 'success' && steps.stored.outputs.state != 'fresh'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opus-testvectors-rfc8251-6b26a22f
+          path: ${{ runner.temp }}/media-fixtures/opus/vectors
+          if-no-files-found: error
+          retention-days: 90
+          # A rerun of this job replaces them.
+          overwrite: true
+      # For the runs that do not get the stored ones.
+      - name: Save the Opus vectors in the cache
+        if: github.ref == 'refs/heads/main' && !cancelled() && steps.vectors.outcome == 'success' && steps.stored.outputs.state == 'none' && steps.opus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/media-fixtures/opus/vectors
+          key: ${{ steps.opus.outputs.cache-primary-key }}
