@@ -554,6 +554,12 @@ pub struct PaintChip<'a> {
     /// draw no mark.
     #[prop]
     popup_mark: PopupMark,
+    /// Whether what the host opens from the chip is open, as the host knows it: AccessKit reports it, and the arrow of the
+    /// [`popup_mark`](Self::popup_mark) points up while it is. Without it the arrow points down, also over the chip's own
+    /// popover. An app's own icon for the dropdown mark is drawn the same in both states. A
+    /// [`display_only`](Self::display_only) chip opens nothing and reports no state.
+    #[prop(into)]
+    expanded: Option<bool>,
     /// The mark the well shows while the paint is mixed: the dash (the default), or a question mark.
     #[prop]
     mixed_mark: MixedMark,
@@ -590,6 +596,7 @@ impl<'a> PaintChip<'a> {
             display_only: false,
             ring: false,
             popup_mark: PopupMark::None,
+            expanded: None,
             mixed_mark: MixedMark::default(),
             chip_size: PaintChipSize::Regular,
             pick_color: None,
@@ -960,12 +967,15 @@ impl Component for PaintChip<'_> {
         if self.opens() {
             access.has_popup(PopupKind::Dialog);
         }
+        if let Some(open) = self.expanded.filter(|_| !self.display_only) {
+            access.expanded(open);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (well, mark) = self.layout(cx.rect, cx.style, cx.flow.is_rtl());
         if self.shows_menu_mark() {
-            let arrow = ChipArrow { form: cx.env.get(), side: cx.style.arrow };
+            let arrow = ChipArrow { form: cx.env.get(), side: cx.style.arrow, up: self.expanded == Some(true) };
             let rect = Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow));
             ui.draw().icon(rect, &IconSpec::glyph(&arrow).color(cx.style.arrow_color));
         }
@@ -996,11 +1006,13 @@ impl Component for PaintChip<'_> {
     }
 }
 
-/// The dropdown arrow `side` across, in the colour it is given: `DisclosureGlyph` alone takes both from the tokens.
+/// The dropdown arrow `side` across, pointing down or `up`, in the colour it is given: `DisclosureGlyph` alone takes size
+/// and colour from the tokens.
 #[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
 struct ChipArrow {
     form: DropdownArrow,
     side: f32,
+    up: bool,
 }
 
 impl Glyph for ChipArrow {
@@ -1016,7 +1028,12 @@ impl Glyph for ChipArrow {
         if paint_own_mark(painter, tokens, square, marks::DROPDOWN, color, false) {
             return;
         }
-        let points = glyph.path(square, Direction::Ltr);
+        let mut points = glyph.path(square, Direction::Ltr);
+        if self.up {
+            for point in &mut points {
+                point.y = 2.0 * square.center().y - point.y;
+            }
+        }
         painter.add(match self.form {
             DropdownArrow::Chevron => Shape::line(points, Stroke::new(tokens.stroke.thin, color)),
             _ => Shape::convex_polygon(points, color, Stroke::NONE),

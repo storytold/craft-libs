@@ -212,11 +212,21 @@ pub trait LayerTree: PlainData {
         self.takes_smart_filters(&transfer.to)
     }
 
-    /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
-    /// colours). By default the row's own menu has it and a thumbnail's menu, which is the host's own, has none;
-    /// PhotoCraft keeps it on the thumbnails of layers whose thumbnail opens the layer menu (type, shape, fill).
+    /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu. By default the row's own
+    /// menu has it and a thumbnail's menu, which is the host's own, has none; PhotoCraft keeps it on the thumbnails of
+    /// layers whose thumbnail opens the layer menu (type, shape, fill). The eye's menu asks
+    /// [`label_colors_in_eye_menu`](Self::label_colors_in_eye_menu) instead.
     fn label_colors_in_menu(&self, target: &MenuTarget<Self::Id>) -> bool {
         target.part.is_none()
+    }
+
+    /// Whether layer `id` takes a label colour from the eye column's menu. The menu on the eye of a layer that takes none
+    /// lists only its visibility entries, and a colour picked for several selected layers goes only to those that take
+    /// one. The open menu asks again in every pass. By default every layer does; VectorCraft answers `true` for layers
+    /// only, not for the objects in them.
+    fn label_colors_in_eye_menu(&self, id: &Self::Id) -> bool {
+        let _ = id;
+        true
     }
 
     /// The title of the label colour submenu that ends the row menu opened at `target`, where

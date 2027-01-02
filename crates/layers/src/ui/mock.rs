@@ -64,6 +64,9 @@ pub struct FakeLayers {
     pub order: Option<u64>,
     /// The title the tree gives the row menu's label colour submenu on a group's row; `None` keeps the panel's.
     pub group_color_menu: Option<String>,
+    /// The layers that take no label colour from the eye's menu, as objects in an app where only layers have one
+    /// ([`LayerTree::label_colors_in_eye_menu`]).
+    pub uncolored: Vec<u32>,
     /// The [tooltip](LayerTree::row_tip) over the empty part of a layer's row, `{name}` standing for the layer's name;
     /// `None` shows none.
     pub row_tip: Option<String>,
@@ -666,6 +669,10 @@ impl LayerTree for FakeLayers {
     fn row_tip(&self, id: &u32) -> Option<Label> {
         let name = &self.layers.iter().find(|layer| layer.id == *id)?.info.name;
         self.row_tip.as_ref().map(|tip| Label::from(tip.replace("{name}", name)))
+    }
+
+    fn label_colors_in_eye_menu(&self, id: &u32) -> bool {
+        !self.uncolored.contains(id)
     }
 
     fn label_color_menu_title(&self, target: &MenuTarget<u32>) -> Option<Label> {
