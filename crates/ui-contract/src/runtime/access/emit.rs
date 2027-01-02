@@ -543,7 +543,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     write_states(&mut spec, flags, node.selected, decl.enabled, false);
     spec.ltr_axis = node.ltr_axis;
     declare_actions(&mut spec, decl.focusable, decl.clickable, decl.context_menu, numeric, None);
-    if node.steps && numeric.is_none() && decl.enabled {
+    if node.steps && numeric.is_none() && decl.enabled && !spec.read_only {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }
     custom_actions(&mut spec, &node.custom_actions);

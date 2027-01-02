@@ -15,7 +15,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick as TickMark, TickEdge, TickRank};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
+use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 
@@ -1611,9 +1611,6 @@ impl Component for TimelineRuler<'_> {
         {
             let node = access.node(HEAD, Role::SLIDER);
             node.name = Name::Text(cx.resolved.label.to_owned());
-            if cx.resolved.read_only {
-                node.flags |= Flags::READ_ONLY;
-            }
             node.numeric = Some(playhead.clone());
             node.full_key(key.clone());
         }
@@ -1646,9 +1643,6 @@ impl Component for TimelineRuler<'_> {
                     node.full_key(key.clone());
                 }
                 node.name = Name::Text(name.as_str().to_owned());
-                if cx.resolved.read_only {
-                    node.flags |= Flags::READ_ONLY;
-                }
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }
         }
@@ -1688,9 +1682,6 @@ impl Component for TimelineRuler<'_> {
                     node.full_key(key.clone());
                 }
                 node.name = Name::Text(name.as_str().to_owned());
-                if cx.resolved.read_only {
-                    node.flags |= Flags::READ_ONLY;
-                }
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }
         }

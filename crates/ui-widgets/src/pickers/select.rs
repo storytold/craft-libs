@@ -751,7 +751,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let description = cx.resolved.description.map_or_else(|| value.to_owned(), |description| format!("{description}. {value}"));
             access.description(description);
         }
-        access.numeric(numeric.step(1.0));
+        // With no entry to pick there is nothing to step to or to set.
+        access.numeric(if stops.is_empty() { numeric.settable(false) } else { numeric.step(1.0) });
         if let (Some(named), Some(value)) = (&self.named_by, cx.value()) {
             // The name stands in for an enclosing field label too, which then describes the node.
             access.name(Name::Text(cx.env.resolve(&(named.0)(value)).as_str().to_owned())).keeps_name();

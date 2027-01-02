@@ -20,5 +20,6 @@ pub(crate) mod scrolled;
 pub(crate) mod set_sizes;
 pub(crate) mod static_text;
 pub(crate) mod sub_node_keys;
+pub(crate) mod value_actions;
 pub(crate) mod viewports;
 pub(crate) mod web_aria;

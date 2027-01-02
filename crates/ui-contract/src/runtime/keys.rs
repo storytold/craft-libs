@@ -60,8 +60,6 @@ pub use intents::Intents;
 pub use intents::hand_over_activation;
 #[doc(hidden)]
 pub use intents::intents_of;
-#[cfg(feature = "suite")]
-pub(crate) use intents::lent_taken;
 #[doc(hidden)]
 pub use intents::settle;
 #[doc(hidden)]
@@ -69,7 +67,10 @@ pub use intents::take_submit;
 pub(crate) use intents::{
     ContextSource, Lent, context_key_request, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel,
     lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
+    write_back,
 };
+#[cfg(feature = "suite")]
+pub(crate) use intents::{count_value_requests, lent_taken, value_requests_taken};
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{
     mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
@@ -632,6 +633,10 @@ pub(crate) struct Stage {
     handed_cancels: Vec<Mods>,
     /// How many lent keys session members have taken (`lend`), counted over the viewport's life.
     lent_taken: u64,
+    /// How many moves and numeric requests components have taken (`intents::count_value_requests`), counted over the
+    /// viewport's life.
+    #[cfg(feature = "suite")]
+    value_requests_taken: u64,
     /// The pane moves that menu, palette or automation fires of `NavCommand` asked for: `true` is forward.
     fired_panes: Vec<bool>,
     /// The window-cycle moves asked for (`queue_window_cycle`): `true` is forward.

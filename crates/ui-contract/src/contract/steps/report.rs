@@ -454,6 +454,10 @@ fn report_sub(
     let declared = index.decl(node.part);
     // This is the last consumer of this pass's nodes. Attach the resolved facts in place.
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
+    // A part with a number or steps is read-only with its owner, so its node offers no action that changes the value.
+    if core.resolved.read_only && (node.steps || node.numeric.is_some() || face.is_some_and(|face| face.numeric.is_some())) {
+        node.flags |= Flags::READ_ONLY;
+    }
     // A key set whole (`SubNode::full_key`) stays; a part name joins the owner's key, and an owner with none gives none.
     if node.key.is_none() {
         node.key = node.key_part.as_deref().zip(core.resolved.automation_key).map(|(part, owner)| access::part_key(owner, part));

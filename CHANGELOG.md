@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: the component suite checks Decrement and Set Value
+
+- The suite's `actions` case now also sends Decrement and `SetValue` to the nodes that declare them. A component that
+  declares one of the three value actions and does not take the request fails; moving the focus no longer counts as an
+  answer to Increment.
+- The new case `read-only-actions` fails when a node offers Increment, Decrement or `SetValue` in a read-only story.
+- While a component is read-only, the nodes of its parts that have a number or steps report read-only and offer none of
+  the three. A component no longer has to set `Flags::READ_ONLY` on them itself; a flag for one fixed part still works.
+- `Lamp` and `LevelMeter` never offer `SetValue`. An end of a `RangeSlider` that cannot move, because its least span
+  leaves it no place or only the one where it stands, no longer offers it. A `Select` with no entry to pick offers none
+  of the three. The node of a canvas tool offers no steps while the canvas is read-only, and a step that arrives then
+  does not reach the tool.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

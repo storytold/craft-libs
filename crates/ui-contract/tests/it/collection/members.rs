@@ -1,12 +1,12 @@
 use super::kit::{Count, Dismissed, ROW_H, RowOut};
-use craft_behavior::{Axis, ItemSource, Selection, SpanLayout};
+use craft_behavior::{Axis, ItemSource, PartKey, Selection, Sense, SpanLayout};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, SelectMode,
-    Show as _, ShowCollection as _, Sizing, Styled as _,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Name, PartsCx, Props as _,
+    Role, SelectMode, Show as _, ShowCollection as _, Sizing, Styled as _,
 };
 use craft_ui::runtime::access::{Access, Numeric};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::testing::{Frames, Registered, Registry, Story, StoryData, StoryOutput, StoryRegistration, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -120,6 +120,128 @@ fn show(ui: &mut Ui, axis: Axis) -> Id {
         })
         .response
         .id
+}
+
+/// The part of a [`Gauge`] that has a number.
+const LEVEL: PartKey = PartKey::new("level");
+
+/// A member with a part that offers `SetValue`, which it takes when it `serves`.
+#[derive(Component)]
+struct Gauge {
+    #[common]
+    common: Common,
+    serves: bool,
+}
+
+impl Component for Gauge {
+    const ROLE: Role = Role::LIST_ITEM;
+    type Style = PlainStyle;
+    type Output = RowOut;
+
+    fn style(_: &StyleCx<'_>, _: GaugeStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(MEMBER_W, ROW_H)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.part(LEVEL, rect.split_left_right_at_fraction(0.5).1).sense(Sense::DRAG).pointer_only("the list has the keys");
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.serves {
+            let _ = cx.take_part_value(LEVEL);
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        let level = access.node(LEVEL, Role::SLIDER);
+        level.name = Name::Text("Level".to_owned());
+        level.numeric = Some(Numeric::new(0.5, 0.0..=1.0));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RowOut {
+        RowOut { response: cx.response.clone(), event: None }
+    }
+}
+
+#[derive(Component)]
+#[component(collection)]
+struct Gauges {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+}
+
+impl Component for Gauges {
+    const ROLE: Role = Role::LIST;
+    type Style = PlainStyle;
+    type Output = CollectionResponse<usize, Dismissed>;
+
+    fn style(_: &StyleCx<'_>, _: GaugesStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    /// The member covers the list, so a click never reaches the list's root.
+    fn sense(&self) -> Sense {
+        Sense::FOCUS
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for Gauges {
+    const MEMBERS: bool = true;
+    type Key = usize;
+    type ItemLayout = SpanLayout;
+    type Selection = Selection<usize>;
+    type Item<'r> = Gauge;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
+        SpanLayout::new(source, width, ROW_H)
+    }
+}
+
+/// A collection of one [`Gauge`].
+fn gauges(ui: &mut Ui, serves: bool) -> StoryOutput {
+    Gauges { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
+        .label("Gauges")
+        .show_items(ui, &Count(1), &mut |_, _| Gauge { common: Common::new(), serves }.label("Gauge"))
+        .response
+        .into()
+}
+
+#[trial]
+fn the_suite_counts_a_value_request_that_a_member_takes() {
+    const PACKAGE: &str = "craft-ui-gauge-probes";
+    let failures = |show: fn(&mut Ui, &mut StoryData) -> StoryOutput| {
+        let mut registry = Registry::of(&[]);
+        registry.add_story(StoryRegistration::new(
+            PACKAGE,
+            "craft_ui_gauge_probes",
+            std::any::type_name::<Gauges>,
+            <Gauges as Registered>::registration,
+            Story::new("gauges", show),
+        ));
+        let trials: Vec<_> =
+            craft_ui::testing::suite::trials(PACKAGE, &registry).into_iter().filter(|trial| trial.name().ends_with("::activation")).collect();
+        assert_eq!(trials.len(), 1, "the suite runs the activation cases on the collection");
+        let arguments = libtest_mimic::Arguments { test_threads: Some(1), quiet: true, ..libtest_mimic::Arguments::default() };
+        libtest_mimic::run(&arguments, trials).num_failed
+    };
+    assert_eq!(failures(|ui, _| gauges(ui, true)), 0, "a member that takes SetValue passes");
+    assert_eq!(failures(|ui, _| gauges(ui, false)), 1, "a member that ignores SetValue fails");
 }
 
 #[trial]

@@ -752,6 +752,36 @@ pub(crate) fn lent_taken(ctx: &Context) -> u64 {
     current(ctx, |stage| stage.lent_taken)
 }
 
+/// How many moves and numeric requests components have taken so far in the current viewport. AccessKit's Increment,
+/// Decrement and `SetValue` arrive as these, so a check reads it before and after such a request to tell whether a
+/// component served it.
+#[cfg(feature = "suite")]
+pub(crate) fn value_requests_taken(ctx: &Context) -> u64 {
+    current(ctx, |stage| stage.value_requests_taken)
+}
+
+/// Counts the moves, Increment and Decrement requests and `SetValue` that the component `id` took from `intents`, its
+/// copy of what this pass routed to it. Called before the pipeline hands the moves the component left to the scroll
+/// owner around it, and before the write-back.
+#[cfg(feature = "suite")]
+pub(crate) fn count_value_requests(ctx: &Context, id: Option<Id>, intents: &Intents) {
+    if crate::runtime::measure::active(ctx) {
+        return;
+    }
+    current(ctx, |stage| {
+        let Some(routed) = stage.routed.get(&id) else { return };
+        let steps = |intent: &Intent| match intent {
+            Intent::Move(..) => true,
+            Intent::Access(request) => matches!(request.action, AccessAction::Increment | AccessAction::Decrement),
+            _ => false,
+        };
+        let items = routed.items.iter().zip(&intents.items).filter(|(item, (intent, taken))| *taken && !item.discarded && steps(intent)).count();
+        let scalar = intents.scalar_moves.iter().filter(|(_, taken)| *taken).count();
+        let set = usize::from(routed.set_value.is_some() && intents.set_value.is_none());
+        stage.value_requests_taken += (items + scalar + set) as u64;
+    });
+}
+
 /// Takes the window's untaken `Cancel` (Escape) while nothing has focus.
 pub(crate) fn take_window_cancel(ctx: &Context) -> bool {
     with_canvas_window_intents(ctx, false, |window| window.take(Intent::Cancel))
@@ -804,6 +834,13 @@ pub(crate) fn release_on_escape(ctx: &Context) {
 /// Writes back what a component left untaken, so a scope's `Submit` and `Cancel` rules see it.
 #[doc(hidden)]
 pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
+    #[cfg(feature = "suite")]
+    count_value_requests(ctx, id, intents);
+    write_back(ctx, id, intents);
+}
+
+/// [`settle`] without the count of value requests that the component suite reads, for a caller that has counted already.
+pub(crate) fn write_back(ctx: &Context, id: Option<Id>, intents: &Intents) {
     if crate::runtime::measure::active(ctx) {
         return;
     }

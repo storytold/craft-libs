@@ -95,7 +95,7 @@ impl Component for Lamp {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let level = self.level();
         let text = cx.format().percent(f64::from(level), 0);
-        access.numeric(Numeric::new(f64::from(level), 0.0..=1.0).text(text));
+        access.numeric(Numeric::new(f64::from(level), 0.0..=1.0).settable(false).text(text));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

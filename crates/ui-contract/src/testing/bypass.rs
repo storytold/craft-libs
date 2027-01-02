@@ -15,7 +15,8 @@ use egui::Id;
 use std::collections::HashSet;
 
 /// The actions that make a node something a user operates.
-const OPERATED: [Declared; 5] = [Declared::Click, Declared::Focus, Declared::Increment, Declared::SetValue, Declared::Expand];
+const OPERATED: [Declared; 7] =
+    [Declared::Click, Declared::Focus, Declared::Increment, Declared::Decrement, Declared::SetValue, Declared::Expand, Declared::Collapse];
 
 /// What the latest frame's widgets and nodes show of code that bypassed the runtime; empty when nothing did. The
 /// suite's shows case and access case fail on a non-empty list. The walk reads the root viewport.

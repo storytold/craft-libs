@@ -196,8 +196,10 @@ pub(crate) fn record_context(core: &CxCore<'_>) {
 
 /// Writes back what the component left untaken, and its state-dependent claims for the next frames.
 pub(crate) fn after_update(core: &mut CxCore<'_>) {
+    #[cfg(feature = "suite")]
+    keys::count_value_requests(&core.ctx, Some(core.id), &core.intents);
     route_to_scroll_owner(core);
-    keys::settle(&core.ctx, Some(core.id), &core.intents);
+    keys::write_back(&core.ctx, Some(core.id), &core.intents);
     keys::give_back(&core.ctx, core.id, std::mem::take(&mut core.lent));
     for chord in std::mem::take(&mut core.claims) {
         keys::claim(&core.ctx, core.id, chord);

@@ -5,8 +5,8 @@ use super::menu::SymmetryWords;
 use super::model::{Symmetry, TURN_STEP_DEGREES};
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{
-    Axis, Cursor, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
-    Sense,
+    AccessAction, Axis, Cursor, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton,
+    PressPhase, Roving, Sense,
 };
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_space};
 use craft_ui::contract::{
@@ -15,13 +15,16 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, StyleCx};
+use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
 
 /// The parts: `SYMMETRY.at(CENTRE)` and `SYMMETRY.at(HANDLE)`.
 pub(super) const SYMMETRY: PartKey = PartKey::new("symmetry");
 pub(super) const CENTRE: u64 = 0;
 const HANDLE: u64 = 1;
+
+/// How far an arrow key or a step of assistive technology turns the axes.
+const STEP_DEGREES: f64 = 1.0;
 
 /// The style of the handles: the reach of a press.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -160,14 +163,19 @@ impl<'a> SymmetryHandles<'a> {
                 self.discard = true;
             }
         }
-        // An assistive technology `SetValue` request on the rotation handle turns the axes. One during a drag is dropped.
+        // Assistive technology sets the angle of the rotation handle or steps it, whichever part has the focus. A request
+        // during a drag is dropped.
         let part = SYMMETRY.at(HANDLE);
-        let offered = cx.part_if_declared(part).is_some();
-        let asked = cx
+        let open = cx.part_if_declared(part).is_some() && cx.resolved.enabled && !cx.resolved.read_only && cx.gesture().is_none();
+        let mut asked = cx.intents().take_set_value_at(part).filter(|value| *value != shown.rotation).map(|value| value.clamp(0.0, 360.0));
+        while let Some(request) = cx
             .intents()
-            .take_set_value_at(part)
-            .filter(|value| offered && cx.resolved.enabled && !cx.resolved.read_only && *value != shown.rotation && cx.gesture().is_none());
-        if let Some(next) = asked.map(|rotation| Self::with(shown, shown.center, rotation.clamp(0.0, 360.0))).filter(|next| next != shown) {
+            .take_access_where(|request| matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && request.target == Some(part))
+        {
+            let by = if request.action == AccessAction::Increment { STEP_DEGREES } else { -STEP_DEGREES };
+            asked = Some(asked.unwrap_or(shown.rotation) + by);
+        }
+        if let Some(next) = asked.filter(|_| open).map(|rotation| Self::with(shown, shown.center, rotation)).filter(|next| next != shown) {
             cx.set(next);
             return;
         }
@@ -178,7 +186,7 @@ impl<'a> SymmetryHandles<'a> {
             if direction.x == 0.0 {
                 return;
             }
-            let step = if mods.shift { TURN_STEP_DEGREES } else { 1.0 };
+            let step = if mods.shift { TURN_STEP_DEGREES } else { STEP_DEGREES };
             Self::with(shown, shown.center, shown.rotation + step * f64::from(direction.x.signum()))
         } else {
             let doc = space.view.unmap_vec(direction);
@@ -257,10 +265,7 @@ impl Component for SymmetryHandles<'_> {
             Some(format!("{}, {}", across_x.format_value(&units, shown.center.x, zero_x), across_y.format_value(&units, shown.center.y, zero_y)));
         let handle = access.node(SYMMETRY.at(HANDLE), Role::SLIDER);
         handle.name = Name::Text(words.rotation_handle.as_str().to_owned());
-        let rotation = Numeric::new(shown.rotation, 0.0..=360.0).step(1.0).wraps(true).text(units.degrees(shown.rotation));
-        if cx.resolved.read_only {
-            handle.flags |= Flags::READ_ONLY;
-        }
+        let rotation = Numeric::new(shown.rotation, 0.0..=360.0).step(STEP_DEGREES).wraps(true).text(units.degrees(shown.rotation));
         handle.numeric = Some(rotation);
     }
 

@@ -3,7 +3,7 @@
 use super::drive::{Plan, for_input, input_fixture, root_target, run, variant_name, variants};
 use super::{ANY, Case, Subject, nodes};
 use crate::contract::ShapeKind;
-use crate::runtime::access::Role;
+use crate::runtime::access::{Numeric, Role};
 use crate::runtime::egui::access::{AccessTree, Declared, NodeKey};
 use crate::runtime::egui::fixture::AccessActionKind;
 use crate::testing::fixture::Fixture;
@@ -19,6 +19,7 @@ pub(super) const CASES: &[Case] = &[
     Case::new("activate-once", ANY, each_activation_clicks_once),
     Case::new("part-activate", ANY, each_part_activates_once),
     Case::new("actions", ANY, declared_actions_are_handled),
+    Case::new("read-only-actions", ANY, read_only_offers_no_value_action),
     Case::new("intent-actions", ANY, every_intent_has_a_declared_action),
     Case::new("access-focus", ANY, access_focus_focuses),
     Case::new("press-cancel", ANY, escape_and_blur_cancel_a_press),
@@ -146,43 +147,109 @@ fn signature(tree: &AccessTree) -> HashMap<NodeKey, String> {
         .collect()
 }
 
-/// Every action a node declares changes something: a click, an edit, a collection event, a node state or the focus. A repeated set of
-/// nodes runs on a fixed sample under the gate's fraction ([`nodes::sampled_actions`]).
+/// The actions that change a value.
+const VALUE_ACTIONS: [Declared; 3] = [Declared::Increment, Declared::Decrement, Declared::SetValue];
+
+/// A finite number in the range of `numeric` that its node does not show; `None` when the range holds no other. It is
+/// the end of the range that differs from the value, except for a value at the start of the range: in a range that
+/// wraps, its end is the same place, so the number is a step near the middle. An end too large to be a place (an open
+/// range) gives way to the value one step away. The number next to the value is the last choice, where a step is too
+/// small to change the value.
+fn other_value(numeric: &Numeric) -> Option<f64> {
+    let (start, end) = (*numeric.range.start(), *numeric.range.end());
+    let is_place = |value: &f64| value.abs() < f64::from(f32::MAX);
+    let value = numeric.value.filter(|value| value.is_finite());
+    let step = numeric.step.filter(|step| *step > 0.0 && is_place(step));
+    let candidates = match value {
+        Some(value) => {
+            let first = if value > start {
+                end
+            } else {
+                let half = (end - start) / 2.0;
+                step.map_or(start + half, |step| (start + (half / step).ceil() * step).min(end))
+            };
+            let by = step.unwrap_or(1.0);
+            [first, value + by, start, end, value - by, 0.0]
+        }
+        None => [end, start, 0.0, end, start, 0.0],
+    };
+    let differs = |candidate: f64| value.is_none_or(|value| candidate.partial_cmp(&value) != Some(std::cmp::Ordering::Equal));
+    let allowed = |candidate: &f64| candidate.is_finite() && numeric.range.contains(candidate) && differs(*candidate);
+    candidates
+        .into_iter()
+        .filter(allowed)
+        .find(is_place)
+        .or_else(|| candidates.into_iter().find(allowed))
+        .or_else(|| value.and_then(|value| [value.next_up(), value.next_down()].into_iter().find(allowed)))
+}
+
+/// Every action a node declares changes something: a click, an edit, a collection event, a node state or the focus.
+/// A component has to take Increment, Decrement and `SetValue` requests. The focus move and any changes it causes
+/// do not count as serving the request. A component that reports the change as an event of its own passes by taking
+/// the request, and so does one that takes the request and drops it. `SetValue` asks for [`other_value`]; a node with
+/// no other number, and a text input, whose value is no number, get none. A repeated set of nodes runs on a fixed
+/// sample under the gate's fraction ([`nodes::sampled_actions`]).
 fn declared_actions_are_handled(subject: &Subject) -> Result<(), String> {
     // The sets of nodes read so far, so that under the sampling gate a set of one role shown by every story is read once.
     let mut seen = Vec::new();
     for story in subject.stories.iter().filter(|story| !story.covers.contains(&Required::Invalid)) {
         let fixture = &subject.base(story).fixture;
-        let actions = [
-            (Declared::Click, AccessActionKind::Click),
-            (Declared::Increment, AccessActionKind::Increment),
-            (Declared::Expand, AccessActionKind::Expand),
-        ];
         let tree = fixture.tree();
+        let request = |key: NodeKey, declared: Declared| match declared {
+            Declared::Click => Some(AccessActionKind::Click),
+            Declared::Increment => Some(AccessActionKind::Increment),
+            Declared::Decrement => Some(AccessActionKind::Decrement),
+            Declared::SetValue => tree.numeric_of(key).as_ref().and_then(other_value).map(AccessActionKind::SetValue),
+            Declared::Expand => Some(AccessActionKind::Expand),
+            _ => None,
+        };
+        let actions = [Declared::Click, Declared::Increment, Declared::Decrement, Declared::SetValue, Declared::Expand];
         let declared: Vec<(NodeKey, Declared)> = tree
             .keys()
             .into_iter()
             .filter(|key| tree.data_of(*key).is_some_and(|node| !node.is_disabled()))
-            .flat_map(|key| actions.iter().filter(move |(declared, _)| tree.declares_key(key, *declared)).map(move |(declared, _)| (key, *declared)))
+            .flat_map(|key| actions.into_iter().filter(move |declared| tree.declares_key(key, *declared)).map(move |declared| (key, declared)))
+            .filter(|(key, declared)| request(*key, *declared).is_some())
             .collect();
         let nodes = nodes::sampled_actions(tree, declared, &mut seen)
             .into_iter()
-            .filter_map(|(key, declared)| actions.iter().find(|(known, _)| *known == declared).map(|(_, kind)| (key, *kind)));
-        for (key, kind) in nodes {
+            .filter_map(|(key, declared)| request(key, declared).map(|kind| (key, kind, VALUE_ACTIONS.contains(&declared))));
+        for (key, kind, sets_value) in nodes {
             let mut fixture = input_fixture(story);
             let Some(target) = fixture.target(key) else { continue };
-            let (before, focus) = (signature(fixture.tree()), fixture.focused());
-            fixture.take_outputs();
-            fixture.access(kind, &target);
-            fixture.settle();
-            let outputs = fixture.take_outputs();
-            // An event a collection reports is the app's to act on, as a click is: an item's part reports its click so.
-            let acted = outputs.iter().any(|output| output.activated() || !output.edits.is_empty() || !output.collection.is_empty())
-                || signature(fixture.tree()) != before
-                || fixture.focused() != focus;
+            let acted = if sets_value {
+                let taken_before = crate::runtime::keys::value_requests_taken(fixture.ctx());
+                fixture.access(kind, &target).settle();
+                crate::runtime::keys::value_requests_taken(fixture.ctx()) != taken_before
+            } else {
+                let (before, focus) = (signature(fixture.tree()), fixture.focused());
+                fixture.take_outputs();
+                fixture.access(kind, &target).settle();
+                // An event a collection reports is the app's to act on, as a click is: an item's part reports its click so.
+                fixture.focused() != focus
+                    || fixture.take_outputs().iter().any(|output| output.activated() || !output.edits.is_empty() || !output.collection.is_empty())
+                    || signature(fixture.tree()) != before
+            };
             if !acted {
-                return Err(format!("{}: {kind:?} on {:?} did nothing", story.name, fixture.tree().role_of(key)));
+                return Err(format!("{}: {kind:?} on {:?} did nothing", story.name, tree.role_of(key)));
             }
+        }
+    }
+    Ok(())
+}
+
+/// In a read-only story no node offers an action that changes a value: neither a component's own node nor the node of
+/// one of its parts, a node that only the read-only story has included.
+fn read_only_offers_no_value_action(subject: &Subject) -> Result<(), String> {
+    for story in &subject.stories {
+        let fixture = for_input(Fixture::story_scoped(story, |scope| scope.read_only = Some(true)));
+        let tree = fixture.tree();
+        let offered = tree
+            .keys()
+            .into_iter()
+            .find_map(|key| VALUE_ACTIONS.into_iter().find(|action| tree.declares_key(key, *action)).map(|action| (key, action)));
+        if let Some((key, action)) = offered {
+            return Err(format!("{}: {:?} offers {action:?} in a read-only story", story.name, tree.role_of(key)));
         }
     }
     Ok(())

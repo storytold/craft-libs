@@ -604,9 +604,13 @@ impl Component for RangeSlider<'_> {
                 ),
                 None => Numeric::empty(low..=high),
             };
+            // An end with no place that keeps the least span cannot move, so it offers neither steps nor SetValue. One
+            // whose only place is where it stands offers no SetValue either.
+            let movable = bounds.is_some_and(|(low, high)| low < high || number(end).is_none_or(|value| value < low || value > high));
             if bounds.is_some() {
                 numeric = numeric.step(scale.small());
             }
+            numeric = numeric.settable(movable);
             if span && !upper {
                 numeric.text = self.value_text(cx);
             }

@@ -20,7 +20,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, TextLook, TypeRole, held};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TextLook, TypeRole, held};
 use egui::{AsIdSalt, CornerRadius, IdSalt, Pos2, Rangef, Rect, Response, Ui, Vec2, pos2, vec2};
 
 use super::margins::{MarginHandles, MarginHandlesOutput, MarginRules, PageEdges};
@@ -340,9 +340,6 @@ impl Component for VerticalRuler<'_> {
             let node = access.node(GRIP.at(index as u64), Role::SPLITTER);
             node.name = Name::Text(words.row_border.as_str().to_owned());
             let numeric = Numeric::new(at, range).step(step).text(text.format_value(&numbers, at, 0.0));
-            if cx.resolved.read_only {
-                node.flags |= Flags::READ_ONLY;
-            }
             node.numeric = Some(numeric);
         }
     }

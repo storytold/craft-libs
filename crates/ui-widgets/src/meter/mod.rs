@@ -343,7 +343,8 @@ impl Component for LevelMeter {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let scale = cx.style.scale;
-        let mut numeric = Numeric::new(accessible_value(&scale, self.level_db), f64::from(scale.floor_db())..=f64::from(scale.ceiling_db()));
+        let range = f64::from(scale.floor_db())..=f64::from(scale.ceiling_db());
+        let mut numeric = Numeric::new(accessible_value(&scale, self.level_db), range).settable(false);
         if let Some(text) = self.value_text.as_deref().filter(|text| !text.is_empty()) {
             numeric = numeric.text(text);
         }
