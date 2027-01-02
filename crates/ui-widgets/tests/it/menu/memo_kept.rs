@@ -32,6 +32,40 @@ fn bar(props: &mut Bar, ui: &mut Ui) {
 }
 
 #[trial]
+fn an_idle_context_menu_keeps_no_session_slot_on_a_run_or_replay() {
+    use craft_ui::testing::memory::{slot_records_at, sub};
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+
+    let mut fixture = Fixture::new(|ui| {
+        MemoView::new("document", (), |_, ui| {
+            let button = Button::new("Document").show(ui);
+            OPENER.with(|opener| *opener.borrow_mut() = Some(button.id));
+            Menu::context("Document menu", &button).show(ui, |ui, _| {
+                MenuItem::new("Duplicate").show(ui);
+            });
+        })
+        .show(ui);
+    });
+    fixture.settle();
+    let opener = OPENER.with(|opener| opener.borrow().expect("the opener ran"));
+    let slot = sub(opener, "opens");
+    assert_eq!(slot_records_at(fixture.ctx(), slot), 0, "offering a menu allocates no session slot");
+
+    fixture.idle(2);
+    let runs = last_frame_memo_runs(fixture.ctx());
+    assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the view replayed: {runs:?}");
+    assert_eq!(slot_records_at(fixture.ctx(), slot), 0, "a replay leaves the unopened menu alone");
+
+    let at = fixture.by_label("Document").expect("the opener is in the access tree").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Duplicate").is_some(), "the first right-click opens the menu");
+    assert!(slot_records_at(fixture.ctx(), slot) > 0, "the open menu remembers its opener");
+}
+
+#[trial]
 fn a_menu_in_a_memoized_view_stays_open_when_the_view_runs_again_after_replays() {
     let version = Rc::new(Cell::new(0u32));
     let key = Rc::clone(&version);
