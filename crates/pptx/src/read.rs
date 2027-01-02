@@ -199,20 +199,21 @@ pub(crate) fn is_model3d(rel: &craft_opc::Rel) -> bool {
     !rel.external && (rel.kind() == "model3d" || rel.target.to_ascii_lowercase().ends_with(".glb"))
 }
 
-fn choice_has_model3d(el: &El, rels: &Rels) -> bool {
-    fn rec(el: &El, rels: &Rels, depth: usize) -> bool {
+/// Does the choice hold a 3-D model, or any other content (`any`)?
+fn choice_has_content(el: &El, rels: &Rels, any: bool) -> bool {
+    fn rec(el: &El, rels: &Rels, any: bool, depth: usize) -> bool {
         if depth > 16 {
             return false;
         }
         if el.is(Local("contentPart"))
             && let Some(id) = el.attr_local("r:id").filter(|s| !s.is_empty())
-            && rels.by_id(id).is_some_and(is_model3d)
+            && rels.by_id(id).is_some_and(|r| any || is_model3d(r))
         {
             return true;
         }
-        el.elements().any(|c| rec(c, rels, depth + 1))
+        el.elements().any(|c| rec(c, rels, any, depth + 1))
     }
-    rec(el, rels, 0)
+    rec(el, rels, any, 0)
 }
 
 /// Bytes of tags one import copies into the model, every tags part and reference together: a
@@ -359,9 +360,12 @@ fn kept_parts(pkg: &Package, pres_path: &str) -> Vec<crate::KeptPart> {
 fn load(pkg: &Package, name: &str) -> Option<Doc> {
     let mut d = pkg.xml(name)?;
     let rels = pkg.rels(name);
-    // A 3-D model choice stays (even when its `Requires` prefix is not otherwise understood), so
-    // the shape reader can keep the model and its fallback picture.
-    xmlx::resolve_mc_keeping(&mut d.root, &|ac| ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels)));
+    // A 3-D model or ink choice stays (even when its `Requires` prefix is not otherwise
+    // understood), so the shape reader can keep it and its fallback picture.
+    xmlx::resolve_mc_keeping(&mut d.root, &|ac| {
+        let picture = ac.child(Local("Fallback")).is_some_and(|f| f.child(Local("pic")).is_some());
+        ac.children(Local("Choice")).any(|ch| choice_has_content(ch, &rels, picture))
+    });
     Some(d)
 }
 

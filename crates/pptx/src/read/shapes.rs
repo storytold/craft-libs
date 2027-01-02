@@ -76,7 +76,7 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
                 log::warn!("pptx: content part in {} not imported", part.name);
                 None
             }),
-            "AlternateContent" => read_model_alternate(imp, part, ctx, e),
+            "AlternateContent" => ink(imp, part, ctx, e).or_else(|| read_model_alternate(imp, part, ctx, e)),
             _ => None,
         };
         if let Some(s) = s {
@@ -317,7 +317,23 @@ fn find_content_part(el: &El) -> Option<&El> {
     rec(el, 0)
 }
 
-/// `p:contentPart` whose relationship is a 3-D model. Other content parts (ink) are left out.
+/// Ink drawn with a pen, which only comes with the picture of it for programs that don't know ink:
+/// the picture is shown, and the ink itself is kept with it.
+fn ink(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<Shape> {
+    let content = e.children(Local("Choice")).find_map(find_content_part)?;
+    if super::is_model3d(part.rels.by_id(content.attr_local("r:id")?)?) {
+        return None;
+    }
+    let mut s = pic(imp, part, ctx, e.child(Local("Fallback"))?.child(Local("pic"))?);
+    if let ShapeKind::Picture { fill } = &s.kind
+        && let Some(parts) = kept_parts(imp, part, e)
+    {
+        s.kind = ShapeKind::Opaque { xml: part.keep_inner(e), preview: Some(fill.media), label: "Ink".into(), parts };
+    }
+    Some(s)
+}
+
+/// `p:contentPart` whose relationship is a 3-D model. Other content parts are left out.
 fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<Shape> {
     let id = e.attr_local("r:id").filter(|s| !s.is_empty())?;
     let rel = part.rels.by_id(id)?;
@@ -502,9 +518,17 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
     } else {
         uri.rsplit('/').next().unwrap_or("Object").to_string()
     };
-    // Keep the parts it points to so a save writes it back whole. A part with relationships
-    // of its own, or an external link, can't be carried: the save then falls back to the preview.
-    let parts = xmlx::rel_refs(e)
+    // Keep the parts it points to so a save writes it back whole; without them it falls back to
+    // the preview.
+    let parts = kept_parts(imp, part, e).unwrap_or_default();
+    s.kind = ShapeKind::Opaque { xml: part.keep(e), preview, label, parts };
+    s
+}
+
+/// The parts `e` points to: (relationship id, type, the part). `None` when one can't be carried, as
+/// a part with relationships of its own or an external link.
+fn kept_parts(imp: &mut Imp, part: &Part, e: &El) -> Option<Vec<(String, String, crate::MediaId)>> {
+    xmlx::rel_refs(e)
         .into_iter()
         .map(|id| {
             let rel = part.rels.by_id(&id).filter(|r| !r.external)?;
@@ -516,10 +540,7 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
             let media = if rel.kind() == "diagramData" { diagram_data(imp, &target) } else { imp.media_for(&target) };
             Some((id, kind, media?))
         })
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default();
-    s.kind = ShapeKind::Opaque { xml: part.keep(e), preview, label, parts };
-    s
+        .collect()
 }
 
 /// The preview picture of an old-style embedded object (`p:oleObj spid` with no `p:pic`): the

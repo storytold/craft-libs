@@ -515,3 +515,77 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// An object kept as the file has it still goes where it is moved to, with its picture.
+#[test]
+fn a_kept_object_is_saved_where_it_was_moved() {
+    let place = r#"<a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/>"#;
+    // The same, with a prefix that only these elements declare.
+    let odd = r#"<q:off xmlns:q="http://schemas.openxmlformats.org/drawingml/2006/main" x="0" y="0"/><q:ext xmlns:q="http://schemas.openxmlformats.org/drawingml/2006/main" cx="1270000" cy="1270000"/>"#;
+    let ole = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{odd}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:v="urn:schemas-microsoft-com:vml" Requires="v"><p:oleObj name="Sheet" r:id="rId90" imgW="1" imgH="1" progId="Excel.Sheet.12"><p:embed/></p:oleObj></mc:Choice><mc:Fallback><p:oleObj name="Sheet" r:id="rId90" imgW="1" imgH="1" progId="Excel.Sheet.12"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId91"/></p:blipFill><p:spPr><a:xfrm>{place}</a:xfrm></p:spPr></p:pic></p:oleObj></mc:Fallback></mc:AlternateContent></a:graphicData></a:graphic></p:graphicFrame>"#
+    );
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = format!(
+        r#"<Relationship Id="rId90" Type="{REL}/package" Target="../embeddings/book.xlsx"/><Relationship Id="rId91" Type="{REL}/image" Target="../media/pic.png"/></Relationships>"#
+    );
+    let types = r#"<Default Extension="png" ContentType="image/png"/><Default Extension="xlsx" ContentType="application/x-xlsx"/><Override"#;
+    let src = common::rewrite(
+        &common::export(&deck()),
+        |name, data| {
+            let s = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/slides/slide1.xml" => s.replace("</p:spTree>", &format!("{ole}</p:spTree>")).into_bytes(),
+                "ppt/slides/_rels/slide1.xml.rels" => s.replace("</Relationships>", &rels).into_bytes(),
+                "[Content_Types].xml" => s.replacen("<Override", types, 1).into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[("ppt/embeddings/book.xlsx", "the workbook"), ("ppt/media/pic.png", "the picture")],
+    );
+    let mut p = common::import(&src);
+    let xml = part(&common::export(&p), "ppt/slides/slide1.xml");
+    assert_eq!((xml.matches(place).count(), xml.matches(odd).count()), (1, 1), "unmoved, untouched: {xml}");
+
+    let s = &mut Arc::make_mut(&mut p.slides[0]).shapes[0];
+    s.xfrm = Some(Xfrm { rot: 90.0, ..Xfrm::new(10.0, 20.0, 200.0, 50.0) });
+    s.name = "Sales".into();
+    s.descr = "The \"figures\"".into();
+    let moved = s.clone();
+    let out = common::export(&p);
+    let xml = part(&out, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("the slide", xml.as_bytes());
+    for place in [r#"x="127000" y="254000"/>"#, r#"cx="2540000" cy="635000"/>"#] {
+        assert_eq!(xml.matches(place).count(), 2, "the frame and its picture: {xml}");
+    }
+    let back = &common::import(&out).slides[0].shapes[0];
+    assert!(matches!(back.kind, ShapeKind::Opaque { .. }));
+    assert_eq!((&back.name, &back.descr, back.xfrm), (&moved.name, &moved.descr, moved.xfrm));
+}
+
+/// A place the file left out is written in the DrawingML namespace, even where the file uses the
+/// usual prefix for something else.
+#[test]
+fn a_place_the_file_left_out_is_drawingml() {
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let frame = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm xmlns:a="urn:other" xmlns:q="{A}"><q:ext cx="1270000" cy="1270000"/></p:xfrm><a:graphic><a:graphicData uri="urn:unknown"/></a:graphic></p:graphicFrame>"#
+    );
+    let src = common::rewrite(
+        &common::export(&deck()),
+        |name, data| {
+            Some(if name == "ppt/slides/slide1.xml" {
+                String::from_utf8_lossy(data).replace("</p:spTree>", &format!("{frame}</p:spTree>")).into_bytes()
+            } else {
+                data.to_vec()
+            })
+        },
+        &[],
+    );
+    let mut p = common::import(&src);
+    let s = Arc::make_mut(&mut p.slides[0]).shapes.last_mut().unwrap();
+    assert!(matches!(s.kind, ShapeKind::Opaque { .. }));
+    s.xfrm = Some(Xfrm::new(10.0, 20.0, 200.0, 50.0));
+    let xml = part(&common::export(&p), "ppt/slides/slide1.xml");
+    assert!(xml.contains(&format!(r#"<a:off x="127000" y="254000" xmlns:a="{A}"/><q:ext cx="2540000" cy="635000"/>"#)), "{xml}");
+}
