@@ -46,7 +46,7 @@ pub use sizing::{
     GroupSize, column_cells, column_height_limits, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height,
     stacked_saved_height, width_bounds,
 };
-use sizing::{group_sizes, scrolled_heights};
+use sizing::{ROUNDING, group_sizes, scrolled_heights};
 
 /// The host's script name for a source's access node.
 type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
@@ -172,10 +172,14 @@ pub struct DockColumnOutput<P> {
     /// the column back the sizes the drag began with. `None` when the host ended the press, which keeps the sizes.
     pub canceled: Option<CancelReason>,
     /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
-    /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
-    /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
-    /// from the pointer. When the groups fit without a scroll after the drag or the key, the host saves the heights that
-    /// would change, so neither the end of the scroll nor a new share of the room moves the divider.
+    /// shown height of each open group but the last that was never resized, is taller than the height saved for it, or is
+    /// shorter than that height within its most height, named by the group's first panel. A host that scrolls the column
+    /// makes it no shorter until the drag ends, so the scroll does not move the divider away from the pointer. When the
+    /// groups fit without a scroll after the drag or the key, the host saves the heights that would change, so neither the
+    /// end of the scroll nor a new share of the room moves the divider, and the height of a shorter group whose saved
+    /// height would make the column scroll. To tell whether they fit, a group that shows shorter than its saved height
+    /// counts at the height it shows. The host saves nothing after a canceled drag ([`canceled`](Self::canceled)), or
+    /// after a drag that moved nothing in a column with room for its groups.
     pub dividing: Option<Vec<(P, f32)>>,
 }
 
@@ -276,11 +280,17 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// What stands beside this column, whose icons the bands of the shared edges keep clear of.
     #[prop]
     beside: ColumnsBeside,
-    /// The column's body scrolls: each open group keeps its minimum or its finite saved height, whichever is taller, and
-    /// the last one fills the body, no shorter than its minimum. The divider above the last one may move down past that
-    /// minimum and make the groups longer than the body.
+    /// The column's body scrolls: each open group keeps its minimum or its finite saved height, whichever is taller, but
+    /// no more than its most height, and the last one fills the body, no shorter than its minimum. The divider above the
+    /// last one may move down past that minimum and make the groups longer than the body.
     #[prop]
     saved_height_floors: bool,
+    /// The height of the view a column with [`saved_height_floors`](DockColumn::saved_height_floors) scrolls in. During a
+    /// drag the last group then grows past its most height by no more than the column is longer than the view, which is
+    /// the height the release can take back. Without it, or with one that is negative or not finite, the last group takes
+    /// any height during a drag.
+    #[prop(quantity = "points, the view's height")]
+    view_height: Option<f32>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
@@ -330,6 +340,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             card: None,
             beside: ColumnsBeside::default(),
             saved_height_floors: false,
+            view_height: None,
             source_key: None,
             source_hint: None,
             tab_look: PanelTabLook::Plain,
@@ -373,7 +384,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         self = self.with_changes(ui);
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.shown_arrow(), self.card);
-        let (saved_height_floors, states, hold_sizes) = (self.saved_height_floors, self.column_menu_command_states, self.hold_sizes);
+        let (scroll, states, hold_sizes) = ((self.saved_height_floors, self.view_height), self.column_menu_command_states, self.hold_sizes);
         let after = self.column_menu_after.map(|rows| HostRows { rows, states });
         let mut bar = BarRecord::default();
         let shown = &mut bar;
@@ -389,7 +400,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             // run alike: the same plan `parts` lays out, so the dividers sit at the seams.
             let drags =
                 |key: u64, divider: &Divider| divider::drag_coord(body.part_press(DIVIDER.at(key)), body.rect, false, &divider.held(hold_sizes));
-            let plan = column_plan(column, spec, inner, own, &sizes, saved_height_floors, drags);
+            let plan = column_plan(column, spec, inner, own, &sizes, scrolled_past(scroll, body.rect), drags);
             if own == ColumnBar::Own {
                 let band = bar_band(ui, plan.bar, edge);
                 *shown = show_bar(ui, band, true, auto_collapse, arrow, false, after, None, column_grip(column, spec, body));
@@ -514,24 +525,34 @@ pub(crate) fn paint_card(
 /// Where the groups of `column` sit in `rect`, the column's rect with its bar `bar`, as the column lays them out while
 /// no divider between them is dragged.
 pub fn group_rects<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, rect: Rect, bar: ColumnBar, sizes: &DockSizes) -> Vec<Rect> {
-    column_plan(column, spec, rect, bar, sizes, false, |_, _| None).groups
+    column_plan(column, spec, rect, bar, sizes, None, |_, _| None).groups
+}
+
+/// How much taller the column in `rect` is than the view it scrolls in, from whether it scrolls
+/// ([`DockColumn::saved_height_floors`]) and the height of the view ([`DockColumn::view_height`]): `None` for a column
+/// that does not scroll, `f32::INFINITY` where the height of the view is not known. A negative height and one that is not
+/// finite count as not known.
+fn scrolled_past((scrolls, view): (bool, Option<f32>), rect: Rect) -> Option<f32> {
+    let view = view.filter(|view| view.is_finite() && *view >= 0.0);
+    scrolls.then(|| view.map_or(f32::INFINITY, |view| (rect.height() - view).max(0.0)))
 }
 
 /// The bar and body of the column in `rect`, and the groups stacked in the body, with the drags `drags` makes of
 /// the dividers between open groups (the divider's part index and the divider as laid out before the drag). A
-/// column in a floating window has an empty bar on top.
+/// column in a floating window has an empty bar on top. `scroll` is how much taller a scrolling column is than its view
+/// ([`scrolled_past`]).
 fn column_plan<P>(
     column: &Column<P>,
     spec: &dyn Fn(&P) -> PanelSpec,
     rect: Rect,
     own: ColumnBar,
     sizes: &DockSizes,
-    saved_height_floors: bool,
+    scroll: Option<f32>,
     drags: impl Fn(u64, &Divider) -> Option<f32>,
 ) -> Plan {
     let bar = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + own.height(sizes)).min(rect.bottom())));
     let body = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom()), rect.max);
-    body_plan(column, spec, bar, body, sizes, saved_height_floors, drags)
+    body_plan(column, spec, bar, body, sizes, scroll, drags)
 }
 
 /// [`column_plan`] for a column whose `bar` and `body` rects are known.
@@ -541,20 +562,21 @@ fn body_plan<P>(
     bar: Rect,
     body: Rect,
     sizes: &DockSizes,
-    saved_height_floors: bool,
+    scroll: Option<f32>,
     drags: impl Fn(u64, &Divider) -> Option<f32>,
 ) -> Plan {
     let group_sizes = group_sizes(column, spec, sizes);
     // Saved heights constrain automatic layout; a deliberate divider move may still shrink to the panel minimum.
     let mins = group_sizes.iter().map(|size| size.min).collect();
-    let (heights, growth) = if saved_height_floors {
+    let mosts = group_sizes.iter().map(|size| size.highest()).collect();
+    let (heights, growth) = if scroll.is_some() {
         (scrolled_heights(&group_sizes, sizes.strip, body.height()), sizes.jump)
     } else {
         (group_heights(&group_sizes, sizes.strip, body.height()), 0.0)
     };
     let groups = stacked(body, &heights);
     let open = (0..group_sizes.len()).filter(|at| !group_sizes[*at].minimized).collect();
-    let mut plan = Plan { bar, body, groups, heights, mins, open, growth };
+    let mut plan = Plan { bar, body, groups, heights, mins, mosts, open, growth, past: scroll.unwrap_or(0.0) };
     for (key, index, divider) in plan.dividers(body, sizes.reach) {
         if let Some(coord) = drags(key, &divider) {
             plan.move_divider(index, coord - divider.at);
@@ -570,10 +592,14 @@ struct Plan {
     groups: Vec<Rect>,
     heights: Vec<f32>,
     mins: Vec<f32>,
+    /// The most height of each group; infinite for a group that has none.
+    mosts: Vec<f32>,
     open: Vec<usize>,
     /// How much longer than the body one key press on the last divider lets the groups get: 0 where the groups fit the
     /// body, one jump where it scrolls.
     growth: f32,
+    /// How much taller the column is than the view it scrolls in ([`scrolled_past`]): 0 where it does not scroll.
+    past: f32,
 }
 
 impl Plan {
@@ -600,25 +626,29 @@ impl Plan {
         if index + 2 == self.open.len() { self.growth } else { 0.0 }
     }
 
-    /// The open groups as a row of segments, for the push rule of the dividers between them. The last one also holds
-    /// `growth`, the height the groups may grow by.
+    /// The open groups as a row of segments, for the push rule of the dividers between them. A group grows to its most
+    /// height, and one that is already taller, as the last group of a column with room to spare, grows no further. The
+    /// last one also holds `growth`, the height the groups may grow by. Where the body scrolls, the last one holds the
+    /// room a drag frees until the release, so it grows past its most height by what the column is taller than its view:
+    /// at the release that part is gone.
     fn row(&self, growth: f32) -> Vec<Segment> {
-        let mut row: Vec<Segment> =
-            self.open.iter().filter_map(|at| Some(Segment::unbounded(*self.heights.get(*at)?, *self.mins.get(*at)?))).collect();
-        if let Some(last) = row.last_mut() {
-            last.extent += growth;
-        }
-        row
+        let last = self.open.last();
+        let segment = |at: &usize| {
+            let (extent, min, most) = (*self.heights.get(*at)?, *self.mins.get(*at)?, *self.mosts.get(*at)?);
+            let (past, growth) = if Some(at) == last { (self.past, growth) } else { (0.0, 0.0) };
+            Some(Segment::new(extent + growth, min, (most + past).max(extent) + growth))
+        };
+        self.open.iter().filter_map(segment).collect()
     }
 
-    /// The divider after each open group but the last: its part index (the group above it), its position among the open
-    /// groups and the divider.
     /// The room the dividers between the groups take in the column's `rect`: the body, inside the column's card if it
     /// shows as one, in the frame of `rect` mirrored for right-to-left that dividers are declared in.
     fn divider_room(&self, rect: Rect, rtl: bool) -> Rect {
         Flow::new(rect, rtl).to_physical(self.body)
     }
 
+    /// The divider after each open group but the last: its part index (the group above it), its position among the open
+    /// groups and the divider.
     fn dividers(&self, rect: Rect, reach: f32) -> Vec<(u64, usize, Divider)> {
         self.open
             .windows(2)
@@ -662,8 +692,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
     /// column in a floating window has the group dividers only.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes = cx.style.sizes;
-        let plan =
-            column_plan(self.column, self.spec, self.inner(rect, cx.flow.is_rtl(), &sizes), self.bar, &sizes, self.saved_height_floors, |_, _| None);
+        let scroll = scrolled_past((self.saved_height_floors, self.view_height), rect);
+        let plan = column_plan(self.column, self.spec, self.inner(rect, cx.flow.is_rtl(), &sizes), self.bar, &sizes, scroll, |_, _| None);
         if self.bar == ColumnBar::Own && self.shown_arrow().shown() {
             let (chevron, _) = bar_slots(plan.bar, self.edge, cx.flow.is_rtl());
             let name = self.shown_arrow().name(&cx.words::<DockWords>(), true);
@@ -714,7 +744,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let Some(base) = self.laid.take() else { return };
         let inner = self.inner(rect, rtl, &sizes);
         let dividing = std::cell::Cell::new(false);
-        let mut plan = column_plan(self.column, self.spec, inner, self.bar, &sizes, self.saved_height_floors, |key, divider| {
+        let scroll = scrolled_past((self.saved_height_floors, self.view_height), rect);
+        let mut plan = column_plan(self.column, self.spec, inner, self.bar, &sizes, scroll, |key, divider| {
             let coord = divider::pointer_coord(cx, DIVIDER, key, &divider.held(self.hold_sizes));
             dividing.set(dividing.get() || coord.is_some());
             coord
@@ -732,8 +763,12 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         self.dividing = dividing.get().then(|| {
             let above_last = plan.open.split_last().map_or(&[][..], |(_, above)| above);
-            let unsized_groups = above_last.iter().filter(|at| self.column.groups.get(**at).is_some_and(|group| group.height.is_none()));
-            unsized_groups.filter_map(|at| Some((self.anchor(*at)?.clone(), *plan.heights.get(*at)?))).collect()
+            let shown = above_last.iter().filter_map(|at| {
+                let (group, height, most) = (self.column.groups.get(*at)?, *plan.heights.get(*at)?, *plan.mosts.get(*at)?);
+                let unsaved = group.height.is_none_or(|saved| saved < height || saved.min(most) > height + ROUNDING);
+                unsaved.then(|| Some((self.anchor(*at)?.clone(), height))).flatten()
+            });
+            shown.collect()
         });
         // The groups whose height the drag or the keys changed, each named by its first panel. In a scrolling column the
         // last open group takes the room a drag frees until the release, which is no height the user gave it.

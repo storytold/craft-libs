@@ -151,20 +151,32 @@ pub struct GroupSize {
     pub saved: Option<f32>,
     /// The least height.
     pub min: f32,
+    /// The most height; `None` or not a number when the group takes any height. One under `min` counts as `min`.
+    pub most: Option<f32>,
     /// The heights the panels ask for, with the strip added to `fill` only when it is above 0, so 0 still means the
     /// group asks for no more than its minimum when it fills the column.
     pub content: Option<DockHeights>,
 }
 
 impl GroupSize {
-    /// The least height while scrolling, including a finite height assigned by the user.
+    /// The least height while scrolling, including a finite height assigned by the user, within the group's limits.
     pub(super) fn floor(&self, strip: f32) -> f32 {
-        if self.minimized { strip } else { self.saved.filter(|height| height.is_finite()).map_or(self.min, |height| height.max(self.min)) }
+        if self.minimized { strip } else { self.saved.filter(|height| height.is_finite()).map_or(self.min, |height| self.within(height)) }
     }
 
-    /// An open group no shorter than `min` that was never resized and asks for no heights.
+    /// The most height of the open group, no less than its minimum; `f32::INFINITY` when it has none.
+    pub(super) fn highest(&self) -> f32 {
+        self.most.filter(|most| !most.is_nan()).map_or(f32::INFINITY, |most| most.max(self.min))
+    }
+
+    /// The height nearest to `height` within the limits of the open group: its minimum for a height that is not a number.
+    fn within(&self, height: f32) -> f32 {
+        height.max(self.min).min(self.highest())
+    }
+
+    /// An open group no shorter than `min` that was never resized, has no most height and asks for no heights.
     pub fn new(min: f32) -> Self {
-        GroupSize { minimized: false, saved: None, min, content: None }
+        GroupSize { minimized: false, saved: None, min, most: None, content: None }
     }
 }
 
@@ -174,6 +186,10 @@ impl GroupSize {
 /// it, and the rest take their default height. Default heights shrink towards their compact heights until the
 /// filling groups get their fill height, nearest the filling groups first; then every height shrinks in proportion
 /// towards its minimum.
+///
+/// No group is taller than its most height while another open group can take the room. When the filling groups are at
+/// theirs, the groups at their default height grow up to their own, then the groups with a saved height, each time
+/// nearest the filling groups first. Only when every open group is at its most height does the last one grow past it.
 pub fn group_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
     let saved = |group: &GroupSize| group.saved.filter(|height| height.is_finite());
     let open: Vec<usize> = (0..groups.len()).filter(|at| groups.get(*at).is_some_and(|group| !group.minimized)).collect();
@@ -184,7 +200,10 @@ pub fn group_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
         .filter(|at| Some(*at) == last || groups.get(*at).is_some_and(|group| saved(group).is_none() && group.content.is_none()))
         .collect();
     let sized: Vec<usize> = open.iter().copied().filter(|at| !shared.contains(at)).collect();
-    let mut defaulted: Vec<usize> = sized.iter().copied().filter(|at| groups.get(*at).is_some_and(|group| saved(group).is_none())).collect();
+    let (mut defaulted, mut kept): (Vec<usize>, Vec<usize>) =
+        sized.iter().copied().partition(|at| groups.get(*at).is_some_and(|group| saved(group).is_none()));
+    let distance = |at: &usize| shared.iter().map(|shared| shared.abs_diff(*at)).min();
+    defaulted.sort_by_cached_key(distance);
     let mut heights: Vec<f32> = groups
         .iter()
         .enumerate()
@@ -194,21 +213,20 @@ pub fn group_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
             } else if shared.contains(&at) {
                 0.0
             } else {
-                saved(group).or(group.content.map(|content| content.default)).unwrap_or(group.min).max(group.min)
+                group.within(saved(group).or(group.content.map(|content| content.default)).unwrap_or(group.min))
             }
         })
         .collect();
     let mins: Vec<f32> = groups.iter().map(|group| if group.minimized { strip } else { group.min }).collect();
     let compacts: Vec<f32> = groups.iter().zip(&mins).map(|(group, min)| group.content.map_or(*min, |content| content.compact).max(*min)).collect();
     let fill: f32 =
-        shared.iter().filter_map(|at| groups.get(*at)).map(|group| group.content.map_or(group.min, |content| content.fill).max(group.min)).sum();
-    defaulted.sort_by_key(|at| shared.iter().map(|shared| shared.abs_diff(*at)).min());
+        shared.iter().filter_map(|at| groups.get(*at)).map(|group| group.within(group.content.map_or(group.min, |content| content.fill))).sum();
     let mut deficit = heights.iter().sum::<f32>() + fill - room;
-    for at in defaulted {
+    for at in &defaulted {
         if deficit <= 0.0 {
             break;
         }
-        if let (Some(height), Some(floor)) = (heights.get_mut(at), compacts.get(at)) {
+        if let (Some(height), Some(floor)) = (heights.get_mut(*at), compacts.get(*at)) {
             let give = (*height - floor).clamp(0.0, deficit);
             *height -= give;
             deficit -= give;
@@ -217,26 +235,50 @@ pub fn group_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
     let shared_min: f32 = shared.iter().filter_map(|at| mins.get(*at)).sum();
     give_way(&mut heights, &sized, &mins, shared_min - room);
     let free = (room - heights.iter().sum::<f32>()).max(0.0);
-    // The shared groups split what is left evenly, each at least its minimum: groups whose minimum is above the even
-    // share take their minimum and the rest split the remainder.
-    let mut floors: Vec<f32> = shared.iter().filter_map(|at| mins.get(*at).copied()).collect();
-    floors.sort_by(|a, b| b.total_cmp(a));
-    let (mut rest, mut count) = (free, floors.len());
-    for floor in floors {
-        if count > 1 && floor > rest / count as f32 {
-            rest -= floor;
-            count -= 1;
-        } else {
-            break;
+    share_evenly(&mut heights, &shared, groups, free);
+    let Some((last, filling)) = last.and_then(|at| Some((at, groups.get(at)?))) else { return heights };
+    // The last group has room left over only at its most height.
+    let mut spare = room - heights.iter().sum::<f32>();
+    if spare > 0.0 && heights.get(last).is_some_and(|height| *height >= filling.highest()) {
+        kept.sort_by_cached_key(distance);
+        for at in defaulted.iter().chain(&kept) {
+            if let (Some(height), Some(group)) = (heights.get_mut(*at), groups.get(*at)) {
+                let grown = (group.highest() - *height).min(spare).max(0.0);
+                *height += grown;
+                spare -= grown;
+            }
         }
-    }
-    let share = rest / count.max(1) as f32;
-    for at in &shared {
-        if let (Some(height), Some(min)) = (heights.get_mut(*at), mins.get(*at)) {
-            *height = share.max(*min);
+        if let Some(height) = heights.get_mut(last) {
+            *height += spare.max(0.0);
         }
     }
     heights
+}
+
+/// Splits `room` evenly between the `which` groups, each within its limits: what a group held at a limit leaves or
+/// takes changes the share of the others. The heights add up to `room` as far as the limits allow.
+fn share_evenly(heights: &mut [f32], which: &[usize], groups: &[GroupSize], room: f32) {
+    let mut rest = room;
+    let mut pending: Vec<(usize, GroupSize)> = which.iter().filter_map(|at| Some((*at, *groups.get(*at)?))).collect();
+    while !pending.is_empty() {
+        let share = rest / pending.len() as f32;
+        // Above 0 the minimums ask for more than the most heights leave, so the groups at their minimum are settled and
+        // the others share anew; below 0 those at their most height are.
+        let excess: f32 = pending.iter().map(|(_, group)| group.within(share) - share).sum();
+        let (settled, open): (Vec<_>, Vec<_>) =
+            pending.iter().copied().partition(|(_, group)| (excess > 0.0 && share < group.min) || (excess < 0.0 && share > group.highest()));
+        let done = settled.is_empty();
+        for (at, group) in if done { &open } else { &settled } {
+            if let Some(height) = heights.get_mut(*at) {
+                *height = group.within(share);
+                rest -= *height;
+            }
+        }
+        if done {
+            break;
+        }
+        pending = open;
+    }
 }
 
 /// Shrinks the `which` heights in proportion towards their `floors` until the column's heights plus `extra` fit, or
@@ -268,9 +310,9 @@ pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
 }
 
 /// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
-/// group's minimum or the height the user gave it, whichever is taller. The last open group counts only its minimum,
-/// since it fills the column whatever height it was given. A scrolling body needs at least this height to hold those
-/// floors. A scrolling [`DockColumn`](super::DockColumn) uses
+/// group's minimum or the height the user gave it, whichever is taller, but no more than its most height. The last open
+/// group counts only its minimum, since it fills the column whatever height it was given. A scrolling body needs at least
+/// this height to hold those floors. A scrolling [`DockColumn`](super::DockColumn) uses
 /// [`saved_height_floors`](super::DockColumn::saved_height_floors) to enforce them in its sizing plan.
 pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
     floors(&group_sizes(column, spec, sizes), sizes.strip).iter().sum()
@@ -301,8 +343,7 @@ pub fn column_height_limits<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpe
         }
         let specs: Vec<PanelSpec> = group.panels.iter().map(spec).collect();
         let (strip, least) = (strip_over(group, sizes), least_body(&specs, sizes));
-        let most = |spec: &PanelSpec| spec.limits.max.map(|max| max.y).filter(|most| !most.is_nan()).unwrap_or(f32::INFINITY);
-        [strip + least, strip + specs.iter().map(most).fold(least, f32::max)]
+        [strip + least, strip + most_body(&specs, least)]
     });
     let [least, most] = limits.fold([0.0; 2], |[least, most], [low, high]| [least + low, most + high]);
     [least, if column.groups.iter().all(|group| group.minimized) { f32::INFINITY } else { most }]
@@ -314,17 +355,27 @@ pub(in crate::docking) fn least_body<'s>(specs: impl IntoIterator<Item = &'s Pan
     specs.into_iter().map(|spec| spec.limits.min.y).fold(sizes.least, f32::max)
 }
 
+/// The most height of the body of a group of panels with `specs`, whose least height is `least`: the tallest of their
+/// maximums ([`PanelSpec::limits`]), and no less than `least`. `f32::INFINITY` where a panel has no maximum, or one that
+/// is not a number.
+fn most_body(specs: &[PanelSpec], least: f32) -> f32 {
+    let most = |spec: &PanelSpec| spec.limits.max.map(|max| max.y).filter(|most| !most.is_nan()).unwrap_or(f32::INFINITY);
+    specs.iter().map(most).fold(least, f32::max)
+}
+
 /// The height of the tab strip over the body of `group` with the room under it. A group whose tabs are hidden shows no
 /// strip, unless it is minimized, when the strip is all it shows.
 fn strip_over<P>(group: &Group<P>, sizes: &DockSizes) -> f32 {
     if group.tabs_hidden && !group.minimized { 0.0 } else { sizes.open_strip() }
 }
 
+/// The difference in points that counts as none between two heights: above the rounding of sums of heights, below what
+/// shows on a screen.
+pub(super) const ROUNDING: f32 = 0.1;
+
 /// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
 /// the two equal, so a rounding error between them does not start a scroll.
 pub fn column_scrolls(least: f32, room: f32) -> bool {
-    /// Points: above the rounding of sums of heights, below what shows on a screen.
-    const ROUNDING: f32 = 0.1;
     least > room + ROUNDING
 }
 
@@ -347,9 +398,9 @@ pub(super) fn scrolled_heights(groups: &[GroupSize], strip: f32, room: f32) -> V
     heights
 }
 
-/// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's
-/// panels, and the largest of each of their [`DockHeights`] with the strip added; a group whose tabs are hidden adds
-/// none.
+/// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum and the tallest
+/// maximum of a group's panels (no most height where one of them has no maximum), and the largest of each of their
+/// [`DockHeights`] with the strip added; a group whose tabs are hidden adds none.
 pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> Vec<GroupSize> {
     column
         .groups
@@ -371,6 +422,7 @@ pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec,
             let mut size = GroupSize::new(strip + body);
             size.minimized = group.minimized;
             size.saved = group.height;
+            size.most = Some(strip + most_body(&specs, body)).filter(|most| most.is_finite());
             size.content = content;
             size
         })

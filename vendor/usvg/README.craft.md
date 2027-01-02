@@ -8,7 +8,7 @@ This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local pat
 The patched files are `src/lib.rs`, `src/main.rs`, `src/parser/converter.rs`, `src/parser/mod.rs`,
 `src/parser/clippath.rs`, `src/parser/filter.rs`, `src/parser/mask.rs`, `src/parser/options.rs`,
 `src/parser/paint_server.rs`, `src/parser/style.rs`, `src/parser/switch.rs`,
-`src/parser/units.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/names.rs`, `src/parser/svgtree/parse.rs`,
+`src/parser/units.rs`, `src/parser/use_node.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/names.rs`, `src/parser/svgtree/parse.rs`,
 `src/parser/svgtree/text.rs`, `src/text/layout.rs`, `src/tree/filter.rs`, `src/tree/mod.rs`,
 `src/writer.rs`, `docs/spec.adoc`, `Cargo.toml` and `Cargo.lock`. `src/tree/unique.rs`,
 `src/parser/svgtree/loops.rs`, `src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new.
@@ -36,6 +36,8 @@ of the package is left out.
 | `src/parser/converter.rs`, `src/parser/units.rs`, `src/parser/paint_server.rs`, `src/parser/clippath.rs`, `src/parser/mask.rs`, `src/parser/filter.rs` | A gradient, pattern, clip path, mask or filter with percentages in user space is converted once for each size of viewport that elements use it in. Before, elements in all viewports got the lengths of the first. The first one keeps the id of its element, and the others get new ids. A new id is not the id of any element of the drawing, where only the ids of definitions and images were left out before. One without percentages is shared as before. Code comments label the change `Craft patch (shared definitions in several viewports)`. |
 | `src/writer.rs` | The input of an `feDiffuseLighting` and an `feSpecularLighting` is written. Before, it was left out, so a drawing read again lit the result of the primitive before it. Code comments label the change `Craft patch (lighting input)`. |
 | `src/main.rs` | The command line fails when `--stylesheet` or `--resources-dir` has no value, where it went on without the option. Code comments label the change `Craft patch (options without a value)`. |
+| `src/parser/use_node.rs` | A percentage in a `symbol` is of its `viewBox`, or of its size without one, where it was always of the size of the `use` element. That size is taken once, in the viewport around the `use` element, and the symbol's own `width` and `height` count where the `use` element has none. The size of a `use` element that shows an `svg` is not given to the `svg` elements inside that one. A nested `svg` with one of `width` and `height` is clipped, with the other as 100%. A `symbol` or a nested `svg` with a side of 0 shows nothing, where its content was drawn without scale. A negative `width` or `height` of a `use`, `symbol` or nested `svg` element is read as `auto`. Code comments label the change `` Craft patch (viewports of `use` elements) ``. |
+| `src/parser/units.rs`, `src/parser/options.rs` | The font sizes `xx-small` to `xx-large` are the parts of `Options::font_size` in the table of CSS Fonts 4, where they were powers of 1.2 of the parent's size. `font-size` also takes `xxx-large`, and the names in any case. Code comments label the change `Craft patch (named font sizes)`. |
 
 `Options::max_elements`, `Options::max_style_parts` and `Tree::styles_truncated` are not in the
 crates.io package, so a crate that uses one of them builds only with the entry below. The method

@@ -5,9 +5,9 @@
 use craft_behavior::{EditEvent, Mixed};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayerColumn, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection};
 use craft_theme::LabelColor;
-use craft_ui::contract::{Entry, Tracked};
+use craft_ui::contract::{Entry, Role, Tracked};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
 use std::cell::RefCell;
@@ -97,6 +97,87 @@ fn the_eye_menu_starts_with_the_visibility_entries_then_no_color_and_the_colours
     open_eye_menu(&mut fixture, "Hidden");
     assert!(fixture.by_label("Show this layer").is_some(), "a hidden row offers Show this layer");
     assert!(fixture.by_label("Hide this layer").is_none(), "a hidden row does not offer Hide this layer");
+}
+
+/// The eye's menu of a layer that takes no label colour (`LayerTree::label_colors_in_eye_menu`) lists its visibility
+/// entries alone, with no rule under them, and is not named Label Color, also when a selected layer beside it takes one.
+/// On a layer that takes one, the colour the selected layers that do share is checked, and a colour goes to those. An
+/// answer that changes while the menu is open counts at once.
+#[trial]
+fn the_eye_menu_offers_label_colors_only_to_layers_that_take_them() {
+    let rig = |selected: Vec<u32>| {
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut tree = FakeLayers::default();
+        for (name, label) in [("Top", LabelColor::Blue), ("Middle", LabelColor::Blue), ("Object", LabelColor::Gray)] {
+            let mut info = LayerInfo::new(name, LayerKind::Pixel);
+            info.label = Some(label);
+            tree.add(None, info, false);
+        }
+        let object = tree.layers.iter().find(|layer| layer.info.name == "Object").expect("the object's row").id;
+        tree.uncolored = vec![object];
+        tree.selection = LayerSelection::new(selected, None, LayerPart::Pixels);
+        let tree = Rc::new(RefCell::new(Tracked::new(tree)));
+        let shown = Rc::clone(&tree);
+        let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(LayersPanel::new(&*shown.borrow()).show(ui).events));
+        fixture.room(Vec2::new(420.0, 560.0));
+        fixture.settle();
+        (fixture, seen, tree)
+    };
+    let picks = |seen: &Seen| -> Vec<_> {
+        let seen = seen.borrow();
+        let colored = seen.iter().filter_map(|event| match event {
+            LayersEvent::LabelColor { rows, color, .. } => Some((rows.clone(), *color)),
+            _ => None,
+        });
+        colored.collect()
+    };
+    // The ids follow the order the rows were added in.
+    for selected in [vec![], vec![1, 2, 3]] {
+        let (mut fixture, _, _) = rig(selected.clone());
+        open_eye_menu(&mut fixture, "Object");
+        let (hide, others) = (node(&fixture, "Hide this layer").rect, node(&fixture, "Show/Hide all other layers").rect);
+        for name in ["No Color", "Red", "Gray"] {
+            assert!(fixture.by_label(name).is_none(), "the object's eye menu lists no {name} with {selected:?} selected");
+        }
+        let menu = *fixture.by_role(Role::MENU).first().expect("the eye's menu");
+        let (above, below) = (hide.top() - menu.rect.top(), menu.rect.bottom() - others.bottom());
+        assert!((above - below).abs() <= 1.0, "nothing follows the visibility entries: {above} above them, {below} below");
+        assert_ne!(fixture.tree().name_of(menu.node), Some("Label Color"), "the menu is not named after the colours it leaves out");
+    }
+
+    for (selected, colored) in [(vec![], vec![1]), (vec![1, 2, 3], vec![1, 2])] {
+        let (mut fixture, seen, _) = rig(selected.clone());
+        open_eye_menu(&mut fixture, "Top");
+        for (name, checked) in [("No Color", false), ("Blue", true), ("Gray", false)] {
+            let state = fixture.tree().toggled_of(node(&fixture, name).node);
+            assert_eq!(state, Some(Mixed::Same(checked)), "{name} with {selected:?} selected");
+        }
+        let red = node(&fixture, "Red");
+        fixture.click(&red).idle(2);
+        assert_eq!(picks(&seen), [(colored, Some(LabelColor::Red))], "with {selected:?} selected");
+    }
+
+    // The ids that take no colour from now on, while the menu of Top is open, and the entry checked then: No Color while
+    // the layers that take one differ.
+    let (mut fixture, seen, tree) = rig(vec![1, 2, 3]);
+    open_eye_menu(&mut fixture, "Top");
+    for (uncolored, checked) in [(vec![], "No Color"), (vec![2, 3], "Blue")] {
+        tree.borrow_mut().uncolored = uncolored;
+        fixture.idle(2);
+        for name in ["No Color", "Blue"] {
+            let state = fixture.tree().toggled_of(node(&fixture, name).node);
+            assert_eq!(state, Some(Mixed::Same(name == checked)), "{name} where {checked} is the layers' colour");
+        }
+    }
+    let red = node(&fixture, "Red");
+    fixture.click(&red).idle(2);
+    assert_eq!(picks(&seen), [(vec![1], Some(LabelColor::Red))], "a layer that stopped taking a colour gets none");
+    open_eye_menu(&mut fixture, "Top");
+    tree.borrow_mut().uncolored = vec![1, 2, 3];
+    fixture.idle(2);
+    assert!(fixture.by_label("Hide this layer").is_some(), "the menu stays open");
+    assert!(fixture.by_label("Red").is_none(), "the open menu lists no colours once its layer takes none");
 }
 
 /// Hide this layer flips the row's eye as a click on it does; Show/Hide all other layers is the eye's Alt-click.

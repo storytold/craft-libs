@@ -91,8 +91,8 @@ pub use textures::FakeThumbSource;
 pub use textures::{
     CachedTexture, LoadFailure, LoadResult, LoadedPicture, LoaderOptions, MAX_TEXTURE, Priority, Revision, Serials, StateLook, TextureBudget,
     TextureKey, TextureLedger, TextureLoader, TextureState, TextureStatistics, TextureStore, TextureStoreOptions, TextureWords, ThumbFit, ThumbJob,
-    ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_image, fit_rect, reduce_image, texture_factor,
-    texture_side, thumb_image,
+    ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, average_image, fit_image, fit_rect, reduce_image,
+    texture_factor, texture_side, thumb_image,
 };
 
 pub(crate) use disabled_outline::DisabledOutline;

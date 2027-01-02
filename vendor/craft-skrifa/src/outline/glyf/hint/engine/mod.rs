@@ -15,6 +15,7 @@ mod round;
 mod stack;
 mod storage;
 
+use core::cell::Cell;
 use read_fonts::{
     tables::glyf::bytecode::Instruction,
     types::{F26Dot6, F2Dot14, Point},
@@ -27,7 +28,7 @@ use super::{
     error::{HintError, HintErrorKind},
     graphics::{GraphicsState, RetainedGraphicsState},
     math,
-    program::ProgramState,
+    program::{Program, ProgramState},
     storage::Storage,
     value_stack::ValueStack,
     zone::Zone,
@@ -93,6 +94,36 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Craft patch (work of many programs): runs `program` as
+    /// [`run_program`](Self::run_program) does and takes its work from `left`.
+    /// Work that takes about as long as `setup` instructions is taken first.
+    ///
+    /// When less is left than the program needs, `left` becomes 0 and the
+    /// program ends with [`HintErrorKind::ExceededWorkLimit`].
+    pub fn run_program_within(
+        &mut self,
+        program: Program,
+        is_pedantic: bool,
+        setup: usize,
+        left: Option<&Cell<u64>>,
+    ) -> Result<(), HintError> {
+        self.work_budget.left = left.map_or(u64::MAX, Cell::get);
+        let result = match self.work_budget.taking(setup) {
+            Ok(()) => self.run_program(program, is_pedantic),
+            Err(kind) => Err(HintError {
+                program,
+                glyph_id: None,
+                pc: 0,
+                opcode: None,
+                kind,
+            }),
+        };
+        if let Some(left) = left {
+            left.set(self.work_budget.left);
+        }
+        result
+    }
+
     pub fn backward_compatibility(&self) -> bool {
         self.graphics.backward_compatibility
     }
@@ -116,6 +147,10 @@ struct WorkBudget {
     /// Craft patch (work of one instruction): also counts what one instruction
     /// does beyond a fixed amount.
     skipped: usize,
+    /// Craft patch (work of many programs): the work left to the caller of
+    /// the programs, in instructions. The start of a program leaves it as it
+    /// is.
+    left: u64,
 }
 
 impl WorkBudget {
@@ -136,6 +171,7 @@ impl WorkBudget {
             backward_jumps: 0,
             loop_calls: 0,
             skipped: 0,
+            left: u64::MAX,
         }
     }
 
@@ -170,12 +206,35 @@ impl WorkBudget {
     /// Craft patch (work of one instruction): counts work that takes about as
     /// long as `amount` instructions.
     fn doing_work(&mut self, amount: usize) -> Result<(), HintErrorKind> {
+        self.taking(amount)?;
         self.skipped = self.skipped.saturating_add(amount);
         if self.skipped > MAX_RUN_INSTRUCTIONS {
             Err(HintErrorKind::ExceededExecutionBudget)
         } else {
             Ok(())
         }
+    }
+
+    /// Craft patch (work of many programs): takes work that takes about as
+    /// long as `amount` instructions from what the caller has left. It does
+    /// not count toward the limits of one program.
+    fn taking(&mut self, amount: usize) -> Result<(), HintErrorKind> {
+        match self.left.checked_sub(amount as u64) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => {
+                self.left = 0;
+                Err(HintErrorKind::ExceededWorkLimit)
+            }
+        }
+    }
+
+    /// Craft patch (work of many programs): takes the work of an instruction
+    /// that visits `points` points in turn.
+    fn visiting_points(&mut self, points: usize) -> Result<(), HintErrorKind> {
+        self.taking(points / 4)
     }
 }
 
@@ -264,6 +323,7 @@ mod mock {
                     backward_jumps: 0,
                     loop_calls: 0,
                     skipped: 0,
+                    left: u64::MAX,
                 },
                 definitions: definition,
                 axis_count: 0,

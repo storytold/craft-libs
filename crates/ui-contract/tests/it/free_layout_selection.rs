@@ -202,6 +202,34 @@ fn sorted(selection: &RefCell<Selection<usize>>) -> Vec<usize> {
     items
 }
 
+/// Items at points the document stores do not mirror under a right-to-left interface, so a sideways wheel moves them as
+/// it does in a left-to-right one.
+#[trial]
+fn a_sideways_wheel_moves_a_free_layout_the_same_in_both_directions() {
+    use craft_ui::runtime::env::Direction;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let at = Rc::new(Shown::default());
+        let noted = at.clone();
+        let view = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(240.0, 200.0));
+        let mut fixture = Fixture::new(move |ui: &mut Ui| {
+            in_region(ui, view, |ui| {
+                let far = Rect::from_min_size(Pos2::new(600.0, 0.0), Vec2::splat(40.0));
+                let near = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::splat(40.0));
+                let _ = Board::new(vec![near, far]).id_salt("board").show_items(ui, &Count(2), &mut |key, cx| {
+                    noted.note(*key, cx.rect);
+                    Row::new()
+                });
+            });
+        });
+        fixture.direction(direction).settle();
+        let start = at.rect(0).left();
+        fixture.frame(vec![moved(view.center())]).frame(vec![crate::body::kept_axis::sideways(-30.0)]).settle();
+        assert!(at.rect(0).left() < start, "{direction:?}: the items move left: {start} to {}", at.rect(0).left());
+        fixture.frame(vec![crate::body::kept_axis::sideways(30.0)]).settle();
+        assert!((at.rect(0).left() - start).abs() < SAME, "{direction:?}: and back: {start} to {}", at.rect(0).left());
+    }
+}
+
 /// S-G4 (ge.C11): over a free layout Shift adds the item and never the items between it and the anchor in display
 /// order, and keeps an item already selected; Cmd toggles and so does Shift+Cmd. In a flow list beside it Shift still
 /// selects the range.

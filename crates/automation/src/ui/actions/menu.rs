@@ -1,5 +1,7 @@
 //! The panel menu's commands and the row context menus.
 
+use std::sync::Arc;
+
 use craft_keymap::Platform;
 use craft_ui::contract::{CommandSet, ContextMenuRequest, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Divider;
@@ -12,7 +14,7 @@ use egui::{Response, Ui};
 use super::body::{Body, delete_event};
 use super::footer::{play_target, selected_action};
 use super::panel::{ActionSelection, ActionsEvent, ActionsHost, ActionsPanelState, Session, ShortcutChoice};
-use crate::actions::{ActionColor, ActionList};
+use crate::actions::{Action, ActionColor, ActionList};
 
 /// What the app knows that the menu's states depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -300,13 +302,87 @@ impl PendingShortcut {
     }
 }
 
-/// The menu a context request opened, kept until the next request.
+/// What tells an action from the others of the list, which has no ids: its name and set. Actions may share both; then
+/// everything the action holds counts too, and its place among them.
+#[derive(Clone, Debug)]
+pub(super) struct ActionMark {
+    name: String,
+    set: Option<String>,
+    /// Every action of that name and set, where there are several.
+    namesakes: Option<Arc<Namesakes>>,
+    /// The menu reported a shortcut, which the app may keep in the action's options.
+    ticked: bool,
+}
+
+/// The actions of one name and set in list order, and the place of the marked one among them.
+#[derive(Debug)]
+struct Namesakes {
+    actions: Vec<Action>,
+    place: usize,
+}
+
+impl ActionMark {
+    /// The mark of the action at `index`; `None` past the end of `list`.
+    fn of(list: &ActionList, index: usize) -> Option<Self> {
+        let action = list.action(index)?;
+        let (now, place) = namesakes(list, index, action);
+        let namesakes = (now.len() > 1).then(|| Namesakes::new(&now, place));
+        Some(ActionMark { name: action.name.clone(), set: action.set.clone(), namesakes, ticked: false })
+    }
+
+    /// Whether the action at `index` is still the marked one. Among namesakes it is while it is unchanged at its place,
+    /// or when only its options changed, once after a tick, and the others are as they were.
+    fn holds(&mut self, list: &ActionList, index: usize) -> bool {
+        let Some(action) = list.action(index) else { return false };
+        if action.name != self.name || action.set != self.set {
+            return false;
+        }
+        let (now, place) = namesakes(list, index, action);
+        let Some(held) = &self.namesakes else { return now.len() == 1 };
+        if now.len() != held.actions.len() || place != held.place {
+            return false;
+        }
+        let marked = &held.actions[place];
+        let same = action == marked;
+        let others = now.iter().zip(&held.actions).enumerate().all(|(at, (now, held))| at == place || *now == held);
+        if same && others {
+            return true;
+        }
+        let holds = same || (self.ticked && others && Action { options: marked.options.clone(), ..action.clone() } == *marked);
+        if holds {
+            // A tick accounts for one change of the options.
+            self.ticked &= same;
+            self.namesakes = Some(Namesakes::new(&now, place));
+        }
+        holds
+    }
+}
+
+impl Namesakes {
+    fn new(actions: &[&Action], place: usize) -> Arc<Self> {
+        Arc::new(Namesakes { actions: actions.iter().copied().cloned().collect(), place })
+    }
+}
+
+/// The actions with the name and set of `action`, the one at `index`, in list order, and its place among them.
+fn namesakes<'a>(list: &'a ActionList, index: usize, action: &Action) -> (Vec<&'a Action>, usize) {
+    let same = |each: &&Action| each.name == action.name && each.set == action.set;
+    let (before, rest) = list.actions().split_at(index);
+    let mut found: Vec<&Action> = before.iter().filter(same).collect();
+    let place = found.len();
+    found.extend(rest.iter().filter(same));
+    (found, place)
+}
+
+/// The menu a context request opened, kept until the next request or until the list no longer has its row
+/// ([`holds`](Self::holds)).
 #[derive(Clone, Debug)]
 pub(super) enum OpenMenu {
     /// A set's menu.
     Set(String),
-    /// An action's menu, with the shortcut as the menu has made it from the host's.
-    Action { index: usize, shortcut: PendingShortcut },
+    /// An action's menu, with what the action at `index` was when it opened and the shortcut as the menu has made it
+    /// from the host's.
+    Action { index: usize, mark: ActionMark, shortcut: PendingShortcut },
 }
 
 impl OpenMenu {
@@ -316,15 +392,24 @@ impl OpenMenu {
         match request.key {
             ActionSelection::Set(name) => Some(OpenMenu::Set(name)),
             ActionSelection::Action(index) => {
+                let mark = ActionMark::of(list, index)?;
                 let current = host.and_then(|host| host.shortcut(list.action(index)?));
                 let shortcut = PendingShortcut {
                     key: current.map_or(0, |choice| choice.key),
                     shift: current.is_some_and(|choice| choice.shift),
                     command: current.is_some_and(|choice| choice.command),
                 };
-                Some(OpenMenu::Action { index, shortcut })
+                Some(OpenMenu::Action { index, mark, shortcut })
             }
             ActionSelection::Step(..) => None,
+        }
+    }
+
+    /// Whether `list` still has the menu's row: the set by its name, the action at its index.
+    fn holds(&mut self, list: &ActionList) -> bool {
+        match self {
+            OpenMenu::Set(name) => list.sets().contains(&name.as_str()),
+            OpenMenu::Action { index, mark, .. } => mark.holds(list, *index),
         }
     }
 }
@@ -341,9 +426,13 @@ impl OpenMenu {
 /// - On a set: New Action…, New Set…, Duplicate Set and Delete Set; Set Options…; Save Set….
 ///
 /// A menu that closes is forgotten: a right-click that moved past the click slop asks for no menu, and must not bring
-/// back the menu of the row asked for before (photocraft#23505).
+/// back the menu of the row asked for before (photocraft#23505). A menu whose row the list no longer has at its place
+/// closes and reports nothing.
 pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session: &mut Session) -> Vec<ActionsEvent> {
     let Body { list, host, words, list_words, .. } = *body;
+    if session.menu.as_mut().is_some_and(|menu| !menu.holds(list)) {
+        session.menu = None;
+    }
     let recording = host.is_some_and(|host| host.recording().is_some());
     let playing = host.is_some_and(|host| host.playing());
     let idle = !recording && !playing;
@@ -368,7 +457,7 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
             });
             shown.output.closed.is_some()
         }
-        Some(OpenMenu::Action { index, shortcut }) => {
+        Some(OpenMenu::Action { index, mark, shortcut }) => {
             let (action, current) = (*index, list.action(*index).map(|held| held.color).unwrap_or_default());
             let selection = ActionSelection::Action(action);
             let shown = Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
@@ -395,11 +484,13 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
                 let has_key = shortcut.key > 0;
                 if MenuItem::new(words.shift.clone()).check(shortcut.shift).keep_open(true).enabled(has_key).show(ui).ran {
                     shortcut.shift = !shortcut.shift;
+                    mark.ticked = true;
                     events.push(ActionsEvent::AssignShortcut { action, choice: shortcut.choice() });
                 }
                 let modifier = if Platform::current().is_mac() { &words.command } else { &words.ctrl };
                 if MenuItem::new(modifier.clone()).check(shortcut.command).keep_open(true).enabled(has_key).show(ui).ran {
                     shortcut.command = !shortcut.command;
+                    mark.ticked = true;
                     events.push(ActionsEvent::AssignShortcut { action, choice: shortcut.choice() });
                 }
                 Divider::horizontal().show(ui);

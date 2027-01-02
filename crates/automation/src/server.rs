@@ -15,7 +15,7 @@ use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
 
-use crate::control::{ControlRequest, ControlResponse, Dispatch, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error_after};
+use crate::control::{ConnectionId, ControlRequest, ControlResponse, Dispatch, PICKUP_DEADLINE, REPLY_DEADLINE, undrawn_error_after};
 use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
     AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, ConnectionPermit, DeadlineClock, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES,
@@ -66,8 +66,8 @@ impl ServerLimits {
 }
 
 /// How [`serve_with`] runs a server: its [`ServerLimits`], the clock its authentication deadline and
-/// the drain of a refused connection are read against, and a signal for each ended connection. A [`ServerLimits`] converts into the
-/// options with the real clock and no signal.
+/// the drain of a refused connection are read against, and the signals for an ended connection. A [`ServerLimits`]
+/// converts into the options with the real clock and no signal.
 #[non_exhaustive]
 pub struct ServeOptions {
     /// The caps on lines and the time a connection has to authenticate.
@@ -78,6 +78,11 @@ pub struct ServeOptions {
     /// Sent `()` each time a connection has ended: its request sender is dropped and its place, under
     /// [`MAX_CONNECTIONS`] or among the connections that wait to authenticate, is free again.
     pub ended: Option<Sender<()>>,
+    /// Sent the [`ControlRequest::connection`] of each authenticated connection when it has ended, and the root window
+    /// is then asked for a frame. Every request of the connection has been answered or given up by then: none is still
+    /// to be dispatched, and one that was dispatched may still run. A connection that never authenticated has no id and
+    /// is not reported.
+    pub disconnected: Option<Sender<ConnectionId>>,
 }
 
 impl ServeOptions {
@@ -91,6 +96,11 @@ impl ServeOptions {
     pub fn ended(self, ended: Sender<()>) -> Self {
         Self { ended: Some(ended), ..self }
     }
+
+    /// Sets the sender that gets the id of each authenticated connection that has ended.
+    pub fn disconnected(self, disconnected: Sender<ConnectionId>) -> Self {
+        Self { disconnected: Some(disconnected), ..self }
+    }
 }
 
 impl Default for ServeOptions {
@@ -101,13 +111,17 @@ impl Default for ServeOptions {
 
 impl From<ServerLimits> for ServeOptions {
     fn from(limits: ServerLimits) -> Self {
-        Self { limits, clock: real_clock(), ended: None }
+        Self { limits, clock: real_clock(), ended: None, disconnected: None }
     }
 }
 
 impl std::fmt::Debug for ServeOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ServeOptions").field("limits", &self.limits).field("ended", &self.ended.is_some()).finish_non_exhaustive()
+        f.debug_struct("ServeOptions")
+            .field("limits", &self.limits)
+            .field("ended", &self.ended.is_some())
+            .field("disconnected", &self.disconnected.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -133,7 +147,7 @@ fn serve_on(
     options: impl Into<ServeOptions>,
     start: impl Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + 'static,
 ) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
-    let ServeOptions { limits, clock, ended } = options.into();
+    let ServeOptions { limits, clock, ended, disconnected } = options.into();
     let (tx, rx) = channel::<ControlRequest>();
     let addr = listener.local_addr()?;
     // Inspection must work for the first request, before any connection has arrived.
@@ -174,14 +188,19 @@ fn serve_on(
             // The thread starts first and is then given the connection and its place. When it can't start, the
             // connection is still here to refuse, and it took no place, so it closed no other connection.
             let (give, given) = channel::<(Arc<TcpStream>, Seat)>();
-            let serving = (tx.clone(), host.clone(), Arc::clone(&token), Arc::clone(&clock), ended.clone());
+            let serving = (tx.clone(), host.clone(), Arc::clone(&token), Arc::clone(&clock), ended.clone(), disconnected.clone());
             let started = start(Box::new(move || {
                 let Ok((stream, mut seat)) = given.recv() else { return };
-                let (tx, host, token, clock, ended) = serving;
-                serve_connection(stream, &token, &tx, &host, limits, clock, &mut seat);
+                let (tx, host, token, clock, ended, disconnected) = serving;
+                let connection = serve_connection(stream, &token, &tx, &host, limits, clock, &mut seat);
                 drop(tx);
                 // The last signed-in client's held input needs releasing; other clients keep theirs.
                 seat.release(|| host.end_injection());
+                if let (Some(disconnected), Some(connection)) = (disconnected, connection)
+                    && disconnected.send(connection).is_ok()
+                {
+                    host.repaint_in(ViewportId::ROOT, -1.0);
+                }
                 if let Some(ended) = ended {
                     let _ = ended.send(());
                 }
@@ -290,7 +309,8 @@ fn seated((reply, step): (Value, AuthStep), seat: &mut Seat) -> (Value, AuthStep
 
 /// Serve one connection: it must authenticate ([`ServerHandshake`]) within `limits.auth_deadline` of
 /// connecting, read against `clock`, however much it sends meanwhile; after that only the idle timeout applies.
-/// Authenticating moves `seat` to a signed-in place, and is refused when there is none.
+/// Authenticating moves `seat` to a signed-in place, and is refused when there is none. It also gives the connection
+/// the id its requests carry, which is returned once the connection has ended; `None` when it never authenticated.
 fn serve_connection(
     stream: Arc<TcpStream>,
     token: &str,
@@ -299,9 +319,9 @@ fn serve_connection(
     limits: ServerLimits,
     clock: DeadlineClock,
     seat: &mut Seat,
-) {
+) -> Option<ConnectionId> {
     if configure_stream(&stream).is_err() {
-        return;
+        return None;
     }
     // Replies go out through the socket the reader reads (`send`), not through a `try_clone` of it: on Windows a
     // duplicate is inheritable (rust-lang/rust#70719), so every child process the app started while it was open would
@@ -309,9 +329,9 @@ fn serve_connection(
     let mut reader = BufReader::new(AuthDeadlineStream::with_clock(stream, limits.auth_deadline, clock));
     let mut line = String::new();
     let mut handshake = ServerHandshake::new();
-    let mut authenticated = false;
+    let mut connection = None;
     loop {
-        let cap = if authenticated { limits.max_request } else { MAX_REQUEST_BYTES };
+        let cap = if connection.is_some() { limits.max_request } else { MAX_REQUEST_BYTES };
         match read_bounded_line(&mut reader, &mut line, cap) {
             Ok(LineRead::Eof) | Err(_) => break,
             Ok(LineRead::TooLong) => {
@@ -326,11 +346,13 @@ fn serve_connection(
             Ok(LineRead::Line) if line.trim().is_empty() => continue,
             Ok(LineRead::Line) => {}
         }
-        if !authenticated {
+        if connection.is_none() {
             let (reply, step) = seated(handshake.reply(&line, token), seat);
-            authenticated = step == AuthStep::Authenticated;
-            if authenticated && reader.get_mut().authenticated().is_err() {
-                break;
+            if step == AuthStep::Authenticated {
+                connection = Some(ConnectionId::unique());
+                if reader.get_mut().authenticated().is_err() {
+                    break;
+                }
             }
             if !send(&reader, &reply, limits.max_response) || step == AuthStep::Rejected {
                 break;
@@ -351,6 +373,7 @@ fn serve_connection(
                 let deadline = motion::now() + REPLY_DEADLINE;
                 let (mut req, rrx) = ControlRequest::new(method, params);
                 req.deadline = Some(deadline);
+                req.connection.clone_from(&connection);
                 let waiting = Waiting { dispatch: req.dispatch.clone(), deadline, pickup: limits.pickup_deadline, host, seen: host.drawing() };
                 if tx.send(req).is_err() {
                     break;
@@ -370,6 +393,7 @@ fn serve_connection(
     let stream = reader.get_ref().get_ref();
     close_after_reply(stream, &motion::now);
     let _ = stream.shutdown(Shutdown::Both);
+    connection
 }
 
 /// The least time between two looks at a busy window.

@@ -89,8 +89,8 @@ fn copies_of_many_large_layers_are_refused_at_a_total_near_a_million_values() {
 }
 
 /// Ten layers whose own `/Usage` names, as `/View`, an object of more than [`MAX_HELD_BYTES`]:
-/// all the same one, or each its own.
-fn layers_with_a_large_view(each_its_own: bool) -> (Document, Vec<ObjRef>) {
+/// all the same one, or each its own. An application for `event` lists them all.
+fn layers_with_a_large_view(each_its_own: bool, event: &str) -> (Document, Vec<ObjRef>) {
     let mut doc = stacked(10, "<</Type/Catalog>>", &format!("<</X[{}]>>", nulls(300_000)));
     let layers: Vec<ObjRef> = (0..10)
         .map(|i| {
@@ -103,12 +103,22 @@ fn layers_with_a_large_view(each_its_own: bool) -> (Document, Vec<ObjRef>) {
             layer
         })
         .collect();
+    let mut application = crate::cos::Dict::new();
+    application.set("Event", crate::cos::Object::name(event));
+    application.set("Category", crate::cos::Object::Array(vec![crate::cos::Object::name("View")]));
+    application.set("OCGs", crate::cos::Object::Array(layers.iter().copied().map(crate::cos::Object::Ref).collect()));
+    let root = doc.root().unwrap();
+    let mut catalog = doc.get(root).as_dict().unwrap().clone();
+    let Some(crate::cos::Object::Dict(ocp)) = catalog.get_mut(b"OCProperties") else { panic!("a direct dictionary") };
+    let Some(crate::cos::Object::Dict(config)) = ocp.get_mut(b"D") else { panic!("a direct dictionary") };
+    config.set("AS", crate::cos::Object::Array(vec![crate::cos::Object::Dict(application)]));
+    doc.set_existing(root, crate::cos::Object::Dict(catalog)).unwrap();
     (doc, layers)
 }
 
 #[test]
 fn a_large_object_that_every_layer_names_is_loaded_once() {
-    let (mut doc, layers) = layers_with_a_large_view(false);
+    let (mut doc, layers) = layers_with_a_large_view(false, "View");
     LOADED.set(0);
     set_properties_all(&mut doc, &layers, &hidden()).unwrap();
     let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
@@ -133,19 +143,85 @@ fn categories_that_every_application_names_are_loaded_once() {
 
 #[test]
 fn an_edit_stops_at_its_total_of_bytes_loaded() {
-    let (mut doc, layers) = layers_with_a_large_view(true);
-    let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
-    let counts = RefCounts::of(&doc);
-    let mut run = |loads: usize| {
+    let run = |event: &str, loads: usize| {
+        let (mut doc, layers) = layers_with_a_large_view(true, event);
+        let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
+        let counts = RefCounts::of(&doc);
         LOADED.set(0);
         let work = Rc::new(Work::with_limits(1 << 20, once * loads));
         let result = work.finish(edit_layers(&mut doc, &layers, &hidden(), &counts, &work));
-        (result, LOADED.get())
+        (result, LOADED.get(), once)
     };
-    let (result, loaded) = run(3);
+    let (result, loaded, once) = run("View", 3);
     assert_eq!(result, Err(LayerError::TooMuchWork));
     assert!(loaded <= once * 5, "{loaded} bytes loaded after a total of {}", once * 3);
-    assert_eq!(run(12).0, Ok(()));
+    // Each view is read to see whether the layer shows, and again to see whether it has a state.
+    assert_eq!(run("View", 24).0, Ok(()));
+    assert_eq!(run("Print", 3).0, Ok(()), "no View application, so no view is read");
+}
+
+/// The number [`hide_the_added_layer`] adds its layer under, the first after the ten objects.
+const ADDED: u32 = FIRST + 10;
+
+/// Hides the layer [`ADDED`] in a file with the usage applications `list` and ten objects that
+/// each are `body`, allowed to copy `opened` values and load `loads` of those objects.
+fn hide_the_added_layer(list: &str, body: &str, has_state: bool, opened: usize, loads: usize) -> Result<(), LayerError> {
+    let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[]/D<</AS[{list}]>>>>>>");
+    let mut doc = stacked(10, &catalog, body);
+    let layer = super::add_layer(&mut doc, "L", &LayerEdit::default()).unwrap();
+    assert_eq!(layer, ObjRef::new(ADDED, 0));
+    if has_state {
+        let mut view = crate::cos::Dict::new();
+        view.set("ViewState", crate::cos::Object::name("ON"));
+        let mut usage = crate::cos::Dict::new();
+        usage.set("View", crate::cos::Object::Dict(view));
+        let mut group = doc.get(layer).as_dict().unwrap().clone();
+        group.set("Usage", crate::cos::Object::Dict(usage));
+        doc.set_existing(layer, crate::cos::Object::Dict(group)).unwrap();
+    }
+    let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
+    let counts = RefCounts::of(&doc);
+    let work = Rc::new(Work::with_limits(opened, once * loads));
+    work.finish(edit_layers(&mut doc, &[layer], &hidden(), &counts, &work))
+}
+
+#[test]
+fn categories_are_read_only_where_a_layer_with_a_view_state_is_listed() {
+    let categories = names(FIRST..ADDED);
+    let application = format!("<</Event/View/Category[{categories}]/OCGs[{ADDED} 0 R]>>");
+    let hide = |has_state, loads| hide_the_added_layer(&application, &format!("<</X[{}]>>", nulls(300_000)), has_state, 1 << 20, loads);
+    assert_eq!(hide(false, 3), Ok(()), "no state to write, so no category is loaded");
+    assert_eq!(hide(true, 3), Err(LayerError::TooMuchWork));
+    assert_eq!(hide(true, 12), Ok(()));
+}
+
+#[test]
+fn hiding_a_layer_charges_a_direct_view_category_once() {
+    let categories = nulls(1_000);
+    let application = format!("<</Event/View/Category[/View {categories}]/OCGs[{ADDED} 0 R]>>");
+    // The configuration holds a reference to the application, so editing it copies no categories.
+    // The budget fits one category charge and the small edit, but two charges exceed it.
+    let list = format!("{FIRST} 0 R");
+    assert_eq!(hide_the_added_layer(&list, &application, true, 1_500, 100), Ok(()));
+}
+
+#[test]
+fn a_search_of_the_view_applications_counts_a_list_each_time_one_names_it() {
+    let applications = format!("<</Event/View/Category[/View]/OCGs {FIRST} 0 R>>").repeat(200);
+    let hide = |opened| hide_the_added_layer(&applications, &format!("[{}]", nulls(1000)), true, opened, 100);
+    assert_eq!(hide(100_000), Err(LayerError::TooMuchWork));
+    assert_eq!(hide(1 << 20), Ok(()));
+}
+
+#[test]
+fn hiding_a_layer_skips_shared_group_lists_of_zoom_only_applications() {
+    let applications = format!("<</Event/View/Category[/Zoom]/OCGs {FIRST} 0 R>>").repeat(200);
+    let config = format!("<</Type/Catalog/OCProperties<</OCGs[]/D<</AS[{applications}]>>>>>>");
+    let mut doc = stacked(1, &config, &format!("[{}]", nulls(10_000)));
+    let layer = super::add_layer(&mut doc, "L", &LayerEdit::default()).unwrap();
+
+    set_properties_all(&mut doc, &[layer], &hidden()).unwrap();
+    assert!(!properties(&doc, layer).unwrap().visible);
 }
 
 #[test]

@@ -343,6 +343,7 @@ pub struct PressState {
     /// Where a secondary press made during another open press came up on this part in this pass
     /// ([`PressStep::aside`]): a context request beside the running phase, which goes on.
     pub context: Option<Pos2>,
+    context_click: bool,
     dragged: bool,
     final_move: bool,
 }
@@ -353,7 +354,7 @@ impl PressState {
 
     /// A state in `phase` with no modifiers, sample, capture or aside context request.
     pub const fn new(phase: PressPhase) -> Self {
-        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None, dragged: false, final_move: false }
+        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None, context_click: false, dragged: false, final_move: false }
     }
 
     /// Whether the press has passed slop as a drag.
@@ -384,6 +385,18 @@ impl PressState {
     pub const fn context(mut self, at: Option<Pos2>) -> Self {
         self.context = at;
         self
+    }
+
+    /// Whether the aside secondary press of [`context`](Self::context) was a click ([`PressAside::click`]).
+    pub const fn with_context_click(mut self, click: bool) -> Self {
+        self.context_click = click;
+        self
+    }
+
+    /// Whether the secondary press that came up at [`context`](Self::context) stayed within a click's distance of where
+    /// it went down. A part whose menu only a click opens reads it.
+    pub const fn context_is_click(&self) -> bool {
+        self.context_click
     }
 
     /// The modifiers held.
@@ -523,10 +536,12 @@ pub struct PassInput<'a> {
     pub pos: Pos2,
     /// The pointer movement of the pass.
     pub delta: Vec2,
-    /// Whether the primary or the middle button is down when the pass ends.
+    /// Whether the primary, the middle or the secondary button is down when the pass ends.
     pub held: bool,
-    /// A reason the captured press ends now.
+    /// A reason every press ends now: the open one and the secondary press beside it.
     pub cancel: Option<PressCancel>,
+    /// A reason the open press ends now, while a secondary press beside it goes on.
+    pub cancel_open: Option<PressCancel>,
     /// The pass time, in seconds, on the clock of [`PressStart::time`]: a press held past [`MAX_CLICK_TIME`] by then
     /// starts its drag on a part a long hold drags (`Sense::HOLD_DRAGS`). `None` leaves a press within slop held
     /// however long it stays down.
@@ -536,7 +551,7 @@ pub struct PassInput<'a> {
 impl<'a> PassInput<'a> {
     /// A pass with these events, no movement, no cancel and no time.
     pub const fn new(events: &'a [PointerEvent], slop: f32, pos: Pos2, held: bool) -> Self {
-        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None, time: None }
+        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None, cancel_open: None, time: None }
     }
 
     /// The pass time, on the clock of the presses' [`PressStart::time`].
@@ -551,9 +566,15 @@ impl<'a> PassInput<'a> {
         self
     }
 
-    /// A reason the captured press ends now.
+    /// A reason every press ends now: the open one and the secondary press beside it.
     pub const fn cancel(mut self, cancel: Option<PressCancel>) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// A reason the open press ends now, while a secondary press beside it goes on.
+    pub const fn cancel_open(mut self, cancel: Option<PressCancel>) -> Self {
+        self.cancel_open = cancel;
         self
     }
 }
@@ -573,8 +594,8 @@ pub struct PressStep<T> {
     /// The start of an open press whose sense has `PASSES_DRAG` and no `DRAG` that moved past slop in this pass:
     /// the caller may hand it to the shape below with [`PressMachine::hand_over`].
     pub passes: Option<PressStart>,
-    /// A secondary press that came up in this pass while a primary press stayed open: a right-click during a drag. The
-    /// open press goes on; the aside asks its target for a context menu.
+    /// A secondary press that went down during an open primary press and came up in this pass: a right-click during a
+    /// drag. The primary press goes on, or ended before; the aside asks its target for a context menu.
     pub aside: Option<PressAside<T>>,
 }
 
@@ -584,8 +605,8 @@ impl<T> Default for PressStep<T> {
     }
 }
 
-/// A secondary press made and released while a primary press was open ([`PressStep::aside`]). Its target is the one
-/// `pick` gave the secondary press, so it senses `Sense::CONTEXT_CLICK`.
+/// A released secondary press that went down while a primary press was open ([`PressStep::aside`]). Its target is the
+/// one `pick` gave the secondary press, so it senses `Sense::CONTEXT_CLICK`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PressAside<T> {
@@ -595,6 +616,8 @@ pub struct PressAside<T> {
     pub start: PressStart,
     /// Where it came up, in screen space.
     pub pos: Pos2,
+    /// It stayed in the window and within a click's distance of where it went down.
+    pub click: bool,
 }
 
 /// The press winner a root picks at a press position, as [`PressMachine::step`]'s `pick` returns it.
@@ -620,6 +643,28 @@ impl<T> PressPick<T> {
     pub fn passed(mut self) -> Self {
         self.passed = true;
         self
+    }
+}
+
+/// How far from its start a press on a target that senses `sense` is still a click, where the theme's slop is `slop`.
+fn click_distance(sense: Sense, slop: f32) -> f32 {
+    if sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(6.0) } else { slop }
+}
+
+/// A held secondary press that went down during an open primary press.
+#[derive(Clone, Copy, Debug)]
+struct Aside<T> {
+    target: T,
+    sense: Sense,
+    start: PressStart,
+    /// It has stayed in the window and within [`click_distance`] of its start.
+    click: bool,
+}
+
+impl<T> Aside<T> {
+    /// The pointer is at `at`.
+    fn follow(&mut self, at: Pos2, slop: f32) {
+        self.click &= at.distance(self.start.origin) <= click_distance(self.sense, slop);
     }
 }
 
@@ -668,7 +713,7 @@ impl<T> Open<T> {
     /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
     /// within slop clicks.
     fn reach(&mut self, at: Pos2, slop: f32) {
-        let slop = if self.sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(6.0) } else { slop };
+        let slop = click_distance(self.sense, slop);
         if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
             if self.sense.contains(Sense::DRAG) {
                 self.dragging = true;
@@ -741,8 +786,8 @@ impl<T> Open<T> {
 #[derive(Clone, Copy, Debug)]
 pub struct PressMachine<T> {
     open: Option<Open<T>>,
-    /// The secondary press held beside the open primary press, with its target and start.
-    aside: Option<(T, PressStart)>,
+    /// The held secondary press that went down during an open primary press. Neither press ends with the other.
+    aside: Option<Aside<T>>,
     /// A press [`remove`](Self::remove) ended, with whether it had dragged: the next pass reports its `Cancel`.
     removed: Option<(T, PressStart, bool)>,
     /// A press [`let_go`](Self::let_go) ended, with where and whether its drag had been reported: the next pass
@@ -774,7 +819,7 @@ impl<T: Copy> PressMachine<T> {
     /// goes on as another target's ([`take_over`](Self::take_over)), and the target it leaves ends what it began as on
     /// the button's release. The next [`step`](Self::step) reports that `Release` once and nothing else; a press taken
     /// over before it reports its own first phase in the step after, so every target reads one phase per pass. A press
-    /// whose target has heard nothing of it yet, or a silent one, ends unreported.
+    /// whose target has heard nothing of it yet, or a silent one, ends unreported. A secondary press beside it goes on.
     pub fn let_go(&mut self, at: Pos2) {
         if let Some(open) = self.open.take()
             && open.reported
@@ -782,19 +827,78 @@ impl<T: Copy> PressMachine<T> {
         {
             self.let_go = Some((open.target, open.start, at, open.drag_reported));
         }
-        self.aside = None;
+    }
+
+    /// Ends the open press with no report to its target: another target carries on its gesture. A secondary press beside
+    /// it goes on.
+    pub fn carry_off(&mut self) {
+        *self = PressMachine { aside: self.aside.take(), ..PressMachine::default() };
     }
 
     /// Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next
     /// [`step`](Self::step), when the owner is shown again, reports its `Cancel` with [`PressCancel::Removed`] once, so
-    /// the owner ends what the press began. A silent press reports nothing.
+    /// the owner ends what the press began. A silent press reports nothing. A secondary press beside it goes on.
     pub fn remove(&mut self) {
         if let Some(open) = self.open.take()
             && !open.silent
         {
             self.removed = Some((open.target, open.start, open.dragging));
         }
+    }
+
+    /// The pointer is at `at` in a pass at `now`, for the open press and for a secondary press beside it.
+    fn follow(&mut self, at: Pos2, slop: f32, now: Option<f64>) {
+        if let Some(open) = &mut self.open {
+            open.follow(at, slop, now);
+        }
+        if let Some(aside) = &mut self.aside {
+            aside.follow(at, slop);
+        }
+    }
+
+    /// The pointer left the window: neither press is a click any more.
+    fn leave(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.left = true;
+        }
+        if let Some(aside) = &mut self.aside {
+            aside.click = false;
+        }
+    }
+
+    /// Takes the secondary press `start` beside an open primary press, for the context target `pick` gives it: the
+    /// primary press goes on (a right-click during a drag asks for the menu there). A secondary press already held there
+    /// keeps its target until its button comes up. `false` leaves the press to open on its own.
+    fn press_aside(&mut self, start: PressStart, mut pick: impl FnMut(Pos2, PointerButton) -> Option<PressPick<T>>) -> bool {
+        if self.aside.is_some() {
+            return true;
+        }
+        if self.open.is_none_or(|open| open.start.button != PointerButton::Primary) {
+            return false;
+        }
+        self.aside = pick(start.origin, start.button).filter(|pick| pick.sense.contains(Sense::CONTEXT_CLICK)).map(|pick| Aside {
+            target: pick.target,
+            sense: pick.sense,
+            start,
+            click: true,
+        });
+        true
+    }
+
+    /// Ends the secondary press that went down during an open primary press: its release asks for no menu. The open press
+    /// goes on.
+    pub fn end_aside(&mut self) {
         self.aside = None;
+    }
+
+    /// The target of the held secondary press that went down during an open primary press, which may have ended since.
+    pub fn aside_target(&self) -> Option<T> {
+        self.aside.map(|aside| aside.target)
+    }
+
+    /// Whether this machine holds a press: the open one, or a secondary press that went down during an open primary press.
+    pub fn holds_press(&self) -> bool {
+        self.open.is_some() || self.aside.is_some()
     }
 
     /// Whether a press [`remove`](Self::remove) ended still waits to report its `Cancel`.
@@ -805,6 +909,12 @@ impl<T: Copy> PressMachine<T> {
     /// The target of the open press.
     pub fn target(&self) -> Option<T> {
         self.open.map(|open| open.target)
+    }
+
+    /// Whether a secondary press is down in this machine: the open press, or one that went down during a primary press. One
+    /// whose button went up and whose release waits for a later pass is not.
+    pub fn holds_secondary(&self) -> bool {
+        self.aside.is_some() || self.open.is_some_and(|open| open.start.button == PointerButton::Secondary && open.released_at.is_none())
     }
 
     /// The button of the open press.
@@ -886,9 +996,13 @@ impl<T: Copy> PressMachine<T> {
         }
         if let Some((target, start, dragging)) = self.removed.take() {
             cancelled = Some((target, start, PressCancel::Removed, false, dragging));
-        } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
+        } else if let (Some(reason), Some(open)) = (input.cancel.or(input.cancel_open), self.open) {
             cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
             self.open = None;
+        }
+        // The secondary press ends whatever became of the open one, also where its release comes in this pass.
+        if input.cancel.is_some() {
+            self.aside = None;
         }
         // The press was held through to this pass: judged before its events, so a release in this pass after the hold
         // ends a drag, not a click. `follow` judges it again where the events take the pointer.
@@ -899,15 +1013,9 @@ impl<T: Copy> PressMachine<T> {
             match *event {
                 PointerEvent::Moved { at, .. } => {
                     pos = at;
-                    if let Some(open) = &mut self.open {
-                        open.follow(at, input.slop, input.time);
-                    }
+                    self.follow(at, input.slop, input.time);
                 }
-                PointerEvent::Gone => {
-                    if let Some(open) = &mut self.open {
-                        open.left = true;
-                    }
-                }
+                PointerEvent::Gone => self.leave(),
                 PointerEvent::Pressed { button, pos: at, time, clicks } => {
                     pos = at;
                     // A release held for the next pass gives way to a new press; it ends in this pass. A drag whose
@@ -921,14 +1029,7 @@ impl<T: Copy> PressMachine<T> {
                         final_move = open.moves_to(up);
                         self.open = None;
                     }
-                    // A secondary press during an open primary press goes beside it, to the context target `pick` gives
-                    // it, and the primary press goes on (a right-click during a drag asks for the menu there).
-                    if button == PointerButton::Secondary
-                        && self.aside.is_none()
-                        && self.open.is_some_and(|open| open.start.button == PointerButton::Primary)
-                    {
-                        let start = PressStart::new(at, button, time, clicks);
-                        self.aside = pick(at, button).filter(|pick| pick.sense.contains(Sense::CONTEXT_CLICK)).map(|pick| (pick.target, start));
+                    if button == PointerButton::Secondary && self.press_aside(PressStart::new(at, button, time, clicks), &mut pick) {
                         continue;
                     }
                     // An open press keeps the pointer until its button comes up: no press starts over it, of its own
@@ -979,9 +1080,10 @@ impl<T: Copy> PressMachine<T> {
                 PointerEvent::Released { button, pos: at } => {
                     pos = at;
                     if button == PointerButton::Secondary
-                        && let Some((target, start)) = self.aside.take()
+                        && let Some(mut held) = self.aside.take()
                     {
-                        aside = Some(PressAside { target, start, pos: at });
+                        held.follow(at, input.slop);
+                        aside = Some(PressAside { target: held.target, start: held.start, pos: at, click: held.click });
                         continue;
                     }
                     if self.open.is_some_and(|open| open.start.button != button || open.released_at.is_some()) {
@@ -1005,8 +1107,8 @@ impl<T: Copy> PressMachine<T> {
         if self.open.is_some_and(|open| open.released_at.is_none()) && !input.held && released.is_none() {
             self.open = None;
         }
-        // An aside press lasts no longer than the press it went beside.
-        if self.open.is_none() {
+        // So is a secondary press with no open press beside it.
+        if self.open.is_none() && !input.held {
             self.aside = None;
         }
         let quiet = PressStep { aside, ..PressStep::default() };
@@ -1172,6 +1274,202 @@ mod tests {
         pass(&[PointerEvent::pressed(from, 1.0, 1)]);
         pass(&[PointerEvent::pressed_by(PointerButton::Secondary, menu, 1.2, 1)]);
         assert!(pass(&[PointerEvent::released_by(PointerButton::Secondary, menu)]).aside.is_none(), "a drag-only target takes no aside");
+    }
+
+    /// What a pass can do to a primary press of target 1 and a secondary press of target 2 beside it, with `events` after
+    /// it in the same pass.
+    type Act = fn(&mut PressMachine<u8>, &[PointerEvent]) -> PressStep<u8>;
+
+    const ASIDE_AT: Pos2 = Pos2::new(40.0, 5.0);
+
+    fn two_press_step(machine: &mut PressMachine<u8>, events: &[PointerEvent], with: impl Fn(PassInput<'_>) -> PassInput<'_>) -> PressStep<u8> {
+        machine.step(with(PassInput::new(events, SLOP, ASIDE_AT, true)), |_, button| {
+            let target = if button == PointerButton::Secondary { 2 } else { 1 };
+            Some(PressPick::new(target, Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK))
+        })
+    }
+
+    /// A primary press and a secondary press beside it, both reported; with `released`, the primary button came up past
+    /// slop and its release waits for the next pass.
+    fn two_presses(released: bool) -> PressMachine<u8> {
+        let mut machine = PressMachine::new();
+        two_press_step(&mut machine, &[press(0.0, 1.0)], |input| input);
+        two_press_step(&mut machine, &[PointerEvent::pressed_by(PointerButton::Secondary, ASIDE_AT, 1.1, 1)], |input| input);
+        if released {
+            two_press_step(&mut machine, &[PointerEvent::released(ASIDE_AT)], |input| input);
+        }
+        assert_eq!((machine.target(), machine.aside_target(), machine.release_held()), (Some(1), Some(2), released), "both presses are there");
+        machine
+    }
+
+    /// Each way a press can end ends the presses it is about and no other: the primary press and the secondary press
+    /// beside it end independently, also where the primary release still waits for its pass, and where the secondary
+    /// button comes up in the pass of the end or later.
+    #[test]
+    fn a_primary_and_a_secondary_press_end_independently() {
+        fn cancel(machine: &mut PressMachine<u8>, events: &[PointerEvent], reason: PressCancel) -> PressStep<u8> {
+            two_press_step(machine, events, |input| input.cancel(Some(reason)))
+        }
+        fn after(machine: &mut PressMachine<u8>, first: &[PointerEvent], events: &[PointerEvent]) -> PressStep<u8> {
+            two_press_step(machine, &[first, events].concat(), |input| input)
+        }
+        // What happens, whether a primary press is open after it, also where its release was waiting, and whether the
+        // secondary release asks for the menu.
+        let rows: [(&str, Act, [bool; 2], bool); 15] = [
+            ("nothing", |m, e| after(m, &[], e), [true, false], true),
+            ("the primary release", |m, e| after(m, &[PointerEvent::released(pos2(0.0, 0.0))], e), [false, false], true),
+            ("a new primary press", |m, e| after(m, &[PointerEvent::released(pos2(0.0, 0.0)), press(80.0, 1.3)], e), [true, true], true),
+            (
+                "a second secondary press",
+                |m, e| after(m, &[PointerEvent::pressed_by(PointerButton::Secondary, pos2(80.0, 0.0), 1.3, 1)], e),
+                [true, false],
+                true,
+            ),
+            ("Escape", |m, e| cancel(m, e, PressCancel::Escape), [false, false], false),
+            ("a lost focus", |m, e| cancel(m, e, PressCancel::FocusLost), [false, false], false),
+            ("a disabled root", |m, e| cancel(m, e, PressCancel::Disabled), [false, false], false),
+            ("a removed root", |m, e| cancel(m, e, PressCancel::Removed), [false, false], false),
+            ("the host", |m, e| cancel(m, e, PressCancel::Host), [false, false], false),
+            ("a second finger", |m, e| cancel(m, e, PressCancel::Gesture), [false, false], false),
+            (
+                "the host, for the primary press",
+                |m, e| two_press_step(m, e, |input| input.cancel_open(Some(PressCancel::Host))),
+                [false, false],
+                true,
+            ),
+            (
+                "an end of the secondary press",
+                |m, e| {
+                    m.end_aside();
+                    after(m, &[], e)
+                },
+                [true, false],
+                false,
+            ),
+            (
+                "a primary target that is not shown",
+                |m, e| {
+                    m.remove();
+                    after(m, &[], e)
+                },
+                [false, false],
+                true,
+            ),
+            (
+                "a primary press handed away",
+                |m, e| {
+                    m.let_go(ASIDE_AT);
+                    after(m, &[], e)
+                },
+                [false, false],
+                true,
+            ),
+            (
+                "a primary press carried on elsewhere",
+                |m, e| {
+                    m.carry_off();
+                    after(m, &[], e)
+                },
+                [false, false],
+                true,
+            ),
+        ];
+        let up = [PointerEvent::released_by(PointerButton::Secondary, ASIDE_AT)];
+        for (name, act, open_after, asks) in rows {
+            for (released, open) in [(false, open_after[0]), (true, open_after[1])] {
+                for same_pass in [false, true] {
+                    let case = format!("{name}, primary release waiting: {released}, secondary release in the same pass: {same_pass}");
+                    let mut machine = two_presses(released);
+                    let step = act(&mut machine, if same_pass { &up } else { &[] });
+                    assert_eq!(machine.target(), open.then_some(1), "{case}: the primary press");
+                    let step = if same_pass {
+                        step
+                    } else {
+                        assert_eq!(step.aside, None, "{case}: nothing asks before the secondary release");
+                        assert_eq!(machine.holds_press(), open || asks, "{case}: the presses held");
+                        two_press_step(&mut machine, &[], |input| input);
+                        two_press_step(&mut machine, &up, |input| input)
+                    };
+                    let asked = step.aside.map(|aside| (aside.target, aside.start.origin, aside.pos));
+                    assert_eq!(asked, asks.then_some((2, ASIDE_AT, ASIDE_AT)), "{case}: the secondary press");
+                    assert_eq!(machine.target(), open.then_some(1), "{case}: the secondary release leaves the primary press");
+                    assert!(!machine.holds_secondary(), "{case}: no secondary press is left");
+                }
+            }
+        }
+    }
+
+    /// A secondary press beside a primary one is a click by the same distance as one alone: the theme's slop, and at least
+    /// 6 points on a target that drags by the desktop rule. A move past it and back, or out of the window, is no click.
+    #[test]
+    fn a_secondary_press_beside_a_primary_one_clicks_as_one_alone() {
+        let plain = Sense::CLICK | Sense::CONTEXT_CLICK;
+        let desktop = plain | Sense::DRAG | Sense::DESKTOP_DRAG;
+        let to = |x: f32| pos2(x, 0.0);
+        let rows: [(&str, Sense, Vec<PointerEvent>, f32, bool); 7] = [
+            ("still", plain, vec![], 0.0, true),
+            ("a drift past a slop of 3", plain, vec![], 4.0, false),
+            ("the same drift on a target that drags", desktop, vec![], 4.0, true),
+            ("a drag", desktop, vec![], 8.0, false),
+            ("a move out and back", desktop, vec![PointerEvent::moved(to(40.0), None), PointerEvent::moved(to(0.0), None)], 0.0, false),
+            ("a small move and back", desktop, vec![PointerEvent::moved(to(4.0), None)], 0.0, true),
+            ("a pointer that left the window", plain, vec![PointerEvent::Gone], 0.0, false),
+        ];
+        for (name, sense, moves, up, click) in rows {
+            for beside in [false, true] {
+                let mut machine = PressMachine::new();
+                let mut pass =
+                    |events: &[PointerEvent]| machine.step(PassInput::new(events, 3.0, to(0.0), true), |_, _| Some(PressPick::new(1u8, sense)));
+                if beside {
+                    pass(&[press(0.0, 1.0)]);
+                }
+                pass(&[PointerEvent::pressed_by(PointerButton::Secondary, to(0.0), 1.1, 1)]);
+                pass(&moves);
+                let mut step = pass(&[PointerEvent::released_by(PointerButton::Secondary, to(up))]);
+                if !beside && !matches!(step.phase, Some(PressPhase::Release { .. })) {
+                    step = pass(&[]);
+                }
+                let clicked = if beside { step.aside.map(|aside| aside.click) } else { step.phase.map(|phase| phase.is_click()) };
+                assert_eq!(clicked, Some(click), "{name}, during a primary press: {beside}");
+            }
+        }
+    }
+
+    /// A cancel that comes with a waiting primary release still reports that release.
+    #[test]
+    fn a_cancel_keeps_the_report_of_a_waiting_primary_release() {
+        let mut machine = two_presses(true);
+        let step = two_press_step(&mut machine, &[], |input| input.cancel(Some(PressCancel::FocusLost)));
+        assert!(matches!(step.phase, Some(PressPhase::Release { click: false, .. })), "{step:?}");
+        assert!(!machine.holds_press(), "both presses ended");
+    }
+
+    /// A secondary press left alone after the primary release ends when no button is down any more.
+    #[test]
+    fn a_secondary_press_whose_button_is_found_up_ends() {
+        let mut machine = two_presses(false);
+        two_press_step(&mut machine, &[PointerEvent::released(pos2(0.0, 0.0))], |input| input);
+        assert!(machine.target().is_none() && machine.holds_secondary(), "it outlives the primary press");
+        machine.step(PassInput::new(&[], SLOP, ASIDE_AT, false), |_, _| None);
+        assert!(!machine.holds_press());
+    }
+
+    /// A cancel of every press ends the secondary press beside the primary one: a secondary release in the same pass
+    /// asks for no menu.
+    #[test]
+    fn a_cancel_in_the_pass_of_a_secondary_release_leaves_no_aside() {
+        let at = pos2(0.0, 0.0);
+        for (cancel, asks) in [(None, true), (Some(PressCancel::Escape), false), (Some(PressCancel::Disabled), false)] {
+            let mut machine = PressMachine::new();
+            let mut pass = |events: &[PointerEvent], cancel| {
+                machine
+                    .step(PassInput::new(events, SLOP, at, true).cancel(cancel), |_, _| Some(PressPick::new(1, Sense::CLICK | Sense::CONTEXT_CLICK)))
+            };
+            pass(&[PointerEvent::pressed(at, 1.0, 1)], None);
+            pass(&[PointerEvent::pressed_by(PointerButton::Secondary, at, 1.2, 1)], None);
+            let up = pass(&[PointerEvent::released_by(PointerButton::Secondary, at)], cancel);
+            assert_eq!(up.aside.is_some(), asks, "a release in a pass with the cancel {cancel:?}");
+        }
     }
 
     /// The phases a sequence of passes reports, as `D`own, `H`eld, `S` (drag start), `G` (drag), `R`elease with `!` for an

@@ -13,6 +13,7 @@ use super::{
     HintOutline, PointFlags, Target,
 };
 use alloc::vec::Vec;
+use core::cell::Cell;
 use raw::{
     types::{F26Dot6, F2Dot14, Fixed, Point},
     TableProvider,
@@ -33,6 +34,8 @@ pub struct HintInstance {
 }
 
 impl HintInstance {
+    /// Craft patch (work of many programs): takes the work of both programs
+    /// from `work`.
     pub fn reconfigure(
         &mut self,
         outlines: &Outlines,
@@ -40,8 +43,10 @@ impl HintInstance {
         ppem: i32,
         target: Target,
         coords: &[F2Dot14],
+        work: Option<&Cell<u64>>,
     ) -> Result<(), HintError> {
         self.setup(outlines, scale, coords);
+        let setup = (self.kept_values() + self.functions.len() + self.instructions.len()) / 16;
         let twilight_contours = [self.twilight_scaled.len() as u16];
         let twilight = Zone::new(
             &[],
@@ -72,9 +77,9 @@ impl HintInstance {
             false,
         );
         // Run the font program (fpgm)
-        engine.run_program(Program::Font, false)?;
+        engine.run_program_within(Program::Font, false, setup, work)?;
         // Run the control value program (prep)
-        engine.run_program(Program::ControlValue, false)?;
+        engine.run_program_within(Program::ControlValue, false, 0, work)?;
         // Save the retained state from the CV program
         self.graphics = *engine.retained_graphics_state();
         Ok(())
@@ -101,14 +106,24 @@ impl HintInstance {
         }
     }
 
+    /// Craft patch (work of many programs): the number of values that a
+    /// program can have copied or cleared for it.
+    fn kept_values(&self) -> usize {
+        self.cvt.len() + self.storage.len() + self.max_stack
+    }
+
+    /// Craft patch (work of many programs): takes the work of the program from
+    /// `work`.
     pub fn hint(
         &self,
         outlines: &Outlines,
         outline: &mut HintOutline,
         is_pedantic: bool,
+        work: Option<&Cell<u64>>,
     ) -> Result<(), HintError> {
         // Twilight zone
         let twilight_count = outline.twilight_scaled.len();
+        let setup = self.kept_values() / 16 + (twilight_count + outline.scaled.len()) / 4;
         let twilight_contours = [twilight_count as u16];
         outline
             .twilight_original_scaled
@@ -158,7 +173,7 @@ impl HintInstance {
             outline.is_composite,
         );
         engine
-            .run_program(Program::Glyph, is_pedantic)
+            .run_program_within(Program::Glyph, is_pedantic, setup, work)
             .map_err(|mut e| {
                 e.glyph_id = Some(outline.glyph_id);
                 e
@@ -261,7 +276,7 @@ mod tests {
         // ppem * 64 / upem
         let scale = 67109;
         instance
-            .reconfigure(&outlines, scale, ppem, Default::default(), &coords)
+            .reconfigure(&outlines, scale, ppem, Default::default(), &coords, None)
             .unwrap();
         let expected = [
             778, 10, 731, 0, 731, 10, 549, 10, 0, 0, 0, -10, 0, -10, -256, -10, 0, 0, 0, 0, 0, 0,

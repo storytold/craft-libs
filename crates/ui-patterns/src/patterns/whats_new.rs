@@ -35,7 +35,7 @@ use crate::dialog::Dialog;
 use crate::display::{Badge, EmptyFace, Picture, PictureSize, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
-use crate::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
+use crate::primitives::{ContentPainterCx, PaintShape, StrokeWidth, average_image};
 use crate::runtime::commands::CommandState;
 use crate::runtime::env::Env;
 use crate::runtime::memory::{SaveKey, key_salt, saved_value, set_saved_value};
@@ -47,7 +47,7 @@ use crate::style::TypeRole;
 use craft_behavior::IconId;
 use craft_theme::Mode;
 use craft_theme::variant::{Emphasis, Tone, Variant};
-use egui::{Color32, ColorImage, Context, CornerRadius, Rangef, Ui, ViewportId};
+use egui::{ColorImage, Context, CornerRadius, Rangef, Ui, ViewportId};
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -187,42 +187,10 @@ impl WhatsNewPicture {
 fn reduced(image: &ColorImage, side: usize) -> ColorImage {
     let [width, height] = image.size;
     let scale = (side as f32 / width as f32).min(side as f32 / 1.5 / height as f32);
-    if !(scale > 0.0 && scale < 1.0) || image.pixels.len() != width * height {
+    if !(scale > 0.0 && scale < 1.0) {
         return image.clone();
     }
-    let to = |length: usize| ((length as f32 * scale).round() as usize).max(1);
-    let (across, down) = (spans(width, to(width)), spans(height, to(height)));
-    let mut pixels = Vec::with_capacity(across.len() * down.len());
-    for rows in &down {
-        for columns in &across {
-            let (mut sum, mut area) = ([0.0_f32; 4], 0.0_f32);
-            for &(y, tall) in rows {
-                for &(x, wide) in columns {
-                    let part = tall * wide;
-                    for (total, channel) in sum.iter_mut().zip(image.pixels[y * width + x].to_array()) {
-                        *total += f32::from(channel) * part;
-                    }
-                    area += part;
-                }
-            }
-            // The channels are premultiplied, so a transparent pixel adds nothing to the color.
-            let [r, g, b, a] = sum.map(|total| (total / area).round() as u8);
-            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
-        }
-    }
-    ColorImage::new([across.len(), down.len()], pixels)
-}
-
-/// For each of `to` equal parts of a line of `from` pixels, the pixels it covers and how much of each.
-fn spans(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
-    let step = from as f32 / to as f32;
-    (0..to)
-        .map(|part| {
-            let (start, end) = (part as f32 * step, (part + 1) as f32 * step);
-            let covered = |at: &usize| end.min((at + 1) as f32) - start.max(*at as f32);
-            (start as usize..from.min(end.ceil() as usize)).map(|at| (at, covered(&at))).filter(|(_, share)| *share > 0.0).collect()
-        })
-        .collect()
+    average_image(image, [width, height].map(|length| (length as f32 * scale).round() as usize))
 }
 
 impl fmt::Debug for WhatsNewPicture {

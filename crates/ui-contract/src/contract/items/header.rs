@@ -298,11 +298,18 @@ impl Header {
         }
     }
 
+    /// The narrowest a column of `width` gets while the columns share the room: the least column width, or the least a
+    /// `Fill` column declares (`ColumnWidth::least`) when wider. A table cuts every cell at its column's edge, so
+    /// `ColumnWidth::giving_way` changes nothing here.
+    fn least_of(&self, width: ColumnWidth) -> f32 {
+        self.min.max(width.least())
+    }
+
     /// The width of each column, in display order, in a row `room` wide: a `Content` column its widest cell (capped by
-    /// its `max_share` of `room`), and the `Fill` columns share what is left, none narrower than the least column
-    /// width: a fill column whose share would be less takes the least and the others share the rest. A `Fill` column
-    /// whose widest cell the items' measure recorded (its table takes its width from its rows, `natural_width`) is
-    /// floored at that cell instead while `room` holds every column at its content's width, so the room the rows asked
+    /// its `max_share` of `room`), and the `Fill` columns share what is left, none narrower than its least
+    /// (`least_of`): a fill column whose share would be less takes the least and the others share the rest. A `Fill`
+    /// column whose widest cell the items' measure recorded (its table takes its width from its rows, `natural_width`)
+    /// is floored at that cell too while `room` holds every column at its content's width, so the room the rows asked
     /// for reaches the column that asked for it. Columns wider together than `room` run past it, and the collection
     /// scrolls sideways. The strip before the first column (`lead`) comes off `room` first.
     fn widths(&self, room: f32) -> Vec<f32> {
@@ -322,7 +329,8 @@ impl Header {
             let widths = resolve_columns(&kinds, &content, room, 0.0);
             let mut floored = false;
             for ((kind, width), wide) in kinds.iter_mut().zip(&widths).zip(&content) {
-                let floor = if natural { *wide } else { self.min };
+                let least = self.least_of(*kind);
+                let floor = if natural { wide.max(least) } else { least };
                 if matches!(kind, ColumnWidth::Fill { .. }) && *width < floor {
                     *kind = ColumnWidth::Fixed(floor);
                     floored = true;
@@ -399,16 +407,16 @@ impl Header {
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content | ColumnWidth::Even => wide.max(self.min),
-                _ => self.min,
+                width => self.least_of(width),
             })
             .sum();
         self.lead + columns
     }
 
     /// The width the columns take side by side at their content's width, for a container that sizes to its content: a
-    /// fixed column its width, an uncapped `Content` column or a `Fill` column its widest cell, every other column its
-    /// least width; the strip before the first column too. A `Fill` column still fills when the container then gives
-    /// it more.
+    /// fixed column its width, an uncapped `Content` column its widest cell, a `Fill` column its widest cell or its least
+    /// (`least_of`) when wider, every other column its least width; the strip before the first column too. A `Fill`
+    /// column still fills when the container then gives it more.
     pub(super) fn natural_width(&self) -> f32 {
         let columns: f32 = self
             .specs
@@ -417,7 +425,7 @@ impl Header {
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content if spec.max_share.is_none() => wide.max(self.min),
-                ColumnWidth::Even | ColumnWidth::Fill { .. } => wide.max(self.min),
+                width @ (ColumnWidth::Even | ColumnWidth::Fill { .. }) => wide.max(self.least_of(width)),
                 _ => self.min,
             })
             .sum();

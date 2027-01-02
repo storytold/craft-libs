@@ -5,6 +5,7 @@ use craft_host::ManualJobs;
 use craft_host::queue::Cancel;
 use craft_ui::primitives::{
     LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore, TextureStoreOptions,
+    average_image,
 };
 use craft_ui::testing::{Frames, trial};
 use egui::{Color32, ColorImage, Context, Rect, TextureId, pos2};
@@ -38,6 +39,25 @@ fn ready(state: &TextureState) -> bool {
 
 fn store_with(ctx: &Context, salt: &str, budget: TextureBudget) -> TextureStore<u32> {
     TextureStore::in_context(ctx, salt, TextureStoreOptions::thumbnails().budget(budget))
+}
+
+/// Each texel of a reduced image is the average of the area it covers, whole pixels or parts of them, in premultiplied
+/// values. No side is enlarged or reduced to nothing.
+#[trial]
+fn an_averaged_image_holds_the_mean_of_the_area_each_texel_covers() {
+    let clear_and_red = vec![Color32::TRANSPARENT, Color32::from_rgb(200, 0, 0)];
+    let cases = [
+        ("parts of a pixel", [3, 1], vec![shade(0), shade(90), shade(180)], [2, 1], [2, 1], vec![shade(30), shade(150)]),
+        ("rows", [1, 4], vec![shade(10), shade(20), shade(100), shade(200)], [1, 2], [1, 2], vec![shade(15), shade(150)]),
+        ("a transparent pixel", [2, 1], clear_and_red, [1, 1], [1, 1], vec![Color32::from_rgba_premultiplied(100, 0, 0, 128)]),
+        ("one side larger", [2, 2], vec![shade(0), shade(100), shade(50), shade(150)], [1, 9], [1, 2], vec![shade(50), shade(100)]),
+        ("no side left", [2, 1], vec![shade(40), shade(60)], [0, 0], [1, 1], vec![shade(50)]),
+        ("no pixels", [0, 0], Vec::new(), [4, 4], [0, 0], Vec::new()),
+    ];
+    for (what, size, pixels, to, expected_size, expected) in cases {
+        let averaged = average_image(&ColorImage::new(size, pixels), to);
+        assert_eq!((averaged.size, averaged.pixels), (expected_size, expected), "{what}");
+    }
 }
 
 #[trial]

@@ -87,6 +87,12 @@ impl<I, K> PresetFns<I, K> {
         self
     }
 
+    /// The same rows, of which none may be renamed, deleted or moved.
+    #[must_use]
+    pub(super) fn fixed(self) -> Self {
+        self.can_rename(|_, _| false).can_delete(|_, _| false).can_move(|_, _| false)
+    }
+
     /// Feeds the addresses of the `fn`s: two sources over equal inputs key apart when they build or answer
     /// differently.
     fn key(&self, key: &mut MemoKey) {
@@ -166,7 +172,13 @@ impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<
     /// is found by: its keywords, mark, tag, automation key and badges included), so a row that changes under the same
     /// name shows the change.
     pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
-        PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
+        PresetSource::listed_as(rows, false)
+    }
+
+    /// The prebuilt `rows` as [`listed`](Self::listed) gives them; with `fixed`, none may be renamed, deleted or moved.
+    pub(super) fn listed_as(rows: &'a [PresetRow<K>], fixed: bool) -> Self {
+        let fns: PresetFns<ListedRows<'a, K>, K> = PresetFns::new(|listed, _| listed.0.to_vec());
+        PresetSource::new(ListedRows(rows), if fixed { fns.fixed() } else { fns })
     }
 }
 

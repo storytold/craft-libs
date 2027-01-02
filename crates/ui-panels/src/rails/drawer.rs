@@ -6,8 +6,8 @@ use super::words::RailWords;
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{Anchor, Dismiss, Overlay, Place};
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, ListDrag, NoValue, Outcome, Pad, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing, Trigger, clicked,
+    ActivateOn, Bind, CollectionEvent, Gap, ListDrag, NoValue, Outcome, Pad, PopupKind, Props as _, RowAlign, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, Trigger, clicked,
 };
 use crate::display::{Shade, TargetMark, Text};
 use crate::layout_components::{Row, Stack};
@@ -407,16 +407,19 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                     .fill()
                     .gap(Gap::Row)
                     .header(|ui, stack| {
-                        Row::new().show(ui, |ui, _| {
+                        // The title at the header's start, the buttons together at its end.
+                        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                             Text::new(words.drawer_title.clone()).role(TypeRole::Title).show(ui);
-                            if !menu.is_empty() {
-                                let more = IconButton::new(IconId::new("menu")).label(words.drawer_menu.clone()).popup(PopupKind::Menu).show(ui);
-                                let _ = Menu::new(words.drawer_menu.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
-                                    PanelMenu::new(menu.clone(), Vec::new()).show(ui);
-                                });
-                            }
-                            let close = IconButton::new(IconId::new("close")).label(words.drawer_close.clone()).show(ui);
-                            leave |= clicked(&close);
+                            Row::new().show(ui, |ui, _| {
+                                if !menu.is_empty() {
+                                    let more = IconButton::new(IconId::new("menu")).label(words.drawer_menu.clone()).popup(PopupKind::Menu).show(ui);
+                                    let _ = Menu::new(words.drawer_menu.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
+                                        PanelMenu::new(menu.clone(), Vec::new()).show(ui);
+                                    });
+                                }
+                                let close = IconButton::new(IconId::new("close")).label(words.drawer_close.clone()).show(ui);
+                                leave |= clicked(&close);
+                            });
                         });
                         if searchable {
                             let state = stack.memory::<DrawerSearch>();

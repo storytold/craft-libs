@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::super::context::PanelContext;
 use super::super::drag::{DropOf, LayersDrag, drop_event, host_drop_place, part_drop_event};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
-use super::super::menu::{MenuAt, OpenMenu, shared_label};
+use super::super::menu::{MenuAt, OpenMenu, eye_label_rows, shared_label};
 use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART, REMOVE_PART};
 use super::super::{CellMenu, Session};
 use super::rows::{ToggleSweeps, thumb_click_replaces_select, thumb_part};
@@ -134,8 +134,9 @@ pub(super) fn map_events<T: LayerTree>(
                 let selected = cx.selection.layers.contains(&layer);
                 if eye {
                     let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
-                    let current = shared_label(tree, &rows);
-                    session.menu = Some(OpenMenu::Eye { layer, rows, current });
+                    let colored = eye_label_rows(tree, &layer, &rows);
+                    let current = shared_label(tree, &colored);
+                    session.menu = Some(OpenMenu::Eye { layer, rows, colored, current });
                 } else if plain {
                     if !selected && !cx.primary_picks {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));

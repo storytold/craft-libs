@@ -386,6 +386,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The rows of the pass: the read step applies the collection's filter once (`Collection::filtered`).
     source: Source<'s, C::Key>,
     item: &'s mut ItemFn<'r, C>,
+    /// The collection's axis keeps its left-to-right order (`Props::ltr_axis`), read before step 1 takes its `Common`.
+    ltr_axis: bool,
     layout: Option<Arc<C::ItemLayout>>,
     /// The full-width rows, kept while `layout` holds the rows beside the scroll bar.
     across: Option<Arc<C::ItemLayout>>,
@@ -581,10 +583,11 @@ struct Placement {
 }
 
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
-    pub(super) fn new(source: &'s dyn ItemSource<C::Key>, item: &'s mut ItemFn<'r, C>) -> Self {
+    pub(super) fn new(source: &'s dyn ItemSource<C::Key>, item: &'s mut ItemFn<'r, C>, ltr_axis: bool) -> Self {
         ItemsHooks {
             source: Source::Given(source),
             item,
+            ltr_axis,
             layout: None,
             across: None,
             columns: 0,

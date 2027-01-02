@@ -156,7 +156,9 @@ pub struct SliceOverlayStyle {
     pub auto_fill: StyleColor,
     /// The badge text.
     pub text: StyleColor,
-    /// A badge's padding around the number and its offset from the slice's corner.
+    /// A badge's padding around the number. It is also the badge's offset from the top and left edges of the slice on
+    /// screen, and in a view turned by anything but quarter turns the room the slice must have on every side of the
+    /// badge.
     pub gap: f32,
     /// A badge's corner radius.
     pub radius: f32,
@@ -231,19 +233,47 @@ enum Held {
     },
 }
 
-fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
-    let badge = Rect::from_min_size(screen.left_top() + Vec2::splat(inset), size);
-    screen.contains_rect(badge).then_some(badge)
+/// Where a badge of `size` lies in the slice that `view` draws with the screen corners `quad`, in order round it;
+/// `None` when the slice does not hold it. An upright or quarter-turned view has it at the top left corner, `inset`
+/// from both edges. Any other view has it in the middle, with room for `inset` on every side of the badge. A badge
+/// that fits exactly is held.
+fn slice_badge(view: &craft_behavior::CanvasView, quad: &[Pos2], size: Vec2, inset: f32) -> Option<Rect> {
+    let bounds = Rect::from_points(quad);
+    if view.axis_aligned() {
+        let badge = Rect::from_min_size(bounds.left_top() + Vec2::splat(inset), size);
+        return bounds.contains_rect(badge).then_some(badge);
+    }
+    let &[a, b, c, d] = quad else { return None };
+    let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
+    let [a, b, c, d] = [a, b, c, d].map(point);
+    // Twice the signed area: its sign tells which side of every edge is the inside, also in a mirrored view.
+    let area = (c - a).cross(d - b);
+    if area == 0.0 || !area.is_finite() {
+        return None;
+    }
+    let badge = Rect::from_center_size(bounds.center(), size);
+    let inset = f64::from(inset);
+    let padding = DocVec::new(inset, inset);
+    let min = point(badge.min) - padding;
+    let max = point(badge.max) + padding;
+    let corners = [min, Point::new(min.x, max.y), max, Point::new(max.x, min.y)];
+    let winding = area.signum();
+    let fits = [(a, b), (b, c), (c, d), (d, a)].into_iter().all(|(start, end)| {
+        let edge = end - start;
+        corners.iter().all(|&corner| winding * edge.cross(corner - start) >= 0.0)
+    });
+    fits.then_some(badge)
 }
 
 /// The slices drawn over the document, and in Select mode taken by the pointer and the keyboard.
 ///
 /// - Every slice is painted: a line inside the edge in the slice colour, each selected slice in the selected colour,
 ///   auto slices dashed at a share of the slice colour (under [`hide_auto`](Self::hide_auto) only the selected one).
-///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a
-///   layer slice's badge carries a small square after the number, and a slice that asks for them
-///   ([`SliceItem::image_icon`], [`SliceItem::link_icon`]) an image icon and a link icon, which count in the room the
-///   badge needs; a slice too small for them leaves out the link icon, then the image icon, before the badge.
+///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen, and
+///   in the middle of the slice when the view is turned by anything but quarter turns; a layer slice's badge carries a
+///   small square after the number, and a slice that asks for them ([`SliceItem::image_icon`],
+///   [`SliceItem::link_icon`]) an image icon and a link icon, which count in the room the badge needs; a slice too
+///   small for them leaves out the link icon, then the image icon, before the badge.
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
@@ -645,7 +675,6 @@ impl Component for SliceOverlay<'_> {
             for item in self.shown().filter(|item| (item.origin == SliceOrigin::Auto) == auto) {
                 let selected = self.is_selected(item.number);
                 let quad: Vec<Pos2> = view.quad(item.rect).to_vec();
-                let screen = Rect::from_points(&quad);
                 if auto {
                     let mut path = quad.clone();
                     path.push(quad[0]);
@@ -691,7 +720,7 @@ impl Component for SliceOverlay<'_> {
                 let fit = loop {
                     let after: f32 = marks.iter().filter(|(shown, _)| *shown).map(|(_, (gap, width))| gap + width).sum();
                     let size = Vec2::new(layout.size().x + after, height) + Vec2::splat(style.gap) * 2.0;
-                    if let Some(badge) = slice_badge(screen, size, style.gap) {
+                    if let Some(badge) = slice_badge(&view, &quad, size, style.gap) {
                         break Some(badge);
                     }
                     let [_, (image, _), (link, _)] = &mut marks;
@@ -824,13 +853,130 @@ pub(crate) mod tests {
         let gap = 2.0;
         let fit = size + Vec2::splat(gap);
         let screen = |extent| Rect::from_min_size(Pos2::new(20.0, 30.0), extent);
+        let quad = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+        let view = CanvasView::new(screen(Vec2::new(400.0, 300.0)), Point::ZERO, 1.0);
         for short in [Vec2::X, Vec2::Y] {
-            assert!(slice_badge(screen(fit - short), size, gap).is_none());
+            assert!(slice_badge(&view, &quad(screen(fit - short)), size, gap).is_none());
         }
         let exact = screen(fit);
-        let badge = slice_badge(exact, size, gap).expect("badge fits up to the edge");
+        let badge = slice_badge(&view, &quad(exact), size, gap).expect("badge fits up to the edge");
         assert_eq!(badge.max, exact.max);
-        assert_eq!(slice_badge(screen(fit + Vec2::splat(gap)), size, gap), Some(badge));
+        assert_eq!(slice_badge(&view, &quad(screen(fit + Vec2::splat(gap))), size, gap), Some(badge));
+    }
+
+    #[trial]
+    fn a_slice_badge_stays_in_the_middle_while_a_slightly_turned_view_pans() {
+        let size = Vec2::new(24.0, 16.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let slice = DocRect::new(160.0, 175.0, 240.0, 225.0);
+        for pan in [0.0, 0.1, 0.25] {
+            let view = CanvasView::new(screen, Point::new(200.0, 200.0 + pan), 1.0).rotation(0.00001);
+            let badge = slice_badge(&view, &view.quad(slice), size, 2.0).expect("the slice has room for the badge");
+            let middle = view.to_screen(slice.center());
+            assert!(badge.center().distance(middle) < 0.01, "pan {pan}: {badge:?} around {middle:?}");
+        }
+    }
+
+    #[trial]
+    fn a_badge_that_fits_a_long_rotated_slice_stays_visible_when_panning() {
+        let size = Vec2::new(24.0, 16.0);
+        let slice = DocRect::new(-900_000.0, -17.175, 900_000.0, 17.175);
+        for pan in [0.0, 0.1] {
+            let center = Pos2::new(200.15, 150.05 + pan);
+            let screen = Rect::from_center_size(center, Vec2::new(400.0, 300.0));
+            let view = CanvasView::new(screen, Point::ZERO, 1.0).rotation(51.0);
+            assert!(slice_badge(&view, &view.quad(slice), size, 2.0).is_some(), "pan {pan}");
+        }
+    }
+
+    #[trial]
+    fn a_slice_badge_stays_at_the_top_left_on_screen_in_quarter_turned_views() {
+        let size = Vec2::new(24.0, 16.0);
+        let gap = 2.0;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(401.0, 299.0));
+        let slice = DocRect::new(10.0, 20.0, 90.0, 70.0);
+        for degrees in [0.0, 90.0, 180.0, 270.0, 360.0, -90.0] {
+            for flip in [false, true] {
+                let view = CanvasView::new(screen, Point::new(33.3, 21.7), 1.37).rotation(degrees).flip_x(flip);
+                let quad = view.quad(slice);
+                let corner = Rect::from_points(&quad).left_top() + Vec2::splat(gap);
+                let expected = Rect::from_min_size(corner, size);
+                assert_eq!(slice_badge(&view, &quad, size, gap), Some(expected), "{degrees} degrees, flip {flip}");
+            }
+        }
+    }
+
+    #[trial]
+    fn a_turned_slice_too_small_for_its_badge_and_inset_has_none() {
+        let size = Vec2::new(24.0, 16.0);
+        let gap = 2.0;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let view = CanvasView::new(screen, Point::ZERO, 1.0).rotation(45.0);
+        let badge = |width: f64, height: f64| slice_badge(&view, &view.quad(DocRect::new(0.0, 0.0, width, height)), size, gap);
+        // A square turned by 45 degrees holds a centered box whose width and height add up to the square's diagonal.
+        let limit = f64::from(size.x + size.y + 4.0 * gap) / std::f64::consts::SQRT_2;
+        assert!(badge(limit + 0.5, limit + 0.5).is_some());
+        assert!(badge(limit - 0.5, limit - 0.5).is_none());
+        // The bounding rectangles of these have room for the badge, and the slices do not.
+        assert!(badge(200.0, 10.0).is_none());
+        assert!(badge(200.0, 0.0).is_none());
+        assert!(badge(0.0, 0.0).is_none());
+        // With whole-number corners the same square holds the badge up to its edges.
+        let middle = Pos2::new(100.0, 100.0);
+        let diamond = |reach: f32| [-Vec2::Y, Vec2::X, Vec2::Y, -Vec2::X].map(|to| middle + to * reach);
+        assert_eq!(slice_badge(&view, &diamond(24.0), size, gap), Some(Rect::from_center_size(middle, size)));
+        assert_eq!(slice_badge(&view, &diamond(23.0), size, gap), None);
+        // Bracket the 34.4-point fit threshold for a 3-4-5 rotation with widths that
+        // stay on either side of it after the drawn corners are rounded.
+        let fitting = DocRect::new(0.0, 0.0, 34.401, 36.0);
+        let short = DocRect::new(0.0, 0.0, 34.399, 36.0);
+        for pan in [0.0, 0.03, 0.1, 0.37] {
+            let view = CanvasView::new(screen, fitting.center() - DocVec::new(pan, pan), 1.0).rotation(3.0_f64.atan2(4.0).to_degrees());
+            assert!(slice_badge(&view, &view.quad(fitting), size, gap).is_some(), "pan {pan}");
+            assert!(slice_badge(&view, &view.quad(short), size, gap).is_none(), "pan {pan}");
+        }
+    }
+
+    #[trial]
+    fn the_number_of_a_slice_in_a_turned_view_is_painted_inside_the_slice() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let slice = DocRect::new(10.0, 10.0, 210.0, 130.0);
+        let color = Srgba::rgb(0.2, 0.4, 0.6);
+        let views = [(30.0, false), (45.0, false), (-60.0, false), (30.0, true)];
+        for ((degrees, flip), origin) in views.into_iter().flat_map(|view| [(view, SliceOrigin::User), (view, SliceOrigin::Layer)]) {
+            let case = format!("{degrees} degrees, flip {flip}, {origin:?}");
+            let view = CanvasView::new(screen, Point::new(100.0, 60.0), 1.0).rotation(degrees).flip_x(flip);
+            let items = [SliceItem::new(1, Some(1), slice, origin)];
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                with_canvas_space(ui, CanvasSpace::new(view, 1.0), |ui| {
+                    SliceOverlay::new("Slices", &items).color(color).show_at(ui, screen);
+                });
+            });
+            output.textures_delta.clear();
+            let mut pending: Vec<_> = output.shapes.iter().map(|entry| &entry.shape).collect();
+            let (mut badges, mut marks, mut numbers) = (Vec::new(), Vec::new(), Vec::new());
+            while let Some(shape) = pending.pop() {
+                match shape {
+                    Shape::Vec(children) => pending.extend(children),
+                    Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
+                    Shape::Rect(rect) if rect.fill == Color32::from(color) => badges.push(rect.rect),
+                    Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => marks.push(rect.rect),
+                    Shape::Text(_) => numbers.push(shape.visual_bounding_rect()),
+                    _ => {}
+                }
+            }
+            let [badge] = badges[..] else { panic!("{case}: one badge, got {badges:?}") };
+            for corner in [badge.left_top(), badge.right_top(), badge.right_bottom(), badge.left_bottom()] {
+                assert!(slice.contains(view.to_doc(corner)), "{case}: {corner:?} of the badge lies in the slice");
+            }
+            let [number] = numbers[..] else { panic!("{case}: one number, got {numbers:?}") };
+            assert!(badge.contains_rect(number), "{case}: {number:?} lies in {badge:?}");
+            // A background behind the whole badge is no mark on it.
+            marks.retain(|mark| !mark.contains_rect(badge));
+            assert_eq!(marks.len(), usize::from(origin == SliceOrigin::Layer), "{case}: {marks:?}");
+            assert!(marks.iter().all(|mark| badge.contains_rect(*mark) && mark.left() > number.right()), "{case}: {marks:?} in {badge:?}");
+        }
     }
 
     // An original fixture: a single user slice on an unrotated synthetic 2× canvas.

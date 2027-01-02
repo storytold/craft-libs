@@ -35,7 +35,8 @@ pub struct Options<'a> {
 
     /// A default font size.
     ///
-    /// Will be used when no `font-size` attribute is set in the SVG.
+    /// Will be used when no `font-size` attribute is set in the SVG. The named sizes `xx-small` to
+    /// `xxx-large` are parts of it.
     ///
     /// Default: 12
     pub font_size: f32,

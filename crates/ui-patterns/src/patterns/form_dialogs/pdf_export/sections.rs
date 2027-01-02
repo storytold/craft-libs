@@ -1,5 +1,6 @@
 //! The seven sections of Save PDF and the rows they share.
 
+use super::summary::SummaryPage;
 use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
@@ -14,7 +15,7 @@ use crate::runtime::env::{Label, LengthUnits, UnitKind, Units};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::TypeRole;
 use crate::text::{LinkMode, LinkedFields, NumberField, TextField};
-use craft_behavior::Mixed;
+use craft_behavior::{Mixed, Value};
 use craft_pdf::settings::{
     Choice, ColorConversion, Compatibility, DOCUMENT_CMYK, Downsample, Encryption, ImageCodec, ImageCompression, PdfSettings, Standard,
 };
@@ -31,6 +32,28 @@ const MAX_LENGTH: f64 = 72.0;
 const PPI: RangeInclusive<f64> = 9.0..=2400.0;
 /// The range of the font subset threshold, in percent.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
+/// The built-in flattener presets: the id and the listed name of each.
+const FLATTENERS: [(&str, &str); 3] = [("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")];
+
+/// The listed name of the flattener preset that the settings hold as `name`. They can hold a built-in one by its id, and
+/// the first one by an empty name; letter case does not count in either.
+pub(super) fn flattener_name(name: &str) -> &str {
+    let name = match name.trim() {
+        "" => "high",
+        name => name,
+    };
+    FLATTENERS.iter().find(|(id, listed)| id.eq_ignore_ascii_case(name) || listed.eq_ignore_ascii_case(name)).map_or(name, |(_, listed)| *listed)
+}
+
+/// The flattener preset `name` as its list shows it.
+pub(super) fn flattener_label(words: &PdfExportWords, name: &str) -> Label {
+    match flattener_name(name) {
+        "High Resolution" => words.flatten_high.clone(),
+        "Medium Resolution" => words.flatten_medium.clone(),
+        "Low Resolution" => words.flatten_low.clone(),
+        name => Label::from(name.to_owned()),
+    }
+}
 
 /// The artboards to write: all, or the typed range ("1-3, 5").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,6 +79,8 @@ pub struct PasswordSwitches {
 pub(super) struct SectionPresses {
     /// Custom… beside the flattener preset.
     pub custom: bool,
+    /// A flattener preset, in its own list or with a PDF preset: it takes the place of custom flattener options.
+    pub flattener_preset: bool,
     /// Save Summary… at the top of the Summary.
     pub save_summary: bool,
 }
@@ -79,12 +104,8 @@ pub(super) struct Sections<'a> {
     pub bleed_linked: &'a mut bool,
     /// Why the typed artboard range is refused, already worded.
     pub range_error: Option<&'a str>,
-    /// The warnings of the Summary, already worded.
-    pub warnings: &'a [String],
-    /// The options that differ from the chosen preset, already worded.
-    pub changed: &'a [String],
-    /// The chosen preset's name as shown.
-    pub preset_name: &'a Label,
+    /// What the Summary shows.
+    pub summary: &'a SummaryPage,
     pub mode: PdfExportMode,
     /// A custom flattener preset is in effect: the select shows it as "[Custom]".
     pub custom_flattener: bool,
@@ -304,32 +325,30 @@ impl Sections<'_> {
         });
         group(ui, "overprint", &words.overprint_flattener, |ui| {
             pick(ui, "overprint", "overprint", &words.overprint, words, &mut work.advanced.overprint, true);
-            let mut presets = vec![
-                ("High Resolution".to_owned(), words.flatten_high.clone()),
-                ("Medium Resolution".to_owned(), words.flatten_medium.clone()),
-                ("Low Resolution".to_owned(), words.flatten_low.clone()),
-            ];
-            presets.extend(flatteners.iter().map(|name| (name.clone(), Label::from(name.clone()))));
-            // The empty name and the ids `high`, `medium` and `low` name the built-in presets.
-            let built_in = ["high", "medium", "low"];
-            let mut current = match work.flattener_preset.trim() {
-                _ if custom_flattener => words.custom_flattener.as_str().to_owned(),
-                "" => "High Resolution".to_owned(),
-                id if built_in.iter().any(|name| name.eq_ignore_ascii_case(id)) => {
-                    let at = built_in.iter().position(|name| name.eq_ignore_ascii_case(id)).unwrap_or_default();
-                    presets.get(at).map(|(name, _)| name.clone()).unwrap_or_default()
+            let mut presets: Vec<_> = FLATTENERS.iter().map(|(_, name)| Entry::new(Some((*name).to_owned()), flattener_label(words, name))).collect();
+            presets.extend(flatteners.iter().map(|name| Entry::new(Some(name.clone()), Label::from(name.clone()))));
+            let before = if custom_flattener {
+                presets.push(Entry::new(None, words.custom_flattener.clone()));
+                None
+            } else {
+                let name = flattener_name(&work.flattener_preset).to_owned();
+                if !presets.iter().any(|entry| entry.value().and_then(Option::as_ref) == Some(&name)) {
+                    presets.push(Entry::new(Some(name.clone()), Label::from(name.clone())));
                 }
-                name => name.to_owned(),
+                Some(name)
             };
-            let before = current.clone();
+            let mut current = before.clone();
             Row::new().show(ui, |ui, _| {
-                name_row(ui, "flattener", &words.flattener_preset, &mut current, presets.clone(), flat);
+                select_row(ui, "flattener", &words.flattener_preset, &mut current, &presets, flat);
                 if !editor && clicked(&Button::new(words.custom.clone()).id_salt("custom").enabled(flat).show(ui)) {
                     pressed.custom = true;
                 }
             });
-            if current != before {
-                work.flattener_preset = current;
+            if current != before
+                && let Some(name) = current
+            {
+                work.flattener_preset = name;
+                pressed.flattener_preset = true;
             }
             if flat {
                 note(ui, &words.note_flatten);
@@ -381,37 +400,33 @@ impl Sections<'_> {
     }
 
     fn summary(&mut self, ui: &mut Ui) {
-        let words = self.words;
-        let work = &*self.work;
-        let standard = words.choice("standard", work.standard.id(), work.standard.label());
-        let compatibility = words.choice("compatibility", work.compatibility.id(), work.compatibility.label());
-        let encryption = work.encryption().map_or_else(|| words.no_encryption.clone(), |e| Label::from(e.label()));
+        let (words, page) = (self.words, self.summary);
         // Above the lists: the host can change its warnings while the button is held down, and their height and the
         // scroll bar they bring must not move it.
         if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
             self.pressed.save_summary = true;
         }
         group(ui, "summary", &words.options, |ui| {
-            value_row(ui, "standard", &words.standard, &standard);
-            value_row(ui, "compatibility", &words.compatibility, &compatibility);
-            value_row(ui, "encryption", &words.encryption, &encryption);
+            for &(id, ref label, ref value) in &page.options {
+                value_row(ui, id, label, value);
+            }
         });
         Section::fixed(words.summary_changes.clone()).strength(HeaderStrength::Caption).id_salt("changes").show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
-                for line in self.changed {
+                for line in &page.changed {
                     Text::new(Label::from(line.clone())).show(ui);
                 }
-                if self.changed.is_empty() {
-                    note_text(ui, words.summary_matches.fill(&[("preset", self.preset_name.as_str())]));
+                if page.changed.is_empty() {
+                    note_text(ui, page.unchanged.clone());
                 }
             });
         });
         Section::fixed(words.summary_warnings.clone()).strength(HeaderStrength::Caption).id_salt("warnings").show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
-                if self.warnings.is_empty() {
+                if page.warnings.is_empty() {
                     note(ui, &words.no_warnings);
                 }
-                for warning in self.warnings {
+                for warning in &page.warnings {
                     Text::new(Label::from(warning.clone())).show(ui);
                 }
             });
@@ -580,8 +595,13 @@ fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, 
         names.push((current.clone(), Label::from(current.clone())));
     }
     let entries: Vec<Entry<String>> = names.into_iter().map(|(value, text)| Entry::new(value, text)).collect();
+    select_row(ui, id, label, current, &entries, enabled);
+}
+
+/// A list of `entries`, which have the `current` one; a pick takes its place.
+fn select_row<T: Value>(ui: &mut Ui, id: &'static str, label: &Label, current: &mut T, entries: &[Entry<T>], enabled: bool) {
     field(ui, id, label, enabled, |ui| {
-        let chosen = Select::new(label.clone(), Bind::given(current.clone()), &entries).show(ui);
+        let chosen = Select::new(label.clone(), Bind::given(current.clone()), entries).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *current = next;
         }

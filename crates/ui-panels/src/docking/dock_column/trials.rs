@@ -25,6 +25,9 @@ const ROOM: Vec2 = Vec2::new(500.0, 400.0);
 /// The minimum panel size in the scrolling and drop-region trials.
 const PANEL_MINIMUM: Vec2 = Vec2::new(0.0, 80.0);
 
+/// The most height of the limited panel in the divider trial, without the tab strip.
+const PANEL_MOST_HEIGHT: f32 = 120.0;
+
 /// The column width in the scrolling height trials.
 const SCROLLING_COLUMN_WIDTH: f32 = 200.0;
 
@@ -126,7 +129,7 @@ fn the_last_open_groups_saved_height_does_not_make_a_column_scroll() {
         let height = stacked_height(&column, &spec, &sizes);
         assert_eq!(height, stacked_height(&unsized_last, &spec, &sizes), "the height saved for group {last} does not count");
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
-        let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+        let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, Some(f32::INFINITY), |_, _| None);
         assert!((plan.heights.iter().sum::<f32>() - height).abs() < 0.01, "the groups fill the body: {:?}", plan.heights);
         for (at, group) in column.groups.iter().enumerate().filter(|(_, group)| !group.minimized) {
             let floor = if at == last { least } else { group.height.unwrap_or(least) };
@@ -206,19 +209,19 @@ fn scrolling_columns_preserve_saved_height_floors() {
             column.groups[saved_at].height = saved;
             let height = stacked_height(&column, &spec, &sizes);
             let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
-            let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+            let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, Some(f32::INFINITY), |_, _| None);
             let floor = saved.filter(|h| h.is_finite()).unwrap_or(100.0).max(100.0);
             assert!(plan.heights[saved_at] >= floor, "saved group {saved_at} keeps {floor}: {:?}", plan.heights);
             assert!(plan.heights.iter().all(|height| *height >= 100.0), "unsaved groups keep their minimums");
             assert!(plan.heights.iter().sum::<f32>() <= height + 0.01, "groups fit the allocated content");
             if saved_at == 0 && saved == Some(400.0) {
-                let fitting = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, false, |_, _| None);
+                let fitting = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, None, |_, _| None);
                 assert!(fitting.heights[0] < floor, "ordinary fitting layout retains its shrink behavior");
             }
             column.groups[saved_at].minimized = true;
             let height = stacked_height(&column, &spec, &sizes);
             let rect = rect.with_max_y(height);
-            let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+            let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, Some(f32::INFINITY), |_, _| None);
             assert_eq!(plan.heights[saved_at], sizes.strip, "a minimized group ignores its saved height");
         }
     }
@@ -260,7 +263,7 @@ fn scrolling_saved_heights_can_be_resized() {
     let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0)]);
     column.groups[0].height = Some(400.0);
     let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, stacked_height(&column, &spec, &sizes)));
-    let mut plan = super::column_plan(&column, &spec, room, ColumnBar::Window, &sizes, true, |_, _| None);
+    let mut plan = super::column_plan(&column, &spec, room, ColumnBar::Window, &sizes, Some(f32::INFINITY), |_, _| None);
     let original = plan.heights.clone();
     plan.move_divider(0, -50.0);
     assert!(plan.heights[0] < original[0] && plan.heights[1] > original[1], "a deliberate move reduces the saved height");
@@ -315,7 +318,9 @@ fn a_scrolling_columns_divider_lengthens_the_column() {
     column.groups[1].height = Some(200.0);
     let height = stacked_height(&column, &spec, &sizes);
     let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
-    let planned = |room: Rect, scrolls: bool| super::column_plan(&column, &spec, room, ColumnBar::Window, &sizes, scrolls, |_, _| None);
+    let planned = |room: Rect, scrolls: bool| {
+        super::column_plan(&column, &spec, room, ColumnBar::Window, &sizes, scrolls.then_some(f32::INFINITY), |_, _| None)
+    };
     let least = planned(room, true).heights;
     let spare = planned(room.with_max_y(height + 60.0), true).heights;
     assert_eq!(spare[..2], least[..2], "the groups above the last take no spare room");
@@ -335,6 +340,79 @@ fn a_scrolling_columns_divider_lengthens_the_column() {
     assert!((plan.heights.iter().sum::<f32>() - room.height()).abs() < 0.01, "the total stays: {:?}", plan.heights);
     plan.move_divider(0, least[0] - plan.heights[0]);
     assert!(plan.heights.iter().zip(&least).all(|(back, least)| (back - least).abs() < 0.01), "{least:?} to {:?}", plan.heights);
+}
+
+/// A divider stops where a group is at its most height, and the heights it gives are those the column shows once they are
+/// saved. In a scrolling column the last group takes the room a drag frees past its most height, as far as the release
+/// leaves the divider where it is, and a height saved over the most height of a group counts as that.
+#[trial]
+fn a_divider_stops_at_the_most_height_of_a_group() {
+    use crate::contract::SizeLimits;
+    use crate::docking::{ColumnBar, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |panel: &u8| {
+        let most = Vec2::new(SizeLimits::BOUND, PANEL_MOST_HEIGHT);
+        let limits = if *panel == 1 { SizeLimits::new(PANEL_MINIMUM, most) } else { SizeLimits::at_least(PANEL_MINIMUM) };
+        PanelSpec::new("Panel").limits(limits)
+    };
+    // `view` is the height of the view a scrolling column shows in.
+    let planned = |column: &Column<u8>, height: f32, view: Option<f32>| {
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
+        let scroll = super::scrolled_past((view.is_some(), view), room);
+        super::column_plan(column, &spec, room, ColumnBar::Window, &sizes, scroll, |_, _| None)
+    };
+    let stacked = |panels: [u8; 2]| Column::new(panels.map(|panel| Group::new(vec![panel], 0)).to_vec());
+    // The panels from the top, a drag that would make panel 1 taller, one that makes it lower, and the heights before and
+    // after the second.
+    for (panels, taller, lower, before, after) in
+        [([1, 2], 50.0, -20.0, [140.0, 260.0], [120.0, 280.0]), ([2, 1], -50.0, 20.0, [260.0, 140.0], [280.0, 120.0])]
+    {
+        let mut column = stacked(panels);
+        let mut plan = planned(&column, 400.0, None);
+        assert_eq!(plan.heights, before, "{panels:?}: panel 1 opens at its most height");
+        plan.move_divider(0, taller);
+        assert_eq!(plan.heights, before, "{panels:?}: the divider does not make panel 1 taller");
+        plan.move_divider(0, lower);
+        assert_eq!(plan.heights, after, "{panels:?}: the divider makes panel 1 lower");
+        column.groups[0].height = Some(plan.heights[0]);
+        assert_eq!(planned(&column, 400.0, None).heights, after, "{panels:?}: the saved height shows the same");
+    }
+    // The view, where a drag 100 points up puts the divider, and the last group in the view after the release.
+    for (view, above, last) in [(450.0, 310.0, 140.0), (200.0, 300.0, 100.0)] {
+        let mut column = stacked([2, 1]);
+        column.groups[0].height = Some(400.0);
+        let mut plan = planned(&column, stacked_height(&column, &spec, &sizes), Some(view));
+        assert_eq!(plan.heights, [400.0, 100.0], "view {view}: the scrolling column keeps the saved height");
+        plan.move_divider(0, -100.0);
+        assert_eq!(plan.heights, [above, 500.0 - above], "view {view}: the last group takes the room the drag frees");
+        column.groups[0].height = Some(above);
+        let least = stacked_height(&column, &spec, &sizes);
+        let released = if least > view { planned(&column, least, Some(view)) } else { planned(&column, view, None) };
+        assert_eq!(released.heights, [above, last], "view {view}: the release leaves the divider where the drag put it");
+    }
+    let mut column = stacked([1, 2]);
+    column.groups[0].height = Some(700.0);
+    assert_eq!(stacked_height(&column, &spec, &sizes), 240.0, "the saved height counts as the most height");
+}
+
+/// The height of a view limits how far the last group of a scrolling column grows in a drag. One that is negative or not
+/// finite counts as not known and sets no limit.
+#[trial]
+fn a_view_height_that_is_no_height_counts_as_not_known() {
+    let column = Rect::from_min_size(Pos2::ZERO, ROOM);
+    let unknown = f32::INFINITY;
+    for (view, past) in [
+        (Some(ROOM.y - 50.0), 50.0),
+        (Some(0.0), ROOM.y),
+        (Some(ROOM.y + 50.0), 0.0),
+        (None, unknown),
+        (Some(-1.0), unknown),
+        (Some(f32::NAN), unknown),
+        (Some(f32::INFINITY), unknown),
+    ] {
+        assert_eq!(super::scrolled_past((true, view), column), Some(past), "view {view:?}");
+        assert_eq!(super::scrolled_past((false, view), column), None, "view {view:?}: a column that does not scroll");
+    }
 }
 
 /// A rounding error between a column's room and the height its groups need does not start a scroll; a shortfall that

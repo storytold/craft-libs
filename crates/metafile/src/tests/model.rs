@@ -21,7 +21,7 @@ fn clips_of(item: &Item) -> &Vec<Arc<ClipPath>> {
     }
 }
 
-fn rect(l: i32, t: i32, r: i32, b: i32) -> Vec<u8> {
+pub(super) fn rect(l: i32, t: i32, r: i32, b: i32) -> Vec<u8> {
     erec(43, &cat(vec![e32(l), e32(t), e32(r), e32(b)]))
 }
 

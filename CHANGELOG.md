@@ -4,6 +4,91 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: the preset manager drops events about rows it no longer shows
+
+- `HostedPresetManager::names` and `rows` with other names, and a change of the kind, drop the events not yet taken that
+  name a preset or a group, such as a Delete, a Rename or a command of the row menu. Before, their index could name
+  another preset when the app took them. A press of the footer's Delete or of a button in `selection_actions` that is
+  not yet taken is dropped too, as those of Rename…, Delete and the item actions were already.
+- `rows` with the same names drops those presses too when it makes a group of every selected preset.
+- From a kind change until the app sets the names of the new kind, `take` reports no event about a row, and the commands
+  of the row menu are disabled.
+- An app that refreshes the names of the kind shown calls `take` first to lose no event. A pick of another kind drops the
+  events about the rows of the kind before, whenever the app calls `take`.
+
+### craft-automation: a sign-in and a long request can be canceled, and requests name their connection
+
+- `ControlClient::connect_until` and `connect_challenged_until` sign in like `connect` and `connect_challenged`, with a
+  deadline for the whole sign-in and a `cancelled` function that ends it.
+- `ControlClient::call_until` also asks `cancelled` before and while it sends the request and while a reply arrives in
+  parts.
+- A reply has one deadline, `CALL_TIMEOUT` after the request has been sent, however many parts it arrives in. A call
+  that passes it fails with "timed out waiting for the reply".
+- When a server refuses a request before all of it was sent, the call returns the refusal and `is_broken` stays false,
+  if the refusal can still be read. Windows drops it when the server resets the connection; the call then returns the
+  error of the failed write, as it always did before.
+- `ControlRequest::connection` is the `ConnectionId` of the connection a request came on. `ServeOptions::disconnected`
+  and `AgentLink::disconnected` take a sender that gets this id when the connection has ended. Apps that use neither
+  see no change.
+
+### craft-svg, usvg: what is in a symbol is measured by its `viewBox`, and named font sizes follow CSS
+
+- A percentage in a `<symbol>` with a `viewBox` is of that `viewBox`. Before, it was of the size of the `<use>` element,
+  so the shape came out too large or too small.
+- A percentage in the size of a `<use>` element that shows a symbol is taken once. The symbol's own `width` and `height`
+  count where the `<use>` has none, also in `craft_svg::paths`, which goes on with the `viewBox` where neither has one.
+  It does the same for a size of the symbol that it cannot read, such as `50%`, with a line in `Imported::warnings`.
+- The size of a `<use>` element that shows an `<svg>` no longer goes to every `<svg>` inside it. A nested `<svg>` with
+  only one of `width` and `height` is clipped, with the other as 100%.
+- A symbol or a nested `<svg>` with a `width` or `height` of 0 is not drawn. A negative one is read as `auto`.
+- The font sizes `xx-small` to `xxx-large` are the parts of the default size that CSS Fonts 4 gives, in place of powers
+  of 1.2 of the parent's size. `doc_style::parse_font_size` reads `xxx-large` too.
+- The limit on attribute work (`guard::too_wide`, `Limits::attribute_work`) also counts namespaces, so a file with very
+  many of them can be refused.
+
+### craft-ui-panels: the toolbar drawer's menu and close buttons stand at the end of its header
+
+- In `ToolbarDrawer` the menu button and the close button stood right after the title. They now stand together at the
+  end of the header. Their order, names and the drawer's width are as before.
+
+### craft-layers: the eye's menu leaves out label colors on a layer that takes none
+
+- New `LayerTree::label_colors_in_eye_menu`, `true` by default. Where a tree answers `false`, the menu on the eye of that
+  layer lists only Hide/Show this layer and Show/Hide all other layers, and a color picked for several selected layers
+  goes only to those that take one.
+- `FakeLayers` has the new field `uncolored` for it.
+
+### craft-automation: the menu of an action or set closes when its row is gone
+
+- The row menu of `ActionsPanel` closes when the list changes so that another action stands at its place, or its set is
+  deleted or renamed. Before, its items could play, delete or change another action.
+
+### craft-color-ui: a paint chip's arrow can point up while its popover is open
+
+- New `PaintChip::expanded`. A host that opens its own popover from the chip passes whether it is open: the arrow of
+  `PopupMark::Menu` points up while it is, and the chip reports the state to assistive technology. A theme's own
+  dropdown icon is drawn the same in both states, and a display-only chip reports none. Without it nothing changes.
+
+### craft-ui: a table's `Fill` column keeps the least width it declares
+
+- A column made with `ColumnWidth::fill_at_least` is no longer narrower than that least in a table. The other `Fill`
+  columns share what is left, and the table scrolls sideways when the columns do not fit. A width the user dragged stays
+  as it is.
+
+### craft-ps, craft-font-instructions: more characters of an EPS page are drawn with their font's instructions
+
+- The TrueType instructions of an EPS file's fonts are now limited by the work they do. The limit used to assume that
+  every program runs a million instructions, so a page with many different characters of an older Chinese or Japanese
+  font showed the later ones with their strokes scattered. Files whose programs do run that long stop sooner.
+- A character whose program is stopped by this limit is drawn from its stored points, with the same warning as before.
+- CFF and Type 1 glyphs that end in an error, both glyphs of an accented Type 1 character, and the lists of parts of
+  TrueType glyphs now count toward `Limits::steps`. A failed glyph is not run again for the next character. A TrueType
+  glyph that leads to more than 16,384 references to parts is left out, with a warning.
+- Breaking: `FaceOutlines::draw_within` takes a `WorkLimit` in place of a `Cell` of program points. Make one with
+  `WorkLimit::new` and a number of instructions. `FaceOutlines::start_within` and `FaceOutlines::new_within` take the
+  work of the font's own programs from it, and `FaceOutlines::parts_within` counts the references to parts that a glyph
+  leads to.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
@@ -131,6 +216,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   call. What a call loads, keeps and copies is limited by size, so a small file made of huge objects is refused, and a
   failed edit leaves the document as it was. An object that cannot be read counts toward the same limit and reads as
   null. Before, an app that edited layers wrote this itself.
+- Changing a layer's visibility writes its view state only when a View usage application of the default configuration
+  reads it, so a view state that only printing uses stays as it is. An export state that would change when a layer
+  prints (always, never, or only while visible) is refused with `LayerError::PrintFollowsExport`; set the print state in
+  the same edit.
 - The module docs list what it reads the same way the renderer does (the default configuration's lists and the View
   usage state) and what differs; a test draws each case and compares. The two are separate code, not one
   implementation.
@@ -593,6 +682,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
   window lands on.
 
+### craft-ui: groups of a dock column stay within the most height of their panels
+
+- A group of a dock column or a floating window grows no taller than the most height of its panels (`PanelSpec::limits`)
+  while another open group can take the room. Groups that were never resized used to get even shares, so two groups with
+  most heights of 100 and 400 got 250 each in a window 500 high. When every open group is at its most height, the last
+  one still fills the column.
+- The divider between two groups stops where a group is at its most height. A height saved over the most height counts as
+  that height. Columns whose panels set no most height are laid out as before.
+- `GroupSize::most` is new: the most height of a group in `group_heights`, or `None` for no limit.
+- `DockColumn::view_height` is new: the height of the view a column with `saved_height_floors` scrolls in. A divider then
+  stops where it stays at the release.
+- `DockColumnOutput::dividing` also lists the groups that are taller than the height saved for them, and those that are
+  shorter than it while their most height allows more. A host that shows a `DockColumn` itself handles a key's move in
+  the pass that reports it and a drag when it ends, as `DockArea` does. It saves nothing for a canceled drag, or for a
+  drag that moved nothing in a column with room for its groups. Otherwise, where the groups fit without a scroll, it saves
+  only the heights that keep the shown layout: those of groups that would change, and that of a shorter group whose saved
+  height would make the column scroll.
+- In a window resized during a drag, a `DockArea` keeps the heights the groups show at then when the divider moves on and
+  at the release.
+
 ### craft-ui: windows stay within the monitor they are on, also at an interface zoom
 
 - A floating OS window of a `DockArea` that its content sizes (`PanelSpec::float_fits_content`, or a toolbar with steps)
@@ -930,6 +1039,55 @@ All crates share the workspace version. See [the versioning policy](docs/version
   dialog whose bind does not write through can apply them. They are the values the bind's check accepts; a reset the
   check refuses reports none.
 - With `close_unchanged`, the Reset button stays beside Close while nothing changed.
+
+### craft-ui-patterns: automation can run Save PDF's Reset, and the saved summary has its headings
+
+- `HostedPdfExport` has the Reset of its dialog: `DialogHost::reset_by_id` puts the chosen preset's settings back, as
+  holding Alt and pressing Cancel does. Before, a hosted Save PDF dialog had none. There is no Reset while the chosen
+  preset is not listed. The button then leaves the password check boxes and the bleed link as they are, which it cleared
+  before.
+- Alt shows Reset enabled when the dialog opened with settings that are not the chosen preset's, and when only a password
+  check box, the bleed link or custom flattener options differ.
+- In every dialog whose Reset sets values of its own (`FormDialog::reset_with`, `ParamDialog::reset_to`), Alt shows Reset
+  enabled while it would change a value. Before, it compared with the values from when the dialog opened: it stayed
+  enabled after Reset, and was disabled in a dialog that opened with other values than Reset sets. The form calls the
+  closure of `reset_with` for this while Alt is held, so the closure must not change the dialog's memory; `on_reset` does
+  that.
+- A Reset whose value the bind's check refuses changes nothing: `FormDialog::on_reset` does not run, and Alt shows Reset
+  disabled. Before, `on_reset` ran while the value stayed. Save PDF does the same when the check keeps the settings of the
+  dialog in place of the preset's.
+- Reset, a preset and a flattener preset take the place of custom flattener options, also when it is the one the dialog
+  has. An app that turned the options on drops them when `HostedPdfExport::custom_flattener` is `false` again, or when
+  `PdfExportOutput::custom_flattener_replaced` is set.
+- A preset or a standard that the bind's check refuses leaves the chosen preset, the password check boxes and the bleed
+  link of Save PDF as they are. Before, the dialog named the refused preset, and the check boxes were cleared.
+- `FormOutput::value` is the value that the bind's check accepts, its `Fix` in place of the edited one, and `None` for an
+  edit that the check refuses; `PdfExportOutput::settings` with it. Before, an app that keeps the value itself
+  (`Bind::given`) was handed the refused one.
+- `HostedPdfExport::summary_text` and the text of Save Summary… have the Summary's headings, Options, Differences from the
+  preset and Warnings, with their lines under them and an empty line between two groups. Before, the text listed only the
+  differences and the warnings, and was empty without any.
+- The Summary lists Write long pages in points and custom flattener options among the differences. While the chosen
+  preset is not listed, it compares with the app's default preset, and "Every option matches" names that one.
+- The Summary lists the flattener preset under Advanced, in the words of its list. Two names of one built-in flattener
+  preset (`""`, `"high"` and `"High Resolution"`) are no difference, there and in the preset list's "(modified)".
+- Automation can turn the link between the bleed sides off (`bleedLinked`). A write to `bleed`, a preset and Reset turn it
+  on when the sides are equal and off when they differ. New `PdfExportDialog::bleed_linked` binds it.
+- The preset and the artboards that automation sets before the dialog is first drawn stay.
+- Automation sets `preset` by a name in any letter case, and the app's default preset by `default`. A preset of exactly
+  that name comes first, also when the name is given with spaces around it. Before, only the exact name of the list was
+  taken.
+- New… and Rename… of the Preset row refuse `default` in any letter case, which names the app's default preset, and a
+  listed name that differs only in the case of an accented letter. Before, the dialog filed the event and had the name as
+  its chosen preset.
+- `DialogHost::reset_by_id` answers `true` for every `HostedParamDialog` that has a Reset, also when its values are the
+  ones Reset sets; before, it answered `false` there. A read-only dialog, and one with `alt_resets(false)` and no Reset
+  button, have no Reset: it answers `false` and keeps their values, which it reset before.
+- `HostedPropertiesDialog::reset_tab` answers `true` for every tab whose Reset Panel is enabled, also when the values are
+  the tab's defaults; before, it answered `false` there. In a read-only dialog, which has no Reset Panel, `can_reset_tab`
+  and `reset_tab` answer `false`, and the values stay.
+- **Breaking:** `patterns::form_dialogs::summary_text` has been removed. No app uses it: VectorCraft calls the method
+  `HostedPdfExport::summary_text`, which stays. Call that one, or take `PdfExportOutput::save_summary`.
 
 ### craft-color-ui, craft-layers: a press in a corner of the color wheel's square, and stacking keys in a filtered list
 

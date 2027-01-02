@@ -217,6 +217,146 @@ fn hiding_a_layer_turns_the_view_state_it_has_off() {
     assert_eq!(view_state(&doc, l[1]).as_deref(), Some(&b"ON"[..]));
 }
 
+#[test]
+fn a_visibility_change_writes_the_view_state_only_where_a_view_application_reads_it() {
+    let app = |event: &str, layer: ObjRef| usage_application(event, "View", layer);
+    for name in [
+        "none",
+        "print",
+        "export",
+        "other layer",
+        "other category",
+        "category not an array",
+        "alternate",
+        "view",
+        "view and print",
+        "category by reference",
+        "past the limits",
+    ] {
+        for visible in [false, true] {
+            let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+            let mut view = Dict::new();
+            view.set("ViewState", Object::name(if visible { "OFF" } else { "ON" }));
+            let mut usage = Dict::new();
+            usage.set("View", Object::Dict(view));
+            set_usage(&mut doc, l[0], Object::Dict(usage));
+            set_config(&mut doc, "OFF", if visible { refs(&l[..1]) } else { refs(&[]) });
+            let (apps, written) = match name {
+                "print" => (vec![app("Print", l[0])], false),
+                "export" => (vec![app("Export", l[0])], false),
+                "other layer" => (vec![app("View", l[1]), app("Print", l[0])], false),
+                "other category" => (vec![usage_application("View", "Print", l[0])], false),
+                "alternate" => {
+                    let mut alternate = Dict::new();
+                    alternate.set("AS", Object::Array(vec![app("View", l[0])]));
+                    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
+                    (vec![], false)
+                }
+                "view" => (vec![app("View", l[0])], true),
+                "view and print" => (vec![app("Print", l[0]), app("View", l[0])], true),
+                "category by reference" => {
+                    let category = doc.add(Object::name("View"));
+                    let mut by_reference = app("View", l[0]);
+                    if let Object::Dict(d) = &mut by_reference {
+                        d.set("Category", Object::Array(vec![Object::Ref(category)]));
+                    }
+                    (vec![by_reference], true)
+                }
+                "category not an array" => {
+                    let mut lone = app("View", l[0]);
+                    if let Object::Dict(d) = &mut lone {
+                        d.set("Category", Object::name("View"));
+                    }
+                    (vec![lone, app("Print", l[0])], false)
+                }
+                // More than the 256 that the screen reads and the 1,024 that printing reads.
+                "past the limits" => ((0..1024).map(|_| Object::Null).chain([app("View", l[0])]).collect(), true),
+                _ => (vec![], false),
+            };
+            set_config(&mut doc, "AS", Object::Array(apps));
+            let case = format!("{name}, to {visible}");
+            assert_eq!(properties(&doc, l[0]).unwrap().visible, !visible, "{case}: before");
+            let (before, applications) = (view_state(&doc, l[0]), config_entry(&doc, b"AS"));
+            set_properties_all(&mut doc, &l, &LayerEdit { visible: Some(visible), ..edit() }).unwrap();
+            assert!(l.iter().all(|layer| properties(&doc, *layer).unwrap().visible == visible), "{case}");
+            assert_eq!(view_state(&doc, l[0]) != before, written, "{case}: whether the view state is written");
+            assert_eq!(view_state(&doc, l[1]), None, "{case}: none is added");
+            assert_eq!(config_entry(&doc, b"AS"), applications, "{case}");
+        }
+    }
+}
+
+/// The print and view entries of `layer`'s `/Usage`.
+fn print_and_view_usage(doc: &Document, layer: ObjRef) -> [Option<Object>; 2] {
+    let group = doc.get(layer);
+    let usage = group.as_dict().and_then(|g| g.get(b"Usage")).map(|u| doc.resolve(u));
+    [&b"Print"[..], b"View"].map(|key| usage.as_ref()?.as_dict()?.get(key).cloned())
+}
+
+/// A usage state to start with: `None` for no entry.
+fn state_name(state: OutputState) -> Option<&'static str> {
+    match state {
+        OutputState::WhenVisible => None,
+        OutputState::Always => Some("ON"),
+        OutputState::Never => Some("OFF"),
+    }
+}
+
+#[test]
+fn an_export_state_a_print_application_reads_changes_only_with_the_print_state() {
+    use OutputState::{Always, Never, WhenVisible};
+    // The categories of the Print application, the layer's print, view and export states, the
+    // export state asked for, and whether the layer prints by the same states after it.
+    let rows: [(&[&str], [OutputState; 3], OutputState, bool); 11] = [
+        (&["Export"], [WhenVisible, WhenVisible, Always], Never, false),
+        (&["Export"], [WhenVisible, WhenVisible, Always], WhenVisible, false),
+        (&["Export"], [WhenVisible, WhenVisible, WhenVisible], Never, false),
+        (&["Export"], [WhenVisible, WhenVisible, Always], Always, true),
+        // The application does not read the print state, so it does not decide.
+        (&["Export"], [Never, Never, Always], Never, false),
+        (&["Print", "Export"], [Always, WhenVisible, Always], Never, false),
+        (&["Print", "Export"], [Never, WhenVisible, Always], Never, true),
+        (&["Print", "Export"], [Always, WhenVisible, Always], WhenVisible, true),
+        (&["View", "Export"], [WhenVisible, Never, Always], Never, true),
+        (&["View", "Export"], [WhenVisible, Always, Always], Never, false),
+        (&["Print", "View"], [Always, Always, Always], Never, true),
+    ];
+    for (categories, states, asked, keeps) in rows {
+        let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+        let mut usage = Dict::new();
+        for (category, key, state) in [("Print", "PrintState", states[0]), ("View", "ViewState", states[1]), ("Export", "ExportState", states[2])] {
+            if let Some(name) = state_name(state) {
+                let mut sub = Dict::new();
+                sub.set(key, Object::name(name));
+                usage.set(category, Object::Dict(sub));
+            }
+        }
+        set_usage(&mut doc, l[0], Object::Dict(usage));
+        let mut app = usage_application("Print", "Print", l[0]);
+        if let Object::Dict(d) = &mut app {
+            d.set("Category", Object::Array(categories.iter().map(|c| Object::name(c)).collect()));
+        }
+        set_config(&mut doc, "AS", Object::Array(vec![app]));
+        let case = format!("{categories:?} {states:?} to {asked:?}");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        let printing = (print_applications(&doc), print_and_view_usage(&doc, l[0]));
+        let export = LayerEdit { export: Some(asked), ..edit() };
+        // Doors is in no Print application, and is not edited either when the call is refused.
+        let result = set_properties_all(&mut doc, &[l[1], l[0]], &export);
+        if keeps {
+            assert_eq!(result, Ok(()), "{case}");
+            assert_eq!((print_applications(&doc), print_and_view_usage(&doc, l[0])), printing, "{case}");
+        } else {
+            assert_eq!(result, Err(LayerError::PrintFollowsExport), "{case}");
+            assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "{case}");
+            set_properties(&mut doc, l[0], &LayerEdit { print: Some(Always), ..export }).unwrap();
+            let read = properties(&doc, l[0]).unwrap();
+            assert_eq!((read.print, read.export), (Always, asked), "{case}: with a print state of its own");
+        }
+        assert_eq!(properties(&doc, l[0]).unwrap().export, asked, "{case}");
+    }
+}
+
 /// A usage dictionary with a view and a print state, held by both layers of `doc` as one object.
 fn shared_usage(doc: &mut Document, l: &[ObjRef]) -> ObjRef {
     let (mut view, mut print) = (Dict::new(), Dict::new());

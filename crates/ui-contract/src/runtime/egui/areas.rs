@@ -1070,6 +1070,13 @@ pub(crate) fn layer_scale(ctx: &Context, layer: LayerId) -> f32 {
     ctx.layer_transform_to_global(layer).map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
 }
 
+/// [`layer_scale`] rounded up to a power of two: the steps in which a picture's pixels follow a zoomed layer, so it keeps
+/// the detail the layer shows and is not made again at every zoom level.
+pub(crate) fn layer_step(ctx: &Context, layer: LayerId) -> f32 {
+    // A scale a rounding error above a step is that step.
+    (layer_scale(ctx, layer).log2() - 0.001).ceil().exp2()
+}
+
 /// How far in `layer`'s points a shape's feathered edge spans when tessellated on `layer` (`0.0` when feathering is
 /// off).
 pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {

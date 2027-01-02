@@ -4,7 +4,7 @@
 //! `logic`, and maps pointers to desktop space for drags that cross windows.
 
 use crate::runtime::cursor;
-use crate::runtime::egui::input::{self as raw_input, RawInput};
+use crate::runtime::egui::input::{self as raw_input, FrontingPresses, RawInput};
 use crate::runtime::egui::{injected, pass, repaint, root, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
@@ -279,6 +279,10 @@ pub(crate) struct Shared {
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last. A
     /// primary press that a menu of the window absorbed is one of them.
     presses: Vec<Press>,
+    /// The windows that a press brought in front, in that order, each with the root frame. A press from the window system
+    /// counts in the frame it arrives in, also while it is held back for a later one, and an injected press in the frame
+    /// the window receives it ([`FrontingPresses`]).
+    fronting_presses: Vec<(ViewportId, u64)>,
     /// The presses of this root frame and the last in windows that a modal in another window blocks. They reach no window
     /// and bring none forward; they close the menus inside the modal ([`note_blocked_presses`]). None is left once another
     /// modal is on top.
@@ -888,7 +892,8 @@ pub(crate) struct Record {
     /// How the app built a window it opened with egui itself, not through a mount, as of the window's last pass.
     built: Option<viewports::Built>,
     /// Whether the window last stood as one of an app without the focus, and the root frame in which that last changed.
-    /// A popup window follows a frame after its opener's (`viewport::away_after_opener`).
+    /// A popup window follows a frame after its opener's (`viewport::away_after_opener`). On Windows it goes down in
+    /// an earlier frame (`viewport::away_after_popups`).
     stood_away: Option<(bool, Option<u64>)>,
     /// The root frame in which the mounted window last appeared, took its level or was brought forward again.
     /// `None` while the window is hidden.
@@ -900,9 +905,11 @@ pub(crate) struct Record {
     /// ([`note_came_forward`]).
     came_forward: Option<u64>,
     /// The root frame in which the window last got a pointer press from the window system, including while it had focus,
-    /// or opened with the focus. One frame later where the focus put the window in front of another one that came forward
-    /// in the same frame (`viewport::raise_covered_popups`).
+    /// or opened with the focus. A press counts in the frame it arrives in, also one held back for a later frame.
     pressed_in: Option<u64>,
+    /// The root frame in which the focus put the window in front of another one that came forward in the same frame
+    /// (`viewport::raise_covered_popups`).
+    last_of_frame: Option<u64>,
     /// Whether the window reported the focus in its last pass, and the root's listing of it told no loss since
     /// ([`Record::follow_listing`]).
     focus_in_pass: Option<bool>,
@@ -1678,12 +1685,12 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// the press position would be a click. Where the system tells nothing, nothing is released. The primary press of a
 /// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
 /// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
-/// pointer, button and modifier state, the injected holds and the viewport's record. `physical_press` tells whether the
-/// window system delivered a pointer press, including one that only closed a menu. `absorbed` tells whether a menu of the
-/// window took a primary press out of `input`: it counts as a press in the window for the menus of the app's other
-/// windows. Returns whether it added an event and whether a native caption event positioned the pointer or sent a button
-/// event.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bool, absorbed: bool) -> (bool, bool) {
+/// pointer, button and modifier state, the injected holds and the viewport's record. `fronting` tells of the pointer
+/// presses that order the windows in this frame, including one that is held back for a later frame or only closed a menu.
+/// `absorbed` tells whether a menu of the window took a primary press out of `input`: it counts as a press in the window for the
+/// menus of the app's other windows. Returns whether it added an event and whether a native caption event positioned the
+/// pointer or sent a button event.
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, fronting: FrontingPresses, absorbed: bool) -> (bool, bool) {
     let viewport = input.viewport_id;
     let caption = replay_caption_events(ctx, viewport, input);
     // Overwrite on every input pass, including an empty replay, and only for its viewport.
@@ -1809,8 +1816,14 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bo
             repaint::request_of(ctx, ViewportId::ROOT);
         }
     }
-    if physical_press || caption.pressed {
-        let frame = pass::root_frame_nr(ctx);
+    let frame = pass::root_frame_nr(ctx);
+    if fronting.any || caption.pressed {
+        shared(ctx, |shared| {
+            shared.fronting_presses.retain(|(_, at)| *at == frame);
+            shared.fronting_presses.push((viewport, frame));
+        });
+    }
+    if fronting.physical || caption.pressed {
         PerViewport::<Record>::with(ctx, viewport, |record| record.pressed_in = Some(frame));
         if viewport != ViewportId::ROOT {
             repaint::request_of(ctx, ViewportId::ROOT);
@@ -2172,7 +2185,7 @@ fn end_raises_under(ctx: &Context, viewport: ViewportId) {
     let running = crate::runtime::frame::outermost_frames(ctx);
     let stays = |at: SentAt| at.fresh && !last && !(moved && at.frame < running);
     let still_raised = shared(ctx, |shared| {
-        let pressed = shared.presses.iter().any(|(window, _, (pressed_in, _))| *window == viewport && *pressed_in == frame);
+        let pressed = shared.fronting_presses.contains(&(viewport, frame));
         let sunk = shared.sunk.iter().find(|(window, _)| *window == viewport).map(|(_, at)| stays(*at));
         let behind = took || sunk == Some(false) || shared.raised.iter().any(|raised| !stays(raised.at));
         if !(pressed || moved) || !behind || sunk == Some(true) {
@@ -3379,7 +3392,7 @@ fn follow_activity(ctx: &Context) -> bool {
         .map(|(_, counted)| *counted);
     let (raised, sunk, came) = shared(ctx, |shared| {
         let took_or_moved = has_focus.iter().filter(|window| !shared.had_focus.contains(window)).map(|(window, _)| *window);
-        let pressed = shared.presses.iter().filter(|(window, _, (at, _))| *at == frame && in_front.contains(window)).map(|(window, ..)| *window);
+        let pressed = shared.fronting_presses.iter().filter(|(window, at)| *at == frame && in_front.contains(window)).map(|(window, _)| *window);
         let coming: Vec<ViewportId> = took_or_moved.chain(pressed).chain(arrived).collect();
         shared.had_focus = has_focus;
         shared.had_focus.extend(counted);

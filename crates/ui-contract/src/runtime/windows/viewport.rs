@@ -121,8 +121,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
     let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
-    // A modal's window is raised above the popups it lowers in the frame after they are lowered, so they don't wait.
-    let away = if modal_lowers { state.away } else { away_after_opener(ctx, viewport, owner, state.away, frame) };
+    let away = away_in_turn(ctx, viewport, owner, state);
     if away != state.away {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
@@ -458,11 +457,32 @@ pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[View
 }
 
 /// Whether `viewport`, shown from `owner`'s window, stands in this frame as a window of an app without the focus, where
+/// `app` is the app's state. It differs from that state while the window waits for its turn to change its level.
+fn away_in_turn(ctx: &Context, viewport: ViewportId, owner: ViewportId, app: AppState) -> bool {
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    if os_of(ctx) == Os::Windows && app.away {
+        away_after_popups(ctx, viewport, frame)
+    } else if app.modal_lowers(ctx, viewport) {
+        // A modal's window is raised above the popups it lowers in the frame after they are lowered, so they don't wait.
+        app.away
+    } else {
+        away_after_opener(ctx, viewport, owner, app.away, frame)
+    }
+}
+
+/// Whether the mounted `viewport` at the palette level waits for its turn to take the level of the app's state.
+pub(super) fn awaits_turn(ctx: &Context, viewport: ViewportId) -> bool {
+    let opener = |record: &mut Record| record.owner.filter(|_| record.level == Some(WindowLevel::Palette));
+    let app = shared(ctx, |shared| shared.app);
+    PerViewport::<Record>::with_existing(ctx, viewport, opener).flatten().is_some_and(|owner| away_in_turn(ctx, viewport, owner, app) != app.away)
+}
+
+/// Whether `viewport`, shown from `owner`'s window, stands in this frame as a window of an app without the focus, where
 /// the app is `away`. A popup window, and any window shown from inside one, stands as `owner` did in the last frame, so
 /// it follows each change one frame after `owner`, also one the app takes back at once. A window that takes a level
 /// comes in front of the windows at it, and what one frame's output tells several windows reaches them in no set order,
 /// so a popup that took its level in its opener's frame could end up behind the opener. Every other window follows the
-/// app at once.
+/// app at once. On Windows an app that loses the focus takes its windows down in the other order ([`away_after_popups`]).
 fn away_after_opener(ctx: &Context, viewport: ViewportId, owner: ViewportId, away: bool, frame: u64) -> bool {
     if !in_popup(ctx, viewport, owner) {
         return away;
@@ -470,6 +490,26 @@ fn away_after_opener(ctx: &Context, viewport: ViewportId, owner: ViewportId, awa
     let stood = PerViewport::<Record>::with_existing(ctx, owner, |record| record.stood_away).flatten();
     // An owner that changed in an earlier pass of this frame stood the other way in the last one.
     stood.map_or(away, |(stood, changed)| if changed == Some(frame) { !stood } else { stood })
+}
+
+/// Whether `viewport` stands in this frame as a window of an app without the focus, on Windows while the app is away. A
+/// window that takes the bottom level there goes behind the windows at it, and what one frame's output tells several
+/// windows reaches them in no set order. So a window goes down in the frame after the last of the popup windows shown
+/// from it, and the innermost popup goes first. A popup window that Windows keeps above its owner or that does not
+/// stand at the palette level holds nothing up. A window that is down already stays down.
+fn away_after_popups(ctx: &Context, viewport: ViewportId, frame: u64) -> bool {
+    let stood = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.stood_away).flatten();
+    if stood.is_none_or(|(stood, _)| stood) {
+        return true;
+    }
+    let popups: Vec<ViewportId> = shared(ctx, |shared| shared.popup_stack.iter().map(|(popup, _)| *popup).collect());
+    let still_up = |popup: &ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, *popup, |record| {
+            let goes_down = record.level == Some(WindowLevel::Palette) && !record.kept_above_owner(Os::Windows);
+            goes_down && record.stood_away.is_none_or(|(stood, changed)| !stood || changed == Some(frame))
+        }) == Some(true)
+    };
+    !popups.iter().any(|popup| still_up(popup) && owner_chain(ctx, *popup, |record| record.owner).contains(&viewport))
 }
 
 /// Whether `viewport`, shown from `owner`'s window, is a popup window or was shown from inside one. A lifted layer's
@@ -1281,12 +1321,11 @@ fn raise_covered_popups(
             PerViewport::<Record>::with_existing(ctx, *other, |record| {
                 let shown = record.in_front_since.is_some() || (!windows.contains(other) && !record.hidden_by_app());
                 let forward = record.came_forward.max(record.pressed_in);
-                let won = shown && forward == Some(covered) && focused(record) && !covering_focused;
-                if won {
+                if shown && forward == Some(covered) && focused(record) && !covering_focused {
                     // It stays the later one when the focus moves on.
-                    record.pressed_in = Some(covered + 1);
+                    record.last_of_frame = Some(covered);
                 }
-                won || (shown && forward > Some(covered))
+                shown && (forward > Some(covered) || (forward == Some(covered) && record.last_of_frame == forward))
             }) == Some(true)
         };
         if stacked.iter().any(|other| elsewhere(other) && newer(other)) {

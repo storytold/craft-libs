@@ -52,10 +52,12 @@ pub fn gesture_note<V: Value, N: Clone + 'static>(ctx: &Context, id: Id) -> Opti
 
 /// The newest gesture id handed out in this context, and how many times a component has reported its gesture running
 /// at an apply step.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(crate) struct Gestures {
     newest: GestureId,
     running: u64,
+    /// The gesture slot and the component of each gesture under way, in the order they began.
+    watched: Vec<(Id, Id)>,
 }
 
 /// A gesture id no gesture of this context has had: ids grow in the order gestures begin, across components and
@@ -87,8 +89,48 @@ pub fn watch_gestures<R>(ctx: &Context, body: impl FnOnce() -> R) -> (R, bool) {
     (out, after != before)
 }
 
-/// Notes that the component running gesture `id` was evicted: the gesture ends with `CancelReason::Removed`, which the
-/// edit hosts read from `FrameOutput::removed_gestures`.
+/// Keeps the gesture in the slot `slot` of the component `owner` under [`report_unshown`] while it runs.
+pub(crate) fn watch_shown(ctx: &Context, slot: Id, owner: Id, running: bool) {
+    pass_state::with::<Gestures, _>(ctx, |gestures| {
+        if !running {
+            gestures.watched.retain(|(held, _)| *held != slot);
+        } else if !gestures.watched.iter().any(|(held, _)| *held == slot) {
+            gestures.watched.push((slot, owner));
+        }
+    });
+}
+
+/// At the end of a pass, ends each running gesture whose component the pass left out, in the window that showed the
+/// component last ([`note_removed`]). The component's own value step finds the gesture ended by the same rule when it
+/// shows again (`memory::shown_last_pass`), and a memoized view that showed the component runs again then, so that the
+/// value step does run. A pass that egui runs again ends nothing: this follows layout memory's end hook, which asks for
+/// such a pass. A component without an owner record is left to the removal watch, whose drop reports the gesture.
+pub(crate) fn report_unshown(ctx: &Context) {
+    let watched = pass_state::with::<Gestures, _>(ctx, |gestures| gestures.watched.clone());
+    if watched.is_empty() || ctx.will_discard() {
+        return;
+    }
+    let Some(pass) = super::frame::running(ctx) else { return };
+    for (slot, owner) in watched {
+        let Some((viewport, shown)) = crate::runtime::memory::last_shown(ctx, owner) else {
+            watch_shown(ctx, slot, owner, false);
+            continue;
+        };
+        if viewport != pass.viewport || shown == pass.pass_nr {
+            continue;
+        }
+        watch_shown(ctx, slot, owner, false);
+        let mut ended = None;
+        crate::runtime::memory::edit_shown::<RemovalWatch>(ctx, slot, |watch| ended = watch.armed.take());
+        if let Some((_, id)) = ended {
+            crate::runtime::memory::end_kept_runs(ctx, owner);
+            note_removed(ctx, id);
+        }
+    }
+}
+
+/// Notes that the component running gesture `id` stopped showing: the gesture ends with `CancelReason::Removed`, which
+/// the edit hosts read from `FrameOutput::removed_gestures`.
 pub(crate) fn note_removed(ctx: &Context, id: GestureId) {
     super::frame::note_removed_gesture(ctx, id);
     repaint::request(ctx);
@@ -96,7 +138,7 @@ pub(crate) fn note_removed(ctx: &Context, id: GestureId) {
 
 /// The removal watch of a running gesture, a shown slot beside it under the same owner. Its drop is the dispose hook of
 /// the owner's eviction: only the slot the runtime moves through the stage is armed, so a clone dropped by a read
-/// notes nothing.
+/// notes nothing. [`report_unshown`] disarms the watch of a value gesture it has reported.
 #[derive(Default)]
 #[doc(hidden)]
 pub struct RemovalWatch {

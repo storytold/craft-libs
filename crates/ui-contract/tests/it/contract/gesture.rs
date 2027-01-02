@@ -1,11 +1,13 @@
 //! The gesture record a component reads: the value its running gesture began with.
 
-use craft_behavior::{CancelReason, EditEvent, EditPolicy, Mixed};
-use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Props as _, Role, Show as _};
+use craft_behavior::{CancelReason, EditEvent, EditPolicy, GestureId, Mixed};
+use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MemoProps, MemoView, Props as _, Role, Show as _};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::layout::measured_block;
+use craft_ui::testing::{Frames, last_pass_runs, trial};
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::Vec2;
+use egui::{Ui, Vec2};
 use std::sync::Arc;
 
 /// What a [`Dragger`] does in one pass.
@@ -253,6 +255,142 @@ fn a_gesture_note_is_set_by_accepted_proposals_and_ends_with_the_gesture() {
     assert_eq!(craft_ui::runtime::edit::gesture_note::<u8, &'static str>(&ctx, id), Some("second"));
     show(Step::Commit, true, &mut value);
     assert_eq!(craft_ui::runtime::edit::gesture_note::<u8, &'static str>(&ctx, id), None, "no note after the gesture");
+}
+
+/// The gestures the app is told have lost their component since the last call.
+fn removed(frames: &Frames) -> Vec<GestureId> {
+    take_output(&frames.ctx).removed_gestures
+}
+
+/// Starts a gesture of the [`Dragger`] over `value` and returns its id.
+fn begun(frames: &mut Frames, value: &mut u8) -> GestureId {
+    let to = *value + 1;
+    let events = drag_pass(frames, Step::Propose(to), Bind::bound(value));
+    events.first().and_then(EditEvent::id).expect("the gesture began")
+}
+
+/// A component that stops showing while its gesture runs is reported in the first pass without it, and only once: also
+/// when its memory goes later. A gesture that ended before its component went is not reported.
+#[trial]
+fn a_gesture_is_reported_once_in_the_first_pass_without_its_component() {
+    let (mut frames, mut value) = (Frames::new(), 4u8);
+    let gesture = begun(&mut frames, &mut value);
+    drag_pass(&mut frames, Step::Idle, Bind::bound(&mut value));
+    assert_eq!(removed(&frames), [], "the component shows");
+    frames.frame(vec![], |_| {});
+    assert_eq!(removed(&frames), [gesture], "the first pass without the component ends its gesture");
+    frames.advance(1.0);
+    frames.idle(5, |_| {});
+    assert_eq!(removed(&frames), [], "the end of its memory reports nothing more");
+
+    begun(&mut frames, &mut value);
+    drag_pass(&mut frames, Step::Commit, Bind::bound(&mut value));
+    frames.frame(vec![], |_| {});
+    frames.advance(1.0);
+    frames.idle(5, |_| {});
+    assert_eq!(removed(&frames), [], "a committed gesture is over");
+}
+
+/// A component back in the pass after its gesture was reported cancels that gesture, and its next proposal begins
+/// another one, which is reported in its turn.
+#[trial]
+fn a_component_back_after_a_pass_starts_another_gesture() {
+    let (mut frames, mut value) = (Frames::new(), 4u8);
+    let first = begun(&mut frames, &mut value);
+    frames.frame(vec![], |_| {});
+    assert_eq!(removed(&frames), [first]);
+    let back = drag_pass(&mut frames, Step::Idle, Bind::bound(&mut value));
+    assert!(matches!(back.as_slice(), [EditEvent::Cancel { id, reason: CancelReason::Removed, .. }] if *id == first), "{back:?}");
+    let second = begun(&mut frames, &mut value);
+    assert_ne!(second, first);
+    assert_eq!(removed(&frames), [], "the canceled gesture is not reported again");
+    frames.frame(vec![], |_| {});
+    assert_eq!(removed(&frames), [second]);
+}
+
+/// A pass that egui runs again reports nothing for the component it leaves out: the component cancels the gesture
+/// itself when the next pass of the frame shows it. A frame whose last pass leaves it out reports it once. The app or a
+/// block that changed its size asks for the second pass.
+#[trial]
+fn a_pass_that_runs_again_reports_no_gesture() {
+    for (by_layout, shown_at_last) in [(false, true), (false, false), (true, true), (true, false)] {
+        let (mut frames, mut value) = (Frames::new(), 4u8);
+        let gesture = begun(&mut frames, &mut value);
+        let (mut passes, mut events) = (0, Vec::new());
+        frames.frame(vec![], |ui| {
+            passes += 1;
+            if passes == 1 && by_layout {
+                measured_block(ui, "new block", Vec2::splat(20.0));
+                assert!(!ui.ctx().will_discard(), "premise: egui learns of the second pass at the end of this one");
+            } else if passes == 1 {
+                ui.ctx().request_discard("the trial reruns the pass");
+            } else if shown_at_last {
+                let mut before = None;
+                let bind = Bind::bound(&mut value);
+                let out = Dragger { common: Common::new(), value: bind, step: Step::Idle, before: &mut before }.id_salt("dragger").show(ui);
+                events.extend(out.events.iter().filter_map(EditEvent::id));
+            }
+        });
+        assert!(passes > 1, "premise: the pass ran again");
+        if shown_at_last {
+            assert_eq!(events, [gesture], "the component cancels its gesture");
+            assert_eq!(removed(&frames), [], "so the frame reports none");
+        } else {
+            assert_eq!(removed(&frames), [gesture], "the last pass left the component out");
+        }
+    }
+}
+
+/// What the memoized view around a [`Dragger`] shows: it proposes `to`, and does nothing at 0.
+#[derive(MemoProps)]
+struct Viewed<'a> {
+    value: Bind<'a, u8>,
+    to: u8,
+}
+
+fn viewed(props: &mut Viewed<'_>, ui: &mut Ui) {
+    let step = if props.to == 0 { Step::Idle } else { Step::Propose(props.to) };
+    Dragger { common: Common::new(), value: props.value.reborrowed(), step, before: &mut None }.id_salt("dragger").show(ui);
+}
+
+/// A memoized view that comes back after its component's gesture was reported runs instead of replaying, so the
+/// component ends that gesture and its next proposal begins another one.
+#[trial]
+fn a_view_back_after_a_pass_does_not_go_on_with_a_reported_gesture() {
+    let (mut frames, mut value) = (Frames::new(), 4u8);
+    let mut show = |to: Option<u8>| {
+        frames.frame(vec![], |ui| {
+            if let Some(to) = to {
+                MemoView::new("view", Viewed { value: Bind::bound(&mut value), to }, viewed).show(ui);
+            }
+        });
+        (removed(&frames), last_pass_runs(&frames.ctx).is_empty())
+    };
+    show(Some(5));
+    for _ in 0..5 {
+        assert_eq!(show(Some(0)).0, [], "the component shows");
+    }
+    assert!(show(Some(0)).1, "premise: the view replays while the gesture runs");
+    let first = show(None).0;
+    assert_eq!(first.len(), 1, "the pass without the view ends the gesture");
+    assert_eq!(show(Some(0)), (vec![], false), "the view runs when it is back");
+    show(Some(7));
+    let second = show(None).0;
+    assert_eq!(second.len(), 1, "the proposal began a gesture, which ends with the view");
+    assert_ne!(second, first, "the reported gesture did not go on");
+}
+
+/// A pass of another window says nothing of a component the main window shows.
+#[trial]
+fn a_pass_of_another_window_leaves_a_gesture_running() {
+    let (mut frames, mut value) = (Frames::new(), 4u8);
+    let gesture = begun(&mut frames, &mut value);
+    frames.frame_in_viewport(egui::ViewportId::from_hash_of("other window"), vec![], |_| {});
+    assert_eq!(removed(&frames), [], "the main window had no pass");
+    let update = drag_pass(&mut frames, Step::Propose(7), Bind::bound(&mut value));
+    assert!(matches!(update.as_slice(), [EditEvent::Update { id, value: 7, .. }] if *id == gesture), "the gesture goes on: {update:?}");
+    frames.frame(vec![], |_| {});
+    assert_eq!(removed(&frames), [gesture], "a pass of its own window without it ends it");
 }
 
 /// Parts can keep a drag handle present while the gesture runs, even when a pass makes no proposal.

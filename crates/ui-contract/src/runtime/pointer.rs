@@ -206,7 +206,7 @@ pub(crate) struct Memory {
     target_presses: SmallVec<[TargetPress; 4]>,
     /// Where the secondary press that is down went down, until the pointer moves past slop.
     secondary_origin: Option<Pos2>,
-    /// The pass in which Escape ended a secondary press that nothing captured ([`end_secondary_press`]).
+    /// The pass in which a secondary press was ended before its release ([`end_secondary_press`]).
     secondary_ended: Option<u64>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
@@ -935,7 +935,8 @@ fn secondary_press_of_pass(ctx: &Context) -> Option<Pos2> {
 }
 
 /// Whether `part` of `root` hovers at `at`, a screen point, with nothing else on top of it there ([`hover_at`]).
-fn hovers_part(ctx: &Context, root: Id, part: PartRef, at: Pos2) -> bool {
+#[doc(hidden)]
+pub fn hovers_part(ctx: &Context, root: Id, part: PartRef, at: Pos2) -> bool {
     hover_at(ctx, root, at).is_some_and(|hit| hit.owner == root && hit.part == Some(part))
 }
 
@@ -1174,9 +1175,9 @@ pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: Press
     });
 }
 
-/// Ends the secondary press that is down, which nothing captured: its release, also one that comes in this pass, is no
-/// click on what it comes up on ([`secondary_click_on`]). A press that goes down in this pass stays, as a press is the
-/// last input of its pass.
+/// Ends the secondary press that is down, one that nothing captured or one whose arena ended it: its release, also one
+/// that comes in this pass, is no click on what it comes up on ([`secondary_click_on`]). A press that goes down in this
+/// pass stays, as a press is the last input of its pass.
 pub(crate) fn end_secondary_press(ctx: &Context) {
     let next = secondary_press_of_pass(ctx).is_some();
     let viewport = pass::current_viewport(ctx);
@@ -2011,6 +2012,16 @@ pub(crate) fn under_at(ctx: &Context, at: Pos2, targets: PressTargets) -> Under 
     let held = frame_raw(ctx).mods;
     let mods = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.primary_press_mods.unwrap_or(held));
     find_under(ctx, viewport, at, targets, Some((PointerButton::Primary, mods)))
+}
+
+/// Whether `part` of `owner` would hover at the pass's last secondary release without pointer capture.
+pub(crate) fn secondary_release_on(ctx: &Context, owner: Id, part: PartRef) -> bool {
+    let pointer = pass_pointer(ctx);
+    let Some(up) = pointer.frame.as_ref().and_then(|frame| frame.releases.iter().rfind(|up| up.button == PointerButton::Secondary)) else {
+        return false;
+    };
+    let under = under_at(ctx, up.pos, pointer.press_targets);
+    [under.press.click, under.press.drag, under.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == owner && winner.part == Some(part))
 }
 
 /// The shape of `root` that hovers at `at`, a screen point that the pointer may have left later in this pass, by the rule of

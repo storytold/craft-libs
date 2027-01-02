@@ -10,8 +10,8 @@
 //!
 //! [`parse`] is the entry point: the bytes of an SVG or SVGZ file and [`Limits`] in, a
 //! [`usvg::Tree`] out. It runs, in order: [`crate::svgz::text`] (bounded unpacking, encodings),
-//! [`crate::guard::entities_expand_past`], [`crate::guard::too_wide`] (attributes an element),
-//! [`crate::guard::prescan`] (nesting in the text),
+//! [`crate::guard::entities_expand_past`], [`crate::guard::prescan`] (nesting in the text),
+//! [`crate::guard::too_wide`] (attributes of an element, and attributes and namespaces in all),
 //! [`height`] (nesting with references followed, as usvg walks them), then usvg.
 //! `image_resolver` (with the `tree` feature) bounds the SVG documents embedded in `<image>` data URLs the same way.
 //! [`draw`] bounds what drawing a tree with resvg allocates.
@@ -75,8 +75,8 @@ pub struct Limits {
     pub refuse_entity_markup: bool,
     /// Attributes one element may have ([`guard::too_wide`]).
     pub attributes: usize,
-    /// The sum over all elements of their attribute count squared ([`guard::too_wide`]). The SVG
-    /// documents embedded in `<image>` data URLs may come to as much again, all of them together.
+    /// The sum over all elements of their attribute count squared and the steps for their
+    /// namespaces ([`guard::too_wide`]). The SVG documents embedded in `<image>` data URLs may come to as much again, all of them together.
     pub attribute_work: usize,
     /// Nodes the XML may hold once entities are expanded. The SVG documents embedded in `<image>`
     /// data URLs may hold as many again, all of them together.
@@ -127,8 +127,9 @@ pub enum Error {
     /// Elements nest deeper than this many levels, references followed.
     #[error("the SVG's elements are nested more than {0} levels deep")]
     TooDeep(usize),
-    /// An element has more than this many attributes, or all elements together too many.
-    #[error("an element of the SVG has more than {0} attributes, or its elements have too many in all")]
+    /// An element has more than this many attributes, or all elements together have too many
+    /// attributes and namespaces.
+    #[error("an element of the SVG has more than {0} attributes, or its elements have too many attributes and namespaces in all")]
     TooWide(usize),
     /// Style sheets with too many selectors to match with this many elements, with more rules and
     /// declarations than usvg's parser keeps, or with too many parts to put in order. Also over all the

@@ -13,6 +13,7 @@ pub use outline::{Outline, ScaledOutline};
 
 use super::{DrawError, GlyphHMetrics, Hinting};
 use crate::{GLYF_COMPOSITE_RECURSION_LIMIT, MAX_GLYF_POINTS, MAX_GRAPH_EDGES};
+use core::cell::Cell;
 use memory::{FreeTypeOutlineMemory, HarfBuzzOutlineMemory};
 use raw::FontRef;
 use read_fonts::{
@@ -449,9 +450,28 @@ pub(crate) struct FreeTypeScaler<'a> {
     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructing_glyphs#phantom-points>
     phantom: [Point<F26Dot6>; PHANTOM_POINT_COUNT],
     hinter: Option<&'a HintInstance>,
+    /// Craft patch (work of many programs): the work left to the caller.
+    work: Option<&'a Cell<u64>>,
+}
+
+/// Craft patch (work of many programs): an error in a program ends the drawing
+/// in pedantic mode, and the work limit of the caller ends it in any mode, so
+/// that no glyph is drawn with a part of its instructions.
+fn check_hinting(result: Result<(), HintError>, is_pedantic: bool) -> Result<(), DrawError> {
+    match result {
+        Err(e) if is_pedantic || e.is_over_work_limit() => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 impl<'a> FreeTypeScaler<'a> {
+    /// Craft patch (work of many programs): takes the work of the glyph's
+    /// programs from `work`.
+    pub(crate) fn with_work(mut self, work: Option<&'a Cell<u64>>) -> Self {
+        self.work = work;
+        self
+    }
+
     pub(crate) fn unhinted(
         outlines: &'a Outlines<'a>,
         outline: &'a Outline,
@@ -476,6 +496,7 @@ impl<'a> FreeTypeScaler<'a> {
             pedantic_hinting: false,
             phantom: Default::default(),
             hinter: None,
+            work: None,
         })
     }
 
@@ -506,6 +527,7 @@ impl<'a> FreeTypeScaler<'a> {
             pedantic_hinting,
             phantom: Default::default(),
             hinter: Some(hinter),
+            work: None,
         })
     }
 
@@ -780,10 +802,9 @@ impl Scaler for FreeTypeScaler<'_> {
                     is_composite: false,
                     coords: self.coords,
                 };
-                let hint_res = hinter.hint(self.outlines, &mut input, self.pedantic_hinting);
-                if let (Err(e), true) = (hint_res, self.pedantic_hinting) {
-                    return Err(e)?;
-                }
+                let hint_res =
+                    hinter.hint(self.outlines, &mut input, self.pedantic_hinting, self.work);
+                check_hinting(hint_res, self.pedantic_hinting)?;
             } else if !hinter.backward_compatibility() {
                 // Even when missing instructions, FreeType uses rounded
                 // phantom points when hinting is requested and backward
@@ -1063,10 +1084,9 @@ impl Scaler for FreeTypeScaler<'_> {
                     is_composite: true,
                     coords: self.coords,
                 };
-                let hint_res = hinter.hint(self.outlines, &mut input, self.pedantic_hinting);
-                if let (Err(e), true) = (hint_res, self.pedantic_hinting) {
-                    return Err(e)?;
-                }
+                let hint_res =
+                    hinter.hint(self.outlines, &mut input, self.pedantic_hinting, self.work);
+                check_hinting(hint_res, self.pedantic_hinting)?;
                 // Undo the contour shifts if we applied them above.
                 if point_base != 0 {
                     let delta = point_base as u16;

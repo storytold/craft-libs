@@ -44,7 +44,8 @@ pub enum LayersEvent<K> {
     /// The key is the layer the sweep began on.
     UndoShowOnly(LayerRowKey<K>),
     /// A pick in the eye cell's colour menu or the row menu's Label Color submenu (None and the label colours): for
-    /// every selected layer when the row is in a multi-selection, else for the row.
+    /// every selected layer when the row is in a multi-selection, else for the row. The eye's menu leaves out the
+    /// selected layers that take none ([`LayerTree::label_colors_in_eye_menu`](crate::ui::tree::LayerTree::label_colors_in_eye_menu)).
     #[non_exhaustive]
     LabelColor {
         /// The layers to colour.

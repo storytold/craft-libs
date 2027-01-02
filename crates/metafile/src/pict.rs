@@ -1681,7 +1681,8 @@ pub(crate) fn parse_nested(input: Input<'_>) -> Result<Picture, Error> {
     play(input, false).map(|b| b.picture)
 }
 
-fn play(input: Input<'_>, blends: bool) -> Result<Blended, Error> {
+/// Plays a picture on the budgets of the file being parsed, with or without blends.
+pub(crate) fn play(input: Input<'_>, blends: bool) -> Result<Blended, Error> {
     let h = find(input.head).ok_or(Error::NotPict)?;
     let mut q = Pict::new(h.frame, blends);
     let mut r = Be::over(input.body, h.ops);

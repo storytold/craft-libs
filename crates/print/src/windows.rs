@@ -90,9 +90,20 @@ pub(crate) fn two_sided_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name).and_then(two_sided)
 }
 
-/// Whether the driver of the queue `name` renders XPS itself (`PRINTER_DRIVER_XPS`); `None`
-/// when no queue has that name or its driver can't be read.
+/// Whether the driver of the queue `name` renders XPS itself (`PRINTER_DRIVER_XPS`), from the
+/// drivers installed on this computer ([`windows_route::installed_xps_driver`]).
+/// `PrinterDevice::is_xps_driver` is for a job only: its `GetPrinterDriver` call can install a
+/// missing driver.
 pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
+    let devices = PrinterDevice::all().ok()?;
+    windows_route::installed_xps_driver(name, devices.iter().map(PrinterDevice::name), |name| {
+        Ok(craft_win32::spooler::driver(name)?.map(|driver| driver.xps))
+    })
+}
+
+/// Whether the driver of the queue `name` renders XPS itself, as [`submit_observing`] asks it for a
+/// job. Windows can install a missing driver during the call.
+pub(crate) fn xps_driver_for_job(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name)?.is_xps_driver().ok()
 }
 
@@ -695,6 +706,8 @@ pub(crate) fn submit_observing(
         sheets::plan(&read.sheets, first, Fit::Exact)?;
     }
     let device = select_device(PrinterDevice::all().map_err(spool_error)?, job.printer.as_deref(), default_printer().as_deref())?;
+    // This call can install the queue's driver when it is missing. The job needs the driver, and the
+    // GDI raster route is refused for a driver that can't be read.
     let xps_driver = device.is_xps_driver().ok();
     let route = windows_route::route(job.windows_route, xps_driver)?;
     let written = |e: std::io::Error| spool_error(format!("the print job could not be written: {e}"));
@@ -1118,6 +1131,19 @@ pub(crate) mod tests {
                 eprintln!("signed A3 landscape={landscape} binding={duplex:?} survived driver validation and DEVMODE conversion");
             }
         }
+    }
+
+    /// The list of installed drivers gives the answer that the spooler gives for the queue itself.
+    /// Only local queues are compared: their drivers are installed already. There can be none.
+    #[trial]
+    fn a_local_queue_has_the_same_driver_type_in_the_list_of_installed_drivers() {
+        for device in PrinterDevice::all().unwrap_or_default().iter().filter(|d| d.is_local() && !d.is_remote()) {
+            let spooler = device.is_xps_driver().ok();
+            assert_eq!(xps_driver_named(device.name()), spooler, "{}", device.name());
+            assert_eq!(xps_driver_for_job(device.name()), spooler, "{}", device.name());
+        }
+        let missing = "craft-print test: no such printer";
+        assert_eq!((xps_driver_named(missing), xps_driver_for_job(missing)), (None, None));
     }
 
     #[trial]

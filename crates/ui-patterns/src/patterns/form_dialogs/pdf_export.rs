@@ -10,11 +10,10 @@ pub(crate) mod stories;
 
 pub use self::hosted::{HostedPdfExport, PdfExportAnswer};
 pub use self::sections::{ArtboardChoice, PasswordSwitches};
-use self::sections::{SectionPresses, Sections};
+use self::sections::{SectionPresses, Sections, flattener_name};
 pub(crate) use self::summary::check_range;
-pub use self::summary::differences;
-use self::summary::warning_lines;
-pub use self::summary::{RangeError, summary_text};
+pub use self::summary::{RangeError, differences};
+use self::summary::{SummaryPage, compared, warning_lines};
 pub use self::words::PdfExportWords;
 use super::SectionList;
 use super::dialog::{ResetFooter, ResetPick};
@@ -26,7 +25,7 @@ use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::presets::{
     NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource,
-    PresetState, PresetWords,
+    PresetState, PresetWords, same_name,
 };
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label, Message, UnitKind};
@@ -35,11 +34,12 @@ use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::{DisplayOrder, ItemSource, Value};
 use craft_pdf::settings::{
-    ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_presets, default_preset_name,
+    ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_preset, builtin_presets, default_preset_name,
 };
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 
 /// The Save PDF window's opening size in points, shared by every section.
 const OPEN_SIZE: Vec2 = Vec2::new(720.0, 620.0);
@@ -231,10 +231,31 @@ fn opening_choice(artboards: &PdfArtboards) -> ArtboardChoice {
     }
 }
 
-/// Whether the four bleed sides are equal, as the link between them opens.
-fn sides_equal(sides: [f64; 4]) -> bool {
-    let [top, rest @ ..] = sides;
+/// Whether the link between the four bleed sides of `settings` opens on: the sides the dialog shows, the `document`'s
+/// while the settings take its bleed, are equal.
+fn bleed_opens_linked(settings: &PdfSettings, document: [f64; 4]) -> bool {
+    let [top, rest @ ..] = if settings.bleed.use_document { document } else { settings.bleed.values() };
     rest.iter().all(|side| *side == top)
+}
+
+/// What Reset puts back: the settings of the preset `name` of `presets`, without passwords; `None` when no preset has
+/// that name.
+fn reset_settings(presets: &[PdfPreset], name: Option<&str>) -> Option<PdfSettings> {
+    let mut settings = presets.iter().find(|preset| Some(preset.name.as_str()) == name)?.settings.clone();
+    settings.clear_passwords();
+    Some(settings)
+}
+
+/// Whether the options of `settings` are those of `preset`, leaving out the passwords, which no preset has. The names of
+/// one flattener preset are the same option.
+fn same_options(settings: &PdfSettings, preset: &PdfSettings) -> bool {
+    let options = |settings: &PdfSettings| {
+        let mut options = settings.clone();
+        options.clear_passwords();
+        options.flattener_preset = flattener_name(&options.flattener_preset).to_owned();
+        options
+    };
+    options(settings) == options(preset)
 }
 
 /// What the dialog reports.
@@ -253,12 +274,19 @@ pub struct PdfExportOutput {
     pub presets: Vec<PdfPresetEvent>,
     /// Custom… beside the flattener select was pressed this pass.
     pub custom_flattener: bool,
+    /// Reset, a preset or a flattener preset was picked this pass while `custom_flattener` was on, and the binding's check
+    /// took its settings, as they are or changed. The settings' flattener preset takes the place of the custom options: the
+    /// app drops them and turns `custom_flattener` off. It is `false` when the check refuses the settings or keeps the ones
+    /// before them.
+    pub custom_flattener_replaced: bool,
     /// Save Summary… above the Summary groups was pressed this pass, with the summary text.
     pub save_summary: Option<String>,
     /// The preset editor's name and description, when they changed this pass.
     pub draft: Option<PresetDraft>,
     /// The answer OK filed this pass while `hold_ok` is on; the host accepts or refuses it.
     pub held: Option<PdfExportResult>,
+    /// The focus scope of the dialog's fields.
+    scope: Option<egui::Id>,
 }
 
 impl Outcome for PdfExportOutput {
@@ -281,6 +309,8 @@ struct Live {
     /// Whether the four bleed sides move together; `None` until the sides are read (when the dialog opens, a preset
     /// applies or Reset puts the settings back), which opens it on when they are equal.
     bleed_linked: Option<bool>,
+    /// Whether Reset would change something that is no setting.
+    edited: bool,
 }
 
 impl Live {
@@ -289,15 +319,33 @@ impl Live {
         self.switches = PasswordSwitches::default();
         self.bleed_linked = None;
     }
+
+    fn kept(&self) -> Kept {
+        Kept {
+            section: self.section,
+            preset: self.preset.clone(),
+            artboards: self.artboards.clone(),
+            switches: self.switches,
+            bleed_linked: self.bleed_linked,
+        }
+    }
+
+    /// Puts back what belongs to the settings: the chosen preset, the password switches and the bleed link.
+    fn put_back(&mut self, before: Kept) {
+        self.preset = before.preset;
+        self.switches = before.switches;
+        self.bleed_linked = before.bleed_linked;
+    }
 }
 
-/// What a pass of the body reports to the bound values: the shown section, the chosen preset, the artboard choice and
-/// the password switches.
+/// What a pass of the body reports to the bound values: the shown section, the chosen preset, the artboard choice, the
+/// password switches and the bleed link.
 struct Kept {
     section: PdfSection,
     preset: Option<String>,
     artboards: ArtboardChoice,
     switches: PasswordSwitches,
+    bleed_linked: Option<bool>,
 }
 
 /// The section list's rows.
@@ -325,7 +373,8 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 ///
 /// - **Presets.** The row lists the built-in presets and the app's `saved_presets`. Choosing one fills every row; a
 ///   change to any value marks the preset as modified, and so do custom flattener options (`custom_flattener`). New,
-///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`.
+///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`. New
+///   and Rename refuse the name of a listed preset and `default`, the app's default preset, in any letter case.
 /// - **Standard.** A standard sets the PDF version it allows and turns off what its files can't have (editing data,
 ///   passwords, PDF layers and tags in PDF/X-1a and PDF/X-3).
 /// - **Tags.** With `tagging`, for an app that writes tagged PDFs, General has a row that asks for one. PDF 1.3 files
@@ -334,7 +383,8 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 ///   sections and OK is disabled. A typed artboard range outside `1..=artboard_count` shows its message beside the
 ///   range field and disables OK.
 /// - **Keys.** Tab walks the rows, Enter is OK, Escape cancels, and holding Alt turns Cancel into Reset, which
-///   puts back the chosen preset's settings (with no passwords) and keeps it open, on the same section and artboards.
+///   puts back the chosen preset's settings (with no passwords and no custom flattener options) and keeps it open, on
+///   the same section and artboards. Reset does nothing while the chosen preset is not listed.
 /// - **Preset editor.** With [`PdfExportMode::PresetEditor`] a name field (checked by `check_name`) stands in place of
 ///   the preset row, Description in place of Artboards, and the Summary compares with the default preset; the name and
 ///   description go through `preset_draft`.
@@ -355,7 +405,8 @@ pub struct PdfExportDialog<'a> {
     /// The presets the user saved, after the built-in ones in the preset list.
     #[prop]
     saved_presets: &'a [PdfPreset],
-    /// The names of the saved flattener presets, after the three built-in ones.
+    /// The names of the saved flattener presets, after the three built-in ones. The id or the name of a built-in one, in
+    /// any letter case, always means that one.
     #[prop]
     flattener_presets: &'a [String],
     /// The colour profiles the app knows: Destination and Output intent profile list them.
@@ -391,7 +442,8 @@ pub struct PdfExportDialog<'a> {
     /// Binds the shown section.
     #[prop]
     section: Option<Bind<'a, PdfSection>>,
-    /// While on, the flattener select shows `[Custom]` and the preset row marks the chosen preset as modified.
+    /// While on, the flattener select and the Summary show `[Custom]` in place of the flattener preset, and the preset row
+    /// marks the chosen preset as modified. [`PdfExportOutput::custom_flattener_replaced`] says when to turn it off.
     #[prop]
     custom_flattener: bool,
     /// Warnings of the host, shown after the settings' own.
@@ -406,6 +458,12 @@ pub struct PdfExportDialog<'a> {
     /// Binds the two check boxes that turn a password on.
     #[prop]
     password_switches: Option<Bind<'a, PasswordSwitches>>,
+    /// Binds whether the four bleed sides move together. While it holds `None`, the link is read from the sides: it is
+    /// on when they are equal.
+    #[prop]
+    bleed_linked: Option<Bind<'a, Option<bool>>>,
+    /// The bound values hold what the dialog opens with, and what was set since, so its first pass takes them too.
+    hosted: bool,
     /// OK files its answer in the output's `held` instead of closing the dialog; the host answers it.
     #[prop]
     hold_ok: bool,
@@ -450,6 +508,8 @@ impl<'a> PdfExportDialog<'a> {
             chosen_preset: None,
             artboard_choice: None,
             password_switches: None,
+            bleed_linked: None,
+            hosted: false,
             hold_ok: false,
             finish_held: false,
             refusal: None,
@@ -483,6 +543,8 @@ impl<'a> PdfExportDialog<'a> {
             chosen_preset: mut preset_bind,
             artboard_choice: mut artboards_bind,
             password_switches: mut switches_bind,
+            bleed_linked: mut link_bind,
+            hosted,
             hold_ok,
             finish_held,
             refusal,
@@ -506,11 +568,15 @@ impl<'a> PdfExportDialog<'a> {
         let bound_preset = bound_value(&mut preset_bind);
         let bound_artboards = bound_value(&mut artboards_bind);
         let bound_switches = bound_value(&mut switches_bind);
+        let bound_link = bound_value(&mut link_bind);
         let mut draft = bound_value(&mut draft_bind).unwrap_or_default();
         let drafted = draft.clone();
 
         let footer = ResetFooter::new(ui, None, true);
-        let reset_app = app.clone();
+        // Reset put the chosen preset back in this pass.
+        let restored = Cell::new(false);
+        // What the body keeps beside the settings, before its rows and after the pass.
+        let (before, kept) = (RefCell::new(None::<Kept>), RefCell::new(None::<Kept>));
         let mut form = FormDialog::new(words.title.clone(), bound)
             .ok_label(if editor { words.save_preset.clone() } else { words.save.clone() })
             .ok_enabled(ok_enabled)
@@ -518,19 +584,25 @@ impl<'a> PdfExportDialog<'a> {
             .collection_body(true)
             .outer_gesture(true)
             // The chosen preset lives in the body's memory, which only the body's context reaches; a preset no longer
-            // listed leaves the settings as they are.
-            .reset_with(move |current, _, cx| {
-                let Some(name) = cx.memory::<Live>().preset.clone() else { return current.clone() };
-                let mut listed = builtin_presets(&reset_app).into_iter().chain(saved_presets.iter().cloned());
-                match listed.find(|preset| preset.name == name) {
-                    Some(mut found) => {
-                        found.settings.clear_passwords();
-                        found.settings
-                    }
-                    None => current.clone(),
+            // listed leaves the dialog as it is.
+            .reset_with(|current, _, cx| reset_settings(&presets, cx.memory::<Live>().preset.as_deref()).unwrap_or_else(|| current.clone()))
+            .on_reset(|cx| {
+                let live = cx.memory::<Live>();
+                if reset_settings(&presets, live.preset.as_deref()).is_some() {
+                    live.reset();
+                    restored.set(true);
                 }
             })
-            .on_reset(|cx| cx.memory::<Live>().reset())
+            .on_refused(|cx| {
+                if let Some(before) = before.take() {
+                    let live = cx.memory::<Live>();
+                    live.put_back(before);
+                    kept.replace(Some(live.kept()));
+                }
+            })
+            .kept_edited(|cx| cx.memory::<Live>().edited)
+            // The password switches, the bleed link and custom flattener options stay with the settings they belong to.
+            .whole_values()
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
@@ -538,14 +610,15 @@ impl<'a> PdfExportDialog<'a> {
 
         let mut events: Vec<PdfPresetEvent> = Vec::new();
         let mut chosen = PdfArtboards::All;
-        let mut presses = SectionPresses { custom: false, save_summary: false };
+        let mut presses = SectionPresses { custom: false, flattener_preset: false, save_summary: false };
         let mut summary: Option<String> = None;
-        let mut kept: Option<Kept> = None;
         let mut latest: Option<PdfSettings> = None;
+        let mut scope = None;
         let shown = form.show(ui, |ui, cx, work| {
+            scope = crate::runtime::focus::open_scope(ui.ctx());
             events.clear();
             let mut live = cx.memory::<Live>().clone();
-            if cx.first() {
+            if cx.first() && !hosted {
                 live.artboards = opening_choice(&artboards);
                 live.preset = Some(preset.clone().unwrap_or_else(|| default_name.clone()));
                 live.reset();
@@ -560,9 +633,13 @@ impl<'a> PdfExportDialog<'a> {
                     live.switches = switches;
                 }
             }
+            if let Some(linked) = bound_link {
+                live.bleed_linked = linked;
+            }
             if let Some(section) = bound_section {
                 live.section = section;
             }
+            before.replace(Some(live.kept()));
             // A measuring run closes nothing: the real run of the same pass makes the close.
             if finish_held && !crate::runtime::measure::active(ui.ctx()) {
                 cx.request_close_as(CloseReason::Activated);
@@ -573,18 +650,10 @@ impl<'a> PdfExportDialog<'a> {
                 presets.iter().map(|preset| (preset.name.clone(), words.preset_name(&preset.name, &app).as_str().to_owned())).collect();
             let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
-            let reference = if editor { presets.iter().find(|preset| preset.name == default_name) } else { selected };
             // Custom flattener options also mark the chosen preset as modified.
-            let modified = selected.is_some_and(|preset| {
-                let mut shown = work.clone();
-                shown.clear_passwords();
-                let mut base = preset.settings.clone();
-                base.clear_passwords();
-                shown != base || custom_flattener
-            });
+            let modified = selected.is_some_and(|preset| custom_flattener || !same_options(work, &preset.settings));
             let held = selected.filter(|_| !modified).map(|preset| preset.name.clone());
-            let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
-            let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
+            let preset_name = selected.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
             let mut name_refused = false;
             // Preset, Standard and Compatibility line up.
             let mut standard_picked = false;
@@ -610,10 +679,15 @@ impl<'a> PdfExportDialog<'a> {
                     if modified {
                         picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
                     }
+                    let listed: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
                     NamedPresetRow::new(words.preset.clone(), picker)
                         .suggest_name(words.new_preset_name.as_str().to_owned())
-                        .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
-                            names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
+                        .check_name(NameCheck::new((listed, app.as_str()), |(listed, app), typed| {
+                            if listed.iter().any(|name| same_name(name, typed)) {
+                                return Some(PresetError::NameTaken);
+                            }
+                            // `default`, in any letter case, names the app's default preset.
+                            builtin_preset(typed, app).is_some().then_some(PresetError::InvalidName)
                         }))
                         .built_in(|key| built_in.contains(key))
                         .show(ui)
@@ -626,6 +700,7 @@ impl<'a> PdfExportDialog<'a> {
                                 *work = preset.settings.clone();
                                 live.reset();
                                 live.preset = Some(key);
+                                presses.flattener_preset = true;
                             }
                         }
                         NamedPresetEvent::Create { name: created, .. } => {
@@ -696,14 +771,14 @@ impl<'a> PdfExportDialog<'a> {
                 options.check(catalog).and_then(|()| options.check_destination(catalog, color_mode)).err()
             };
             let warnings = warning_lines(&words, work, catalog, leaves_out_tags(work, mode, tagging), host_warnings);
-            let changed = differences(&words, work, &base);
+            let compared = compared(&presets, &app, mode, live.preset.as_deref());
+            let page = SummaryPage::new(&words, &app, work, compared, custom_flattener && !presses.flattener_preset, warnings);
             let range_text = range_error(&live.artboards);
 
             // The section picker and the shown section.
             let mut choice = live.artboards.clone();
             let mut switches = live.switches;
-            let sides = if work.bleed.use_document { document_bleed } else { work.bleed.values() };
-            let mut linked = live.bleed_linked.unwrap_or_else(|| sides_equal(sides));
+            let mut linked = live.bleed_linked.unwrap_or_else(|| bleed_opens_linked(work, document_bleed));
             let section = live.section;
             let pages = Pages(&words);
             let picked = SectionList::new(words.sections.clone(), &pages, section)
@@ -726,9 +801,7 @@ impl<'a> PdfExportDialog<'a> {
                             switches: &mut switches,
                             bleed_linked: &mut linked,
                             range_error: range_text.as_deref(),
-                            warnings: &warnings,
-                            changed: &changed,
-                            preset_name: &preset_name,
+                            summary: &page,
                             mode,
                             custom_flattener,
                             pressed: &mut presses,
@@ -743,8 +816,17 @@ impl<'a> PdfExportDialog<'a> {
             live.artboards = choice;
             live.switches = switches;
             live.bleed_linked = Some(linked);
+            live.edited = reset_settings(&presets, live.preset.as_deref()).is_some_and(|settings| {
+                switches != PasswordSwitches::default()
+                    || linked != bleed_opens_linked(&settings, document_bleed)
+                    || (custom_flattener && !presses.flattener_preset)
+            });
+            // A preset with the settings that the dialog has changes none of them.
+            if presses.flattener_preset {
+                cx.check_values();
+            }
             if presses.save_summary {
-                summary = Some(summary_text(&words, work, &base, &warnings));
+                summary = Some(page.text(&words));
             }
 
             // The failing check, under the sections, and the host's refusal of the held answer while the settings are
@@ -768,18 +850,20 @@ impl<'a> PdfExportDialog<'a> {
             if hold_ok {
                 latest = Some(work.clone());
             }
-            kept = Some(Kept { section: live.section, preset: live.preset.clone(), artboards: live.artboards.clone(), switches: live.switches });
+            kept.replace(Some(live.kept()));
             *cx.memory::<Live>() = live;
             !blocked
         });
 
         let pick = footer.pick(shown.picked);
-        if let Some(kept) = kept {
+        let restored = restored.get();
+        if let Some(kept) = kept.take() {
             keep_bound(&mut section_bind, kept.section);
             keep_bound(&mut preset_bind, kept.preset);
             keep_bound(&mut artboards_bind, kept.artboards);
-            // Reset clears the switches in the body's memory after this pass's body ran.
-            keep_bound(&mut switches_bind, if pick == Some(ResetPick::Reset) { PasswordSwitches::default() } else { kept.switches });
+            // Reset clears the switches and the link in the body's memory after this pass's body ran.
+            keep_bound(&mut switches_bind, if restored { PasswordSwitches::default() } else { kept.switches });
+            keep_bound(&mut link_bind, kept.bleed_linked.filter(|_| !restored));
         }
         keep_bound(&mut draft_bind, draft.clone());
         // The art's bounds come from the host: the section list never offers them.
@@ -796,9 +880,11 @@ impl<'a> PdfExportDialog<'a> {
             settings: shown.value,
             presets: events,
             custom_flattener: presses.custom,
+            custom_flattener_replaced: custom_flattener && (restored || (presses.flattener_preset && !shown.values_refused)),
             save_summary: summary,
             draft: (draft != drafted).then_some(draft),
             held,
+            scope,
         }
     }
 }

@@ -23,8 +23,9 @@ pub(crate) fn uses_pattern(table: u8) -> bool {
     ((table >> 4) ^ table) & 0x0F != 0
 }
 
-/// Tables by name. NOP leaves the destination alone.
+/// Tables by name. NOP leaves the destination alone, and DSTINVERT inverts it.
 pub(crate) const NOP: u8 = 0xAA;
+pub(crate) const DSTINVERT: u8 = 0x55;
 pub(crate) const SRCCOPY: u8 = 0xCC;
 pub(crate) const SRCAND: u8 = 0x88;
 pub(crate) const SRCPAINT: u8 = 0xEE;

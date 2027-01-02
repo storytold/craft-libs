@@ -443,6 +443,10 @@ impl<C: Component> Cx<'_, C> {
     /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
     /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
     ///
+    /// A secondary press on the part while the primary button is down on any part asks as well, where it comes up, before
+    /// or after the primary button does, and the primary press goes on. It is the component's context request only where
+    /// it comes up on the part in sight. A component that is disabled by then is not asked this way.
+    ///
     /// While enabled, the component's node and its parts that take context requests offer the context menu action.
     /// Only the parts sensing `Sense::CONTEXT_CLICK` take secondary presses. Gaps between them may belong to a
     /// control underneath. Call this in each pass that shows the part.
@@ -456,6 +460,14 @@ impl<C: Component> Cx<'_, C> {
         if let craft_behavior::PressPhase::Release { start, pos, .. } = press.phase
             && start.button == craft_behavior::PointerButton::Secondary
         {
+            return Some((pos, true));
+        }
+        if let Some(pos) = press.context.filter(|_| self.core.resolved.enabled) {
+            // The pointer hovers only the part that the primary press holds, so `record_context` records no request for
+            // this release. As there, one that comes up off the part is none.
+            if crate::runtime::pointer::secondary_release_on(&self.core.ctx, self.core.id, part) {
+                crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part), crate::runtime::keys::ContextSource::Pointer);
+            }
             return Some((pos, true));
         }
         // A value part has no node of its own: the root's node offers its menu (step 16), and a request there (the Menu

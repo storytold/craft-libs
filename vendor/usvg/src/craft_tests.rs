@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use crate::{Options, Tree};
+use crate::{Group, Node, Options, Rect, Tree};
 
 std::thread_local! {
     /// The resources and roots looked up while the lists of a tree are built.
@@ -656,6 +656,275 @@ fn definitions_with_percentages() -> String {
         <mask id="m" maskUnits="{units}" x="0" y="0" width="50%" height="9"><rect width="9" height="9" fill="white"/></mask>
         <filter id="f" filterUnits="{units}" x="0" y="0" width="50%" height="9"><feFlood/></filter>"#
     )
+}
+
+/// The boxes of the shapes in `group` on the page, to hundredths.
+fn shape_boxes(group: &Group, boxes: &mut Vec<[f32; 4]>) {
+    for node in group.children() {
+        match node {
+            Node::Group(group) => shape_boxes(group, boxes),
+            Node::Path(path) => boxes.push(hundredths(path.abs_bounding_box())),
+            _ => {}
+        }
+    }
+}
+
+fn hundredths(rect: Rect) -> [f32; 4] {
+    [rect.x(), rect.y(), rect.width(), rect.height()].map(|n| (n * 100.0).round() / 100.0)
+}
+
+/// The boxes of the shapes of a drawing with `content`, and those of its clip paths, the smaller
+/// first, each clip path in the units of the element it clips.
+fn boxes(content: &str) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    let (tree, ..) = parse(content);
+    let mut shapes = Vec::new();
+    shape_boxes(tree.root(), &mut shapes);
+    let mut clips: Vec<[f32; 4]> = (tree.clip_paths().iter())
+        .flat_map(|clip| clip.root().children())
+        .map(|node| match node {
+            Node::Path(path) => hundredths(path.data().bounds()),
+            _ => panic!("a clip path of this drawing holds one shape"),
+        })
+        .collect();
+    clips.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    (shapes, clips)
+}
+
+/// A percentage in a symbol is of its `viewBox`, or of its size without one. The size is that on the
+/// `use` element, or else the symbol's own, or else 100%, each in the viewport around the `use`.
+#[test]
+fn a_symbol_makes_the_viewport_of_its_content() {
+    let view_box = r#"viewBox="0 0 10 10""#;
+    let sized = r#"viewBox="0 0 10 10" width="20" height="20""#;
+    let visible = r#"viewBox="0 0 10 10" overflow="visible""#;
+    for (symbol, by, shape, clip) in [
+        (
+            view_box,
+            r#"width="40" height="40""#,
+            [0.0, 0.0, 20.0, 20.0],
+            Some([0.0, 0.0, 40.0, 40.0]),
+        ),
+        (
+            view_box,
+            r#"width="50%" height="50%""#,
+            [0.0, 0.0, 25.0, 25.0],
+            Some([0.0, 0.0, 50.0, 50.0]),
+        ),
+        (
+            "",
+            r#"width="50%" height="50%""#,
+            [0.0, 0.0, 25.0, 25.0],
+            Some([0.0, 0.0, 50.0, 50.0]),
+        ),
+        (
+            view_box,
+            r#"x="10%" y="20%" width="40" height="40""#,
+            [10.0, 20.0, 20.0, 20.0],
+            Some([10.0, 20.0, 40.0, 40.0]),
+        ),
+        (
+            view_box,
+            "",
+            [0.0, 0.0, 50.0, 50.0],
+            Some([0.0, 0.0, 100.0, 100.0]),
+        ),
+        (
+            sized,
+            "",
+            [0.0, 0.0, 10.0, 10.0],
+            Some([0.0, 0.0, 20.0, 20.0]),
+        ),
+        (
+            sized,
+            r#"width="auto""#,
+            [0.0, 0.0, 10.0, 10.0],
+            Some([0.0, 0.0, 20.0, 20.0]),
+        ),
+        // A negative side and one too large for a number are none, so the next size counts.
+        (
+            sized,
+            r#"width="-40" height="-5%""#,
+            [0.0, 0.0, 10.0, 10.0],
+            Some([0.0, 0.0, 20.0, 20.0]),
+        ),
+        (
+            r#"viewBox="0 0 10 10" width="-10" height="1e39""#,
+            "",
+            [0.0, 0.0, 50.0, 50.0],
+            Some([0.0, 0.0, 100.0, 100.0]),
+        ),
+        // The `viewBox` is in the middle of the wider viewport.
+        (
+            sized,
+            r#"width="40""#,
+            [10.0, 0.0, 10.0, 10.0],
+            Some([0.0, 0.0, 40.0, 20.0]),
+        ),
+        (
+            r#"width="50%" height="20""#,
+            "",
+            [0.0, 0.0, 25.0, 10.0],
+            Some([0.0, 0.0, 50.0, 20.0]),
+        ),
+        (
+            visible,
+            r#"width="40" height="40""#,
+            [0.0, 0.0, 20.0, 20.0],
+            None,
+        ),
+    ] {
+        let content = format!(
+            r##"<defs><symbol id="s" {symbol}><rect width="50%" height="50%"/></symbol></defs><use href="#s" {by}/>"##
+        );
+        let expected = (vec![shape], Vec::from_iter(clip));
+        assert_eq!(boxes(&content), expected, "{symbol}, {by}");
+    }
+}
+
+/// The size on a `use` element in a symbol is of the `viewBox` of that symbol.
+#[test]
+fn a_symbol_in_a_symbol_is_measured_by_the_outer_one() {
+    let (shapes, clips) = boxes(
+        r##"<defs><symbol id="s" viewBox="0 0 10 10"><rect width="50%" height="50%"/></symbol>
+        <symbol id="t" viewBox="0 0 20 20"><use href="#s" width="50%" height="50%"/></symbol></defs>
+        <use href="#t" width="80" height="80"/>"##,
+    );
+    assert_eq!(shapes, [[0.0, 0.0, 20.0, 20.0]]);
+    assert_eq!(clips, [[0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 80.0, 80.0]]);
+}
+
+/// What a `use` element itself is clipped by is measured by the viewport around it.
+#[test]
+fn a_clip_path_on_a_use_element_is_not_measured_by_the_symbol() {
+    let (shapes, clips) = boxes(
+        r##"<defs><clipPath id="c"><rect width="30%" height="30%"/></clipPath>
+        <symbol id="s" viewBox="0 0 10 10"><rect width="50%" height="50%"/></symbol></defs>
+        <use href="#s" width="40" height="40" clip-path="url(#c)"/>"##,
+    );
+    assert_eq!(shapes, [[0.0, 0.0, 20.0, 20.0]]);
+    assert_eq!(clips, [[0.0, 0.0, 30.0, 30.0], [0.0, 0.0, 40.0, 40.0]]);
+}
+
+/// The size on a `use` element is that of the `svg` it shows, and not of an `svg` inside. An `svg` with
+/// one side is clipped as one whose other side is 100%, and one with neither is not clipped.
+#[test]
+fn a_nested_svg_has_its_own_size() {
+    let all = r#"<rect width="100%" height="100%"/>"#;
+    let inner = format!(r#"<svg width="10" height="10">{all}</svg>"#);
+    let used = format!(r#"<defs><svg id="o" width="20" height="20">{inner}</svg></defs>"#);
+    let of = |w: f32, h: f32| [0.0, 0.0, w, h];
+    for (content, shape, clips) in [
+        (
+            format!(r##"{used}<use href="#o"/>"##),
+            of(10.0, 10.0),
+            vec![of(10.0, 10.0), of(20.0, 20.0)],
+        ),
+        (
+            format!(r##"{used}<use href="#o" width="40" height="50%"/>"##),
+            of(10.0, 10.0),
+            vec![of(10.0, 10.0), of(40.0, 50.0)],
+        ),
+        (
+            format!(r#"<svg width="20">{all}</svg>"#),
+            of(20.0, 100.0),
+            vec![of(20.0, 100.0)],
+        ),
+        (
+            format!(r#"<svg height="20">{all}</svg>"#),
+            of(100.0, 20.0),
+            vec![of(100.0, 20.0)],
+        ),
+        (
+            format!(r#"<svg viewBox="0 0 10 10">{all}</svg>"#),
+            of(100.0, 100.0),
+            vec![],
+        ),
+        // `auto` and a negative size leave the size to the `svg`, and a negative one there is 100%.
+        (
+            format!(r##"{used}<use href="#o" width="auto"/>"##),
+            of(10.0, 10.0),
+            vec![of(10.0, 10.0), of(20.0, 20.0)],
+        ),
+        (
+            format!(r##"{used}<use href="#o" width="-5"/>"##),
+            of(10.0, 10.0),
+            vec![of(10.0, 10.0), of(20.0, 20.0)],
+        ),
+        (
+            format!(r#"<svg width="-5" height="20">{all}</svg>"#),
+            of(100.0, 20.0),
+            vec![of(100.0, 20.0)],
+        ),
+        // Either one alone is clipped at 100%.
+        (
+            format!(r#"<svg width="auto">{all}</svg>"#),
+            of(100.0, 100.0),
+            vec![of(100.0, 100.0)],
+        ),
+        (
+            format!(r#"<svg width="-5">{all}</svg>"#),
+            of(100.0, 100.0),
+            vec![of(100.0, 100.0)],
+        ),
+        (
+            format!(
+                r##"<defs><svg id="o" viewBox="0 0 10 10">{all}</svg></defs><use href="#o" width="auto"/>"##
+            ),
+            of(100.0, 100.0),
+            vec![of(100.0, 100.0)],
+        ),
+    ] {
+        assert_eq!(boxes(&content), (vec![shape], clips), "{content}");
+    }
+}
+
+/// A symbol or a nested `svg` with a side of 0 shows nothing.
+#[test]
+fn a_viewport_with_a_side_of_zero_shows_nothing() {
+    let rect = r#"<rect width="5" height="5"/>"#;
+    let view_box = r#"viewBox="0 0 10 10""#;
+    for content in [
+        format!(
+            r##"<defs><symbol id="s" {view_box} width="0" height="20">{rect}</symbol></defs><use href="#s"/>"##
+        ),
+        format!(
+            r##"<defs><symbol id="s" {view_box}>{rect}</symbol></defs><use href="#s" width="20" height="0%"/>"##
+        ),
+        format!(r##"<defs><svg id="s" {view_box}>{rect}</svg></defs><use href="#s" width="0"/>"##),
+        format!(r#"<svg {view_box} height="0">{rect}</svg>"#),
+    ] {
+        assert_eq!(boxes(&content), (vec![], vec![]), "{content}");
+    }
+}
+
+/// The names of font sizes are parts of `Options::font_size`, by the table of CSS Fonts 4. Only
+/// `smaller` and `larger` depend on the parent.
+#[test]
+fn a_named_font_size_is_a_part_of_the_default_size() {
+    for (name, size) in [
+        ("xx-small", 12.0),
+        ("x-small", 15.0),
+        ("small", 17.78),
+        ("medium", 20.0),
+        ("large", 24.0),
+        ("x-large", 30.0),
+        ("xx-large", 40.0),
+        ("xxx-large", 60.0),
+        (" XXX-Large ", 60.0),
+        ("smaller", 41.67),
+        ("larger", 60.0),
+    ] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><g font-size="50"><rect font-size="{name}" width="1em" height="1"/></g></svg>"#
+        );
+        let options = Options {
+            font_size: 20.0,
+            ..Options::default()
+        };
+        let mut shapes = Vec::new();
+        shape_boxes(Tree::from_str(&svg, &options).unwrap().root(), &mut shapes);
+        assert_eq!(shapes, [[0.0, 0.0, size, 1.0]], "{name}");
+    }
 }
 
 /// A definition with percentages is converted once for each size of viewport it is used in.

@@ -86,13 +86,17 @@ impl<'a> Engine<'a> {
     /// Executes the appropriate code for the given instruction.
     pub fn dispatch(&mut self, ins: &Instruction) -> Result<(), HintError> {
         let current_program = self.program.current;
-        self.dispatch_inner(ins).map_err(|kind| HintError {
-            program: current_program,
-            glyph_id: None,
-            pc: ins.pc,
-            opcode: Some(ins.opcode),
-            kind,
-        })
+        // Craft patch (work of many programs): each instruction counts.
+        let taken = self.work_budget.taking(1);
+        taken
+            .and_then(|()| self.dispatch_inner(ins))
+            .map_err(|kind| HintError {
+                program: current_program,
+                glyph_id: None,
+                pc: ins.pc,
+                opcode: Some(ins.opcode),
+                kind,
+            })
     }
 
     fn dispatch_inner(&mut self, ins: &Instruction) -> Result<(), HintErrorKind> {

@@ -137,8 +137,10 @@ impl PickedFile for rfd::FileHandle {
         self.inner().size()
     }
 
-    fn read(&self) -> impl std::future::Future<Output = Vec<u8>> {
-        rfd::FileHandle::read(self)
+    // `rfd::FileHandle::read` never answers when the browser cannot read the file; this promise rejects then.
+    async fn read(&self) -> Result<Vec<u8>, String> {
+        let buffer = await_call(self.inner(), "arrayBuffer", None).await?;
+        Ok(js_sys::Uint8Array::new(&buffer).to_vec())
     }
 }
 

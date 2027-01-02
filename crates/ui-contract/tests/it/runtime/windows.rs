@@ -3463,7 +3463,7 @@ fn x11_persistent_popups_stay_above_their_immediate_palette_or_popup_owner() {
 }
 
 /// On Windows a tooltip of an owned palette has no owner, and neither has the popover of a palette without one: the
-/// palette changes its level with the app's focus, and its popover follows a frame later.
+/// palette changes its level with the app's focus, and its popover goes behind the other app before it.
 #[trial]
 fn a_windows_popup_that_takes_no_pointer_or_hangs_from_an_unowned_palette_has_no_owner() {
     let builder = |bed: &PaletteLayer, out: &Out, window| {
@@ -3478,7 +3478,75 @@ fn a_windows_popup_that_takes_no_pointer_or_hangs_from_an_unowned_palette_has_no
     bed.leave_the_app();
     let sent: Vec<_> = bed.levels_sent(PAST_THE_WAIT).into_iter().map(|(_, window, level)| (window, level)).collect();
     let below = egui::WindowLevel::AlwaysOnBottom;
-    assert_eq!(sent, [(bed.palette, below), (bed.popup, below)], "the popover goes behind the other app after its palette");
+    assert_eq!(sent, [(bed.popup, below), (bed.palette, below)], "the popover goes behind the other app before its palette");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover stays in front of its palette there");
+}
+
+/// On Windows a window that takes the bottom level goes behind the windows at it. As the user leaves the app, the popovers
+/// of a palette without an owner go there before the palette, the innermost first and each in a frame of its own, so they
+/// stay in front of it. A frame that runs its pass twice is still one frame. On return each one comes up after the window
+/// it was opened from.
+#[trial]
+fn on_windows_the_popovers_of_an_unowned_palette_stay_in_front_of_it_behind_another_app() {
+    let below = egui::WindowLevel::AlwaysOnBottom;
+    for (nested, twice) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("nested {nested}, twice {twice}");
+        let mut bed = PaletteLayer::open_in(Os::Windows, WindowSpec::tool().owned(false), Overlay::popover());
+        bed.inner = layer_at_the_menu(Overlay::popover());
+        // From the back to the front.
+        let mut windows = vec![bed.palette, bed.popup];
+        if nested {
+            windows.push(bed.open_inner());
+        }
+        let in_order = || windows.windows(2).all(|pair| bed.windows.in_front(pair[1], pair[0]));
+        bed.leave_the_app();
+        assert_eq!(bed.levels_sent(1), [], "{what}: no window changes level before the focus is known");
+        bed.twice.set(twice);
+        let sent = bed.levels_sent(PAST_THE_WAIT);
+        let down: Vec<_> = windows.iter().rev().map(|window| (*window, below)).collect();
+        assert_eq!(sent.iter().map(|(_, window, level)| (*window, *level)).collect::<Vec<_>>(), down, "{what}: the innermost goes first");
+        assert!(sent.windows(2).all(|pair| pair[0].0 < pair[1].0), "{what}: each goes in a frame of its own: {sent:?}");
+        assert!(in_order(), "{what}: each stays in front of the window it was opened from");
+        bed.focus(windows[windows.len() - 1]);
+        bed.frames(PAST_THE_WAIT);
+        assert!(in_order(), "{what}: and on return");
+        assert!(bed.closed.borrow().is_empty() && bed.inner_closed.borrow().is_empty(), "{what}: the popovers stay open");
+    }
+}
+
+/// An app that raises a palette or its popover while the window waits to change its level leaves each level change in a
+/// frame of its own, so the popover stays in front of the palette.
+#[trial]
+fn a_raise_of_a_window_that_waits_for_its_turn_keeps_the_popover_in_front() {
+    let bed = PaletteLayer::open_in(Os::Windows, WindowSpec::tool().owned(false), Overlay::popover());
+    let raise = |window| assert!(WindowHost::of(&bed.windows.ctx).act(window, WindowAction::Raise), "the window takes the action");
+    let (below, top) = (egui::WindowLevel::AlwaysOnBottom, egui::WindowLevel::AlwaysOnTop);
+    for (focus, raised, expected) in [
+        (ViewportId::from_hash_of("another app"), bed.palette, [(bed.popup, below), (bed.palette, below)]),
+        (bed.popup, bed.popup, [(bed.palette, top), (bed.popup, top)]),
+    ] {
+        bed.focus(focus);
+        assert_eq!(bed.levels_sent(1), [], "no window changes level before the focus is known");
+        raise(raised);
+        let sent = bed.levels_sent(PAST_THE_WAIT);
+        assert_eq!(sent.iter().map(|(_, window, level)| (*window, *level)).collect::<Vec<_>>(), expected, "each takes its level once");
+        assert!(sent.windows(2).all(|pair| pair[0].0 < pair[1].0), "each in a frame of its own: {sent:?}");
+        assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover is in front of its palette");
+    }
+}
+
+/// On Windows the focus that leaves the app and is back in the next frame takes only the popover down, as the palette
+/// waits for it. The popover comes up again in front of the palette.
+#[trial]
+fn on_windows_a_popover_ends_above_its_unowned_palette_when_the_focus_is_back_at_once() {
+    let bed = PaletteLayer::open_in(Os::Windows, WindowSpec::tool().owned(false), Overlay::popover());
+    bed.leave_the_app();
+    bed.frame(vec![]);
+    bed.focus(bed.popup);
+    let sent: Vec<_> = bed.levels_sent(PAST_THE_WAIT).into_iter().map(|(_, window, level)| (window, level)).collect();
+    let (below, top) = (egui::WindowLevel::AlwaysOnBottom, egui::WindowLevel::AlwaysOnTop);
+    assert_eq!(sent, [(bed.popup, below), (bed.popup, top)], "the palette keeps its level");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover ends above its palette");
 }
 
 /// The focus that leaves the app and is back in the next frame takes the palette down and up again. Its popover goes
@@ -3707,6 +3775,99 @@ fn check_covered_popover(direct: bool, same_frame: bool) {
     windows.focus(tool);
     after_frames(PAST_THE_WAIT, || frame(true));
     assert!(windows.in_front(popover, tool), "direct {direct}, same frame {same_frame}: the popover is in front of its palette on return");
+}
+
+/// A palette that a press puts in front of its popover, and another topmost window that the app raises in the next frame.
+/// The popover stays behind a window the raise brought forward, also when the palette got two presses at once and the
+/// second one is handled in the frame of the raise. A raise that leaves a palette where it is keeps no popover covered.
+#[trial]
+fn a_covered_popover_stays_behind_only_a_window_that_a_raise_brought_forward() {
+    for (direct, presses) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
+        let what = format!("opened with egui {direct}, {presses} presses");
+        let windows = on_x11();
+        windows.child_info(focus(false));
+        windows.root_info(focus(false));
+        let closed = RefCell::default();
+        let egui_window = ViewportId::from_hash_of("other topmost window");
+        let raised = Cell::new(None);
+        let frame = |open: bool| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| show_kept_popover(ui, "layer", open, &closed));
+                if direct {
+                    let builder = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+                    ui.ctx().show_viewport_immediate(egui_window, builder, |_, _| {});
+                } else {
+                    Palette::new("other", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                }
+                if let Some(window) = raised.take() {
+                    assert!(WindowHost::of(ui.ctx()).act(window, WindowAction::Raise), "{what}: the window takes the action");
+                }
+            })
+        };
+        let out = frame(false);
+        let tool = builder_titled(&out, "tool").0;
+        let other = if direct { egui_window } else { builder_titled(&out, "other").0 };
+        windows.focus(tool);
+        let out = after_frames(PAST_THE_WAIT, || frame(true));
+        let popover = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, tool, other].contains(id));
+        let popover = popover.expect("the popover shows in a window");
+        windows.focus(popover);
+        after_frames(PAST_THE_WAIT, || frame(true));
+
+        windows.focus(tool);
+        let at = Pos2::new(5.0, 5.0);
+        windows.send(tool, (0..presses).flat_map(|_| [press(at), release(at)]).collect());
+        frame(true);
+        assert!(windows.in_front(tool, popover), "{what}: the press brings the palette in front of its popover");
+        raised.set(Some(other));
+        after_frames(PAST_THE_WAIT, || frame(true));
+        assert_eq!(windows.in_front(other, tool), direct, "{what}: whether the raise brings the window forward");
+        assert_eq!(windows.in_front(other, popover), direct, "{what}: whether the raised window stays in front of the popover");
+        assert_eq!(windows.in_front(popover, tool), !direct, "{what}: whether the popover is in front of its palette again");
+        assert_eq!(*closed.borrow(), [], "{what}: the popover stays open");
+    }
+}
+
+/// The user presses a palette and then the popover of another palette, both within a frame, and in the next frame the
+/// other palette itself. Its popover comes in front of it again.
+#[trial]
+fn a_popover_that_took_the_focus_from_another_palette_comes_in_front_of_its_own_after_a_press_there() {
+    let windows = on_x11();
+    windows.child_info(focus(false));
+    windows.root_info(focus(false));
+    let closed = RefCell::default();
+    let titles = ["tool", "other"];
+    let frame = |open: usize| {
+        windows.frame(vec![], vec![], |ui| {
+            for (index, title) in titles.into_iter().enumerate() {
+                Palette::new(title, Some(WindowSpec::tool())).show(ui, |ui, _| show_kept_popover(ui, "layer", open > index, &closed));
+            }
+        })
+    };
+    let out = frame(0);
+    let palettes = titles.map(|title| builder_titled(&out, title).0);
+    let mut popovers = Vec::new();
+    for (index, palette) in palettes.into_iter().enumerate() {
+        windows.focus(palette);
+        let out = after_frames(PAST_THE_WAIT, || frame(index + 1));
+        let popup = out.builders.iter().map(|(id, _)| *id).find(|id| *id != ViewportId::ROOT && !palettes.contains(id) && !popovers.contains(id));
+        popovers.push(popup.expect("the next popover shows in a window"));
+    }
+    windows.focus(popovers[0]);
+    after_frames(PAST_THE_WAIT, || frame(2));
+    let press_on = |palette| {
+        windows.focus(palette);
+        windows.send(palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+    };
+
+    press_on(palettes[0]);
+    windows.focus(popovers[1]);
+    frame(2);
+    press_on(palettes[1]);
+    assert!(windows.in_front(palettes[1], popovers[1]), "the press brings the other palette in front of its popover");
+    after_frames(PAST_THE_WAIT, || frame(2));
+    assert!(windows.in_front(popovers[1], palettes[1]), "the popover is in front of its palette again");
+    assert_eq!(*closed.borrow(), [], "the popovers stay open");
 }
 
 /// A window that opens with the focus while a palette's popover waits to come forward stays in front of the popover.
@@ -4073,6 +4234,97 @@ fn a_canvas_a_dialog_in_its_own_window_keeps_open_is_open_in_no_other_window() {
     frame(tool, vec![press(over), release(over)]);
     assert_eq!(take_window_pick(&windows.ctx), Some((tool, over)), "the pick gets the press in the other window");
     assert_eq!(pressed.take(), [], "no window gets the press that is a pick");
+}
+
+/// A press that waits behind another one brings the focused main window in front of a raised window where it lands on the
+/// canvas that a dialog in a window of its own keeps open, and not beside the canvas, where the dialog blocks it.
+#[trial]
+fn a_press_that_waits_on_a_canvas_a_dialog_keeps_open_brings_its_window_in_front() {
+    use craft_ui::contract::Sampler as _;
+    let windows = windows_on(Os::Linux);
+    let tool = ViewportId::from_hash_of("tool");
+    windows.root_info(ViewportInfo { focused: Some(true), ..square(0.0, 600.0) });
+    windows.child_info(square(0.0, 300.0));
+    let canvas = RefCell::new(Seen::default());
+    // Whether the raised window is in front of the main one after a frame that gets `presses` of the middle button.
+    let raised_in_front = |at: Pos2, presses: usize, raises: bool| {
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+        windows.frame((0..presses).flat_map(|_| [button(true), button(false)]).collect(), vec![], |ui| {
+            Probe::new(&canvas).size(Vec2::splat(300.0)).sense(Sense::DRAG).show(ui);
+            ui.ctx().show_viewport_immediate(tool, ViewportBuilder::default(), |_, _| {});
+            modal_in_a_child_window(ui, |cx| {
+                if let Some(canvas) = canvas.borrow().id {
+                    cx.keep_view_open(canvas);
+                }
+            });
+            if raises {
+                assert!(WindowHost::of(ui.ctx()).act(tool, WindowAction::Raise), "the window is raised");
+            }
+        });
+        let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+        under.iter().position(|window| *window == tool) < under.iter().position(|window| *window == ViewportId::ROOT)
+    };
+    for (at, open) in [(Pos2::new(100.0, 100.0), true), (Pos2::new(350.0, 350.0), false)] {
+        for _ in 0..4 {
+            raised_in_front(at, 0, false);
+        }
+        assert!(raised_in_front(at, 2, true), "raised after two presses at {at:?}");
+        assert_eq!(raised_in_front(at, 1, false), !open, "another press arrives at {at:?} while the second one is handled");
+    }
+}
+
+/// A primary press queued behind another press orders the focused canvas window only if Space is held at the click.
+#[trial]
+fn a_queued_canvas_press_orders_its_window_using_space_at_the_press() {
+    use craft_ui::contract::Sampler as _;
+    let at = Pos2::new(100.0, 100.0);
+    let beside = Pos2::new(350.0, 350.0);
+    let space_down = || key_press(egui::Key::Space, egui::Modifiers::NONE);
+    let space_up = || key_release(egui::Key::Space);
+    for (case, starts_held, queued, brings_forward) in [
+        ("Space released before the click", true, vec![space_up(), press(at)], false),
+        ("Space released after the click", true, vec![press(at), space_up()], true),
+        ("Space pressed over the canvas", false, vec![Event::PointerMoved(at), space_down(), press(at)], true),
+        ("Space pressed beside the canvas", false, vec![space_down(), Event::PointerMoved(at), press(at)], false),
+    ] {
+        let windows = windows_on(Os::Linux);
+        let tool = ViewportId::from_hash_of("tool");
+        windows.root_info(ViewportInfo { focused: Some(true), ..square(0.0, 600.0) });
+        windows.child_info(square(0.0, 300.0));
+        let canvas = RefCell::new(Seen::default());
+        let frame = |events, raises| {
+            windows.frame(events, vec![], |ui| {
+                Probe::new(&canvas).size(Vec2::splat(300.0)).sense(Sense::DRAG).show(ui);
+                ui.ctx().show_viewport_immediate(tool, ViewportBuilder::default(), |_, _| {});
+                modal_in_a_child_window(ui, |cx| {
+                    if let Some(canvas) = canvas.borrow().id {
+                        cx.keep_view_open(canvas);
+                    }
+                });
+                if raises {
+                    assert!(WindowHost::of(ui.ctx()).act(tool, WindowAction::Raise), "the tool is raised");
+                }
+            });
+        };
+        // The tool is listed from the second frame on, so the order is read only after the first frames.
+        let root_in_front = || {
+            let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, at);
+            let place = |window| under.iter().position(|listed| *listed == window);
+            let (root, tool) = (place(ViewportId::ROOT), place(tool));
+            root.expect("the root is under the point") < tool.expect("the tool is under the point")
+        };
+        for _ in 0..4 {
+            frame(vec![], false);
+        }
+        if starts_held {
+            frame(vec![Event::PointerMoved(at), space_down()], false);
+        }
+        let middle = |pressed| Event::PointerButton { pos: beside, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![middle(true), middle(false), middle(true), middle(false)], true);
+        assert!(!root_in_front(), "{case}: the tool starts in front");
+        frame(queued, false);
+        assert_eq!(root_in_front(), brings_forward, "{case}");
+    }
 }
 
 /// After a switch back to the window whose canvas a dialog in a window of its own keeps open, a turn over the canvas
@@ -7317,7 +7569,9 @@ fn a_popup_window_left_out_of_only_a_discarded_pass_stays_under_a_newer_one() {
         leaves_out.set(true);
         after_frames(6, frame);
         assert!(!leaves_out.get(), "late {late}: a pass left the older popup out");
-        assert!(WindowHost::of(&windows.ctx).act(palette, WindowAction::Raise), "late {late}: the palette is raised");
+        windows.focus(palette);
+        windows.send(palette, vec![press(Pos2::new(5.0, 5.0)), release(Pos2::new(5.0, 5.0))]);
+        assert!(windows.in_front(palette, newer), "late {late}: the press brings the palette over both");
         after_frames(8, frame);
         assert!(windows.in_front(older, palette), "late {late}: the older popup comes back over the palette");
         assert!(windows.in_front(newer, older), "late {late}: and the newer one over it");
@@ -9959,6 +10213,52 @@ fn a_raised_window_lies_in_front_until_the_focus_moves() {
     let moved_to = Some(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(300.0)));
     windows.child_info(ViewportInfo { inner_rect: moved_to, outer_rect: moved_to, ..info(300.0, false) });
     assert_eq!(under(), [first, second, ViewportId::ROOT], "after the focused first window moved");
+}
+
+/// A press in the focused window brings it in front of a raised one in the frame the press arrives in, also while it
+/// waits behind an earlier press. Handling a press that arrived before the raise does not, and neither does a press that
+/// a modal in another window blocks.
+#[trial]
+fn a_press_that_waits_orders_the_windows_in_the_frame_it_arrives_in() {
+    let windows = windows_on(Os::Linux);
+    let [pressed, raised] = ["pressed", "raised"].map(ViewportId::from_hash_of);
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [pressed, raised].map(|window| (window, ViewportBuilder::default()));
+    opened_under(&windows, &opened, None);
+    windows.focus(pressed);
+    opened_under(&windows, &opened, None);
+    // Whether the raised window is in front of the pressed one after a frame that gets `presses`.
+    let raised_in_front = |presses: usize, raises: bool| {
+        let at = Pos2::new(20.0, 20.0);
+        windows.send(pressed, (0..presses).flat_map(|_| [press(at), release(at)]).collect());
+        windows.frame(vec![], vec![], |ui| {
+            for (window, builder) in &opened {
+                ui.ctx().show_viewport_immediate(*window, builder.clone(), |_, _| {});
+            }
+            if raises {
+                assert!(WindowHost::of(ui.ctx()).act(raised, WindowAction::Raise), "the window is raised");
+            }
+        });
+        let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+        under.iter().position(|window| *window == raised) < under.iter().position(|window| *window == pressed)
+    };
+    assert!(raised_in_front(2, true), "raised after both presses arrived");
+    assert!(raised_in_front(0, false), "the second press is handled");
+    assert!(raised_in_front(2, true), "raised again after two presses");
+    assert!(!raised_in_front(1, false), "another press arrives while the second one is handled");
+    assert!(!raised_in_front(0, false), "and is handled");
+    WindowHost::of(&windows.ctx).inject_click(pressed, Pos2::new(20.0, 20.0), PointerButton::Primary, 1, Mods::NONE, false);
+    assert!(raised_in_front(0, true), "raised before the injected press");
+    assert!(raised_in_front(1, true), "raised as the injected press comes in behind another one");
+    assert!((0..4).any(|_| !raised_in_front(0, false)), "the window receives the injected press");
+    for _ in 0..4 {
+        raised_in_front(0, false);
+    }
+    assert!(raised_in_front(0, true), "raised once more");
+    windows.app_modal(Some(ViewportId::ROOT));
+    assert!(raised_in_front(2, false), "two presses arrive under a modal of the main window");
+    assert!(raised_in_front(0, false), "and are dropped");
 }
 
 /// The facts of an unfocused window that covers a square of the desktop, `size` wide, with its corner at (`at`, `at`).

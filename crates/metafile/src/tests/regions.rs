@@ -23,7 +23,7 @@ fn counts(p: &Picture) -> (usize, u32, u32, u32) {
 }
 
 /// A record that paints `rects`: the size of the region data, `fields`, then the data.
-fn region_rec(typ: u32, fields: &[i32], rects: &[[i32; 4]]) -> Vec<u8> {
+pub(super) fn region_rec(typ: u32, fields: &[i32], rects: &[[i32; 4]]) -> Vec<u8> {
     let mut data = cat(vec![h32(32), h32(1), h32(rects.len() as u32), h32(16 * rects.len() as u32), vec![0; 16]]);
     data.extend(rects.iter().flatten().flat_map(|v| v.to_le_bytes()));
     erec(typ, &cat(vec![vec![0; 16], h32(data.len() as u32), fields.iter().flat_map(|v| v.to_le_bytes()).collect(), data]))

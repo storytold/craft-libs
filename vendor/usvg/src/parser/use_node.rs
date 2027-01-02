@@ -6,9 +6,9 @@ use std::sync::Arc;
 use svgtypes::{Length, LengthUnit};
 
 use super::svgtree::{AId, EId, SvgNode};
-use super::{converter, style};
+use super::{converter, style, units};
 use crate::tree::ContextElement;
-use crate::{Group, IsValidLength, Node, NonZeroRect, Path, Size, Transform, ViewBox};
+use crate::{Group, IsValidLength, Node, NonZeroRect, Path, Size, Transform, Units, ViewBox};
 
 pub(crate) fn convert(
     node: SvgNode,
@@ -42,55 +42,38 @@ pub(crate) fn convert(
 
     // We require an original transformation to setup 'clipPath'.
     let mut orig_ts = node.resolve_transform(AId::Transform, state);
-    let mut new_ts = Transform::default();
 
-    {
-        let x = node.convert_user_length(AId::X, &use_state, Length::zero());
-        let y = node.convert_user_length(AId::Y, &use_state, Length::zero());
-        new_ts = new_ts.pre_translate(x, y);
-    }
+    let x = node.convert_user_length(AId::X, &use_state, Length::zero());
+    let y = node.convert_user_length(AId::Y, &use_state, Length::zero());
+    let mut new_ts = Transform::from_translate(x, y);
 
-    let linked_to_symbol = child.tag_name() == Some(EId::Symbol);
+    if child.tag_name() == Some(EId::Symbol) {
+        // Craft patch (viewports of `use` elements): the size of the symbol is a length of the
+        // viewport that the `use` element is in, and the symbol makes a viewport for its content.
+        let (w, h) = symbol_size(node, child, &use_state);
+        // A viewport with a side of 0 shows nothing.
+        if w == 0.0 || h == 0.0 {
+            return;
+        }
+        let mut content_state = use_state.clone();
+        content_state.view_box = child
+            .parse_viewbox()
+            .or_else(|| NonZeroRect::from_xywh(0.0, 0.0, w, h))
+            // Fail silently if the rect is not valid.
+            .unwrap_or(use_state.view_box);
 
-    if linked_to_symbol {
-        // If a `use` element has a width/height attribute and references a symbol
-        // then relative units (like percentages) should be resolved relative
-        // to the width/height of the `use` element, and not the original SVG.
-        // This is why we need to (potentially) adapt the view box here.
-        use_state.view_box = {
-            let def = Length::new(100.0, LengthUnit::Percent);
-            let x = use_state.view_box.x();
-            let y = use_state.view_box.y();
-
-            let width = if node.has_attribute(AId::Width) {
-                node.convert_user_length(AId::Width, &use_state, def)
-            } else {
-                use_state.view_box.width()
-            };
-
-            let height = if node.has_attribute(AId::Height) {
-                node.convert_user_length(AId::Height, &use_state, def)
-            } else {
-                use_state.view_box.height()
-            };
-
-            NonZeroRect::from_xywh(x, y, width, height)
-                // Fail silently if the rect is not valid.
-                .unwrap_or(use_state.view_box)
-        };
-
-        if let Some(ts) = viewbox_transform(node, child, &use_state) {
+        if let Some(ts) = viewbox_transform(child, w, h) {
             new_ts = new_ts.pre_concat(ts);
         }
 
-        if let Some(clip_rect) = get_clip_rect(node, child, &use_state) {
+        if let Some(clip_rect) = get_clip_rect(child, x, y, w, h) {
             let mut g = clip_element(node, clip_rect, orig_ts, &use_state, cache);
             g.abs_transform = parent.abs_transform;
 
             // Make group for `use`.
             if let Some(mut g2) =
                 converter::convert_group(node, &use_state, true, cache, &mut g, &|cache, g2| {
-                    convert_children(child, new_ts, &use_state, cache, false, g2);
+                    convert_children(child, new_ts, &content_state, cache, false, g2);
                 })
             {
                 // We must reset transform, because it was already set
@@ -109,15 +92,13 @@ pub(crate) fn convert(
             parent.children.push(Node::Group(Box::new(g)));
             return;
         }
-    }
 
-    orig_ts = orig_ts.pre_concat(new_ts);
+        orig_ts = orig_ts.pre_concat(new_ts);
 
-    if linked_to_symbol {
         // Make group for `use`.
         if let Some(mut g) =
             converter::convert_group(node, &use_state, false, cache, parent, &|cache, g| {
-                convert_children(child, orig_ts, &use_state, cache, false, g);
+                convert_children(child, orig_ts, &content_state, cache, false, g);
             })
         {
             g.is_context_element = true;
@@ -125,13 +106,14 @@ pub(crate) fn convert(
             parent.children.push(Node::Group(Box::new(g)));
         }
     } else {
+        orig_ts = orig_ts.pre_concat(new_ts);
+
         let linked_to_svg = child.tag_name() == Some(EId::Svg);
         if linked_to_svg {
             // When a `use` element references a `svg` element,
             // we have to remember `use` element size and use it
             // instead of `svg` element size.
 
-            let def = Length::new(100.0, LengthUnit::Percent);
             // As per usual, the SVG spec doesn't clarify this edge case,
             // but it seems like `use` size has to be reset by each `use`.
             // Meaning if we have two nested `use` elements, where one had set `width` and
@@ -143,15 +125,19 @@ pub(crate) fn convert(
             // <svg id="svg2" x="40" y="40" width="80" height="80" xmlns="http://www.w3.org/2000/svg"/>
             //
             // In this case `svg2` size is 80x100 and not 100x100.
-            use_state.use_size = (None, None);
-
+            //
             // Width and height can be set independently.
-            if node.has_attribute(AId::Width) {
-                use_state.use_size.0 = Some(node.convert_user_length(AId::Width, &use_state, def));
-            }
-            if node.has_attribute(AId::Height) {
-                use_state.use_size.1 = Some(node.convert_user_length(AId::Height, &use_state, def));
-            }
+            //
+            // Craft patch (viewports of `use` elements): a side that is no length, as `auto`, is that
+            // of the `svg`.
+            let side = |aid| {
+                own_length(node, aid, &use_state).or_else(|| {
+                    node.has_attribute(aid)
+                        .then(|| length_or_full(child, aid, &use_state))
+                })
+            };
+            let use_size = (side(AId::Width), side(AId::Height));
+            use_state.use_size = use_size;
 
             convert_children(node, orig_ts, &use_state, cache, true, parent);
         } else {
@@ -174,31 +160,41 @@ pub(crate) fn convert_svg(
     let y = node.convert_user_length(AId::Y, state, Length::zero());
     new_ts = new_ts.pre_translate(x, y);
 
-    if let Some(ts) = viewbox_transform(node, node, state) {
+    // If attributes `width` and/or `height` are provided on the `use` element,
+    // then these values will override the corresponding attributes
+    // on the `svg` in the generated tree.
+    let w = (state.use_size.0).unwrap_or_else(|| length_or_full(node, AId::Width, state));
+    let h = (state.use_size.1).unwrap_or_else(|| length_or_full(node, AId::Height, state));
+    // Craft patch (viewports of `use` elements): a viewport with a side of 0 shows nothing.
+    if w == 0.0 || h == 0.0 {
+        return;
+    }
+
+    if let Some(ts) = viewbox_transform(node, w, h) {
         new_ts = new_ts.pre_concat(ts);
     }
 
     // We have to create a new state which would have its viewBox set to the current SVG element.
     // Note that we're not updating State::size - it's a completely different property.
     let mut new_state = state.clone();
-    new_state.view_box = {
-        if let Some(vb) = node.parse_viewbox() {
-            vb
-        } else {
-            // No `viewBox` attribute? Then use `x`, `y`, `width` and `height` instead.
-            let (mut w, mut h) = use_node_size(node, state);
+    // Craft patch (viewports of `use` elements): the size on a `use` element is that of the `svg` it
+    // shows, and not of those inside.
+    new_state.use_size = (None, None);
+    new_state.view_box = node
+        .parse_viewbox()
+        // No `viewBox` attribute? Then use `x`, `y`, `width` and `height` instead.
+        .or_else(|| NonZeroRect::from_xywh(x, y, w, h))
+        .unwrap_or(state.view_box);
 
-            // If attributes `width` and/or `height` are provided on the `use` element,
-            // then these values will override the corresponding attributes
-            // on the `svg` in the generated tree.
-            w = state.use_size.0.unwrap_or(w);
-            h = state.use_size.1.unwrap_or(h);
+    // A nested `svg` with only the `viewBox` attribute and no "rectangle" (x, y, width, height)
+    // should not be clipped. One that a `use` element gives a size is clipped by that size.
+    // Craft patch (viewports of `use` elements): one side is enough, the other is 100%.
+    let has_size = state.use_size != (None, None)
+        || node.has_attribute(AId::Width)
+        || node.has_attribute(AId::Height);
+    let clip_rect = has_size.then(|| get_clip_rect(node, x, y, w, h)).flatten();
 
-            NonZeroRect::from_xywh(x, y, w, h).unwrap_or(state.view_box)
-        }
-    };
-
-    if let Some(clip_rect) = get_clip_rect(node, node, state) {
+    if let Some(clip_rect) = clip_rect {
         let mut g = clip_element(node, clip_rect, orig_ts, state, cache);
         g.abs_transform = parent.abs_transform.pre_concat(orig_ts);
         convert_children(node, new_ts, &new_state, cache, false, &mut g);
@@ -292,43 +288,15 @@ fn convert_children(
     parent.children.push(Node::Group(Box::new(g)));
 }
 
-fn get_clip_rect(
-    use_node: SvgNode,
-    symbol_node: SvgNode,
-    state: &converter::State,
-) -> Option<NonZeroRect> {
+/// The part of a viewport of `w` by `h` at `x` and `y` that shows the content of the `symbol` or `svg`
+/// element `node`, unless content outside of it shows too.
+fn get_clip_rect(node: SvgNode, x: f32, y: f32, w: f32, h: f32) -> Option<NonZeroRect> {
     // No need to clip elements with overflow:visible.
     if matches!(
-        symbol_node.attribute(AId::Overflow),
+        node.attribute(AId::Overflow),
         Some("visible") | Some("auto")
     ) {
         return None;
-    }
-
-    // A nested `svg` with only the `viewBox` attribute and no "rectangle" (x, y, width, height)
-    // should not be clipped.
-    if use_node.tag_name() == Some(EId::Svg) {
-        // Nested `svg` referenced by `use` still should be clipped, but by `use` bounds.
-        if state.use_size.0.is_none() && state.use_size.1.is_none() {
-            if !(use_node.has_attribute(AId::Width) && use_node.has_attribute(AId::Height)) {
-                return None;
-            }
-        }
-    }
-
-    let (x, y, mut w, mut h) = {
-        let x = use_node.convert_user_length(AId::X, state, Length::zero());
-        let y = use_node.convert_user_length(AId::Y, state, Length::zero());
-        let (w, h) = use_node_size(use_node, state);
-        (x, y, w, h)
-    };
-
-    if use_node.tag_name() == Some(EId::Svg) {
-        // If attributes `width` and/or `height` are provided on the `use` element,
-        // then these values will override the corresponding attributes
-        // on the `svg` in the generated tree.
-        w = state.use_size.0.unwrap_or(w);
-        h = state.use_size.1.unwrap_or(h);
     }
 
     if !w.is_valid_length() || !h.is_valid_length() {
@@ -338,33 +306,36 @@ fn get_clip_rect(
     NonZeroRect::from_xywh(x, y, w, h)
 }
 
-fn use_node_size(node: SvgNode, state: &converter::State) -> (f32, f32) {
-    let def = Length::new(100.0, LengthUnit::Percent);
-    let w = node.convert_user_length(AId::Width, state, def);
-    let h = node.convert_user_length(AId::Height, state, def);
-    (w, h)
+// Craft patch (viewports of `use` elements): three functions.
+/// The width and height of `symbol` where `use_node` shows it: those of the `use` element, or else its
+/// own, or else 100%.
+fn symbol_size(use_node: SvgNode, symbol: SvgNode, state: &converter::State) -> (f32, f32) {
+    let side = |aid| {
+        own_length(use_node, aid, state).unwrap_or_else(|| length_or_full(symbol, aid, state))
+    };
+    (side(AId::Width), side(AId::Height))
 }
 
-fn viewbox_transform(
-    node: SvgNode,
-    linked: SvgNode,
-    state: &converter::State,
-) -> Option<Transform> {
-    let (mut w, mut h) = use_node_size(node, state);
+/// The width or height `aid` of `node`, when it has a valid one. A negative one is read as `auto`.
+fn own_length(node: SvgNode, aid: AId, state: &converter::State) -> Option<f32> {
+    node.try_convert_length(aid, Units::UserSpaceOnUse, state)
+        .filter(|length| length.is_finite() && *length >= 0.0)
+}
 
-    if node.tag_name() == Some(EId::Svg) {
-        // If attributes `width` and/or `height` are provided on the `use` element,
-        // then these values will override the corresponding attributes
-        // on the `svg` in the generated tree.
-        w = state.use_size.0.unwrap_or(w);
-        h = state.use_size.1.unwrap_or(h);
-    }
+/// The width or height `aid` of `node`, or all of the viewport.
+fn length_or_full(node: SvgNode, aid: AId, state: &converter::State) -> f32 {
+    own_length(node, aid, state).unwrap_or_else(|| {
+        let full = Length::new(100.0, LengthUnit::Percent);
+        units::convert_user_length(full, node, aid, state)
+    })
+}
 
+/// What the `viewBox` of the `symbol` or `svg` element `node` does to its content in a viewport of `w`
+/// by `h`.
+fn viewbox_transform(node: SvgNode, w: f32, h: f32) -> Option<Transform> {
     let size = Size::from_wh(w, h)?;
-    let rect = linked.parse_viewbox()?;
-    let aspect = linked
-        .attribute(AId::PreserveAspectRatio)
-        .unwrap_or_default();
+    let rect = node.parse_viewbox()?;
+    let aspect = node.attribute(AId::PreserveAspectRatio).unwrap_or_default();
     let view_box = ViewBox { rect, aspect };
 
     Some(view_box.to_transform(size))

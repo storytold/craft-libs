@@ -1870,6 +1870,34 @@ fn alt_reset_restores_the_opening_values_with_the_reset_to_values_over_them() {
     assert!(fixture.by_label("Blur").is_some(), "Reset keeps the dialog open");
 }
 
+/// Alt's Reset is enabled while the values differ from the ones it sets, which need not be the opening values: when the
+/// dialog opens off them, after an edit back to the opening values, and no more once Reset ran or an edit set them.
+#[trial]
+fn alts_reset_is_enabled_while_it_would_change_the_values() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::bound(&mut *shown.borrow_mut()))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .show(ui);
+    });
+    fixture.settle().hold(Modifiers::ALT).idle(2);
+    let enabled = |fixture: &Fixture| {
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        !fixture.tree().is_disabled_key(reset.node)
+    };
+    assert_eq!((values.borrow().number("radius"), enabled(&fixture)), (Some(10.0), true), "opened off the reset value");
+    for (radius, expected) in [(50.0, false), (20.0, true), (10.0, true)] {
+        values.borrow_mut().set("radius", radius);
+        fixture.idle(2);
+        assert_eq!(enabled(&fixture), expected, "{radius}");
+    }
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    assert_eq!((values.borrow().number("radius"), enabled(&fixture)), (Some(50.0), false), "once Reset ran");
+}
+
 /// Editable parameter dialogs can opt into Reset and apply its reported values. Read-only and Close-only dialogs
 /// keep their closing buttons when Reset is requested.
 #[trial]
@@ -2113,6 +2141,109 @@ fn a_reset_reports_the_value_the_check_accepts() {
             assert_eq!(reports.borrow().as_slice(), expected, "alt {alt}, given {given}: the report of a reset to {target}");
             assert_eq!(value.get(), left, "alt {alt}, given {given}: the value after a reset to {target}");
         }
+    }
+}
+
+/// An edit in the body reports the value the binding's check accepts, for a binding the form writes and for a given one: a
+/// replaced value is reported as the check leaves it, and a refused one is not reported.
+#[trial]
+fn an_edit_reports_the_value_the_check_accepts() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for given in [false, true] {
+        for (edit, expected, left) in [(50, &[40][..], 40), (7, &[][..], 1), (20, &[20][..], 20)] {
+            let (value, reports) = (Rc::new(Cell::new(1_i32)), Rc::new(RefCell::new(Vec::new())));
+            let (held, seen) = (value.clone(), reports.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut number = held.get();
+                let bind = if given { Bind::given(number) } else { Bind::bound(&mut number) };
+                let bind = bind.check(|value| match *value {
+                    7 => Validity::Refuse(Message::new("Not seven")),
+                    over if over > 40 => Validity::Fix(40),
+                    _ => Validity::Ok,
+                });
+                let out = FormDialog::new("Checked", bind).show(ui, |ui, _, value| {
+                    if clicked(&Button::new("Edit").show(ui)) {
+                        *value = edit;
+                    }
+                    true
+                });
+                if let Some(reported) = out.value.filter(|_| given) {
+                    number = reported;
+                }
+                held.set(number);
+                seen.borrow_mut().extend(out.value);
+            });
+            fixture.settle();
+            reports.borrow_mut().clear();
+            let button = fixture.by_label("Edit").expect("the button of the body");
+            fixture.click(&button).settle();
+            assert_eq!(reports.borrow().as_slice(), expected, "given {given}: the report of an edit to {edit}");
+            assert_eq!(value.get(), left, "given {given}: the value after an edit to {edit}");
+        }
+    }
+}
+
+/// Alt's Reset requires an accepted target and a change to the bound value or the body's own state.
+#[trial]
+fn alts_reset_is_disabled_while_the_check_keeps_the_value() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (value, target, kept, enabled) in [
+        (1_i32, 20, false, true),
+        (20, 20, false, false),
+        (1, 50, false, true),
+        (40, 50, false, false),
+        (1, 7, false, false),
+        (20, 20, true, true),
+        (40, 50, true, true),
+        (1, 7, true, false),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut number = value;
+            let bind = Bind::bound(&mut number).check(|value| match *value {
+                7 => Validity::Refuse(Message::new("Not seven")),
+                over if over > 40 => Validity::Fix(40),
+                _ => Validity::Ok,
+            });
+            FormDialog::new("Checked", bind).kept_edited(|_| kept).reset_with(|_, _, _| target).show(ui, |_, _, _| true);
+        });
+        fixture.settle().hold(Modifiers::ALT).idle(2);
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        assert_eq!(!fixture.tree().is_disabled_key(reset.node), enabled, "{value} with a Reset to {target}, kept edits: {kept}");
+    }
+}
+
+/// The explicit Reset runs the body's hook once for each accepted or replaced target.
+#[trial]
+fn explicit_reset_runs_the_hook_only_for_an_accepted_target() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (target, expected) in [(20_i32, 1), (50, 1), (7, 0)] {
+        let calls = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&calls);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut number = 1;
+            let bind = Bind::bound(&mut number).check(|value| match *value {
+                7 => Validity::Refuse(Message::new("Not seven")),
+                over if over > 40 => Validity::Fix(40),
+                _ => Validity::Ok,
+            });
+            FormDialog::new("Checked", bind)
+                .reset_button(true)
+                .reset_with(|_, _, _| target)
+                .on_reset(|_| counted.set(counted.get() + 1))
+                .show(ui, |_, _, _| true);
+        });
+        fixture.settle();
+        let reset = fixture.by_label("Reset").expect("the explicit Reset button");
+        assert!(!fixture.tree().is_disabled_key(reset.node));
+        assert_eq!(calls.get(), 0, "the hook waits for a press");
+        fixture.click(&reset).settle();
+        assert_eq!(calls.get(), expected, "the hook count for a Reset to {target}");
     }
 }
 
@@ -3680,7 +3811,8 @@ fn a_run_only_remember_reopens_with_its_values_and_stores_nothing() {
 }
 
 // A host's reset restores the opening values with `reset_to` over them, keeps the dialog open and answers false for an
-// unknown id. Whether it can reset compares with that target: values that opened off it can be reset, and none at it.
+// unknown id. Whether it can reset compares with that target: values that opened off it can be reset, and none at it. A
+// reset of values that are at the target answers true and changes nothing.
 #[trial]
 fn a_hosted_dialogs_reset_through_the_host_restores_the_opening_values() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
@@ -3698,7 +3830,34 @@ fn a_hosted_dialogs_reset_through_the_host_restores_the_opening_values() {
     let fields = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog stays open");
     assert_eq!((fields.number("radius"), fields.bool("smooth")), (Some(10.0), Some(true)), "the opening values with reset_to over them");
     assert!(!host.borrow().can_reset_by_id(id), "at the reset target there is nothing to reset");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset there too");
+    fixture.idle(4);
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(fields), "which changes no value");
     assert!(!host.borrow_mut().reset_by_id(&ctx, dialog_id("unknown")), "an unknown id answers false");
+}
+
+// A host's reset of a dialog whose footer never shows Reset answers false and changes no value: a read-only dialog, and
+// one whose Cancel stays Cancel while Alt is held. With a Reset button, such a dialog has a Reset.
+#[trial]
+fn a_dialog_without_a_reset_keeps_its_values_when_the_host_resets_it() {
+    for (read_only, alt_resets, button, resets) in
+        [(true, true, true, false), (false, false, false, false), (false, false, true, true), (false, true, false, true)]
+    {
+        let case = format!("read-only: {read_only}, Alt: {alt_resets}, button: {button}");
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), move |fields| {
+            let dialog = blur(fields).reset_to(DialogFields::from_pairs([("smooth", true)]));
+            dialog.read_only(read_only).alt_resets(alt_resets).reset_button(button)
+        }));
+        fixture.idle(6);
+        assert_eq!(host.borrow().can_reset_by_id(id), resets, "{case}: Smooth opened off its reset target");
+        assert_eq!(host.borrow_mut().reset_by_id(&ctx, id), resets, "{case}");
+        fixture.idle(4);
+        let smooth = on_dialog(&host, |dialog| dialog.fields().bool("smooth")).expect("the dialog stays open");
+        assert_eq!(smooth, Some(resets), "{case}: Smooth opens off");
+    }
 }
 
 /// Escape with the focus in a form's text field, plain or masked (a password), cancels the dialog at once, typed text or

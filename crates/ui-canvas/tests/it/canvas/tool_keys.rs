@@ -529,6 +529,87 @@ fn an_open_layer_takes_enter_and_escape_before_a_tools_claim() {
     assert_eq!(kept, 2, "with the layer closed both chords reach the tool as Kept: {:?}", canvas.tool().seen);
 }
 
+/// A claimed key as a tool is handed it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Taken {
+    Delete { forward: bool },
+    Kept(ChordKey),
+}
+
+/// A tool with the claims `claims` that takes every claimed key.
+struct Typist {
+    claims: ToolClaims,
+    taken: Vec<Taken>,
+}
+
+impl CanvasTool for Typist {
+    fn claims(&self) -> ToolClaims {
+        self.claims
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Ignored
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        self.taken.push(match key {
+            ToolKey::Delete { forward, .. } => Taken::Delete { forward: *forward },
+            ToolKey::Kept(chord) => Taken::Kept(chord.key),
+            _ => return false,
+        });
+        true
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the typist's form")
+    }
+}
+
+/// The claimed keys pressed in one frame reach the tool in the order they were pressed, whatever the order of the
+/// claims, and a key pressed twice reaches it twice. A delete that the single chords name too arrives as a delete.
+#[trial]
+fn claimed_keys_of_one_frame_reach_the_tool_in_press_order() {
+    const DIGITS: &[Chord] = &[Chord::plain(ChordKey::Num0), Chord::plain(ChordKey::Num5)];
+    const DIGIT_AND_DELETE: &[Chord] = &[Chord::plain(ChordKey::Num0), Chord::plain(ChordKey::Delete)];
+    let (zero, five) = (Taken::Kept(ChordKey::Num0), Taken::Kept(ChordKey::Num5));
+    let (delete, backspace) = (Taken::Delete { forward: true }, Taken::Delete { forward: false });
+    let cases: [(&str, ToolClaims, &[Key], &[Taken]); 6] = [
+        ("single chords against their order", ToolClaims::NONE.keys(DIGITS), &[Key::Num5, Key::Num0], &[five, zero]),
+        ("single chords in their order", ToolClaims::NONE.keys(DIGITS), &[Key::Num0, Key::Num5], &[zero, five]),
+        ("one chord twice", ToolClaims::NONE.keys(DIGITS), &[Key::Num5, Key::Num5, Key::Num0], &[five, five, zero]),
+        ("a single chord before a delete", ToolClaims::NONE.keys(DIGITS).deletes(), &[Key::Num5, Key::Delete], &[five, delete]),
+        (
+            "the kept keyboard around a delete",
+            ToolClaims::NONE.keyboard().deletes(),
+            &[Key::B, Key::Backspace, Key::A],
+            &[Taken::Kept(ChordKey::B), backspace, Taken::Kept(ChordKey::A)],
+        ),
+        (
+            "a delete claimed twice",
+            ToolClaims::NONE.keys(DIGIT_AND_DELETE).deletes(),
+            &[Key::Delete, Key::Num0, Key::Delete],
+            &[delete, zero, delete],
+        ),
+    ];
+    for (case, claims, pressed, expected) in cases {
+        let mut canvas = ToolFixture::new("Document", Typist { claims, taken: Vec::new() });
+        canvas.fixture().settle();
+        let events = pressed.iter().flat_map(|key| [key_press(*key, Modifiers::NONE), key_release(*key, Modifiers::NONE)]).collect();
+        canvas.fixture().frame(events);
+        assert_eq!(canvas.tool().taken, expected, "{case}: after the frame of the presses");
+        canvas.fixture().settle();
+        assert_eq!(canvas.tool().taken.len(), expected.len(), "{case}: no press arrives a second time");
+    }
+}
+
 /// A marker the arrows move one unit along x while `held`; it describes itself as `Marker` at its place.
 struct Marker {
     held: bool,
