@@ -186,6 +186,20 @@ mod tests {
         assert_eq!(w.finish(), r#"<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>"#);
     }
 
+    /// An add-in (think-cell) keeps its own data in the type of a date field (`datetime'0.''5'`).
+    #[test]
+    fn a_field_keeps_its_type() {
+        let xml = r#"<a:p xmlns:a="A"><a:fld id="{0}" type="datetime'0.''5 &lt;'"><a:rPr lang=""/><a:t>0.5</a:t></a:fld></a:p>"#;
+        let p = crate::read::paragraph(&mut Part::new(), &parse(xml.as_bytes()).unwrap());
+        let mut w = craft_xml::Writer::new();
+        crate::write::paragraph(&mut w, &mut Part::new(), &p, false, 0);
+        let back = parse(w.finish().replacen("<a:p>", r#"<a:p xmlns:a="A">"#, 1).as_bytes()).unwrap();
+        assert_eq!(crate::read::paragraph(&mut Part::new(), &back).runs, p.runs);
+        assert_eq!(p.runs[0].kind, crate::text::RunKind::Field { field: "datetime'0.''5 <'".into() });
+        // Text can also say that it is in no language.
+        assert_eq!(p.runs[0].props.lang.as_deref(), Some(""));
+    }
+
     #[test]
     fn a_theme_survives_writing_and_reading() {
         let mut t = Theme { name: "Round trip".into(), ..Theme::default() };

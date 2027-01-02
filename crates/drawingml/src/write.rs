@@ -694,7 +694,7 @@ fn typeface(w: &mut Writer, tag: &str, f: &Option<String>) {
 /// `a:rPr`, `a:defRPr`, `a:endParaRPr`.
 pub fn rpr(w: &mut Writer, out: &mut dyn Sink, tag: &str, r: &RunProps) {
     let a = A::new()
-        .o("lang", r.lang.as_deref().filter(|l| !l.is_empty()))
+        .o("lang", r.lang.as_deref())
         .o("altLang", r.alt_lang.as_deref().filter(|l| !l.is_empty()))
         .o("sz", r.size.map(|s| (s.clamp(1.0, 4000.0) * 100.0).round() as i64))
         .b("b", r.bold)
@@ -869,7 +869,7 @@ pub fn paragraph(w: &mut Writer, out: &mut dyn Sink, p: &Paragraph, math: bool, 
             }
             RunKind::Field { field } => {
                 let id = crate::table::styles::guid(&format!("{}:{index}:{ri}:{field}", out.part_name()));
-                let ty = (!field.is_empty() && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(field.as_str());
+                let ty = (!field.is_empty()).then_some(field.as_str());
                 w.tag("a:fld").attr("id", id).attr_opt("type", ty).open();
                 rpr(w, out, "a:rPr", &r.props);
                 w.leaf("a:t", &[], &r.text);
