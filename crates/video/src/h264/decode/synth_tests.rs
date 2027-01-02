@@ -106,6 +106,8 @@ struct Pic {
     wt: Option<[[(i32, i32); 3]; 2]>,
     /// first_mb_in_slice (`mbs` then lists the slice's macroblocks from there).
     first_mb: u32,
+    /// A field picture: `Some(true)` is the bottom field. Needs `field_sps`.
+    field: Option<bool>,
 }
 
 impl Pic {
@@ -128,6 +130,10 @@ fn slice_header(w: &mut BitWriter, p: &Pic, cabac: bool) {
     });
     w.write_ue(0); // pps id
     w.write_bits(p.frame_num, 4);
+    if let Some(bottom) = p.field {
+        w.write_bit(true); // field_pic_flag
+        w.write_bit(bottom);
+    }
     if p.idr {
         w.write_ue(0);
     }
@@ -654,6 +660,7 @@ fn avcc_rejects_a_valid_picture_slice_without_starting_a_picture() {
             poc_delta: None,
             wt: None,
             first_mb: 0,
+            field: None,
         },
         false,
     );
@@ -1097,4 +1104,129 @@ fn recycled_buffers_follow_a_change_of_sample_type() {
         let (kept, left) = if wide { (wide_held, narrow_held) } else { (narrow_held, wide_held) };
         assert!(kept > 0 && left == 0, "period {i} (wide {wide}): {narrow_held} 8-bit and {wide_held} wide buffers held");
     }
+}
+
+/// The `avcC` record of the synthetic parameter sets, with 4-byte lengths.
+fn avcc() -> Vec<u8> {
+    let mut out = vec![1, 66, 0, 30, 0xff];
+    for (count, unit) in [(0xe1, sps(66, 2, false, PocType::T2)), (1, pps(false, false))] {
+        let nal = &unit[4..];
+        out.push(count);
+        out.extend((nal.len() as u16).to_be_bytes());
+        out.extend(nal);
+    }
+    out
+}
+
+/// One access unit of length-prefixed slices.
+fn unit(slices: &[Pic]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in slices {
+        let unit = slice_nal(p, false);
+        let nal = &unit[4..];
+        out.extend((nal.len() as u32).to_be_bytes());
+        out.extend(nal);
+    }
+    out
+}
+
+fn p_picture(frame_num: u32) -> Pic {
+    Pic { frame_num, ref_idc: 2, mbs: vec![None; NMB], ..Default::default() }
+}
+
+fn i_picture(idr: bool, frame_num: u32) -> Pic {
+    let mut seed = 7u32;
+    Pic { idr, frame_num, ref_idc: 3, mbs: (0..NMB).map(|_| Some(random_mb(&mut seed))).collect(), ..Default::default() }
+}
+
+#[test]
+fn gaps_are_looked_for_once_a_picture_however_many_slices_it_has() {
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    assert!(!watch.sample(&unit(&[p_picture(1)])));
+    // memory operation 5 resets the counter, and takes effect with the next picture, not the next slice
+    let half = |first_mb: u32| Pic { first_mb, mbs: vec![None; NMB / 2], mmcos: vec![(5, 0, 0)], ..p_picture(2) };
+    assert!(!watch.sample(&unit(&[half(0), half((NMB / 2) as u32)])), "the second slice");
+    assert!(!watch.sample(&unit(&[p_picture(1)])), "counted from 0 after the reset");
+    assert!(watch.sample(&unit(&[p_picture(3)])), "a picture left out is still seen");
+}
+
+#[test]
+fn gaps_of_the_pictures_left_out_behind_an_opening_i_picture_are_none() {
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    // a run that starts at an I picture that is no IDR, without the pictures that lean on the group before
+    assert!(!watch.sample(&unit(&[i_picture(false, 5)])));
+    assert!(!watch.sample(&unit(&[p_picture(8)])), "the first picture after it");
+    assert!(!watch.sample(&unit(&[p_picture(9)])));
+    assert!(watch.sample(&unit(&[p_picture(11)])), "a picture left out later is seen");
+    // behind an IDR nothing may be left out
+    watch.reset();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    assert!(watch.sample(&unit(&[p_picture(3)])));
+}
+
+/// Length-prefixed NAL units, from Annex B ones.
+fn prefixed(units: &[Vec<u8>]) -> Vec<u8> {
+    units.iter().flat_map(|unit| ((unit.len() - 4) as u32).to_be_bytes().into_iter().chain(unit[4..].iter().copied())).collect()
+}
+
+#[test]
+fn gaps_of_a_stream_that_comes_to_allow_them_are_forgotten() {
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    assert!(watch.sample(&unit(&[p_picture(2)])));
+    let allowing = prefixed(&[sps(66, 2, true, PocType::T2), pps(false, false), slice_nal(&i_picture(true, 0), false)]);
+    assert!(!watch.sample(&allowing));
+    assert!(!watch.sample(&unit(&[p_picture(5)])));
+}
+
+#[test]
+fn gaps_are_seen_without_the_first_slice_and_behind_an_i_slice() {
+    let half = || vec![None; NMB / 2];
+    let second = Pic { first_mb: (NMB / 2) as u32, mbs: half(), ..p_picture(2) };
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    assert!(watch.sample(&unit(&[second])), "the first slice is missing too");
+
+    watch.reset();
+    assert!(!watch.sample(&unit(&[i_picture(true, 0)])));
+    let mut first = i_picture(false, 2);
+    first.ref_idc = 2;
+    first.mbs.truncate(NMB / 2);
+    let second = Pic { first_mb: (NMB / 2) as u32, mbs: half(), ..p_picture(2) };
+    assert!(watch.sample(&unit(&[first, second])), "a picture of an I and a P slice leans on others");
+}
+
+#[test]
+fn gaps_behind_an_opening_pair_of_fields_are_none() {
+    let mut watch = crate::h264::decode::GapWatch::new(&avcc()).unwrap();
+    let fields = prefixed(&[field_sps(), pps(false, false)]);
+    assert!(!watch.sample(&fields));
+    let field = |bottom| Pic { field: Some(bottom), ..i_picture(false, 5) };
+    assert!(!watch.sample(&unit(&[field(false)])));
+    assert!(!watch.sample(&unit(&[field(true)])));
+    let after = Pic { field: Some(false), ..p_picture(8) };
+    assert!(!watch.sample(&unit(&[after])), "the first picture after the pair");
+}
+
+/// [`sps`] of 66 with two references, for a stream that may be coded in fields.
+fn field_sps() -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(77, 8);
+    w.write_bits(0, 8);
+    w.write_bits(30, 8);
+    w.write_ue(0); // sps id
+    w.write_ue(0); // log2_max_frame_num - 4 -> 16
+    w.write_ue(2); // POC type 2
+    w.write_ue(2); // max_num_ref_frames
+    w.write_bit(false); // gaps
+    w.write_ue(MB_W as u32 - 1);
+    w.write_ue(MB_H as u32 - 1);
+    w.write_bit(false); // frame_mbs_only
+    w.write_bit(false); // mb_adaptive_frame_field
+    w.write_bit(true); // direct_8x8_inference
+    w.write_bit(false); // cropping
+    w.write_bit(false); // vui
+    w.rbsp_trailing();
+    nal(3, 7, &w.finish())
 }

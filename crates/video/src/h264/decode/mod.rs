@@ -32,6 +32,7 @@ mod deblock;
 mod decoder;
 pub mod dpb;
 mod error;
+mod gaps;
 mod inter;
 mod intra;
 mod mbtypes;
@@ -48,6 +49,7 @@ mod transform;
 
 pub use decoder::{DecodeStats, Decoder, default_threads};
 pub use error::{Error, Result};
+pub use gaps::GapWatch;
 
 /// Colour description from the VUI (ITU-T H.273 code points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
