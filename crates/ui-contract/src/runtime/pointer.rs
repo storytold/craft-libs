@@ -1156,10 +1156,13 @@ pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: Press
 /// click on what it comes up on ([`secondary_click_on`]). A press that goes down in this pass stays, as a press is the
 /// last input of its pass.
 pub(crate) fn end_secondary_press(ctx: &Context) {
-    let next = secondary_press_of_pass(ctx);
+    let next = secondary_press_of_pass(ctx).is_some();
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.secondary_origin, memory.secondary_ended) = (next, Some(pass_nr)));
+    PerViewport::<Memory>::with(ctx, viewport, |memory| {
+        memory.secondary_ended = Some(pass_nr);
+        memory.secondary_origin = memory.secondary_origin.filter(|_| next);
+    });
 }
 
 /// Whether the arena of `root` resolves the presses and hover of the next pass without its members' shapes. A canvas

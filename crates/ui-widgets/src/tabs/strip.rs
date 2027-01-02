@@ -1330,11 +1330,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             crate::contract::count_item_press(&cx.core.ctx, cx.core.id, key, start);
         }
         self.ask_peek_menu(cx);
-        // After the request: a pass can hold the release of one secondary press and the next press.
-        let pressed = phase.and_then(|_| crate::runtime::pointer::secondary_press_on(&cx.core.ctx, cx.core.id, PEEK.into()));
-        if phase.is_none() || pressed.is_some() {
-            let on_peek = pressed.and_then(|(origin, on_part)| on_part.then_some(origin));
-            cx.keep::<PeekSecondary<K>>().0 = peeked.clone().zip(on_peek);
+        // After the request: a pass can hold the release of one secondary press and the next press. That one replaces
+        // what is kept also while no tab peeks out.
+        if (phase.is_some() || cx.keep::<PeekSecondary<K>>().0.is_some())
+            && let Some((origin, on_part)) = crate::runtime::pointer::secondary_press_on(&cx.core.ctx, cx.core.id, PEEK.into())
+        {
+            cx.keep::<PeekSecondary<K>>().0 = peeked.clone().filter(|_| on_part).map(|key| (key, origin));
         }
         let source = cx.part_activated(PEEK);
         let held = &mut cx.keep::<PeekHeld<K>>().0;
