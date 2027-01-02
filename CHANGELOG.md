@@ -4,6 +4,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a stack with raised areas tells when the areas were left out
+
+- New `pathfinder_woven_outcome` and `regions_woven_outcome` give the pieces of `pathfinder_woven` and `regions_woven`
+  together with a `Result`. It is an error when the shapes and their raised areas are more than one sweep takes, so that
+  the pieces follow the plain stacking order, and when Divide leaves open paths out. Before, a caller could not tell
+  either from a complete result without making the map again. The existing functions return what they did.
+
+### craft-pathops: a point inside a path is found in one pass for each line
+
+- `interior_point` takes the winding of each run of a line from the directions in which the path passes the line. It
+  tests the widest run against the whole path, and narrower ones only when rounding makes that fail. Before, a path whose gaps widen from left to right was
+  gone through once for each gap. The point is the same, except that a run so far from 0 that no number lies between
+  its ends gives none.
+
+### craft-pathops: path tools find crossings close to an anchor of a segment with long handles
+
+- `crossings`, `crossings_on`, `insert_at`, `insert_at_mapped` and `spans` took every place with a parameter within 1e-6
+  of a segment's end for its anchor, and all but `spans` took two places that close for one. With handles 100,000 pt
+  long these can be 0.1 pt apart. They now count as one only when the segment also stays within 0.001 pt between them.
+  `spans` still joins places that the path runs between without moving 0.001 pt away, whatever their parameters are.
+- `slide_anchor` now makes such a small move on a long segment too, and `slide_stops` gives the stops there.
+  `slide_stops` also finds two stops close together when the first is at a round fraction of the segment.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

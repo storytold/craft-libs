@@ -341,6 +341,19 @@ fn insert_at_keeps_the_shape_and_names_the_new_anchors() {
 }
 
 #[test]
+fn insert_at_marks_both_endpoints_of_a_cubic_with_large_coordinates() {
+    let x = 1e308;
+    let mut sp = line(&[(x, 0.0), (x, 3.0)], false);
+    sp.anchors[0].h_out = pt(x, 1.0);
+    sp.anchors[1].h_in = pt(x, 2.0);
+    for (t, anchor) in [(5e-7, 0), (1.0 - 5e-7, 1)] {
+        let (out, marks) = insert_at(&sp, &[(0, t)]);
+        assert_eq!(out, sp, "{t}");
+        assert_eq!(marks, BTreeSet::from([anchor]), "{t}");
+    }
+}
+
+#[test]
 fn angles_follow_the_page_direction_and_wrap_at_the_left_axis() {
     for y in [0.0, -0.0] {
         assert_eq!(angle_of(Vec2::new(-1.0, y)), 180.0);
@@ -703,6 +716,195 @@ fn a_segment_that_loops_over_itself_crosses_itself() {
         false,
     ));
     assert!(crossings_on(&back, &[]).unwrap().is_empty());
+}
+
+/// An open subpath of one segment with these control points.
+fn cubic(p: [(f64, f64); 4]) -> SubPath {
+    let [p0, p1, p2, p3] = p.map(|(x, y)| pt(x, y));
+    SubPath::new(vec![Anchor { h_out: p1, ..Anchor::corner(p0) }, Anchor { h_in: p2, ..Anchor::corner(p3) }], false)
+}
+
+/// With handles 1e5 long, a loop's two visits to its crossing are 0.1 pt from the anchors, though their
+/// parameters are less than 1e-6 from the ends.
+#[test]
+fn a_loop_that_crosses_itself_near_its_anchors_is_found_and_cut() {
+    let sp = cubic([(-0.1, 0.0), (1e5, 1e5), (-1e5, 1e5), (0.1, 0.0)]);
+    let path = PathData::single(sp.clone());
+    let places = crossings_on(&path, &[]).unwrap();
+    assert_eq!(crossings(&[&path], true).unwrap(), std::slice::from_ref(&places));
+    // x is 0 where t (1 - t) = q with 3e5 q = 0.1 (1 - q), and y is 3e5 q there.
+    let q = 0.1 / 300_000.1;
+    let [(0, 0, s), (0, 0, t)] = places[..] else { panic!("two visits: {places:?}") };
+    for (u, v) in [(s, 1.0 - s), (1.0 - t, t)] {
+        assert!(near(u * v, q, 1e-12) && u < 1e-6, "{places:?}");
+    }
+    let x = pt(0.0, 3e5 * q);
+    let at: Vec<(usize, f64)> = places.iter().map(|p| (p.1, p.2)).collect();
+    let (cut, marks) = insert_at(&sp, &at);
+    assert_eq!((cut.anchors.len(), marks), (4, BTreeSet::from([1, 2])));
+    assert!([1, 2].iter().map(|&i| cut.anchors[i]).all(|a| a.p.distance(x) < 1e-6), "{cut:?}");
+    let stretches = spans(&sp, &at);
+    assert_eq!(stretches, [(0.0, s), (s, t), (t, 1.0)]);
+    let ends = without_spans(&sp, &stretches, &[false, true, false]).unwrap();
+    assert_eq!(ends.iter().map(|e| e.anchors.len()).collect::<Vec<_>>(), [2, 2]);
+    assert!(ends[0].anchors[1].p.distance(x) < 1e-6 && ends[1].anchors[0].p.distance(x) < 1e-6, "{ends:?}");
+}
+
+/// A loop from a point back to it meets itself only at its ends, however long its handles are.
+#[test]
+fn a_loop_that_starts_and_ends_at_one_point_does_not_cross_itself() {
+    for reach in [1.0, 1e5, 1e9] {
+        for slant in [1.0, 1e-6, 1e-9] {
+            let sp = cubic([(3.0, 7.0), (3.0 + reach, 7.0 + reach * slant), (3.0 - reach, 7.0 + reach), (3.0, 7.0)]);
+            let thin = cubic([(3.0, 7.0), (3.0 + reach, 7.0 + reach * slant), (3.0 + reach, 7.0), (3.0, 7.0)]);
+            for path in [sp, thin].map(PathData::single) {
+                assert_eq!(crossings_on(&path, &[]), Some(vec![]), "{reach} {slant}");
+                assert_eq!(crossings(&[&path], true), Some(vec![vec![]]), "{reach} {slant}");
+            }
+        }
+    }
+}
+
+/// Places whose parameters are less than 1e-6 apart are one where the segment hardly moves between
+/// them, and several where it goes on.
+#[test]
+fn places_close_in_parameter_are_one_only_where_they_are_one_point() {
+    // x runs evenly from 0 to three times `reach`.
+    let level = |reach: f64| cubic([(0.0, 0.0), (reach, 0.0), (2.0 * reach, 0.0), (3.0 * reach, 0.0)]);
+    let at = [(0, 4e-7), (0, 0.5), (0, 0.5 + 4e-7), (0, 1.0 - 4e-7)];
+    for (reach, anchors, marked, stretches) in [(1e6, 6, 4, 5), (100.0, 3, 3, 2), (1e-4, 3, 3, 1)] {
+        let sp = level(reach);
+        let (out, marks) = insert_at(&sp, &at);
+        assert_eq!((out.anchors.len(), marks.len()), (anchors, marked), "{reach}");
+        assert_eq!(spans(&sp, &at).len(), stretches, "{reach}");
+    }
+    // No length at all: the ends and one place between them.
+    let point = cubic([(5.0, 5.0); 4]);
+    assert_eq!(insert_at(&point, &at).0.anchors.len(), 3);
+    assert_eq!(spans(&point, &at).len(), 1);
+    // Lines across the long segment 0.6 pt from its ends, and two that are 0.6 pt apart.
+    let long = PathData::single(level(1e6));
+    let across = |x: f64| PathData::single(line(&[(x, -10.0), (x, 10.0)], false));
+    let xs = [0.6, 1e6, 1e6 + 0.6, 3e6 - 0.6];
+    let lines = xs.map(across);
+    let places = crossings_on(&long, &lines.each_ref()).unwrap();
+    assert_eq!(places.len(), 4, "{places:?}");
+    for (place, x) in places.iter().zip(xs) {
+        assert!(near(place.2 * 3e6, x, 1e-3), "{places:?}");
+    }
+    let all: Vec<&PathData> = std::iter::once(&long).chain(&lines).collect();
+    assert_eq!(crossings(&all, false).unwrap()[0], places);
+    // The same line twice is one place.
+    assert_eq!(crossings_on(&long, &[&lines[1], &lines[1]]).unwrap().len(), 1);
+}
+
+/// Far from 0, where coordinates are rounded to 0.002 pt, a place on a short segment is still at its anchor.
+#[test]
+fn a_place_at_an_anchor_far_from_the_origin_adds_no_anchor() {
+    for x in [0.0, 1e13] {
+        let sp = cubic([(x, 0.0), (x, 3.0), (x, 7.0), (x, 10.0)]);
+        let (out, marks) = insert_at(&sp, &[(0, 5e-7), (0, 1.0 - 5e-7)]);
+        assert_eq!((out.anchors.len(), marks), (2, BTreeSet::from([0, 1])), "{x}");
+    }
+    // The segment starts far away and hardly moves beside its end.
+    let mut sp = cubic([(1e13, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]);
+    for (t, anchor) in [(1.0 - 5e-7, 1), (5e-7, 0)] {
+        let (out, marks) = insert_at(&sp, &[(0, t)]);
+        assert_eq!((out.anchors.len(), marks), (2, BTreeSet::from([anchor])), "{t}");
+        sp.reverse();
+    }
+}
+
+/// A slide by less than 1e-6 of a long segment moves the anchor, and one on a short segment does not.
+#[test]
+fn a_small_slide_on_a_long_segment_moves_the_anchor() {
+    for (reach, moved) in [(1e6, 1.2), (100.0, 0.0)] {
+        // x runs evenly along the long segment, which comes after the anchor or before it.
+        let mut after = line(&[(-100.0, 0.0), (0.0, 0.0), (3.0 * reach, 0.0)], false);
+        after.anchors[1].h_out = pt(reach, 0.0);
+        after.anchors[2].h_in = pt(2.0 * reach, 0.0);
+        let mut before = after.clone();
+        before.reverse();
+        for (sp, t) in [(after, 4e-7), (before, -4e-7)] {
+            let (out, _) = slide_anchor(&sp, 1, t).unwrap();
+            assert_eq!(out.anchors.len(), 3, "{reach} {t}");
+            assert!(out.anchors[1].p.distance(pt(moved, 0.0)) < 1e-6, "{reach} {t}: {:?}", out.anchors[1]);
+            assert!([0, 2].iter().all(|&i| out.anchors[i].p == sp.anchors[i].p), "{reach} {t}");
+        }
+    }
+}
+
+/// The tangent is at 45° at the parameter 5e-7. That is a stop where it is 0.2 pt from the anchor, and it is the
+/// anchor itself where it is 0.0002 pt away.
+#[test]
+fn a_stop_close_to_an_anchor_counts_where_the_anchor_can_slide_to_it() {
+    for (size, stops_there) in [(1.0, true), (1e-3, false)] {
+        let far = 1e5 * size;
+        let mut after = line(&[(-far, 0.0), (0.0, 0.0), (-far, 2.0 * far)], false);
+        after.anchors[1].h_out = pt(far, far - 0.2 * size);
+        after.anchors[2].h_in = pt(0.0, 2.0 * far);
+        let mut before = after.clone();
+        before.reverse();
+        for (sp, t) in [(after, 5e-7), (before, -5e-7)] {
+            let stops = slide_stops(&sp, 1, 0.0);
+            assert_eq!(stops.iter().any(|&s| near(s, t, 1e-9)), stops_there, "{size} {t}: {stops:?}");
+            let (out, _) = slide_anchor(&sp, 1, t).unwrap();
+            assert_eq!(out.anchors[1].p != sp.anchors[1].p, stops_there, "{size} {t}");
+        }
+    }
+}
+
+#[test]
+fn a_nearly_level_endpoint_keeps_a_nearby_horizontal_tangent_stop() {
+    let mut sp = line(&[(-10_000.0, 0.0), (0.0, 0.0), (30_000.0, -2.0)], false);
+    sp.anchors[1].h_out = pt(10_000.0, 1e-6);
+    sp.anchors[2].h_in = pt(20_000.0, -1.0);
+    let stops = slide_stops(&sp, 1, 0.0);
+    assert!(stops.iter().any(|&t| near(t, 5e-7, 1e-9)), "{stops:?}");
+}
+
+/// The tangent is level half way along the curve and again 1/128 after that.
+#[test]
+fn two_stops_close_together_half_way_along_are_both_found() {
+    let mut sp = line(&[(-100.0, 0.0), (0.0, 0.0), (300.0, 64.0)], false);
+    sp.anchors[1].h_out = pt(100.0, 65.0);
+    sp.anchors[2].h_in = pt(200.0, 1.0);
+    for base in [-45.0, 0.0, 45.0] {
+        let stops = slide_stops(&sp, 1, base);
+        assert_eq!(stops.len(), 2, "{base}°: {stops:?}");
+        assert!(near(stops[0], 0.5, 1e-9) && near(stops[1], 0.5078125, 1e-9), "{base}°: {stops:?}");
+    }
+}
+
+/// Bases that are whole turns apart give the same stops.
+#[test]
+fn equivalent_base_angles_keep_the_same_tangent_stops() {
+    let mut sp = line(&[(-10_000.0, 0.0), (0.0, 0.0), (30_000.0, 50_000.0)], false);
+    sp.anchors[1].h_out = pt(10_000.0, 0.0);
+    sp.anchors[2].h_in = pt(20_000.0, 0.0);
+
+    let stops = slide_stops(&sp, 1, 0.0);
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert!(stops[0] > 1e-6, "{stops:?}");
+    for base in [360.0, 360_000.0] {
+        assert_eq!(slide_stops(&sp, 1, base), stops, "{base}°");
+    }
+}
+
+/// The tangent is level at both ends of the curve and at no multiple of 45° between them, so there is no stop,
+/// however far the curve goes beside the anchor.
+#[test]
+fn the_tangent_at_an_anchor_is_no_stop() {
+    for far in [100.0, 1e11] {
+        let mut after = line(&[(-far, 0.0), (0.0, 0.0), (3.0 * far, -far)], false);
+        after.anchors[1].h_out = pt(far, 0.0);
+        after.anchors[2].h_in = pt(2.0 * far, -far);
+        let mut before = after.clone();
+        before.reverse();
+        for sp in [after, before] {
+            assert_eq!(slide_stops(&sp, 1, 0.0), Vec::<f64>::new(), "{far}");
+        }
+    }
 }
 
 #[test]

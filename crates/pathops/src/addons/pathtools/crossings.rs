@@ -17,7 +17,7 @@ const FLAT: f64 = 1e-4;
 const MAX_DEPTH: u32 = 96;
 /// Crossings closer than this (pt) are one.
 const SAME: f64 = 1e-3;
-/// A parameter this close to a segment's end is its anchor.
+/// Parameters farther apart than this are two places, however short the curve between them is.
 const END: f64 = 1e-6;
 
 /// A place on a path: (subpath, segment, t).
@@ -42,6 +42,48 @@ fn flat(c: &CubicBez) -> bool {
         }
     };
     off(c.p1) <= FLAT && off(c.p2) <= FLAT
+}
+
+/// Whether `c` stays within [`SAME`] of one point between the parameters `s` and `t`.
+fn stays_near(c: &CubicBez, s: f64, t: f64) -> bool {
+    let (start, end) = (s.min(t), s.max(t));
+    // Measured from a place beside both, as far from 0 the rounding of coordinates can be wider than `SAME`.
+    let origin = if start <= 0.0 {
+        c.p0
+    } else if end >= 1.0 {
+        c.p3
+    } else {
+        c.eval(start)
+    };
+    let moved = |p: Point| (p - origin).to_point();
+    let local = CubicBez::new(moved(c.p0), moved(c.p1), moved(c.p2), moved(c.p3));
+    let part = local.subsegment(start..end);
+    [part.p1, part.p2, part.p3].iter().all(|p| p.distance(part.p0) < SAME)
+}
+
+/// Whether the parameters `s` and `t` of `c` are one place: they are at most [`END`] apart, and `c`
+/// stays within [`SAME`] of one point between them. On a segment with very long handles, parameters
+/// that close can be points far apart. A curve that isn't finite has no such points.
+fn one_place(c: &CubicBez, s: f64, t: f64) -> bool {
+    (s - t).abs() <= END && (stays_near(c, s, t) || !c.is_finite())
+}
+
+/// 0 or 1 when the parameter `t` of `c` lies before, at or past that end or is [`one_place`] with it,
+/// and otherwise `t`.
+pub(super) fn at_end(c: &CubicBez, t: f64) -> f64 {
+    if t <= 0.0 || one_place(c, 0.0, t) {
+        0.0
+    } else if t >= 1.0 || one_place(c, t, 1.0) {
+        1.0
+    } else {
+        t
+    }
+}
+
+/// `places` of `path` in order, each once.
+fn put_in_order(path: &PathData, places: &mut Vec<Place>) {
+    places.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2)));
+    places.dedup_by(|x, y| (x.0, x.1) == (y.0, y.1) && path.subpaths.get(x.0).is_some_and(|sp| one_place(&sp.segment(x.1), y.2, x.2)));
 }
 
 /// Which ends of a segment are open ends of its path: (start, end).
@@ -159,11 +201,7 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
     found.sort_by(|x, y| x.0.total_cmp(&y.0));
     // The same crossing found by neighbouring pieces counts once. Coincident crossings at
     // distinct visits survive when either curve leaves their neighbourhood between the visits.
-    let nearby = |c: &CubicBez, s: f64, t: f64| {
-        let part = c.subsegment(s.min(t)..s.max(t));
-        [part.p1, part.p2, part.p3].iter().all(|p| p.distance(part.p0) < SAME)
-    };
-    found.dedup_by(|x, y| nearby(a, x.0, y.0) && nearby(b, x.1, y.1));
+    found.dedup_by(|x, y| stays_near(a, x.0, y.0) && stays_near(b, x.1, y.1));
     Some(found)
 }
 
@@ -199,10 +237,17 @@ fn loop_ends_with_cutoff(c: &CubicBez, min_disc: f64) -> Option<(f64, f64)> {
 }
 
 /// Where segment `c` crosses itself, as its two parameters in order. `None` when it doesn't, or only
-/// at a cusp (two parameters at most 1e-6 apart) or an end.
+/// at a cusp (two parameters at most 1e-6 apart) or an end ([`at_end`]).
 fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
+    // A cubic loops at most once, and this one does it from its start to its end.
+    if c.p0 == c.p3 {
+        return None;
+    }
     let (s, t) = loop_ends_with_cutoff(c, 1e-12)?;
-    let inside = |x: f64| END < x && x < 1.0 - END;
+    let inside = |x: f64| {
+        let x = at_end(c, x);
+        0.0 < x && x < 1.0
+    };
     // The two places are one point, and the curve passes it in two directions (a straight curve
     // that doubles back on itself meets itself along its length, not at a crossing).
     let (ds, dt) = (c.deriv().eval(s).to_vec2(), c.deriv().eval(t).to_vec2());
@@ -295,9 +340,8 @@ pub fn crossings(paths: &[&PathData], self_crossings: bool) -> Option<Vec<Vec<Pl
             }
         }
     }
-    for places in &mut out {
-        places.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2)));
-        places.dedup_by(|x, y| (x.0, x.1) == (y.0, y.1) && (x.2 - y.2).abs() < END);
+    for (path, places) in paths.iter().zip(&mut out) {
+        put_in_order(path, places);
     }
     Some(out)
 }
@@ -415,14 +459,15 @@ pub fn crossings_on_within(path: &PathData, others: &[&PathData], work: &mut Wor
             }
         }
     }
-    out.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2)));
-    out.dedup_by(|x, y| (x.0, x.1) == (y.0, y.1) && (x.2 - y.2).abs() < END);
+    put_in_order(path, &mut out);
     Some(out)
 }
 
 /// `sp` with an anchor at each of `places` (segment, t), the shape unchanged → (the subpath, the
 /// indexes of the anchors at those places: the new ones, and existing ones where a place falls on
-/// an anchor). Places off the subpath are left out.
+/// an anchor). A place falls on an anchor, or on another place, when their parameters are at most
+/// 1e-6 apart and the segment stays within 0.001 pt of one point between them. Places off the subpath
+/// are left out.
 pub fn insert_at(sp: &SubPath, places: &[(usize, f64)]) -> (SubPath, BTreeSet<usize>) {
     insert_at_impl(sp, places, None)
 }
@@ -439,15 +484,16 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
     let mut inner: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     let mut at_anchor = vec![];
     for &(seg, t) in places.iter().filter(|(seg, t)| *seg < segs && t.is_finite()) {
-        match t {
-            _ if t <= END => at_anchor.push(seg),
-            _ if t >= 1.0 - END => at_anchor.push((seg + 1) % n),
-            _ => inner.entry(seg).or_default().push(t),
+        match at_end(&sp.segment(seg), t) {
+            t if t <= 0.0 => at_anchor.push(seg),
+            t if t >= 1.0 => at_anchor.push((seg + 1) % n),
+            t => inner.entry(seg).or_default().push(t),
         }
     }
-    for ts in inner.values_mut() {
+    for (&seg, ts) in &mut inner {
+        let c = sp.segment(seg);
         ts.sort_by(f64::total_cmp);
-        ts.dedup_by(|x, y| (*x - *y).abs() < END);
+        ts.dedup_by(|x, y| one_place(&c, *y, *x));
     }
     // Each split segment's pieces, cut from the original curve so their parameters stay true.
     let mut anchors = sp.anchors.clone();

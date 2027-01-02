@@ -5,6 +5,7 @@
 use craft_geom::SubPath;
 use kurbo::{CubicBez, ParamCurve, ParamCurveDeriv, ParamCurveNearest, Point};
 
+use super::crossings::at_end;
 use super::{ACCURACY, TINY, insert_at, neighbours};
 use crate::addons::keep_shape::remove_anchor_keep_shape;
 use crate::fit::is_straight;
@@ -17,8 +18,11 @@ pub const MAX_SLIDE: f64 = 0.98;
 const STOP_SAMPLES: usize = 64;
 /// Bisection steps that pin one of those places down.
 const STOP_STEPS: usize = 40;
-/// A stop this close to the anchor is the anchor itself.
-const MIN_STOP: f64 = 1e-6;
+/// The tangent at an end of a segment is at a snapping angle when the sine of four times its angle from the base
+/// is within this of 0, which is what rounding leaves.
+const END_TURN: f64 = 1e-13;
+/// How far from an end of a segment, as a parameter, a place can be found for the end itself.
+const END_REACH: f64 = 1e-6;
 
 /// The indices of the anchors beside anchor `i`; `None` for an end of an open subpath.
 fn both_neighbours(sp: &SubPath, i: usize) -> Option<(usize, usize)> {
@@ -70,8 +74,11 @@ pub fn slide_t_at(sp: &SubPath, index: usize, p: Point) -> Option<f64> {
 /// multiple of 45° from `base` degrees, in order.
 pub fn slide_stops(sp: &SubPath, index: usize, base: f64) -> Vec<f64> {
     let Some((prev, _)) = both_neighbours(sp, index) else { return vec![] };
-    let before = tangent_stops(&sp.segment(prev), base).into_iter().map(|t| t - 1.0);
-    before.chain(tangent_stops(&sp.segment(index), base)).filter(|t| (MIN_STOP..=MAX_SLIDE).contains(&t.abs())).collect()
+    let (before, after) = (sp.segment(prev), sp.segment(index));
+    // A stop that is one place with the anchor is no slide, as in `insert_at`.
+    let back = tangent_stops(&before, base).into_iter().filter(|&t| at_end(&before, t) < 1.0).map(|t| t - 1.0);
+    let forward = tangent_stops(&after, base).into_iter().filter(|&t| at_end(&after, t) > 0.0);
+    back.chain(forward).filter(|t| t.abs() <= MAX_SLIDE).collect()
 }
 
 /// The parameters of `c` inside 0..1 where its tangent is at a multiple of 45° from `base`
@@ -81,16 +88,23 @@ fn tangent_stops(c: &CubicBez, base: f64) -> Vec<f64> {
         return vec![];
     }
     let d = c.deriv();
-    let base = base.to_radians();
+    let base = (base % 45.0).to_radians();
     // Zero at each multiple, and it doesn't jump where the angle wraps round or the curve reverses.
     let f = |t: f64| {
         let v = d.eval(t).to_vec2();
         (v.hypot() > TINY).then(|| ((v.y.atan2(v.x) - base) * 4.0).sin())
     };
+    // The samples between the ends lie a little off the round fractions, where a stop is often exactly. Two
+    // stops in an interval that starts at one of them have the same sign around them.
+    let sample = |k: usize| match k {
+        0 => 0.0,
+        STOP_SAMPLES => 1.0,
+        _ => (k as f64 + 0.0061803) / STOP_SAMPLES as f64,
+    };
     let mut out = vec![];
     let mut previous = f(0.0);
     for k in 0..STOP_SAMPLES {
-        let (mut a, mut b) = (k as f64 / STOP_SAMPLES as f64, (k + 1) as f64 / STOP_SAMPLES as f64);
+        let (mut a, mut b) = (sample(k), sample(k + 1));
         // The next interval starts at this interval's right sample, even if its tangent is undefined.
         let right = f(b);
         let left = std::mem::replace(&mut previous, right);
@@ -107,5 +121,9 @@ fn tangent_stops(c: &CubicBez, base: f64) -> Vec<f64> {
         }
         out.push(b);
     }
+    // The search can end beside an end of `c` whose own tangent is at a multiple.
+    let at_multiple = |t: f64| f(t).is_some_and(|turn| turn.abs() <= END_TURN);
+    let (start, end) = (at_multiple(0.0), at_multiple(1.0));
+    out.retain(|&t| !(start && t <= END_REACH) && !(end && t >= 1.0 - END_REACH));
     out
 }

@@ -20,7 +20,10 @@ mod faces;
 mod woven;
 
 use faces::{Faces, Known, Rest};
-pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven, try_pathfinder_woven, try_regions_woven};
+pub use woven::{
+    Raised, Weave, WovenSplit, pathfinder_woven, pathfinder_woven_outcome, regions_woven, regions_woven_outcome, try_pathfinder_woven,
+    try_regions_woven,
+};
 
 #[cfg(test)]
 thread_local! {
@@ -131,11 +134,18 @@ fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Result<
 
 /// [`arrangement_of`], or [`TooManyPieces`](crate::TooManyPieces) when the sweep cuts the outlines
 /// into more than `max_edges` pieces, found before anything is built from them.
-fn arrangement_within(outlines: Vec<(BezPath, FillRule)>, precision: f64, max_edges: usize) -> Result<Option<Arrangement>, crate::TooManyPieces> {
-    let Ok(within) = Arrangement::new_within(outlines, max_edges) else { return Ok(None) };
+fn arrangement_within(
+    outlines: Vec<(BezPath, FillRule)>,
+    precision: f64,
+    max_edges: usize,
+) -> Result<Result<Arrangement, PathOpsError>, crate::TooManyPieces> {
+    let within = match Arrangement::new_within(outlines, max_edges) {
+        Ok(within) => within,
+        Err(refused) => return Ok(Err(refused)),
+    };
     let mut arr = within.ok_or(crate::TooManyPieces)?;
     arr.refit_to(precision);
-    Ok(Some(arr))
+    Ok(Ok(arr))
 }
 
 /// The one item of `it`, if it has exactly one.
@@ -745,7 +755,7 @@ pub(crate) fn regions_capped_with_sweep(
     max_edges: usize,
     sweep: Option<&mut FilledSweep>,
 ) -> Option<Found<Region>> {
-    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some((Vec::new(), Ok(()))) };
+    let Ok(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some((Vec::new(), Ok(()))) };
     let regions = regions_found(&a);
     if let Some(sweep) = sweep {
         *sweep = FilledSweep::new(a, shapes);
@@ -757,7 +767,7 @@ pub(crate) fn regions_capped_with_sweep(
 /// failed, or an outline runs through one of them ([`own_edges_inside`]): the areas are then not all
 /// bounded by edges. `sweep`, when given, becomes the sweep they come from.
 pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
-    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    let Ok(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
     let regions = if own_edges_inside(&a) {
         None
     } else {

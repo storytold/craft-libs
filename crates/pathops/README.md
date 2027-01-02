@@ -63,11 +63,15 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region>;
 pub fn try_pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Result<Vec<Shape>, PathOpsError>;
 pub fn try_regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Result<Vec<Region>, PathOpsError>;
+pub fn pathfinder_woven_outcome(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> (Vec<Shape>, Result<(), PathOpsError>);
+pub fn regions_woven_outcome(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> (Vec<Region>, Result<(), PathOpsError>);
 ```
 
 `pathfinder_woven` takes a stack in which shapes pass over and under each other. A `Weave` names a run of the stack, its parts, and the areas in which a part is raised above the others; a later area is above an earlier one. A weave inside a part of another one comes before it in the list, and a later weave of the same shapes is above an earlier one. Divide, Trim, Merge, Crop, Hard Mix and Soft Mix use the shape that is in front in each place. The edge of an area splits a shape only where it changes which shape is in front. Crop crops to the last shape of the stack. The other operations use the order of the stack. `regions_woven` gives the faces with their shapes in that order; unite them with `merge_regions`, since `FaceMerger` does not know the edges that raised areas make.
 
 `pathfinder_woven` and `regions_woven` give no shapes when the edges cross too often for the sweep or a coordinate is not finite. `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` then, so that a caller can tell this from an operation that leaves nothing. Divide is an exception when the sweep refuses an open path: `pathfinder_woven` divides the filled areas without the open paths. `try_pathfinder_woven` gives those pieces too when the open paths cross too often and there are filled pieces, and returns `NonFinite` when a coordinate of an open path is not finite. `try_pathfinder_woven` also fails for Unite when one shape is refused, which `pathfinder_woven` leaves out of the union. When the sweep cannot tell the outlines of some of the faces of Divide, Trim, Merge, Crop, Hard Mix or Soft Mix, both `try_` functions return `Degenerate`, and `pathfinder_woven` and `regions_woven` give the other faces.
+
+When the sweep refuses the shapes together with the raised areas, all of these functions combine the shapes in their plain stacking order. `pathfinder_woven_outcome` and `regions_woven_outcome` give the pieces together with a `PathOpsError` then. For the `try_` functions, leaving out the raised areas is no error, and they fail only when the shapes cannot be combined without the areas either. `pathfinder_woven_outcome` also gives the pieces and the error when Divide leaves open paths out.
 
 ## Live Paint
 
