@@ -137,6 +137,59 @@ mod covered {
 pub use covered::*;
 pub fn measured() {}
 
+// A constructor, a constant and an imported function cover a function too.
+mod built {
+    pub fn tuple(font: &skrifa::FontRef) {}
+    pub fn unit(font: &skrifa::FontRef) {}
+    pub fn constant(font: &skrifa::FontRef) {}
+    pub fn fixed(font: &skrifa::FontRef) {}
+    pub fn dial(font: &skrifa::FontRef) {}
+    pub fn probed(font: &skrifa::FontRef) {}
+}
+mod plain {
+    pub struct dial(pub u32);
+    pub fn probed() {}
+}
+pub use built::*;
+pub use plain::{dial, probed};
+struct tuple(u32);
+struct unit;
+const constant: u32 = 0;
+static fixed: u32 = 0;
+
+// What a module shows to the module around it alone does not get further, and neither does what it only sees itself.
+mod narrow {
+    use skrifa::Charmap;
+
+    pub mod deep {
+        pub(super) use skrifa::Tag;
+        pub(in crate::narrow) use skrifa::Axis;
+        pub use super::*;
+    }
+}
+use narrow::deep::*;
+
+pub fn narrowed(tag: Tag, axis: Axis, map: Charmap) {}
+
+// Code outside a block can not name what the block declares, and a type of the block hides an import of its name.
+const _: () = {
+    pub fn local(font: &skrifa::FontRef) {}
+
+    pub trait Local {
+        fn read(font: &skrifa::FontRef);
+    }
+
+    pub struct GlyphId;
+
+    impl GlyphId {
+        pub fn of(font: &skrifa::FontRef) {}
+    }
+
+    impl Face {
+        pub fn of_a_block(glyph: GlyphId) {}
+    }
+};
+
 // Two globs that lead to each other.
 pub mod left_side {
     pub use super::right_side::*;

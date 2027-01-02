@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use syn::visit::{self, Visit};
-use syn::{GenericParam, Generics, ImplItemFn, Item, ItemImpl, ItemMod, ItemTrait, ItemUse, Signature, TraitItemFn, Type, Visibility};
+use syn::{
+    Block, Fields, GenericParam, Generics, ImplItemFn, Item, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemUse, Signature, Stmt, TraitItemFn, Type,
+    Visibility,
+};
 
 use super::{FONT_TYPE, finding, for_tests};
 use crate::report::Finding;
@@ -55,7 +58,7 @@ pub(super) fn check(tree: &syn::File, path: &Path, crate_root: bool) -> Vec<Find
         return Vec::new();
     }
     let tree = Tree::of(&tree.items, crate_root);
-    let mut functions = Functions { tree: &tree, at: 0, owner: None, generics: Vec::new(), found: Vec::new() };
+    let mut functions = Functions { tree: &tree, at: 0, blocks: Vec::new(), owner: None, generics: Vec::new(), found: Vec::new() };
     for (at, module) in tree.modules.iter().enumerate() {
         functions.at = at;
         module.items.iter().for_each(|item| functions.visit_item(item));
@@ -99,8 +102,23 @@ enum End {
     Module(usize),
     /// A name in the module at this place. The file need not define it.
     Item(usize, String),
+    /// A module in another file.
+    File,
     /// A path that starts at a crate, or at a name that the file does not explain.
     Outside(Vec<String>),
+}
+
+/// Where code can name an item: everywhere for `None`, else in the module at this place in [`Tree::modules`] and in those
+/// inside it. Of two such modules around one item, the inner one has the greater place.
+type Reach = Option<usize>;
+
+/// What a `use` item says about one name.
+#[derive(Clone, PartialEq)]
+struct Import {
+    reach: Reach,
+    path: Vec<String>,
+    /// The spaces in which the path leads to something, which [`Tree::follow_imports`] finds.
+    spaces: Vec<Space>,
 }
 
 /// A module of the file: what it brings in and defines outside test code.
@@ -111,26 +129,22 @@ struct Module<'a> {
     path: Vec<String>,
     /// The module around it; `None` for the file itself.
     parent: Option<usize>,
-    public: bool,
-    /// The paths behind each name that a `use` item brings in: more than one when each is for another system.
-    imports: HashMap<String, Vec<Vec<String>>>,
-    /// The names that `pub use` items give, and the path of each.
-    reexports: Vec<(String, Vec<String>)>,
-    /// The paths of the `use` items that end in `*`, and whether each is `pub`.
-    globs: Vec<(bool, Vec<String>)>,
+    /// What `use` items bring in by name: more than one for a name when each is for another system.
+    imports: HashMap<String, Vec<Import>>,
+    /// The paths of the `use` items that end in `*`.
+    globs: Vec<(Reach, Vec<String>)>,
     /// The modules of this file that [`Self::globs`] lead to.
-    brought: Vec<(bool, usize)>,
+    brought: Vec<(Reach, usize)>,
     /// The modules in this one by name. A module in another file has no place.
-    children: HashMap<String, Vec<usize>>,
-    /// The functions, types and traits.
-    defined: HashSet<Name>,
-    /// The names that are `pub`, those of modules and `use` items too.
-    shown: HashSet<Name>,
+    children: HashMap<String, Vec<(Reach, Option<usize>)>>,
+    /// The functions, constants, constructors, types and traits.
+    defined: HashMap<Name, Vec<Reach>>,
 }
 
 /// A function and a type or a module can have one name.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Space {
+    /// Functions, constants, and the constructors of structs without named fields.
     Value,
     /// Types, traits and modules.
     Type,
@@ -143,28 +157,42 @@ impl Space {
 type Name = (Space, String);
 
 impl Module<'_> {
-    fn import(&mut self, import: &ItemUse) {
+    fn import(&mut self, import: &ItemUse, reach: Reach) {
         let mut names = Vec::new();
         let mut start: Vec<String> = import.leading_colon.iter().map(|_| ABSOLUTE.to_owned()).collect();
         flatten_use(&mut start, &import.tree, &mut names);
-        let public = is_public(&import.vis);
         for (name, path) in names {
-            let Some(name) = name else {
-                self.globs.push((public, path));
-                continue;
-            };
-            if public {
-                self.shown.extend(Space::BOTH.map(|space| (space, name.clone())));
-                self.reexports.push((name.clone(), path.clone()));
+            match name {
+                Some(name) => self.imports.entry(name).or_default().push(Import { reach, path, spaces: Vec::new() }),
+                None => self.globs.push((reach, path)),
             }
-            self.imports.entry(name).or_default().push(path);
         }
     }
 
-    /// Whether the module itself has `name`, which then wins over the one of a glob. An import counts for both spaces.
-    fn binds(&self, name: &Name) -> bool {
+    /// Where each item that the module itself has under `name` can be named.
+    fn reaches(&self, name: &Name) -> impl Iterator<Item = Reach> {
         let (space, text) = name;
-        self.defined.contains(name) || self.imports.contains_key(text) || *space == Space::Type && self.children.contains_key(text)
+        let defined = self.defined.get(name).into_iter().flatten().copied();
+        let children = self.children.get(text).filter(|_| *space == Space::Type).into_iter().flatten().map(|(reach, _)| *reach);
+        let imports = self.imports.get(text).into_iter().flatten().filter(|import| import.spaces.contains(space)).map(|import| import.reach);
+        defined.chain(children).chain(imports)
+    }
+
+    /// Whether the module itself has `name`, which then wins over the one of a glob.
+    fn binds(&self, name: &Name) -> bool {
+        self.reaches(name).next().is_some()
+    }
+
+    /// Whether the module itself has `name` and it is `pub`.
+    fn is_shown(&self, name: &Name) -> bool {
+        self.reaches(name).any(|reach| reach.is_none())
+    }
+
+    /// The names of the module itself that are `pub`, those of modules and `use` items too.
+    fn shown(&self) -> impl Iterator<Item = Name> {
+        let children = self.children.keys().map(|name| (Space::Type, name.clone()));
+        let imports = self.imports.keys().flat_map(|name| Space::BOTH.map(|space| (space, name.clone())));
+        self.defined.keys().cloned().chain(children).chain(imports).filter(|name| self.is_shown(name))
     }
 }
 
@@ -198,10 +226,46 @@ struct Tree<'a> {
 impl<'a> Tree<'a> {
     fn of(items: &'a [Item], crate_root: bool) -> Self {
         let mut tree = Self { crate_root, modules: Vec::new(), open: HashSet::new(), passed: HashSet::new(), named: HashSet::new() };
-        tree.add(items, Module { public: true, ..Module::default() });
-        tree.follow_globs();
+        tree.add(items, Module::default());
+        tree.follow_imports();
         tree.open_modules();
         tree
+    }
+
+    /// The module at `at` and those around it, the innermost first.
+    fn around(&self, at: usize) -> impl Iterator<Item = usize> {
+        std::iter::successors(Some(at), |at| self.modules[*at].parent)
+    }
+
+    /// Where an item of the module at `at` with the visibility `vis` can be named. `pub(crate)` reaches the whole file, and so
+    /// does `pub(in crate::…)` in a file that is not the root of its crate.
+    fn reach(&self, at: usize, vis: &Visibility) -> Reach {
+        let limit = match vis {
+            Visibility::Public(_) => return None,
+            Visibility::Inherited => return Some(at),
+            Visibility::Restricted(limit) => limit,
+        };
+        let names: Vec<String> = limit.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+        if let Some((first, path)) = names.split_first()
+            && first == "crate"
+        {
+            return self.around(at).find(|around| self.crate_root && self.modules[*around].path == path).or(Some(0));
+        }
+        let levels = names.iter().filter(|name| *name == "super").count();
+        self.around(at).nth(levels).or(Some(0))
+    }
+
+    /// Whether code in the module at `at` can name what has `reach`.
+    fn sees(&self, at: usize, reach: Reach) -> bool {
+        reach.is_none_or(|reach| self.around(at).any(|around| around == reach))
+    }
+
+    /// Where the constructor of `item` in the module at `at` can be named, which takes every field too. `None` when the struct
+    /// has named fields and so no constructor.
+    fn constructor(&self, at: usize, item: &ItemStruct) -> Option<Vec<Reach>> {
+        let fields = item.fields.iter().map(|field| self.reach(at, &field.vis));
+        let narrowest = fields.fold(self.reach(at, &item.vis), Reach::max);
+        (!matches!(item.fields, Fields::Named(_))).then(|| vec![narrowest])
     }
 
     /// Adds `module` with `items` and the modules in it.
@@ -212,54 +276,78 @@ impl<'a> Tree<'a> {
         for item in items.iter().filter(|item| !for_tests(item_attrs(item))) {
             let (vis, name) = match item {
                 Item::Use(import) => {
-                    self.modules[at].import(import);
+                    let reach = self.reach(at, &import.vis);
+                    self.modules[at].import(import, reach);
                     continue;
                 }
                 Item::Mod(child) => {
                     let name = child.ident.to_string();
                     let inside = child.content.as_ref().map(|(_, items)| {
                         let path = [path.as_slice(), std::slice::from_ref(&name)].concat();
-                        self.add(items, Module { path, parent: Some(at), public: is_public(&child.vis), ..Module::default() })
+                        self.add(items, Module { path, parent: Some(at), ..Module::default() })
                     });
-                    self.modules[at].children.entry(name.clone()).or_default().extend(inside);
-                    if is_public(&child.vis) {
-                        self.modules[at].shown.insert((Space::Type, name));
-                    }
+                    let reach = self.reach(at, &child.vis);
+                    self.modules[at].children.entry(name).or_default().push((reach, inside));
                     continue;
                 }
                 Item::Fn(item) => (&item.vis, (Space::Value, item.sig.ident.to_string())),
-                Item::Struct(item) => (&item.vis, (Space::Type, item.ident.to_string())),
+                Item::Const(item) => (&item.vis, (Space::Value, item.ident.to_string())),
+                Item::Static(item) => (&item.vis, (Space::Value, item.ident.to_string())),
+                Item::Struct(item) => {
+                    let name = item.ident.to_string();
+                    if let Some(constructor) = self.constructor(at, item) {
+                        self.modules[at].defined.entry((Space::Value, name.clone())).or_default().extend(constructor);
+                    }
+                    (&item.vis, (Space::Type, name))
+                }
                 Item::Enum(item) => (&item.vis, (Space::Type, item.ident.to_string())),
                 Item::Union(item) => (&item.vis, (Space::Type, item.ident.to_string())),
                 Item::Trait(item) => (&item.vis, (Space::Type, item.ident.to_string())),
                 _ => continue,
             };
-            let module = &mut self.modules[at];
-            if is_public(vis) {
-                module.shown.insert(name.clone());
-            }
-            module.defined.insert(name);
+            let reach = self.reach(at, vis);
+            self.modules[at].defined.entry(name).or_default().push(reach);
         }
         at
     }
 
-    /// Fills [`Module::brought`]. A glob can lead through a module that another glob brings in, so each round uses what the
-    /// one before it found.
-    fn follow_globs(&mut self) {
-        for _ in 0..=self.modules.len() {
-            let modules_at = |at: usize, (public, path): &(bool, Vec<String>)| {
+    /// Fills [`Module::brought`] and [`Import::spaces`]. An import can lead through another one or through a module that a glob
+    /// brings in, so each round uses what the one before it found. In the first two, no import and then no glob is known.
+    fn follow_imports(&mut self) {
+        for _ in 0..self.modules.len() + 3 {
+            let modules_at = |at: usize, (reach, path): &(Reach, Vec<String>)| {
                 let ends = self.ends(at, path).into_iter();
-                ends.filter_map(|end| if let End::Module(from) = end { Some((*public, from)) } else { None }).collect::<Vec<_>>()
+                ends.filter_map(|end| if let End::Module(from) = end { Some((*reach, from)) } else { None }).collect::<Vec<_>>()
             };
-            let found = self.modules.iter().enumerate().map(|(at, module)| module.globs.iter().flat_map(|glob| modules_at(at, glob)).collect());
-            let found: Vec<Vec<(bool, usize)>> = found.collect();
-            if self.modules.iter().zip(&found).all(|(module, found)| module.brought == *found) {
+            let found = self.modules.iter().enumerate().map(|(at, module)| {
+                let brought: Vec<(Reach, usize)> = module.globs.iter().flat_map(|glob| modules_at(at, glob)).collect();
+                let mut imports = module.imports.clone();
+                imports.values_mut().flatten().for_each(|import| import.spaces = self.spaces(at, &import.path));
+                (brought, imports)
+            });
+            let found: Vec<_> = found.collect();
+            if self.modules.iter().zip(&found).all(|(module, (brought, imports))| module.brought == *brought && module.imports == *imports) {
                 return;
             }
-            for (module, found) in self.modules.iter_mut().zip(found) {
-                module.brought = found;
+            for (module, (brought, imports)) in self.modules.iter_mut().zip(found) {
+                (module.brought, module.imports) = (brought, imports);
             }
         }
+    }
+
+    /// The spaces in which a `use` item of the module at `at` finds something behind `path`: both where the file does not tell.
+    fn spaces(&self, at: usize, path: &[String]) -> Vec<Space> {
+        let ends = self.ends(at, path);
+        let has = |end: &End, space: Space| match end {
+            End::Module(_) | End::File => space == Space::Type,
+            End::Item(home, name) => {
+                let [value, ty] = Space::BOTH.map(|space| self.modules[*home].defined.get(&(space, name.clone())));
+                let defined = if space == Space::Value { value } else { ty };
+                value.or(ty).is_none() || defined.is_some_and(|reaches| reaches.iter().any(|reach| self.sees(at, *reach)))
+            }
+            End::Outside(_) => true,
+        };
+        Space::BOTH.into_iter().filter(|space| ends.is_empty() || ends.iter().any(|end| has(end, *space))).collect()
     }
 
     /// Fills [`Self::open`], [`Self::passed`] and [`Self::named`], from the file itself through its public modules and
@@ -279,33 +367,37 @@ impl<'a> Tree<'a> {
                 continue;
             };
             let module = &self.modules[at];
-            if !module.shown.contains(&name) {
+            if !module.is_shown(&name) {
                 if !module.binds(&name) {
-                    next.extend(module.brought.iter().filter(|(public, _)| *public).map(|(_, from)| (*from, Some(name.clone()))));
+                    next.extend(module.brought.iter().filter(|(reach, _)| reach.is_none()).map(|(_, from)| (*from, Some(name.clone()))));
                 }
                 continue;
             }
-            if name.0 == Space::Type {
-                let children = module.children.get(&name.1).into_iter().flatten();
-                next.extend(children.filter(|child| self.modules[**child].public).map(|child| (*child, None)));
+            let (space, text) = &name;
+            if *space == Space::Type {
+                let children = module.children.get(text).into_iter().flatten().filter(|(reach, _)| reach.is_none());
+                next.extend(children.filter_map(|(_, child)| Some(((*child)?, None))));
             }
-            for (_, path) in module.reexports.iter().filter(|(bound, _)| *bound == name.1) {
+            let imports = module.imports.get(text).into_iter().flatten();
+            for import in imports.filter(|import| import.reach.is_none() && import.spaces.contains(space)) {
                 let mut walk = Walk::default();
-                self.follow(at, path, &mut walk);
+                self.follow(at, &import.path, &mut walk);
                 passed.extend(walk.passed);
                 for end in walk.ends {
                     match end {
                         End::Module(from) => next.push((from, None)),
-                        End::Item(home, name) => {
-                            let names = Space::BOTH.map(|space| (space, name.clone()));
-                            named.extend(names.into_iter().filter(|name| self.modules[home].shown.contains(name)).map(|name| (home, name)));
-                            passed.insert((home, name));
+                        End::Item(home, text) => {
+                            let found = (*space, text.clone());
+                            if self.modules[home].is_shown(&found) {
+                                named.insert((home, found));
+                            }
+                            passed.insert((home, text));
                         }
-                        End::Outside(_) => {}
+                        End::File | End::Outside(_) => {}
                     }
                 }
             }
-            if module.defined.contains(&name) {
+            if module.defined.contains_key(&name) {
                 named.insert((at, name));
             }
         }
@@ -317,15 +409,15 @@ impl<'a> Tree<'a> {
         let (mut modules, mut names, mut next) = (HashSet::new(), HashSet::new(), vec![at]);
         while let Some(at) = next.pop() {
             if modules.insert(at) {
-                names.extend(self.modules[at].shown.iter().cloned());
-                next.extend(self.modules[at].brought.iter().filter(|(public, _)| *public).map(|(_, from)| *from));
+                names.extend(self.modules[at].shown());
+                next.extend(self.modules[at].brought.iter().filter(|(reach, _)| reach.is_none()).map(|(_, from)| *from));
             }
         }
         (modules, names)
     }
 
     /// What `path` leads to from the module at `at`. There is more than one end when a name has an import for each system,
-    /// and none when the path leaves the file through `super`, `crate` or a module in another file.
+    /// and none when the path leaves the file through `super`, `crate` or the names of a module in another file.
     fn ends(&self, at: usize, path: &[String]) -> Vec<End> {
         let mut walk = Walk::default();
         self.follow(at, path, &mut walk);
@@ -351,51 +443,60 @@ impl<'a> Tree<'a> {
     fn follow_name(&self, at: usize, (first, rest): (&String, &[String]), walk: &mut Walk) {
         let module = &self.modules[at];
         let (key, path) = ((at, first.clone()), [std::slice::from_ref(first), rest].concat());
+        // Only a module or a type has names of its own.
+        let spaces = if rest.is_empty() { &Space::BOTH[..] } else { &[Space::Type] };
         // A function that is defined or imported can have the name of a module, so each of them is followed.
-        let imported = module.imports.get(first).filter(|_| !walk.active.contains(&key));
-        if let Some(paths) = imported
-            && walk.done.insert((at, path.clone()))
-        {
+        let imports = module.imports.get(first).filter(|_| !walk.active.contains(&key)).into_iter().flatten();
+        let imports: Vec<&Import> = imports.filter(|import| import.spaces.iter().any(|space| spaces.contains(space))).collect();
+        if !imports.is_empty() && walk.done.insert((at, path.clone())) {
             walk.passed.insert(key.clone());
             walk.active.insert(key.clone());
-            paths.iter().for_each(|path| self.follow(at, &[path.as_slice(), rest].concat(), walk));
+            imports.iter().for_each(|import| self.follow(at, &[import.path.as_slice(), rest].concat(), walk));
             walk.active.remove(&key);
         }
         let children = module.children.get(first);
-        children.into_iter().flatten().for_each(|child| self.follow(*child, rest, walk));
-        // Only a module or a type has names of its own.
-        let spaces = if rest.is_empty() { &Space::BOTH[..] } else { &[Space::Type] };
+        for (_, child) in children.into_iter().flatten() {
+            match child {
+                Some(child) => self.follow(*child, rest, walk),
+                None if rest.is_empty() => walk.ends.push(End::File),
+                None => {}
+            }
+        }
         let names: Vec<Name> = spaces.iter().map(|space| (*space, first.clone())).collect();
         let brings = |from: &usize| names.iter().any(|name| !module.binds(name) && self.brings(*from, at, name, &mut HashSet::new()));
         let brought: Vec<usize> = module.brought.iter().map(|(_, from)| *from).filter(brings).collect();
-        let led = imported.is_some() || children.is_some() || !brought.is_empty();
+        let led = !imports.is_empty() || children.is_some() || !brought.is_empty();
         let by_glob = [path.as_slice(), &["*".to_owned()]].concat();
         if !brought.is_empty() && walk.done.insert((at, by_glob)) {
             brought.into_iter().for_each(|from| self.follow(from, &path, walk));
         }
-        if rest.is_empty() && (!led || names.iter().any(|name| module.defined.contains(name))) {
+        if rest.is_empty() && (!led || names.iter().any(|name| module.defined.contains_key(name))) {
             walk.ends.push(End::Item(at, first.clone()));
         } else if !led {
             walk.ends.push(End::Outside(path));
         }
     }
 
-    /// Whether a glob of the module `from` brings `name` into the module `into`. A module in `from` also sees what is not
-    /// `pub`. `seen` has the modules that were asked.
-    fn brings(&self, from: usize, into: usize, name: &Name, seen: &mut HashSet<usize>) -> bool {
-        let inside = std::iter::successors(Some(into), |at| self.modules[*at].parent).any(|at| at == from);
+    /// Whether a glob of the module `from` brings `name` into the module `into`, which has to see the name and each glob on the
+    /// way to it. `seen` has the pairs of modules that were asked.
+    fn brings(&self, from: usize, into: usize, name: &Name, seen: &mut HashSet<(usize, usize)>) -> bool {
         let module = &self.modules[from];
         if module.binds(name) {
-            return inside || module.shown.contains(name);
+            return module.reaches(name).any(|reach| self.sees(into, reach));
         }
-        seen.insert(from) && module.brought.iter().any(|(public, next)| (*public || inside) && self.brings(*next, from, name, seen))
+        if !seen.insert((from, into)) {
+            return false;
+        }
+        // What both modules see is what the innermost module around the two sees.
+        let both = self.around(from).find(|around| self.sees(into, Some(*around))).unwrap_or(0);
+        module.brought.iter().any(|(reach, next)| self.sees(into, *reach) && self.brings(*next, both, name, seen))
     }
 
     /// Whether code outside the file can name the public item `name` of the module at `at`. An item that the module does not
     /// define itself, such as a type of another file, is as public as the module.
     fn shows(&self, at: usize, space: Space, name: &str) -> bool {
         let name = (space, name.to_owned());
-        let elsewhere = !self.modules[at].defined.contains(&name) && (self.open.contains(&at) || self.passed.contains(&(at, name.1.clone())));
+        let elsewhere = !self.modules[at].defined.contains_key(&name) && (self.open.contains(&at) || self.passed.contains(&(at, name.1.clone())));
         elsewhere || self.named.contains(&(at, name))
     }
 
@@ -439,11 +540,29 @@ fn is_public(vis: &Visibility) -> bool {
     matches!(vis, Visibility::Public(_))
 }
 
+/// The name of the type, the trait or the module that `statement` declares.
+fn declared_type(statement: &Stmt) -> Option<String> {
+    let Stmt::Item(item) = statement else { return None };
+    let name = match item {
+        Item::Struct(item) => &item.ident,
+        Item::Enum(item) => &item.ident,
+        Item::Union(item) => &item.ident,
+        Item::Trait(item) => &item.ident,
+        Item::Type(item) => &item.ident,
+        Item::Mod(item) => &item.ident,
+        _ => return None,
+    };
+    (!for_tests(item_attrs(item))).then(|| name.to_string())
+}
+
 /// Looks for the public functions of a module.
 struct Functions<'a> {
     tree: &'a Tree<'a>,
     /// The place of the module in [`Tree::modules`].
     at: usize,
+    /// The types, traits and modules that each block around the code declares. Each hides one of its name in the module, and
+    /// code outside the block can not name it.
+    blocks: Vec<Vec<String>>,
     /// The modules and the name of the type or the trait whose functions are read.
     owner: Option<Vec<String>>,
     /// The generic parameters of the `impl` or the trait whose functions are read.
@@ -455,6 +574,9 @@ impl Functions<'_> {
     /// Reads the functions of the type or the trait at `owner`, unless code outside the file can not name it. A type without a
     /// path has no owner.
     fn in_type(&mut self, owner: Option<&[String]>, generics: &Generics, walk: impl FnOnce(&mut Self)) {
+        if owner.and_then(<[String]>::first).is_some_and(|first| self.blocks.iter().flatten().any(|name| name == first)) {
+            return;
+        }
         let shown = owner.map(|path| self.tree.shown_type(self.at, path));
         if !matches!(shown, Some(None)) {
             self.owner = shown.flatten();
@@ -466,8 +588,8 @@ impl Functions<'_> {
     }
 
     fn signature(&mut self, sig: &Signature) {
-        let generics = self.generics.iter().cloned().chain(generic_names(&sig.generics)).collect();
-        let mut types = Types { tree: self.tree, at: self.at, generics, font: None };
+        let hiding = self.blocks.iter().flatten().chain(&self.generics).cloned().chain(generic_names(&sig.generics)).collect();
+        let mut types = Types { tree: self.tree, at: self.at, hiding, font: None };
         types.visit_signature(sig);
         if let Some(font) = types.font {
             let around = self.owner.as_ref().unwrap_or(&self.tree.modules[self.at].path);
@@ -487,8 +609,14 @@ impl<'ast> Visit<'ast> for Functions<'_> {
     // Each module of the tree is read on its own.
     fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
 
+    fn visit_block(&mut self, block: &'ast Block) {
+        self.blocks.push(block.stmts.iter().filter_map(declared_type).collect());
+        visit::visit_block(self, block);
+        self.blocks.pop();
+    }
+
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-        if is_public(&function.vis) && self.tree.shows(self.at, Space::Value, &function.sig.ident.to_string()) {
+        if self.blocks.is_empty() && is_public(&function.vis) && self.tree.shows(self.at, Space::Value, &function.sig.ident.to_string()) {
             self.signature(&function.sig);
         }
     }
@@ -524,8 +652,8 @@ struct Types<'a> {
     tree: &'a Tree<'a>,
     /// The place of the module around the signature in [`Tree::modules`].
     at: usize,
-    /// The generic parameters that the signature sees. Each hides an import of its name.
-    generics: Vec<String>,
+    /// The generic parameters that the signature sees and the types of the blocks around it. Each hides an import of its name.
+    hiding: Vec<String>,
     font: Option<&'static str>,
 }
 
@@ -533,7 +661,7 @@ impl<'ast> Visit<'ast> for Types<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let start = path.leading_colon.iter().map(|_| ABSOLUTE.to_owned());
         let names: Vec<String> = start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect();
-        if !self.generics.contains(&names[0]) {
+        if !self.hiding.contains(&names[0]) {
             self.font = self.font.or_else(|| self.tree.font_crate(self.at, &names));
         }
         visit::visit_path(self, path);

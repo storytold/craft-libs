@@ -153,6 +153,56 @@ mod inside {
 fn measure() {}
 pub use inside::*;
 
+// A function that is imported by name covers no module that a glob brings in, and a module no function.
+mod served {
+    pub mod lookup {
+        pub fn found(font: &skrifa::FontRef) {} // reported
+    }
+
+    pub fn scanned(font: &skrifa::FontRef) {} // reported
+}
+mod named {
+    pub fn lookup() {}
+
+    pub mod scanned {}
+}
+pub use named::{lookup, scanned};
+pub use served::*;
+
+// A struct with named fields has no constructor, and one with a private field shows it to its module alone.
+mod gauges {
+    pub fn record(font: &skrifa::FontRef) {} // reported
+
+    pub fn gauge(font: &skrifa::FontRef) {} // reported
+}
+mod parts {
+    pub struct gauge(u32);
+}
+struct record {}
+pub use gauges::*;
+pub use parts::gauge;
+
+// A glob brings in every import that this module sees.
+mod types {
+    pub use skrifa::Axis;
+    pub(crate) use skrifa::Charmap;
+    pub(super) use skrifa::Tag;
+}
+pub(crate) use types::*;
+
+pub fn on_axis(axis: Axis) {} // reported
+
+pub fn mapped(map: Charmap) {} // reported
+
+pub fn tagged(tag: Tag) {} // reported
+
+// The methods of a public type are public in a block too.
+const _: () = {
+    impl Face<'_> {
+        pub fn in_a_block(font: &FontRef) {} // reported
+    }
+};
+
 // Both imports lead through the other name of the module, and one of them to a font crate.
 mod origin {
     pub use skrifa::FontRef as Font;

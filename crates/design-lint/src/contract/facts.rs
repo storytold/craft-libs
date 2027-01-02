@@ -8,13 +8,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
-use syn::{Item, ItemImpl, ItemMod, ItemUse, Macro};
+use syn::{Block, Item, ItemImpl, ItemMod, Macro};
 
 use crate::resolve::{Index, Module};
+use crate::rules::is_test_attr;
 use crate::test_lint::{evaluated_macro_args, type_path};
+use crate::time_bounds::item_attrs;
 
 use super::bindings::matched;
-use super::types::{Definition, Home, TypeFacts, Types, add_impl, definition, imported, registered_idents, segments, self_name, variants_holding};
+use super::types::{
+    Definition, Home, Imports, TypeFacts, Types, add_impl, definition, imported, items_of, registered_idents, segments, self_name, through_imports,
+    variants_holding,
+};
 
 type Key = (String, Vec<String>, String);
 
@@ -32,22 +37,24 @@ fn key_of(index: &Index, krate: &str, module: &Module, name: &str) -> Option<Key
 #[derive(Default)]
 struct Written {
     paths: HashSet<Vec<String>>,
-    /// What the `use` items in its functions bring in.
-    imports: Vec<(String, Vec<String>)>,
+    /// What the `use` items of each block around the code being read bring in, the innermost last.
+    blocks: Vec<Imports>,
 }
 
 impl Written {
     fn of(index: &Index, module: &Module) -> HashSet<Vec<String>> {
         let mut written = Self::default();
         // The index has the names that the module itself imports.
-        index.items(module).into_iter().filter(|item| !matches!(item, Item::Use(_))).for_each(|item| written.visit_item(item));
-        let Self { mut paths, imports } = written;
-        for (name, import) in imports {
-            let through: Vec<_> = paths.iter().filter(|path| path[0] == name).map(|path| [import.as_slice(), &path[1..]].concat()).collect();
-            paths.extend(through);
-        }
+        index.items(module).into_iter().for_each(|item| written.visit_item(item));
+        let Self { mut paths, .. } = written;
         paths.extend(module.names.keys().map(|name| vec![name.clone()]));
         paths
+    }
+
+    /// Adds `path` as it is written and as the imports of the blocks around it spell it out.
+    fn add(&mut self, path: Vec<String>) {
+        let spelled_out = self.blocks.iter().rev().fold(path.clone(), |path, imports| through_imports(imports, path, &|_| false));
+        self.paths.extend([path, spelled_out]);
     }
 }
 
@@ -56,12 +63,18 @@ impl<'ast> Visit<'ast> for Written {
     fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
 
     fn visit_item_impl(&mut self, block: &'ast ItemImpl) {
-        self.paths.extend(type_path(&block.self_ty));
+        if let Some(path) = type_path(&block.self_ty) {
+            self.add(path);
+        }
         visit::visit_item_impl(self, block);
     }
 
-    fn visit_item_use(&mut self, import: &'ast ItemUse) {
-        self.imports.extend(imported(import));
+    fn visit_block(&mut self, block: &'ast Block) {
+        let imports = items_of(block).filter(|item| !item_attrs(item).iter().any(is_test_attr));
+        let imports = imports.filter_map(|item| if let Item::Use(import) = item { Some(imported(import)) } else { None });
+        self.blocks.push(imports.flatten().collect());
+        visit::visit_block(self, block);
+        self.blocks.pop();
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
@@ -69,7 +82,7 @@ impl<'ast> Visit<'ast> for Written {
         of.pop();
         // The name of a module starts with a small letter.
         if of.last().is_some_and(|name| name != "Self" && name.starts_with(char::is_uppercase)) {
-            self.paths.insert(of);
+            self.add(of);
         }
         visit::visit_path(self, path);
     }

@@ -327,10 +327,13 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     // The path starts at a crate, and a `use` item in the function names the module.
     let absolute = "use crate::row::Row;\nfn offered(row: &Row) -> bool {\n    match row {\n        ::fx::row::Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
     let inside = "fn offered(row: &crate::row::Row) -> bool {\n    use crate::row as local;\n    match row {\n        local::Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
+    // The first import of the function leads through the second one.
+    let chained = "fn offered(row: &crate::row::Row) -> bool {\n    use base as local; use crate::row as base;\n    match row {\n        local::Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
     for (file, src) in [
         ("absolute.rs", absolute),
         ("inside.rs", inside),
-        ("lib.rs", "mod absolute;\nmod inside;\nmod bar;\nmod beside;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
+        ("chained.rs", chained),
+        ("lib.rs", "mod absolute;\nmod chained;\nmod inside;\nmod bar;\nmod beside;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
         // One variant names the enum by its path, and `Value::Model` holds another enum of the same name.
         (
             "row.rs",
@@ -350,7 +353,7 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     };
     let (alone, in_crate) = (found(&StaticScope::new()), found(&StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap()));
     assert_eq!(alone, [], "the file alone does not tell what the enum holds");
-    let files = ["src/absolute.rs", "src/bar.rs", "src/beside.rs", "src/inside.rs", "src/nested.rs", "src/renamed.rs"];
+    let files = ["src/absolute.rs", "src/bar.rs", "src/beside.rs", "src/chained.rs", "src/inside.rs", "src/nested.rs", "src/renamed.rs"];
     assert_eq!(in_crate, files.map(|file| (file.to_owned(), 5, "contract/recursive-match")));
 }
 
@@ -637,6 +640,36 @@ fn by_an_import_in_a_block(row: &rows::Row) -> usize {
     }
 }
 
+fn by_an_import_of_an_import(row: &rows::Row) -> usize {
+    use self::rows as first;
+    use first as second;
+    use second::Row as Last;
+    match row {
+        Last::Group(rows) => rows.iter().map(by_an_import_of_an_import).sum(),
+        _ => 1, // reported
+    }
+}
+
+fn by_an_import_of_the_block_around(row: &rows::Row) -> usize {
+    use self::rows as around;
+    {
+        use around as within;
+        match row {
+            within::Row::Group(rows) => rows.iter().map(by_an_import_of_the_block_around).sum(),
+            _ => 1, // reported
+        }
+    }
+}
+
+fn by_imports_that_lead_to_each_other(row: &rows::Row) -> usize {
+    use left::right;
+    use right::left;
+    match row {
+        left::Row::Group(rows) => rows.iter().map(by_imports_that_lead_to_each_other).sum(),
+        _ => 1,
+    }
+}
+
 fn beside_a_block(row: &rows::Row, cell: &cells::Row) -> usize {
     use self::rows::Row;
     let keyed = {
@@ -735,6 +768,32 @@ fn a_recursive_match_is_found_by_every_form_of_a_wildcard_arm() {
     }
 }
 
+/// A call that gets nothing but new values goes into no row that the variant holds.
+#[test]
+fn a_call_on_new_values_alone_is_no_recursion_into_a_row() {
+    for (call, reported) in [
+        ("count(&Row::Leaf, 1)", 0),
+        ("count(&Row::Keyed(Box::new(Row::Leaf)), -1)", 0),
+        ("count(&Row::Group(vec![Row::Leaf]), LIMIT)", 0),
+        ("count(&Row::Named { row: Box::new(Row::Leaf) }, 1)", 0),
+        ("count(&Row::Keyed(Box::new(children[0].clone())), 1)", 1),
+        ("count(&Row::Named { row: children[0].clone() }, 1)", 1),
+        ("count(&Row::Group(vec![children[0].clone()]), 1)", 1),
+        ("count(&children[0], 1)", 1),
+        ("count(&Row::Leaf, depth)", 1),
+        ("count(&first(), 1)", 1),
+        ("count()", 1),
+        ("each(count, Row::Leaf)", 1),
+        ("count(&Row::Leaf, each(count))", 1),
+    ] {
+        let src = format!(
+            "enum Row {{ Leaf, Group(Vec<Row>), Keyed(Box<Row>), Named {{ row: Box<Row> }} }}\n\
+             fn count(row: &Row, depth: i32) -> usize {{ match row {{ Row::Group(children) => {call}, _ => 0 }} }}\n"
+        );
+        assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{call}");
+    }
+}
+
 /// A local with the name of the function is not the function.
 #[test]
 fn a_local_of_the_functions_name_is_no_recursive_call() {
@@ -799,6 +858,11 @@ fn a_recursive_match_follows_each_part_of_a_field_on_its_own() {
         ("Self::Failed(Ok(code)) => code.count_ones()", 0),
         ("Self::Pair((code, _)) => code.count_ones()", 0),
         ("Self::Pair((.., row)) => row.count_ones()", 1),
+        ("Self::Pair(pair) => pair.1.count_ones()", 1),
+        ("Self::Pair(pair) => pair.0.count_ones()", 0),
+        ("Self::Pair(pair) => pair.2.count_ones()", 0),
+        ("Self::Named(rows) => rows.iter().map(|entry| entry.1.count_ones()).sum()", 1),
+        ("Self::Named(rows) => rows.iter().map(|entry| entry.0.count_ones()).sum()", 0),
         ("Self::Named(rows) => rows.iter().map(|(code, _)| code.count_ones()).sum()", 0),
         ("Self::Named(rows) => rows.iter().map(|(_, row)| row.count_ones()).sum()", 1),
         ("Self::Named(rows) => rows[&1].count_ones()", 1),

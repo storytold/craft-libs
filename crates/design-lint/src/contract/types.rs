@@ -3,7 +3,7 @@
 //! A type is a component when the file derives or attributes it as one, or implements `Component` for it.
 //! Types defined in another file are not known; rules that need a type's definition skip them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use syn::visit::{self, Visit};
 use syn::{Attribute, Item, ItemImpl, ItemMod, Visibility};
@@ -123,6 +123,27 @@ pub(crate) fn imported(import: &syn::ItemUse) -> impl Iterator<Item = (String, V
     let mut start: Vec<String> = import.leading_colon.iter().map(|_| "::".to_owned()).collect();
     flatten_use(&mut start, &import.tree, &mut names);
     names.into_iter().filter_map(|(name, path)| Some((name?, path)))
+}
+
+/// The names that `use` items bring in, with the path of each.
+pub(crate) type Imports = HashMap<String, Vec<String>>;
+
+/// `path` with the imports of one module or block followed from its first name, until `stays` accepts the path or no import
+/// has the name. Each import is followed once, so imports that lead to each other end.
+pub(crate) fn through_imports(imports: &Imports, mut path: Vec<String>, stays: &dyn Fn(&[String]) -> bool) -> Vec<String> {
+    let mut followed = HashSet::new();
+    while !stays(&path)
+        && let Some((name, import)) = path.first().and_then(|first| imports.get_key_value(first))
+        && followed.insert(name)
+    {
+        path = [import.as_slice(), &path[1..]].concat();
+    }
+    path
+}
+
+/// The items declared in `block`.
+pub(crate) fn items_of(block: &syn::Block) -> impl Iterator<Item = &Item> {
+    block.stmts.iter().filter_map(|statement| if let syn::Stmt::Item(item) = statement { Some(item) } else { None })
 }
 
 /// The facts of the type names a file mentions.

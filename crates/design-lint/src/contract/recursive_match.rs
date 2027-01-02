@@ -18,7 +18,8 @@
 //! A local that has the name of the function hides the function.
 //!
 //! A method calls itself when it is called on `self`, or, in an `impl` of the enum, on a value that the variant holds. A
-//! method of the same name on anything else is another one.
+//! method of the same name on anything else is another one. A call whose arguments are all new values, such as
+//! `count(&Row::Leaf)`, reads nothing that the variant holds.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -31,13 +32,13 @@ use syn::{Arm, Attribute, Block, Expr, ExprClosure, ExprMatch, FnArg, Ident, Imp
 
 use crate::report::Finding;
 use crate::rules::is_test_attr;
-use crate::test_lint::{bound_names, type_path};
+use crate::test_lint::{bound_names, evaluated_macro_args, type_path};
 use crate::time_bounds::{impl_item_attrs, item_attrs, trait_item_attrs};
 
 use super::Cx;
 use super::bindings::{Scopes, Source, matched, visit_evaluated, visit_match, visit_scopes};
 use super::double_press::bare;
-use super::types::{Definition, Held, Holding, Home, definition, imported, segments};
+use super::types::{Definition, Held, Holding, Home, Imports, definition, imported, items_of, segments, through_imports};
 
 /// A recursive function takes a variant that holds the enum by its wildcard arm.
 pub const ID: &str = "contract/recursive-match";
@@ -62,9 +63,6 @@ type ModulePath = Option<Vec<String>>;
 
 /// An enum of the file and its module.
 type Defined = (ModulePath, Definition);
-
-/// The names that `use` items bring in, with the path of each.
-type Imports = HashMap<String, Vec<String>>;
 
 /// The number of `use` items of the file that lead from a path to its enum. Items that lead to each other end there.
 const MAX_IMPORTS: usize = 16;
@@ -290,23 +288,23 @@ impl Place<'_, '_> {
         self.scopes.pop();
     }
 
-    /// `path` with the path of the `use` item in front that brings in its first name. Blocks are searched up to the module
-    /// around them. A path that the crate's facts have stays as it is, and an enum hides an import further out.
+    /// `path` with the `use` items followed that bring in its first name. Blocks are searched up to the module around them. A
+    /// path that the crate's facts have stays as it is, and an enum hides an import further out. [`Functions::in_file`] follows
+    /// a path of several names through the imports of the module.
     fn spelled_out(&self, path: &[String]) -> Vec<String> {
+        let mut path = path.to_vec();
         for scope in self.scopes.iter().rev() {
             let Scope { module, enums, imports } = &**scope;
-            let known = module.as_ref().is_some_and(|module| self.functions.cx.types.definition(module, &path.join("::")).is_some());
-            if known || matches!(path, [only] if enums.contains_key(only)) {
-                break;
-            }
-            if let Some((import, rest)) = path.split_first().and_then(|(first, rest)| Some((imports.get(first)?, rest))) {
-                return [import.as_slice(), rest].concat();
-            }
-            if module.is_some() {
+            let stays = |path: &[String]| match path {
+                [only] => enums.contains_key(only) || self.functions.known(module, only).is_some(),
+                _ => module.is_some(),
+            };
+            path = through_imports(imports, path, &stays);
+            if module.is_some() || stays(&path) {
                 break;
             }
         }
-        path.to_vec()
+        path
     }
 
     /// The type that `path` names from the code being read. Of a path in test code, only the last name is looked up.
@@ -399,11 +397,6 @@ impl<'ast> Visit<'ast> for Functions<'_, '_> {
         }
         visit::visit_trait_item_fn(self, method);
     }
-}
-
-/// The items declared in `block`.
-fn items_of(block: &Block) -> impl Iterator<Item = &Item> {
-    block.stmts.iter().filter_map(|statement| if let syn::Stmt::Item(item) = statement { Some(item) } else { None })
 }
 
 /// A `match` of a function.
@@ -699,6 +692,10 @@ impl<'a> Calls<'a, '_> {
         match bare(expr) {
             Expr::Path(local) => self.local(local.path.get_ident()?)?.1.clone(),
             Expr::Index(at) => at_index(&self.held(&at.expr)?, &at.index),
+            Expr::Field(field) => match (self.held(&field.base)?, &field.member) {
+                (Held::Tuple(fields), Member::Unnamed(at)) => fields.get(usize::try_from(at.index).ok()?)?.clone(),
+                _ => None,
+            },
             Expr::Try(inner) => self.held(&inner.expr)?.item(),
             Expr::MethodCall(call) => {
                 let held = self.held(&call.receiver)?;
@@ -716,6 +713,37 @@ impl<'a> Calls<'a, '_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether `expr` makes a value from literals, constants and constructors alone, so that nothing of the matched value is in
+    /// it. What another function gives is not known.
+    fn is_new(&self, expr: &Expr) -> bool {
+        match bare(expr) {
+            Expr::Lit(_) => true,
+            Expr::Path(path) => self.is_constant(&path.path),
+            Expr::Call(call) => self.is_constructor(&call.func) && call.args.iter().all(|arg| self.is_new(arg)),
+            Expr::Struct(made) => made.fields.iter().map(|field| &field.expr).chain(made.rest.as_deref()).all(|expr| self.is_new(expr)),
+            Expr::Tuple(parts) => parts.elems.iter().all(|part| self.is_new(part)),
+            Expr::Array(list) => list.elems.iter().all(|item| self.is_new(item)),
+            Expr::Repeat(list) => self.is_new(&list.expr),
+            Expr::Unary(inner) => self.is_new(&inner.expr),
+            Expr::Macro(mac) => mac.mac.path.is_ident("vec") && evaluated_macro_args(&mac.mac).iter().all(|arg| self.is_new(arg)),
+            _ => false,
+        }
+    }
+
+    /// Whether `path` names a constant, a variant or a struct. Their names start with a capital letter.
+    fn is_constant(&self, path: &syn::Path) -> bool {
+        path.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase))
+            && path.get_ident().is_none_or(|name| self.local(name).is_none())
+    }
+
+    /// Whether `function` is a tuple variant or struct, or the `new` of a pointer to one value.
+    fn is_constructor(&self, function: &Expr) -> bool {
+        let Expr::Path(function) = bare(function) else { return false };
+        let names = segments(&function.path);
+        self.is_constant(&function.path)
+            || matches!(names.as_slice(), [.., pointer, new] if new == "new" && matches!(pointer.as_str(), "Box" | "Rc" | "Arc"))
     }
 }
 
@@ -763,6 +791,15 @@ impl<'ast> Visit<'ast> for Calls<'_, '_> {
             _ => false,
         };
         visit::visit_expr_path(self, e);
+    }
+
+    // A call that gets new values alone reads nothing that the variant holds. The function still counts as an argument.
+    fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
+        let on_new = !e.args.is_empty() && e.args.iter().all(|arg| self.is_new(arg));
+        if !(on_new && matches!(bare(&e.func), Expr::Path(_))) {
+            self.visit_expr(&e.func);
+        }
+        e.args.iter().for_each(|arg| self.visit_expr(arg));
     }
 
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
