@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: a baseline that may only fall, and a check that names the caller's command
+
+- `Baseline::lowered(&report, Hold)` returns the baseline to record in place of the recorded one, or a `NotLowered`
+  with the `parse` findings and the rises. It refuses a count above the recorded one and a tree in which a file does
+  not parse. `Hold::FileAndRule` holds each file and rule, as the check does; `Hold::RuleTotal` holds the total of each
+  rule, so findings that move to another file are still recorded. `Baseline::load_or_empty` reads a baseline and gives
+  an empty one when the file does not exist, so only a tree without findings starts a baseline this way.
+- `BaselineCheck::render_with_command` names the caller's own command in the "count fell" hint, as
+  `Baseline::to_toml_with_header` does for the file's first lines. `render` and `to_toml` print what they did.
+- The binary has `check --lower-baseline <path>`, which makes the same call. `--write-baseline` still records the
+  counts as they are.
+- An app's xtask can replace its own guard and its text replacement of `check --write-baseline` with these (#13523).
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

@@ -6,7 +6,7 @@ Design-system lint for Craft apps. Two halves:
 - **syntax**: `check` parses the configured directories with `syn` (each file once) and reports literal sizes, named colour constants, style mutation and crate-wide clippy allows.
 
 ```
-craft-design-lint check [--config design-lint.toml] [--summary] [--deny-unused] [--baseline FILE | --write-baseline FILE]
+craft-design-lint check [--config design-lint.toml] [--summary] [--deny-unused] [--baseline FILE | --write-baseline FILE | --lower-baseline FILE]
 craft-design-lint clippy [--write] [--clippy-toml PATH]
 craft-design-lint check-clippy [--clippy-toml PATH]
 ```
@@ -109,6 +109,19 @@ craft-design-lint check --baseline design-lint-baseline.toml
 ```
 
 The baseline stores error-finding counts per file and rule. The check fails when a count rises (a new file or rule counts from zero) and prints the findings of the rising files and rules. A file that does not parse always fails, and no baseline is written while one exists.
+
+`--write-baseline` records the counts as they are, which is how a code base starts. After that a count may fall and never rise:
+
+```
+craft-design-lint check --lower-baseline design-lint-baseline.toml
+```
+
+records the counts again only when every file parses and no file and rule has more findings than the file records; otherwise it prints the rises, leaves the file as it is and exits with 1. A file that does not exist records nothing, so only a tree without findings starts one this way.
+
+An app that runs the check from its own command calls the library:
+
+- `Baseline::load_or_empty(path)?.lowered(&report, Hold::FileAndRule)` returns the baseline to write, or a `NotLowered` with the `parse` findings and the rises, which prints them. `Hold::RuleTotal` compares the total of each rule over every file, so findings that move to another file are still recorded.
+- `Baseline::to_toml_with_header` writes the file with the app's own first lines, and `BaselineCheck::render_with_command("cargo xtask widgets --write")` names the app's command where `render` names `check --write-baseline`.
 
 ## Time bounds in tests
 

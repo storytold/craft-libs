@@ -1,7 +1,7 @@
 //! A baseline of finding counts per file and rule, so an existing code base can gate new findings only.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -46,6 +46,68 @@ pub struct BaselineCheck {
     /// Total findings in the baseline.
     pub baseline: usize,
 }
+
+/// What a baseline recorded again by [`Baseline::lowered`] may not exceed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Hold {
+    /// The count of each file and rule, as [`Baseline::check`] holds it.
+    #[default]
+    FileAndRule,
+    /// The total of each rule over every file, so findings that move to another file are still recorded.
+    RuleTotal,
+}
+
+/// A count of the current report that is above the recorded one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Rise {
+    /// The file; `None` for the total of a rule over every file ([`Hold::RuleTotal`]).
+    pub path: Option<PathBuf>,
+    /// The rule id.
+    pub rule: String,
+    /// The recorded count; 0 for a file or rule the baseline does not list.
+    pub baseline: usize,
+    /// The count in the current report.
+    pub now: usize,
+}
+
+impl fmt::Display for Rise {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = &self.path {
+            write!(f, "{}: ", path.display())?;
+        }
+        write!(f, "[{}] {} findings, baseline {}", self.rule, self.now, self.baseline)
+    }
+}
+
+/// Why [`Baseline::lowered`] records nothing: a file does not parse, or a count rose.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct NotLowered {
+    /// The `parse` findings: the counts of a file that does not parse would be lost.
+    pub unparsed: Vec<Finding>,
+    /// Every count above the recorded one.
+    pub rises: Vec<Rise>,
+}
+
+impl fmt::Display for NotLowered {
+    /// The `parse` findings, the rises, and a closing line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for finding in &self.unparsed {
+            writeln!(f, "{finding}")?;
+        }
+        for rise in &self.rises {
+            writeln!(f, "{rise}")?;
+        }
+        write!(f, "design-lint: baseline not lowered: {} rising, {} not parsed", self.rises.len(), self.unparsed.len())
+    }
+}
+
+impl std::error::Error for NotLowered {}
+
+/// The command [`BaselineCheck::render`] names for lowering the baseline.
+const LOWER_COMMAND: &str = "check --write-baseline";
 
 const HEADER: &str = "# craft-design-lint baseline: finding counts per file and rule.\n# `check --baseline` fails when a count rises; regenerate with `check --write-baseline`.\n\n";
 
@@ -115,6 +177,51 @@ impl Baseline {
         Ok(Self { counts })
     }
 
+    /// [`Baseline::load`], or an empty baseline when there is no file at `path`: nothing is recorded yet, so every
+    /// finding counts as a rise.
+    pub fn load_or_empty(path: &Path) -> Result<Self, Error> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(path, &text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(source) => Err(Error::Io { path: path.to_owned(), source }),
+        }
+    }
+
+    /// The finding counts of each rule over every file.
+    fn rule_totals(&self) -> BTreeMap<&str, usize> {
+        let mut totals = BTreeMap::new();
+        for (_, rule, n) in self.counts() {
+            *totals.entry(rule).or_default() += n;
+        }
+        totals
+    }
+
+    /// The baseline to record in place of this one: the counts of `report`, when every file parses and no count that
+    /// `hold` names is above the one recorded here. Otherwise the `parse` findings and the rises, and the recorded
+    /// baseline stays as it is. With this baseline empty, only a report without findings is recorded.
+    pub fn lowered(&self, report: &Report, hold: Hold) -> Result<Self, NotLowered> {
+        let now = Self::from_report(report);
+        let unparsed: Vec<Finding> = report.findings.iter().filter(|f| f.severity == Severity::Error && f.rule == PARSE).cloned().collect();
+        let rises: Vec<Rise> = match hold {
+            Hold::FileAndRule => now
+                .counts()
+                .map(|(path, rule, n)| (Some(PathBuf::from(path)), rule, self.count(path, rule), n))
+                .filter(|(_, _, before, n)| n > before)
+                .map(|(path, rule, baseline, now)| Rise { path, rule: rule.to_owned(), baseline, now })
+                .collect(),
+            Hold::RuleTotal => {
+                let before = self.rule_totals();
+                now.rule_totals()
+                    .into_iter()
+                    .map(|(rule, n)| (rule, before.get(rule).copied().unwrap_or(0), n))
+                    .filter(|(_, before, n)| n > before)
+                    .map(|(rule, baseline, now)| Rise { path: None, rule: rule.to_owned(), baseline, now })
+                    .collect()
+            }
+        };
+        if unparsed.is_empty() && rises.is_empty() { Ok(now) } else { Err(NotLowered { unparsed, rises }) }
+    }
+
     /// Compares `report` with the baseline: a file and rule fails when it has more findings than listed.
     pub fn check(&self, report: &Report) -> BaselineCheck {
         let now = Self::from_report(report);
@@ -144,8 +251,15 @@ impl BaselineCheck {
         u8::from(!self.increases.is_empty() || !self.unbaselined.is_empty())
     }
 
-    /// The findings of rising counts, the rises, and a closing line.
+    /// The findings of rising counts, the rises, and a closing line. When a count fell, the line names the binary's
+    /// `check --write-baseline`; [`BaselineCheck::render_with_command`] names another command.
     pub fn render(&self) -> String {
+        self.render_with_command(LOWER_COMMAND)
+    }
+
+    /// [`BaselineCheck::render`] with `lower`, the command that lowers the baseline where the caller runs the check
+    /// (such as `cargo xtask widgets --write`), in the closing line.
+    pub fn render_with_command(&self, lower: &str) -> String {
         let mut out = String::new();
         for f in self.unbaselined.iter().chain(&self.new_findings) {
             let _ = writeln!(out, "{f}");
@@ -162,7 +276,7 @@ impl BaselineCheck {
             self.increases.len()
         );
         if self.increases.is_empty() && self.now < self.baseline {
-            out.push_str("; run `check --write-baseline` to lower it");
+            let _ = write!(out, "; run `{lower}` to lower it");
         }
         out.push('\n');
         out
