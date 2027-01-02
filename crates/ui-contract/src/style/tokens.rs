@@ -9,7 +9,7 @@ use craft_theme::{
 use egui::{CornerRadius, FontFamily, FontId};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Runs `log` the first time `key` is seen: lookups repeat on every repaint and every resolve.
 pub(crate) fn log_once(key: String, log: impl FnOnce()) {
@@ -64,6 +64,8 @@ pub struct UiTokens {
     icons: Icons,
     /// The library app-icon set the theme names.
     app_icons: Option<Arc<AppIconSet>>,
+    /// All solid scroll bars on these tokens share the same contrast-adjusted thumb colours.
+    pub(super) solid_thumb: OnceLock<craft_theme::States<super::look::StyleColor>>,
     key: u64,
 }
 
@@ -117,7 +119,7 @@ impl UiTokens {
     fn with_icons(tokens: Arc<Tokens>, mode: Mode, contrast: Contrast, density: Size, icons: Icons, app_icons: Option<Arc<AppIconSet>>) -> Self {
         let groups = Arc::new(GroupValues::new());
         let key = content_key(&tokens, &groups, mode, contrast, density, &icons, app_icons.as_deref());
-        UiTokens { key, tokens, groups, mode, contrast, density, icons, app_icons }
+        UiTokens { key, tokens, groups, mode, contrast, density, icons, app_icons, solid_thumb: OnceLock::new() }
     }
 
     /// This set with `changes` run on it, in order.

@@ -190,6 +190,7 @@ fn features_table_matches_member_manifests() {
         text += &want;
         text += &manifest[end..];
         std::fs::write(&path, text).unwrap();
+        eprintln!("SKIPPED: UPDATE_FACADE is set, so crates/craft/Cargo.toml was written and not compared");
         return;
     }
     assert!(

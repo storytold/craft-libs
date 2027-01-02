@@ -60,8 +60,8 @@ pub enum FlyoutHeight {
     /// At least the panel's [`DockHeights::default`], the height its group takes docked in a column.
     #[default]
     Docked,
-    /// As tall as the body measures, at least the dock's least group height: the panel's [`DockHeights`] size its
-    /// group docked in a column only.
+    /// As tall as the body measures, at least the dock's least group height and the panel's own
+    /// ([`PanelSpec::limits`]): the panel's [`DockHeights`] size its group docked in a column only.
     Content,
 }
 
@@ -276,7 +276,11 @@ pub struct PanelSpec {
     pub label: Label,
     /// The icon of the panel's iconic form and flyout cell.
     pub icon: Option<IconSpec<'static>>,
-    /// Body size limits.
+    /// Body size limits. The heights are those of the room under the group's tab strip: the panel's own
+    /// [`strip`](Self::strip) and [`footer`](Self::footer) are inside them, and the tab strip and a floating window's
+    /// title row come on top. A docked group, a floating window and a flyout are no lower than that where the room around
+    /// them allows it. A tool rail alone in a compact floating window whose title band is its grip takes its measured
+    /// height, even below the panel's least height.
     pub limits: SizeLimits,
     /// Padding around a dock group's panel body. Defaults to [`Pad::Regular`]. Document and
     /// [host](Self::host_body) bodies always use the whole body. Headers keep their own insets.
@@ -299,7 +303,8 @@ pub struct PanelSpec {
     pub flyout_height: FlyoutHeight,
     /// How much taller than its body measures the panel's flyout may be made, for a body that uses only so much more
     /// (a Color panel's ramp): a taller height the user gave the group, or one saved, shows at that limit while the
-    /// panel is the one its group shows. `None` has no limit: a list uses any height.
+    /// panel is the one its group shows. A limit below the least height that the panel's [`limits`](Self::limits) give
+    /// the flyout counts as that least height. `None` has no limit: a list uses any height.
     pub flyout_growth: Option<f32>,
     /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
     /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
@@ -370,6 +375,11 @@ pub struct PanelSpec {
     /// it shows (a timeline's sequence tabs). The group is still dragged by its header's empty room, and among other
     /// panels the tab shows, as it is how the panel is reached.
     pub hide_lone_tab: bool,
+    /// A double click on the panel's tab minimizes or restores its group where the dock turns that on
+    /// ([`DockConfig::tab_double_click_minimizes`](super::DockConfig::tab_double_click_minimizes)); on by default. A
+    /// panel turns it off for its own tab only: the group's other tabs, the strip's empty room, the drag band and the
+    /// menus still minimize the group.
+    pub tab_double_click_minimizes: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
     /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
@@ -413,6 +423,7 @@ impl PanelSpec {
             swatch: None,
             documents: Vec::new(),
             hide_lone_tab: false,
+            tab_double_click_minimizes: true,
             host_body: false,
             command_scope: None,
         }
@@ -493,6 +504,14 @@ impl PanelSpec {
         self
     }
 
+    /// Whether a double click on the panel's tab minimizes or restores its group
+    /// ([`tab_double_click_minimizes`](Self::tab_double_click_minimizes)).
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
+        self
+    }
+
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills.
     #[must_use]
     pub fn footer(mut self) -> Self {
@@ -563,7 +582,8 @@ impl PanelSpec {
         self
     }
 
-    /// How much taller than its body measures the panel's flyout may be made, in points. A non-finite or negative
+    /// How much taller than its body measures the panel's flyout may be made, in points. A limit below the least height
+    /// that the panel's [`limits`](Self::limits) give the flyout counts as that least height. A non-finite or negative
     /// growth sets no limit.
     #[must_use]
     pub fn flyout_growth(mut self, growth: f32) -> Self {

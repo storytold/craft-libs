@@ -206,7 +206,9 @@ impl Outlines<'_> {
                 outline.contours += simple.end_pts_of_contours().len();
                 outline.has_hinting = outline.has_hinting || simple.instruction_length() != 0;
                 outline.max_other_points = outline.max_other_points.max(num_points_with_phantom);
-                outline.has_overlaps |= simple.has_overlapping_contours();
+                // Craft patch (glyph without points): the overlap bit is in the flag of the first
+                // point, and the record of a glyph without points can go on with other bytes.
+                outline.has_overlaps |= num_points > 0 && simple.has_overlapping_contours();
             }
             Glyph::Composite(composite) => {
                 let (mut count, instructions) = composite.count_and_instructions();
@@ -611,7 +613,11 @@ impl Scaler for FreeTypeScaler<'_> {
             .ok_or(InsufficientMemory)?;
         // Read our unscaled points and flags (up to point_count which does not
         // include phantom points).
-        glyph.read_points_fast(&mut unscaled[..point_count], &mut flags[..point_count])?;
+        // Craft patch (glyph without points): such a glyph has nothing to read, and read-fonts
+        // 0.41.0 panics on one whose record goes on (googlefonts/fontations 26503f2a).
+        if point_count > 0 {
+            glyph.read_points_fast(&mut unscaled[..point_count], &mut flags[..point_count])?;
+        }
         // Compute the range for our contour end point buffer and slice it.
         let contours_start = self.contour_count;
         let contour_end_pts = glyph.end_pts_of_contours();
@@ -1120,7 +1126,11 @@ impl Scaler for HarfBuzzScaler<'_> {
             .flags
             .get_mut(point_range)
             .ok_or(InsufficientMemory)?;
-        glyph.read_points_fast(&mut points[..point_count], &mut flags[..point_count])?;
+        // Craft patch (glyph without points): such a glyph has nothing to read, and read-fonts
+        // 0.41.0 panics on one whose record goes on (googlefonts/fontations 26503f2a).
+        if point_count > 0 {
+            glyph.read_points_fast(&mut points[..point_count], &mut flags[..point_count])?;
+        }
         // Compute the range for our contour end point buffer and slice it.
         let contours_start = self.contour_count;
         let contour_end_pts = glyph.end_pts_of_contours();

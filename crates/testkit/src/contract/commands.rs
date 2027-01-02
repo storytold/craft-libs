@@ -164,7 +164,9 @@ pub struct Command {
     pub id: String,
     /// Its parameters.
     pub params: Vec<Param>,
-    /// Whether it may change the document without an undo step, as its description says: the zoom, for example.
+    /// Whether it may change the document without an undo step, as its description says: the zoom, for example. Such a
+    /// change may end the steps to redo. When the command adds or removes undo steps, or adds steps to redo, the rules of
+    /// every other command hold for it.
     pub keeps_no_step: bool,
 }
 
@@ -292,7 +294,9 @@ impl<A: App> Suite<'_, A> {
         if after == *before {
             return (now == steps, (now != steps).then(|| (NO_CHANGE, told(steps, now))));
         }
-        let broken = if command.keeps_no_step { None } else { self.undone((before, steps), (&after, now)) };
+        // A change without a step can end the steps to redo, which were made for the document before it.
+        let no_step = now.undo == steps.undo && now.redo <= steps.redo;
+        let broken = if command.keeps_no_step && no_step { None } else { self.undone((before, steps), (&after, now)) };
         (false, broken)
     }
 

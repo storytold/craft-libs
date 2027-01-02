@@ -363,7 +363,7 @@ fn leftovers_skip_a_live_instance_whose_lock_cannot_be_read() {
     assert_eq!(locks.len(), 1);
     std::fs::set_permissions(&locks[0], std::fs::Permissions::from_mode(0o222)).unwrap();
     if std::fs::File::open(&locks[0]).is_ok() {
-        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        eprintln!("SKIPPED: root can read a file whatever its mode is");
         return;
     }
 

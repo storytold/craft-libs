@@ -15,8 +15,9 @@ thiserror = { workspace = true }
 # `deflate-flate2` with flate2's default miniz_oxide backend, as craft-update pins it (zip's own
 # `deflate` feature would switch a whole app's flate2 to zlib-rs).
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
-# The backend of zip's deflate: `deflate-flate2` leaves the choice to the build.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The backend of zip's deflate: `deflate-flate2` leaves the choice to the build. `SeekableArchive::verify`
+# unpacks with it too, and from 1.1.10 on it refuses a DEFLATE stream that the data ends in the middle of.
+flate2 = { version = "1.1.10",default-features = false, features = ["rust_backend"] }
 # `lenient`: DEFLATE for the raw-bytes reader.
 miniz_oxide = { workspace = true, optional = true }
 # `lenient` entry methods beyond stored and DEFLATE. All pure Rust and wasm32-safe.

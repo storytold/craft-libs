@@ -104,7 +104,7 @@ proptest! {
     #[test]
     fn a_seed_outside_the_config_of_the_macro(v in 0..9) {
         let config = ProptestConfig { rng_seed: RngSeed::Fixed(v), ..ProptestConfig::default() };
-        prop_assert!(TestRunner::new(config).run(&(0..9), |v| check(v)).is_ok());
+        prop_assert_eq!(TestRunner::new(config).run(&(0..9), |v| check(v)), Ok(()));
     }
 
     #[test]

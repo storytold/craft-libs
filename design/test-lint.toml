@@ -171,9 +171,6 @@
 ["crates/captions/src/mcc.rs"]
 "test/lost-error" = 1
 
-["crates/captions/tests/it/limits.rs"]
-"test/lost-error" = 1
-
 ["crates/captions/tests/it/ttml_control_chars.rs"]
 "test/lost-error" = 1
 

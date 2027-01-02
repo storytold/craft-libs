@@ -4,14 +4,16 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_has_no_data};
 use crate::{Budget, Error, MetadataReader, check_entry_count_seekable};
 
 mod descriptor;
 mod shared;
+mod unpack;
 mod verify;
 
 use shared::SharedReader;
+pub use verify::{OfferedEntry, VerifySink};
 
 /// Why an indexed seekable archive exceeded its caller's limits.
 #[derive(Debug, thiserror::Error)]
@@ -237,8 +239,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
     }
 
-    /// The entry names in the archive's order, folders included. Non-UTF-8 names and names
-    /// containing path-traversal components are omitted.
+    /// The entry names in the archive's order, folders included. A name that is not UTF-8 is
+    /// read as code page 437. Names containing path-traversal components are omitted.
     pub fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.zip.file_names().filter_map(Result::ok).filter(|name| !has_traversal_component(name))
     }
@@ -315,7 +317,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         if declared > self.budget.remaining() {
             return Err(Error::BudgetSpent { name: name.to_string(), limit: self.budget.limit() });
         }
-        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished: false }))
+        let finished = zip_file_has_no_data(&file);
+        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished }))
     }
 
     /// Read all bytes of entry `name` into memory, or `None` when there is no such entry.

@@ -1922,16 +1922,16 @@ mod tests {
                 }
                 // Holds the pipe it inherited until the test drops its lock on the release file, once
                 // the call it checks has returned. It reports [`READY`] on its other pipe once it has
-                // found the file locked, and exits without reporting when it cannot.
+                // found the file locked, and exits with code 4 without reporting when it cannot.
                 "linger-out" | "linger-err" => {
                     let Ok(release) = std::env::var(RELEASE) else {
-                        return;
+                        std::process::exit(4);
                     };
                     let Ok(file) = std::fs::File::open(release) else {
-                        return;
+                        std::process::exit(4);
                     };
                     if !matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
-                        return;
+                        std::process::exit(4);
                     }
                     if mode == "linger-out" {
                         let mut err = std::io::stderr().lock();

@@ -3,7 +3,7 @@
 use crate::contract::SizeLimits;
 use crate::docking::{DockGrid, DockHeights, DockSizes, PanelSpec};
 use craft_behavior::Flow;
-use craft_behavior::dock::{Action, Column, DockEdge, Layout};
+use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout};
 use egui::{Pos2, Rect};
 use std::hash::Hash;
 
@@ -287,6 +287,39 @@ pub fn stacked_saved_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpe
     group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
 }
 
+/// The least and the most height of the groups of `column` in a body the user resizes, such as a floating window's: each
+/// minimized group's strip, and each open group's strip with the tallest minimum and the tallest maximum of its panels
+/// ([`PanelSpec::limits`]). A group's minimum is never under the dock's least group height ([`DockSizes::least`]), and a
+/// maximum under its group's minimum counts as that minimum. An open group whose tabs are hidden counts no strip. The
+/// most height is `f32::INFINITY` where a panel of an open group has no maximum, or one that is not a number, and where
+/// no group is open. The heights the user gave the groups do not count, so a body that is too short for those scrolls
+/// its groups ([`stacked_height`]).
+pub fn column_height_limits<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> [f32; 2] {
+    let limits = column.groups.iter().map(|group| {
+        if group.minimized {
+            return [sizes.strip; 2];
+        }
+        let specs: Vec<PanelSpec> = group.panels.iter().map(spec).collect();
+        let (strip, least) = (strip_over(group, sizes), least_body(&specs, sizes));
+        let most = |spec: &PanelSpec| spec.limits.max.map(|max| max.y).filter(|most| !most.is_nan()).unwrap_or(f32::INFINITY);
+        [strip + least, strip + specs.iter().map(most).fold(least, f32::max)]
+    });
+    let [least, most] = limits.fold([0.0; 2], |[least, most], [low, high]| [least + low, most + high]);
+    [least, if column.groups.iter().all(|group| group.minimized) { f32::INFINITY } else { most }]
+}
+
+/// The least height of the body of a group of panels with `specs`: the tallest of their minimums
+/// ([`PanelSpec::limits`]), and no less than the least height of a group.
+pub(in crate::docking) fn least_body<'s>(specs: impl IntoIterator<Item = &'s PanelSpec>, sizes: &DockSizes) -> f32 {
+    specs.into_iter().map(|spec| spec.limits.min.y).fold(sizes.least, f32::max)
+}
+
+/// The height of the tab strip over the body of `group` with the room under it. A group whose tabs are hidden shows no
+/// strip, unless it is minimized, when the strip is all it shows.
+fn strip_over<P>(group: &Group<P>, sizes: &DockSizes) -> f32 {
+    if group.tabs_hidden && !group.minimized { 0.0 } else { sizes.open_strip() }
+}
+
 /// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
 /// the two equal, so a rounding error between them does not start a scroll.
 pub fn column_scrolls(least: f32, room: f32) -> bool {
@@ -318,15 +351,12 @@ pub(super) fn scrolled_heights(groups: &[GroupSize], strip: f32, room: f32) -> V
 /// panels, and the largest of each of their [`DockHeights`] with the strip added; a group whose tabs are hidden adds
 /// none.
 pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> Vec<GroupSize> {
-    let strip = sizes.open_strip();
     column
         .groups
         .iter()
         .map(|group| {
             let specs: Vec<PanelSpec> = group.panels.iter().map(spec).collect();
-            // A group whose tabs are hidden shows no strip, unless it is minimized, when the strip is all it shows.
-            let strip = if group.tabs_hidden && !group.minimized { 0.0 } else { strip };
-            let body = specs.iter().map(|spec| spec.limits.min.y).fold(sizes.least, f32::max);
+            let (strip, body) = (strip_over(group, sizes), least_body(&specs, sizes));
             let content = specs
                 .iter()
                 .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
@@ -349,9 +379,67 @@ pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec,
 
 #[cfg(feature = "suite")]
 pub(crate) mod trials {
-    use super::{DockHeights, DockSizes, PanelSpec, group_sizes};
+    use super::{DockHeights, DockSizes, PanelSpec, SizeLimits, column_height_limits, group_sizes, stacked_height};
     use crate::testing::trial;
     use craft_behavior::dock::{Column, Group};
+    use egui::Vec2;
+
+    /// The most width of the panels that have a most height.
+    const WIDEST: f32 = 400.0;
+
+    /// The height limits of a column count every group: an open one its strip with the tallest minimum and maximum of its
+    /// tabs, no strip where its tabs are hidden, and a minimized one its strip alone. A panel without a maximum takes the
+    /// column's away, and so does a column with no open group. A height the user gave a group does not count, though the
+    /// column scrolls below it.
+    #[trial]
+    fn a_columns_height_limits_count_each_groups_strip_and_tallest_panel() {
+        let sizes = DockSizes::of(&egui::Context::default());
+        let (strip, shut) = (sizes.open_strip(), sizes.strip);
+        // Panels 1 and 2 have both limits, panel 3 a maximum under the least height of a group, panel 4 one that is not a
+        // number, any other panel none.
+        let limited = |least: f32, most: f32| SizeLimits::new(Vec2::new(0.0, least), Vec2::new(WIDEST, most));
+        let spec = |panel: &u8| {
+            let limits = match panel {
+                1 => limited(120.0, 300.0),
+                2 => limited(90.0, 500.0),
+                3 => limited(0.0, 1.0),
+                4 => limited(0.0, f32::NAN),
+                _ => SizeLimits::default(),
+            };
+            PanelSpec::new("Panel").limits(limits)
+        };
+        let group = |panels: &[u8], change: fn(&mut Group<u8>)| {
+            let mut group = Group::new(panels.to_vec(), 0);
+            change(&mut group);
+            group
+        };
+        let open = |panels: &[u8]| group(panels, |_| {});
+        let minimized = |panels: &[u8]| group(panels, |group| group.minimized = true);
+        let hidden = |panels: &[u8]| group(panels, |group| group.tabs_hidden = true);
+        let sized = |panels: &[u8]| group(panels, |group| group.height = Some(700.0));
+        let endless = f32::INFINITY;
+        let cases = [
+            ("one panel", vec![open(&[1])], [strip + 120.0, strip + 300.0]),
+            ("tabs", vec![open(&[2, 1])], [strip + 120.0, strip + 500.0]),
+            ("a tab without limits", vec![open(&[0, 1])], [strip + 120.0, endless]),
+            ("no limits", vec![open(&[0])], [strip + sizes.least, endless]),
+            ("a low maximum", vec![open(&[3])], [strip + sizes.least, strip + sizes.least]),
+            ("a maximum that is not a number", vec![open(&[4])], [strip + sizes.least, endless]),
+            ("hidden tabs", vec![hidden(&[1])], [120.0, 300.0]),
+            ("two groups", vec![open(&[1]), open(&[2])], [2.0 * strip + 210.0, 2.0 * strip + 800.0]),
+            ("a minimized group", vec![minimized(&[2]), open(&[1])], [shut + strip + 120.0, shut + strip + 300.0]),
+            ("no open group", vec![minimized(&[1]), minimized(&[2])], [2.0 * shut, endless]),
+            ("a height the user gave", vec![sized(&[1]), open(&[2])], [2.0 * strip + 210.0, 2.0 * strip + 800.0]),
+        ];
+        for (name, groups, [least, most]) in cases {
+            let got = column_height_limits(&Column::new(groups), &spec, &sizes);
+            assert!((got[0] - least).abs() < 1e-3, "{name}: the least height is {least}: {got:?}");
+            assert!(got[1] == most || (got[1] - most).abs() < 1e-3, "{name}: the most height is {most}: {got:?}");
+        }
+        let column = Column::new(vec![sized(&[1]), open(&[2])]);
+        let [least, _] = column_height_limits(&column, &spec, &sizes);
+        assert!(stacked_height(&column, &spec, &sizes) > least, "the column scrolls under the height the user gave");
+    }
 
     /// A group whose tabs are hidden counts no strip in its least and asked heights; minimized, it still shows its
     /// strip and counts it.

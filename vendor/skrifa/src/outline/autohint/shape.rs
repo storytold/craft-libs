@@ -623,7 +623,9 @@ impl<'a, 'b> GsubHandler<'a, 'b> {
     /// returns the range of touched glyphs.
     fn finish(self) -> Option<Range<usize>> {
         self.visited_set.clear();
-        if self.min_gid > self.max_gid {
+        // Craft patch (font without glyphs): both bounds are zero in a font whose `maxp` table
+        // counts no glyphs, and there is no style at index zero.
+        if self.min_gid > self.max_gid || self.glyph_styles.is_empty() {
             // We didn't touch any glyphs
             return None;
         }
