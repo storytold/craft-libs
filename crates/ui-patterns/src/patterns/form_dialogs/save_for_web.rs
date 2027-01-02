@@ -39,6 +39,8 @@ mod options;
 mod panes;
 
 #[cfg(feature = "suite")]
+pub(crate) mod format_caption_tests;
+#[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 pub use panes::{BrowserPreview, WebPane};
@@ -414,6 +416,8 @@ struct Live {
     revision: u64,
     reported: u64,
     preview_options: Option<SaveForWebOptions>,
+    /// The first revision asked for in the format each encoded pane has now.
+    formats_since: [u64; 3],
     pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
     table: Selection<usize>,
@@ -509,6 +513,7 @@ impl Default for Live {
             revision: 1,
             reported: 0,
             preview_options: None,
+            formats_since: [0; 3],
             pending_variant: None,
             table: Selection::default(),
             table_actions: [None; 2],
@@ -541,6 +546,20 @@ impl Live {
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
         Live { started: true, link: web_link(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
+    }
+
+    /// Notes that encodes with `options` are asked for, and from which revision each pane has its present format.
+    fn report(&mut self, options: &SaveForWebOptions) {
+        if let Some(asked) = &self.preview_options {
+            let formats = panes::pane_formats(asked).into_iter().zip(panes::pane_formats(options));
+            for (since, (was, is)) in self.formats_since.iter_mut().zip(formats) {
+                if was != is {
+                    *since = self.revision;
+                }
+            }
+        }
+        self.preview_options = Some(options.clone());
+        self.reported = self.revision;
     }
 
     /// Puts back the size from when the dialog opened and asks for new encodes.
@@ -1267,8 +1286,7 @@ impl<'a> SaveForWebDialog<'a> {
             }
             wanted = Self::wanted(&live, options);
             if live.reported != live.revision {
-                live.preview_options = Some(options.clone());
-                live.reported = live.revision;
+                live.report(options);
             }
             *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;

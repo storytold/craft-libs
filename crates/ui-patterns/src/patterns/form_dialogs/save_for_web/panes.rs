@@ -389,7 +389,7 @@ fn pixel_under(panes: &Panes<'_>, index: usize, point: Pos2) -> Option<WebPixel>
 
 /// One pane with its two caption lines.
 fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usize, reported: &mut Reported) {
-    let (first, second) = captions(panes, pane);
+    let (first, second) = captions(panes, live, pane);
     let name = Label::from(panes.words.pane_name.fill(&[
         ("pane", pane_title(panes.words, pane).as_str()),
         ("first", first.as_str()),
@@ -529,8 +529,10 @@ fn state_of(panes: &Panes<'_>, pane: WebPane) -> PreviewState {
     }
 }
 
-/// The pane's two caption lines: format, size and proxy mark; download time and colour count.
-fn captions(panes: &Panes<'_>, pane: WebPane) -> (String, String) {
+/// The pane's two caption lines: format, size and proxy mark; download time and colour count. The format is of the
+/// dialog's settings, so it is left out while the encode shown is from before this pane's format changed: its revision is
+/// an earlier one, or the format changed since the last report and the revision moves only at the end of this pass.
+fn captions(panes: &Panes<'_>, live: &Live, pane: WebPane) -> (String, String) {
     let words = panes.words;
     match pane {
         WebPane::Original => {
@@ -546,9 +548,14 @@ fn captions(panes: &Panes<'_>, pane: WebPane) -> (String, String) {
                 return (words.pane_pending.as_str().to_owned(), String::new());
             };
             let format = pane_format(panes.options, index);
-            let mut first = words
-                .encoded_caption
-                .fill(&[("format", format.extension().to_uppercase().as_str()), ("size", panes.units.file_size(variant.bytes).as_str())]);
+            let size = panes.units.file_size(variant.bytes);
+            let asked = live.preview_options.as_ref().is_none_or(|asked| pane_format(asked, index) == format);
+            let current = live.formats_since.get(index).is_some_and(|since| (*since..=live.revision).contains(&variant.revision));
+            let mut first = if asked && current {
+                words.encoded_caption.fill(&[("format", format.extension().to_uppercase().as_str()), ("size", size.as_str())])
+            } else {
+                size
+            };
             if variant.proxy {
                 first.push_str(words.proxy.as_str());
             }
@@ -562,6 +569,11 @@ fn captions(panes: &Panes<'_>, pane: WebPane) -> (String, String) {
             (first, second)
         }
     }
+}
+
+/// The formats the encoded panes are encoded in with `options`.
+pub(super) fn pane_formats(options: &SaveForWebOptions) -> [WebFormat; 3] {
+    [0, 1, 2].map(|index| pane_format(options, index))
 }
 
 /// The format the encoded pane `index` is encoded in.
