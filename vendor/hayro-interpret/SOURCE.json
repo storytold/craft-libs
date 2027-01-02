@@ -422,7 +422,7 @@
       "path": "src/self_draw_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "1f0a93fb387d3ba51c1348ed69fe567fdb2be88ee57506400cd66644dadadb85"
+      "sha256": "ecf8cd4f462b24dc269ed64c98a1beb7f2e6321c738578de28ed7e6a5ffe8c68"
     },
     {
       "path": "src/shading.rs",

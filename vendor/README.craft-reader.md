@@ -910,3 +910,7 @@ A craft-libs patch, labeled `Craft patch (outline widths)` in code comments of `
 ## PNG palettes that end inside a color
 
 A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.
+
+## Resource dictionaries that a page and its forms share
+
+A craft-libs patch, labeled `Craft patch (shared resources)` in code comments of `hayro-syntax`. The reader records the indirect objects that it is inside, and it refuses to enter one of them again. A form XObject can name the resource dictionary of its page as its own `/Resources`, and the form is found through that dictionary. The reader therefore does not record a dictionary that it reads for `/Resources`, nor one that it reads for a category of a resource dictionary. Forms, patterns, soft masks and Type 3 fonts are still recorded, so none of them finds itself among its own resources. Tests: `page::resources_scope_tests` in `hayro-syntax` and `self_draw_tests` in `hayro-interpret`.

@@ -12,7 +12,7 @@ use crate::object::dict::keys::{
     OCPROPERTIES, PAGES, PREV, PRODUCER, ROOT, SIZE, SUBJECT, TITLE, TYPE, VERSION, W, XREF_STM,
 };
 use crate::object::dict::{DictCache, probe_dict};
-use crate::object::indirect::IndirectObject;
+use crate::object::indirect::{Chain, IndirectObject, UnrecordedObject};
 use crate::object::{Array, MaybeRef, ObjRef};
 use crate::object::{DateTime, Dict};
 use crate::object::{Object, ObjectLike};
@@ -150,6 +150,7 @@ fn read_repaired_body<'a, T>(
     offset: usize,
     id: ObjectIdentifier,
     ctx: &ReaderContext<'a>,
+    chain: Chain,
 ) -> Option<T>
 where
     T: ObjectLike<'a>,
@@ -161,13 +162,7 @@ where
         return None;
     }
     let mut ctx = ctx.clone();
-    if ctx.parent_chain_contains(&id) {
-        warn!("cycle detected in indirect object: {id:?}");
-
-        return None;
-    }
-    ctx.set_obj_number(id);
-    ctx.parent_chain_push(id);
+    chain.enter(&mut ctx, id)?;
     r.skip_white_spaces_and_comments();
     r.read_with_context::<T>(&ctx)
 }
@@ -708,7 +703,7 @@ impl XRef {
                         // PdfCraft patch: (hayro-syntax (33)) an object that only refers to another
                         // isn't one of its own: followed, that one came out once more for each.
                         if let Some(Fetched::Object(obj)) =
-                            self.fetch(next.0, &ReaderContext::new(self, false))
+                            self.fetch(next.0, &ReaderContext::new(self, false), Chain::Recorded)
                         {
                             return Some(obj);
                         } else {
@@ -814,10 +809,24 @@ impl XRef {
     where
         T: ObjectLike<'a>,
     {
+        self.get_in_chain(id, ctx, Chain::Recorded)
+    }
+
+    /// Craft patch (shared resources): [`Self::get_with`], with `chain` for the object that `id`
+    /// leads to.
+    pub(crate) fn get_in_chain<'a, T>(
+        &'a self,
+        id: ObjectIdentifier,
+        ctx: &ReaderContext<'a>,
+        chain: Chain,
+    ) -> Option<T>
+    where
+        T: ObjectLike<'a>,
+    {
         crate::cancel::check(ctx.control())?;
         let mut id = id;
         for _ in 0..=MAX_REFERENCE_HOPS {
-            match self.fetch::<T>(id, ctx)? {
+            match self.fetch::<T>(id, ctx, chain)? {
                 Fetched::Object(object) => return Some(object),
                 Fetched::Reference(next) => id = next,
             }
@@ -836,14 +845,14 @@ impl XRef {
         id: ObjectIdentifier,
         ctx: &ReaderContext<'a>,
     ) -> Option<Stream<'a>> {
-        match self.fetch::<Stream<'a>>(id, ctx)? {
+        match self.fetch::<Stream<'a>>(id, ctx, Chain::Recorded)? {
             Fetched::Object(stream) => Some(stream),
             Fetched::Reference(_) => None,
         }
     }
 
     /// What is stored at the object with the given identifier.
-    fn fetch<'a, T>(&'a self, id: ObjectIdentifier, ctx: &ReaderContext<'a>) -> Option<Fetched<T>>
+    fn fetch<'a, T>(&'a self, id: ObjectIdentifier, ctx: &ReaderContext<'a>, chain: Chain) -> Option<Fetched<T>>
     where
         T: ObjectLike<'a>,
     {
@@ -876,7 +885,11 @@ impl XRef {
                     return Some(Fetched::Reference(next));
                 }
 
-                if let Some(object) = r.read_with_context::<IndirectObject<T>>(&ctx) {
+                let object = match chain {
+                    Chain::Recorded => r.read_with_context::<IndirectObject<T>>(&ctx),
+                    Chain::Unrecorded => r.read_with_context::<UnrecordedObject<T>>(&ctx).map(|o| o.0),
+                };
+                if let Some(object) = object {
                     // PdfCraft patch: in a table rebuilt by scanning the file, the object number
                     // is what identifies an object. There is no revision history to tell two
                     // generations apart, the scan already files objects found in object streams
@@ -894,7 +907,7 @@ impl XRef {
                     // for; only an unreadable generation is tolerated, and only here.
                     if repaired
                         && let Some(object) =
-                            read_repaired_body::<T>(repr.data.get().as_ref(), offset, id, &ctx)
+                            read_repaired_body::<T>(repr.data.get().as_ref(), offset, id, &ctx, chain)
                     {
                         return Some(Fetched::Object(object));
                     }
@@ -918,7 +931,7 @@ impl XRef {
                     self.repair();
 
                     // Now try reading again.
-                    self.fetch::<T>(id, &ctx)
+                    self.fetch::<T>(id, &ctx, chain)
                 }
             }
             EntryType::ObjStream(obj_stram_gen_num, index) => {
@@ -947,7 +960,7 @@ impl XRef {
                     // PdfCraft patch: the offset table is parsed once per stream (see Data).
                     let offsets = repr.data.object_offsets(stored, || {
                         let _loading = repr.data.enter_loading(obj_stream_id)?;
-                        let Fetched::Object(dict) = self.fetch::<Dict<'_>>(obj_stream_id, &ctx)? else {
+                        let Fetched::Object(dict) = self.fetch::<Dict<'_>>(obj_stream_id, &ctx, Chain::Recorded)? else {
                             return None;
                         };
                         let num_objects = dict.get::<usize>(N)?;
@@ -960,7 +973,7 @@ impl XRef {
                 // Craft patch (repaired object streams): this read or another thread repaired the table
                 // since `index` was taken from it, and the copy that was found can have another member there.
                 if !repaired && repr.map.get().repaired {
-                    return self.fetch::<T>(id, &ctx);
+                    return self.fetch::<T>(id, &ctx, chain);
                 }
                 let (data, offsets) = read?;
                 // A later copy of this stream can have a different member at a recovered index.
