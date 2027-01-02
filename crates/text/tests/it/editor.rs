@@ -67,6 +67,8 @@ struct Host {
     tabs: Vec<bool>,
     /// The host takes Small Caps, Superscript and Subscript.
     new_toggles: bool,
+    /// The host has no alignment.
+    no_alignment: bool,
     /// The editor is shown read-only.
     read_only: bool,
     /// The Alt deletes the host was given, `true` for Alt+Delete.
@@ -235,6 +237,10 @@ impl TextEditorHost for Host {
 
     fn takes_toggle(&self, toggle: CharToggle) -> bool {
         self.new_toggles || !matches!(toggle, CharToggle::SmallCaps | CharToggle::Superscript | CharToggle::Subscript)
+    }
+
+    fn takes_alignment(&self) -> bool {
+        !self.no_alignment
     }
 
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
@@ -902,6 +908,62 @@ fn alignment_keys_ask_the_host_for_their_alignment() {
         [TextAlign::Center, TextAlign::Right, TextAlign::JustifyLeft, TextAlign::JustifyAll, TextAlign::Left].map(StyleKey::Align)
     );
     assert_eq!((editor.text().as_str(), *editor.selection.borrow()), ("abcdefgh", selection));
+}
+
+/// An app command on an alignment chord runs where the editor has no alignment: in every form field, and on the canvas
+/// of a host without it (storytold/craft-libs#11511). On the canvas of a host with it the editor takes the press.
+#[trial]
+fn alignment_keys_go_to_the_app_where_the_editor_has_no_alignment() {
+    use craft_ui::runtime::frame::take_output;
+    const APP: &str = "trial.find";
+    let keys = [Key::L, Key::C, Key::R, Key::J, Key::F];
+    let chords = ["L", "C", "R", "J", "F"].map(|key| Binding::parse(&format!("Cmd+Shift+{key}")).expect("the trial's chord parses"));
+    let find = chords.into_iter().fold(CommandDef::new(CommandRef::new(APP), "Find", Scope::app()), CommandDef::with_default);
+    let catalog = AppCatalog::new(vec![find], 1).expect("the trial's catalog is valid");
+    for os in [craft_host::target::Os::Mac, craft_host::target::Os::Windows, craft_host::target::Os::Linux] {
+        for mode in [EditorMode::Canvas, EditorMode::FieldLine, EditorMode::FieldLines] {
+            for (no_alignment, masked) in [(false, false), (false, true), (true, false), (true, true)] {
+                for key in keys {
+                    let case = format!("{key:?} in {mode:?} on {os:?}, no alignment {no_alignment}, masked {masked}");
+                    let host = Host { text: "abc".to_owned(), formats: true, no_alignment, ..Host::default() };
+                    let mut editor = session_on(host, None, false, mode, masked);
+                    editor.fixture.os(os).commands(CommandInput::new().catalog(catalog.clone()));
+                    editor.focus();
+                    let _ = take_output(editor.fixture.ctx());
+                    editor.fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+                    let app_runs = take_output(editor.fixture.ctx()).fired.iter().filter(|fired| fired.command.id == APP).count();
+                    let aligned = editor.host.borrow().styles.len();
+                    let editor_aligns = mode == EditorMode::Canvas && !no_alignment;
+                    assert_eq!((aligned, app_runs), if editor_aligns { (1, 0) } else { (0, 1) }, "{case}");
+                    assert_eq!(editor.text(), "abc", "{case}: the press types nothing");
+                }
+            }
+        }
+    }
+}
+
+/// Desktops send Ctrl+Shift+C as a copy, not as a key press: in a form field it still runs the app's command and leaves
+/// the clipboard alone.
+#[trial]
+fn a_shifted_copy_runs_the_apps_command_in_a_form_field() {
+    use craft_ui::runtime::frame::take_output;
+    const APP: &str = "trial.pickFormat";
+    let chord = Binding::parse("Cmd+Shift+C").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(CommandRef::new(APP), "Pick Format", Scope::app()).with_default(chord)], 1);
+    let catalog = catalog.expect("the trial's catalog is valid");
+    for mode in [EditorMode::FieldLine, EditorMode::FieldLines] {
+        let mut editor = field(mode, false);
+        editor.fixture.commands(CommandInput::new().catalog(catalog.clone()));
+        editor.fixture.key(Key::A, Modifiers::COMMAND).settle();
+        let _ = take_output(editor.fixture.ctx());
+        editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::SHIFT), Event::Copy]);
+        assert!(editor.fixture.copied().is_empty(), "{mode:?}: the clipboard keeps its content");
+        editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+        let runs = take_output(editor.fixture.ctx()).fired.iter().filter(|fired| fired.command.id == APP).count();
+        assert_eq!(runs, 1, "{mode:?}: the app's command runs");
+        assert!(editor.host.borrow().styles.is_empty(), "{mode:?}: the field's host is not asked");
+        assert_eq!(editor.text(), "abc", "{mode:?}");
+    }
 }
 
 /// A focused editor in `mode` over "abc", `masked` or not, with the caret after the text.

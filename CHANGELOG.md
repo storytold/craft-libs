@@ -6365,6 +6365,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `TextEditorHost::alt_delete_keys` returns the host's `AltDeleteKeys`, which gets both keys with the selection. A host
   without them keeps today's keys: a word delete on the Mac and nothing elsewhere.
 
+### craft-text: a form field leaves the alignment shortcuts to the app
+
+- In a form field `TextEditor` leaves Ctrl+Shift+L, C, R, J and F (Cmd on macOS) to the app, whose command on one of
+  them now runs. It no longer asks a field's host for an alignment. On the canvas the editor still takes them, unless
+  the host's new `TextEditorHost::takes_alignment` answers `false`.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

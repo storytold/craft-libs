@@ -423,6 +423,12 @@ pub trait TextEditorHost {
         !matches!(toggle, CharToggle::SmallCaps | CharToggle::Superscript | CharToggle::Subscript)
     }
 
+    /// Whether the host applies [`StyleKey::Align`] in the canvas editor. `false` leaves the alignment chords to the next
+    /// binding of the keymap, as a form field ([`TextEditor::mode`]) always does. The default is `true`.
+    fn takes_alignment(&self) -> bool {
+        true
+    }
+
     /// The host's own Tab and Shift+Tab in the canvas editor. With them the editor keeps Shift+Tab for the host; `None`
     /// (the default): Tab types a tab character and Shift+Tab moves the focus out of the editor.
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
@@ -660,7 +666,8 @@ impl Outcome for TextEditorOutput {
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
 ///   and Alt+Down track, Alt+Left and Alt+Right set the leading. A toggle the host does not take
 ///   ([`TextEditorHost::takes_toggle`]: Small Caps, Superscript and Subscript by default) is no command of the
-///   editor: its chord goes on to the next binding. A formatting key the host does not take moves the
+///   editor: its chord goes on to the next binding. So do the alignment chords in a form field, and on the canvas of a
+///   host without alignment ([`TextEditorHost::takes_alignment`]). A formatting key the host does not take moves the
 ///   caret as its arrow does: a line, a word, or with Cmd to the text's start or end; Shift extends.
 /// - Typed straight quotes become the language's marks while [`smart_quotes`](Self::smart_quotes) is set; pasted
 ///   text is kept as it is. Pasted line endings become `\n`, in a one-line field a space.
@@ -734,6 +741,11 @@ impl<'a> TextEditor<'a> {
         }
         .label(label)
         .command_scope(TextEditorCommand::SCOPE)
+    }
+
+    /// Whether the alignment commands are the editor's: a form field leaves their chords to the app.
+    fn offers_alignment(&self) -> bool {
+        self.mode == EditorMode::Canvas && self.host.takes_alignment()
     }
 }
 
@@ -1031,9 +1043,14 @@ impl Component for TextEditor<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // Update runs before paint, so one layout serves the pass's edits and its paint.
         self.host.lay_out(&HostCx { faces: &*cx });
-        // The toggles a host does not take are disabled, so their chords go to the next binding of the keymap.
+        // The toggles and alignments a host does not take are disabled, so their chords go to the next binding of the
+        // keymap.
         for (command, toggle) in TextEditorCommand::TOGGLES {
             cx.publish(command, CommandState::new().enabled(self.host.takes_toggle(toggle)));
+        }
+        let aligns = self.offers_alignment();
+        for command in TextEditorCommand::ALIGNMENTS {
+            cx.publish(command, CommandState::new().enabled(aligns));
         }
         let space = Space::of(&cx.env);
         let before = cx.value().copied().unwrap_or_default();
