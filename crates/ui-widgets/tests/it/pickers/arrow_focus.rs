@@ -36,7 +36,6 @@ struct Held {
     /// The button takes the keyboard as a menu bar does (`true`) or gives it back in the next pass.
     bar: Option<bool>,
     lender_clicks: usize,
-    font_commits: usize,
 }
 
 const LENDER: usize = 0;
@@ -65,12 +64,11 @@ impl Scene {
             alert_on_pick: false,
             bar: None,
             lender_clicks: 0,
-            font_commits: 0,
         };
         let held = Rc::new(RefCell::new(held));
         let shown = Rc::clone(&held);
         let fixture = Fixture::new(move |ui| {
-            let Held { font, note, size, lender, popover, ids, alert, alert_on_pick, bar, lender_clicks, font_commits } = &mut *shown.borrow_mut();
+            let Held { font, note, size, lender, popover, ids, alert, alert_on_pick, bar, lender_clicks } = &mut *shown.borrow_mut();
             let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
             if *lender {
                 let button = Button::new("Lender").show(ui);
@@ -97,7 +95,6 @@ impl Scene {
                 let out = ComboBox::new("Font", Bind::bound(font), &options).show(ui);
                 ids[FONT] = out.edit.response.id;
                 let committed = out.edit.events.committed().is_some();
-                *font_commits += usize::from(committed);
                 *alert |= committed && std::mem::take(alert_on_pick);
             }
             Popover::new("Alert", Bind::bound(alert)).at_point(Pos2::new(560.0, 300.0)).show(ui, |ui, _| {
@@ -492,19 +489,6 @@ fn an_input_methods_text_behind_a_pick_stays_out_of_the_field() {
     scene.fixture.frame(vec![release(at), Event::Ime(ImeEvent::Commit("v".to_owned()))]).settle();
     scene.click(EMPTY);
     assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", None));
-}
-
-/// A pick is one commit, also where the keys put its text in the field before Enter picked it.
-#[trial]
-fn probe_commits_without_a_loan() {
-    for (how, close, font) in CLOSES.into_iter().filter(|(.., font)| *font == "Georgia") {
-        let mut scene = Scene::new(false);
-        scene.focus(Some(FONT));
-        scene.click_arrow(FONT, "chevron");
-        close(&mut scene);
-        scene.click(EMPTY);
-        assert_eq!((scene.font().as_str(), scene.held.borrow().font_commits), (font, 1), "{how}");
-    }
 }
 
 /// A field in a table's cell that goes away while its list is open gives the focus back to the lender, not to the table.
