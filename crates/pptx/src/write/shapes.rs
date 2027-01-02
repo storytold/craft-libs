@@ -574,7 +574,11 @@ fn diagram(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, d:
     });
     for mut c in flat.into_iter().take(10_000) {
         if let Some(xf) = &mut c.xfrm {
-            *xf = Xfrm { x: (xf.x - child.x) * sx, y: (xf.y - child.y) * sy, w: xf.w * sx, h: xf.h * sy, ..*xf };
+            // The size is the one before turning: on its side, the width goes up the slide.
+            let on_its_side = (45.0..135.0).contains(&xf.rot.rem_euclid(180.0));
+            let (w, h) = if on_its_side { (xf.w * sy, xf.h * sx) } else { (xf.w * sx, xf.h * sy) };
+            let (cx, cy) = ((xf.x + xf.w / 2.0 - child.x) * sx, (xf.y + xf.h / 2.0 - child.y) * sy);
+            *xf = Xfrm { x: cx - w / 2.0, y: cy - h / 2.0, w, h, ..*xf };
         }
         k += 1;
         dw.tag("dsp:sp").attr("modelId", format!("{{{:08X}-5D1A-4C0A-9E5B-{k:012X}}}", s.id.0)).open();
