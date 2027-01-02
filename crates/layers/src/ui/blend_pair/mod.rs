@@ -62,6 +62,9 @@ pub struct BlendPairStyle {
 /// - **Modes**: the pair owns its entries, built each pass in the language shown (`tr(mode.label())`).
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
+/// - **List**: the open mode list stops at the dropdown's share of the window and scrolls; with
+///   [`lists_every_option`](Self::lists_every_option) it shows every mode the screen has room for, as a mode list
+///   that reads as a whole does (TextureCraft's).
 /// - **Off**: both controls disabled, the off word their reason, shown in their tooltips and read in their
 ///   descriptions. A pair disabled by its scope is not off: its controls give no reason, so they take no focus.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -76,6 +79,8 @@ pub struct BlendPair {
     #[prop(must_use)]
     arrangement: BlendArrangement,
     off: bool,
+    /// The open mode list shows every mode the screen has room for.
+    every_mode: bool,
     /// Names the controls after `owner`, what the pair belongs to.
     #[prop(must_use, into, name = "name")]
     owner: Option<String>,
@@ -117,6 +122,7 @@ impl BlendPair {
             opacity,
             arrangement: BlendArrangement::default(),
             off: false,
+            every_mode: false,
             owner: None,
             sizes: [Vec2::ZERO; 2],
             least: [0.0; 2],
@@ -129,6 +135,14 @@ impl BlendPair {
     #[must_use]
     pub fn off(mut self) -> Self {
         self.off = true;
+        self
+    }
+
+    /// Opens the mode list as tall as its modes within the screen, past the dropdown's share of the window, so a long
+    /// list of modes reads as a whole and scrolls only beyond the screen's edge.
+    #[must_use]
+    pub fn lists_every_option(mut self) -> Self {
+        self.every_mode = true;
         self
     }
 
@@ -151,6 +165,7 @@ impl BlendPair {
             BlendArrangement::Inline => (SelectLook::Mark, Sizing::Content),
         };
         let select = Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes).look(look).sizing(sizing).enabled(!self.off);
+        let select = if self.every_mode { select.lists_every_option() } else { select };
         if self.off { select.tooltip(tip.disabled_text(reason.clone())).description(reason.as_str()) } else { select.tooltip(tip) }
     }
 

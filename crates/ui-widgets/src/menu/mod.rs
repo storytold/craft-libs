@@ -21,7 +21,7 @@ pub(crate) use edit::text_menu;
 pub use edit::{EditMenu, EditMenuOutput};
 pub use icon_row::{MenuIcon, MenuIconRow, MenuIconRowOutput, MenuIconRowStyle};
 pub use item::{
-    ContextMenuShortcuts, MenuDetailPlace, MenuGutters, MenuIconScale, MenuIcons, MenuItem, MenuItemOutput, MenuItemStyle, MenuMnemonics,
+    ContextMenuShortcuts, MenuDetailPlace, MenuGutters, MenuHeadingLook, MenuIconScale, MenuIcons, MenuItem, MenuItemOutput, MenuItemStyle, MenuMnemonics,
     MenuShortcut, MenuShortcutType,
 };
 pub use level::ValueMark;

@@ -16,11 +16,19 @@ const OWNER: &str = "Layer 1";
 
 /// Shows the pair over the story's mode and opacity and applies what it reports, as an app applies it to its layer.
 fn show(ui: &mut Ui, data: &mut StoryData, arrangement: BlendArrangement, off: bool) -> StoryOutput {
+    show_listed(ui, data, arrangement, off, false)
+}
+
+/// [`show`], its open mode list as tall as its modes when `every` ([`BlendPair::lists_every_option`]).
+fn show_listed(ui: &mut Ui, data: &mut StoryData, arrangement: BlendArrangement, off: bool, every: bool) -> StoryOutput {
     let modes = FakeLayers::sample().blend_modes(false, "normal");
     let (mode, opacity) = data.value("pair", (String::from("multiply"), OPACITY));
     let mut pair = BlendPair::new(modes, mode.as_str(), *opacity).arrangement(arrangement).name(OWNER);
     if off {
         pair = pair.off();
+    }
+    if every {
+        pair = pair.lists_every_option();
     }
     let out = pair.show(ui);
     for event in &out.events {
@@ -54,4 +62,10 @@ fn blend_pair_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(BlendPair, covers = [], drive = Drive::Never, disabled_text = "Off", group = "Arrangements", title = "Off")]
 fn blend_pair_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, BlendArrangement::Stacked, true)
+}
+
+/// A pair whose mode list opens tall enough for every mode (TextureCraft's), so a long list reads as a whole.
+#[story(BlendPair, covers = [], drive = Drive::Never, group = "Arrangements", title = "Every mode listed")]
+fn blend_pair_every_mode(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_listed(ui, data, BlendArrangement::Stacked, false, true)
 }

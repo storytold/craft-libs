@@ -282,3 +282,35 @@ fn an_app_changes_an_option_of_the_select_a_blend_pair_builds() {
     let (shared, changed) = (listed_modes(false), listed_modes(true));
     assert!(changed > shared, "the list shows more of its modes: {changed} against {shared}");
 }
+
+/// Thirty modes, more than a dropdown's share of the window holds.
+fn many_modes() -> Vec<craft_ui::contract::Entry<String>> {
+    (0..30).map(|at| craft_ui::contract::Entry::new(format!("mode{at}"), format!("Mode {at}"))).collect()
+}
+
+/// How many modes of the open list show whole in it, for a pair that lists every option when `every`.
+fn shown_modes(every: bool) -> usize {
+    use craft_ui::contract::Role;
+    let modes = many_modes();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(CELL);
+        let pair = BlendPair::new(modes.clone(), "mode0", START).name(OWNER);
+        let pair = if every { pair.lists_every_option() } else { pair };
+        let _ = pair.show(ui);
+    });
+    fixture.room(vec2(480.0, 900.0)).settle();
+    let words = BlendPairWords::default();
+    let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select is named after its owner");
+    fixture.click(&mode).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().copied().expect("the open list").rect;
+    fixture.by_role(Role::LIST_BOX_OPTION).iter().filter(|option| list.contains_rect(option.rect)).count()
+}
+
+/// A pair that lists every option opens its mode list past the dropdown's share of the window: more modes show whole
+/// than in a standard pair's list, which scrolls.
+#[trial]
+fn a_pair_that_lists_every_option_shows_more_modes_than_the_standard_list() {
+    let capped = shown_modes(false);
+    let every = shown_modes(true);
+    assert!(every > capped, "listing every option shows more modes: {every}, the standard list {capped}");
+}
