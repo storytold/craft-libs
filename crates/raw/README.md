@@ -48,6 +48,11 @@ block (CRW), the capture time. A metadata reader reads the rest from the same by
 
 One module and one Cargo feature per maker or container family. All are on by default.
 
+The [Phase One and Leaf IIQ decoder](docs/iiq.md) (feature `iiq`) reads little-endian RawC
+in IIQ and TIF files. It decodes words, L, S, Sv2 and encoding 8. It applies signed black trims
+and supported split CCD calibration before returning the mosaic. The common black level remains.
+The embedded 8-bit RGB preview is returned as a baseline TIFF.
+
 | Feature | Format | Status |
 |---|---|---|
 | `dng` | Adobe DNG | Uncompressed at 1 to 16 bits (packed MSB-first, or 8/16-bit in file byte order), lossless JPEG (all seven predictors, 1 to 4 components, point transform, restart intervals), lossy JPEG (compression 34892, 8-bit baseline tiles or strips), Deflate with predictors 1, 2 and the floating-point predictors (16, 24 and 32-bit floats), strips and tiles, planar or interleaved, CFA of any period up to 16 × 16 (Bayer, X-Trans) and LinearRaw with 1, 3 or 4 samples, DNG 1.7 row and column interleave, reduced-resolution LinearRaw copies (`decode_reduced`), semantic masks, CinemaDNG frame tags. Writing: uncompressed, lossless JPEG tiles, Deflate tiles (integer, half and single floats) |
@@ -70,7 +75,7 @@ One module and one Cargo feature per maker or container family. All are on by de
 
 Not decoded: GoPro VC-5 DNG (GPR), CFA with more than three colours, non-rectangular CFA layouts.
 `probe` names every container it can tell apart whatever the features (CR3, NEF, NRW, ARW,
-RAF, ORF, RW2, X3F, other TIFF-based raws);
+RAF, ORF, RW2, IIQ, X3F, other TIFF-based raws);
 their decoders are still in the apps and move here one maker family at a time.
 `RawFormat::is_supported` says what this build decodes.
 

@@ -455,7 +455,7 @@ fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, f
         cinema: cinema_tags(ifd0, raw),
         lens_metadata: Default::default(),
         level_sources: LevelSources { black: black_source, white: white_source },
-        notices: RawNotices { default_crop_adjusted, gain_table_omitted, assumed_cfa },
+        notices: RawNotices { default_crop_adjusted, gain_table_omitted, assumed_cfa, assumed_white: false },
     };
     img.validate_for(mode)?;
     Ok(img)

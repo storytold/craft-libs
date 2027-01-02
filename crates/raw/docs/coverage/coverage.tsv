@@ -581,10 +581,10 @@ Leaf	Valeo 6	MOS	2003	preview	MOS is opened from its embedded JPEG only
 Leaf	Valeo 11	MOS	2003	preview	MOS is opened from its embedded JPEG only
 Leaf	Valeo 17	MOS	2005	preview	MOS is opened from its embedded JPEG only
 Leaf	Valeo 22	MOS	2003	preview	MOS is opened from its embedded JPEG only
-Leaf	Credo 40	IIQ	2012	preview	IIQ is opened from its embedded JPEG only
-Leaf	Credo 50	IIQ	2013	preview	IIQ is opened from its embedded JPEG only
-Leaf	Credo 60	IIQ	2012	preview	IIQ is opened from its embedded JPEG only
-Leaf	Credo 80	IIQ	2012	preview	IIQ is opened from its embedded JPEG only
+Leaf	Credo 40	IIQ	2012	verified	CC0 raw.pixls.us 1972, 2013, 2014, 2092 (RawC decode and RGB preview check, iiq.md)
+Leaf	Credo 50	IIQ	2013	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Leaf	Credo 60	IIQ	2012	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Leaf	Credo 80	IIQ	2012	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
 Leica	C (Typ 112)	RWL	2013	verified	PR #215: 178 raw.pixls.us files from 118 Panasonic / Leica bodies, every RW2 format
 Leica	CL	DNG	2017	verified	corpus: crates/raw/tests/it/sony_leica_corpus.rs (pinned sensor hash, camera-JPEG check)
 Leica	C-Lux	DNG	2017	verified	corpus: crates/raw/tests/it/sony_leica_corpus.rs (pinned sensor hash, camera-JPEG check)
@@ -669,9 +669,9 @@ Mamiya	Mamiya DM22	MOS	2008	preview	MOS is opened from its embedded JPEG only
 Mamiya	Mamiya DM28	MOS	2008	preview	MOS is opened from its embedded JPEG only
 Mamiya	Mamiya DM33	MOS	2008	preview	MOS is opened from its embedded JPEG only
 Mamiya	Mamiya DM56	MOS	2008	preview	MOS is opened from its embedded JPEG only
-Mamiya	Mamiya M18	TIF	2008	unsupported	TIF is not imported
-Mamiya	Mamiya M22	TIF	2008	unsupported	TIF is not imported
-Mamiya	Mamiya M31	TIF	2008	unsupported	TIF is not imported
+Mamiya	Mamiya M18	IIQ	2008	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Mamiya	Mamiya M22	IIQ	2008	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Mamiya	Mamiya M31	IIQ	2008	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
 Mamiya	Mamiya DM40	MOS	2010	preview	MOS is opened from its embedded JPEG only
 Mamiya	ZD	MEF	2005	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Motorola	Moto G Power (2021) Front Camera	DNG	2021	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
@@ -1050,34 +1050,34 @@ Pentax	Q7	DNG	2013	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned s
 Pentax	Q10	DNG	2012	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Pentax	QS-1	DNG	2013	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Pixii	PIXII Camera (A1571)	DNG	2021	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
-Phase One	H 20	TIF	2007	unsupported	TIF is not imported
-Phase One	H 25	TIF	2007	unsupported	TIF is not imported
-Phase One	IQ 140	IIQ	2010	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ 160	IIQ	2010	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ 150	IIQ	2015	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ 180	IIQ	2010	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ 250	IIQ	2013	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ 260	IIQ	2013	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ 280	IIQ	2013	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ3 50MP	IIQ	2015	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ3 60MP	IIQ	2015	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ3 80MP	IIQ	2015	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ3 100MP	IIQ	2015	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ3 100MP Trichromatic (*see note)	IIQ	2017	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ4 150MP (**see note)	IIQ	2019	preview	IIQ is opened from its embedded JPEG only
-Phase One	IQ4 150MP Achromatic (** see note)	IIQ	2020	preview	IIQ is opened from its embedded JPEG only
-Phase One	P 20	TIF	2007	unsupported	TIF is not imported
-Phase One	P 20+	TIF	2007	unsupported	TIF is not imported
-Phase One	P 21	TIF	2007	unsupported	TIF is not imported
-Phase One	P 21+	TIF	2007	unsupported	TIF is not imported
-Phase One	P 25	TIF	2007	unsupported	TIF is not imported
-Phase One	P 25+	TIF	2007	unsupported	TIF is not imported
-Phase One	P 30	TIF	2007	unsupported	TIF is not imported
-Phase One	P 30+	TIF	2007	unsupported	TIF is not imported
-Phase One	P 40+	IIQ	2010	preview	IIQ is opened from its embedded JPEG only
-Phase One	P 45	TIF	2007	unsupported	TIF is not imported
-Phase One	P 45+	TIF	2007	unsupported	TIF is not imported
-Phase One	P 65+	IIQ	2010	preview	IIQ is opened from its embedded JPEG only
+Phase One	H 20	TIF	2007	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	H 25	TIF	2007	verified	CC0 raw.pixls.us 4220, 4221 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ 140	IIQ	2010	verified	CC0 raw.pixls.us 2020-2023 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ 160	IIQ	2010	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ 150	IIQ	2015	verified	CC0 raw.pixls.us 4435 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ 180	IIQ	2010	verified	CC0 raw.pixls.us 6392-6395 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ 250	IIQ	2013	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ 260	IIQ	2013	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ 280	IIQ	2013	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ3 50MP	IIQ	2015	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ3 60MP	IIQ	2015	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ3 80MP	IIQ	2015	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	IQ3 100MP	IIQ	2015	verified	CC0 raw.pixls.us 3695-3697 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ3 100MP Trichromatic (*see note)	IIQ	2017	verified	CC0 raw.pixls.us 3704 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ4 150MP (**see note)	IIQ	2019	verified	CC0 raw.pixls.us 3896, 3900, 3901 (RawC decode and RGB preview check, iiq.md)
+Phase One	IQ4 150MP Achromatic (** see note)	IIQ	2020	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	P 20	TIF	2007	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	P 20+	TIF	2007	verified	CC0 raw.pixls.us 4366-4369 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 21	TIF	2007	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	P 21+	TIF	2007	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	P 25	TIF	2007	verified	CC0 raw.pixls.us 7520, 7521 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 25+	TIF	2007	verified	CC0 raw.pixls.us 7384, 7385 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 30	TIF	2007	verified	CC0 raw.pixls.us 1291 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 30+	TIF	2007	unverified	Phase One / Leaf RawC decoder (little-endian Bayer)
+Phase One	P 40+	IIQ	2010	verified	CC0 raw.pixls.us 8009, 8010 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 45	TIF	2007	verified	CC0 raw.pixls.us 6397, 6398 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 45+	TIF	2007	verified	CC0 raw.pixls.us 7535, 7536 (RawC decode and RGB preview check, iiq.md)
+Phase One	P 65+	IIQ	2010	verified	CC0 raw.pixls.us 2764-2767, 3550 (RawC decode and RGB preview check, iiq.md)
 Ricoh	GR	DNG	2013	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Ricoh	GR II	DNG	2015	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Ricoh	GR III	DNG	2018	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
