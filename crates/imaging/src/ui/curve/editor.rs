@@ -78,9 +78,8 @@ struct Coordinate {
 }
 
 impl Coordinate {
-    /// `curve` with this level on the `axis` of the point, and everything else as it is. An input that no longer lies
-    /// between the inputs of the two neighbors becomes the nearest whole level that does, and the point keeps its input
-    /// when there is none.
+    /// `curve` with this level on the `axis` of the point, and everything else as it is. An input outside the inputs of
+    /// the two neighbors becomes the nearest whole level between them, and the point keeps its input when there is none.
     fn put_back(self, curve: &Curve, axis: usize) -> Curve {
         let mut points = curve.points().map(<[[f32; 2]]>::to_vec).unwrap_or_default();
         let Some(own) = points.get(self.point).map(|point| point[axis]) else { return curve.clone() };
