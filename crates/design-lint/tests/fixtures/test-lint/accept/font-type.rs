@@ -1,0 +1,81 @@
+// Functions that keep the types of a font crate to themselves, or that are not public.
+
+use craft_ui::fonts::FontRef;
+use skrifa::{GlyphId, outline::OutlinePen};
+
+pub struct Face(Vec<u8>);
+
+struct Reader<'a>(skrifa::FontRef<'a>);
+
+impl Face {
+    // The name is the one of another crate's type.
+    pub fn named(font: FontRef) -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn glyph(&self, ch: char) -> Option<u32> {
+        let font = skrifa::FontRef::new(&self.0).ok()?;
+        let glyph: GlyphId = find(&font, ch)?;
+        Some(glyph.to_u32())
+    }
+
+    pub(crate) fn glyph_id(&self, ch: char) -> Option<GlyphId> {
+        None
+    }
+
+    fn font(&self) -> skrifa::FontRef<'_> {
+        todo!()
+    }
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(font: skrifa::FontRef<'a>) -> Self {
+        Self(font)
+    }
+}
+
+// The signature is the one of the trait.
+impl From<GlyphId> for Face {
+    fn from(glyph: GlyphId) -> Self {
+        Self(Vec::new())
+    }
+}
+
+mod inner {
+    pub fn glyph() -> skrifa::GlyphId {
+        skrifa::GlyphId::NOTDEF
+    }
+}
+
+// The module names one of its functions, and the other one stays in it.
+mod picked {
+    pub fn count() -> usize {
+        0
+    }
+
+    pub fn glyph() -> skrifa::GlyphId {
+        skrifa::GlyphId::NOTDEF
+    }
+}
+pub use picked::count;
+use picked::glyph;
+
+// Two imports that lead to each other.
+pub mod sides {
+    use left::right;
+    use right::left;
+
+    pub fn joined(side: left::Side) {}
+}
+
+// An import of this module is not one of the module in it.
+pub mod other {
+    pub fn named(glyph: GlyphId) {}
+}
+
+#[cfg(test)]
+mod tests {
+    pub fn font() -> skrifa::FontRef<'static> {
+        todo!()
+    }
+}

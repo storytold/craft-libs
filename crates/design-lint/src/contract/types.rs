@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use syn::visit::{self, Visit};
 use syn::{Attribute, Item, ItemImpl, ItemMod, Visibility};
 
 use crate::rules::is_test_attr;
@@ -34,6 +35,36 @@ pub struct TypeFacts {
     pub component_style: bool,
     /// The `type Style = ..` of its `impl Component`.
     pub style_type: Option<String>,
+    /// The variants of an enum with a field whose type names the enum itself, such as `Box<Self>` or `Vec<Row>`.
+    pub holding: Vec<Holding>,
+}
+
+/// A variant that holds a value of its own enum.
+#[derive(Clone, Debug)]
+pub struct Holding {
+    pub variant: String,
+    /// The number of its fields.
+    pub len: usize,
+    /// The fields that hold the value, by name or by position.
+    pub fields: Vec<(String, Held)>,
+}
+
+/// How a field or a name holds values of an enum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Held {
+    /// It is one value, also behind a reference or in a `Box`, an `Rc` or an `Arc`.
+    One,
+    /// It is an `Option`, a list or another type around the values.
+    Within,
+    /// It is a pair of a position and a value, or an iterator or an `Option` of such pairs.
+    Counted,
+}
+
+impl Held {
+    /// What is inside a wrapper that holds values this way.
+    pub(crate) fn inside(self) -> Self {
+        if self == Self::Counted { self } else { Self::One }
+    }
 }
 
 /// The facts of the type names a file mentions.
@@ -163,8 +194,67 @@ pub(crate) fn definition(item: &Item) -> Option<(String, TypeFacts)> {
         overlay_attr: attrs.iter().any(|a| attr_names(a, "component", "overlay")),
         component_style: derived.iter().any(|d| d == "ComponentStyle"),
         style_type: None,
+        holding: if let Item::Enum(item) = item { variants_holding(item, &|path| matches!(path, [only] if item.ident == only)) } else { Vec::new() },
     };
     Some((ident.to_string(), facts))
+}
+
+/// The variants of `item` that hold a value of `item`. `is_item` tells whether a path in a field leads to `item`; `Self` always
+/// does.
+pub(crate) fn variants_holding(item: &syn::ItemEnum, is_item: &dyn Fn(&[String]) -> bool) -> Vec<Holding> {
+    let held = |(at, field): (usize, &syn::Field)| {
+        let mut names = Names { is_item, found: false };
+        names.visit_type(&field.ty);
+        let held = if is_one(&field.ty, is_item) { Held::One } else { Held::Within };
+        names.found.then(|| (field.ident.as_ref().map_or_else(|| at.to_string(), ToString::to_string), held))
+    };
+    let holding = |variant: &syn::Variant| {
+        let fields: Vec<_> = variant.fields.iter().enumerate().filter_map(held).collect();
+        (!fields.is_empty()).then(|| Holding { variant: variant.ident.to_string(), len: variant.fields.len(), fields })
+    };
+    item.variants.iter().filter_map(holding).collect()
+}
+
+fn leads_to(path: &syn::Path, is_item: &dyn Fn(&[String]) -> bool) -> bool {
+    let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+    matches!(segments.as_slice(), [only] if only == "Self") || is_item(&segments)
+}
+
+/// Whether `ty` is the type itself, also behind a reference or in a `Box`, an `Rc` or an `Arc`.
+fn is_one(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> bool {
+    match ty {
+        syn::Type::Reference(inner) => is_one(&inner.elem, is_item),
+        syn::Type::Paren(inner) => is_one(&inner.elem, is_item),
+        syn::Type::Group(inner) => is_one(&inner.elem, is_item),
+        syn::Type::Path(ty) if ty.qself.is_none() => {
+            let Some(last) = ty.path.segments.last() else { return false };
+            let pointer = ["Box", "Rc", "Arc"].iter().any(|pointer| last.ident == pointer);
+            match &last.arguments {
+                syn::PathArguments::AngleBracketed(inner) if pointer => {
+                    inner.args.iter().any(|arg| matches!(arg, syn::GenericArgument::Type(ty) if is_one(ty, is_item)))
+                }
+                _ => leads_to(&ty.path, is_item),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Looks for a type that `is_item` knows. The parameters and the result of a function type are no values that it holds.
+struct Names<'a> {
+    is_item: &'a dyn Fn(&[String]) -> bool,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Names<'_> {
+    fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
+        self.found |= ty.qself.is_none() && leads_to(&ty.path, self.is_item);
+        visit::visit_type_path(self, ty);
+    }
+
+    fn visit_type_bare_fn(&mut self, _: &'ast syn::TypeBareFn) {}
+
+    fn visit_parenthesized_generic_arguments(&mut self, _: &'ast syn::ParenthesizedGenericArguments) {}
 }
 
 /// What a trait impl adds to its self type's facts.

@@ -229,6 +229,64 @@ fn no_global_state_allows(what: &str, file: &Path) -> bool {
         || NO_GLOBAL_STATE.iter().any(|(path, item)| *item == what && file == Path::new(path))
 }
 
+/// The functions that may read a double click by the click count alone (`contract/double-press`): a file and a function,
+/// with its type in front, once for each of its reads. A read in another function is flagged, and a test compares the reads of
+/// these functions with the list.
+const DOUBLE_PRESS: &[(&str, &str)] = &[
+    // The count itself, and the start of a drag in a press that knows no targets.
+    ("crates/behavior/src/press.rs", "PressState::double_pressed"),
+    ("crates/behavior/src/press.rs", "Open::drags_on_hold"),
+    // The cell counts the clicks on it itself.
+    ("crates/color-ui/src/ui/picker/channel.rs", "UnitsCell::update"),
+    // The pipeline has counted the presses on the part; the read tells the double click from the Reset key.
+    ("crates/timeline/src/ui/waveform.rs", "WaveformStrip::run_grips"),
+    ("crates/ui-widgets/src/value_drag/thumb_row.rs", "ThumbRow::update"),
+    // The table opens the name field; the reads keep the rows that were picked before the double click.
+    ("crates/pages/src/ui/list.rs", "Session::key_during_click"),
+    ("crates/pages/src/ui/list.rs", "Session::rows_to_restore"),
+    // These go by time and distance alone: the first press may have been on something else.
+    ("crates/color-ui/src/ui/gradient/editor/bar.rs", "GradientBar::pointer"),
+    ("crates/color-ui/src/ui/pair.rs", "SwatchPair::update"),
+    ("crates/color-ui/src/ui/pair.rs", "SwatchPair::update"),
+    ("crates/draw/src/ui/artboard/overlay.rs", "ArtboardOverlay::pointer"),
+    ("crates/draw/src/ui/corner/widgets.rs", "CornerWidgets::run_pointer"),
+    ("crates/draw/src/ui/gradient/gradient_overlay/pointer.rs", "GradientOverlay::run_pointer"),
+    ("crates/draw/src/ui/pen/bezier/mod.rs", "BezierOverlay::target"),
+    ("crates/draw/src/ui/slice/overlay.rs", "SliceOverlay::run_pointer"),
+    ("crates/draw/src/ui/transform/transform_box.rs", "TransformBox::run_pointer"),
+    ("crates/draw/src/ui/transform/transform_box.rs", "TransformBox::run_pointer"),
+    ("crates/imaging/src/ui/histogram/plot.rs", "Histogram::update"),
+    ("crates/imaging/src/ui/scopes/zones.rs", "ToneZones::update"),
+    ("crates/pages/src/ui/view.rs", "PageView::run"),
+    ("crates/text/src/ui/ruler/run.rs", "TextRuler::run_item"),
+    ("crates/timeline/src/ui/property_rows.rs", "RowItem::update"),
+    ("crates/timeline/src/ui/ruler.rs", "TimelineRuler::range_drag"),
+    ("crates/timeline/src/ui/ruler.rs", "TimelineRuler::update"),
+    ("crates/timeline/src/ui/script.rs", "LinedScript::presses"),
+    ("crates/timeline/src/ui/stack.rs", "TrackRow::update"),
+    ("crates/timeline/src/ui/stack.rs", "TrackRow::update"),
+    ("crates/timeline/src/ui/trim.rs", "TrimDrag::update"),
+    ("crates/timeline/src/ui/value_line.rs", "note_opened"),
+    ("crates/timeline/src/ui/value_line.rs", "ValueLine::update"),
+    ("crates/timeline/src/ui/value_line.rs", "ValueLine::update"),
+    ("crates/timeline/src/ui/value_line.rs", "ValueLine::stroke"),
+    ("crates/timeline/src/ui/waveform.rs", "WaveformStrip::click_cursor"),
+    ("crates/timeline/src/ui/waveform.rs", "WaveformStrip::run_select"),
+    ("crates/ui-canvas/src/canvas/crop/mod.rs", "CropOverlay::update"),
+    ("crates/ui-canvas/src/canvas/pasteboard/mod.rs", "Pasteboard::update"),
+    ("crates/ui-canvas/src/canvas/rotate.rs", "RotateView::update"),
+    ("crates/ui-canvas/src/canvas/rulers/mod.rs", "Rulers::drag_out"),
+    ("crates/ui-canvas/src/canvas/rulers/mod.rs", "Rulers::drag_out"),
+    ("crates/ui-canvas/src/canvas/rulers/mod.rs", "Rulers::drag_out"),
+    ("crates/ui-canvas/src/canvas/rulers/mod.rs", "Rulers::update"),
+    ("crates/ui-canvas/src/canvas/rulers/mod.rs", "Rulers::update"),
+    ("crates/ui-canvas/src/canvas_controls/guides/mod.rs", "Guides::run_pointer"),
+    ("crates/ui-contract/src/contract/text.rs", "prepare"),
+    ("crates/ui-patterns/src/patterns/form_dialogs/preview.rs", "PreviewPane::update"),
+    ("crates/ui-patterns/src/patterns/form_dialogs/preview.rs", "PreviewPane::update"),
+    ("crates/ui-widgets/src/tile_grid/grid.rs", "TileGrid::update"),
+];
+
 struct CrateInfo {
     name: String,
     dir: PathBuf,
@@ -366,6 +424,9 @@ impl RuleScope for WorkspaceScope {
         if let Some(what) = key.strip_prefix("contract/no-global-state:") {
             return no_global_state_allows(what, file);
         }
+        if let Some(function) = key.strip_prefix("contract/double-press:") {
+            return DOUBLE_PRESS.iter().any(|(path, listed)| *listed == function && file == Path::new(path));
+        }
         if key == "test/layout" {
             return file.starts_with(krate.dir.join("tests").join("it"));
         }
@@ -423,6 +484,28 @@ mod tests {
         assert!(!no_global_state_allows(FS, file));
         assert!(no_global_state_allows("ANYTHING", Path::new("crates/ui-contract/src/runtime/focus.rs")));
         assert!(no_global_state_allows("ANYTHING", Path::new("crates/x/src/ui/stories.rs")));
+    }
+
+    /// A listed function that lost a read, its name or its file would leave a place where a new read passes, and so would one
+    /// that got another read.
+    #[test]
+    fn every_listed_double_press_is_still_read() {
+        let root = craft_testkit::fixtures::workspace_root().unwrap();
+        let mut expected: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (path, function) in DOUBLE_PRESS {
+            expected.entry(path).or_default().push((*function).to_owned());
+        }
+        expected.values_mut().for_each(|functions| functions.sort_unstable());
+        let read = |path: &str| -> Vec<String> {
+            let src = std::fs::read_to_string(root.join(path)).unwrap();
+            let found = crate::analyze_contract(&src, Path::new(path), &crate::StaticScope::new(), false);
+            let reads = found.iter().filter(|f| f.rule == "contract/double-press");
+            let mut functions: Vec<String> = reads.map(|f| f.message.split('`').nth(1).unwrap().to_owned()).collect();
+            functions.sort_unstable();
+            functions
+        };
+        let found: BTreeMap<&str, Vec<String>> = expected.keys().map(|path| (*path, read(path))).collect();
+        assert_eq!(found, expected);
     }
 
     fn package(name: &str, features: &str, dependencies: &[&str]) -> String {

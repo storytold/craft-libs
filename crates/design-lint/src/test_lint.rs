@@ -294,8 +294,15 @@
 //!   `CARGO_BIN_EXE_name` with `var` or `var_os`, which can have the built path as its last choice. The rule does not
 //!   follow a lookup in another function.
 //!
-//! In code that ships, four more:
+//! In code that ships and in the copies of `vendor`, six more:
 //!
+//! - `api/font-type`: a public function whose signature names a type or a trait of a font crate (`skrifa`, its copy
+//!   `craft_skrifa`, `harfrust`, `read_fonts`, `write_fonts`, `font_types`, `fontique`), by its path or by a name that the
+//!   module or one around it in the file imports. Its callers need the same version of that crate. The functions that do so
+//!   on purpose are a list in `font_type.rs`, and a listed function that no longer does is reported too. Functions of a
+//!   private type and of an `impl` of a trait pass, and so do those of a private module in the same file, unless a `pub use`
+//!   of the file names them or their type. A file that a private `mod` declares is read all the same. Fields, type aliases, glob
+//!   imports, names that one inline module takes from another beside it, and functions that a macro makes are not read;
 //! - `socket/unbounded-connect`: `connect` or `connect_addr` of `std::os::unix::net::UnixStream`, called or passed on, and
 //!   `connect_sync` on options with no `wait_mode`, or with `ConnectWaitMode::Unbounded`. On Linux they wait with no
 //!   limit while the server's queue is full;
@@ -332,6 +339,7 @@ mod connect_wait;
 mod copied_samples;
 mod feature_off;
 mod fixture_text;
+mod font_type;
 mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
@@ -357,6 +365,8 @@ mod vendored_patch;
 mod waiting_places;
 mod wheel_focus;
 mod window_os;
+
+pub(crate) use shipped::bound_names;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
@@ -460,6 +470,8 @@ pub const COPIED_SAMPLES: &str = "image/copied-samples";
 pub const UNBOUNDED_CONNECT: &str = "socket/unbounded-connect";
 /// Rule id of a file decoded by a decoder that panics on a PNG palette that ends inside a color.
 pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
+/// Rule id of a public function whose signature names a type of a font crate.
+pub const FONT_TYPE: &str = "api/font-type";
 /// Rule id of a polygon's area measured from the origin.
 pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
 /// Rule id of a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records, and of a Rust
@@ -477,7 +489,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 36] = [
+const FORMS: [MarkerForm; 37] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -510,13 +522,14 @@ const FORMS: [MarkerForm; 36] = [
     MarkerForm { prefix: "socket/unbounded-connect: allow", rule: TEST_MARKER, covers: "socket/unbounded-connect finding" },
     MarkerForm { prefix: "image/unchecked-palette: allow", rule: TEST_MARKER, covers: "image/unchecked-palette finding" },
     MarkerForm { prefix: "geometry/area-from-origin: allow", rule: TEST_MARKER, covers: "geometry/area-from-origin finding" },
+    MarkerForm { prefix: "api/font-type: allow", rule: TEST_MARKER, covers: "api/font-type finding" },
     MarkerForm { prefix: "test/lost-error: allow", rule: TEST_MARKER, covers: "test/lost-error finding" },
     MarkerForm { prefix: "test/either-outcome: allow", rule: TEST_MARKER, covers: "test/either-outcome finding" },
     MarkerForm { prefix: "test/built-path: allow", rule: TEST_MARKER, covers: "test/built-path finding" },
     MarkerForm { prefix: "test/silent-skip: allow", rule: TEST_MARKER, covers: "test/silent-skip finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 36] = [
+const RULES: [&str; 37] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -549,6 +562,7 @@ const RULES: [&str; 36] = [
     UNBOUNDED_CONNECT,
     UNCHECKED_PALETTE,
     AREA_FROM_ORIGIN,
+    FONT_TYPE,
     LOST_ERROR,
     EITHER_OUTCOME,
     BUILT_PATH,
@@ -572,6 +586,7 @@ const USAGE: &str = "usage:
       path on the computer that built them, tests that leave checks out for what the computer lacks and print no
       line about it, files of /proc with a process's name read as UTF-8, connections to Unix sockets that wait
       with no limit, PNG files decoded with no check of the palette, areas of polygons measured from the origin,
+      public functions that take or return a type of a font crate,
       files of a copy in <root>/vendor that do not have the hash in its SOURCE.json, Rust sources there without an
       entry in it, patched files there that its README.craft.md does not name, and crates whose FreeBSD code
       <root>/.github/workflows/freebsd.yml does not lint.
@@ -826,7 +841,7 @@ struct FileScan {
 }
 
 /// The rules for code that ships whose marker above a function covers the function's findings of that rule.
-const SHIPPED: [&str; 3] = [THREAD_SPAWN, RANDOM_SOURCE, PRIVATE_MODE];
+const SHIPPED: [&str; 4] = [THREAD_SPAWN, RANDOM_SOURCE, PRIVATE_MODE, FONT_TYPE];
 
 /// The functions with a finding of one rule of [`SHIPPED`], also in a file that is test code and ships.
 #[derive(Default)]
@@ -900,6 +915,9 @@ impl FileScan {
         }
         if file.ships && !is_kit(path) {
             outside_tests.extend(shipped_code_rules(src, tree));
+        }
+        if file.ships && !is_kit(path) && font_type::applies(src, path) {
+            outside_tests.extend(font_type::check(tree, path));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -1275,7 +1293,7 @@ fn macro_args(mac: &Macro) -> Vec<Expr> {
 }
 
 /// The expressions a macro evaluates.
-fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
+pub(crate) fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
     let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
     if is_quoting(name) {
         return Vec::new();

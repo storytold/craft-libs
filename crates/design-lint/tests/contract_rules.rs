@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 26] = [
+const REJECT: [(&str, &[&str]); 28] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -58,6 +58,8 @@ const REJECT: [(&str, &[&str]); 26] = [
     ("layout-radio-row.rs", &["layout/radio-row"]),
     ("contract-dialog-id.rs", &["contract/dialog-id"]),
     ("contract-monitor-zoom.rs", &["contract/monitor-zoom"]),
+    ("contract-recursive-match.rs", &["contract/recursive-match"]),
+    ("contract-double-press.rs", &["contract/double-press"]),
 ];
 
 #[test]
@@ -111,6 +113,8 @@ fn accept_fixtures_pass() {
         "radio-row.rs",
         "dialog-id.rs",
         "monitor-zoom.rs",
+        "recursive-match.rs",
+        "double-press.rs",
     ] {
         let findings = analyze_contract(&fixture("accept", file), Path::new(FAMILY), &scope(), false);
         assert!(findings.is_empty(), "{file}: {findings:?}");
@@ -281,6 +285,203 @@ fn a_role_read_in_any_test_only_item_is_accepted() {
     }
     let member = |owner: &str| format!("{owner} A {{ #[cfg(test)] fn f() {{ let _ = {read}; }} }}");
     assert_eq!(["impl", "trait"].map(|owner| rules_at(&member(owner), FAMILY, &scope()).contains(&"style/text-role")), [false; 2]);
+}
+
+/// The lines of a fixture that say `// reported`.
+fn marked_lines(src: &str) -> Vec<usize> {
+    (1_usize..).zip(src.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| at).collect()
+}
+
+/// The lines and messages of the findings of `rule` in `src`, in a file of a component family.
+fn found_by(rule: &str, src: &str, scope: &StaticScope, include_tests: bool) -> Vec<(usize, String)> {
+    let found = analyze_contract(src, Path::new(FAMILY), scope, include_tests);
+    found.into_iter().filter(|f| f.rule == rule).map(|f| (f.line, f.message)).collect()
+}
+
+#[test]
+fn a_variant_that_a_recursive_match_passes_over_is_flagged() {
+    const RULE: &str = "contract/recursive-match";
+    let src = fixture("reject", "contract-recursive-match.rs");
+    let found = found_by(RULE, &src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(&src), "{found:?}");
+    let first = &found[0].1;
+    assert!(first.starts_with("`offered` calls itself on what `Row::Submenu` holds"), "{first}");
+    assert!(first.contains("takes `Row::Keyed`, `Row::Hidden`, which can hold a `Row` too"), "{first}");
+
+    let tests = found_by(RULE, &fixture("accept", "recursive-match.rs"), &scope(), true);
+    assert_eq!(tests.len(), 2, "test code is checked where the config includes it: {tests:?}");
+}
+
+/// The enum and the function are in different files, as `PanelRow` and the task bar are.
+#[test]
+fn a_recursive_match_knows_an_enum_of_another_file() {
+    let dir = craft_testkit::TempDir::new("recursive-match").unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let renamed = "use crate::row::{Row as MenuRow, Value};\nfn offered(row: &MenuRow) -> bool {\n    match row {\n        MenuRow::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\nfn plain(value: &Value) -> bool {\n    match value {\n        Value::Group(values) => values.iter().all(plain),\n        _ => true,\n    }\n}\n";
+    let bar = "use crate::row::Row;\nfn offered(row: &Row) -> bool {\n    match row {\n        Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
+    for (file, src) in [
+        ("lib.rs", "mod bar;\nmod model;\nmod renamed;\nmod row;\n"),
+        // One variant names the enum by its path, and `Value::Model` holds another enum of the same name.
+        (
+            "row.rs",
+            "pub(crate) enum Row {\n    Item,\n    Keyed(Box<crate::row::Row>),\n    Submenu(Vec<Row>),\n}\npub(crate) enum Value {\n    Model(crate::model::Value),\n    Group(Vec<Value>),\n}\n",
+        ),
+        ("model.rs", "pub(crate) enum Value {\n    Number(f64),\n}\n"),
+        ("bar.rs", bar),
+        ("renamed.rs", renamed),
+    ] {
+        std::fs::write(root.join("src").join(file), src).unwrap();
+    }
+    let found = |scope: &StaticScope| {
+        let report = check_with_scope(&Config::new(["src"]), root, scope).unwrap();
+        report.findings.iter().map(|f| (f.path.display().to_string().replace('\\', "/"), f.line, f.rule)).collect::<Vec<_>>()
+    };
+    let (alone, in_crate) = (found(&StaticScope::new()), found(&StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap()));
+    assert_eq!(alone, [], "the file alone does not tell what the enum holds");
+    assert_eq!(in_crate, ["src/bar.rs", "src/renamed.rs"].map(|file| (file.to_owned(), 5, "contract/recursive-match")));
+}
+
+#[test]
+fn a_recursive_match_uses_indexed_facts_in_an_inline_module() {
+    let dir = craft_testkit::TempDir::new("recursive-match-inline").unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let src = r#"
+mod model {
+    enum Row {
+        Empty,
+        Group(Vec<Row>),
+        Keyed(Box<crate::model::Row>),
+    }
+
+    fn leaves(row: &Row) -> usize {
+        match row {
+            Row::Group(rows) => rows.iter().map(leaves).sum(),
+            _ => 1, // reported
+        }
+    }
+}
+"#;
+    std::fs::write(root.join("src/lib.rs"), src).unwrap();
+    let scope = StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap();
+    let report = check_with_scope(&Config::new(["src"]), root, &scope).unwrap();
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "contract/recursive-match").collect();
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+    assert!(found[0].message.contains("Row::Keyed"), "{found:?}");
+}
+
+#[test]
+fn a_local_enum_does_not_hold_itself_through_a_module_type() {
+    let src = r#"
+struct Row;
+
+fn read() {
+    enum Row {
+        Group(Vec<Row>),
+        Other(Box<self::Row>),
+    }
+
+    fn leaves(row: &Row) -> usize {
+        match row {
+            Row::Group(rows) => rows.iter().map(leaves).sum(),
+            _ => 1,
+        }
+    }
+}
+"#;
+    let found = found_by("contract/recursive-match", src, &scope(), false);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn an_enumeration_index_shadows_a_recursive_child_inside_the_closure() {
+    let src = r#"
+enum Row {
+    Empty,
+    Group(Vec<Row>, Box<Row>),
+    Keyed(Box<Row>),
+}
+
+impl Row {
+    fn is_power_of_two(&self) -> bool {
+        match self {
+            Self::Group(rows, at) => rows.iter().enumerate().any(|(at, _)| at.is_power_of_two()),
+            _ => false,
+        }
+    }
+
+    fn count_ones(&self) -> u32 {
+        match self {
+            Self::Group(rows, at) => {
+                let indexed: u32 = rows.iter().enumerate().map(|(at, _)| at.count_ones()).sum();
+                indexed + at.count_ones()
+            }
+            _ => 0, // reported
+        }
+    }
+
+    fn leading_zeros(&self) -> u32 {
+        match self {
+            Self::Group(rows, at) => {
+                let mut zeros = 0;
+                for (at, _) in rows.iter().enumerate() {
+                    zeros += at.leading_zeros();
+                }
+                zeros + at.leading_zeros()
+            }
+            _ => 0, // reported
+        }
+    }
+}
+"#;
+    let found = found_by("contract/recursive-match", src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+}
+
+#[test]
+fn a_double_press_alias_uses_the_type_of_its_initializer() {
+    let src = r#"
+fn raw(cx: &PressState) -> bool {
+    let cx = cx;
+    cx.double_pressed() // reported
+}
+
+fn renamed(context: &Cx<'_, Handle>) -> bool {
+    let cx = context;
+    let alias = cx;
+    alias.double_pressed()
+}
+
+fn inferred() -> bool {
+    let context = make_context();
+    let cx = context;
+    cx.double_pressed()
+}
+"#;
+    let found = found_by("contract/double-press", src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+}
+
+#[test]
+fn a_double_click_by_the_click_count_alone_is_flagged() {
+    const RULE: &str = "contract/double-press";
+    let src = fixture("reject", "contract-double-press.rs");
+    let found = found_by(RULE, &src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(&src), "{found:?}");
+
+    let named = |scope: &StaticScope| {
+        let found = found_by(RULE, &src, scope, false);
+        let mut names: Vec<String> = found.iter().filter_map(|(_, message)| message.split('`').nth(1).map(str::to_owned)).collect();
+        names.dedup();
+        names
+    };
+    assert_eq!(named(&scope()), ["Handle::update", "Handle::first", "named_as_the_context", "named_again", "opened"]);
+    let listed = scope().allow("contract/double-press:Handle::update", FAMILY);
+    assert_eq!(named(&listed), ["Handle::first", "named_as_the_context", "named_again", "opened"], "only the listed function may read the count");
+
+    let tests = found_by(RULE, &fixture("accept", "double-press.rs"), &scope(), true);
+    assert_eq!(tests.len(), 1, "test code is checked where the config includes it: {tests:?}");
 }
 
 #[test]

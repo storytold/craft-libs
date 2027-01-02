@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: new rules for recursive matches, double clicks and types of font crates
+
+- `contract/recursive-match` reports a function that calls itself on a variant that holds its own enum and takes another
+  such variant by the wildcard arm.
+- `contract/double-press` reports a double click that is read by the click count alone, which also counts a first press on
+  something else. `DOUBLE_PRESS` in `src/workspace.rs` lists the functions that already do so.
+- `test-lint` has the new rule `api/font-type`. It reports a public function whose signature names a type of a font crate
+  such as `skrifa`, because its callers then need the same version of that crate. The 13 functions that do so today are
+  on a list in the rule.
+- The `check` command that apps run has no new rule.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

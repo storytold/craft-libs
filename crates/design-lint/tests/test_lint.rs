@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
+    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FONT_TYPE, FREEBSD_LINT, HARNESS, HELD_FOLDER,
     LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
     SAVE_KEY, SHORT_LIMIT, SILENT_SKIP, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
     THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
@@ -1536,6 +1536,35 @@ fn a_server_without_places_for_waiting_connections_is_found() {
         assert_eq!(found("reject", path), [], "{path}");
     }
     assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+#[test]
+fn a_public_function_with_a_type_of_a_font_crate_is_found() {
+    let reject = fixture("reject", "font-type.rs");
+    let marked: Vec<_> = (1_usize..).zip(reject.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| (FONT_TYPE, at)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &reject), marked);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "font-type.rs")), []);
+    assert_eq!(analyze_tests(&reject, Path::new("crates/x/tests/it/x.rs"), true, &|_| true), []);
+
+    let src = "// api/font-type: allow(the caller has the font open)\npub fn read(font: &skrifa::FontRef) {}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), []);
+    let on_two_lines = src.replace("pub fn", "#[inline]\npub\nfn");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &on_two_lines), []);
+}
+
+/// A listed function passes in its own file alone, and one that is gone has to leave the list.
+#[test]
+fn the_list_of_functions_with_a_font_type_matches_the_code() {
+    let src = "use skrifa::{FontRef, GlyphId};\npub struct CharacterMap;\nimpl CharacterMap {\n    pub fn new(font: &FontRef) -> Self { Self }\n    pub fn map(&self) -> GlyphId { GlyphId::NOTDEF }\n}\n";
+    let listed = Path::new("crates/font-cmap/src/character_map.rs");
+    let found = |src: &str, path: &Path| {
+        let found = analyze_tests(src, path, false, &|_| true);
+        found.into_iter().map(|f| (f.rule, f.line, f.message.split('`').nth(1).unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    assert_eq!(found(src, listed), []);
+    let (new, map) = ("CharacterMap::new".to_owned(), "CharacterMap::map".to_owned());
+    assert_eq!(found(src, Path::new("crates/x/src/character_map.rs")), [(FONT_TYPE, 4, new), (FONT_TYPE, 5, map.clone())]);
+    assert_eq!(found(&src.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map)]);
 }
 
 /// The rule reads the code of the image readers outside tests.

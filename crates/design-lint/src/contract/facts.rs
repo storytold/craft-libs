@@ -11,13 +11,18 @@ use syn::Item;
 
 use crate::resolve::{Index, Module};
 
-use super::types::{TypeFacts, Types, add_impl, definition, registered_idents, self_name};
+use super::types::{TypeFacts, Types, add_impl, definition, registered_idents, self_name, variants_holding};
 
 type Key = (String, Vec<String>, String);
 
+/// The definition that `path` leads to from `module`, under the name that it has there.
+fn key_of_path(index: &Index, krate: &str, module: &Module, path: &[String]) -> Option<Key> {
+    let resolved = index.resolve(krate, &module.path, path)?;
+    Some((resolved.krate, resolved.module, resolved.item?))
+}
+
 fn key_of(index: &Index, krate: &str, module: &Module, name: &str) -> Option<Key> {
-    let resolved = index.resolve(krate, &module.path, &[name.to_owned()]).filter(|r| !r.is_module)?;
-    Some((resolved.krate, resolved.module, name.to_owned()))
+    key_of_path(index, krate, module, &[name.to_owned()])
 }
 
 /// The facts each file of the index's crates sees, by file path as `rel` shows it.
@@ -25,8 +30,13 @@ pub(crate) fn build(index: &Index, rel: &dyn Fn(&Path) -> PathBuf) -> BTreeMap<P
     let mut defs: HashMap<Key, TypeFacts> = HashMap::new();
     for (krate, tree) in &index.trees {
         for module in tree.modules.values() {
-            for (name, facts) in index.items(module).into_iter().filter_map(definition) {
-                defs.insert((krate.clone(), module.path.clone(), name), facts);
+            for item in index.items(module) {
+                let Some((name, mut facts)) = definition(item) else { continue };
+                let key = (krate.clone(), module.path.clone(), name);
+                if let Item::Enum(item) = item {
+                    facts.holding = variants_holding(item, &|path| key_of_path(index, krate, module, path).as_ref() == Some(&key));
+                }
+                defs.insert(key, facts);
             }
         }
     }
