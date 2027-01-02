@@ -478,8 +478,40 @@ pub static ANIMATIONS: &[AnimationInfo] = &[
     ("stop", "Stop", AnimClass::Media, 3, 0, &[]),
 ];
 
+/// The animation list a `p:timing` element's markup describes, its shape ids (`spid`) mapped to the
+/// slide's by `lookup`, as a `.pptx` slide's is read. For formats whose timeline has the same tree,
+/// such as the `.ppt` time nodes, with `sound` giving the media an effect sound's `r:embed` value
+/// names. Markup that doesn't parse gives none.
+pub fn animations_from_timing(
+    xml: &[u8],
+    lookup: &dyn Fn(u32) -> Option<ShapeId>,
+    shapes: &[crate::Shape],
+    sound: &mut dyn FnMut(&str) -> Option<crate::MediaId>,
+) -> Vec<Animation> {
+    crate::read::animations_from_timing(xml, lookup, shapes, sound)
+}
+
+/// The `p:timing` markup a `.pptx` slide would hold for `anims`, with `spid` giving the id each
+/// shape is written with and `sound` the `r:embed` value naming each effect sound (an effect
+/// whose sound has none plays silently); `None` when no animation is written. The other
+/// direction of [`animations_from_timing`], for formats whose timeline has the same tree.
+pub fn timing_markup(
+    anims: &[Animation],
+    shapes: &[crate::Shape],
+    spid: &dyn Fn(ShapeId) -> Option<u32>,
+    sound: &dyn Fn(crate::MediaId) -> Option<String>,
+) -> Option<String> {
+    crate::write::timing_markup(anims, shapes, spid, sound)
+}
+
 pub fn animation_info(effect: &str, class: AnimClass) -> Option<&'static AnimationInfo> {
     ANIMATIONS.iter().find(|a| a.0 == effect && a.2 == class).or_else(|| ANIMATIONS.iter().find(|a| a.0 == effect))
+}
+
+/// How long one play of an effect holds back the next step: Appear and Disappear are instant,
+/// whatever their duration says, as PowerPoint times them.
+pub fn played_ms(a: &Animation) -> u32 {
+    if animation_info(&a.effect, a.class).is_some_and(|i| i.4 == 0) { 0 } else { a.duration_ms }
 }
 
 /// The path of a motion-path preset beyond Lines, Arcs, Turns, Shapes and Loops, in slide

@@ -143,8 +143,9 @@ pub fn decode(b: &Rec, limit: usize) -> Option<Picture> {
     .filter(|p| p.data.len() <= limit)
 }
 
-/// A device-independent bitmap with the 14-byte file header a `.bmp` needs in front.
-fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+/// Where a DIB's pixels start in a `.bmp` file: after the 14-byte file header, the DIB header,
+/// its colour table and masks.
+pub(crate) fn pixel_offset(dib: &[u8]) -> Option<usize> {
     let header = crate::record::u32_at(dib, 0)? as usize;
     let (bits, compression, used) = if header == 12 {
         (usize::from(crate::record::u16_at(dib, 10)?), 0, 0)
@@ -159,9 +160,18 @@ fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
         0..=8 => 1 << bits,
         _ => used,
     };
+    // BI_ALPHABITFIELDS with the 40-byte header: masks of a size readers disagree on.
+    if compression == 6 && header == 40 {
+        return None;
+    }
     // BI_BITFIELDS with the 40-byte header: three masks follow it.
     let masks = if compression == 3 && header == 40 { 12 } else { 0 };
-    let offset = 14usize.checked_add(header)?.checked_add(colors.checked_mul(entry)?)?.checked_add(masks)?;
+    14usize.checked_add(header)?.checked_add(colors.checked_mul(entry)?)?.checked_add(masks)
+}
+
+/// A device-independent bitmap with the 14-byte file header a `.bmp` needs in front.
+fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    let offset = pixel_offset(dib)?;
     let file_len = 14usize.checked_add(dib.len())?;
     // Pixels starting past the end are no bitmap.
     if offset > file_len {
