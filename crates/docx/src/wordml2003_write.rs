@@ -116,6 +116,44 @@ struct InPara {
     after_display: bool,
 }
 
+/// `e`, a part of an equation, with its tracked changes accepted or rejected. `None` when nothing
+/// of it is left.
+fn equation_version(e: &El, accept: bool, depth: usize) -> Option<El> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let gone = |name: &str| matches!((name, accept), ("w:del" | "w:moveFrom", true) | ("w:ins" | "w:moveTo", false));
+    if gone(&e.name) {
+        return None;
+    }
+    let name = match e.name.as_str() {
+        // The equation reader skips deletions and deleted text.
+        "w:del" | "w:moveFrom" => "w:ins",
+        "w:delText" => "w:t",
+        name => name,
+    };
+    let kids = e.kids.iter().filter_map(|k| match k {
+        Node::El(k) => equation_version(k, accept, depth + 1).map(Node::El),
+        Node::Text(t) => Some(Node::Text(t.clone())),
+    });
+    let out = El { name: name.into(), attrs: e.attrs.clone(), kids: kids.collect() };
+    // A structure (a fraction, a root) is marked on its control properties, and goes with what it held.
+    let structure = e.els().find(|k| k.name.starts_with("m:") && k.name.ends_with("Pr")).and_then(|pr| pr.child("m:ctrlPr"));
+    if structure.is_some_and(|c| c.els().any(|k| gone(&k.name))) || (e.name != "m:nary" && has_text(e) && !has_text(&out)) {
+        // (whatever is left in it stays)
+        let left: Vec<Node> = out.kids.into_iter().filter_map(|k| if let Node::El(k) = k { Some(k.kids) } else { None }).flatten().collect();
+        let left = plain("w:ins", left);
+        return has_text(&left).then_some(left);
+    }
+    Some(out)
+}
+
+/// Whether `e` holds any text of an equation.
+fn has_text(e: &El) -> bool {
+    matches!(e.name.as_str(), "m:t" | "w:t" | "w:delText") && e.kids.iter().any(|k| matches!(k, Node::Text(t) if !t.is_empty()))
+        || e.els().any(has_text)
+}
+
 fn attr_el(name: &str, attrs: &[(&str, &str)]) -> El {
     El { name: name.into(), attrs: attrs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(), kids: Vec::new() }
 }
@@ -326,19 +364,47 @@ impl<'a> Conv<'a> {
     }
 
     /// An `m:oMath` as a run of its linear-format text: the 2003 format has no equations. A display
-    /// equation right after another one starts a new line, as it does in the document.
+    /// equation right after another one starts a new line, as it does in the document. One with
+    /// tracked changes inside is its text before them, deleted, and its text after them, inserted.
     fn equation(&mut self, e: &El) -> Vec<Node> {
-        let text = craft_math::math::to_linear(&crate::read::math::read_omath(e, MathJc::default()).nodes);
-        if text.trim().is_empty() {
+        let linear = |accept| {
+            let e = equation_version(e, accept, 0).unwrap_or_else(|| plain("m:oMath", Vec::new()));
+            craft_math::math::to_linear(&crate::read::math::read_omath(&e, MathJc::default()).nodes)
+        };
+        let (before, after) = (linear(false), linear(true));
+        let (has_before, has_after) = (!before.trim().is_empty(), !after.trim().is_empty());
+        if !has_before && !has_after {
             return Vec::new();
         }
-        let mut kids = Vec::new();
-        if self.at.display && self.at.after_display {
-            kids.push(Node::El(plain("w:br", Vec::new())));
-        }
-        kids.push(Node::El(text_el(if self.at.deleted { "w:delText" } else { "w:t" }, &text)));
+        let mut br: Vec<Node> = (self.at.display && self.at.after_display).then(|| Node::El(plain("w:br", Vec::new()))).into_iter().collect();
         self.at.after_display = self.at.display;
-        vec![Node::El(plain("w:r", kids))]
+        let mut out = Vec::new();
+        let changed = !self.at.deleted && before != after;
+        // The line break stays whichever version is kept.
+        if changed && has_before && has_after && !br.is_empty() {
+            out.push(Node::El(plain("w:r", std::mem::take(&mut br))));
+        }
+        let mut run = |tag: &str, text: &str| {
+            let mut kids = std::mem::take(&mut br);
+            kids.push(Node::El(text_el(tag, text)));
+            vec![Node::El(plain("w:r", kids))]
+        };
+        if self.at.deleted {
+            return run("w:delText", if has_before { &before } else { &after });
+        }
+        if !changed {
+            return run("w:t", &after);
+        }
+        let (deletion, insertion) = (e.find("w:del").or_else(|| e.find("w:moveFrom")), e.find("w:ins").or_else(|| e.find("w:moveTo")));
+        if has_before && let Some(by) = deletion.or(insertion) {
+            let content = run("w:delText", &before);
+            out.push(self.tracked(by, "Word.Deletion", content));
+        }
+        if has_after && let Some(by) = insertion.or(deletion) {
+            let content = run("w:t", &after);
+            out.push(self.tracked(by, "Word.Insertion", content));
+        }
+        out
     }
 
     /// A `wordml://` name for the picture at package path `target`, queueing its `w:binData` the
@@ -525,6 +591,12 @@ impl<'a> Conv<'a> {
     }
 
     fn tracked_annotation(&mut self, e: &El, ty: &str, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
+        let content = self.kids(e, rels, parent, depth);
+        vec![self.tracked(e, ty, content)]
+    }
+
+    /// `content` as the tracked change `e`: its id, author and date.
+    fn tracked(&mut self, e: &El, ty: &str, content: Vec<Node>) -> Node {
         let n = self.ann_id('r', e.attr("w:id").unwrap_or(""));
         let mut extra = Vec::new();
         if let Some(v) = e.attr("w:author") {
@@ -533,8 +605,7 @@ impl<'a> Conv<'a> {
         if let Some(v) = e.attr("w:date") {
             extra.push(("aml:createdate".to_string(), v.to_string()));
         }
-        let content = self.kids(e, rels, parent, depth);
-        vec![Node::El(self.annotation(ty, n, extra, Some(content)))]
+        Node::El(self.annotation(ty, n, extra, Some(content)))
     }
 
     /// `w:sectPr` with its headers and footers inline (`w:hdr`, `w:ftr`).

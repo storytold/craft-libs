@@ -472,6 +472,41 @@ fn display_equations_keep_their_lines_and_deletions() {
     assert!(at("z=3").del.is_some() && at("w=4").del.is_some() && at("x=1").del.is_none());
 }
 
+#[test]
+fn changes_inside_an_equation_stay_tracked() {
+    let run = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
+    let change = |kind: &str, by: &str, body: &str| format!("<w:{kind} w:id=\"7\" w:author=\"{by}\">{body}</w:{kind}>");
+    let fraction =
+        |ctrl: &str, num: &str, den: &str| format!("<m:f><m:fPr><m:ctrlPr>{ctrl}</m:ctrlPr></m:fPr><m:num>{num}</m:num><m:den>{den}</m:den></m:f>");
+    let (a, b) = (change("del", "Ada", &run("a")), change("del", "Ada", &run("b")));
+    // (the equation, its text deleted by Ada, its text inserted or else plain)
+    let cases = [
+        (run("x=") + &change("del", "Ada", &run("1")) + &change("ins", "Bo", &run("2")), Some("x=1"), "x=2"),
+        (fraction("", &a, &b), Some("a/b"), ""),
+        (fraction("<w:del w:id=\"8\" w:author=\"Ada\"/>", &a, &b) + &run("c"), Some("a/b c"), "c"),
+        (fraction("", &run("a"), &run("b")), None, "a/b"),
+    ];
+    for (omml, before, after) in cases {
+        let mut d = Document::new();
+        let mut p = Paragraph::new();
+        let omml = format!("<m:oMath>{omml}</m:oMath>");
+        let math = Math { omml, ..Default::default() };
+        p.insert_object(0, InlineObject::Equation { linear: after.into(), display: false, math }, &CharProps::default()).unwrap();
+        d.body = vec![para_block(p)];
+        let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
+        let p = paras(&back)[0].clone();
+        let text = |deleted: bool| -> String {
+            p.text.char_indices().filter(|(i, _)| p.props_of_char(*i).del.is_some() == deleted).map(|(_, c)| c).collect()
+        };
+        let same = |got: String, want: &str| assert_eq!(got.replace(' ', ""), want.replace(' ', ""), "{:?}", p.text);
+        same(text(true), before.unwrap_or(""));
+        same(text(false), after);
+        if before.is_none() {
+            assert!(back.revisions.is_empty(), "an unchanged equation is not a change");
+        }
+    }
+}
+
 fn eq(linear: &str, display: bool) -> InlineObject {
     let math = Math { nodes: parse_linear(linear), ..Default::default() };
     InlineObject::Equation { linear: linear.into(), display, math }
