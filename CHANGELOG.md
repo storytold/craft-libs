@@ -5282,6 +5282,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   its state when the account changes.
 - Its words are in the new set `LibraryWords`.
 
+### craft-audio: a CAF file with a few bytes after its last chunk opens
+
+- libsndfile, which many audio tools use, writes a pad byte after an odd number of audio bytes, and older versions left
+  four bytes. Such a file was refused with "unexpected end of file". Bytes too few for another chunk are now ignored
+  (soundcraft#1792).
+
 ### craft-menu: the Keyboard Shortcuts table keeps its width under a few short tabs
 
 - The table takes its share of a dialog that its buttons make wider than the table, the detail pane and the header.

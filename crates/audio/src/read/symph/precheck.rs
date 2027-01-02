@@ -78,6 +78,8 @@ pub(super) enum Precheck {
     Checked(&'static str),
     /// As `Checked`, for a FLAC stream with this layout, which symphonia's reader does not parse.
     Flac(&'static str, Option<ChannelLayout>),
+    /// As `Checked`, for a CAF stream with stray bytes after its last chunk, which ends here.
+    Caf(&'static str, Option<usize>),
     /// No container size check was needed.
     Unchecked,
 }
@@ -286,10 +288,7 @@ pub(super) fn precheck(b: &[u8], start: usize, detected: Option<Container>) -> R
             }
             Ok(Precheck::Flac(expected, super::super::flac::layout(b, at)))
         }
-        FirstMarker::Caf(at) => {
-            super::super::caf::check(b, at)?;
-            Ok(Precheck::Checked(expected))
-        }
+        FirstMarker::Caf(at) => Ok(Precheck::Caf(expected, super::super::caf::check(b, at)?)),
         FirstMarker::Mp4(at) => {
             super::super::mp4::check(b, at)?;
             Ok(Precheck::Checked(expected))
