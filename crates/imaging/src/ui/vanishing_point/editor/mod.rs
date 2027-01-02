@@ -269,8 +269,9 @@ impl VanishingPointSettings {
 
 impl Default for VanishingPointSettings {
     fn default() -> Self {
-        // pc: crates/ui-egui/src/dialogs/vp_ui.rs:819-826.
-        Self { grid_size: 100.0, paste: false, new_layer: false, stamp: StampSettings::default() }
+        // Only the editor starts at 100 px. Recorded strokes without a size still use 40 px.
+        let stamp = StampSettings { diameter: 100.0, ..StampSettings::default() };
+        Self { grid_size: 100.0, paste: false, new_layer: false, stamp }
     }
 }
 
