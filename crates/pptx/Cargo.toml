@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 craft-drawingml = { workspace = true }
 kurbo = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["rc"] }

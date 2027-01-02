@@ -1347,6 +1347,11 @@ fn read_core(root: &El, p: &mut Properties) {
             "revision" => p.revision = t.trim().parse().unwrap_or(0),
             "created" => p.created = t,
             "modified" => p.modified = t,
+            "language" => p.language = t,
+            "contentStatus" => p.content_status = t,
+            "identifier" => p.identifier = t,
+            "version" => p.version = t,
+            "lastPrinted" => p.last_printed = t,
             _ => {}
         }
     }
