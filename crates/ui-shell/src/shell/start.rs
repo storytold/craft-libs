@@ -1107,8 +1107,9 @@ impl HomeLayout<'_> {
                     home_divider(ui, page.on_start_page);
                     sections(ui, cx, middle, wide);
                     if !wide {
-                        home_links(ui, page, "home-nav", links, Gap::Tight);
-                        home_links(ui, page, "home-footer", self.footer_links, Gap::Tight);
+                        let nav = home_links(ui, page, "home-nav", links, Gap::Tight);
+                        let footer = home_links(ui, page, "home-footer", self.footer_links, Gap::Tight);
+                        home_link_focus(ui, &nav, &footer);
                     }
                 };
                 // A room with no height limit (a body measured for its content) holds the page as tall as its content,
@@ -1138,17 +1139,19 @@ impl HomeLayout<'_> {
 
     fn rail(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], (rect, pad): (Rect, Vec2)) {
         let stack = || Stack::new().id_salt("home-rail").pad_points(pad).gap(Gap::Section);
+        let nav = RefCell::new(Vec::new());
+        let community = RefCell::new(Vec::new());
         let top = |ui: &mut Ui| {
             let _ = Stack::new().id_salt("home-actions").gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                 home_new_and_open(page, ui);
             });
             home_divider(ui, page.on_start_page);
-            home_links(ui, page, "home-nav", links, Gap::Section);
+            nav.replace(home_links(ui, page, "home-nav", links, Gap::Section));
         };
         let footer = |ui: &mut Ui| {
             if !self.footer_links.is_empty() {
                 home_divider(ui, page.on_start_page);
-                home_links(ui, page, "home-footer", self.footer_links, Gap::Section);
+                community.replace(home_links(ui, page, "home-footer", self.footer_links, Gap::Section));
             }
         };
         // A short window scrolls the entire rail so the fixed footer cannot crowd the opening buttons out.
@@ -1170,6 +1173,7 @@ impl HomeLayout<'_> {
                 footer(ui);
             });
         }
+        home_link_focus(ui, &nav.borrow(), &community.borrow());
     }
 }
 
@@ -1189,10 +1193,34 @@ fn home_columns(room: Rect, rtl: bool) -> (Rect, Rect) {
     }
 }
 
-fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink], gap: Gap) {
+fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink], gap: Gap) -> Vec<Response> {
+    let mut rows = Vec::with_capacity(links.len());
     if !links.is_empty() {
-        let _ =
-            Stack::new().id_salt(id).gap(gap).label(page.words.start_links.clone()).fill_width().show(ui, |ui, cx| home_link_items(ui, cx, links));
+        let _ = Stack::new()
+            .id_salt(id)
+            .gap(gap)
+            .label(page.words.start_links.clone())
+            .fill_width()
+            .show(ui, |ui, cx| home_link_items(ui, cx, links, &mut rows));
+    }
+    rows
+}
+
+// Navigation and community links can be laid out in separate containers, in either paint order.
+fn home_link_focus(ui: &Ui, nav: &[Response], footer: &[Response]) {
+    let mut rows = nav.iter().chain(footer);
+    use crate::runtime::focus::{self, FocusTarget};
+    if !rows.clone().any(|row| focus::is_focused(ui.ctx(), row.id)) {
+        return;
+    }
+    let target = crate::runtime::keys::pass_events(ui.ctx()).into_iter().rev().find_map(|(_, event)| match event {
+        egui::Event::Key { key: egui::Key::Home, pressed: true, modifiers, .. } if modifiers.is_none() => rows.next(),
+        egui::Event::Key { key: egui::Key::End, pressed: true, modifiers, .. } if modifiers.is_none() => rows.next_back(),
+        _ => None,
+    });
+    if let Some(row) = target {
+        focus::request(ui.ctx(), FocusTarget::Id(row.id));
+        row.scroll_to_me(None);
     }
 }
 
@@ -1257,7 +1285,7 @@ fn home_new_and_open(page: &Page<'_>, ui: &mut Ui) {
 
 /// The rows of a Home rail group: each link is a full-width row with its icon, a URL opening in the browser (the URL
 /// is its tooltip) and a command firing as a pointer activation. A selected row has an accent bar at its leading edge.
-fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
+fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink], rows: &mut Vec<Response>) {
     for (at, link) in links.iter().enumerate() {
         let look = if link.selected { HOME_ROW_SELECTED_LOOK } else { HOME_ROW_LOOK };
         let mut button =
@@ -1269,6 +1297,7 @@ fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
             button = button.tooltip(url.clone());
         }
         let shown = button.show(ui);
+        rows.push(shown.response().clone());
         if link.selected {
             home_selected_bar(ui, shown.response().rect);
         }
