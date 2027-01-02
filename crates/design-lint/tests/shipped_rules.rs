@@ -192,6 +192,11 @@ fn a_function_inside_a_block_has_the_imports_of_the_block() {
     assert_eq!(hits(&format!("fn outer() {{\n{std}\n{{\n{connect}\n}}\n}}\n")), [(UNBOUNDED_CONNECT, 4)]);
     assert_eq!(hits(&format!("{std}\nfn outer() {{\n{tokio}\n{connect}\n}}\n{connect}\n")), [(UNBOUNDED_CONNECT, 6)]);
     assert_eq!(hits(&format!("fn outer() {{\n{std}\nmod near {{\n{connect}\n}}\n}}\n{connect}\n")), []);
+    assert_eq!(hits(&format!("fn outer() {{\n#[cfg(test)]\n{{\n{std}\n{connect}\n}}\n}}\n")), []);
+    let own = format!("{{\nstruct UnixStream;\n{connect}\n}}");
+    assert_eq!(hits(&format!("fn outer() {{\n{std}\n{own}\n{connect}\n}}\n")), [(UNBOUNDED_CONNECT, 7)]);
+    let absolute = "fn f() { ::std::os::unix::net::UnixStream::connect(path); }";
+    assert_eq!(hits(&format!("fn outer() {{\nuse core as std;\n{absolute}\n}}\n")), [(UNBOUNDED_CONNECT, 3)]);
 
     let load = "fn f() { load_from_memory(bytes); }";
     assert_eq!(hits(&format!("fn outer() {{\nuse image::load_from_memory;\n{load}\n}}\n")), [(UNCHECKED_PALETTE, 3)]);

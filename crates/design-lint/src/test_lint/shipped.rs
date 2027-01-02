@@ -7,7 +7,7 @@ use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItemFn, Item, ItemFn, ItemMod, Pat, Signature, Stmt, TraitItemFn, UseTree};
 
 use super::for_tests;
-use crate::time_bounds::item_attrs;
+use crate::time_bounds::{item_attrs, stmt_attrs};
 
 /// The full path of each name that a `use` brings in.
 pub(super) type Imports = HashMap<String, String>;
@@ -57,6 +57,12 @@ impl<'ast> Visit<'ast> for Functions<'ast> {
         }
     }
 
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !for_tests(stmt_attrs(stmt)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
     fn visit_block(&mut self, block: &'ast Block) {
         let outer = Rc::clone(&self.imports);
         if let Some(imports) = imported_in(block, &outer) {
@@ -101,18 +107,37 @@ fn imported(items: &[Item]) -> Imports {
     imports
 }
 
-/// What the code of `block` can name outside test code when `outer` is what the code around it can. `None`: the block
-/// imports nothing.
+/// What the code of `block` can name outside test code when `outer` is what the code around it can. A type or a module that
+/// the block declares hides an import of that name. `None`: the block changes nothing.
 pub(super) fn imported_in(block: &Block, outer: &Imports) -> Option<Rc<Imports>> {
     let mut imports = None;
     for stmt in &block.stmts {
-        if let Stmt::Item(Item::Use(item)) = stmt
-            && !for_tests(&item.attrs)
-        {
+        let Stmt::Item(item) = stmt else { continue };
+        if for_tests(item_attrs(item)) {
+            continue;
+        }
+        if let Item::Use(item) = item {
             import(&item.tree, "", imports.get_or_insert_with(|| outer.clone()));
+        } else if let Some(name) = declared_type(item).map(ToString::to_string)
+            && outer.contains_key(&name)
+        {
+            imports.get_or_insert_with(|| outer.clone()).remove(&name);
         }
     }
     imports.map(Rc::new)
+}
+
+/// The name of the type, trait or module that `item` declares.
+fn declared_type(item: &Item) -> Option<&syn::Ident> {
+    match item {
+        Item::Enum(syn::ItemEnum { ident, .. })
+        | Item::Mod(ItemMod { ident, .. })
+        | Item::Struct(syn::ItemStruct { ident, .. })
+        | Item::Trait(syn::ItemTrait { ident, .. })
+        | Item::Type(syn::ItemType { ident, .. })
+        | Item::Union(syn::ItemUnion { ident, .. }) => Some(ident),
+        _ => None,
+    }
 }
 
 fn import(tree: &UseTree, parent: &str, imports: &mut Imports) {
@@ -135,11 +160,12 @@ fn import(tree: &UseTree, parent: &str, imports: &mut Imports) {
     }
 }
 
-/// `path` with its first name replaced by what `imports` has under it.
+/// `path` with its first name replaced by what `imports` has under it. A path with `::` in front starts at a crate and keeps
+/// its first name.
 pub(super) fn full_path(path: &syn::Path, imports: &Imports) -> String {
     let mut names = path.segments.iter().map(|segment| segment.ident.to_string());
     let first = names.next().unwrap_or_default();
-    let first = imports.get(&first).cloned().unwrap_or(first);
+    let first = imports.get(&first).filter(|_| path.leading_colon.is_none()).cloned().unwrap_or(first);
     names.fold(first, |path, name| format!("{path}::{name}"))
 }
 
