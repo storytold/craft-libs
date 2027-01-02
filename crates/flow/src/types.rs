@@ -1009,6 +1009,10 @@ pub struct FTable {
     /// Wrappers kept as read around it (sections): the start tags opening before it and how
     /// many close after it, as a paragraph's (`Para::wrap`).
     pub wrap: Option<Box<(Vec<std::sync::Arc<str>>, u32)>>,
+    /// How many rows at its top repeat at the top of each page, when the source says so apart
+    /// from its cells (HTML's `thead`). `None`: each row whose cells are all header cells
+    /// ([`Cell::header`]) repeats.
+    pub header_rows: Option<usize>,
 }
 
 /// A table's placement and row heights ([`FTable::extra`]).
