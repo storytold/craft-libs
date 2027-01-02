@@ -587,6 +587,7 @@ pub(crate) fn parse_tracks(d: &[u8], timestamp_scale: u64) -> Vec<Track> {
             timebase,
             samples: Vec::new(),
             sync: Vec::new(),
+            padding: Vec::new(),
         };
         for e in Children::new(te.data) {
             match e.id {
