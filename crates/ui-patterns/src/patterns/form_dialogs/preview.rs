@@ -3,8 +3,8 @@
 
 use crate::buttons::IconButton;
 use crate::contract::{
-    Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    Show as _, ShowContainer as _,
+    Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Show as _, ShowContainer as _,
 };
 use crate::display::{Progress, ProgressStyle, Shade, Text};
 use crate::layout_components::Row;
@@ -51,6 +51,25 @@ const THUMBNAIL_HEIGHT_IN_WIDTHS: f32 = 4.0 / 3.0;
 
 /// The share of the well an arrow key pans the view by.
 const PAN_SHARE: f32 = 0.1;
+
+/// How many picture pixels Shift with an arrow key moves the sampling position by; an arrow alone moves it by one.
+const PROBE_JUMP: f32 = 10.0;
+
+/// Half the least side, in points, of the mark that shows the sampling position.
+const PROBE_HALF: f32 = 5.0;
+
+craft_ui::words! {
+    /// The words of the keyboard sampling position of a pane whose tool takes the clicks.
+    struct ProbeWords {
+        /// `{x}` and `{y}`: the column and row of the picture pixel Space samples.
+        sample_point: template "preview.samplePoint" = "Sample point {x}, {y}";
+    }
+}
+
+/// The keyboard's sampling position of a pane whose tool takes the clicks: a point of the picture at a pixel's centre,
+/// or none while Space samples the well's centre.
+#[derive(Clone, Copy, Debug, Default)]
+struct Probe(Option<Pos2>);
 
 craft_ui::words! {
     /// The words of the preview pane and its zoom row.
@@ -300,6 +319,11 @@ impl Outcome for PreviewOutput {
 ///   point under it stays. On an axis where the picture fits the well the wheel does not scroll the pane, so the
 ///   scroll region around it takes it; zoom is always the pane's.
 /// - A click reports the picture point under it in `PreviewOutput::clicked`, centring or not.
+/// - With `tool_clicks(true)` the caller's tool takes the clicks: each one reports its point, a double click does not
+///   return to fit, and Space on the focused pane (or AccessKit's Click on it) reports the keyboard's sampling position.
+///   That position starts at the point at the well's centre; the arrow keys move it by one picture pixel (ten with
+///   Shift) up to every edge pixel, the view following only as far as it needs to keep the position in the well, and a
+///   pointer click puts it back at the centre. The pane marks the position and names it in its description.
 /// - While the [`PreviewView`] is `fit` the zoom is the one that shows the whole picture in the well, recomputed when
 ///   the well changes. A pan or zoom leaves fit and a double click returns to it.
 /// - The pane keeps no view: it shows the one given and reports the next in `PreviewOutput::view`. `PreviewZoom`
@@ -321,6 +345,11 @@ pub struct PreviewPane<'a> {
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
+    /// Whether a tool of the caller takes the pane's clicks: every click reports its point in `clicked`, the second
+    /// of a double click too, a double click does not return to fit, and Space on the focused pane (or an AccessKit
+    /// click) reports the keyboard's sampling position, which the arrow keys move by picture pixels.
+    #[prop]
+    tool_clicks: bool,
     /// Snaps only the painted picture origin to the device-pixel grid; the stored, bounded view stays unchanged.
     #[prop]
     pixel_aligned_origin: bool,
@@ -416,6 +445,7 @@ impl PreviewPane<'_> {
             view: view.clone(),
             fit_below_min_zoom: false,
             click_centres: true,
+            tool_clicks: false,
             pixel_aligned_origin: false,
             opaque: false,
             report_hover: false,
@@ -541,6 +571,27 @@ impl PreviewPane<'_> {
         on_picture.then(|| point.to_pos2())
     }
 
+    /// `at` moved to the centre of the picture pixel it lies in, kept on the picture: the edge pixels are reachable
+    /// whatever the view, and a point on the right or bottom edge is the last pixel, as the pixel readout reads it.
+    /// `None` for a picture with no pixels.
+    fn snapped(at: Pos2, picture: Vec2) -> Option<Pos2> {
+        if !(picture.x > 0.0 && picture.y > 0.0) {
+            return None;
+        }
+        let centre = |at: f32, length: f32| {
+            let last = (length.ceil() - 1.0).max(0.0);
+            (at.floor().clamp(0.0, last) + 0.5).min(length.next_down())
+        };
+        Some(pos2(centre(at.x, picture.x), centre(at.y, picture.y)))
+    }
+
+    /// The picture point a key or AccessKit activation takes for the caller's tool: the keyboard's sampling position,
+    /// else the point at the well's centre. `None` for a picture with no pixels.
+    fn keyed_point(probe: Option<Pos2>, well: Rect, painted: CanvasTransform, picture: Vec2) -> Option<Pos2> {
+        let at = probe.or_else(|| Self::picture_point(well.center(), well, painted, picture))?;
+        Self::snapped(at, picture)
+    }
+
     /// The picture of a `Ready` pane.
     fn picture(&self) -> Option<SizedTexture> {
         match &self.state {
@@ -581,6 +632,12 @@ impl Component for PreviewPane<'_> {
     type Style = PreviewPaneStyle;
     type Output = PreviewOutput;
 
+    /// A pane whose clicks a tool takes keeps Space as the tool's click at the sampling position; Enter stays the
+    /// dialog's.
+    fn keys(&self) -> KeyUse {
+        if self.tool_clicks { Self::KEYS.with_activate(ActivateKeys::Space) } else { Self::KEYS }
+    }
+
     fn style(cx: &StyleCx<'_>, key: PreviewPaneStyleKey) -> PreviewPaneStyle {
         PreviewPaneStyle {
             metrics: if key.fixed || key.sized {
@@ -617,6 +674,11 @@ impl Component for PreviewPane<'_> {
         if !self.fixed {
             sense |= Sense::WHEEL_ZOOM;
         }
+        // The keyboard's and assistive technology's click for the caller's tool: the node advertises Click only while a
+        // picture is there to take it. The pointer's click is the well's.
+        if self.tool_clicks && self.picture().is_some() {
+            sense |= Sense::CLICK;
+        }
         if x {
             sense |= Sense::WHEEL_X;
         }
@@ -631,6 +693,18 @@ impl Component for PreviewPane<'_> {
         access.pans(y, x);
         if cx.resolved.selected.is_some() {
             access.role(Role::LIST_ITEM);
+        }
+        // Where Space or the Click action takes the tool's point: the keyboard's sampling position or the well's centre.
+        if self.tool_clicks
+            && let Some(texture) = self.picture()
+        {
+            let well = cx.rect;
+            let shown = PreviewView { transform: self.shown(well.size()), ..self.view.clone() };
+            let centre = shown.centre(texture.size);
+            if let Some(at) = Self::snapped(cx.recall::<Probe>().0.unwrap_or(centre), texture.size) {
+                let words = cx.env.words::<ProbeWords>();
+                access.description(words.sample_point.fill(&[("x", &(at.x.floor() as u32).to_string()), ("y", &(at.y.floor() as u32).to_string())]));
+            }
         }
     }
 
@@ -654,6 +728,9 @@ impl Component for PreviewPane<'_> {
             self.hovered = cx.hover_pos(WELL).and_then(|at| Self::picture_point(at, well, painted, texture.size));
         }
         let mut next = shown;
+        // The keyboard's sampling position belongs to the tool that takes the clicks; with another tool it is gone.
+        let kept = cx.recall::<Probe>().0;
+        let mut probe = if self.tool_clicks { kept } else { None };
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
         let mut refit = false;
@@ -676,18 +753,24 @@ impl Component for PreviewPane<'_> {
             PressPhase::Down { start, .. } if self.fixed && start.button == PointerButton::Primary => {
                 self.pressed = Self::picture_point(start.origin, well, painted, texture.size);
             }
-            PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed => {
+            PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed && !self.tool_clicks => {
                 refit = true;
                 self.double_clicked = true;
             }
-            PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
+            PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 || self.tool_clicks => {
                 self.single_clicked = start.button == PointerButton::Primary;
                 self.clicked = Self::picture_point(pos, well, painted, texture.size);
                 if self.click_centres {
                     next.offset += well.center() - pos;
                 }
+                // A pointer click takes the next keyboard sample from the well's centre again.
+                probe = None;
             }
             _ => {}
+        }
+        // The keyboard's click for the caller's tool (Space, or AccessKit's Click on the pane): the sampling position.
+        if self.tool_clicks && cx.activation().is_some_and(|activation| activation.by_key) {
+            self.clicked = Self::keyed_point(probe, well, painted, texture.size);
         }
         let well_size = well.size();
         let pan = |mv: NavMove| match mv {
@@ -697,11 +780,37 @@ impl Component for PreviewPane<'_> {
             NavMove::Up => Some(Vec2::Y * well_size * PAN_SHARE),
             _ => None,
         };
-        while let Some((mv, _)) = cx.intents().take_move() {
-            next.offset += pan(mv).unwrap_or(Vec2::ZERO);
+        let rtl = cx.flow.is_rtl();
+        while let Some((mv, mods)) = cx.intents().take_move() {
+            if !self.tool_clicks {
+                next.offset += pan(mv).unwrap_or(Vec2::ZERO);
+                continue;
+            }
+            // The tool's arrow keys move the sampling position by picture pixels, wherever the view lies; the view
+            // follows only as far as the position needs to stay in the well.
+            let along = if rtl { -1.0 } else { 1.0 };
+            let step = match mv {
+                NavMove::Forward => Vec2::X * along,
+                NavMove::Back => -Vec2::X * along,
+                NavMove::Down => Vec2::Y,
+                NavMove::Up => -Vec2::Y,
+                _ => continue,
+            };
+            let from = probe.or_else(|| Self::picture_point(well.center(), well, painted, texture.size));
+            let by = if mods.extend { PROBE_JUMP } else { 1.0 };
+            if let Some(to) = from.and_then(|from| Self::snapped(from + step * by, texture.size)) {
+                probe = Some(to);
+                let at = next.offset + (to.to_vec2() - texture.size / 2.0) * next.scale;
+                let room = (well.size() / 2.0 - Vec2::splat(PROBE_HALF)).max(Vec2::ZERO);
+                next.offset -= at - at.clamp(-room, room);
+            }
+        }
+        if self.tool_clicks && probe != kept {
+            cx.memory::<Probe>().0 = probe;
+        } else if !self.tool_clicks && kept.is_some() {
+            cx.memory::<Probe>().0 = None;
         }
         // AccessKit's scroll actions are the arrows for assistive technology: the same pans.
-        let rtl = cx.flow.is_rtl();
         while let Some(request) = cx.intents().take_scroll_access(false) {
             match (request.action, request.data) {
                 (AccessAction::ScrollRight, _) => next.offset += pan(if rtl { NavMove::Back } else { NavMove::Forward }).unwrap_or(Vec2::ZERO),
@@ -766,6 +875,18 @@ impl Component for PreviewPane<'_> {
                     }
                     if let Some(PaneOverlay(overlay)) = self.overlay.take() {
                         overlay(&painter, painted, picture);
+                    }
+                    // The keyboard's sampling position: a pixel's outline in the accent colour with the ink inside it,
+                    // so it shows over any picture.
+                    if self.tool_clicks
+                        && let Some(at) = cx.recall::<Probe>().0
+                    {
+                        let centre = picture.min + at.to_vec2() * view.scale;
+                        let mark = Rect::from_center_size(centre, Vec2::splat((view.scale / 2.0).max(PROBE_HALF) * 2.0));
+                        let (thin, thick) = (painter.stroke_width(StrokeWidth::Thin), painter.stroke_width(StrokeWidth::Thick));
+                        let accent = Color32::from(craft_theme::Srgba::from(painter.style_cx().tokens.color.accent.indicator));
+                        painter.painter.add(Shape::rect_stroke(mark, 0.0, egui::Stroke::new(thick, accent), egui::StrokeKind::Outside));
+                        painter.painter.add(Shape::rect_stroke(mark, 0.0, egui::Stroke::new(thin, painter.ink()), egui::StrokeKind::Inside));
                     }
                 }
                 PreviewState::Pending(_) if !self.opaque => painter.checker(inside),
