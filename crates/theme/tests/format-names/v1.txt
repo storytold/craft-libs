@@ -203,6 +203,7 @@ token surface.primary_disabled
 token surface.primary_hover
 token surface.primary_pressed
 token surface.raised
+token surface.screen
 token surface.scrim
 token surface.shadow
 token surface.status_bar

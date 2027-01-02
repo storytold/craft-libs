@@ -22,6 +22,7 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | `surface.title` | dialog title strips |
 | `surface.raised` | cards and raised plates |
 | `surface.sunken` | text fields and wells |
+| `surface.screen` | unlit screens and media wells |
 | `surface.control` | filled button backgrounds |
 | `surface.primary` | primary button backgrounds |
 | `surface.primary_hover` | primary buttons under pointer |

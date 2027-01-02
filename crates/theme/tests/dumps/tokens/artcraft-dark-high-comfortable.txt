@@ -13,6 +13,7 @@ surface.lane = #454545ff
 surface.title = #595959ff
 surface.raised = #595959ff
 surface.sunken = #454545ff
+surface.screen = #000000ff
 surface.control = #595959ff
 surface.primary = #3b5b81ff
 surface.primary_hover = #2b4a6fff

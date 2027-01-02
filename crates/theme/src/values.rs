@@ -255,6 +255,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceTitle => Same(T::SurfaceRaised),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
+        T::SurfaceScreen => Fixed(Rgba::BLACK),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
         T::SurfaceControl => Same(T::StateHover),
         T::SurfacePrimary => Follows(T::AccentFill),
