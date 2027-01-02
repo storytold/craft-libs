@@ -2643,7 +2643,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// Dragging the field body outside edit mode moves by the scrub step per point unless `label_scrub_only` is set.
     /// With `scrub_by_label`, dragging the side label uses the same step.
     /// Dragging the popup slider's chevron moves the value as far as the same drag on the slider.
-    /// Under [`ScrubDrags::Handle`] the label and the unit drag by steps instead ([`handle_drag`](Self::handle_drag)).
+    /// Under [`ScrubDrags::Handle`] the label and the unit drag by steps instead (`handle_drag`).
     /// A stored NaN or infinity scrubs from 0, as a blank field does.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();

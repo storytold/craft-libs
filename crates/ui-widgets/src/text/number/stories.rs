@@ -234,12 +234,15 @@ fn number_field_step_arrows_held(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     NumberField::new("Size", data.bind("held", Some(SIZE))).step_arrows(StepArrows::Leading).show(ui).edit.into()
 }
 
+/// The way the story drags the zoom's sign.
+const SIGN_DRAG: egui::Vec2 = egui::Vec2::new(40.0, 0.0);
+
 /// Drags the zoom's sign to the right.
 fn drag_sign(fixture: &mut Fixture) {
     fixture.settle();
     let sign = fixture.texts().iter().find(|text| text.text == "%").map(|text| text.rect.center());
     if let Some(at) = sign {
-        fixture.drag_at(at, egui::Vec2::new(40.0, 0.0));
+        fixture.drag_at(at, SIGN_DRAG);
     }
 }
 
