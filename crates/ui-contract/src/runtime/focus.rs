@@ -11,7 +11,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use loan::{give_back, lend, loan_ended};
+pub(crate) use loan::{give_back, lend, lender, note_popup};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
@@ -229,6 +229,8 @@ pub(crate) struct FocusedRecord {
     pub(crate) pages: bool,
     /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
     pub(crate) typed: bool,
+    /// The focused stop has the focus on loan (`loan::lend`): a press or a key that closes its list moves the focus.
+    pub(crate) on_loan: bool,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
@@ -408,8 +410,6 @@ pub(crate) struct State {
     pub(super) bar_return: Option<(Id, StopKey)>,
     /// The focus a component has on loan while the list it opened is open (`loan::lend`).
     loan: Option<loan::Loan>,
-    /// The frame a loan ended in and gave the focus back (`loan::loan_ended`).
-    loan_ended: Option<u64>,
     /// The menu bar that took the keyboard with nothing focused (`take_for_bar`), until it gives the keyboard back or
     /// loses it. A bar the focus reached another way (Tab, a click on a title) is none.
     bar_from_nothing: Option<Id>,
@@ -2547,7 +2547,24 @@ pub(crate) fn opener_takes_keys(ctx: &Context, need: KeyNeed) -> bool {
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop
 /// the layer opened from: that scope leaves the focus on its opener while its list is in use. `None` when nothing
 /// is focused. The layer's dismissal and its Escape both read it.
+///
+/// A focus on loan (`loan::lend`) counts as where its lender is, so that no layer takes the loan for the focus coming
+/// or its end for the focus leaving. Only what the borrower opened, such as its list, counts the borrower.
 pub(crate) fn focus_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
+    let lent = with(ctx, |state| {
+        let loan = state.running_loan()?;
+        let scope = state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer));
+        let opened = layer == loan.layer || scope.and_then(|scope| scope.opener).is_some_and(|(id, _)| id == loan.borrower);
+        (!opened).then(|| {
+            let held = loan.held?;
+            let rec = state.find_stop(held)?;
+            let anchored = scope.is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener == Some(held));
+            Some(anchored || state.within(rec.scope, layer))
+        })
+    });
+    if let Some(inside) = lent {
+        return inside;
+    }
     if focus_in_scope(ctx, layer)? {
         return Some(true);
     }

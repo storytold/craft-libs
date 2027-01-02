@@ -1251,7 +1251,11 @@ impl State {
     /// the scope after a press in it (`hidden_after_press`).
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
-        let key = *self.focused.get(&root).unwrap_or(&(root, None));
+        self.restored_from(*self.focused.get(&root).unwrap_or(&(root, None)))
+    }
+
+    /// `restored_focus` for a focus on the stop `key`.
+    pub(super) fn restored_from(&self, key: StopKey) -> Option<StopRec> {
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
         let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
         let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
@@ -1643,7 +1647,8 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         state.apply_press(focused, on_app_widget)
     };
     if acts.is_empty() {
-        acts = match state.restored_focus(focused) {
+        // A focus on loan that leaves with the layer around the borrower goes back to its lender below.
+        acts = match state.restored_focus(focused).filter(|_| state.running_loan().is_none()) {
             Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };
@@ -1680,6 +1685,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         menu: state.focused_menu_level(),
         pages: stop.as_ref().is_some_and(|stop| stop.role.pages),
         typed: stop.as_ref().is_some_and(|stop| stop.keys.owner == craft_behavior::OwnerClass::Text || stop.role.type_ahead || stop.role.digits),
+        on_loan: state.loan.is_some(),
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),

@@ -151,8 +151,6 @@ fn focus_left(
         || !left
         || scope.is_none_or(|policy| policy.kind == craft_behavior::ScopeKind::Group)
         || back_on_kept
-        // The focus went back to where a list opened inside the layer had it from.
-        || focus::loan_ended(ctx)
         || !overlay::is_open(ctx, layer.id)
         || (dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
     {

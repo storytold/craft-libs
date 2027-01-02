@@ -182,7 +182,7 @@ impl State {
         match plan.kind {
             PressFocus::Take => self.take_focus(&plan),
             // A focus on loan goes back to its lender, not to the pane around the field that has it.
-            PressFocus::Release if plan.was_text => match plan.pane.filter(|_| !self.on_loan()) {
+            PressFocus::Release if plan.was_text => match plan.pane.filter(|_| self.running_loan().is_none()) {
                 Some(pane) => {
                     self.focused.remove(&focused.unwrap_or(pane));
                     vec![Act::Focus(pane, Default::default())]

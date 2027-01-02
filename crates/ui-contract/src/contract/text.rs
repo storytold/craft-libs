@@ -998,14 +998,14 @@ fn prepare(
     // The text the part shows now: its resting text while it is idle and has one, else the value's own.
     let current = decl.options.resting.as_deref().filter(|_| !focused && !held && state.draft.is_none()).unwrap_or(&decl.shown);
     // A menu bar or a menu the keyboard goes back to the part from has the focus: their Cut and Copy act on the
-    // selection the part keeps for them. Only a part that had the focus last pass, or keeps a selection already, can be
+    // selection the part keeps for them. A part that lent its focus keeps its selection too. Only a part that had the focus last pass, or keeps a selection already, can be
     // gone back to: asking reads the focus, which a part that never held it has not read, so its replay stays true.
     let returns_here = (state.focused || state.held_selection.is_some())
         .then(|| crate::runtime::focus::focused_stop(&ctx))
         .flatten()
         .filter(|(focused, _)| *focused != id)
-        .and_then(|(focused, _)| crate::runtime::focus::returning(&ctx, focused))
-        .is_some_and(|((to, _), _)| to == id);
+        .and_then(|(focused, _)| crate::runtime::focus::returning(&ctx, focused).map(|(to, _)| to).or_else(|| crate::runtime::focus::lender(&ctx)))
+        .is_some_and(|(to, _)| to == id);
     // The bound caret is compared with the widget's before anything else this pass moves it (AccessKit, Select All,
     // the typing): last pass reported the widget's caret, so only an app write differs here. A composition keeps its
     // caret.

@@ -305,6 +305,7 @@ pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
     for popup in registered_by(&ctx, owner) {
         let open = open_now(stage, popup);
         stage.shown::<OpenSlot>(popup).0 = open;
+        crate::runtime::focus::note_popup(&ctx, popup, open);
         with_popups(&ctx, |popups| popups.pending.retain(|(id, _)| *id != popup));
     }
 }

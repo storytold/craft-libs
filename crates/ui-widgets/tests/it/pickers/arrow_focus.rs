@@ -2,16 +2,18 @@
 //! the focus goes back to where it was once the list is closed.
 
 use super::combo_list::list_open;
-use craft_behavior::PartKey;
+use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::{CanvasView, PartKey};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::focus::{FocusTarget, Initial, request};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{NumberField, NumberPick, TextField};
-use egui::{Id, Key, Modifiers, Pos2};
+use craft_ui::text::{NumberField, NumberPick, TextField, ZoomField};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,15 +28,16 @@ struct Held {
     size: Option<f64>,
     lender: bool,
     popover: bool,
-    ids: [Id; 4],
+    ids: [Id; 5],
 }
 
 const LENDER: usize = 0;
 const FONT: usize = 1;
 const NOTE: usize = 2;
 const SIZE: usize = 3;
+const ZOOM: usize = 4;
 
-/// A button, a text field, a number field with presets and a combo box of `FAMILIES`, whose list opens over none of the
+/// A button, a text field, a number field with presets, a zoom field and a combo box of `FAMILIES`, whose list opens over none of the
 /// others; with `in_popover`, the combo box is in a popover of the button that leaves the focus where it is.
 struct Scene {
     fixture: Fixture,
@@ -43,7 +46,7 @@ struct Scene {
 
 impl Scene {
     fn new(in_popover: bool) -> Self {
-        let held = Held { font: "Arial".to_owned(), note: String::new(), size: Some(12.0), lender: true, popover: false, ids: [Id::NULL; 4] };
+        let held = Held { font: "Arial".to_owned(), note: String::new(), size: Some(12.0), lender: true, popover: false, ids: [Id::NULL; 5] };
         let held = Rc::new(RefCell::new(held));
         let shown = Rc::clone(&held);
         let fixture = Fixture::new(move |ui| {
@@ -61,6 +64,9 @@ impl Scene {
             let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
             ids[NOTE] = TextField::new("Note", Bind::bound(note)).show(ui).response.id;
             ids[SIZE] = NumberField::new("Size", Bind::bound(size)).presets(&presets).show(ui).response.id;
+            let canvas = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
+            let view = CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0);
+            ids[ZOOM] = ZoomField::new("Zoom", Some(view), Size::new(2000.0, 1500.0)).show(ui).response.id;
             if !in_popover {
                 ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
             }
@@ -101,6 +107,11 @@ impl Scene {
     fn click_arrow(&mut self, of: usize, part: &'static str) {
         let arrow = self.fixture.part_rect(self.id(of), PartKey::new(part)).expect("the field's arrow");
         self.click(arrow.center());
+    }
+
+    fn access_arrow(&mut self, kind: AccessActionKind) {
+        let arrow = self.fixture.by_label("Options").expect("the arrow's node");
+        self.fixture.access(kind, &arrow).settle();
     }
 
     fn click_text(&mut self, label: &str) {
@@ -246,6 +257,74 @@ fn a_lender_that_is_gone_leaves_the_focus_nowhere() {
     assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", None));
 }
 
+/// A letter typed in the same frame as the click that picks, or in the next one, is a letter after the pick: the field
+/// has lent the focus back by then, also where the letter would match an option.
+#[trial]
+fn a_letter_right_behind_a_pick_stays_out_of_the_field() {
+    for letter in ["v", "a"] {
+        for same_frame in [true, false] {
+            let mut scene = Scene::new(false);
+            scene.click_arrow(FONT, "chevron");
+            let at = scene.fixture.by_label("Georgia").expect("the row").center();
+            scene.fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+            let typed = Event::Text(letter.to_owned());
+            if same_frame {
+                scene.fixture.frame(vec![release(at), typed]);
+            } else {
+                scene.fixture.frame(vec![release(at)]).frame(vec![typed]);
+            }
+            scene.fixture.settle();
+            assert!(!list_open(&mut scene.fixture), "{letter}, in the same frame {same_frame}: the list stays closed");
+            scene.click(EMPTY);
+            assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", None), "{letter}, in the same frame {same_frame}");
+        }
+    }
+}
+
+/// A text field that lent its focus gets it back with its caret where it was, so typing goes on there.
+#[trial]
+fn a_text_field_gets_its_caret_back() {
+    let mut scene = Scene::new(false);
+    scene.focus(Some(NOTE));
+    scene.type_text("abc");
+    scene.key(Key::ArrowLeft);
+    scene.click_arrow(FONT, "chevron");
+    scene.key(Key::Escape);
+    scene.type_text("X");
+    assert_eq!((scene.held.borrow().note.as_str(), scene.focused()), ("abXc", Some(NOTE)));
+}
+
+/// A text stop that keeps its focus and its draft from presses in a panel lends nothing, to a press or to an assistive
+/// technology's click.
+#[trial]
+fn a_stop_that_holds_its_draft_lends_nothing() {
+    for by_access in [false, true] {
+        let mut scene = Scene::new(false);
+        scene.focus(Some(ZOOM));
+        if by_access {
+            scene.access_arrow(AccessActionKind::Click);
+        } else {
+            scene.click_arrow(FONT, "chevron");
+        }
+        assert!(list_open(&mut scene.fixture), "by access {by_access}: the arrow opens the list");
+        assert_eq!(scene.focused(), Some(ZOOM), "by access {by_access}");
+    }
+}
+
+/// An assistive technology that opens the list with the arrow's Click or Expand lends the field the focus too.
+#[trial]
+fn an_access_request_on_the_arrow_lends_the_focus() {
+    for kind in [AccessActionKind::Click, AccessActionKind::Expand] {
+        let mut scene = Scene::new(false);
+        scene.focus(Some(LENDER));
+        scene.access_arrow(kind);
+        assert!(list_open(&mut scene.fixture), "{kind:?} opens the list");
+        scene.key(Key::ArrowUp);
+        scene.key(Key::Enter);
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", Some(LENDER)), "{kind:?}");
+    }
+}
+
 /// A popover that leaves the focus on its opener stays open when a field inside it gives the focus back there.
 #[trial]
 fn a_popover_stays_open_when_its_field_gives_the_focus_back() {
@@ -261,4 +340,35 @@ fn a_popover_stays_open_when_its_field_gives_the_focus_back() {
         assert!(scene.held.borrow().popover, "{how}: the popover stays open");
         assert_eq!((scene.font().as_str(), scene.focused()), (font, Some(LENDER)), "{how}");
     }
+}
+
+/// A click beside a popover closes it and the list in it, and the focus goes back to where it was outside the popover, not
+/// to the popover's opener.
+#[trial]
+fn a_click_beside_a_popover_gives_the_focus_back() {
+    for lender in [None, Some(NOTE)] {
+        let mut scene = Scene::new(true);
+        scene.focus(lender);
+        scene.held.borrow_mut().popover = true;
+        scene.fixture.settle();
+        scene.click_arrow(FONT, "chevron");
+        assert_eq!(scene.focused(), Some(FONT), "{lender:?}: the field has the focus");
+        scene.click(EMPTY);
+        assert!(!list_open(&mut scene.fixture), "{lender:?}: the click closes the list");
+        assert_eq!(scene.focused(), lender, "{lender:?}");
+    }
+}
+
+/// A borrowed focus is none a popover had: after the loan, a focus that moves outside it does not close the popover.
+#[trial]
+fn a_popover_forgets_a_borrowed_focus() {
+    let mut scene = Scene::new(true);
+    scene.held.borrow_mut().popover = true;
+    scene.fixture.settle();
+    scene.click_arrow(FONT, "chevron");
+    scene.key(Key::Escape);
+    assert_eq!((scene.focused(), scene.held.borrow().popover), (None, true), "the list closes, the popover stays");
+    request(scene.fixture.ctx(), FocusTarget::Id(scene.id(NOTE)));
+    scene.fixture.settle();
+    assert_eq!((scene.focused(), scene.held.borrow().popover), (Some(NOTE), true));
 }

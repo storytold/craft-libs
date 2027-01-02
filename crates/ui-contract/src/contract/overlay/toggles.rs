@@ -97,6 +97,9 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         };
         while let Some(request) = core.intents.take_access_where(named) {
             if request.action == craft_behavior::AccessAction::Expand {
+                if toggle.decl.borrows && !popup.is_open_in(core) {
+                    focus::lend(&core.ctx, owner, popup.id);
+                }
                 popup.open_in(core);
                 note_pointed(&core.ctx, popup.id, false);
                 opened = Some(at);

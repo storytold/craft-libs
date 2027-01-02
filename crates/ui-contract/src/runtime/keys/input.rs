@@ -1207,6 +1207,8 @@ pub(crate) fn input_hook(
         let mut split = None;
         let mut released = false;
         let mut primary_released = false;
+        // A press or a key before this event may have closed the list the focus is on loan for.
+        let mut closes_list = false;
         stage.keyed = false;
         stage.stirred = false;
         stage.textless_paste = false;
@@ -1250,11 +1252,15 @@ pub(crate) fn input_hook(
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
             let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
             let altgr_press = Strip::alt_gr_press(os, &arrived.event, stage.alt.right);
-            let ends = || escape_after_release || strip.ends_pass(ctx, viewport, &batch, (&read, altgr_press), &down);
+            let after_list = closes_list && matches!(read, KeyEvent::Press { .. } | KeyEvent::Text(_) | KeyEvent::Clip { .. });
+            let ends = || escape_after_release || after_list || strip.ends_pass(ctx, viewport, &batch, (&read, altgr_press), &down);
             if strip.hold_later(ctx, viewport, batch.place, &read, ends, &mut split) {
                 later.push(arrived.clone());
                 return false;
             }
+            closes_list |= record.on_loan
+                && (matches!(arrived.event, egui::Event::PointerButton { .. })
+                    || matches!(read, KeyEvent::Press { key: Key::Enter | Key::Escape, .. }));
             // Only now: a press held for a later frame is read again, by the focus of then.
             if let Some(chord) = alt_gr {
                 arrived.event = chord;
