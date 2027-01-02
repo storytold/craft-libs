@@ -222,7 +222,7 @@ pub enum WindowsRoute {
     /// Each page is drawn as a bitmap on a GDI printer DC, at most 300 dpi, and the job is
     /// followed in the spooler until it reports the job printed or sent to the printer whole. The
     /// route is for a printer whose driver does not
-    /// render XPS itself ([`xps_driver`] is `Some(false)`) and refuses jobs on the XPS route. A
+    /// render XPS itself ([`xps_driver_for_job`] is `Some(false)`) and refuses jobs on the XPS route. A
     /// job for a driver that renders XPS, or whose driver type can't be read, is refused before
     /// anything is sent. The output is raster: text and vector art reach the printer as pixels, so
     /// the route does not suit cutters, engravers or plotters, which follow vector paths.
@@ -1105,11 +1105,32 @@ pub fn offers_color(printer: &str) -> Option<bool> {
 /// drivers with an XPS rendering filter, `Some(false)` for GDI drivers, which the XPS print API
 /// reaches through Windows' XPS-to-GDI conversion. A page with transparency can come out wrong or
 /// fail to print there (storytold/pdfcraft#6155, #5838, #5940), so an app may flatten it first.
-/// `None` when it can't be read or no queue has that name, and on other systems.
+/// `None` when it can't be read, when no queue has that name, when the printer's driver is not
+/// installed on this computer, and on other systems. The call reads the installed drivers only and
+/// never installs one. A network printer can hold it while its server does not answer, so ask off
+/// the UI thread. An app that prepares the pages of a job for the driver asks
+/// [`xps_driver_for_job`].
 pub fn xps_driver(printer: &str) -> Option<bool> {
     #[cfg(windows)]
     {
         windows::xps_driver_named(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
+/// Like [`xps_driver`], for a job that is about to be sent to `printer`. Windows can install the
+/// printer's driver during the call when it is missing on this computer, as it can when the job is
+/// submitted. The answer is the one that [`Job::windows_route`] is checked against. Installing can
+/// take long and can show a window, so call it only when the user prints, and off the UI thread.
+/// `None` when the driver can't be read, when no queue has that name, and on other systems.
+pub fn xps_driver_for_job(printer: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows::xps_driver_for_job(printer)
     }
     #[cfg(not(windows))]
     {

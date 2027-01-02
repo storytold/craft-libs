@@ -57,7 +57,7 @@ workspace = true
 # The print-only copy of embedded fonts needs PDF object editing.
 craft-pdf = { workspace = true, features = ["content"] }
 craft-jpeg = { workspace = true }
-# The printer's driver and raw jobs, for PostScript printers (src/postscript.rs).
+# The printer's installed driver, and raw jobs for PostScript printers (src/postscript.rs).
 craft-win32 = { workspace = true }
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
 # and the job (Windows.Data.Pdf drawn with Direct2D into the XPS print API, options as a
