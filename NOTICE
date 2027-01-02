@@ -917,3 +917,11 @@ Source: https://github.com/hasenbanck/lzma-rust2 and crates.io/crates/lzma-rust2
 The Apache-2.0 terms are retained in LICENSE-APACHE. Neither published package
 contains a separate NOTICE file. This records the package licences and notices,
 not an audit of the dependencies' implementation provenance.
+
+The DVD subpicture unit encoder, decoder and run-length coding in crates/captions/src/vobsub/spu.rs
+(craft-captions) are ported from:
+- DiscCraft, crates/spu/src (lib.rs, rle.rs, encode.rs, decode.rs), revision
+  d0105806eec19fa5d4973753f653d2c286e63a52, licensed under the MIT License or the Apache License,
+  Version 2.0, at your option.
+  https://github.com/mOqOm/DiscCraft
+  Copyright (c) 2026 the DiscCraft contributors.
