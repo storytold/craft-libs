@@ -387,37 +387,119 @@ fn diffuse_h(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usi
     let w = src.width;
     for_rows(&mut dst.data, w, |y, out| {
         let (Some(s), Some(l)) = (src.data.get(y * w..(y + 1) * w), links.data.get(y * w..(y + 1) * w)) else { return };
-        for (x, o) in out.iter_mut().enumerate() {
-            let p = s[x];
-            *o = p;
-            if x >= delta {
-                exchange(o, p, s[x - delta], rate * l[x - delta][0]);
-            }
-            if x + delta < w {
-                exchange(o, p, s[x + delta], rate * l[x][0]);
-            }
-        }
+        horizontal_row(out, s, l, delta, rate);
     });
 }
 
-fn diffuse_v(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usize, rate: f32) {
-    let (w, h) = (src.width, src.height);
-    for_rows(&mut dst.data, w, |y, out| {
-        let Some(s) = src.data.get(y * w..(y + 1) * w) else { return };
-        out.copy_from_slice(s);
-        if y >= delta
-            && let (Some(up), Some(lu)) = (src.data.get((y - delta) * w..(y - delta + 1) * w), links.data.get((y - delta) * w..(y - delta + 1) * w))
-        {
-            for (((o, &p), &q), lk) in out.iter_mut().zip(s).zip(up).zip(lu) {
-                exchange(o, p, q, rate * lk[1]);
+fn horizontal_row(out: &mut [Pair], s: &[Pair], l: &[Pair], delta: usize, rate: f32) {
+    let left = delta.min(s.len());
+    let right = s.len().saturating_sub(delta).max(left);
+    let (head, rest) = out.split_at_mut(left);
+    let (middle, tail) = rest.split_at_mut(right - left);
+    head.copy_from_slice(&s[..left]);
+    for (((o, &p), &q), link) in head.iter_mut().zip(s).zip(s.iter().skip(delta)).zip(l) {
+        exchange(o, p, q, rate * link[0]);
+    }
+    if !middle.is_empty() {
+        let n = middle.len();
+        let center = &s[left..right];
+        let before = &s[..n];
+        let after = &s[left + delta..right + delta];
+        let prev_link = &l[..n];
+        let next_link = &l[left..right];
+        for (i, o) in middle.iter_mut().enumerate() {
+            let p = center[i];
+            *o = p;
+            exchange(o, p, before[i], rate * prev_link[i][0]);
+            exchange(o, p, after[i], rate * next_link[i][0]);
+        }
+    }
+    for (((o, &p), &q), link) in tail.iter_mut().zip(&s[right..]).zip(&s[right - left..]).zip(&l[right - left..]) {
+        *o = p;
+        exchange(o, p, q, rate * link[0]);
+    }
+}
+
+fn vertical_row(out: &mut [Pair], center: &[Pair], up: Option<(&[Pair], &[Pair])>, down: Option<(&[Pair], &[Pair])>, rate: f32) {
+    match (up, down) {
+        (Some((above, lu)), Some((below, ld))) => {
+            let n = out.len();
+            let (center, above, below) = (&center[..n], &above[..n], &below[..n]);
+            let (lu, ld) = (&lu[..n], &ld[..n]);
+            for (i, o) in out.iter_mut().enumerate() {
+                let p = center[i];
+                let mut v = p;
+                exchange(&mut v, p, above[i], rate * lu[i][1]);
+                exchange(&mut v, p, below[i], rate * ld[i][1]);
+                *o = v;
             }
         }
-        if y + delta < h
-            && let (Some(down), Some(ld)) = (src.data.get((y + delta) * w..(y + delta + 1) * w), links.data.get(y * w..(y + 1) * w))
-        {
-            for (((o, &p), &q), lk) in out.iter_mut().zip(s).zip(down).zip(ld) {
-                exchange(o, p, q, rate * lk[1]);
+        (Some((neighbours, weights)), None) | (None, Some((neighbours, weights))) => {
+            for (((o, &p), &q), l) in out.iter_mut().zip(center).zip(neighbours).zip(weights) {
+                *o = p;
+                exchange(o, p, q, rate * l[1]);
             }
+        }
+        (None, None) => out.copy_from_slice(center),
+    }
+}
+
+fn diffuse_v(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usize, rate: f32) {
+    for_rows(&mut dst.data, src.width, |y, out| {
+        let up = y.checked_sub(delta).map(|u| (src.row(u), links.row(u)));
+        let down = (y + delta < src.height).then(|| (src.row(y + delta), links.row(y)));
+        vertical_row(out, src.row(y), up, down, rate);
+    });
+}
+
+// Each ring retains exactly the rows a vertical stencil can still read.
+struct DiffusionRows {
+    rows: PairImage,
+    next_y: usize,
+}
+
+impl DiffusionRows {
+    fn new(w: usize, slots: usize, first: usize) -> Self {
+        Self { rows: PairImage::new(w, slots), next_y: first }
+    }
+
+    fn push(&mut self, src: &[Pair], links: &[Pair], delta: usize, rate: f32) {
+        let slot = self.next_y % self.rows.height;
+        horizontal_row(self.rows.row_mut(slot), src, links, delta, rate);
+        self.next_y += 1;
+    }
+
+    fn emit(&self, y: usize, dst: &mut [Pair], links: &PairImage, delta: usize, rate: f32) {
+        let cached = |j: usize| self.rows.row(j % self.rows.height);
+        let up = y.checked_sub(delta).map(|u| (cached(u), links.row(u)));
+        let down = (y + delta < links.height).then(|| (cached(y + delta), links.row(y)));
+        vertical_row(dst, cached(y), up, down, rate);
+    }
+}
+
+/// Stream both dyadic sweeps through a band. Halo rows are recomputed at
+/// each band edge; every exchange keeps the full-frame operation order.
+fn diffuse_twice(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usize, rate: f32) {
+    const BAND: usize = 96;
+    let (w, h) = (src.width, src.height);
+    let slots = (2 * delta + 1).min(h);
+    for_rows(&mut dst.data, w.saturating_mul(BAND), |band, output| {
+        let top = band * BAND;
+        let mut first = DiffusionRows::new(w, slots, top.saturating_sub(2 * delta));
+        let mut second = DiffusionRows::new(w, slots, top.saturating_sub(delta));
+        let mut row = vec![[0.0; 2]; w];
+        for (i, dst) in output.chunks_mut(w).enumerate() {
+            let y = top + i;
+            while second.next_y <= (y + delta).min(h - 1) {
+                let j = second.next_y;
+                while first.next_y <= (j + delta).min(h - 1) {
+                    let k = first.next_y;
+                    first.push(src.row(k), links.row(k), delta, rate);
+                }
+                first.emit(j, &mut row, links, delta, rate);
+                second.push(&row, links.row(j), delta, rate);
+            }
+            second.emit(y, dst, links, delta, rate);
         }
     });
 }
@@ -712,11 +794,16 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
     let sigma = params.passes.last().map_or(0.0, |p| p.sigma / step as f32);
     let plan = scale_plan(sigma, w, h);
     for (k, &(delta, rate)) in plan.iter().enumerate() {
-        for _ in 0..2 {
-            diffuse(&filtered, &mut scratch, &links, delta, false, rate);
+        if delta <= 8 {
+            diffuse_twice(&filtered, &mut scratch, &links, delta, rate);
             std::mem::swap(&mut filtered, &mut scratch);
-            diffuse(&filtered, &mut scratch, &links, delta, true, rate);
-            std::mem::swap(&mut filtered, &mut scratch);
+        } else {
+            for _ in 0..2 {
+                diffuse(&filtered, &mut scratch, &links, delta, false, rate);
+                std::mem::swap(&mut filtered, &mut scratch);
+                diffuse(&filtered, &mut scratch, &links, delta, true, rate);
+                std::mem::swap(&mut filtered, &mut scratch);
+            }
         }
         let Some(&(next, _)) = plan.get(k + 1) else { break };
         // In one pass: paths of length 2·delta (from the two adjacent delta-length paths, read from
@@ -846,6 +933,52 @@ mod tests {
             }
         }
         result
+    }
+
+    #[test]
+    fn diffusion_preserves_order_at_wide_steps_and_edges() {
+        for (w, h) in [(1, 1), (5, 3), (9, 8), (23, 17), (31, 133)] {
+            let src = PairImage::from_fn(w, h, |x, y| if (x + y) % 11 == 0 { [-0.0, 0.0] } else { [(x * y + 1) as f32 / 13.0, y as f32 - x as f32] });
+            let links = PairImage::from_fn(w, h, |x, y| if (x + y) % 13 == 0 { [0.0, 0.0] } else { [(x + 2) as f32 / 31.0, (y + 1) as f32 / 29.0] });
+            for d in [1, 2, 4, 8, 16, 32] {
+                let mut horizontal = src.clone();
+                let mut reference = src.clone();
+                let mut fused = src.clone();
+                diffuse_h(&src, &mut horizontal, &links, d, 0.17);
+                diffuse_v(&horizontal, &mut reference, &links, d, 0.17);
+                diffuse_h(&reference, &mut horizontal, &links, d, 0.17);
+                diffuse_v(&horizontal, &mut reference, &links, d, 0.17);
+                diffuse_twice(&src, &mut fused, &links, d, 0.17);
+                assert_eq!((fused.width, fused.height), (reference.width, reference.height));
+                for (i, (a, b)) in fused.data.iter().zip(&reference.data).enumerate() {
+                    assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "{w}x{h} d={d} idx={i}: {a:?} vs {b:?}");
+                }
+                for vertical in [false, true] {
+                    let mut dst = src.clone();
+                    if vertical {
+                        diffuse_v(&src, &mut dst, &links, d, 0.17)
+                    } else {
+                        diffuse_h(&src, &mut dst, &links, d, 0.17)
+                    }
+                    for y in 0..h {
+                        for x in 0..w {
+                            let i = y * w + x;
+                            let mut want = src.data[i];
+                            let (position, length, stride, lane) = if vertical { (y, h, w, 1) } else { (x, w, 1, 0) };
+                            if position >= d {
+                                let j = i - d * stride;
+                                exchange(&mut want, src.data[i], src.data[j], 0.17 * links.data[j][lane]);
+                            }
+                            if position + d < length {
+                                let j = i + d * stride;
+                                exchange(&mut want, src.data[i], src.data[j], 0.17 * links.data[i][lane]);
+                            }
+                            assert_eq!(dst.data[i].map(f32::to_bits), want.map(f32::to_bits));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The optimised filter reproduces the reference implementation (8b89526d) bit for bit: same scales,
