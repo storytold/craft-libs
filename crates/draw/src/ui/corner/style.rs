@@ -5,7 +5,7 @@ use craft_behavior::Metrics;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 
 /// The shortest side, in screen points, whose corners show widgets.
-const MIN_SIDE: f32 = 30.0;
+pub(super) const MIN_SIDE: f32 = 30.0;
 
 /// What [`CornerWidgets`](super::CornerWidgets) draws and how far it reaches.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
