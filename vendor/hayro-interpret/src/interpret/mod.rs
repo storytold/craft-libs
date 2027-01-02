@@ -22,7 +22,7 @@ use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::{
     ACTUAL_TEXT, ANNOTS, AP, AS, C, CA, F, IRT, LANG, MCID, N, OC, QUADPOINTS, RECT, RT, SUBTYPE,
 };
-use hayro_syntax::object::{Array, Dict, Object, Rect, Stream, dict_or_stream};
+use hayro_syntax::object::{Array, Dict, ObjRef, Object, Rect, Stream, dict_or_stream};
 use hayro_syntax::page::{ContentReader, Page, Resources, Rotation};
 use hayro_syntax::MAX_DECODED_STREAM;
 use kurbo::{Affine, BezPath, Point, Shape};
@@ -899,35 +899,21 @@ fn interpret_window<'a>(
                 });
             }
             TypedInstruction::BeginMarkedContentWithProperties(bdc) => {
-                // Properties can be either:
-                // 1. A Name that references an entry in the Resources/Properties dictionary
-                // 2. An inline dictionary with an OC key
-
+                // Craft patch (layer drawing rules): only the tag `/OC` makes a sequence optional
+                // (ISO 32000-2 §8.11.3.2).
                 let mcid = dict_or_stream(bdc.1).and_then(|(props, _)| props.get::<i32>(MCID));
 
-                let oc = bdc
-                    .1
-                    .clone()
-                    .into_name()
-                    .and_then(|name| {
-                        let r = resources.properties.get_ref(name.as_ref())?;
-                        let d = resources
-                            .properties
-                            .get::<Dict<'_>>(name)
-                            .unwrap_or_default();
-                        Some((d, r))
-                    })
-                    .or_else(|| {
-                        let (props, _) = dict_or_stream(bdc.1)?;
-                        let r = props.get_ref(OC)?;
-                        let d = props.get::<Dict<'_>>(OC).unwrap_or_default();
-                        Some((d, r))
-                    });
-
-                if let Some((dict, oc_ref)) = oc {
-                    context.ocg_state.begin_ocg(&dict, oc_ref.into());
-                } else {
-                    context.ocg_state.begin_marked_content();
+                let oc = (AsRef::<[u8]>::as_ref(&bdc.0) == OC)
+                    .then(|| optional_content_of(&bdc.1, resources))
+                    .flatten();
+                match oc {
+                    Some((dict, Some(oc_ref))) => {
+                        context
+                            .ocg_state
+                            .begin_ocg(&dict, oc_ref.into(), context.xref);
+                    }
+                    Some((dict, None)) => context.ocg_state.begin_direct_oc(&dict, context.xref),
+                    None => context.ocg_state.begin_marked_content(),
                 }
 
                 device.begin_marked_content(bdc.0, mcid);
@@ -1240,6 +1226,26 @@ fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) 
 
 /// Craft patch (stream state): ends the marked-content sequences that the current content leaves
 /// open, so none of them hides or tags what its caller draws next.
+/// Craft patch (layer drawing rules): the group or membership dictionary that the properties of
+/// a `BDC /OC` name: the entry of the resources' `/Properties` that a name selects, with its
+/// reference unless it is written in place, or the `/OC` key of an inline dictionary, which must
+/// be a reference.
+fn optional_content_of<'a>(
+    operand: &Object<'a>,
+    resources: &Resources<'a>,
+) -> Option<(Dict<'a>, Option<ObjRef>)> {
+    if let Some(name) = operand.clone().into_name() {
+        let entry = resources.properties.get::<Dict<'_>>(name.clone());
+        return match resources.properties.get_ref(name.as_ref()) {
+            Some(r) => Some((entry.unwrap_or_default(), Some(r))),
+            None => entry.map(|d| (d, None)),
+        };
+    }
+    let (props, _) = dict_or_stream(operand)?;
+    let r = props.get_ref(OC)?;
+    Some((props.get::<Dict<'_>>(OC).unwrap_or_default(), Some(r)))
+}
+
 fn end_open_marked_content<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
     while !context.marked_content_floor_reached() {
         context.ocg_state.end_marked_content();

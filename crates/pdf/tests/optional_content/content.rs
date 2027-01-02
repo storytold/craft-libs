@@ -256,6 +256,103 @@ fn a_visibility_expression_nested_past_the_limit_is_ignored() {
     }
 }
 
+/// Only the tag `/OC` makes marked content optional (ISO 32000-2, 14.6 and 8.11.3.2); another tag
+/// with the same property list is plain marked content and shows whatever the group's state.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn only_the_oc_tag_makes_marked_content_optional() {
+    let square = |colour: &str, x: u32| format!("{colour} rg {x} 0 50 100 re f");
+    let painted = |content: &str| {
+        let mut page = Page::new(content);
+        page.properties = format!("/Off {OFF} /On {ON} /Ocmd 7 0 R");
+        page.extra = vec!["<< /Type /OCMD /OCGs [5 0 R] >>".into()];
+        super::renderer::pixels(&page.bytes())
+    };
+    let (red, blue, white) = ([255, 0, 0], [0, 0, 255], [255, 255, 255]);
+    let left = |tag: &str, property: &str| painted(&format!("/{tag} {property} BDC {} EMC", square("1 0 0", 0))).0;
+    assert_eq!(left("OC", "/Off"), white, "the /OC tag over a group that is off hides");
+    assert_eq!(left("OC", "/On"), red, "the /OC tag over a group that is on shows");
+    assert_eq!(left("Span", "/Off"), red, "another tag over a group that is off shows");
+    assert_eq!(left("Span", "/Ocmd"), red, "another tag over a membership dictionary that hides shows");
+    assert_eq!(left("OC", "/Ocmd"), white, "the /OC tag over the same membership dictionary hides");
+    assert_eq!(left("OC", "<< /OC 5 0 R >>"), white, "the /OC tag with the group inline hides");
+    assert_eq!(left("Span", "<< /OC 5 0 R >>"), red, "another tag with the group inline shows");
+    let nested = painted(&format!("/OC /On BDC /Span /Off BDC {} EMC /OC /Off BDC {} EMC EMC", square("1 0 0", 0), square("0 0 1", 50)));
+    assert_eq!(nested, (red, white), "a sequence of another tag shows, and its EMC closes only itself");
+    let inside = painted(&format!("/OC /Off BDC /Span /On BDC {} EMC EMC {}", square("1 0 0", 0), square("0 0 1", 50)));
+    assert_eq!(inside, (white, blue), "inside a hidden sequence it stays hidden; the content after shows");
+}
+
+/// A membership dictionary written in place in `/Resources /Properties` is evaluated like one
+/// given by reference; a dictionary there that is not a membership dictionary has no state to read.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_membership_dictionary_written_in_the_properties_is_evaluated() {
+    let direct = |entries: &str| format!("<< /Type /OCMD {entries} >>");
+    let rows = [
+        ("a group that is off hides", direct("/OCGs [5 0 R]"), false),
+        ("a group that is on shows", direct("/OCGs [6 0 R]"), true),
+        ("/AllOn over an off and an on group hides", direct("/OCGs [5 0 R 6 0 R] /P /AllOn"), false),
+        ("/AnyOn over an off and an on group shows", direct("/OCGs [5 0 R 6 0 R] /P /AnyOn"), true),
+        ("/AllOff over an off group shows", direct("/OCGs [5 0 R] /P /AllOff"), true),
+        ("/AllOff over an on group hides", direct("/OCGs [6 0 R] /P /AllOff"), false),
+        ("an expression over an off group hides", direct("/VE [/Or 5 0 R]"), false),
+        ("an expression of not an off group shows", direct("/VE [/Not 5 0 R]"), true),
+        ("no groups shows", direct(""), true),
+        ("a dictionary with no type shows", "<< /OCGs [5 0 R] /P /AnyOn >>".into(), true),
+        ("a group written in place shows", "<< /Type /OCG /Name (D) >>".into(), true),
+        ("a dictionary of another type shows", "<< /Type /Foo /OCGs [5 0 R] >>".into(), true),
+    ];
+    for (what, value, shows) in rows {
+        assert_eq!(drawn(&Page::named(&value).bytes()), shows, "{what}");
+    }
+    let mut base_off = Page::named(&direct("/OCGs [5 0 R 6 0 R] /P /AllOff"));
+    base_off.ocp = "<< /OCGs [5 0 R 6 0 R] /D << /BaseState /OFF >> >>".into();
+    assert!(drawn(&base_off.bytes()), "the base state turns the listed groups off, so /AllOff shows");
+    base_off.ocp = "<< /OCGs [5 0 R 6 0 R] /D << /BaseState /OFF /ON [6 0 R] >> >>".into();
+    assert!(!drawn(&base_off.bytes()), "a group turned on again breaks /AllOff");
+}
+
+/// Object 9 on: `n` expressions in a row, the first in the `/VE` itself and each of the others an
+/// object naming the next, the last one over the group that is on.
+fn chain_by_reference(n: usize) -> (String, Vec<String>) {
+    let objects = (1..n).map(|i| if i + 1 < n { format!("[/Or {} 0 R]", 9 + i) } else { "[/Or 6 0 R]".into() }).collect();
+    (if n == 1 { "[/Or 6 0 R]".into() } else { "[/Or 9 0 R]".into() }, objects)
+}
+
+/// A nested expression given by reference is read like one written in place, to the same depth; a
+/// cycle is malformed, so `/OCGs` and `/P` decide.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_visibility_expression_given_by_reference_is_read_to_the_same_depth() {
+    let hides = "/OCGs [5 0 R] /P /AnyOn";
+    let shows = "/OCGs [6 0 R] /P /AnyOn";
+    let drawn_with =
+        |fallback: &str, expression: &str, objects: &[&str]| drawn(&Page::membership(&format!("{fallback} /VE {expression}")).with(objects).bytes());
+    assert!(drawn_with(hides, "[/Or 9 0 R]", &["[/Or 6 0 R]"]), "an expression by reference over a group that is on shows");
+    assert!(!drawn_with(shows, "[/Or 9 0 R]", &["[/Or 5 0 R]"]), "over a group that is off it hides, where the fallback shows");
+    assert!(drawn_with(hides, "[/And [/Not 9 0 R] 6 0 R]", &["[/Or 5 0 R]"]), "beside a group and inside an expression written in place");
+    assert!(drawn_with(hides, "9 0 R", &["[/Not 10 0 R]", "[/Or 5 0 R]"]), "the expression itself and one inside it, both by reference");
+    // A cycle is malformed: the groups and policy decide, whichever way they would.
+    for (what, expression, objects) in [
+        ("an array naming itself", "[/Or 9 0 R]", vec!["[/Or 9 0 R]"]),
+        ("two arrays naming each other", "[/Or 9 0 R]", vec!["[/Or 10 0 R]", "[/Or 9 0 R]"]),
+        ("a cycle beside a group that is on", "[/Or 6 0 R 9 0 R]", vec!["[/Or 9 0 R]"]),
+        ("the expression itself in a cycle", "9 0 R", vec!["[/Or 6 0 R 9 0 R]"]),
+    ] {
+        assert!(!drawn_with(hides, expression, &objects), "{what}: the fallback hides");
+        assert!(drawn_with(shows, expression, &objects), "{what}: the fallback shows");
+    }
+    // The same object twice, not inside itself, is no cycle.
+    assert!(drawn_with(hides, "[/And 9 0 R 9 0 R]", &["[/Or 6 0 R]"]), "one object used twice is read twice");
+    // A reference does not take an expression past the limit: 33 arrays are read, 34 are not.
+    for n in [1, 2, 32, 33, 34, 35, 100] {
+        let (expression, objects) = chain_by_reference(n);
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        assert_eq!(drawn_with(hides, &expression, &objects), n <= 33, "{n} nested expressions, all but the first by reference");
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn content_finds_its_group_through_the_page_properties() {

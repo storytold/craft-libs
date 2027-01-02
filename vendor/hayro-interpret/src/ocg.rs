@@ -101,12 +101,12 @@ impl OcgState {
         self.visibility_stack.push(visible);
     }
 
-    pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
+    pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>, xref: &XRef) {
         // PdfCraft patch (40): a visibility expression takes precedence over /OCGs and /P
         // (ISO 32000-2 §8.11.2.2); a malformed one is ignored and they decide instead.
         if let Some(visible) = ocmd
             .get::<Array<'_>>(VE)
-            .and_then(|ve| self.visibility_expression(&ve, 0))
+            .and_then(|ve| self.visibility_expression(&ve, xref, 0, &mut Vec::new()))
         {
             let visible = self.is_visible() && visible;
             self.visibility_stack.push(visible);
@@ -147,11 +147,18 @@ impl OcgState {
 
     /// PdfCraft patch (40): evaluate a visibility expression (`/VE`, PDF 1.6): `[/And e…]`,
     /// `[/Or e…]` or `[/Not e]`, each `e` an optional content group (by reference) or a nested
-    /// expression. `None` for a malformed expression: an unknown operator, a `/Not` without
-    /// exactly one operand, an `/And` or `/Or` without any, an operand that is neither (a
-    /// reference to an object the document doesn't list as a group is neither), or nesting
-    /// deeper than `MAX_VISIBILITY_EXPRESSION_DEPTH`.
-    fn visibility_expression(&self, expr: &Array<'_>, depth: usize) -> Option<bool> {
+    /// expression, written in place or given by reference. `None` for a malformed expression: an
+    /// unknown operator, a `/Not` without exactly one operand, an `/And` or `/Or` without any, an
+    /// operand that is neither (a reference to an object that is no listed group and no array is
+    /// neither), an expression that contains itself (`open` holds the arrays being read), or
+    /// nesting deeper than `MAX_VISIBILITY_EXPRESSION_DEPTH`, references included.
+    fn visibility_expression(
+        &self,
+        expr: &Array<'_>,
+        xref: &XRef,
+        depth: usize,
+        open: &mut Vec<ObjectIdentifier>,
+    ) -> Option<bool> {
         if depth > MAX_VISIBILITY_EXPRESSION_DEPTH {
             return None;
         }
@@ -165,12 +172,15 @@ impl OcgState {
             let value = match item {
                 MaybeRef::Ref(r) => {
                     let id: ObjectIdentifier = r.into();
-                    if !self.known_ocgs.contains(&id) {
-                        return None;
+                    if self.known_ocgs.contains(&id) {
+                        !self.inactive_ocgs.contains(&id)
+                    } else {
+                        self.referenced_expression(id, xref, depth, open)?
                     }
-                    !self.inactive_ocgs.contains(&id)
                 }
-                MaybeRef::NotRef(Object::Array(nested)) => self.visibility_expression(&nested, depth + 1)?,
+                MaybeRef::NotRef(Object::Array(nested)) => {
+                    self.visibility_expression(&nested, xref, depth + 1, open)?
+                }
                 _ => return None,
             };
             count = count.saturating_add(1);
@@ -185,10 +195,39 @@ impl OcgState {
         }
     }
 
-    pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {
+    /// Craft patch (layer drawing rules): the expression that object `id` holds, one level
+    /// deeper than its parent; `None` when it is no array or is already being read.
+    fn referenced_expression(
+        &self,
+        id: ObjectIdentifier,
+        xref: &XRef,
+        depth: usize,
+        open: &mut Vec<ObjectIdentifier>,
+    ) -> Option<bool> {
+        if open.contains(&id) {
+            return None;
+        }
+        let nested = xref.get::<Array<'_>>(id)?;
+        open.push(id);
+        let value = self.visibility_expression(&nested, xref, depth + 1, open);
+        open.pop();
+        value
+    }
+
+    pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier, xref: &XRef) {
         match props.get::<Name<'_>>(TYPE).as_deref() {
-            Some(OCMD) => self.begin_ocmd(props),
+            Some(OCMD) => self.begin_ocmd(props, xref),
             _ => self.begin_single_oc(ref_id),
+        }
+    }
+
+    /// Craft patch (layer drawing rules): a `/Properties` entry written in place has no object to
+    /// hold a group's state, so only a membership dictionary is evaluated; any other is plain
+    /// marked content.
+    pub(crate) fn begin_direct_oc(&mut self, props: &Dict<'_>, xref: &XRef) {
+        match props.get::<Name<'_>>(TYPE).as_deref() {
+            Some(OCMD) => self.begin_ocmd(props, xref),
+            _ => self.begin_marked_content(),
         }
     }
 

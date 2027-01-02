@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: the renderer draws layers by three more rules of the standard
+
+- Marked content hides only when its tag is `/OC`: `/Span /M BDC` over a layer that is off now shows. A membership
+  dictionary written in place in `/Resources /Properties` is now evaluated, as one given by reference already was; a
+  dictionary written in place there that is not a membership dictionary still shows. A nested visibility expression
+  given by reference, such as `/VE [/Or 9 0 R]` with object 9 holding `[/Or 6 0 R]`, is now read at every level, with
+  the same depth limit as one written in place; an expression that contains itself is ignored, and the layers and
+  policy of the membership dictionary decide. Before, the first hid its content, the second always showed it, and the
+  third fell back to the layers and policy.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
