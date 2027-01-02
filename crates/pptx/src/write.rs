@@ -17,8 +17,8 @@ use craft_xml::{Local, Writer};
 use crate::text::{ListStyle, Paragraph, TextBody};
 use crate::theme::Theme;
 use crate::{
-    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide,
-    SlideId,
+    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, NotesPage, PhType, Placeholder, Presentation, Shape,
+    ShapeId, Slide, SlideId,
 };
 
 pub(crate) const NS_A: &str = craft_drawingml::ns::NS_A;
@@ -506,7 +506,7 @@ struct NotesMasterWrite {
 fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
     let nm = p.notes_master.as_deref();
     let kept = nm.filter(|m| !m.shapes.is_empty());
-    let has_notes = p.slides.iter().any(|s| !s.notes.is_empty() || s.has_notes_slide);
+    let has_notes = p.slides.iter().any(|s| s.has_notes());
     if !has_notes && nm.is_none() {
         return None;
     }
@@ -756,13 +756,13 @@ pub fn export_with(
         if let Some(lp) = layout_parts.get(&s.layout) {
             so.rels.add("slideLayout", &craft_opc::relative(&sname, lp), false);
         }
-        if !s.notes.is_empty() || s.has_notes_slide {
+        if s.has_notes() {
             let nname = format!("ppt/notesSlides/notesSlide{}.xml", i + 1);
             so.rels.add("notesSlide", &craft_opc::relative(&sname, &nname), false);
             let mut no = Out::new(&nname);
             no.rels.add("notesMaster", &craft_opc::relative(&nname, notes_master), false);
             no.rels.add("slide", &craft_opc::relative(&nname, &sname), false);
-            let xml = notes_xml(&mut x, &mut no, &s.notes);
+            let xml = notes_xml(&mut x, &mut no, s);
             x.pkg.xml_part(&nname, CT_NOTES, xml);
             x.pkg.rels(&nname, &no.rels);
         }
@@ -923,28 +923,36 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     w.into_bytes()
 }
 
-fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
+fn notes_xml(x: &mut Exp, o: &mut Out, s: &Slide) -> Vec<u8> {
+    let mut page = s.notes_page.as_deref().cloned().unwrap_or_else(|| NotesPage {
+        shapes: vec![Shape {
+            id: ShapeId(2),
+            name: "Slide Image Placeholder 1".into(),
+            ph: Some(Placeholder { kind: PhType::SlideImage, ..Default::default() }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut text = TextBody { body: Default::default(), ..s.notes.clone() };
+    if let Some(body) = page.body_mut() {
+        if let Some(own) = body.text.take() {
+            text.body = own.body;
+            text.list_style = own.list_style;
+        }
+        body.text = Some(text);
+    } else if s.notes_page.is_none() || !s.notes.is_empty() {
+        page.shapes.push(Shape {
+            id: ShapeId(page.shapes.iter().map(|s| s.id.0).max().unwrap_or(2).saturating_add(1)),
+            name: "Notes Placeholder 2".into(),
+            ph: Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() }),
+            text: Some(text),
+            ..Default::default()
+        });
+    }
     let mut w = Writer::document();
-    root_open(&mut w, "p:notes", A::new());
-    let img = Shape {
-        id: ShapeId(2),
-        name: "Slide Image Placeholder 1".into(),
-        ph: Some(Placeholder { kind: PhType::SlideImage, ..Default::default() }),
-        ..Default::default()
-    };
-    let mut tb = notes.clone();
-    tb.body = Default::default();
-    let body = Shape {
-        id: ShapeId(3),
-        name: "Notes Placeholder 2".into(),
-        ph: Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() }),
-        text: Some(tb),
-        ..Default::default()
-    };
-    csld(&mut w, x, o, "", None, &[img, body], &[]);
-    w.open("p:clrMapOvr", &[]);
-    w.empty("a:masterClrMapping", &[]);
-    w.close();
+    root_open(&mut w, "p:notes", A::new().o("showMasterSp", (!page.show_master_shapes).then_some("0")));
+    csld(&mut w, x, o, "", page.background.as_ref(), &page.shapes, &[]);
+    clr_map_ovr(&mut w, page.color_map.as_deref());
     w.close();
     w.into_bytes()
 }
@@ -968,8 +976,8 @@ fn comments_xml(list: &[Comment], authors: &mut Vec<(String, String, u32)>, auth
             }
             None => 1,
         };
-        let dt = if valid_date(&c.date) { c.date.clone() } else { "2024-01-01T00:00:00.000".into() };
-        w.tag("p:cm").attr("authorId", ai).attr("dt", dt).attr("idx", idx).open();
+        let dt = valid_date(&c.date).then_some(&c.date);
+        w.tag("p:cm").attr("authorId", ai).attr_opt("dt", dt).attr("idx", idx).open();
         let pos = |v: f64| if v.is_finite() { (v * 8.0).round().clamp(0.0, 1.0e9) as i64 } else { 0 };
         w.tag("p:pos").attr("x", pos(c.x)).attr("y", pos(c.y)).empty();
         w.leaf("p:text", &[], &c.text);
@@ -1432,7 +1440,7 @@ fn app_xml(p: &Presentation, application: &str) -> Vec<u8> {
         .open();
     w.leaf("Application", &[], application);
     w.leaf("Slides", &[], &p.slides.len().to_string());
-    w.leaf("Notes", &[], &p.slides.iter().filter(|s| !s.notes.is_empty() || s.has_notes_slide).count().to_string());
+    w.leaf("Notes", &[], &p.slides.iter().filter(|s| s.has_notes()).count().to_string());
     w.leaf("HiddenSlides", &[], &p.slides.iter().filter(|s| s.hidden).count().to_string());
     if !p.props.company.is_empty() {
         w.leaf("Company", &[], &p.props.company);

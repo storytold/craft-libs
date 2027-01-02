@@ -20,7 +20,7 @@ use crate::placeholder::{Owner, parents};
 use crate::text::TextBody;
 use crate::{
     Background, Comment, CustomShow, Defaults, EmbeddedFont, Error, Geom, HeaderFooter, Layout, LayoutId, LayoutType, Master, MasterId, MediaId,
-    MediaItem, PhType, Presentation, Properties, Section, ShowSettings, Size, Slide, SlideId,
+    MediaItem, NotesPage, PhType, Presentation, Properties, Section, ShowSettings, Size, Slide, SlideId,
 };
 
 /// Import state shared by all parts.
@@ -639,8 +639,9 @@ fn read_slides(
         let layout =
             part.rels.first("slideLayout").and_then(|r| layout_by_part.get(&craft_opc::normalize(&r.target)).copied()).unwrap_or(fallback_layout);
         let mut slide = read_slide(imp, &part, doc, *id, layout);
-        if let Some(notes) = slide_notes(imp, &part, &mut owned_parts) {
+        if let Some((notes, page)) = slide_notes(imp, &part, &mut owned_parts) {
             slide.notes = notes;
+            slide.notes_page = Some(Box::new(page));
             slide.has_notes_slide = true;
         }
         read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts);
@@ -650,8 +651,8 @@ fn read_slides(
     file_slide_ids
 }
 
-/// The slide's notes text. A notes part is the notes of the first slide that names it.
-fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Option<TextBody> {
+/// The slide's notes text, and the page around it. A notes part is the notes of the first slide that names it.
+fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Option<(TextBody, NotesPage)> {
     let n = part.rels.first("notesSlide")?;
     if !owned.insert(craft_opc::normalize(&n.target)) {
         log::warn!("pptx: notes part {} is named by more than one slide; kept on the first", n.target);
@@ -917,8 +918,15 @@ fn default_text_anchor(p: &mut Presentation) {
             fix(&mut l.shapes);
         }
     }
+    for m in p.notes_master.iter_mut().chain(&mut p.handout_master) {
+        fix(&mut Arc::make_mut(m).shapes);
+    }
     for s in &mut p.slides {
-        fix(&mut Arc::make_mut(s).shapes);
+        let s = Arc::make_mut(s);
+        fix(&mut s.shapes);
+        if let Some(n) = &mut s.notes_page {
+            fix(&mut n.shapes);
+        }
     }
 }
 
@@ -977,13 +985,33 @@ fn inherit_placeholder_geometry(p: &mut Presentation) {
             s.geom = g;
         }
     }
-    // Placeholders inside groups (rare) and anything still unset: rectangles.
-    for sl in &mut p.slides {
-        walk_shapes_mut(&mut Arc::make_mut(sl).shapes, &mut |s| {
-            if unset(&s.geom) {
-                s.geom = Geom::default();
+    // Notes pages follow the notes master.
+    let on_notes_master: Vec<(PhType, Geom)> =
+        p.notes_master.iter().flat_map(|m| &m.shapes).filter(|s| !unset(&s.geom)).filter_map(|s| Some((s.ph_type()?, s.geom.clone()))).collect();
+    for n in p.slides.iter_mut().filter_map(|s| Arc::make_mut(s).notes_page.as_mut()) {
+        walk_shapes_mut(&mut n.shapes, &mut |s| {
+            if unset(&s.geom)
+                && let Some((_, g)) = s.ph_type().and_then(|k| on_notes_master.iter().find(|(m, _)| *m == k))
+            {
+                s.geom = g.clone();
             }
         });
+    }
+    // Placeholders inside groups (rare) and anything still unset: rectangles.
+    let mut rect = |s: &mut crate::Shape| {
+        if unset(&s.geom) {
+            s.geom = Geom::default();
+        }
+    };
+    for sl in &mut p.slides {
+        let sl = Arc::make_mut(sl);
+        walk_shapes_mut(&mut sl.shapes, &mut rect);
+        if let Some(n) = &mut sl.notes_page {
+            walk_shapes_mut(&mut n.shapes, &mut rect);
+        }
+    }
+    for m in p.notes_master.iter_mut().chain(&mut p.handout_master) {
+        walk_shapes_mut(&mut Arc::make_mut(m).shapes, &mut rect);
     }
     for m in &mut p.masters {
         for l in &mut Arc::make_mut(m).layouts {
@@ -1229,27 +1257,30 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     s
 }
 
-fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
-    let Some(tree) = root.path(&[Local("cSld"), Local("spTree")]) else { return TextBody::default() };
-    // The first untyped placeholder with a text body is a fallback, even if it precedes the notes body.
-    let mut selected = None;
-    for sp in tree.children(Local("sp")) {
-        let Some(ph) = sp.path(&[Local("nvSpPr"), Local("nvPr"), Local("ph")]) else { continue };
-        let Some(tx) = sp.child(Local("txBody")) else { continue };
-        match ph.attr_local("type") {
-            Some("body") => {
-                selected = Some(tx);
-                break;
-            }
-            None if selected.is_none() => selected = Some(tx),
-            _ => {}
+fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> (TextBody, NotesPage) {
+    let mut page = NotesPage {
+        show_master_shapes: root.attr_local("showMasterSp").and_then(value::to_bool).unwrap_or(true),
+        color_map: color_map_override(root),
+        ..Default::default()
+    };
+    if let Some(csld) = root.child(Local("cSld")) {
+        page.background = background(imp, part, csld);
+        if let Some(tree) = csld.child(Local("spTree")) {
+            // The ids a shape without one gets come after those of this page.
+            max_cnvpr(tree, &mut imp.next);
+            page.shapes = shapes::sp_tree(imp, part, &mut shapes::IdCtx::default(), tree, 0);
         }
     }
-    let Some(tx) = selected else { return TextBody::default() };
-    let mut t = dml::text_body(&mut Src(imp, part), tx);
-    // Notes keep only content: drop body formatting from the notes master placeholder.
-    t.list_style = Default::default();
-    if t.is_empty() { TextBody::default() } else { t }
+    let mut notes = TextBody::default();
+    if let Some(text) = page.body_mut().and_then(|s| s.text.as_mut()) {
+        // Notes keep only content: the formatting of their box stays on the page.
+        let paragraphs = std::mem::take(&mut text.paragraphs);
+        let t = TextBody { paragraphs, ..Default::default() };
+        if !t.is_empty() {
+            notes = t;
+        }
+    }
+    (notes, page)
 }
 
 fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Comment> {

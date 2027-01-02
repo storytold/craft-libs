@@ -773,6 +773,9 @@ pub struct Slide {
     /// Whether the slide has an associated notes slide even if its text is empty.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_notes_slide: bool,
+    /// The notes page `notes` is written on, when it has more than PowerPoint's plain one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_page: Option<Box<NotesPage>>,
     pub comments: Vec<Comment>,
     /// `clrMapOvr`: a colour map replacing the layout's or master's (`bg1`→`dk1`…); None follows
     /// the layout.
@@ -784,6 +787,42 @@ pub struct Slide {
     /// Unmodelled XML kept for round-trip (custom data).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
+}
+
+impl Slide {
+    /// Is there a notes slide to write for this one?
+    pub(crate) fn has_notes(&self) -> bool {
+        !self.notes.is_empty() || self.has_notes_slide || self.notes_page.is_some()
+    }
+}
+
+/// A slide's notes page around its text: the picture of the slide, the page number, header, footer
+/// and date, and whatever else was put on the page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotesPage {
+    /// The body placeholder has no paragraphs here: they are the slide's `notes`.
+    pub shapes: Vec<Shape>,
+    pub background: Option<Background>,
+    pub show_master_shapes: bool,
+    /// `clrMapOvr`; None follows the notes master.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_map: Option<Vec<(String, String)>>,
+}
+
+impl Default for NotesPage {
+    fn default() -> Self {
+        NotesPage { shapes: vec![], background: None, show_master_shapes: true, color_map: None }
+    }
+}
+
+impl NotesPage {
+    /// The placeholder the notes are written in: the body, or without one the first of no kind.
+    pub fn body_mut(&mut self) -> Option<&mut Shape> {
+        let of = |s: &Shape, kind| s.text.is_some() && s.ph_type() == Some(kind);
+        let i = [PhType::Body, PhType::Obj].into_iter().find_map(|k| self.shapes.iter().position(|s| of(s, k)))?;
+        self.shapes.get_mut(i)
+    }
 }
 
 impl Default for Slide {
@@ -800,6 +839,7 @@ impl Default for Slide {
             animations: vec![],
             notes: TextBody::default(),
             has_notes_slide: false,
+            notes_page: None,
             comments: vec![],
             color_map: None,
             tags: vec![],
@@ -1222,7 +1262,9 @@ impl Presentation {
         let mut m = self.next_id;
         for s in &self.slides {
             m = m.max(s.id.0);
-            walk(&s.shapes, &mut |sh, _| m = m.max(sh.id.0));
+            for shapes in [Some(&s.shapes), s.notes_page.as_ref().map(|n| &n.shapes)].into_iter().flatten() {
+                walk(shapes, &mut |sh, _| m = m.max(sh.id.0));
+            }
         }
         for ma in &self.masters {
             m = m.max(ma.id.0);
