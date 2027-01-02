@@ -2482,7 +2482,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let part = cx.part(*key, *at).sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS).priority(HitPriority::new(HitLevel::Handle, 0));
             // A focus stop of its own takes Enter and Space as a button does, not as the field's text commit.
             let part = if *key == SLIDER && self.popup_slider_focus_stop { part.focusable().button_keys() } else { part.pointer_only(reason) };
-            part.toggles(popup);
+            let part = part.toggles(popup);
+            if *key == PRESETS {
+                part.borrows_focus();
+            }
         }
     }
 

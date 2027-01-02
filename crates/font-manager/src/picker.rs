@@ -1929,7 +1929,8 @@ impl Component for FontPicker<'_> {
                 .sense(Sense::CLICK | Sense::KEEP_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .pointer_only("Alt+Down opens the list")
-                .toggles(POPUP);
+                .toggles(POPUP)
+                .borrows_focus();
         }
         let mut options = TextOptions::new().set_in(&cx.style.field.text);
         options.select_on_focus = true;

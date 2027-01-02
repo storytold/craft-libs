@@ -11,7 +11,7 @@ use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::overlay::Dismiss;
-use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, request_rename};
+use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, Role, Show as _, ShowCollection as _, ShowContainer as _, request_rename};
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::{Popover, PopupList};
@@ -383,6 +383,37 @@ fn the_keys_of_a_palettes_control_lead_its_list() {
             bed.frames(PAST_THE_WAIT);
             assert_eq!((bed.font().as_str(), bed.popup()), (picked, None), "{os:?} {control:?} {keys:?}");
             assert_eq!(bed.focused.get(), bed.palette.get(), "{os:?} {control:?} {keys:?}: the focus is in the palette");
+        }
+    }
+}
+
+/// The arrow of a palette's combo box, with nothing focused, lends the field the focus while its list is open: the keys
+/// lead the list. After a pick with Enter or with the mouse, a letter runs its command again.
+#[trial]
+fn the_arrow_of_a_palettes_combo_box_lends_the_field_the_focus() {
+    for os in EVERY_OS {
+        for by_keys in [true, false] {
+            let bed = Palette::new(os, Control::Combo);
+            let (palette, out) = (bed.palette.get(), bed.frame());
+            let (_, tree) = out.trees.iter().rev().find(|(id, _)| *id == palette).expect("the palette ran");
+            let arrows = tree.keys().into_iter().filter(|key| tree.role_of(*key) == Some(Role::BUTTON)).filter_map(|key| tree.bounds_of(key));
+            let field = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::COMBO_BOX)).and_then(|key| tree.bounds_of(key));
+            let field = field.expect("the combo box");
+            let at = arrows.map(|arrow| arrow.center()).find(|at| field.contains(*at)).expect("the field's arrow");
+            for event in [moved(at), press(at), release(at)] {
+                bed.send(palette, vec![event]);
+            }
+            bed.frames(PAST_THE_WAIT);
+            let popup = bed.popup().expect("the list shows in a window of its own");
+            if by_keys {
+                bed.type_keys(&[Key::ArrowDown, Key::Enter]);
+            } else {
+                bed.click(popup, "Arial");
+            }
+            bed.frames(PAST_THE_WAIT);
+            assert_eq!((bed.font().as_str(), bed.popup(), bed.ran.get()), ("Arial", None, 0), "{os:?}, by keys {by_keys}: the pick");
+            bed.key(Key::A, Modifiers::NONE);
+            assert_eq!((bed.font().as_str(), bed.ran.get()), ("Arial", 1), "{os:?}, by keys {by_keys}: the letter runs its command");
         }
     }
 }

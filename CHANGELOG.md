@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: the keys work in a list opened with the arrow of a field
+
+- A press on the arrow of a `ComboBox`, a `FontPicker` or a `NumberField` with presets gives the field the key focus while
+  the list is open. Before, the focus stayed where it was, so the arrow keys, Enter and letters went there and not to the
+  list.
+- The focus goes back to the control that had it, or to none, once the list is closed and the field holds no typed text.
+  A shortcut pressed after a pick runs as before. A press that takes the focus for another control keeps it there, and a
+  field that had the focus before the press keeps it.
+- A text stop that keeps its focus from presses in the panel (`KeyUse::holds_drafts`) keeps it here too, and the list gets
+  no keys then.
+- New `PartBuilder::borrows_focus`, for other parts that open a dropdown.
+- A layer that closes when the focus leaves it (`Dismiss::focus_left`) stays open when a field inside it gives the focus
+  back to a control outside it.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

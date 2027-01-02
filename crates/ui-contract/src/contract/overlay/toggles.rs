@@ -17,12 +17,14 @@ pub struct ToggleDecl {
     /// The toggle acts on the pass the press began, and a release over the opened popup picks the row under it; off,
     /// it acts on the click's release.
     pub on_press: bool,
+    /// A press that opens the popup gives the component the focus while the popup is open.
+    pub borrows: bool,
 }
 
 impl ToggleDecl {
     /// A toggle of the popup `popup` repeat `index`, acting on press.
     pub(crate) const fn new(popup: &'static str, index: usize) -> Self {
-        ToggleDecl { popup, index, on_press: true }
+        ToggleDecl { popup, index, on_press: true, borrows: false }
     }
 }
 
@@ -48,6 +50,20 @@ impl PartBuilder<'_> {
         debug_assert!(toggle.is_some(), "`on_click` follows `toggles` or `toggles_at`");
         if let Some(toggle) = toggle {
             toggle.on_press = false;
+        }
+        self
+    }
+
+    /// A press on the part that opens the popup gives the component the key focus while the popup is open, for a part
+    /// whose press leaves the focus where it is (`Sense::KEEP_FOCUS`) and whose popup takes its keys from the focused
+    /// component (`Overlay::dropdown`): the arrow of a field that opens a list. The focus goes back to the stop that had
+    /// it, or to none, once the popup is closed and the component holds no typed text. A component that had the focus
+    /// keeps it. Follows `toggles` or `toggles_at`.
+    pub fn borrows_focus(self) -> Self {
+        let toggle = self.declared.toggles.as_mut();
+        debug_assert!(toggle.is_some(), "`borrows_focus` follows `toggles` or `toggles_at`");
+        if let Some(toggle) = toggle {
+            toggle.borrows = true;
         }
         self
     }
@@ -108,6 +124,9 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
             let opens = !popup.is_open_in(core);
             if opens {
                 opened = Some(at);
+                if toggle.decl.borrows {
+                    focus::lend(&core.ctx, owner, popup.id);
+                }
             }
             note_pointed(&core.ctx, popup.id, opens && by_pointer);
             queue(&core.ctx, popup.id, OpenOp::Toggle);

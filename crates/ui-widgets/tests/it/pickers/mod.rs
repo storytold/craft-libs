@@ -1,5 +1,6 @@
 //! Dropdown pickers.
 
+pub(crate) mod arrow_focus;
 pub(crate) mod combo_list;
 pub(crate) mod date;
 pub(crate) mod icon_picker;

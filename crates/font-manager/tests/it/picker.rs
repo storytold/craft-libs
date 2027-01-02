@@ -102,6 +102,7 @@ fn rig_full(
             picker = picker.current_host(key.clone());
         }
         let out = picker.show(ui);
+        seen.id = Some(out.edit.response.id);
         match out.preview {
             Preview::Shows(family) => {
                 seen.preview = Some(family);
@@ -4140,4 +4141,18 @@ fn the_picker_holds_a_button_an_app_doubled() {
     let chevron = fx.part_rect(id, PartKey::new("chevron")).expect("the chevron is shown");
     let room = field.expand(0.5);
     assert!(room.contains_rect(chevron), "{chevron:?} leaves {field:?}");
+}
+
+/// The picker's arrow lends the field the focus while the list is open, so the keys lead the list. After the pick nothing
+/// has the focus, as before the press.
+#[trial]
+fn the_arrow_lends_the_focus_while_the_list_is_open() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), Vec::new());
+    let id = seen.borrow().id.expect("the picker ran");
+    let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+    fx.click_at(arrow).settle();
+    assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(id), "the field has the focus while the list is open");
+    fx.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.borrow().family, "Inter", "the keys reach the list");
+    assert_eq!(fx.focused_stop(), None, "the focus is back where it was");
 }

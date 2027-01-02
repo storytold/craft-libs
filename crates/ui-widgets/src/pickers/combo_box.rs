@@ -241,7 +241,8 @@ impl Component for ComboBox<'_> {
                     .sense(Sense::CLICK | Sense::KEEP_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .pointer_only("Alt+Down opens the list")
-                    .toggles("options");
+                    .toggles("options")
+                    .borrows_focus();
             } else {
                 chevron.inactive(true);
             }

@@ -465,7 +465,7 @@ impl State {
         self.enter_stop(rec, FocusOrigin::Press)
     }
 
-    fn enter_stop(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
+    pub(super) fn enter_stop(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
         self.enter_stop_from(rec, origin, None)
     }
 
@@ -1213,7 +1213,7 @@ impl State {
     }
 
     /// Whether the scope `scope` of this pass, or one around it, is a layer playing its exit: its stops take no focus.
-    fn fading(&self, scope: Option<Id>) -> bool {
+    pub(super) fn fading(&self, scope: Option<Id>) -> bool {
         let mut at = scope;
         while let Some(rec) = at.and_then(|id| self.scopes.get(&id)) {
             if rec.closing {
@@ -1619,7 +1619,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
 }
 
 /// What has the focus after `acts`, where `focused` had it before them.
-fn focus_after(acts: &[Act], focused: Option<Id>) -> Option<Id> {
+pub(super) fn focus_after(acts: &[Act], focused: Option<Id>) -> Option<Id> {
     acts.last().map_or(focused, |act| match act {
         Act::Focus(id, _) => Some(*id),
         Act::Surrender(_) => None,
@@ -1648,6 +1648,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
             None => state.removed_focus(focused).unwrap_or_default(),
         };
     }
+    acts = state.settle_loan(acts, focused, frame);
     // The window the window cycle brought forward in this pass shows now: the first stop of its pane takes the focus.
     // Where it has none, the next pass goes on to the window after it. A component that asked for the focus in this
     // pass, or a layer that took it, came after the move and keeps it.

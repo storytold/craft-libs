@@ -4,12 +4,14 @@
 //! egui's focus sits on an arena root. The focused member or part is runtime data keyed by that root, and
 //! every focus read of component code goes through `is_focused`.
 
+mod loan;
 mod nav;
 mod policy;
 mod press;
 #[doc(hidden)]
 pub mod registration;
 
+pub(crate) use loan::{lend, loan_ended};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
@@ -404,6 +406,10 @@ pub(crate) struct State {
     pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
+    /// The focus a component has on loan while the list it opened is open (`loan::lend`).
+    loan: Option<loan::Loan>,
+    /// The frame a loan ended in and gave the focus back (`loan::loan_ended`).
+    loan_ended: Option<u64>,
     /// The menu bar that took the keyboard with nothing focused (`take_for_bar`), until it gives the keyboard back or
     /// loses it. A bar the focus reached another way (Tab, a click on a title) is none.
     bar_from_nothing: Option<Id>,
@@ -1906,6 +1912,7 @@ pub fn release_keyboard_now(ctx: &Context) {
     with(ctx, |state| {
         commit_focused_stop(state);
         state.focus_now = None;
+        state.loan = None;
     });
     if let Some(widget) = focused {
         egui_focus::surrender(ctx, widget);
@@ -2295,6 +2302,8 @@ pub(crate) fn end(ctx: &Context) {
         }
     }
     if let Some(widget) = with(ctx, |state| state.release_at_end.take()) {
+        // A released keyboard goes to nothing, not back to a lender.
+        with(ctx, |state| state.loan = None);
         egui_focus::surrender(ctx, widget);
     }
     let app_widget = |id: Id| {

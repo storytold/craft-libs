@@ -181,7 +181,8 @@ impl State {
         let Some(plan) = self.press.plan.take() else { return Vec::new() };
         match plan.kind {
             PressFocus::Take => self.take_focus(&plan),
-            PressFocus::Release if plan.was_text => match plan.pane {
+            // A focus on loan goes back to its lender, not to the pane around the field that has it.
+            PressFocus::Release if plan.was_text => match plan.pane.filter(|_| !self.on_loan()) {
                 Some(pane) => {
                     self.focused.remove(&focused.unwrap_or(pane));
                     vec![Act::Focus(pane, Default::default())]
