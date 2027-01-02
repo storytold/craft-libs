@@ -2,7 +2,7 @@
 
 use craft_behavior::PixelSize;
 use craft_theme::{Size, Srgba};
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, MATTE_COLOR_KEY, OptimizeAnswer, PALETTE_COLOR_KEY,
@@ -2697,6 +2697,196 @@ fn wbmp_offers_noise_and_a_dither_amount_greyed_without_dither() {
     assert_eq!(current(&host).dither_amount, 100, "the amount stops at 100");
     type_number(&mut fixture, "Amount", "-5");
     assert_eq!(current(&host).dither_amount, 0, "and at 0");
+}
+
+/// The key the Remember trials keep the settings under.
+const WEB_REMEMBERED: SaveKey = SaveKey::new("trial.web_remembered");
+
+/// A JPEG at `quality`.
+fn jpeg(quality: u8) -> SaveForWebOptions {
+    let mut options = SaveForWebOptions::default();
+    options.format = WebFormat::Jpeg;
+    options.quality = quality;
+    options
+}
+
+fn set_quality(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, quality: u8) {
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "quality", quality.into())
+        .expect("quality is settable");
+    fixture.idle(2);
+}
+
+/// A dialog at JPEG `quality` whose host stores what Remember reports.
+fn remembering(quality: u8) -> HostedSaveForWeb {
+    HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(jpeg(quality)).remember_button()
+}
+
+/// Holds Alt and presses the footer button Done turns into.
+fn remember(fixture: &mut Fixture) {
+    fixture.hold(Modifiers::ALT).idle(2);
+    let remember = fixture.by_label("Remember").expect("Alt turns Done into Remember");
+    fixture.click(&remember).idle(2);
+    fixture.hold(Modifiers::NONE).idle(2);
+}
+
+#[trial]
+fn alt_turns_done_into_remember_and_back() {
+    let (_host, mut fixture) = open(remembering(80));
+    assert!(fixture.by_label("Done").is_some() && fixture.by_label("Remember").is_none(), "Done without Alt");
+    fixture.hold(Modifiers::ALT).idle(2);
+    assert!(fixture.by_label("Remember").is_some(), "the button's name follows its label");
+    assert!(fixture.by_label("Done").is_none(), "Done is gone while Alt is held");
+    assert!(fixture.by_label("Reset").is_some(), "Cancel still reads Reset");
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert!(fixture.by_label("Done").is_some() && fixture.by_label("Remember").is_none(), "releasing Alt brings back Done");
+}
+
+#[trial]
+fn remember_reports_the_settings_and_keeps_the_dialog_open() {
+    let (host, mut fixture) = open(remembering(80));
+    set_quality(&host, &mut fixture, 40);
+    remember(&mut fixture);
+    let mut host = host.borrow_mut();
+    assert!(host.take::<HostedSaveForWeb>().is_none(), "Remember finishes nothing");
+    let web = host.get_mut::<HostedSaveForWeb>().expect("Remember keeps the dialog open");
+    let remembered = web.take_remembered().expect("Remember reports the settings");
+    assert_eq!(remembered.options.quality, 40);
+    assert!(remembered.path.is_none(), "Remember writes no file");
+    assert!(web.pick_path().is_none(), "Remember asks for no file");
+    assert!(web.take_remembered().is_none(), "the settings are reported once");
+    assert_eq!(web.current().quality, 40, "the settings stay as they were");
+}
+
+#[trial]
+fn after_remember_reset_returns_to_the_remembered_settings() {
+    let (host, mut fixture) = open(remembering(80));
+    set_quality(&host, &mut fixture, 40);
+    remember(&mut fixture);
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    assert!(fixture.tree().is_disabled_key(reset.node), "Reset has nothing to restore at the remembered settings");
+    fixture.hold(Modifiers::NONE).idle(2);
+    for later in [70, 80] {
+        // 80 is the opening quality: Reset is offered there too, since it differs from the remembered one.
+        set_quality(&host, &mut fixture, later);
+        fixture.hold(Modifiers::ALT).idle(2);
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        fixture.click(&reset).idle(2);
+        fixture.hold(Modifiers::NONE).idle(2);
+        assert_eq!(current(&host).quality, 40, "Reset from {later} goes back to the remembered settings, not the opening ones");
+    }
+}
+
+#[trial]
+fn cancel_after_remember_keeps_the_remembered_settings_for_the_next_opening() {
+    let (host, mut fixture) = open(remembering(80).remember(WEB_REMEMBERED));
+    set_quality(&host, &mut fixture, 40);
+    remember(&mut fixture);
+    let remembered = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_remembered).expect("Remember reports");
+    // The host remembers them as it does Done's.
+    remembered.remember(fixture.ctx());
+    set_quality(&host, &mut fixture, 70);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(matches!(host.borrow_mut().take::<HostedSaveForWeb>(), Some(DialogResult::Cancel)), "Escape still cancels");
+
+    host.borrow_mut().open(remembering(80).remember(WEB_REMEMBERED));
+    fixture.settle();
+    assert_eq!(current(&host).quality, 40, "the next opening shows the remembered settings, not the edit Escape dropped");
+}
+
+/// What Remember stored belongs to the dialog that was open: a dialog removed right after it leaves nothing for the
+/// next opening, whose Reset targets its own opening settings and is not offered at them.
+#[trial]
+fn remembered_settings_end_with_the_dialog() {
+    let (host, mut fixture) = open(remembering(80));
+    set_quality(&host, &mut fixture, 40);
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "remember", true.into())
+        .expect("Remember is settable");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(matches!(host.borrow_mut().take::<HostedSaveForWeb>(), Some(DialogResult::Cancel)), "Escape cancels");
+
+    host.borrow_mut().open(remembering(60));
+    fixture.settle();
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    assert!(fixture.tree().is_disabled_key(reset.node), "the untouched opening has nothing to reset");
+    set_quality(&host, &mut fixture, 50);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    assert_eq!(current(&host).quality, 60, "Reset goes back to the opening settings, not the earlier dialog's");
+}
+
+#[trial]
+fn alt_done_closes_a_dialog_without_the_remember_button() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(jpeg(80)));
+    fixture.hold(Modifiers::ALT).idle(2);
+    assert!(fixture.by_label("Remember").is_none(), "no Remember in a host that stores nothing");
+    let done = fixture.by_label("Done").expect("Done keeps its label while Alt is held");
+    fixture.click(&done).settle();
+    let finished = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Alt and Done finishes the dialog");
+    assert!(finished.path.is_none(), "Done writes no file");
+}
+
+#[trial]
+fn remember_behind_a_waiting_save_is_kept() {
+    let mut options = SaveForWebOptions::default();
+    options.format = WebFormat::Png24;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).remember_button());
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        for variant in web.wanted_variants() {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    }
+    fixture.advance(1.0).settle();
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    let save = fixture.by_label("Save…").expect("Save footer action");
+    fixture.click(&pane).click(&save);
+    fixture.hold(Modifiers::ALT).idle(1);
+    let remember = fixture.by_label("Remember").expect("Alt turns Done into Remember");
+    fixture.click(&remember);
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(current(&host).format, WebFormat::Png24, "the selection is still pending");
+    fixture.advance(1.0).settle();
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("open while picking a path");
+    assert!(web.pick_path().is_some(), "the waiting Save… still asks for the file");
+    let remembered = web.take_remembered().expect("Remember is not dropped behind the waiting Save…");
+    assert_eq!(remembered.options.format, WebFormat::Gif, "Remember waits for the selection, as Save… does");
+}
+
+#[trial]
+fn automation_remembers_as_the_button_does() {
+    let (host, mut fixture) = open(remembering(80));
+    set_quality(&host, &mut fixture, 40);
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "remember", true.into())
+        .expect("Remember is settable");
+    fixture.idle(2);
+    let remembered =
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_remembered).expect("the dialog stays open and reports");
+    assert_eq!(remembered.options.quality, 40);
+    set_quality(&host, &mut fixture, 70);
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    assert_eq!(current(&host).quality, 40, "Reset goes back to what automation remembered");
+
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(jpeg(80)));
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "remember", true.into());
+    let refusal = refused.expect_err("a host that stores nothing refuses Remember instead of reporting success");
+    assert!(refusal.contains("unknown field"), "and names the field as unknown, not the value as wrong: {refusal}");
 }
 
 /// The Metadata list's accessible value and the dialog's setting.

@@ -14,7 +14,7 @@ use crate::pattern::{Pattern, ShadingPattern};
 use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
-    FormXObject, ImageXObject, XObject, collapsed_picture, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
+    FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
     report_lost_appearance, report_unreadable_do, outside_view, inline_outside_view,
 };
 use hayro_syntax::content::TypedIter;
@@ -1198,13 +1198,8 @@ fn interpret_window<'a>(
                         let culled = context.settings.ink_sink.is_none()
                             && device.culls_outside_view()
                             && inline_outside_view(context);
-                        if let (true, false, false, Some(warning)) = (
-                            context.ocg_state.is_visible(),
-                            collapsed_picture(lost, context),
-                            culled,
-                            lost.warning(),
-                        ) {
-                            (context.settings.warning_sink)(warning);
+                        if !culled {
+                            report_lost(lost, i.0.dict(), context);
                         }
                     }
                 }
