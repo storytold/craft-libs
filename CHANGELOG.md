@@ -355,6 +355,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   half a dash and half a gap joins the piece before it.
 - `divide_dashes` divides a path when `room` is exactly the number of pieces. Before, it refused a path that ends with a
   dash when `room` was too small for the gap after that dash.
+- `divide_dashes` counts a stretch of segments that are not divided toward `room` and returns `None` when there is no room
+  for it. Before, it could return more than `room` pieces. Dashes and gaps of a billionth of a point or less, which are
+  never cut, do not count.
 
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 

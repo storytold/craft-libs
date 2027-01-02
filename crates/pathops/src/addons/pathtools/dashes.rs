@@ -47,7 +47,7 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
     let n = sp.segment_count();
     let picked = |k: usize| segments.is_none_or(|s| s.contains(&k));
     if !(0..n).any(picked) {
-        return Some(vec![(sp.clone(), Piece::Rest)]);
+        return (room > 0).then(|| vec![(sp.clone(), Piece::Rest)]);
     }
     // An anchor between two segments where the outline turns: a corner a fitted run ends at.
     let corner = |i: usize| sp.anchors.get(i).is_some_and(|a| Anchor::with_handles(a.p, a.h_in, a.h_out).kind != AnchorKind::Smooth);
@@ -72,7 +72,7 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
     for (p, segs) in runs {
         if !p {
             let curves: Vec<CubicBez> = segs.iter().map(|&k| sp.segment(k)).collect();
-            out.extend(from_cubics(&curves).map(|s| (s, Piece::Rest)));
+            add_piece(&mut out, &curves, Piece::Rest, room)?;
             continue;
         }
         let mut measured: Vec<_> = segs
@@ -87,7 +87,10 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
         if !(len.is_finite() && len > TINY) {
             continue;
         }
-        let cuts = spans(len, spec, whole_loop, room.checked_sub(out.len())?)?;
+        // An anchor can split a very short piece into parts that are too short to cut, so each anchor inside the run allows
+        // one more here. `add_piece` checks the number of the pieces that are cut.
+        let most = room.checked_sub(out.len())?.saturating_add(segs.len() - 1);
+        let cuts = spans(len, spec, whole_loop, most)?;
         let mut cursor = 0;
         let mut from = 0.0;
         for (_, length, start) in &mut measured {
@@ -123,13 +126,26 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
                 j += 1;
             }
             cursor = j;
-            out.extend(from_cubics(&piece).map(|s| (s, kind)));
+            add_piece(&mut out, &piece, kind, room)?;
         }
     }
     Some(out)
 }
 
-/// The pieces (start, end along the run, kind) of a run `len` long; `None` past `room` pieces.
+/// Adds the piece that `curves` make to `out`, and nothing when there are no curves; `None` when `out` holds `room` pieces
+/// already.
+fn add_piece(out: &mut Vec<(SubPath, Piece)>, curves: &[CubicBez], kind: Piece, room: usize) -> Option<()> {
+    if let Some(sp) = from_cubics(curves) {
+        if out.len() >= room {
+            return None;
+        }
+        out.push((sp, kind));
+    }
+    Some(())
+}
+
+/// The pieces (start, end along the run, kind) of a run `len` long; `None` past `room` pieces. A piece no longer than `TINY`
+/// is never cut and does not count toward `room`.
 fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room: usize) -> Option<Vec<(f64, f64, Piece)>> {
     if fit {
         return fitted_spans(len, dash, gap, whole_loop, room);
@@ -140,22 +156,27 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0).max(TINY);
     // Count whole periods using an upper bound on how far their steps can advance with rounding.
     // If this bound overflows, the loop checks the piece limit.
-    let pieces_per_period = if gap > 0.0 { 2 } else { 1 };
-    let period = dash + gap + pieces_per_period as f64 * (end * f64::EPSILON);
+    let steps_per_period = if gap > 0.0 { 2.0 } else { 1.0 };
+    let pieces_per_period = if gap > TINY { 2 } else { 1 };
+    let period = dash + gap + steps_per_period * (end * f64::EPSILON);
     if (end / period).floor() > (room / pieces_per_period) as f64 {
         return None;
     }
     let mut out = vec![];
-    let (mut at, mut on) = (0.0, true);
-    #[expect(clippy::while_float, reason = "a zero gap is skipped and every other iteration checks the piece limit")]
+    let (mut at, mut on, mut counted) = (0.0, true, 0);
+    #[expect(clippy::while_float, reason = "every dash checks the piece limit, and at most one gap follows each dash")]
     while at < end {
         let step = if on { dash } else { gap };
         if step > 0.0 {
-            if out.len() == room {
-                return None;
-            }
             let to = (at + step).min(len);
-            out.push((at, if to >= end { len } else { to }, if on { Piece::Dash } else { Piece::Gap }));
+            let to = if to >= end { len } else { to };
+            if on || to - at > TINY {
+                if counted == room {
+                    return None;
+                }
+                counted += 1;
+            }
+            out.push((at, to, if on { Piece::Dash } else { Piece::Gap }));
             at = to;
         }
         on = !on;
@@ -165,7 +186,7 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
 
 /// The pieces of a run that holds a whole number of dashes, as [`spans`] gives them: the lengths are stretched or squeezed
 /// alike, an open run ends with a dash and a loop with a gap. The count of the pieces is exact, and the last one ends at
-/// `len`.
+/// `len`. There are none when the dashes and the gaps are all too short to cut.
 fn fitted_spans(len: f64, dash: f64, gap: f64, whole_loop: bool, room: usize) -> Option<Vec<(f64, f64, Piece)>> {
     let period = dash + gap;
     if !period.is_finite() {
@@ -180,9 +201,6 @@ fn fitted_spans(len: f64, dash: f64, gap: f64, whole_loop: bool, room: usize) ->
     // An open run has one fewer gap than dashes, and a loop has one gap per dash.
     let gaps = if gap > 0.0 { dashes - usize::from(!whole_loop) } else { 0 };
     let pieces = dashes.checked_add(gaps)?;
-    if pieces > room {
-        return None;
-    }
     let pattern_len = if whole_loop { count * period } else { count * dash + (count - 1.0) * gap };
     let scale = len / pattern_len;
     if !(pattern_len.is_finite() && scale.is_finite() && scale > 0.0) {
@@ -193,7 +211,15 @@ fn fitted_spans(len: f64, dash: f64, gap: f64, whole_loop: bool, room: usize) ->
     if !(dash.is_finite() && gap.is_finite()) {
         return None;
     }
+    // Squeezing can make a dash or a gap too short to cut.
+    let counted = if dash > TINY { dashes } else { 0 } + if gap > TINY { gaps } else { 0 };
+    if counted > room {
+        return None;
+    }
     let mut out = vec![];
+    if counted == 0 {
+        return Some(out);
+    }
     out.try_reserve_exact(pieces).ok()?;
     let mut at = 0.0;
     // Measure each boundary from the start of the run and place the last boundary at its end.
@@ -288,6 +314,48 @@ mod tests {
         let spec = DashSpec { dash: 1e308, gap: 1e308, fit: false };
         assert_eq!(spans(100.0, spec, false, 1).unwrap(), [(0.0, 100.0, Piece::Dash)]);
         assert!(spans(1.5e308, spec, false, 1).is_none());
+    }
+
+    /// A stretch of segments that are not divided is a piece that counts toward `room`, before and after the dashes and when
+    /// nothing is divided.
+    #[test]
+    fn a_stretch_that_is_not_divided_counts_toward_room() {
+        let sp = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 20.0)], false);
+        let (dash, gap, rest) = ((10_000, Piece::Dash), (5_000, Piece::Gap), |l: i64| (l, Piece::Rest));
+        for (segment, spec, expected) in [
+            (Some(0), DashSpec { gap: 5.0, ..EXACT }, vec![dash, rest(20_000)]),
+            (Some(0), EXACT, vec![dash, rest(20_000)]),
+            (Some(0), DashSpec { gap: 5.0, fit: true, ..EXACT }, vec![dash, rest(20_000)]),
+            (Some(1), DashSpec { gap: 5.0, ..EXACT }, vec![rest(10_000), dash, gap, (5_000, Piece::Dash)]),
+            (None, EXACT, vec![rest(30_000)]),
+        ] {
+            let picked: BTreeSet<usize> = segment.into_iter().collect();
+            let pieces = divide_dashes(&sp, Some(&picked), spec, expected.len()).unwrap();
+            assert_eq!(lengths(&pieces), expected, "segment {segment:?}, {spec:?}");
+            assert!(divide_dashes(&sp, Some(&picked), spec, expected.len() - 1).is_none(), "segment {segment:?}, {spec:?}");
+        }
+    }
+
+    /// Dashes and gaps of a billionth of a point or less are not cut, so they do not count toward `room`. The same holds
+    /// for a gap that an anchor splits into two parts of that length.
+    #[test]
+    fn a_length_too_short_to_cut_does_not_count_toward_room() {
+        let dash = (10_000, Piece::Dash);
+        for (ends, spec, expected) in [
+            // Fitting squeezes the two dashes to less than a billionth of a point, and the gap between them is cut.
+            (vec![0.6], DashSpec { dash: 1.1e-9, gap: 1.0, fit: true }, vec![(600, Piece::Gap)]),
+            (vec![30.0], DashSpec { gap: 5e-10, fit: true, ..EXACT }, vec![dash; 3]),
+            (vec![30.0], DashSpec { gap: 5e-10, ..EXACT }, vec![dash; 3]),
+            (vec![10.0 + 7.5e-10, 20.0], DashSpec { gap: 1.5e-9, ..EXACT }, vec![dash; 2]),
+        ] {
+            let points: Vec<Point> = std::iter::once(0.0).chain(ends).map(|x| Point::new(x, 0.0)).collect();
+            let sp = SubPath::polyline(&points, false);
+            let pieces = divide_dashes(&sp, None, spec, expected.len()).unwrap();
+            assert_eq!(lengths(&pieces), expected, "{spec:?}");
+            assert!(divide_dashes(&sp, None, spec, expected.len() - 1).is_none(), "{spec:?}");
+        }
+        // Nothing of this run is long enough to cut.
+        assert_eq!(spans(1.7e-9, DashSpec { dash: 1.1e-9, gap: 0.0, fit: true }, false, 0).unwrap(), []);
     }
 
     #[test]
