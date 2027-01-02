@@ -1,6 +1,6 @@
 //! Absurd but finite or non-finite numeric parameters: no panic, hang or runaway allocation.
 
-use craft_geom::{PathData, Point, SubPath};
+use craft_geom::{PathData, Point, SubPath, signed_area};
 use craft_pathops::*;
 
 const HOSTILE: [f64; 9] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, 1e-300, 1e300, -1e300, f64::MAX];
@@ -48,6 +48,38 @@ fn stroke_and_offset_survive_hostile_numbers() {
     }
 }
 
+#[test]
+fn stroke_regions_survive_malformed_outlines() {
+    use kurbo::PathEl::{ClosePath, CurveTo, LineTo, QuadTo};
+    use kurbo::{BezPath, Rect, Shape as _};
+
+    let square = square().to_bezpath();
+    let elsewhere = Rect::new(20.0, 0.0, 30.0, 10.0).to_path(0.0);
+    let leading_close = [&[ClosePath], square.elements()].concat();
+    let trailing_line = [square.elements(), &[LineTo((12.0, 0.0).into())]].concat();
+    // Each outline with the least area that its region has.
+    let cases: &[(&[kurbo::PathEl], f64)] = &[
+        (&[ClosePath], 0.0),
+        (&leading_close, 100.0),
+        (&[LineTo((1.0, 0.0).into())], 0.0),
+        (&[QuadTo((0.0, 1.0).into(), (1.0, 0.0).into())], 0.0),
+        (&[CurveTo((0.0, 1.0).into(), (1.0, 1.0).into(), (1.0, 0.0).into())], 0.0),
+        (&trailing_line, 100.0),
+    ];
+
+    for &(elements, least) in cases {
+        let mut outline = BezPath::new();
+        outline.extend(elements.iter().copied());
+        let outlines = [outline, elsewhere.clone()];
+        for (inputs, least) in [(&outlines[..1], least), (&outlines[..], least + signed_area(&elsewhere))] {
+            let region = stroke_region(inputs);
+            assert_eq!(region, try_stroke_region(inputs).unwrap(), "{elements:?}");
+            let area = signed_area(&region.to_bezpath()).abs();
+            assert!(area >= least - 1e-6, "{elements:?}: {area}");
+        }
+    }
+}
+
 /// A segment this long put kurbo's arc-length solver past the precision of a float: with an absolute
 /// accuracy it never returned. Each operation that finds a point by its distance along a curve.
 #[test]
@@ -85,13 +117,15 @@ fn split_into_grid_refuses_absurd_counts() {
     assert_eq!(split_into_grid(r, 500, 500, (0.0, 0.0)).len(), MAX_GRID_CELLS);
 }
 
-/// Handles far enough out made kurbo size a buffer past what any machine has.
+/// Handles far enough out made kurbo size a buffer past what any machine has. A point found for such
+/// a shape is a place in it.
 #[test]
 fn interior_point_of_a_far_out_shape_does_not_panic() {
     use craft_geom::{Affine, Rect, shapes};
     let mut path = shapes::ellipse(Rect::new(0.0, 0.0, 10.0, 10.0));
     path.transform(Affine::scale(1e154));
-    let _ = interior_point(&path);
+    let bounds = path.bounds().unwrap();
+    assert!(interior_point(&path).is_none_or(|p| bounds.contains(p)));
 }
 
 /// A cubic whose control points lie near the largest float has finite bounds, but points on it

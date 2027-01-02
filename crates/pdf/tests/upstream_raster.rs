@@ -22,6 +22,61 @@ fn render(bytes: &[u8]) -> Pixels {
     Pixels { width: raster.width, height: raster.height, rgba: raster.bytes().to_vec() }
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_shape_glyph_fills_and_strokes_at_one_opacity() {
+    let content = "/Half gs 0 g BT /T 40 Tf 20 20 Td (a) Tj ET";
+    let glyph = "1000 0 0 0 1000 1000 d1 200 w 250 250 500 500 re B";
+    let pdf = |content: &str, glyph: &str| {
+        format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R\n\
+         /Resources << /Font << /T 5 0 R >> /ExtGState << /Half << /ca 0.5 /CA 0.5 >>\n\
+         /Multiply << /BM /Multiply >> /Coverage << /AIS true /ca 0.5 /CA 0.5 >>\n\
+         /HalfMask << /SMask << /S /Alpha /G 8 0 R >> >> >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000]\n\
+         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >>\n\
+         /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000]\n\
+         /Resources << /ExtGState << /Hidden << /SMask << /S /Alpha /G 7 0 R >> >> /Unmasked << /SMask /None >> >> >> >> endobj\n\
+         6 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n\
+         7 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 80 80]\n\
+         /Group << /S /Transparency /CS /DeviceGray /I true >> /Length 3 >> stream\nq Q\nendstream endobj\n\
+         8 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 80 80]\n\
+         /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << /ExtGState << /H << /ca 0.5 >> >> >>\n\
+         /Length 20 >> stream\n/H gs 0 0 80 80 re f\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+            content.len(),
+            glyph.len()
+        )
+    };
+    let page = render(pdf(content, glyph).as_bytes());
+    assert_eq!((page.width, page.height), (80, 80));
+    for (x, part) in [(28, "stroke"), (32, "overlap"), (40, "fill")] {
+        let i = ((40 * page.width + x) * 4) as usize;
+        assert_rgb(page.rgba[i..i + 4].try_into().unwrap(), [128; 3], part);
+    }
+    let center = ((40 * page.width + 40) * 4) as usize;
+    let next = render(pdf(content, &format!("{glyph} 400 400 200 200 re f")).as_bytes());
+    assert_rgb(next.rgba[center..center + 4].try_into().unwrap(), [64; 3], "a later fill accumulates normally");
+
+    let multiply = "0 0 1 rg 0 0 80 80 re f /Half gs /Multiply gs 1 0 0 rg BT /T 40 Tf 20 20 Td (a) Tj ET";
+    let multiplied = render(pdf(multiply, glyph).as_bytes());
+    assert_rgb(multiplied.rgba[center..center + 4].try_into().unwrap(), [0, 0, 128], "the glyph keeps Multiply over its backdrop");
+
+    let coverage = render(pdf("/Coverage gs 0 g BT /T 40 Tf 20 20 Td (a) Tj ET", glyph).as_bytes());
+    let overlap = ((40 * coverage.width + 32) * 4) as usize;
+    assert_rgb(coverage.rgba[overlap..overlap + 4].try_into().unwrap(), [64; 3], "alpha-as-shape retains partial coverage");
+
+    let local_mask = render(pdf(content, &glyph.replace("d1", "d1 /Hidden gs")).as_bytes());
+    assert_rgb(local_mask.rgba[center..center + 4].try_into().unwrap(), [128; 3], "a shape glyph ignores its local soft mask");
+
+    let masked = "/Half gs /HalfMask gs 0 g BT /T 40 Tf 20 20 Td (a) Tj ET";
+    let inherited_mask = render(pdf(masked, &glyph.replace("d1", "d1 /Unmasked gs")).as_bytes());
+    assert_rgb(inherited_mask.rgba[center..center + 4].try_into().unwrap(), [191; 3], "a shape glyph applies its inherited soft mask once");
+}
+
 /// An axial shading fills a pattern cell even when the page is rendered smaller than the cell
 /// or the caller requests just a tile. The upper and lower corners show opposite gradient ends.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -175,6 +230,39 @@ fn one_page(page: &str, content: &[u8], objects: &[u8]) -> Vec<u8> {
     pdf.extend_from_slice(objects);
     pdf.extend_from_slice(b"\ntrailer << /Root 1 0 R >>\n%%EOF\n");
     pdf
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn packed_gray_image_draws_like_the_same_eight_bit_image() {
+    let page = |bits: u8, decode: &str, data: &[u8]| {
+        let mut image = format!(
+            "5 0 obj << /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent {bits} {decode} /Length {} >> stream\n",
+            data.len()
+        )
+        .into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream endobj");
+        one_page("/MediaBox [0 0 4 2] /Resources << /XObject << /Im0 5 0 R >> >>", b"q 4 0 0 2 0 0 cm /Im0 Do Q", &image)
+    };
+    let packed = [0xAF, 0x51];
+    let levels = [255, 0, 255, 0, 0, 255, 0, 255];
+    for decode in ["", "/Decode [1 0]"] {
+        let packed_pdf = page(1, decode, &packed);
+        let one_bit = render(&packed_pdf);
+        let eight_bit = render(&page(8, decode, &levels));
+        assert_eq!((one_bit.width, one_bit.height), (4, 2));
+        assert_eq!(one_bit.rgba, eight_bit.rgba, "{decode}");
+
+        let pdf = open_slice(&packed_pdf, None).unwrap();
+        let opts = Options { scale: [0.5; 2], background: [255; 4], ..Default::default() };
+        let small = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &opts).unwrap();
+        assert_eq!((small.width, small.height), (2, 1));
+        for px in small.bytes().as_chunks::<4>().0 {
+            assert!(px[0] > 0 && px[0] < 255 && px[0] == px[1] && px[1] == px[2] && px[3] == 255, "{px:?}");
+        }
+        println!("Minified packed gray pixels {decode}: {:?}", small.bytes());
+    }
 }
 
 fn type4_mesh_page(data: &[u8]) -> Pixels {

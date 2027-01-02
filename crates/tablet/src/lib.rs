@@ -46,6 +46,9 @@
 
 use std::sync::Arc;
 
+// On Windows `log` is a dependency whatever the features (Cargo.toml), and only these two log through it.
+#[cfg(all(windows, not(any(feature = "egui", feature = "wintab"))))]
+use log as _;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub mod appkit;

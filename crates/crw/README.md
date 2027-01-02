@@ -113,7 +113,9 @@ About 60 ms for a 6.5 MP EOS file and 70 ms for the 7.4 MP G6 in release mode on
 - `tests/samples.rs` pins the eleven CC0 sample files of [`tests/samples.json`](tests/samples.json)
   (raw.pixls.us): each decodes to exactly the samples the derivation verified against the
   reference, recorded as the SHA-256 of the sample buffer, with its levels, white balance and
-  metadata. The files (5–11 MB each) are not in the repository:
+  metadata. The files (5–11 MB each) are not in the repository. The script downloads each one from
+  raw.pixls.us or, when that fails, from its Internet Archive capture. It asks a site that failed
+  last for the files that follow:
 
   ```sh
   python scripts/fetch-crw-samples.py ~/crw-samples        # downloads and verifies by SHA-256

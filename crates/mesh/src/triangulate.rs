@@ -44,8 +44,7 @@ pub(crate) fn face<'a>(face: &'a [Corner], positions: &[[f64; 3]], budget: &mut 
     if face.len() <= 3 {
         return fan;
     }
-    let Some(pts) = project(face, positions) else { return fan };
-    let area: f64 = (0..pts.len()).map(|i| cross(pts[i], pts[(i + 1) % pts.len()])).sum();
+    let Some((pts, area)) = project(face, positions) else { return fan };
     if !area.is_finite() || area == 0.0 {
         return fan;
     }
@@ -56,31 +55,33 @@ pub(crate) fn face<'a>(face: &'a [Corner], positions: &[[f64; 3]], budget: &mut 
     FaceTriangles::Ears(ring.clip(face, budget).into_iter())
 }
 
-/// The face's corners in 2D, on the plane of the two axes its Newell normal leans on least;
-/// `None` when a corner has no position or the face has no finite normal.
-fn project(face: &[Corner], positions: &[[f64; 3]]) -> Option<Vec<[f64; 2]>> {
+/// Projects the face by dropping the dominant axis of its Newell normal. Returns the 2D corners
+/// and twice their signed area, or `None` if a position is missing or the normal is nonfinite.
+fn project(face: &[Corner], positions: &[[f64; 3]]) -> Option<(Vec<[f64; 2]>, f64)> {
     let p: Vec<[f64; 3]> = face.iter().map(|c| positions.get(c.position as usize).copied()).collect::<Option<_>>()?;
+    let o = *p.first()?;
     let mut n = [0.0f64; 3];
     for (i, a) in p.iter().enumerate() {
         let b = p[(i + 1) % p.len()];
-        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        // Center the sums at the first corner to preserve small faces far from the origin.
+        let sum = [0, 1, 2].map(|k| (a[k] - o[k]) + (b[k] - o[k]));
+        n[0] += (a[1] - b[1]) * sum[2];
+        n[1] += (a[2] - b[2]) * sum[0];
+        n[2] += (a[0] - b[0]) * sum[1];
     }
-    let n = n.map(f64::abs);
-    if !n.iter().all(|x| x.is_finite()) {
+    let abs = n.map(f64::abs);
+    if !abs.iter().all(|x| x.is_finite()) {
         return None;
     }
-    // Drop the dominant axis, keeping the other two in cyclic order so the winding seen from the
-    // normal's side is kept; the sign of the projected area decides orientation anyway.
-    let (u, v) = if n[0] >= n[1] && n[0] >= n[2] {
-        (1, 2)
-    } else if n[1] >= n[2] {
-        (2, 0)
+    // With the remaining axes in cyclic order, the dropped component gives twice the signed area.
+    let (axis, u, v) = if abs[0] >= abs[1] && abs[0] >= abs[2] {
+        (0, 1, 2)
+    } else if abs[1] >= abs[2] {
+        (1, 2, 0)
     } else {
-        (0, 1)
+        (2, 0, 1)
     };
-    Some(p.iter().map(|q| [q[u], q[v]]).collect())
+    Some((p.iter().map(|q| [q[u], q[v]]).collect(), n[axis]))
 }
 
 /// The z component of `a × b`.

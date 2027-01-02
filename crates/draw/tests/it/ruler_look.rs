@@ -289,7 +289,7 @@ fn interactive(line: RulerLine) -> ToolFixture<PaintOnly> {
 /// The theme's accent hover and pressed: the colours a hovered or dragged point paints its mark in.
 fn accent() -> (Color32, Color32) {
     let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
-    (craft_ui::style::rgba_color(tokens.color.accent.hover), craft_ui::style::rgba_color(tokens.color.accent.pressed))
+    (craft_ui::style::rgba_color(tokens.color.accent.indicator_hover), craft_ui::style::rgba_color(tokens.color.accent.indicator_pressed))
 }
 
 /// The vertex dot reads the Start point's own state, like the arm end's cross: it keeps the line's colour while

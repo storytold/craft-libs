@@ -17,16 +17,7 @@ fn err(section: &str, path: &str, kind: ErrorKind) -> FormatError {
 
 /// Reads and checks an app's size overrides. Every error is reported, not only the first.
 pub(super) fn parse(bytes: &[u8]) -> Result<AppSizes, FormatErrors> {
-    let stop = |kind| Err(FormatErrors(vec![FormatError { path: Vec::new(), kind }]));
-    if bytes.len() > MAX_THEME_BYTES {
-        return stop(ErrorKind::TooLarge { len: bytes.len() });
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return stop(ErrorKind::Json(e.to_string())),
-    };
-    let Value::Object(top) = value else { return stop(ErrorKind::NotObject) };
+    let top = super::read_json(bytes, MAX_THEME_BYTES)?;
 
     let mut errors = Vec::new();
     for key in top.keys().filter(|k| !SECTIONS.contains(&k.as_str())) {

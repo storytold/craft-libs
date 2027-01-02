@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::panel::LayersPanel;
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
-use craft_layers::ui::tree::{LayerProperties, LayerTree as _, LockKind};
-use craft_ui::contract::Role;
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerSelection, LayerTree as _, LockKind};
 use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{Role, Tracked};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
@@ -92,6 +93,247 @@ fn a_field_keeps_its_side_label_while_its_tooltip_shows() {
     let shown: Vec<Rect> = fixture.texts().iter().filter(|run| run.text.starts_with("Opacity")).map(|run| run.rect).collect();
     assert!(shown.len() >= 2, "the tooltip shows beside the label: {texts:?}");
     assert!(shown.contains(&label), "the label stays where it was while the tooltip shows: {label:?} in {texts:?}");
+}
+
+/// The host needs both the clamped edit and its validation report to show its own alert.
+#[trial]
+fn opacity_and_fill_report_typed_values_past_their_range() {
+    use craft_layers::ui::rows::LayerPropertyEdit;
+    use egui::{Key, Modifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for caption in ["Opacity", "Fill"] {
+        for (typed, kept) in [("150", 100.0), ("-5", 0.0)] {
+            let modes = FakeLayers::sample().blend_modes(false, "normal");
+            let mut properties = LayerProperties::new("normal");
+            properties.opacity = 50.0;
+            properties.fill = 50.0;
+            properties.editable = true;
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&events);
+            let mut fixture = Fixture::new(move |ui| {
+                ui.set_width(320.0);
+                seen.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+            });
+            fixture.settle();
+            let field = fixture.by_label(caption).expect("the percent field");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            let seen = events.borrow();
+            let alerts: Vec<_> = seen
+                .iter()
+                .filter_map(|event| match event {
+                    LayerPropertyEdit::OutOfRange(alert) => Some(alert),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(alerts.len(), 1, "{caption} reports the invalid commit once: {seen:?}");
+            assert_eq!(alerts[0].typed, typed.parse::<f64>().unwrap());
+            assert_eq!(alerts[0].kept, kept);
+            assert!(
+                seen.iter().any(|event| match event {
+                    LayerPropertyEdit::Opacity(edit) if caption == "Opacity" => edit.value() == Some(&kept),
+                    LayerPropertyEdit::Fill(edit) if caption == "Fill" => edit.value() == Some(&kept),
+                    _ => false,
+                }),
+                "the clamped value still reaches the host: {seen:?}"
+            );
+        }
+    }
+}
+
+/// Whole-percent hosts can reject typing before it reaches History while keeping scrubs live.
+#[trial]
+fn whole_percentages_refuse_fractional_typing_and_keep_scrub_updates() {
+    use craft_behavior::EditEvent;
+    use craft_layers::ui::rows::LayerPropertyEdit;
+    use craft_ui::runtime::env::Env;
+    use egui::{Key, Modifiers, vec2};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for caption in ["Opacity", "Fill"] {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut initial = LayerProperties::new("normal");
+        initial.opacity = 50.0;
+        initial.fill = 50.0;
+        initial.whole_percentages = true;
+        let properties = Rc::new(RefCell::new(initial));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let decimal = Rc::new(RefCell::new(String::new()));
+        let (held, seen, typed) = (Rc::clone(&properties), Rc::clone(&events), Rc::clone(&decimal));
+        let mut fixture = Fixture::new(move |ui| {
+            *typed.borrow_mut() = Env::of(ui).format().number_ungrouped(33.6, 1);
+            let mut properties = held.borrow_mut();
+            let out = BlendRows::new(Some(&properties), &modes).show(ui);
+            for event in &out.events {
+                match event {
+                    LayerPropertyEdit::Opacity(edit) => {
+                        if let Some(value) = edit.landed() {
+                            properties.opacity = *value;
+                        }
+                    }
+                    LayerPropertyEdit::Fill(edit) => {
+                        if let Some(value) = edit.landed() {
+                            properties.fill = *value;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            seen.borrow_mut().extend(out.events);
+        });
+        fixture.settle();
+        let amount = || if caption == "Opacity" { properties.borrow().opacity } else { properties.borrow().fill };
+        let field = fixture.by_label(caption).expect("the percent field");
+        let fractional = decimal.borrow().clone();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&fractional).settle();
+        assert_eq!(amount(), 50.0, "fractional typing has no provisional document value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(amount(), 50.0, "the refused fraction keeps the old value");
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, LayerPropertyEdit::Opacity(edit) | LayerPropertyEdit::Fill(edit) if edit.value().is_some())),
+            "a refused fraction sends no value to History"
+        );
+        assert!(
+            events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(alert) if alert.typed == 33.6 && alert.kept == 50.0))
+        );
+
+        events.borrow_mut().clear();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("25").settle();
+        assert_eq!(amount(), 50.0, "whole typing also waits for its commit");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(amount(), 25.0);
+        assert!(!events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(_))));
+
+        events.borrow_mut().clear();
+        let label = fixture.texts().iter().find(|text| text.text == caption).expect("the scrub caption").rect.center();
+        fixture.drag_hold_at(label, vec2(20.0, 0.0));
+        assert!(amount() > 25.0, "{caption}: the scrub changes the provisional value before release: {:?}", events.borrow());
+        assert!(
+            events.borrow().iter().any(|event| matches!(
+                event,
+                LayerPropertyEdit::Opacity(EditEvent::Update { .. }) | LayerPropertyEdit::Fill(EditEvent::Update { .. })
+            ))
+        );
+        fixture.release_at(label + vec2(20.0, 0.0)).settle();
+
+        properties.borrow_mut().whole_percentages = false;
+        events.borrow_mut().clear();
+        fixture.settle();
+        let before_typing = amount();
+        let field = fixture.by_label(caption).expect("the percent field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&fractional).settle();
+        assert_eq!(amount(), before_typing, "the default mode waits for commit");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(amount(), 34.0, "the default mode rounds fractional input on commit");
+        assert!(!events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(_))));
+    }
+}
+
+/// Leaving a draft through the slider chevron must start its gesture at a value the host accepted.
+#[trial]
+fn a_popup_scrub_after_a_draft_keeps_the_accepted_start_through_commit_or_cancel() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_layers::ui::rows::LayerPropertyEdit;
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::Env;
+    use egui::{Key, Modifiers, vec2};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for caption in ["Opacity", "Fill"] {
+        for fraction in [true, false] {
+            for cancel in [false, true] {
+                let modes = FakeLayers::sample().blend_modes(false, "normal");
+                let mut initial = LayerProperties::new("normal");
+                initial.opacity = 50.0;
+                initial.fill = 50.0;
+                initial.whole_percentages = true;
+                let properties = Rc::new(RefCell::new(initial));
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let draft = Rc::new(RefCell::new(String::new()));
+                let (held, seen, typed) = (Rc::clone(&properties), Rc::clone(&events), Rc::clone(&draft));
+                let mut fixture = Fixture::new(move |ui| {
+                    *typed.borrow_mut() = Env::of(ui).format().number_ungrouped(if fraction { 33.6 } else { 25.0 }, 1);
+                    let mut props = held.borrow_mut();
+                    let out = BlendRows::new(Some(&props), &modes).show(ui);
+                    for event in out.events {
+                        match event {
+                            LayerPropertyEdit::Opacity(edit) if caption == "Opacity" => {
+                                edit.apply(&mut props.opacity);
+                                seen.borrow_mut().push(edit);
+                            }
+                            LayerPropertyEdit::Fill(edit) if caption == "Fill" => {
+                                edit.apply(&mut props.fill);
+                                seen.borrow_mut().push(edit);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+                fixture.settle();
+                let field = fixture.by_label(caption).expect("the percent field");
+                let typed = draft.borrow().clone();
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed).settle();
+                assert!(events.borrow().is_empty(), "the draft has no provisional application edit");
+                let chevron = fixture
+                    .by_role(Role::BUTTON)
+                    .into_iter()
+                    .find(|target| fixture.tree().name_of(target.node) == Some("Slider") && field.rect.y_range().contains(target.center().y))
+                    .expect("this field's popup slider chevron")
+                    .center();
+                let delta = vec2(20.0, 0.0);
+                fixture.drag_hold_at(chevron, delta);
+                let accepted = if fraction { 50.0 } else { 25.0 };
+                assert!(
+                    events.borrow().iter().any(|edit| matches!(edit,
+                        EditEvent::Begin { before: Mixed::Same(before), .. } if *before == accepted
+                    )),
+                    "the popup scrub begins at the accepted application value: {:?}",
+                    events.borrow()
+                );
+                assert!(
+                    events.borrow().iter().any(|edit| matches!(edit, EditEvent::Update { value, .. } if *value > accepted)),
+                    "the scrub remains live: {:?}",
+                    events.borrow()
+                );
+                if cancel {
+                    fixture.key(Key::Escape, Modifiers::NONE).settle();
+                }
+                fixture.release_at(chevron + delta).settle();
+                let edits = events.borrow();
+                if cancel {
+                    assert!(
+                        edits.iter().any(|edit| matches!(edit,
+                            EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } if *before == accepted
+                        )),
+                        "cancel retains the accepted start: {edits:?}"
+                    );
+                    let props = properties.borrow();
+                    assert_eq!(if caption == "Opacity" { props.opacity } else { props.fill }, accepted);
+                } else {
+                    assert!(
+                        edits.iter().any(|edit| matches!(edit,
+                            EditEvent::Commit { before: Mixed::Same(before), after, .. } if *before == accepted && *after > accepted
+                        )),
+                        "commit retains the accepted start: {edits:?}"
+                    );
+                }
+                if fraction {
+                    assert!(
+                        !edits.iter().any(|edit| matches!(edit, EditEvent::Set { .. })
+                            || matches!(edit, EditEvent::Commit { before: Mixed::Same(before), .. } if *before == 34.0)),
+                        "a rejected fraction creates no typed history or rounded gesture start: {edits:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[trial]
@@ -328,6 +570,30 @@ fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
     }
 }
 
+/// photocraft#32061: a type layer takes no pixel locks, so those buttons are greyed and a click asks for nothing; the
+/// other locks stay live.
+#[trial]
+fn only_the_locks_that_do_not_apply_to_the_layer_are_greyed() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.locks_not_applicable.transparency = true;
+    properties.locks_not_applicable.pixels = true;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        edits.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+    for (name, live) in [("Lock transparent pixels", false), ("Lock image pixels", false), ("Lock position", true), ("Lock all", true)] {
+        let button = fixture.by_label(name).expect("the lock button");
+        assert_eq!(fixture.tree().is_disabled_key(button.node), !live, "{name}");
+        seen.borrow_mut().clear();
+        fixture.click(&button).settle();
+        assert_eq!(!seen.borrow().is_empty(), live, "a click on {name}: {:?}", seen.borrow());
+    }
+}
+
 /// photocraft#19862: a letter typed into Opacity or Fill never reaches the text, as in the reference application; the
 /// digits around it still type, and typed arithmetic still reads.
 #[trial]
@@ -350,5 +616,57 @@ fn a_typed_letter_never_reaches_opacity_or_fill() {
         let at = run(&fixture, value).expect("the value shows").center();
         fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("100/4").key(Key::Enter, Modifiers::NONE).settle();
         assert!(set(&seen, 25.0), "typed arithmetic in {value} still reads: {:?}", seen.borrow());
+    }
+}
+
+#[trial]
+fn a_layer_with_lock_all_names_the_lock_and_its_greyed_percentages_take_no_focus() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.fill = 65.0;
+    properties.editable = false;
+    properties.locks.all = true;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+    });
+    fixture.settle();
+    for value in ["80", "65"] {
+        let at = run(&fixture, value).expect("the numeric value is visible").center();
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(run(&fixture, "Lock all is on").is_some(), "the tooltip of {value} names the lock");
+        assert!(run(&fixture, "The Background").is_none(), "the layer is not the Background");
+        fixture.click_at(at).settle();
+        assert!(fixture.focused().is_none(), "a click on the greyed {value} takes no focus");
+    }
+}
+
+#[trial]
+fn a_background_with_lock_all_keeps_its_own_reason_beside_other_selected_layers() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Plain", LayerKind::Pixel), false);
+    let mut background = LayerInfo::new("Background", LayerKind::Pixel);
+    background.background = true;
+    background.locks.all = true;
+    tree.add(None, background, false);
+    let ids = tree.children(None);
+    let (plain, background) = (ids[0], ids[1]);
+    for layers in [vec![background], vec![plain, background]] {
+        let mut tree = tree.clone();
+        tree.selection = LayerSelection::new(layers.clone(), Some(background), LayerPart::Pixels);
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).show(ui);
+        });
+        fixture.room(vec2(420.0, 560.0)).settle();
+        let at = fixture.by_label("Opacity").expect("the Opacity field").rect.center();
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(run(&fixture, "The Background").is_some(), "{} selected: the tooltip names the Background", layers.len());
+        assert!(run(&fixture, "Lock all is on").is_none(), "{} selected: Lock all is not the reason", layers.len());
     }
 }

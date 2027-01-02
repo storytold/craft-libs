@@ -89,6 +89,9 @@ fn headings_and_list_items_take_accesskit_zero_based_levels() {
     let levels = |role| fixture.by_role(role).iter().map(|target| fixture.tree().level_of(target.node)).collect::<Vec<_>>();
     assert_eq!(levels(Role::HEADING), [Some(0), Some(1)], "Heading 1 and Heading 2");
     assert_eq!(levels(Role::LIST_ITEM), [Some(0)], "a first-level list item");
+    let mut found = craft_ui::testing::contract::findings(fixture.ctx());
+    found.retain(|finding| finding.subject.starts_with("Heading"));
+    assert!(found.is_empty(), "a heading of a document can be blank: {found:?}");
 }
 
 /// One right-to-left and one top-to-bottom line, on the first page.

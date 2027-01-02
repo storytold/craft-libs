@@ -11,6 +11,7 @@ use crate::runtime::inspect::Finding;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::pass_state;
+use crate::runtime::tip::Tooltip;
 use craft_behavior::PressState;
 use craft_theme::{Flags, variant::Tone};
 use egui::{Context, Id, Rect, Vec2};
@@ -55,6 +56,12 @@ pub struct FieldLabel {
     /// The label shows as a node of its own. A hidden label and one drawn inside its control have none: they name
     /// their control by their text alone.
     pub shown: bool,
+    /// The container's tooltip, which a control inside with none of its own reports as its hint.
+    pub tooltip: Option<Tooltip>,
+    /// The container is enabled.
+    pub(crate) enabled: bool,
+    /// A caption that shows (`shown`) paints the label's text itself, not a glyph or a shorter text in its place.
+    pub(crate) paints_text: bool,
 }
 
 impl FieldLabel {
@@ -73,6 +80,9 @@ impl FieldLabel {
             is_link: false,
             status: false,
             shown: true,
+            tooltip: None,
+            enabled: true,
+            paints_text: false,
         }
     }
 
@@ -80,6 +90,13 @@ impl FieldLabel {
     #[must_use]
     pub fn shown(mut self, shown: bool) -> Self {
         self.shown = shown;
+        self
+    }
+
+    /// The container's tooltip, for the controls the label covers.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: Option<Tooltip>) -> Self {
+        self.tooltip = tooltip;
         self
     }
 
@@ -178,6 +195,9 @@ struct Scope {
     claim: Option<Rect>,
     /// The narrowest width of the first control.
     control_min: Option<f32>,
+    /// A control inside wraps its content at the width it is given (`record_control_wraps`), so its height depends on
+    /// that width.
+    wraps: bool,
 }
 
 /// A node component of a scope whose step 16 has not come yet.
@@ -226,10 +246,11 @@ pub(crate) struct ResetFact {
     pub default: Option<String>,
 }
 
-/// The open scopes, and how many controls (nodes that are no static display) have registered, in a scope or outside
-/// every scope, since the context started: a region shows controls when the count grows while it runs.
+/// The open scopes, how many controls (nodes that are no static display) have registered, in a scope or outside every
+/// scope, since the context started, and the id, enabled state and tooltip of the field whose caption runs
+/// ([`with_caption_tip`]). A region shows controls when the count grows while it runs.
 #[derive(Default)]
-pub(crate) struct Stack(Vec<Scope>, usize);
+pub(crate) struct Stack(Vec<Scope>, usize, Option<(Id, bool, Tooltip)>);
 
 /// How many controls have registered so far ([`Stack`]): read before and after a region runs.
 pub(crate) fn controls_registered(ctx: &Context) -> usize {
@@ -250,6 +271,61 @@ pub(crate) fn outside<R>(ctx: &Context, body: impl FnOnce() -> R) -> R {
     out
 }
 
+/// The tooltip of the field around the running component, as the component shows it (`tooltip::run`).
+pub(crate) struct FieldTip {
+    /// The field's id.
+    pub field: Id,
+    /// The field is enabled, whatever the component that shows its tooltip is.
+    pub enabled: bool,
+    /// The field's label, where its caption paints that text; `None` for any other caption, and while the caption itself
+    /// runs.
+    pub label: Option<String>,
+    /// The field's tooltip, or the one its caption shows for a disabled leaf child.
+    pub tooltip: Tooltip,
+}
+
+/// The tooltip of the nearest field around the running component that has one. The field shows it under the pointer,
+/// but a control that takes the pointer covers the field, so a control inside with no tooltip of its own reports it as
+/// its hint, and shows it there ([`field_tip`]). With it, whether the field is enabled: a disabled one gives its
+/// disabled text.
+pub(crate) fn field_tooltip(ctx: &Context) -> Option<(Tooltip, bool)> {
+    pass_state::with::<Stack, _>(ctx, |stack| {
+        stack.0.iter().rev().find_map(|scope| match &scope.kind {
+            Kind::Label(label) => label.tooltip.clone().map(|tooltip| (tooltip, label.enabled)),
+            Kind::Merge => None,
+        })
+    })
+}
+
+/// The tooltip the running component shows for the field around it: the one its caption runs with ([`with_caption_tip`]),
+/// else the [`field_tooltip`].
+pub(crate) fn field_tip(ctx: &Context) -> Option<FieldTip> {
+    pass_state::with::<Stack, _>(ctx, |stack| {
+        if let Some((field, enabled, tooltip)) = &stack.2 {
+            return Some(FieldTip { field: *field, enabled: *enabled, label: None, tooltip: tooltip.clone() });
+        }
+        stack.0.iter().rev().find_map(|scope| match &scope.kind {
+            Kind::Label(label) => label.tooltip.clone().map(|tooltip| FieldTip {
+                field: scope.container,
+                enabled: label.enabled,
+                label: (label.shown && label.paints_text).then(|| label.text.clone()),
+                tooltip,
+            }),
+            Kind::Merge => None,
+        })
+    })
+}
+
+/// Runs `body`, which shows the caption of `field`, with the field's `tooltip`: the caption shows before its field's scope
+/// opens, and it takes the pointer from the field.
+pub(crate) fn with_caption_tip<R>(ctx: &Context, (field, enabled): (Id, bool), tooltip: Option<Tooltip>, body: impl FnOnce() -> R) -> R {
+    let caption = tooltip.map(|tooltip| (field, enabled, tooltip));
+    let outer = pass_state::with::<Stack, _>(ctx, |stack| std::mem::replace(&mut stack.2, caption));
+    let out = body();
+    pass_state::with::<Stack, _>(ctx, |stack| stack.2 = outer);
+    out
+}
+
 /// Opens the scope of `container`; its body shows inside it.
 pub(crate) fn begin(ctx: &Context, container: Id, owner: Id, kind: Kind) {
     pass_state::with::<Stack, _>(ctx, |stack| {
@@ -267,6 +343,7 @@ pub(crate) fn begin(ctx: &Context, container: Id, owner: Id, kind: Kind) {
             reset: None,
             message: None,
             control_min: None,
+            wraps: false,
             scrub: false,
             claim: None,
         })
@@ -449,7 +526,16 @@ pub(crate) fn record_control_min(ctx: &Context, width: f32) {
         stack.0.iter().rev().find(|scope| matches!(scope.kind, Kind::Label(_))).map(|scope| scope.container)
     });
     if let Some(container) = container {
-        layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: false }));
+        layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: false, repeated: false }));
+    }
+}
+
+/// Reports to the innermost open label scope what the content of `body` reported to it when the body ran in this pass:
+/// the narrowest width of its controls, unless a control before it or a row around it has reported one, and that it
+/// wraps. For a run that takes the body's record.
+pub(crate) fn report_again(ctx: &Context, body: Id) {
+    if let Some(container) = label_container(ctx) {
+        layout_memory::contribute_again(ctx, body, container, label_awaiting_min(ctx).is_some());
     }
 }
 
@@ -470,7 +556,7 @@ pub(crate) fn label_awaiting_min(ctx: &Context) -> Option<Id> {
 /// them reported: the least of a row that holds them side by side, the first control of the scope
 /// (`label_awaiting_min`). Only a measuring run records it.
 pub(crate) fn record_row_min(ctx: &Context, container: Id, width: f32) {
-    layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: true }));
+    layout_memory::contribute(ctx, std::sync::Arc::new(ControlMin { container, width, whole: true, repeated: false }));
 }
 
 /// A control's narrowest width reported to the label scope of `container`, as a measuring run hands it forward.
@@ -479,6 +565,8 @@ struct ControlMin {
     width: f32,
     /// The width is the least of a row of controls (`record_row_min`): it replaces the first control's.
     whole: bool,
+    /// `report_again` reports the width, not the control or the row itself.
+    repeated: bool,
 }
 
 impl layout_memory::Contribution for ControlMin {
@@ -495,8 +583,18 @@ impl layout_memory::Contribution for ControlMin {
     }
 
     fn report(&self) -> Option<(Id, f32)> {
-        // A row's shrink step sweeps only in a measuring run, so a real run has no row least to compare.
-        (!self.whole).then(|| (sub(self.container, "control_min"), self.width))
+        // A row's shrink step sweeps only in a measuring run, so a real run has no row least to compare. A repeated width
+        // is compared in the transcript of the body whose control reported it.
+        (!self.whole && !self.repeated).then(|| (sub(self.container, "control_min"), self.width))
+    }
+
+    fn again(&self, container: Id, awaits_min: bool) -> Option<std::sync::Arc<dyn layout_memory::Contribution>> {
+        // A row's least replaces the width the scope holds. A row reports it only when it starts in a scope that holds
+        // none (`label_awaiting_min`).
+        if self.container != container || !awaits_min {
+            return None;
+        }
+        Some(std::sync::Arc::new(ControlMin { repeated: true, ..*self }))
     }
 
     fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
@@ -512,6 +610,62 @@ impl layout_memory::Contribution for ControlMin {
             });
         })
     }
+}
+
+/// Records, in a measuring run, that content inside the innermost label scope wraps its lines at the width it is given
+/// (a wrapping row, a wrapping paragraph): the controls' height then depends on their width.
+pub(crate) fn record_control_wraps(ctx: &Context) {
+    if !crate::runtime::measure::active(ctx) {
+        return;
+    }
+    if let Some(container) = label_container(ctx) {
+        layout_memory::contribute(ctx, std::sync::Arc::new(ControlWraps { container }));
+    }
+}
+
+/// A wrapping content's report to the label scope of `container`, as a measuring run hands it forward.
+struct ControlWraps {
+    container: Id,
+}
+
+impl layout_memory::Contribution for ControlWraps {
+    fn apply(&self, ctx: &Context) {
+        pass_state::with::<Stack, _>(ctx, |stack| {
+            if let Some(scope) = stack.0.iter_mut().rev().find(|scope| scope.container == self.container && matches!(scope.kind, Kind::Label(_))) {
+                scope.wraps = true;
+            }
+        });
+    }
+
+    fn report(&self) -> Option<(Id, f32)> {
+        None
+    }
+
+    fn again(&self, container: Id, _awaits_min: bool) -> Option<std::sync::Arc<dyn layout_memory::Contribution>> {
+        if self.container != container {
+            return None;
+        }
+        Some(std::sync::Arc::new(ControlWraps { container }))
+    }
+
+    fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
+        let container = self.container;
+        let label = move |scope: &&mut Scope| scope.container == container && matches!(scope.kind, Kind::Label(_));
+        let was = pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter_mut().rev().find(label).map(|scope| scope.wraps));
+        Box::new(move |ctx| {
+            let Some(was) = was else { return };
+            pass_state::with::<Stack, _>(ctx, |stack| {
+                if let Some(scope) = stack.0.iter_mut().rev().find(label) {
+                    scope.wraps = was;
+                }
+            });
+        })
+    }
+}
+
+/// Whether content inside the open label scope of `container` reported that it wraps at its width.
+pub(crate) fn open_control_wraps(ctx: &Context, container: Id) -> bool {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().rev().find(|scope| scope.container == container).is_some_and(|scope| scope.wraps))
 }
 
 /// The narrowest width the first control of the open label scope of `container` has reported so far; 0 before any.

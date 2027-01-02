@@ -2,6 +2,7 @@
 
 use super::GroupBox;
 use crate::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, Validity};
+use crate::layout_components::Stack;
 use crate::runtime::env::Message;
 use crate::sections::GateLook;
 use crate::sections::sample::body;
@@ -84,13 +85,20 @@ fn group_box_apply_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A bulk-edit row one level under another: Flow's check box and field start a child inset in from Opacity's.
 #[story(GroupBox<'static>, covers = [], drive = Drive::Never)]
 fn group_box_apply_child(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let shown = GroupBox::apply("Opacity", data.bind("apply", true)).id_salt("opacity").show(ui, |ui, _| {
-        NumberField::new("Opacity", Bind::given(Some(80.0))).show(ui);
+    // The rows are as wide as their content, so the stack that holds them lines up their start edges.
+    let rows = Stack::new().show(ui, |ui, _| {
+        let opacity = GroupBox::apply("Opacity", data.bind("apply", true)).id_salt("opacity").show(ui, |ui, _| {
+            NumberField::new("Opacity", Bind::given(Some(80.0))).show(ui);
+        });
+        GroupBox::apply("Flow", data.bind("flow", false)).id_salt("flow").level(1).show(ui, |ui, _| {
+            NumberField::new("Flow", Bind::given(Some(100.0))).show(ui);
+        });
+        opacity
     });
-    GroupBox::apply("Flow", data.bind("flow", false)).id_salt("flow").level(1).show(ui, |ui, _| {
-        NumberField::new("Flow", Bind::given(Some(100.0))).show(ui);
-    });
-    shown.into()
+    match rows.inner {
+        Some(opacity) => opacity.into(),
+        None => rows.output.into(),
+    }
 }
 
 #[story(GroupBox<'static>, covers = [], drive = Drive::Never)]

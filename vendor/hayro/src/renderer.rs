@@ -4,14 +4,14 @@ use hayro_interpret::encode::EncodedShadingPattern;
 use hayro_interpret::font::Glyph;
 use hayro_interpret::pattern::Pattern;
 use hayro_interpret::{
-    BlendMode, CacheKey, ClipPath, Device, FillRule, GlyphDrawMode, ImageData, LumaData, MaskType,
-    Paint, PathDrawMode, RgbData, SoftMask, StrokeProps,
+    BlendMode, CacheKey, ClipPath, Device, FillRule, GlyphDrawMode, ImageData, InterpreterWarning,
+    LumaData, MaskType, Paint, PathDrawMode, RgbData, SoftMask, StrokeProps, WarningSinkFn,
 };
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -186,8 +186,157 @@ pub fn image_resampling_size(
     Some(target)
 }
 
+/// The device pixels an image sample covers along each of the image's axes when drawn with
+/// `transform`. PdfCraft patch: `None`, logged, for non-finite or collapsed geometry, which must
+/// not reach the rasterizer.
+fn image_scales(transform: &Affine) -> Option<(f32, f32)> {
+    let (x, y) = x_y_advances(transform);
+    let (x, y) = (x.length() as f32, y.length() as f32);
+    let usable = |scale: f32| scale.is_finite() && scale > 0.0;
+    if !transform.as_coeffs().iter().all(|v| v.is_finite()) || !usable(x) || !usable(y) {
+        log::warn!("Image has an invalid transform and was skipped");
+        return None;
+    }
+    Some((x, y))
+}
+
+/// Craft patch (skipped images): the pixels `Renderer::draw_image` adds on each side of a Type 3
+/// glyph's image.
+const GLYPH_IMAGE_FRAME: u32 = 2;
+
+/// Craft patch (skipped images): what [`raster_plan`] needs to know of an image.
+#[derive(Clone, Copy)]
+struct RasterSource {
+    size: (u32, u32),
+    /// Of its color.
+    channels: usize,
+    /// Whether it is drawn with alpha of its own size.
+    alpha: bool,
+    interpolate: bool,
+    one_bit: bool,
+    /// Whether it is drawn as a Type 3 glyph's image, which gets a [`GLYPH_IMAGE_FRAME`].
+    in_type3_glyph: bool,
+}
+
+impl RasterSource {
+    /// An image drawn as RGB samples under `alpha`.
+    fn rgb_under(alpha: &LumaData, in_type3_glyph: bool) -> Self {
+        Self {
+            size: (alpha.width, alpha.height),
+            channels: 3,
+            alpha: true,
+            interpolate: alpha.interpolate,
+            one_bit: alpha.one_bit,
+            in_type3_glyph,
+        }
+    }
+
+    /// Whether the image is shrunk by area averaging at these scales.
+    ///
+    /// PdfCraft patch: an image that did not ask for interpolation and is drawn below its
+    /// resolution is shrunk by area averaging (`area_shrink`), not nearest-neighbour, which
+    /// broke up the text of scans shown at screen size. Type 3 glyph images keep the nearest
+    /// shrink of #624: they are drawn with a frame of their own and never snapped.
+    /// PdfCraft patch (#1700): a 1-bit source (an `/ImageMask`, a `/BitsPerComponent 1` image or
+    /// a Type 3 glyph's image mask) is line art, where picking the sample under the target
+    /// pixel's centre drops a one-pixel stroke whenever the picking grid misses it. Such a
+    /// source is area-averaged, Type 3 glyph images included, as poppler and Acrobat draw it.
+    fn shrinks_by_area(&self, (x_scale, y_scale): (f32, f32)) -> bool {
+        !self.interpolate
+            && (x_scale < 1.0 || y_scale < 1.0)
+            && (self.one_bit || !self.in_type3_glyph)
+            // Wider sources keep #624's bounded nearest-neighbour shrink (`area_shrink` refuses
+            // them): skipping them, as a refused shrink at source size would, loses the image.
+            && self.size.0.max(self.size.1) <= MAX_RESAMPLING_SOURCE_SIDE
+    }
+}
+
+/// Craft patch (skipped images): the size `Renderer::draw_image` resamples `image` to when it draws
+/// it with `transform`, whose [`image_scales`] are `scales`, and the snapped size and transform if
+/// it lands on whole device pixels. `None` if the image is skipped, because neither that size nor
+/// the source's, which is kept when the image can't be resampled, fits a pixmap. The last value is
+/// whether the source's size is kept for that reason. Allocates nothing, so callers can ask before
+/// they allocate the image.
+fn raster_plan(
+    image: &RasterSource,
+    transform: &Affine,
+    scales: (f32, f32),
+) -> Option<((u32, u32), Option<(u32, u32, Affine)>, bool)> {
+    let source = image.size;
+    let (x_scale, y_scale) = scales;
+    let area = image.shrinks_by_area(scales);
+    let shrunk = image_resampling_size(
+        source.0,
+        source.1,
+        image.channels,
+        source_byte_len(source.0, source.1, image.channels, MAX_IMAGE_PIXELS)?,
+        x_scale,
+        y_scale,
+        MAX_IMAGE_PIXELS,
+        image.interpolate,
+    );
+    let planned = shrunk.unwrap_or(source);
+    // PdfCraft patch: an image that is shrunk (filtered or area-averaged), with its axes along
+    // the device's (upright, mirrored or a quarter turn), lands on whole device pixels. It is
+    // shrunk once to exactly its snapped device rectangle and drawn 1:1 from the snapped
+    // corner. Otherwise the shrunk raster (rounded up to a whole size) is sampled a second time
+    // at a fractional scale and offset, which blurs scans and photos (or, by the nearest
+    // sampler of a non-interpolated image, drops samples again).
+    let snapped = ((image.interpolate || area)
+        && (x_scale < 1.0 || y_scale < 1.0)
+        && !image.in_type3_glyph
+        && planned != source)
+        .then(|| snap_minified_image(transform, source, planned))
+        .flatten();
+    let size = snapped.map_or(planned, |s| (s.0, s.1));
+    // PdfCraft patch: an area shrink never enlarges. A side drawn at or above its resolution
+    // (an image shrunk across and stretched down, as a 204 × 98 dpi fax is, or a snapped side
+    // rounded past its source) keeps its samples and is enlarged by the sampler; the snap
+    // then no longer matches, so the full transform places the image.
+    let size = if area { (size.0.min(source.0), size.1.min(source.1)) } else { size };
+
+    // The raster this makes: `size`, or the source where the resampling would be refused.
+    let channels = if image.alpha { 4 } else { image.channels };
+    let data_len = source_byte_len(source.0, source.1, channels, MAX_IMAGE_PIXELS)?;
+    let resampled = resampling_byte_len(source, size, channels, data_len, MAX_IMAGE_PIXELS, image.interpolate);
+    let raster = if resampled.is_some() { size } else { source };
+    let frame = if image.in_type3_glyph { 2 * GLYPH_IMAGE_FRAME } else { 0 };
+    image_byte_len(raster.0.checked_add(frame)?, raster.1.checked_add(frame)?, 4, MAX_IMAGE_PIXELS)?;
+    Some((size, snapped, shrunk.is_none()))
+}
+
+/// Craft patch (skipped images): whether `transform` collapses an image to a line or a point. The
+/// interpreter divides an image's matrix by the image's size, and the rounding can leave a matrix
+/// with parallel axes a determinant a few units in the last place of its two products away from 0.
+/// An image with less area than that is far thinner than a pixel can show, unless its sides are
+/// some 10^14 pixels long, where the rasterizer's `f32` coordinates lie millions of pixels apart.
+fn is_flat(transform: &Affine) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (ad, bc) = (a * d, b * c);
+    (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
+}
+
+/// Craft patch (skipped images): vello_cpu's aliasing threshold for an image: every pixel its
+/// rectangle touches is painted whole.
+const IMAGE_ALIASING_THRESHOLD: Option<u8> = Some(1);
+
+#[cfg(test)]
+thread_local! {
+    /// How many buffers `image_buffer` makes on this thread before it refuses one, if it is to.
+    pub(crate) static REFUSED_IMAGE_BUFFER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The bytes of pixels that each band of a DeviceCMYK group held on this thread (`cmyk_group_band`).
+    pub(crate) static CMYK_BANDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// PdfCraft patch: allocation failures in image conversion/resampling keep the renderer alive.
 fn image_buffer(len: usize) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(before) = REFUSED_IMAGE_BUFFER.get() {
+        REFUSED_IMAGE_BUFFER.set(before.checked_sub(1));
+        if before == 0 {
+            return None;
+        }
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(len).ok()?;
     Some(out)
@@ -807,7 +956,7 @@ fn snap_minified_image(
 }
 
 /// PdfCraft patch (19): what `Renderer::set_paint` found out: the clip path to apply while
-/// painting (if any), or that the paint touches no pixel of the canvas, so the caller skips
+/// painting (if any), or that the paint touches no pixel of the canvas, so `paint_path_now` skips
 /// the fill or stroke (a mesh shading whose triangles all lie outside the path or canvas).
 #[must_use]
 enum PaintSetup {
@@ -844,16 +993,20 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (17): while the page's annotations are being drawn, paints keep their
     /// colours — reading colours replace document colours, never annotation colours.
     in_annotations: bool,
-    /// PdfCraft patch (22): one entry per transparency group pushed, whether it is a knockout
-    /// group (`Device::set_knockout`).
-    knockout: Vec<bool>,
-    /// PdfCraft patch (22): inside a knockout erase pass (`Device::begin_knockout_erase`), and
-    /// how many transparency groups were skipped in it (nothing is layered while erasing).
-    erasing: bool,
-    erase_groups: usize,
-    /// PdfCraft patch (26): the knockout groups drawn in blend-mode passes
-    /// (`Device::begin_knockout_pass`), innermost last.
-    knockout_passes: Vec<KnockoutPass>,
+    /// PdfCraft patch (22): one entry per transparency group pushed: what its elements composite
+    /// with when it is a knockout group (`Device::set_knockout`), `None` when it is not one.
+    knockout: Vec<Option<InitialBackdrop>>,
+    /// Raster paint modes saved by implicit fill-and-stroke groups, innermost last.
+    fill_stroke_blend_stack: Vec<peniko::BlendMode>,
+    /// PdfCraft patch (26): the blend mode of the next paint. In a knockout group the context has
+    /// another one (see `set_knockout`).
+    blend_mode: BlendMode,
+    /// Craft patch (knockout groups): the alpha source parameter of the next paint
+    /// (`Device::set_alpha_is_shape`).
+    alpha_is_shape: bool,
+    /// Craft patch (skipped images): the raster images whose kept resolution was logged, each once in
+    /// one place. A stencil is logged each time it is drawn.
+    logged_kept_images: HashSet<ImagePlacement>,
     pub(crate) inside_pattern: bool,
     /// Soft masks drawn during this render. PdfCraft note: it belongs to one `Renderer` (one
     /// render, every nested renderer starting empty) and so to one `preview` setting: a mask
@@ -876,6 +1029,67 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (27): set while this renderer draws one ink pass of a group blending
     /// in `DeviceCMYK` (see [`Renderer::draw_isolated_cmyk_group`]).
     ink: InkState,
+    /// Craft patch (hard edges): how vector edges are drawn (see [`Edges`]).
+    edges: Edges,
+    /// Craft patch (skipped images): the page's warning sink, shared with every renderer nested in
+    /// this one (see [`Renderer::skip_image`]).
+    warning_sink: WarningSinkFn,
+}
+
+/// Craft patch (hard edges): how this renderer draws the edges of fills, strokes, glyph outlines
+/// and clips. Anti-aliased edges are composited one shape at a time, so two shapes that meet
+/// partway across a pixel each cover part of it and the backdrop shows through the join (a grey
+/// seam between two black boxes). With hard edges two shapes sharing an edge leave no seam,
+/// though a junction of three or more can leave a pixel uncovered; a caller that renders at
+/// `k`× and box-averages the result gets smooth edges with no seam along shared edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Edges {
+    /// vello_cpu's aliasing threshold: a pixel whose coverage reaches it is covered, any other
+    /// is not. `None` anti-aliases.
+    threshold: Option<u8>,
+    /// Device pixels per output pixel, so the thinnest-stroke floor stays one output pixel when
+    /// the caller reduces the render.
+    output_pixel: f32,
+}
+
+impl Edges {
+    /// As without the patch.
+    pub(crate) const ANTIALIASED: Self = Self {
+        threshold: None,
+        output_pixel: 1.0,
+    };
+
+    /// Coverage of about half a pixel or more covers it. vello_cpu rounds `255 × area` to the
+    /// nearest integer, so where two shapes share an edge and together cover a pixel, their two
+    /// coverages sum to at least 255 and one is at least 128. The cutoff is one below that, so
+    /// float error in the two areas at an exact half (both a hair under 127.5) still leaves one
+    /// side drawing the pixel; both falling below 127 would need an error near 1% of a pixel.
+    /// A shape grows by at most about half a pixel. Three or more shapes meeting inside a pixel
+    /// can each cover less than half of it and leave it uncovered; vello_cpu's coverage is an
+    /// area, so no threshold tiles every junction.
+    const HARD_THRESHOLD: u8 = 127;
+
+    /// The edges `hard` asks for, with `output_pixel` device pixels per output pixel (a value
+    /// that is not finite or below one counts as one).
+    pub(crate) fn new(hard: bool, output_pixel: f32) -> Self {
+        Self {
+            threshold: hard.then_some(Self::HARD_THRESHOLD),
+            output_pixel: if output_pixel.is_finite() && output_pixel > 1.0 {
+                output_pixel
+            } else {
+                1.0
+            },
+        }
+    }
+
+    /// The edges of a soft mask drawn for this renderer: anti-aliased, with the same
+    /// thinnest-stroke floor, so a stroke inside the mask is as wide as on the page.
+    pub(crate) fn soft_mask(self) -> Self {
+        Self {
+            threshold: None,
+            output_pixel: self.output_pixel,
+        }
+    }
 }
 
 /// PdfCraft patch (30): the cell pixmaps of coloured tiling patterns, keyed by the setting of the
@@ -885,7 +1099,7 @@ pub(crate) struct Renderer {
 /// one. A handful of entries covers a run of fills with one pattern, and bounds what the cache
 /// keeps besides what the scene holds anyway.
 #[derive(Default)]
-struct TilingCells(Vec<(TilingCellKey, Arc<Pixmap>)>);
+struct TilingCells(Vec<(TilingCellKey, Option<Arc<Pixmap>>)>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TilingCellKey {
@@ -899,16 +1113,18 @@ struct TilingCellKey {
     /// `hayro-interpret` patch (107)), which the cell is drawn with, so a cached cell is never
     /// reused at another `ca`/`CA`.
     opacity: u64,
+    /// Craft patch (knockout groups): whether this is the cell's shape less its alpha.
+    rest: bool,
 }
 
 impl TilingCells {
     const MAX_ENTRIES: usize = 8;
 
-    fn get(&self, key: &TilingCellKey) -> Option<Arc<Pixmap>> {
+    fn get(&self, key: &TilingCellKey) -> Option<Option<Arc<Pixmap>>> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, cell)| cell.clone())
     }
 
-    fn insert(&mut self, key: TilingCellKey, cell: Arc<Pixmap>) {
+    fn insert(&mut self, key: TilingCellKey, cell: Option<Arc<Pixmap>>) {
         if self.0.len() >= Self::MAX_ENTRIES {
             self.0.remove(0);
         }
@@ -957,6 +1173,36 @@ impl InkState {
     }
 }
 
+/// Craft patch (skipped images): an image within the renderer's limits, with every buffer it needs
+/// allocated, ready to be drawn (see [`Renderer::prepare_image`]).
+struct PreparedImage {
+    pixels: Arc<Pixmap>,
+    quality: ImageQuality,
+    /// From the pixels to the device.
+    transform: Affine,
+    /// The image's alpha when it is drawn as a layer over the image, not in its pixels.
+    mask: Option<Mask>,
+    /// Whether the image or its mask keeps its resolution because it could not be resampled within
+    /// the limits. The draw logs it.
+    kept: bool,
+}
+
+/// Craft patch (skipped images): an image and the bits of its transform's coefficients.
+type ImagePlacement = (u128, [u64; 6]);
+
+fn image_placement(image: &hayro_interpret::RasterImage<'_>, transform: Affine) -> ImagePlacement {
+    (image.cache_key(), transform.as_coeffs().map(f64::to_bits))
+}
+
+/// Craft patch (knockout groups): the initial backdrop of a knockout group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialBackdrop {
+    /// Nothing: an isolated group, and one whose backdrop is not known to its layer.
+    Transparent,
+    /// What is drawn under the group (`Device::push_knockout_over_backdrop`).
+    Underlying,
+}
+
 #[derive(Clone, Copy)]
 enum ImagePixelFormat {
     Luma,
@@ -967,33 +1213,19 @@ enum ImagePixelFormat {
 impl Renderer {
     /// PdfCraft patch (22): whether the innermost transparency group is a knockout group.
     fn in_knockout(&self) -> bool {
-        self.knockout.last().copied().unwrap_or(false)
+        self.knockout_backdrop().is_some()
     }
 
-    /// PdfCraft patch (26): the blend-mode pass of the innermost group, when that group is a
-    /// knockout group drawn in passes, so the element now drawn is one of its own elements.
-    fn knockout_pass(&mut self) -> Option<&mut KnockoutPass> {
-        let depth = self.knockout.len();
-        if !self.in_knockout() {
-            return None;
-        }
-        self.knockout_passes.last_mut().filter(|pass| pass.depth == depth)
+    /// Craft patch (knockout groups): the initial backdrop of the innermost transparency group, when it
+    /// is a knockout group.
+    fn knockout_backdrop(&self) -> Option<InitialBackdrop> {
+        self.knockout.last().copied().flatten()
     }
 
-    /// PdfCraft patch (26): whether an element of blend mode `mode` belongs to another pass than
-    /// the current one, so here it clears what is under its shape instead of painting. Records
-    /// the mode for its own pass.
-    fn knockout_pass_skips(&mut self, mode: BlendMode) -> bool {
-        let Some(pass) = self.knockout_pass() else {
-            return false;
-        };
-        if mode == pass.mode {
-            return false;
-        }
-        if !pass.other_modes.contains(&mode) {
-            pass.other_modes.push(mode);
-        }
-        true
+    /// Craft patch (knockout groups): whether what is drawn now is inside a knockout group at any
+    /// depth, so that its shape matters.
+    fn tracks_shape(&self) -> bool {
+        self.knockout.iter().any(Option::is_some)
     }
 
     pub(crate) fn new(
@@ -1003,15 +1235,20 @@ impl Renderer {
         cache: &RenderCache<'_>,
         color_replacement: Option<ColorReplacement>,
         preview: bool,
+        edges: Edges,
+        warning_sink: WarningSinkFn,
     ) -> Self {
+        let mut ctx = RenderContext::new_with(width, height, settings);
+        ctx.set_aliasing_threshold(edges.threshold);
         Self {
-            ctx: RenderContext::new_with(width, height, settings),
+            ctx,
             color_replacement,
             in_annotations: false,
             knockout: Vec::new(),
-            erasing: false,
-            knockout_passes: Vec::new(),
-            erase_groups: 0,
+            fill_stroke_blend_stack: Vec::new(),
+            blend_mode: BlendMode::Normal,
+            alpha_is_shape: false,
+            logged_kept_images: HashSet::new(),
             inside_pattern: false,
             soft_mask_cache: HashMap::default(),
             tiling_cells: TilingCells::default(),
@@ -1023,6 +1260,8 @@ impl Renderer {
             preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
+            edges,
+            warning_sink,
         }
     }
 
@@ -1033,7 +1272,9 @@ impl Renderer {
         is_text: bool,
         path: &BezPath,
     ) -> f64 {
-        let threshold = if is_text { 0.25 } else { 1.0 };
+        // Craft patch (hard edges): the floor is in output pixels, so a render the caller reduces
+        // keeps its hairlines one output pixel wide.
+        let threshold = (if is_text { 0.25 } else { 1.0 }) * self.edges.output_pixel;
 
         // Best-effort attempt to ensure a line width of at least 1.0, as required by the PDF
         // specification. If we are stroking text, we reduce the threshold as it will otherwise
@@ -1076,36 +1317,83 @@ impl Renderer {
         reach
     }
 
-    fn draw_image_with_alpha_mask(&mut self, image_data: ImageData, mut alpha_data: LumaData) {
+    /// Craft patch (skipped images): logs `reason` and reports an image that is left out because it
+    /// is past one of this renderer's limits or its buffer can't be allocated, with the warning the
+    /// interpreter gives for an image past its decode limits.
+    fn skip_image(&self, reason: &str) {
+        log::warn!("{reason}; image skipped");
+        (self.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+    }
+
+    /// Craft patch (skipped images): the RGB samples of `stencil` drawn in one `color`, or `None`,
+    /// reported, when they are past the limits or can't be allocated. They are not allocated for a
+    /// stencil `draw_image` would skip when drawn with `transform`; `in_type3_glyph` tells whether
+    /// it is drawn as a Type 3 glyph's image (see [`raster_plan`]).
+    fn stencil_ink(&self, stencil: &LumaData, color: [u8; 3], transform: &Affine, in_type3_glyph: bool) -> Option<Vec<u8>> {
+        let Some(len) = source_byte_len(stencil.width, stencil.height, 3, MAX_IMAGE_PIXELS) else {
+            self.skip_image("Stencil mask dimensions exceeded the buffer limit");
+            return None;
+        };
+        let scales = image_scales(transform)?;
+        if raster_plan(&RasterSource::rgb_under(stencil, in_type3_glyph), transform, scales).is_none() {
+            self.skip_image("Stencil mask does not fit the backend at the size it is drawn");
+            return None;
+        }
+        let Some(mut ink) = image_buffer(len) else {
+            self.skip_image("Stencil mask buffer could not be allocated");
+            return None;
+        };
+        ink.resize(len, color[0]);
+        if color != [color[0]; 3] {
+            ink.as_chunks_mut::<3>().0.fill(color);
+        }
+        Some(ink)
+    }
+
+    /// `image_data` drawn with `image_transform` under a mask layer made from `alpha_data`, or
+    /// `None` with a warning if either exceeds a renderer limit or if a sample buffer for
+    /// either can't be allocated.
+    fn prepare_image_with_alpha_mask(
+        &self,
+        image_data: ImageData,
+        mut alpha_data: LumaData,
+        image_transform: Affine,
+        framed: bool,
+    ) -> Option<PreparedImage> {
         // PdfCraft patch: mismatched masks need a dummy RGB staging image. Validate and
         // reserve it before creating/pushing any mask, so failure skips the whole image.
         let Some(len) = source_byte_len(alpha_data.width, alpha_data.height, 3, MAX_IMAGE_PIXELS)
         else {
-            log::warn!(
-                "Image alpha-mask staging dimensions exceeded the buffer limit; image skipped"
-            );
-            return;
+            self.skip_image("Image alpha-mask staging dimensions exceeded the buffer limit");
+            return None;
         };
+        let transform = image_transform
+            * Affine::scale_non_uniform(
+                image_data.width() as f64 / alpha_data.width as f64,
+                image_data.height() as f64 / alpha_data.height as f64,
+            );
+        // PdfCraft patch (#1649): a mask that differs in size from its image carries the
+        // shape on its own (Word saves text as a tiny black image with a glyph-bitmap mask).
+        // Shrunk by nearest-neighbour it keeps one sample in N and drops every stroke thinner
+        // than N mask pixels, so a shrunk mask is filtered whatever its `/Interpolate`, which
+        // only asks for smoothing when the mask is enlarged.
+        let (x, y) = x_y_advances(&transform);
+        if x.length() < 1.0 || y.length() < 1.0 {
+            alpha_data.interpolate = true;
+        }
+        // Craft patch (skipped images): a mask the renderer below would skip hides the whole image,
+        // so its staging image isn't allocated.
+        let scales = image_scales(&transform)?;
+        if raster_plan(&RasterSource::rgb_under(&alpha_data, false), &transform, scales).is_none() {
+            self.skip_image("Image alpha mask does not fit the backend at the size it is drawn");
+            return None;
+        }
         let Some(mut dummy_rgb) = image_buffer(len) else {
-            log::warn!("Image alpha-mask staging buffer could not be allocated; image skipped");
-            return;
+            self.skip_image("Image alpha-mask staging buffer could not be allocated");
+            return None;
         };
         dummy_rgb.resize(len, 0);
-        let mask = {
-            let transform = *self.ctx.transform()
-                * Affine::scale_non_uniform(
-                    image_data.width() as f64 / alpha_data.width as f64,
-                    image_data.height() as f64 / alpha_data.height as f64,
-                );
-            // PdfCraft patch (#1649): a mask that differs in size from its image carries the
-            // shape on its own (Word saves text as a tiny black image with a glyph-bitmap mask).
-            // Shrunk by nearest-neighbour it keeps one sample in N and drops every stroke thinner
-            // than N mask pixels, so a shrunk mask is filtered whatever its `/Interpolate`, which
-            // only asks for smoothing when the mask is enlarged.
-            let (x, y) = x_y_advances(&transform);
-            if x.length() < 1.0 || y.length() < 1.0 {
-                alpha_data.interpolate = true;
-            }
+        let (mask, mask_kept) = {
             let mut renderer = Self {
                 ctx: RenderContext::new_with(
                     self.ctx.width(),
@@ -1117,9 +1405,10 @@ impl Renderer {
                 color_replacement: None,
                 in_annotations: false,
                 knockout: Vec::new(),
-                erasing: false,
-                knockout_passes: Vec::new(),
-                erase_groups: 0,
+                fill_stroke_blend_stack: Vec::new(),
+                blend_mode: BlendMode::Normal,
+                alpha_is_shape: false,
+                logged_kept_images: HashSet::new(),
                 inside_pattern: false,
                 soft_mask_cache: HashMap::default(),
                 tiling_cells: TilingCells::default(),
@@ -1131,6 +1420,10 @@ impl Renderer {
                 preview: self.preview,
                 image_transparency_stack: Vec::new(),
                 ink: InkState::default(),
+                // Craft patch (hard edges): an image's alpha mask is drawn as an image, which keeps
+                // anti-aliased edges (and draws no strokes).
+                edges: Edges::ANTIALIASED,
+                warning_sink: self.warning_sink.clone(),
             };
             let mut mask_pix = offscreen_pixmap(self.ctx.width(), self.ctx.height(), false);
             let rgb_data = ImageData::Rgb(RgbData {
@@ -1141,22 +1434,21 @@ impl Renderer {
                 one_bit: alpha_data.one_bit,
                 scale_factors: alpha_data.scale_factors,
             });
-            renderer.ctx.set_transform(transform);
-            // Note that there is a circle between `draw_image` and `draw_image_with_alpha_mask`,
-            // but `draw_image_with_alpha_mask` is only called if the dimensions or interpolate
-            // values between alpha_data and rgb_data don't match, which they do here.
-            renderer.draw_image(rgb_data, Some(alpha_data));
+            // Note that there is a circle between `prepare_image` and
+            // `prepare_image_with_alpha_mask`, but the latter is only called if the dimensions or
+            // interpolate values between alpha_data and rgb_data don't match, which they do here.
+            let mut staged = renderer.prepare_image(rgb_data, Some(alpha_data), transform, false)?;
+            // Logged when the image is drawn under its mask.
+            let kept = std::mem::take(&mut staged.kept);
+            renderer.draw_prepared_image(staged);
             renderer.ctx.flush();
             let mut resources = vello_cpu::Resources::default();
             renderer.ctx.render_to_pixmap(&mut resources, &mut mask_pix);
-            Mask::new_alpha(&mask_pix)
+            (Mask::new_alpha(&mask_pix), kept)
         };
 
-        self.ctx.push_mask_layer(mask);
-        self.image_transparency_stack.push(true);
-        self.draw_image(image_data, None);
-        self.image_transparency_stack.pop();
-        self.ctx.pop_layer();
+        let image = self.prepare_image(image_data, None, image_transform, framed)?;
+        Some(PreparedImage { mask: Some(mask), kept: image.kept || mask_kept, ..image })
     }
 
     fn resize_image_data(
@@ -1291,7 +1583,7 @@ impl Renderer {
     /// The size an image of `width` x `height` samples is decoded at to be drawn with
     /// `transform`, or `None` if `draw_image` skips it: off the canvas (PdfCraft patch: see
     /// `may_paint_rect`; checked before decoding, so a tile no longer decodes every image on its
-    /// page), or, in a preview, covering only a few device pixels (PdfCraft patch; final renders
+    /// page), collapsed to no area, or, in a preview, covering only a few device pixels (PdfCraft patch; final renders
     /// always draw them). Both sides are the lengths of the image's axes on the device, from the
     /// transform's linear part (PdfCraft patch, #3884: mapping the corners as points took in the
     /// translation, so on a `/Rotate 90` page a corner on the device origin gave a side of 0,
@@ -1305,6 +1597,11 @@ impl Renderer {
         ) {
             return None;
         }
+        // Craft patch (skipped images): an image collapsed to a line or a point covers no area, so
+        // none of it is missing when it isn't drawn.
+        if is_flat(&transform) {
+            return None;
+        }
         let (x_axis, y_axis) = x_y_advances(&transform);
         // `as` saturates, and turns NaN into 0.
         let drawn_width = (f64::from(width) * x_axis.length()).ceil() as u32;
@@ -1316,21 +1613,80 @@ impl Renderer {
     }
 
     fn draw_image(&mut self, image_data: ImageData, alpha_data: Option<LumaData>) {
-        let cur_transform = *self.ctx.transform();
-        let (x_scale, y_scale) = {
-            let (x, y) = x_y_advances(&cur_transform);
-            (x.length() as f32, y.length() as f32)
-        };
-        // PdfCraft patch: do not send non-finite or collapsed geometry to the rasterizer.
-        if !cur_transform.as_coeffs().iter().all(|v| v.is_finite())
-            || !x_scale.is_finite()
-            || !y_scale.is_finite()
-            || x_scale <= 0.0
-            || y_scale <= 0.0
-        {
-            log::warn!("Image has an invalid transform and was skipped");
-            return;
+        if let Some(image) = self.prepare_image(image_data, alpha_data, *self.ctx.transform(), self.in_type3_glyph) {
+            self.draw_prepared_image(image);
         }
+    }
+
+    /// Craft patch (skipped images): the pixels `image` is drawn with, decoded at `size` and placed
+    /// by `transform`, or `None` when it doesn't decode or is left out (see `prepare_image`).
+    ///
+    /// Craft patch (knockout groups): also whether the alpha of the image is part of its shape.
+    fn prepare_raster(
+        &self,
+        image: &hayro_interpret::RasterImage<'_>,
+        transform: Affine,
+        size: (u32, u32),
+    ) -> Option<(PreparedImage, bool)> {
+        let mut prepared = None;
+        image.with_rgba_and_shape(
+            |image, alpha, alpha_is_shape| {
+                let (sx, sy) = image.scale_factors();
+                let transform = transform * Affine::scale_non_uniform(sx as f64, sy as f64);
+                // The transparent frame of a glyph's image is told from the image by its alpha. Where
+                // that is not the shape, the image is drawn without a frame, as outside a glyph.
+                let framed = self.in_type3_glyph && (alpha_is_shape || !self.tracks_shape());
+                prepared = self.prepare_image(image, alpha, transform, framed).map(|image| (image, alpha_is_shape));
+            },
+            Some(size),
+        );
+        prepared
+    }
+
+    /// Craft patch (image masks and the soft mask): `mask` drawn for this canvas, from the cache
+    /// when it was drawn before.
+    fn drawn_soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {
+        let settings = *self.ctx.render_settings();
+        let edges = self.edges.soft_mask();
+        let (width, height) = (self.ctx.width(), self.ctx.height());
+        self.soft_mask_cache
+            .entry(mask.cache_key())
+            .or_insert_with(|| draw_soft_mask(mask, settings, width, height, self.preview, edges, &self.warning_sink))
+            .clone()
+    }
+
+    /// Craft patch (skipped images): draws what `prepare_image` made. The limits and buffers are
+    /// checked there; only the canvas's `max_coverage` can still leave the image out.
+    fn draw_prepared_image(&mut self, mut image: PreparedImage) {
+        let masked = image.mask.is_some();
+        if (masked || self.force_images_may_have_transparency()) && !image.pixels.may_have_transparency() {
+            // Doesn't copy the pixels, which nothing shares.
+            Arc::make_mut(&mut image.pixels).set_may_have_transparency(true);
+        }
+        if image.kept {
+            log::warn!("Image resampling exceeded its buffer limit; retaining the original resolution");
+        }
+        if let Some(mask) = image.mask {
+            self.ctx.push_mask_layer(mask);
+        }
+        self.draw_pixmap(image.pixels, image.quality, image.transform);
+        if masked {
+            self.ctx.pop_layer();
+        }
+    }
+
+    /// Craft patch (skipped images): the pixels an image is drawn with, for `cur_transform`, or
+    /// `None` when the image is left out. The limits are checked and the image's sample buffers
+    /// are allocated here, before anything is drawn or cleared. An image past a limit, or whose
+    /// sample buffers can't be allocated, is reported. `framed` adds the [`GLYPH_IMAGE_FRAME`].
+    fn prepare_image(
+        &self,
+        image_data: ImageData,
+        alpha_data: Option<LumaData>,
+        cur_transform: Affine,
+        framed: bool,
+    ) -> Option<PreparedImage> {
+        let (x_scale, y_scale) = image_scales(&cur_transform)?;
         let (source_width, source_height) = (image_data.width(), image_data.height());
         let channels = match &image_data {
             ImageData::Luma(_) => 1,
@@ -1343,31 +1699,25 @@ impl Renderer {
         if source_byte_len(source_width, source_height, channels, MAX_IMAGE_PIXELS)
             != Some(data_len)
         {
-            log::warn!("Image has invalid or over-limit source dimensions/data and was skipped");
-            return;
+            self.skip_image("Image has invalid or over-limit source dimensions/data");
+            return None;
         }
         let interpolate = image_data.interpolate();
         let requested_resize = x_scale < 1.0 || y_scale < 1.0;
-        // PdfCraft patch: an image that did not ask for interpolation and is drawn below its
-        // resolution is shrunk by area averaging (`area_shrink`), not nearest-neighbour, which
-        // broke up the text of scans shown at screen size. Type 3 glyph images keep the nearest
-        // shrink of #624: they are drawn with a frame of their own and never snapped.
-        // PdfCraft patch (#1700): a 1-bit source (an `/ImageMask`, a `/BitsPerComponent 1` image or
-        // a Type 3 glyph's image mask) is line art, where picking the sample under the target
-        // pixel's centre drops a one-pixel stroke whenever the picking grid misses it. Such a
-        // source is area-averaged, Type 3 glyph images included, as poppler and Acrobat draw it.
-        let one_bit = image_data.one_bit() || alpha_data.as_ref().is_some_and(|a| a.one_bit);
-        let area = !interpolate
-            && requested_resize
-            && (one_bit || !self.in_type3_glyph)
-            // Wider sources keep #624's bounded nearest-neighbour shrink (`area_shrink` refuses
-            // them): skipping them, as a refused shrink at source size would, loses the image.
-            && source_width.max(source_height) <= MAX_RESAMPLING_SOURCE_SIDE;
+        let raster_source = RasterSource {
+            size: (source_width, source_height),
+            channels,
+            alpha: alpha_data.is_some(),
+            interpolate,
+            one_bit: image_data.one_bit() || alpha_data.as_ref().is_some_and(|a| a.one_bit),
+            in_type3_glyph: self.in_type3_glyph,
+        };
+        let area = raster_source.shrinks_by_area((x_scale, y_scale));
         let mut alpha_data = alpha_data;
         if let Some(a) = alpha_data.take() {
             if source_byte_len(a.width, a.height, 1, MAX_IMAGE_PIXELS) != Some(a.data.len()) {
-                log::warn!("Image has invalid or over-limit alpha dimensions/data and was skipped");
-                return;
+                self.skip_image("Image has invalid or over-limit alpha dimensions/data");
+                return None;
             }
             if a.width != source_width || a.height != source_height || a.interpolate != interpolate
             {
@@ -1391,8 +1741,7 @@ impl Renderer {
                         });
                     }
                     None => {
-                        self.draw_image_with_alpha_mask(image_data, a);
-                        return;
+                        return self.prepare_image_with_alpha_mask(image_data, a, cur_transform, framed);
                     }
                 }
             } else {
@@ -1405,30 +1754,12 @@ impl Renderer {
             ImageQuality::Low
         };
         let has_alpha = alpha_data.is_some();
-        let mut may_have_transparency = has_alpha || self.force_images_may_have_transparency();
-        let (new_width, new_height) = match image_resampling_size(
-            source_width,
-            source_height,
-            channels,
-            data_len,
-            x_scale,
-            y_scale,
-            MAX_IMAGE_PIXELS,
-            interpolate,
-        ) {
-            Some(target) => target,
-            None => {
-                if image_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS).is_none() {
-                    log::warn!(
-                        "Image resampling exceeded its buffer limit and the original resolution cannot fit the backend; image skipped"
-                    );
-                    return;
-                }
-                log::warn!(
-                    "Image resampling exceeded its buffer limit; retaining the original resolution"
-                );
-                (source_width, source_height)
-            }
+        let mut may_have_transparency = has_alpha;
+        let Some(((new_width, new_height), snapped, kept)) =
+            raster_plan(&raster_source, &cur_transform, (x_scale, y_scale))
+        else {
+            self.skip_image("Image does not fit the backend at the size it is drawn");
+            return None;
         };
         // PdfCraft patch (#624): High is bicubic and would blend the nearest pre-resize of an image
         // that did not request interpolation, so only interpolated glyph images are promoted.
@@ -1458,31 +1789,6 @@ impl Renderer {
         {
             quality = ImageQuality::Medium;
         }
-        // PdfCraft patch: an image that is shrunk (filtered or area-averaged), with its axes along
-        // the device's (upright, mirrored or a quarter turn), lands on whole device pixels. It is
-        // shrunk once to exactly its snapped device rectangle and drawn 1:1 from the snapped
-        // corner. Otherwise the shrunk raster (rounded up to a whole size) is sampled a second time
-        // at a fractional scale and offset, which blurs scans and photos (or, by the nearest
-        // sampler of a non-interpolated image, drops samples again).
-        let snapped = if (interpolate || area)
-            && requested_resize
-            && !self.in_type3_glyph
-            && (new_width, new_height) != (source_width, source_height)
-        {
-            snap_minified_image(&cur_transform, (source_width, source_height), (new_width, new_height))
-        } else {
-            None
-        };
-        let (new_width, new_height) = snapped.map_or((new_width, new_height), |s| (s.0, s.1));
-        // PdfCraft patch: an area shrink never enlarges. A side drawn at or above its resolution
-        // (an image shrunk across and stretched down, as a 204 × 98 dpi fax is, or a snapped side
-        // rounded past its source) keeps its samples and is enlarged by the sampler; the snap
-        // then no longer matches, so the full transform places the image.
-        let (new_width, new_height) = if area {
-            (new_width.min(source_width), new_height.min(source_height))
-        } else {
-            (new_width, new_height)
-        };
         let needs_resize = (new_width, new_height) != (source_width, source_height);
 
         // PdfCraft patch (#624): a minified image with a soft mask that is neither interpolated nor
@@ -1516,13 +1822,12 @@ impl Renderer {
             (None, image, Some(alpha)) => {
                 let Some(len) = source_byte_len(source_width, source_height, 4, MAX_IMAGE_PIXELS)
                 else {
-                    return;
+                    self.skip_image("Image RGBA dimensions exceeded the buffer limit");
+                    return None;
                 };
                 let Some(mut rgba) = image_buffer(len) else {
-                    log::warn!(
-                        "Image RGBA buffer could not be allocated and the image was skipped"
-                    );
-                    return;
+                    self.skip_image("Image RGBA buffer could not be allocated");
+                    return None;
                 };
                 match image {
                     ImageData::Luma(luma) => {
@@ -1572,10 +1877,10 @@ impl Renderer {
             (data, source_width, source_height)
         };
         if image_byte_len(img_width, img_height, 4, MAX_IMAGE_PIXELS).is_none() {
-            log::warn!(
-                "Image resampling failed and the original resolution cannot fit the backend; image skipped"
+            self.skip_image(
+                "Image resampling failed and the original resolution cannot fit the backend",
             );
-            return;
+            return None;
         }
         let mut additional_transform = Affine::scale_non_uniform(
             source_width as f64 / img_width as f64,
@@ -1585,11 +1890,12 @@ impl Renderer {
             data
         } else {
             let Some(len) = image_byte_len(img_width, img_height, 4, MAX_IMAGE_PIXELS) else {
-                return;
+                self.skip_image("Image RGBA dimensions exceeded the buffer limit");
+                return None;
             };
             let Some(mut rgba) = image_buffer(len) else {
-                log::warn!("Image RGBA buffer could not be allocated and the image was skipped");
-                return;
+                self.skip_image("Image RGBA buffer could not be allocated");
+                return None;
             };
             match format {
                 ImagePixelFormat::Luma => rgba.extend(data.iter().flat_map(|g| [*g, *g, *g, 255])),
@@ -1608,20 +1914,20 @@ impl Renderer {
         }
         // Type 3 glyphs get a transparent two-pixel frame for interpolation. Check the padded
         // RGBA allocation and u16 dimensions too, before narrowing or growing either side.
-        if self.in_type3_glyph {
-            let (Some(width), Some(height)) = (img_width.checked_add(4), img_height.checked_add(4))
+        if framed {
+            let frame = 2 * GLYPH_IMAGE_FRAME;
+            let (Some(width), Some(height)) = (img_width.checked_add(frame), img_height.checked_add(frame))
             else {
-                return;
+                self.skip_image("Image glyph padding overflowed its dimensions");
+                return None;
             };
             let Some(len) = image_byte_len(width, height, 4, MAX_IMAGE_PIXELS) else {
-                log::warn!(
-                    "Image glyph padding exceeded its buffer limit and the image was skipped"
-                );
-                return;
+                self.skip_image("Image glyph padding exceeded its buffer limit");
+                return None;
             };
             let Some(mut padded) = image_buffer(len) else {
-                log::warn!("Image glyph padding could not be allocated and the image was skipped");
-                return;
+                self.skip_image("Image glyph padding could not be allocated");
+                return None;
             };
             let row_len = width as usize * 4; // Checked RGBA length above bounds every row.
             padded.resize(row_len * 2, 0);
@@ -1636,12 +1942,6 @@ impl Renderer {
             may_have_transparency = true;
             rgba_data = padded;
         }
-        let pixmap = Pixmap::from_parts_with_opacity(
-            bytemuck::cast_vec(rgba_data),
-            img_width as u16,
-            img_height as u16,
-            may_have_transparency,
-        );
         // The snapped transform draws the raster 1:1, so it holds only if the shrink produced the
         // snapped size. A failed resize hands back the source raster: drawn 1:1 it would come out
         // at its source size, so it keeps the full transform instead.
@@ -1649,11 +1949,27 @@ impl Renderer {
             Some((w, h, draw)) if (img_width, img_height) == (w, h) => draw,
             _ => cur_transform * additional_transform,
         };
-        self.draw_pixmap(Arc::new(pixmap), quality, draw_transform);
+        Some(PreparedImage {
+            pixels: Arc::new(Pixmap::from_parts_with_opacity(
+                bytemuck::cast_vec(rgba_data),
+                img_width as u16,
+                img_height as u16,
+                may_have_transparency,
+            )),
+            quality,
+            transform: draw_transform,
+            mask: None,
+            kept,
+        })
     }
 
     /// PdfCraft patch (30): the cell pixmap of tiling pattern `t`, `size` pixels drawn at
     /// `initial_transform`; a cell with a `key` is drawn once and then taken from `tiling_cells`.
+    ///
+    /// Craft patch (knockout groups): with `rest` the cell's shape less its alpha instead, as the alpha
+    /// of a black pixmap, or `None` when that is 0 everywhere, as it is where every paint of the cell is
+    /// opaque. When the page's budget for nested content ends before this second drawing of the cell,
+    /// the rest is missing and a paint that isn't opaque leaves a part of what is under it.
     fn tiling_cell(
         &mut self,
         t: &hayro_interpret::pattern::TilingPattern<'_>,
@@ -1661,7 +1977,8 @@ impl Renderer {
         size: (u16, u16),
         initial_transform: Affine,
         is_stroke: bool,
-    ) -> Arc<Pixmap> {
+        rest: bool,
+    ) -> Option<Arc<Pixmap>> {
         if let Some(cell) = key.and_then(|key| self.tiling_cells.get(&key)) {
             return cell;
         }
@@ -1672,9 +1989,10 @@ impl Renderer {
             color_replacement: None,
             in_annotations: false,
             knockout: Vec::new(),
-            erasing: false,
-            knockout_passes: Vec::new(),
-            erase_groups: 0,
+            fill_stroke_blend_stack: Vec::new(),
+            blend_mode: BlendMode::Normal,
+            alpha_is_shape: false,
+            logged_kept_images: HashSet::new(),
             cur_mask: None,
             inside_pattern: true,
             soft_mask_cache: HashMap::default(),
@@ -1686,16 +2004,32 @@ impl Renderer {
             preview: self.preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
+            edges: self.edges,
+            warning_sink: self.warning_sink.clone(),
         };
-        t.interpret(&mut renderer, initial_transform, is_stroke);
+        renderer.ctx.set_aliasing_threshold(self.edges.threshold);
+        if rest {
+            renderer.knock_out_fill(|renderer| {
+                t.interpret(renderer, initial_transform, is_stroke);
+            });
+        } else {
+            t.interpret(&mut renderer, initial_transform, is_stroke);
+        }
         let mut pix = offscreen_pixmap(size.0, size.1, true);
         renderer.ctx.flush();
         let mut resources = vello_cpu::Resources::default();
         renderer.ctx.render_to_pixmap(&mut resources, &mut pix);
+        if rest {
+            // 1 - (q + 1 - f) = f - q.
+            for px in pix.data_mut() {
+                *px = PremulRgba8 { r: 0, g: 0, b: 0, a: 255 - px.a };
+            }
+        }
         // PdfCraft patch (79): the opacity belongs in the cell, and `TilingCellKey::opacity`
         // keeps a cell drawn at one `ca`/`CA` from being reused at another.
         apply_tiling_opacity(&mut pix, t.opacity);
-        let pix = Arc::new(pix);
+        let empty = rest && pix.data().iter().all(|px| px.a == 0);
+        let pix = (!empty).then(|| Arc::new(pix));
         if let Some(key) = key {
             self.tiling_cells.insert(key, pix.clone());
         }
@@ -1730,13 +2064,33 @@ impl Renderer {
             .fill_rect(&Rect::new(0.0, 0.0, width as f64, height as f64));
     }
 
+    /// Craft patch (knockout groups): draws `content` on this empty canvas as an element that knocks out
+    /// an opaque fill of it. Where the content has the shape `f` and the opacity `q`, the canvas then has
+    /// the opacity `q + 1 - f`, which tells the shape.
+    fn knock_out_fill(&mut self, content: impl FnOnce(&mut Self)) {
+        let canvas = Rect::new(0.0, 0.0, f64::from(self.ctx.width()), f64::from(self.ctx.height()));
+        self.push_transparency_group(1.0, None, BlendMode::Normal);
+        self.set_knockout();
+        self.ctx.set_paint(AlphaColor::<Srgb>::WHITE);
+        self.ctx.fill_rect(&canvas);
+        self.push_transparency_group(1.0, None, BlendMode::Normal);
+        self.set_blend_mode(BlendMode::Normal);
+        content(self);
+        self.pop_transparency_group();
+        self.pop_transparency_group();
+    }
+
     /// PdfCraft patch (27): one ink pass of `group` (see [`InkState`]) on a `width` × `height`
     /// canvas whose corner is device point `offset`; `None` when the group holds something the
     /// pass has no tints for.
+    ///
+    /// Craft patch (knockout groups): with `over_ink` the group knocks out an opaque fill of the
+    /// canvas (`knock_out_fill`), whose opacity tells the group's shape (see `cmyk_group_band`).
     fn ink_pass(
         &self,
         group: &hayro_interpret::CmykGroup<'_, '_>,
         pass: InkPass,
+        over_ink: bool,
         offset: (f64, f64),
         width: u16,
         height: u16,
@@ -1759,17 +2113,28 @@ impl Renderer {
                 pass: Some(pass),
                 unsupported: false,
             },
+            edges: self.edges,
+            warning_sink: self.warning_sink.clone(),
             knockout: Vec::new(),
-            erasing: false,
-            erase_groups: 0,
-            knockout_passes: Vec::new(),
+            fill_stroke_blend_stack: Vec::new(),
+            blend_mode: BlendMode::Normal,
+            alpha_is_shape: false,
+            logged_kept_images: HashSet::new(),
         };
+        renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
         // that a paint covers completely without the blend mode, so the middle of a group wider
         // than about two tiles lost its blend (#3777).
-        renderer.ctx.push_layer(None, None, None, None, None);
-        group.interpret(&mut renderer, offset);
-        renderer.ctx.pop_layer();
+        let content = |renderer: &mut Self| {
+            renderer.ctx.push_layer(None, None, None, None, None);
+            group.interpret(renderer, offset);
+            renderer.ctx.pop_layer();
+        };
+        if over_ink {
+            renderer.knock_out_fill(content);
+        } else {
+            content(&mut renderer);
+        }
         if renderer.ink.unsupported {
             return None;
         }
@@ -1783,15 +2148,32 @@ impl Renderer {
     /// PdfCraft patch (27): rows `offset.1` .. `offset.1 + height` of `group` blended in CMYK, as
     /// a `width` × `height` premultiplied pixmap whose corner is device point `offset`; `None`
     /// when the group holds something a pass has no tints for, or its tints can't be converted.
+    ///
+    /// Craft patch (knockout groups): with `with_shape` also the shape that the group has besides its
+    /// alpha, as the alpha of a second pixmap: `r` such that the group's shape is the union of its
+    /// alpha `q` and `r`, `1 - (1 - q) * (1 - r)`.
     fn cmyk_group_band(
         &self,
         group: &hayro_interpret::CmykGroup<'_, '_>,
+        with_shape: bool,
         offset: (f64, f64),
         width: u16,
         height: u16,
-    ) -> Option<Pixmap> {
-        let cmy = self.ink_pass(group, InkPass::Cmy, offset, width, height)?;
-        let k = self.ink_pass(group, InkPass::K, offset, width, height)?;
+    ) -> Option<(Pixmap, Option<Pixmap>)> {
+        let cmy = self.ink_pass(group, InkPass::Cmy, false, offset, width, height)?;
+        let k = self.ink_pass(group, InkPass::K, false, offset, width, height)?;
+        let mut rest = None;
+        if with_shape {
+            let mut over_ink = self.ink_pass(group, InkPass::K, true, offset, width, height)?;
+            for (px, own) in over_ink.data_mut().iter_mut().zip(cmy.data()) {
+                // (q + 1 - f) - q = 1 - f, and 1 - f = (1 - q) * (1 - r).
+                let outside = u32::from(px.a.saturating_sub(own.a));
+                let left = u32::from(255 - own.a);
+                let a = if left == 0 { 0 } else { 255 - ((outside * 255 + left / 2) / left).min(255) as u8 };
+                *px = PremulRgba8 { r: 0, g: 0, b: 0, a };
+            }
+            rest = Some(over_ink);
+        }
 
         // A tint is a pass's premultiplied colour un-premultiplied and complemented.
         let ink = |premul: u8, alpha: u8| {
@@ -1817,7 +2199,14 @@ impl Renderer {
             let premul = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
             *px = PremulRgba8 { r: premul(rgb[0]), g: premul(rgb[1]), b: premul(rgb[2]), a: coverage.a };
         }
-        Some(result)
+        // Every buffer of the band is held here.
+        #[cfg(test)]
+        {
+            let pixmaps = [Some(&cmy), Some(&k), rest.as_ref(), Some(&result)];
+            let held: usize = pixmaps.into_iter().flatten().map(|pixmap| size_of_val(pixmap.data())).sum();
+            CMYK_BANDS.with_borrow_mut(|bands| bands.push(held + tints.capacity() + rgb.capacity()));
+        }
+        Some((result, rest))
     }
 
     /// PdfCraft patch: remaps a solid paint colour through `color_replacement`, if one is
@@ -1863,62 +2252,141 @@ impl Renderer {
         ))
     }
 
-    #[must_use]
-    fn set_paint(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool) -> PaintSetup {
-        // PdfCraft patch (22): in a knockout erase pass every paint clears what is under its
-        // shape (a transparent fill with `Compose::Copy`, weighted by coverage).
-        let element_mode = self.knockout_pass().map(|pass| pass.element_mode);
-        let other_pass =
-            !self.erasing && element_mode.is_some_and(|mode| self.knockout_pass_skips(mode));
-        if self.erasing || other_pass {
-            if is_shading(paint) {
-                self.knockout_shading(paint, path, is_stroke, false);
-                return PaintSetup::Nothing;
+    /// Paints `path` with `paint`: `draw` draws it on the context, whose paint is set and which is
+    /// clipped to the paint's own clip path with `clip_rule`.
+    ///
+    /// Craft patch (knockout groups): the drawing of an element of a knockout group (ISO 32000-2
+    /// §11.4.6). Each element is one draw, and a tiling pattern two that are left out together, so the
+    /// scene's coverage has room for all of it or for none. Its shape is the coverage of the path, for a
+    /// pattern only where that paints (§8.7.3 and §8.7.4), and with `alpha_is_shape` also its opacity
+    /// and its soft mask. Two ways to draw straight into the group are exact: `Compose::Copy` replaces
+    /// what the coverage covers, and a paint whose whole alpha is shape replaces that by compositing
+    /// over it. Any other element gets a layer, which keeps its shape apart: a tiling pattern, one with
+    /// a soft mask that is opacity, and over a backdrop one with a blend mode or with an alpha that is
+    /// opacity.
+    ///
+    /// Inside an element the shape of each paint is told to the context. Only a faded shading and a
+    /// tiling pattern need a layer there. The shape of a shading is where it paints, which its alpha
+    /// tells only at full opacity. In the cell of a tiling pattern a paint can have an opacity of its
+    /// own, so its shape can be more than its alpha also at full opacity (`add_tiling_shape`).
+    fn paint_path(
+        &mut self,
+        paint: &Paint<'_>,
+        path: &BezPath,
+        is_stroke: bool,
+        clip_rule: FillRule,
+        draw: impl Fn(&mut RenderContext),
+    ) {
+        if !self.tracks_shape() {
+            self.paint_path_now(paint, path, is_stroke, clip_rule, draw);
+            return;
+        }
+        let group = self.knockout_backdrop();
+        let over_backdrop = group == Some(InitialBackdrop::Underlying);
+        let shading = is_shading(paint);
+        let tiling = matches!(paint, Paint::Pattern(_)) && !shading;
+        // Once a path was refused nothing more is drawn, so the shading needn't be sampled.
+        if shading && self.ctx.coverage_full() {
+            return;
+        }
+        // Its color and the rest of its shape are left out together, before a cell is drawn.
+        if tiling && !self.ctx.room_to_draw_twice(path, is_stroke) {
+            return;
+        }
+        let masked = self.cur_mask.is_some();
+        let faded = tiling || (shading && !self.alpha_is_shape && (masked || paint_opacity(paint) < 1.0));
+        let alpha_shape = self.alpha_is_shape || shading || tiling;
+        let own_layer = faded
+            || (over_backdrop && self.blend_mode != BlendMode::Normal)
+            || (group.is_some() && !alpha_shape && masked)
+            || (over_backdrop && !alpha_shape && !is_opaque_color(paint));
+
+        let blend_mode = self.ctx.blend_mode();
+        if !own_layer {
+            if group.is_some() && alpha_shape {
+                self.ctx.set_blend_mode(peniko::BlendMode::default());
             }
-            self.ctx.set_blend_mode(knockout_blend_mode());
-            self.ctx.set_paint(AlphaColor::<Srgb>::new([0.0, 0.0, 0.0, 0.0]));
-            return PaintSetup::Clip(None);
-        }
-        if self.in_knockout() && is_shading(paint) {
-            self.knockout_shading(paint, path, is_stroke, true);
-            return PaintSetup::Nothing;
-        }
-        self.paint_setup(paint, path, is_stroke)
-    }
-
-    /// PdfCraft patch (26): a shading in a knockout group replaces what is under it where it
-    /// paints, which a mesh's triangles or the shading's `/BBox` may make less than the path,
-    /// so it can't be copied over the path like other paints. The shading at full opacity,
-    /// composited with `Compose::DestOut`, clears its shape; then, when `paint_it`, the shading
-    /// is painted over the cleared area. A shading that paints nothing clears nothing. The
-    /// caller paints nothing more.
-    fn knockout_shading(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, paint_it: bool) {
-        let PaintSetup::Clip(clip) = self.paint_setup(&shape_of(paint), path, is_stroke) else { return };
-        if let Some(clip) = clip.as_ref() {
-            self.push_clip_path_inner(clip, FillRule::NonZero);
-        }
-        self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::DestOut));
-        self.draw_shape(path, is_stroke);
-        if paint_it && let PaintSetup::Clip(_) = self.paint_setup(paint, path, is_stroke) {
-            self.ctx.set_blend_mode(peniko::BlendMode::new(Mix::Normal, Compose::SrcOver));
-            self.draw_shape(path, is_stroke);
-        }
-        if clip.is_some() {
-            self.ctx.pop_clip_path();
-        }
-        self.ctx.set_blend_mode(knockout_blend_mode());
-    }
-
-    fn draw_shape(&mut self, path: &BezPath, is_stroke: bool) {
-        if is_stroke {
-            self.ctx.stroke_path(path);
+            self.ctx.set_alpha_is_shape(alpha_shape);
+            self.paint_path_now(paint, path, is_stroke, clip_rule, draw);
         } else {
-            self.ctx.fill_path(path);
+            let layer_blend = if group == Some(InitialBackdrop::Transparent) {
+                peniko::BlendMode::default()
+            } else {
+                convert_blend_mode(self.blend_mode)
+            };
+            // The layer fades a pattern. Any other paint keeps its opacity and its soft mask.
+            let mask = if faded { self.cur_mask.take() } else { None };
+            let opacity = faded.then(|| paint_opacity(paint));
+            self.ctx.push_layer(None, Some(layer_blend), opacity, mask.clone(), None);
+            self.ctx.set_blend_mode(peniko::BlendMode::default());
+            self.ctx.set_alpha_is_shape(alpha_shape);
+            if faded {
+                self.ctx.reset_mask();
+                let paint = shape_of(paint);
+                self.paint_path_now(&paint, path, is_stroke, clip_rule, &draw);
+                if tiling {
+                    self.add_tiling_shape(&paint, path, is_stroke, draw);
+                }
+            } else {
+                self.paint_path_now(paint, path, is_stroke, clip_rule, draw);
+            }
+            self.ctx.pop_layer();
+            if let Some(mask) = mask {
+                self.ctx.set_mask(mask.clone());
+                self.cur_mask = Some(mask);
+            }
+        }
+        self.ctx.set_alpha_is_shape(self.alpha_is_shape);
+        self.ctx.set_blend_mode(blend_mode);
+    }
+
+    /// Craft patch (knockout groups): adds the shape that the tiling pattern `paint` has besides its
+    /// alpha, where a paint in its cell isn't opaque, to the layer that the pattern was just drawn into.
+    /// It is drawn in a layer whose opacity, 0, is not part of its shape, so it adds no color. The
+    /// layer is added to the shape (`Compose::Plus`), so that a pixel which the path covers in part has
+    /// that part of the whole shape.
+    fn add_tiling_shape(
+        &mut self,
+        paint: &Paint<'_>,
+        path: &BezPath,
+        is_stroke: bool,
+        draw: impl FnOnce(&mut RenderContext),
+    ) {
+        // The paint of a tiling pattern has no clip path.
+        let PaintSetup::Clip(_) = self.set_paint(paint, path, is_stroke, true) else { return };
+        self.ctx.set_alpha_is_shape(false);
+        let add = peniko::BlendMode::new(Mix::Normal, Compose::Plus);
+        self.ctx.push_layer(None, Some(add), Some(0.0), None, None);
+        self.ctx.set_alpha_is_shape(true);
+        draw(&mut self.ctx);
+        self.ctx.pop_layer();
+    }
+
+    /// `paint_path` with the state of the context as it is.
+    fn paint_path_now(
+        &mut self,
+        paint: &Paint<'_>,
+        path: &BezPath,
+        is_stroke: bool,
+        clip_rule: FillRule,
+        draw: impl FnOnce(&mut RenderContext),
+    ) {
+        let PaintSetup::Clip(clip_path) = self.set_paint(paint, path, is_stroke, false) else { return };
+        if let Some(clip_path) = clip_path.as_ref() {
+            self.push_clip_path_inner(clip_path, clip_rule);
+        }
+        draw(&mut self.ctx);
+        if clip_path.is_some() {
+            self.ctx.pop_clip_path();
         }
     }
 
     /// The paint `paint` draws on `path` with, set on the context (see [`PaintSetup`]).
-    fn paint_setup(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool) -> PaintSetup {
+    ///
+    /// Craft patch (knockout groups): with `rest`, for a tiling pattern alone, the paint has the shape of
+    /// the pattern less its alpha as its alpha (`tiling_cell`). There is `Nothing` to paint when the
+    /// alpha is the whole shape.
+    fn set_paint(&mut self, paint: &Paint<'_>, path: &BezPath, is_stroke: bool, rest: bool) -> PaintSetup {
         let mut paint_transform = Affine::IDENTITY;
         let mut clip_path = None;
         // PdfCraft patch (19): `Extend::Repeat` tiles the texture over the path; a mesh texture
@@ -2064,8 +2532,12 @@ impl Renderer {
                                 pixels: (pix_width, pix_height),
                                 scale: (u64::from(xs.to_bits()), u64::from(ys.to_bits())),
                                 opacity: u64::from(t.opacity.to_bits()),
+                                rest,
                             });
-                            let pix = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke);
+                            let Some(pix) = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke, rest)
+                            else {
+                                return PaintSetup::Nothing;
+                            };
                             paint_transform = path_transform.inverse() * t.matrix * initial_transform.inverse();
                             let image = Image {
                                 image: ImageSource::Pixmap(pix),
@@ -2109,8 +2581,12 @@ impl Renderer {
                             scale: (xs.to_bits(), ys.to_bits()),
                             // PdfCraft patch (79): the cell carries the opacity it was drawn at.
                             opacity: u64::from(t.opacity.to_bits()),
+                            rest,
                         });
-                        let pix = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke);
+                        let Some(pix) = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke, rest)
+                        else {
+                            return PaintSetup::Nothing;
+                        };
 
                         // TODO: Fix these
                         if t.x_step < 0.0 {
@@ -2156,6 +2632,9 @@ impl Renderer {
         stroke_props: &StrokeProps,
         is_text: bool,
     ) {
+        if is_none_color(paint) {
+            return;
+        }
         self.ctx.set_transform(transform);
         let reach = self.set_stroke_properties(stroke_props, is_text, path);
         // PdfCraft patch: see `may_paint_canvas`.
@@ -2165,14 +2644,7 @@ impl Renderer {
 
         // PdfCraft patch: apply the reading-colours mapping before painting.
         let paint = self.replaced(paint, is_text);
-        let PaintSetup::Clip(clip_path) = self.set_paint(&paint, path, true) else { return };
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, FillRule::NonZero);
-        }
-        self.ctx.stroke_path(path);
-        if clip_path.is_some() {
-            self.ctx.pop_clip_path();
-        }
+        self.paint_path(&paint, path, true, FillRule::NonZero, |ctx| ctx.stroke_path(path));
     }
 
     fn fill_path(
@@ -2185,6 +2657,9 @@ impl Renderer {
         // reading-colours mapping.
         is_text: bool,
     ) {
+        if is_none_color(paint) {
+            return;
+        }
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.ctx.set_transform(transform);
         // PdfCraft patch: see `may_paint_canvas`.
@@ -2194,16 +2669,7 @@ impl Renderer {
 
         // PdfCraft patch: apply the reading-colours mapping before painting.
         let paint = self.replaced(paint, is_text);
-        let PaintSetup::Clip(clip_path) = self.set_paint(&paint, path, false) else { return };
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, fill_rule);
-        }
-
-        self.ctx.fill_path(path);
-
-        if clip_path.is_some() {
-            self.ctx.pop_clip_path();
-        }
+        self.paint_path(&paint, path, false, fill_rule, |ctx| ctx.fill_path(path));
     }
 
     fn fill_glyph<'a>(
@@ -2310,23 +2776,23 @@ impl<'a> Device<'a> for Renderer {
             self.ink.unsupported = true;
             return;
         }
-        // PdfCraft patch (22): an erase pass paints nothing; an unmasked image's rectangle was
-        // cleared by `knockout_shape`, and a masked image's shape is left alone.
-        if self.erasing {
-            return;
-        }
         let Some((target_width, target_height)) =
             self.image_draw_size(image.width(), image.height(), transform)
         else {
             return;
         };
         self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.ctx.set_aliasing_threshold(Some(1));
+        self.ctx.set_aliasing_threshold(IMAGE_ALIASING_THRESHOLD);
 
         match image {
             hayro_interpret::Image::Stencil(s) => {
+                // Craft patch (knockout groups): the shape of a stencil is what it covers.
+                self.ctx.set_alpha_is_shape(true);
                 s.with_stencil(
                     |stencil, paint| {
+                        if is_none_color(paint) {
+                            return;
+                        }
                         transform *= Affine::scale_non_uniform(
                             stencil.scale_factors.0 as f64,
                             stencil.scale_factors.1 as f64,
@@ -2340,14 +2806,10 @@ impl<'a> Device<'a> for Renderer {
                         match paint {
                             Paint::Color(c) => {
                                 let color = c.to_rgba().to_rgba8();
-                                let (rgb_bytes, alpha) = (
-                                    stencil
-                                        .data
-                                        .iter()
-                                        .flat_map(|_| [color[0], color[1], color[2]])
-                                        .collect::<Vec<u8>>(),
-                                    color[3],
-                                );
+                                let [r, g, b, alpha] = color;
+                                let Some(rgb_bytes) = self.stencil_ink(&stencil, [r, g, b], &transform, self.in_type3_glyph) else {
+                                    return;
+                                };
 
                                 let blend_mode = self.ctx.blend_mode();
                                 let push_layer =
@@ -2388,24 +2850,10 @@ impl<'a> Device<'a> for Renderer {
                                     stencil.width as f64,
                                     stencil.height as f64,
                                 );
-                                let Some(len) = source_byte_len(
-                                    stencil.width,
-                                    stencil.height,
-                                    3,
-                                    MAX_IMAGE_PIXELS,
-                                ) else {
-                                    log::warn!(
-                                        "Stencil mask dimensions exceeded the buffer limit; image skipped"
-                                    );
+                                // Without a glyph's frame, as it is drawn below.
+                                let Some(white) = self.stencil_ink(&stencil, [255; 3], &transform, false) else {
                                     return;
                                 };
-                                let Some(mut white) = image_buffer(len) else {
-                                    log::warn!(
-                                        "Stencil mask buffer could not be allocated; image skipped"
-                                    );
-                                    return;
-                                };
-                                white.resize(len, 255);
                                 // PdfCraft patch (30): under a clip of the stencil's device
                                 // rectangle, the pattern is painted into a layer of its own and
                                 // cut to the stencil by a layer holding the stencil, composited
@@ -2438,17 +2886,10 @@ impl<'a> Device<'a> for Renderer {
                                 // PdfCraft patch: a stencil mask is painted with the fill
                                 // (non-stroking) paint; `true` drew an uncoloured tiling pattern
                                 // in its stroke colour (black by default) (#2975).
-                                if let PaintSetup::Clip(clip_path) =
-                                    self.set_paint(paint, &stencil_rect.to_path(0.1), false)
-                                {
-                                    if let Some(clip_path) = clip_path.as_ref() {
-                                        self.push_clip_path_inner(clip_path, FillRule::NonZero);
-                                    }
-                                    self.ctx.fill_rect(&stencil_rect);
-                                    if clip_path.is_some() {
-                                        self.ctx.pop_clip_path();
-                                    }
-                                }
+                                self.paint_path(paint, &stencil_rect.to_path(0.1), false, FillRule::NonZero, |ctx| {
+                                    ctx.fill_rect(&stencil_rect);
+                                });
+                                self.ctx.set_alpha_is_shape(true);
 
                                 // The stencil, as white ink under its own coverage, keeps the
                                 // pattern where it paints and clears the rest of the clip.
@@ -2490,19 +2931,17 @@ impl<'a> Device<'a> for Renderer {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
+                if let Some((mut prepared, alpha_is_shape)) = self.prepare_raster(&r, transform, (target_width, target_height)) {
+                    prepared.kept = prepared.kept && self.logged_kept_images.insert(image_placement(&r, transform));
+                    self.ctx.set_alpha_is_shape(alpha_is_shape);
+                    self.draw_prepared_image(prepared);
+                }
             }
         }
+        self.ctx.set_alpha_is_shape(self.alpha_is_shape);
 
-        self.ctx.set_aliasing_threshold(None);
+        // Craft patch (hard edges): back to this renderer's edges.
+        self.ctx.set_aliasing_threshold(self.edges.threshold);
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
@@ -2523,12 +2962,15 @@ impl<'a> Device<'a> for Renderer {
     /// result goes into the layer the interpreter pushed for the group, which composites it
     /// with the group's opacity, soft mask and blend mode as before. Declined (and so drawn as
     /// before) under reading colours, inside a pass (a nested group then blends in the pass's
-    /// own CMYK), while erasing for a knockout group (the contents must clear, not paint), and
-    /// for contents a pass has no tints for.
+    /// own CMYK), and for contents a pass has no tints for.
+    ///
+    /// Craft patch (knockout groups): inside a knockout group a third pass finds the shape of the
+    /// contents, which can be more than their alpha.
     fn draw_isolated_cmyk_group(&mut self, group: &hayro_interpret::CmykGroup<'a, '_>) -> bool {
-        if self.color_replacement.is_some() || self.ink.pass.is_some() || self.erasing {
+        if self.color_replacement.is_some() || self.ink.pass.is_some() {
             return false;
         }
+        let with_shape = self.tracks_shape();
         let canvas = Rect::new(0.0, 0.0, f64::from(self.ctx.width()), f64::from(self.ctx.height()));
         let area = group.device_bbox().intersect(canvas);
         if !(area.width() > 0.0 && area.height() > 0.0) {
@@ -2545,22 +2987,33 @@ impl<'a> Device<'a> for Renderer {
         // Bands of whole rows, each within the band size: a group of any size blends in CMYK.
         // Every band is blended before any is drawn, so a group a pass has no tints for in one
         // band is drawn as before, whole.
-        let band = (CMYK_BAND_PIXELS.with(std::cell::Cell::get) / u64::from(width)).clamp(1, u64::from(height));
+        let mut pixels = CMYK_BAND_PIXELS.with(std::cell::Cell::get);
+        if with_shape {
+            // The third pass takes up to 8 more bytes per pixel of a band.
+            pixels = pixels / 3 * 2;
+        }
+        let band = (pixels / u64::from(width)).clamp(1, u64::from(height));
         // At most `height`, so it fits a u16.
         let band = band as u16;
         let mut result = offscreen_pixmap(width, height, false);
+        let mut rest = with_shape.then(|| offscreen_pixmap(width, height, false));
         let row = usize::from(width);
         let mut top = 0u16;
         while top < height {
             let rows = band.min(height - top);
-            let Some(piece) = self.cmyk_group_band(group, (x0, y0 + f64::from(top)), width, rows) else {
+            let offset = (x0, y0 + f64::from(top));
+            let Some((piece, piece_rest)) = self.cmyk_group_band(group, with_shape, offset, width, rows) else {
                 return false;
             };
             let start = usize::from(top) * row;
-            let Some(dest) = result.data_mut().get_mut(start..start + usize::from(rows) * row) else {
-                return false;
-            };
-            dest.copy_from_slice(piece.data());
+            for (whole, piece) in [(Some(&mut result), Some(piece)), (rest.as_mut(), piece_rest)] {
+                if let (Some(whole), Some(piece)) = (whole, piece) {
+                    let Some(dest) = whole.data_mut().get_mut(start..start + usize::from(rows) * row) else {
+                        return false;
+                    };
+                    dest.copy_from_slice(piece.data());
+                }
+            }
             top += rows;
         }
 
@@ -2570,7 +3023,24 @@ impl<'a> Device<'a> for Renderer {
         self.set_blend_mode(BlendMode::Normal);
         // A pattern painted earlier leaves its paint transform on the context.
         self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.draw_pixmap(Arc::new(result), ImageQuality::Low, Affine::translate((x0, y0)));
+        let place = Affine::translate((x0, y0));
+        // Craft patch (knockout groups): the alpha is a part of the shape. The rest of the shape comes
+        // from a layer whose opacity, 0, is not part of its shape, so it adds no color. The two draws
+        // are left out together when the scene's coverage has no room for both.
+        if let Some(rest) = rest {
+            self.ctx.set_transform(place);
+            let area = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).to_path(0.1);
+            if !self.ctx.room_to_draw_twice(&area, false) {
+                return true;
+            }
+            self.ctx.set_alpha_is_shape(false);
+            self.ctx.push_layer(None, None, Some(0.0), None, None);
+            self.ctx.set_alpha_is_shape(true);
+            self.draw_pixmap(Arc::new(rest), ImageQuality::Low, place);
+            self.ctx.pop_layer();
+        }
+        self.draw_pixmap(Arc::new(result), ImageQuality::Low, place);
+        self.ctx.set_alpha_is_shape(self.alpha_is_shape);
         true
     }
 
@@ -2580,21 +3050,13 @@ impl<'a> Device<'a> for Renderer {
         mask: Option<SoftMask<'_>>,
         blend_mode: BlendMode,
     ) {
-        // PdfCraft patch (22): nothing is layered in a knockout erase pass.
-        if self.erasing {
-            self.erase_groups += 1;
-            return;
-        }
-        // PdfCraft patch (26): an image or group of another pass than the current one clears
-        // what is under its shape instead of painting: its layer, drawn at full opacity with no
-        // soft mask, composites with `Compose::DestOut`. That clears the coverage of a masked
-        // image's or a stencil's mask too, which `knockout_image` leaves alone.
-        let (opacity, mask, layer_blend) = if self.knockout_pass_skips(blend_mode) {
-            (1.0, None, peniko::BlendMode::new(Mix::Normal, Compose::DestOut))
+        // Craft patch (knockout groups): an element of a knockout group blends with the group's initial
+        // backdrop. When that is transparent, there is nothing to blend with.
+        let layer_blend = if self.knockout_backdrop() == Some(InitialBackdrop::Transparent) {
+            peniko::BlendMode::default()
         } else {
-            (opacity, mask, convert_blend_mode(blend_mode))
+            convert_blend_mode(blend_mode)
         };
-        let settings = *self.ctx.render_settings();
         let force_images_may_have_transparency = mask.is_some()
             || blend_mode != BlendMode::Normal
             || self
@@ -2602,25 +3064,30 @@ impl<'a> Device<'a> for Renderer {
                 .last()
                 .copied()
                 .unwrap_or(false);
-        self.ctx.push_layer(
-            None,
-            Some(layer_blend),
-            Some(opacity),
-            // TODO: Deduplicate
-            mask.map(|m| {
-                let width = self.ctx.width();
-                let height = self.ctx.height();
-
-                self.soft_mask_cache
-                    .entry(m.cache_key())
-                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview))
-                    .clone()
-            }),
-            None,
-        );
+        let mask = mask.map(|mask| self.drawn_soft_mask(&mask));
+        self.ctx.push_layer(None, Some(layer_blend), Some(opacity), mask, None);
         self.image_transparency_stack
             .push(force_images_may_have_transparency);
-        self.knockout.push(false);
+        self.knockout.push(None);
+    }
+
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        true
+    }
+
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
+        // The layer's composition blend can differ from the active raster paint blend
+        // when a Type 3 glyph procedure runs with its own graphics state.
+        self.fill_stroke_blend_stack.push(self.ctx.blend_mode());
+        self.push_transparency_group(1.0, mask, blend_mode);
+        self.set_knockout();
+    }
+
+    fn pop_fill_stroke_group(&mut self) {
+        self.pop_transparency_group();
+        if let Some(mode) = self.fill_stroke_blend_stack.pop() {
+            self.ctx.set_blend_mode(mode);
+        }
     }
 
     fn pop_clip_path(&mut self) {
@@ -2628,123 +3095,58 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn pop_transparency_group(&mut self) {
-        if self.erasing && self.erase_groups > 0 {
-            self.erase_groups -= 1;
-            return;
-        }
         self.image_transparency_stack.pop();
         self.knockout.pop();
         self.ctx.pop_layer();
     }
 
-    /// PdfCraft patch (22): the group just pushed is a knockout group. Its elements are drawn
-    /// with `Compose::Copy`, which (weighted by coverage) replaces what earlier elements drew
-    /// where the element's shape is, so each element composites with the group's initial
-    /// backdrop (transparent: an isolated group, and the non-isolated approximation every
-    /// group layer here already makes) instead of with the elements before it. Against a
-    /// transparent backdrop the element's own blend mode has nothing to blend with, so the
-    /// mix is Normal. This covers paths, strokes, glyph outlines and shadings. Images and
-    /// nested groups are drawn into a layer of their own, which can't be copied (it covers the
-    /// whole canvas, transparent where nothing was drawn): what is under their shape is cleared
-    /// first (`knockout_shape`, the knockout erase pass) and the layer composites over it.
+    /// PdfCraft patch (22): the group just pushed is a knockout group. Its elements replace what
+    /// earlier elements drew where their shape is, so each composites with the group's initial
+    /// backdrop instead of with the elements before it. The backdrop is transparent: an isolated
+    /// group, and the non-isolated approximation every group layer here already makes. Against it an
+    /// element's own blend mode has nothing to blend with, so the mix is Normal.
+    ///
+    /// Craft patch (knockout groups): an element is drawn into a layer that keeps its shape apart
+    /// from its opacity, or straight into the group where that is the same (`paint_path`).
     fn set_knockout(&mut self) {
         if let Some(top) = self.knockout.last_mut() {
-            *top = true;
+            *top = Some(InitialBackdrop::Transparent);
+            self.ctx.start_knockout_group(false);
             self.ctx.set_blend_mode(knockout_blend_mode());
         }
     }
 
-    /// PdfCraft patch (22): in a knockout group, clear what the group drew under `shape` (a
-    /// transparent fill with `Compose::Copy`, weighted by coverage) before an element drawn into
-    /// a layer of its own composites there, so the element replaces it.
-    fn knockout_erase_wanted(&mut self) -> bool {
-        self.in_knockout() && !self.erasing
-    }
-
-    fn begin_knockout_erase(&mut self) {
-        self.erasing = true;
-        self.erase_groups = 0;
-    }
-
-    fn end_knockout_erase(&mut self) {
-        self.erasing = false;
-        self.erase_groups = 0;
+    /// Craft patch (knockout groups): the group's layer starts as a copy of what is under it, which it
+    /// replaces at the end.
+    fn push_knockout_over_backdrop(&mut self) -> bool {
+        // An element of a knockout group composites with the backdrop of that group.
+        if self.in_knockout() {
+            return false;
+        }
+        self.push_transparency_group(1.0, None, BlendMode::Normal);
+        if let Some(top) = self.knockout.last_mut() {
+            *top = Some(InitialBackdrop::Underlying);
+        }
+        self.ctx.start_knockout_group(true);
         self.ctx.set_blend_mode(knockout_blend_mode());
+        true
     }
 
-    fn begin_knockout_pass(&mut self, mode: BlendMode) {
-        if self.in_knockout() && !self.erasing {
-            self.knockout_passes.push(KnockoutPass {
-                depth: self.knockout.len(),
-                mode,
-                element_mode: BlendMode::Normal,
-                other_modes: Vec::new(),
-            });
-        }
-    }
-
-    fn end_knockout_pass(&mut self) -> Vec<BlendMode> {
-        // In an erase pass `begin_knockout_pass` started nothing; the pass at this depth belongs
-        // to the knockout group being erased into, and stays.
-        if self.erasing {
-            return Vec::new();
-        }
-        let depth = self.knockout.len();
-        match self.knockout_passes.last() {
-            Some(pass) if pass.depth == depth => {
-                self.knockout_passes.pop().map(|pass| pass.other_modes).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        }
+    fn set_alpha_is_shape(&mut self, alpha_is_shape: bool) {
+        self.alpha_is_shape = alpha_is_shape;
+        self.ctx.set_alpha_is_shape(alpha_is_shape);
     }
 
     fn in_knockout_group(&mut self) -> bool {
         self.in_knockout()
     }
 
-    fn knockout_image(&mut self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) {
-        if !self.in_knockout() {
-            return;
-        }
-        // Only an image `draw_image` will draw, decoded at the size it draws it (the same
-        // decode, so a cached decode serves both).
-        let Some(size) = self.image_draw_size(image.width(), image.height(), transform) else {
-            return;
-        };
-        let mut decodes = false;
-        image.with_rgba(|_, _| decodes = true, Some(size));
-        if decodes {
-            let rect = Rect::new(0.0, 0.0, f64::from(image.width()), f64::from(image.height()));
-            self.knockout_shape(&(transform * rect.to_path(0.1)));
-        }
-    }
-
-    fn knockout_shape(&mut self, shape: &BezPath) {
-        if !self.in_knockout() {
-            return;
-        }
-        let old_transform = *self.ctx.transform();
-        let old_rule = *self.ctx.fill_rule();
-        self.ctx.set_transform(Affine::IDENTITY);
-        self.ctx.set_fill_rule(Fill::NonZero);
-        self.ctx.set_blend_mode(knockout_blend_mode());
-        self.ctx.set_paint(AlphaColor::<Srgb>::new([0.0, 0.0, 0.0, 0.0]));
-        self.ctx.fill_path(shape);
-        self.ctx.set_fill_rule(old_rule);
-        self.ctx.set_transform(old_transform);
+    fn knockout_erase_wanted(&mut self) -> bool {
+        self.in_knockout()
     }
 
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'_>>) {
-        let settings = *self.ctx.render_settings();
-        self.cur_mask = mask.map(|m| {
-            let width = self.ctx.width();
-            let height = self.ctx.height();
-
-            self.soft_mask_cache
-                .entry(m.cache_key())
-                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview))
-                .clone()
-        });
+        self.cur_mask = mask.map(|mask| self.drawn_soft_mask(&mask));
         if let Some(mask) = self.cur_mask.clone() {
             self.ctx.set_mask(mask);
         } else {
@@ -2789,6 +3191,9 @@ impl<'a> Device<'a> for Renderer {
         let path = rect.to_path(0.1);
         match draw_mode {
             PathDrawMode::Fill(fill_rule) => {
+                if is_none_color(paint) {
+                    return;
+                }
                 self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
                 self.ctx.set_transform(transform);
                 // PdfCraft patch: see `may_paint_canvas`.
@@ -2798,16 +3203,7 @@ impl<'a> Device<'a> for Renderer {
 
                 // PdfCraft patch: apply the reading-colours mapping before painting.
                 let paint = self.replaced(paint, false);
-                let PaintSetup::Clip(clip_path) = self.set_paint(&paint, &path, false) else { return };
-                if let Some(clip_path) = clip_path.as_ref() {
-                    self.push_clip_path_inner(clip_path, *fill_rule);
-                }
-
-                self.ctx.fill_rect(rect);
-
-                if clip_path.is_some() {
-                    self.ctx.pop_clip_path();
-                }
+                self.paint_path(&paint, &path, false, *fill_rule, |ctx| ctx.fill_rect(rect));
             }
             PathDrawMode::Stroke(s) => {
                 Self::stroke_path(self, &path, transform, paint, s, false);
@@ -2837,13 +3233,7 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn set_blend_mode(&mut self, blend_mode: BlendMode) {
-        // PdfCraft patch (26): the blend mode of the element about to paint, for its pass (an
-        // erase pass paints nothing, and its content's modes are not the element's).
-        if !self.erasing
-            && let Some(pass) = self.knockout_pass()
-        {
-            pass.element_mode = blend_mode;
-        }
+        self.blend_mode = blend_mode;
         // PdfCraft patch (22): inside a knockout group every element replaces what it covers.
         let mode = if self.in_knockout() {
             knockout_blend_mode()
@@ -2927,7 +3317,14 @@ fn render_shading_texture(
     )
 }
 
-fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, preview: bool) -> Renderer {
+fn soft_mask_renderer(
+    settings: &RenderSettings,
+    width: u16,
+    height: u16,
+    preview: bool,
+    edges: Edges,
+    warning_sink: &WarningSinkFn,
+) -> Renderer {
     Renderer {
         ctx: RenderContext::new_with(width, height, derive_settings(settings)),
         // PdfCraft patch: a soft mask must keep its original luminance values, so its
@@ -2935,9 +3332,10 @@ fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, previe
         color_replacement: None,
         in_annotations: false,
         knockout: Vec::new(),
-        erasing: false,
-        knockout_passes: Vec::new(),
-        erase_groups: 0,
+        fill_stroke_blend_stack: Vec::new(),
+        blend_mode: BlendMode::Normal,
+        alpha_is_shape: false,
+        logged_kept_images: HashSet::new(),
         inside_pattern: false,
         cur_mask: None,
         soft_mask_cache: HashMap::default(),
@@ -2949,14 +3347,26 @@ fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, previe
         preview,
         image_transparency_stack: Vec::new(),
         ink: InkState::default(),
+        // Craft patch (hard edges): a soft mask keeps anti-aliased edges, and the page's
+        // thinnest-stroke floor (see `Edges::soft_mask`).
+        edges,
+        warning_sink: warning_sink.clone(),
     }
 }
 
-fn draw_soft_mask(mask: &SoftMask<'_>, settings: RenderSettings, width: u16, height: u16, preview: bool) -> Mask {
+fn draw_soft_mask(
+    mask: &SoftMask<'_>,
+    settings: RenderSettings,
+    width: u16,
+    height: u16,
+    preview: bool,
+    edges: Edges,
+    warning_sink: &WarningSinkFn,
+) -> Mask {
     let mut rendered_mask = if mask.mask_type() == MaskType::Luminosity && mask.is_device_cmyk() {
-        cmyk_luminosity(mask, &settings, width, height, preview)
+        cmyk_luminosity(mask, &settings, width, height, preview, edges, warning_sink)
     } else {
-        let mut renderer = soft_mask_renderer(&settings, width, height, preview);
+        let mut renderer = soft_mask_renderer(&settings, width, height, preview, edges, warning_sink);
 
         let bg_color = mask.background_color().to_rgba();
         let apply_bg = bg_color.to_rgba8() != BLACK.to_rgba8().to_u8_array();
@@ -3011,14 +3421,22 @@ fn draw_soft_mask(mask: &SoftMask<'_>, settings: RenderSettings, width: u16, hei
 /// + 0.59m + 0.11y + k)`. Taken from the colors as drawn, through the CMYK profile, K 100%
 /// would leave about a tenth of the masked object visible. So each process ink's plate of the
 /// group is drawn over the backdrop's film, and the formula is applied to the four tints.
-fn cmyk_luminosity(mask: &SoftMask<'_>, settings: &RenderSettings, width: u16, height: u16, preview: bool) -> Mask {
+fn cmyk_luminosity(
+    mask: &SoftMask<'_>,
+    settings: &RenderSettings,
+    width: u16,
+    height: u16,
+    preview: bool,
+    edges: Edges,
+    warning_sink: &WarningSinkFn,
+) -> Mask {
     let backdrop = mask.background_color();
     let pixels = usize::from(width) * usize::from(height);
     let mut ink = vec![0.0_f32; pixels];
     for (plate_ink, weight) in hayro_interpret::color::Ink::PROCESS.into_iter().zip([0.3, 0.59, 0.11, 1.0]) {
         let plate = mask.plate(plate_ink);
         let film = 1.0 - plate.tint(&backdrop);
-        let mut renderer = soft_mask_renderer(settings, width, height, preview);
+        let mut renderer = soft_mask_renderer(settings, width, height, preview, edges, warning_sink);
         renderer.ctx.set_paint(AlphaColor::<Srgb>::new([film, film, film, 1.0]));
         renderer
             .ctx
@@ -3080,18 +3498,6 @@ fn convert_fill_rule(fill_rule: FillRule) -> Fill {
     }
 }
 
-/// PdfCraft patch (26): one blend-mode pass over a knockout group (`Device::begin_knockout_pass`).
-struct KnockoutPass {
-    /// `knockout.len()` with the group pushed: its own elements are drawn at this depth.
-    depth: usize,
-    /// The blend mode whose elements paint in this pass.
-    mode: BlendMode,
-    /// The blend mode of the element painting now (`set_blend_mode`).
-    element_mode: BlendMode,
-    /// The other blend modes this pass's elements used, each once (at most one per mode).
-    other_modes: Vec<BlendMode>,
-}
-
 /// PdfCraft patch (79): applies a tiling pattern's fill or stroke opacity (`ca`/`CA` when it is
 /// painted, ISO 32000-2 §11.6.4.4) to its rendered cell. vello_cpu 0.0.8 can't take it as the
 /// image sampler's alpha (`encode_into` refuses anything but 1), so the premultiplied pixels are
@@ -3108,24 +3514,43 @@ fn apply_tiling_opacity(pix: &mut Pixmap, opacity: f32) {
     }
 }
 
-/// PdfCraft patch (26): `paint` at full opacity, for the shape it covers.
+/// PdfCraft patch (26): `paint` at full opacity when it is a pattern, for the shape it covers.
 fn shape_of<'a>(paint: &Paint<'a>) -> Paint<'a> {
     match paint {
-        Paint::Pattern(p) => match p.as_ref() {
-            Pattern::Shading(s) => {
-                let mut s = s.clone();
-                s.opacity = 1.0;
-                Paint::Pattern(Box::new(Pattern::Shading(s)))
+        Paint::Pattern(p) => {
+            let mut pattern = p.as_ref().clone();
+            match &mut pattern {
+                Pattern::Shading(s) => s.opacity = 1.0,
+                // PdfCraft patch (79): a tiling pattern's paint-time opacity too.
+                Pattern::Tiling(t) => t.opacity = 1.0,
             }
-            // PdfCraft patch (79): a tiling pattern's paint-time opacity too.
-            Pattern::Tiling(t) => {
-                let mut t = t.clone();
-                t.opacity = 1.0;
-                Paint::Pattern(Box::new(Pattern::Tiling(t)))
-            }
-        },
+            Paint::Pattern(Box::new(pattern))
+        }
         Paint::Color(_) => paint.clone(),
     }
+}
+
+/// Craft patch (knockout groups): the opacity that a pattern `paint` was set with, 1 for a color.
+fn paint_opacity(paint: &Paint<'_>) -> f32 {
+    match paint {
+        Paint::Pattern(p) => match p.as_ref() {
+            Pattern::Shading(s) => s.opacity,
+            Pattern::Tiling(t) => t.opacity,
+        },
+        Paint::Color(_) => 1.0,
+    }
+}
+
+/// Craft patch (knockout groups): whether `paint` is a color of the `None` colorant, which leaves the
+/// page as it is (ISO 32000-2 §8.6.6.4). It has no shape either, so what it is drawn over stays in a
+/// knockout group and under a pattern whose cell it paints.
+fn is_none_color(paint: &Paint<'_>) -> bool {
+    matches!(paint, Paint::Color(c) if c.paints_nothing())
+}
+
+/// Craft patch (knockout groups): whether `paint` is one color without transparency.
+fn is_opaque_color(paint: &Paint<'_>) -> bool {
+    matches!(paint, Paint::Color(c) if c.to_rgba().to_rgba8()[3] == u8::MAX)
 }
 
 /// PdfCraft patch (26): whether `paint` is a shading.
@@ -3472,5 +3897,282 @@ mod area_shrink_tests {
         assert_eq!(area_shrink::<1>(&data, (4, 4), (0, 2)), None, "an empty side");
         assert_eq!(area_shrink::<1>(&data[1..], (4, 4), (2, 2)), None, "data shorter than the source");
         assert_eq!(area_shrink::<3>(&data, (4, 4), (2, 2)), None, "data of another channel count");
+    }
+}
+
+/// Craft patch (skipped images): an image past `MAX_IMAGE_PIXELS` is left out and reported.
+#[cfg(test)]
+pub(crate) mod skipped_image_tests {
+    use super::{
+        Affine, Edges, ImageData, InterpreterWarning, LumaData, MAX_IMAGE_PIXELS, REFUSED_IMAGE_BUFFER, RasterSource,
+        Renderer, image_scales, is_flat, raster_plan,
+    };
+    use crate::RenderCache;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Once};
+
+    fn luma(data: Vec<u8>, width: u32, height: u32) -> LumaData {
+        LumaData {
+            data,
+            width,
+            height,
+            interpolate: false,
+            one_bit: false,
+            scale_factors: (1.0, 1.0),
+        }
+    }
+
+    /// An image one row past 2^28 pixels, whose sides fit a pixmap and whose data fits its size.
+    /// Its zeroed samples are never read, so the system need not back them with memory.
+    fn over_the_limit() -> LumaData {
+        let side = 1_u32 << 14;
+        let samples = side as usize * (side as usize + 1);
+        assert!(samples as u64 > MAX_IMAGE_PIXELS);
+        luma(vec![0; samples], side, side + 1)
+    }
+
+    /// How many image warnings `draw` gives on a small canvas.
+    fn image_warnings(draw: impl FnOnce(&mut Renderer)) -> usize {
+        let count = Arc::new(AtomicUsize::new(0));
+        let sink = count.clone();
+        let mut renderer = Renderer::new(
+            8,
+            8,
+            vello_cpu::RenderSettings::default(),
+            &RenderCache::new(),
+            None,
+            false,
+            Edges::ANTIALIASED,
+            Arc::new(move |warning| {
+                assert!(matches!(warning, InterpreterWarning::ImageDecodeFailure), "{warning:?}");
+                sink.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        draw(&mut renderer);
+        count.load(Ordering::Relaxed)
+    }
+
+    std::thread_local! {
+        /// How many times this thread logged that an image keeps its resolution.
+        static KEPT_LOGS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct CountKeptLogs;
+
+    impl log::Log for CountKeptLogs {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.args().to_string().contains("retaining the original resolution") {
+                KEPT_LOGS.set(KEPT_LOGS.get() + 1);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// What `run` gives, and how many times it logged that an image keeps its resolution.
+    pub(crate) fn with_kept_logs<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        static LOGGER: Once = Once::new();
+        LOGGER.call_once(|| {
+            log::set_logger(&CountKeptLogs).unwrap();
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+        KEPT_LOGS.set(0);
+        let result = run();
+        (result, KEPT_LOGS.get())
+    }
+
+    /// The image warnings of `draw`, and how many times it logged that an image keeps its
+    /// resolution.
+    fn warnings_and_kept_logs(draw: impl FnOnce(&mut Renderer)) -> (usize, usize) {
+        with_kept_logs(|| image_warnings(draw))
+    }
+
+    /// Where [`tall`] is stretched across so far that its resampled size is past the pixel limit.
+    const STRETCHED: Affine = Affine::new([40_000.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
+
+    /// A one-column image that is drawn at its own size when it is placed by [`STRETCHED`].
+    fn tall() -> ImageData {
+        ImageData::Luma(luma(vec![0; 16_400], 1, 16_400))
+    }
+
+    #[test]
+    fn a_kept_resolution_is_logged_once_and_only_for_a_drawn_image() {
+        let kept = |refused| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            warnings_and_kept_logs(|r| {
+                r.ctx.set_transform(STRETCHED);
+                r.draw_image(tall(), None);
+            })
+        };
+        assert_eq!(kept(None), (0, 1));
+        assert_eq!(kept(Some(0)), (1, 0), "its buffer is refused");
+        assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None);
+        let shrunk = warnings_and_kept_logs(|r| {
+            r.ctx.set_transform(Affine::scale_non_uniform(1.0, 0.5));
+            r.draw_image(tall(), None);
+        });
+        assert_eq!(shrunk, (0, 0));
+
+        // Preparing an image logs nothing.
+        let prepared_twice = warnings_and_kept_logs(|r| {
+            assert!(r.prepare_image(tall(), None, STRETCHED, false).is_some());
+            let image = r.prepare_image(tall(), None, STRETCHED, false).unwrap();
+            r.draw_prepared_image(image);
+        });
+        assert_eq!(prepared_twice, (0, 1));
+    }
+
+    /// The mask is drawn when the image is prepared, and logged when the image is drawn.
+    #[test]
+    fn a_kept_resolution_of_an_alpha_mask_is_logged_when_its_image_is_drawn() {
+        let masked = |refused| {
+            REFUSED_IMAGE_BUFFER.set(refused);
+            warnings_and_kept_logs(|r| {
+                let mask = luma(vec![255; 16_400], 1, 16_400);
+                let transform = Affine::scale_non_uniform(40_000.0, 8_200.0);
+                let image = r.prepare_image_with_alpha_mask(ImageData::Luma(luma(vec![0], 1, 1)), mask, transform, false);
+                assert_eq!(KEPT_LOGS.get(), 0, "not drawn yet");
+                if let Some(image) = image {
+                    r.draw_prepared_image(image);
+                }
+            })
+        };
+        assert_eq!(masked(None), (0, 1));
+        assert_eq!(masked(Some(2)), (1, 0), "the buffer of the image, after two for its mask");
+        assert_eq!(REFUSED_IMAGE_BUFFER.replace(None), None);
+    }
+
+    #[test]
+    fn an_image_past_the_pixel_limit_is_reported() {
+        let source = image_warnings(|r| r.draw_image(ImageData::Luma(over_the_limit()), None));
+        assert_eq!(source, 1, "the image itself");
+
+        let small = || ImageData::Luma(luma(vec![0], 1, 1));
+        let alpha = image_warnings(|r| r.draw_image(small(), Some(over_the_limit())));
+        assert_eq!(alpha, 1, "its alpha");
+        let staging = image_warnings(|r| {
+            assert!(r.prepare_image_with_alpha_mask(small(), over_the_limit(), Affine::IDENTITY, false).is_none());
+        });
+        assert_eq!(staging, 1, "the staging image of its alpha mask");
+        // Within the pixel limit, but wider than a pixmap when it is drawn above its resolution.
+        let wide = u32::from(u16::MAX) + 1;
+        let enlarged = Affine::scale_non_uniform(f64::from(wide) * 1.5, 1.0);
+        let staging = image_warnings(|r| {
+            let alpha = luma(vec![255; wide as usize], wide, 1);
+            assert!(r.prepare_image_with_alpha_mask(small(), alpha, enlarged, false).is_none());
+        });
+        assert_eq!(staging, 1, "an alpha mask that does not fit a pixmap");
+
+        let stencil =
+            image_warnings(|r| assert_eq!(r.stencil_ink(&over_the_limit(), [1, 2, 3], &Affine::IDENTITY, false), None));
+        assert_eq!(stencil, 1, "a stencil's ink");
+    }
+
+    /// A one-row image with one sample more than a pixmap's side holds.
+    fn too_wide() -> LumaData {
+        luma(vec![255; 1 << 16], 1 << 16, 1)
+    }
+
+    /// The ink a stencil needs is three times its samples, so it is made only for a stencil that
+    /// will be drawn.
+    #[test]
+    fn a_stencil_that_will_be_skipped_gets_no_ink() {
+        let (full, shrunk) = (Affine::IDENTITY, Affine::scale_non_uniform(0.0001, 8.0));
+        let framed = u32::from(u16::MAX) - 2;
+        let in_a_frame = || luma(vec![255; framed as usize], framed, 1);
+        for (what, stencil, transform, glyph, drawn) in [
+            ("wide", too_wide(), full, false, false),
+            ("wide, shrunk", too_wide(), shrunk, false, true),
+            ("fits", in_a_frame(), full, false, true),
+            ("no room for a glyph's frame", in_a_frame(), full, true, false),
+            ("shrunk in a glyph", in_a_frame(), shrunk, true, true),
+        ] {
+            let warnings = image_warnings(|r| {
+                let ink = r.stencil_ink(&stencil, [1, 2, 3], &transform, glyph);
+                assert_eq!(ink.is_some(), drawn, "{what}");
+            });
+            assert_eq!(warnings, usize::from(!drawn), "{what}");
+        }
+    }
+
+    #[test]
+    fn the_raster_plan_counts_alpha_snapping_and_the_glyph_frame() {
+        let size = |image: RasterSource, x: f64, y: f64| {
+            let transform = Affine::scale_non_uniform(x, y);
+            raster_plan(&image, &transform, image_scales(&transform)?).map(|(size, ..)| size)
+        };
+        let smooth = RasterSource {
+            size: (1 << 16, 1 << 12),
+            channels: 3,
+            alpha: true,
+            interpolate: true,
+            one_bit: false,
+            in_type3_glyph: false,
+        };
+        // The smooth shrink of so large an image fits its working memory without alpha only, and
+        // the image is too wide to be drawn unshrunk.
+        assert_eq!(size(RasterSource { alpha: false, ..smooth }, 0.25, 0.25), Some((1 << 14, 1 << 10)));
+        assert_eq!(size(smooth, 0.25, 0.25), None);
+        // Snapped to its own height it is shrunk along one axis only, which fits.
+        let snapped = RasterSource { size: (1 << 16, 3000), ..smooth };
+        assert_eq!(size(snapped, 1.0 / 64.0, 3000.25 / 3000.0), Some((1024, 3000)));
+
+        // Exactly the most pixels, with no room for a frame.
+        let side = 1 << 14;
+        let sharp = RasterSource { size: (side, side), interpolate: false, one_bit: true, ..smooth };
+        let glyph = RasterSource { in_type3_glyph: true, ..sharp };
+        assert_eq!(size(sharp, 1.0, 1.0), Some((side, side)));
+        assert_eq!(size(glyph, 1.0, 1.0), None);
+        // As large on the device: the area shrink keeps its few columns, the smooth one does not.
+        let stretched = RasterSource { size: (1 << 10, 2 * side), ..glyph };
+        assert_eq!(size(stretched, 16.0, 0.5), Some((1 << 10, side)));
+        assert_eq!(size(RasterSource { interpolate: true, ..stretched }, 16.0, 0.5), None);
+    }
+
+    /// The image is too wide as well, but is not looked at once its mask is refused.
+    #[test]
+    fn an_image_whose_alpha_mask_will_be_skipped_is_skipped_with_it() {
+        let warnings = image_warnings(|r| {
+            let image = ImageData::Luma(too_wide());
+            assert!(r.prepare_image_with_alpha_mask(image, too_wide(), Affine::IDENTITY, false).is_none());
+        });
+        assert_eq!(warnings, 1);
+    }
+
+    /// As the interpreter does, divides each placement by the size of the image.
+    #[test]
+    fn a_flat_placement_is_flat_at_any_image_size() {
+        let mut sizes = 0;
+        for (width, height) in [(1.0, 1.0), (65536.0, 3.0), (7.0, 49.0), (641.0, 479.0)] {
+            let per_sample = Affine::new([1.0 / width, 0.0, 0.0, -1.0 / height, 0.0, 1.0]);
+            for flat in [
+                [655360.0, 458752.0, 1310720.0, 917504.0, 0.0, 0.0],
+                [0.1, 0.3, 0.2, 0.6, 5.0, 5.0],
+                [40.0, 0.0, 10.0, 0.0, 0.0, 5.0],
+                [0.0; 6],
+            ] {
+                assert!(is_flat(&(Affine::new(flat) * per_sample)), "{flat:?} at {width} x {height}");
+            }
+            for thin in [[1000.0, 0.0, 0.0, 1e-9, 0.0, 0.0], [1000.0, 1000.0, 1000.0, 1000.0 + 1e-9, 0.0, 0.0]] {
+                assert!(!is_flat(&(Affine::new(thin) * per_sample)), "{thin:?} at {width} x {height}");
+            }
+            sizes += 1;
+        }
+        assert_eq!(sizes, 4);
+    }
+
+    #[test]
+    fn an_image_within_the_limits_is_not_reported() {
+        let drawn = image_warnings(|r| {
+            r.draw_image(ImageData::Luma(luma(vec![0], 1, 1)), Some(luma(vec![255], 1, 1)));
+            let ink = r.stencil_ink(&luma(vec![0, 255], 2, 1), [1, 2, 3], &Affine::IDENTITY, false);
+            assert_eq!(ink, Some(vec![1, 2, 3, 1, 2, 3]));
+        });
+        assert_eq!(drawn, 0);
     }
 }

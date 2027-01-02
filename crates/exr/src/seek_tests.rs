@@ -272,10 +272,12 @@ impl Seek for Counting<'_> {
 #[test]
 fn the_first_bands_arrive_before_the_whole_request_has_been_read() {
     // Uncompressed lines of 1024 f32 (one chunk each): about 5 MiB in all, more than the first
-    // two batches.
+    // two batches. Four workers: a read gets two chunks per worker ahead of the first band, so with
+    // as many workers as a machine of 128 cores has it may read most of this file first.
     let bytes = file(vec![layer(None, (0, 0), (1024, 600), &["R", "G"], false, Compression::Uncompressed)], (1024, 600));
     let index = indexed(&bytes);
     let channels = channels_of(&index, 0);
+    let request = Request { workers: Some(4), ..Request::new(&channels, usize::MAX) };
     let read = Cell::new(0u64);
     let mut at_first_band = None;
     let mut source = Counting { inner: Cursor::new(&bytes[..]), read: &read };
@@ -283,7 +285,7 @@ fn the_first_bands_arrive_before_the_whole_request_has_been_read() {
     // The rows each channel's bands have reached: they must keep growing (file order).
     let mut reached = [0usize; 2];
     let mut bands = 0usize;
-    read_bands(&mut source, &index, &Request::new(&channels, usize::MAX), &never, &mut |band: Band| {
+    read_bands(&mut source, &index, &request, &never, &mut |band: Band| {
         at_first_band.get_or_insert(read.get() - before);
         assert_eq!(band.y, reached[band.slot], "slot {} out of order", band.slot);
         reached[band.slot] = band.y + band.height;
@@ -1429,9 +1431,27 @@ fn grouped_slots_arrive_interleaved_as_one_band_per_block() {
             assert_eq!(grouped.iter().filter(|b| b.slot == 0).count(), single.iter().filter(|b| b.slot == 0).count(), "one band per block");
             let size = level_size((13, 11), level);
             assert_eq!(planes_of(&grouped, 6, size), planes_of(&single, 6, size), "tiles {tiles} rows {rows:?} level {level}");
-            // `read_planes` ignores groups.
-            let with = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups: &groups, ..base.clone() }, &never).unwrap();
-            assert_eq!(with, read_planes(&mut Cursor::new(&bytes[..]), &index, &base, &never).unwrap());
+            // `read_planes` ignores groups. On the calling thread each piece is delivered before the
+            // next is read, so every read of the request has the same bytes in flight.
+            let read = |groups: &[std::ops::Range<usize>], workers| {
+                read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups, workers, ..base.clone() }, &never).unwrap()
+            };
+            let with = read(&groups, Some(0));
+            assert_eq!(with, read(&[], Some(0)), "tiles {tiles} rows {rows:?} level {level}");
+            if !tiles && level == 1 {
+                // Every second line is a piece of its own: 13 pixels of 5 stored and 6 requested f32.
+                assert_eq!(with.stats.in_flight, 13 * (5 + 6) * 4, "one line in flight");
+            }
+            // On worker threads only the bytes in flight may differ: they depend on when each chunk
+            // is decoded.
+            for groups in [&groups[..], &[]] {
+                let threaded = read(groups, None);
+                let in_flight = threaded.stats.in_flight;
+                let most = index.estimate(&base).unwrap().working_bytes;
+                assert!((with.stats.in_flight..=most).contains(&in_flight), "{in_flight} bytes in flight, at most {most}");
+                let threaded = Planes { stats: Stats { in_flight: with.stats.in_flight, ..threaded.stats }, ..threaded };
+                assert_eq!(threaded, with, "tiles {tiles} rows {rows:?} level {level}");
+            }
         }
     }
 }

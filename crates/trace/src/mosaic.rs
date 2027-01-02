@@ -17,6 +17,14 @@ pub fn mosaic(img: &Raster, cols: u32, rows: u32) -> Vec<[u8; 4]> {
     if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(img.rgba.len()) {
         return vec![[0; 4]; tiles];
     }
+    // Every tile row has the same source column intervals.
+    let column_ranges: Vec<_> = (0..cols)
+        .map(|c| {
+            let x0 = (c as u64 * img.width as u64 / cols as u64) as u32;
+            let x1 = (((c + 1) as u64 * img.width as u64 / cols as u64) as u32).max(x0 + 1).min(img.width);
+            (x0, x1)
+        })
+        .collect();
     let mut out = Vec::with_capacity(tiles);
     // The pixel rows of the last row of tiles, and where its tiles start in `out`.
     let mut last_row: Option<((u32, u32), usize)> = None;
@@ -31,9 +39,7 @@ pub fn mosaic(img: &Raster, cols: u32, rows: u32) -> Vec<[u8; 4]> {
         }
         let start = out.len();
         let mut last: Option<((u32, u32), [u8; 4])> = None;
-        for c in 0..cols {
-            let x0 = (c as u64 * img.width as u64 / cols as u64) as u32;
-            let x1 = (((c + 1) as u64 * img.width as u64 / cols as u64) as u32).max(x0 + 1).min(img.width);
+        for &(x0, x1) in &column_ranges {
             if let Some((range, tile)) = last
                 && range == (x0, x1)
             {

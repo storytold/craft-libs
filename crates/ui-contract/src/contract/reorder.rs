@@ -100,6 +100,8 @@ pub struct ItemMove {
     pub front: bool,
     /// All the way, not one place.
     pub all_the_way: bool,
+    /// The modifiers of the key press; none for a section moved by its header, whose key arrives without them.
+    pub mods: craft_keymap::Mods,
 }
 
 impl ItemMove {
@@ -111,10 +113,10 @@ impl ItemMove {
 
 /// The stacking-key move routed to the focused item this pass.
 pub fn take_move_item(intents: &mut Intents) -> Option<ItemMove> {
-    [(true, false), (false, false), (true, true), (false, true)]
-        .into_iter()
-        .find(|&(front, all_the_way)| intents.take_exact(&Intent::move_item(front, all_the_way)))
-        .map(|(front, all_the_way)| ItemMove { front, all_the_way })
+    [(true, false), (false, false), (true, true), (false, true)].into_iter().find_map(|(front, all_the_way)| {
+        let mods = intents.take_exact_with_mods(&Intent::move_item(front, all_the_way))?;
+        Some(ItemMove { front, all_the_way, mods })
+    })
 }
 
 /// The share of a group row's height, at its top and at its bottom, where a drop lands before or after the row; the
@@ -140,29 +142,72 @@ pub fn parent_of(outline: &dyn NavOutline, at: usize) -> Option<usize> {
     if depth == 0 { None } else { (0..at).rev().find(|&row| outline.depth(row) < depth) }
 }
 
+/// The `rows` (in order, `at` included or not) that have the same parent as row `at`, in one pass over that parent's run.
+pub(crate) fn siblings_among(outline: &dyn NavOutline, at: usize, rows: &[usize]) -> Vec<usize> {
+    let parent = parent_of(outline, at);
+    let (Some(&last), start) = (rows.last(), parent.map_or(0, |row| row + 1)) else { return Vec::new() };
+    let floor = parent.map(|row| outline.depth(row));
+    let (mut shallowest, mut wanted, mut kept) = (usize::MAX, rows.iter().copied().skip_while(|&row| row < start).peekable(), Vec::new());
+    for row in start..=last {
+        let depth = outline.depth(row);
+        if floor.is_some_and(|floor| depth <= floor) {
+            break;
+        }
+        // No row since the parent is shallower: nothing between the two holds this one.
+        let direct = depth <= shallowest;
+        shallowest = shallowest.min(depth);
+        if wanted.next_if_eq(&row).is_some() && direct {
+            kept.push(row);
+        }
+    }
+    kept
+}
+
 fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark {
     let reach = depth as f32 * step;
     let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
     DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
 }
 
-/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
-/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
-pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
-    let parent = parent_of(outline, grabbed);
-    let depth = outline.depth(grabbed);
+/// The rows that share row `at`'s parent, `at` included, and the end of that parent's run (the row past its last one).
+fn siblings_of(outline: &dyn NavOutline, at: usize) -> (Vec<usize>, usize) {
+    let (parent, depth) = (parent_of(outline, at), outline.depth(at));
     let start = parent.map_or(0, |row| row + 1);
     let end =
         parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
-    let siblings: Vec<usize> = (start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect();
+    // A shallower row in the run holds the rows of `depth` below it, so the siblings end there.
+    ((start..end).take_while(|&row| outline.depth(row) >= depth).filter(|&row| outline.depth(row) == depth).collect(), end)
+}
+
+/// The row past the subtree at `row`, at most `end`.
+fn past_subtree(outline: &dyn NavOutline, row: usize, end: usize) -> usize {
+    (row + 1..end).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(end)
+}
+
+/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
+/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
+pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let (siblings, end) = siblings_of(outline, grabbed);
     let first = *siblings.first()?;
     let mut gaps = vec![(first, row_rect(first).top())];
     for row in siblings {
-        let after = (row + 1..end).find(|&below| outline.depth(below) <= depth).unwrap_or(end);
+        let after = past_subtree(outline, row, end);
         gaps.push((after, row_rect(after - 1).bottom()));
     }
     let (insert, y) = gaps.into_iter().min_by(|a, b| (a.1 - at.y).abs().total_cmp(&(b.1 - at.y).abs()))?;
-    Some(TreeGap { insert, parent, mark: tree_line(row_rect(first), rtl, step, depth, y) })
+    Some(TreeGap { insert, parent: parent_of(outline, grabbed), mark: tree_line(row_rect(first), rtl, step, outline.depth(grabbed), y) })
+}
+
+/// Where a copy of the subtree at row `root` lands beside it, for a pointer over the subtree: before it above the middle of
+/// its first row, else after its last row.
+pub(crate) fn gap_beside(outline: &dyn NavOutline, root: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
+    let (parent, depth, first) = (parent_of(outline, root), outline.depth(root), row_rect(root));
+    if at.y < first.center().y {
+        return TreeGap { insert: root, parent, mark: tree_line(first, rtl, step, depth, first.min.y) };
+    }
+    let after = (root + 1..outline.len()).find(|&below| outline.depth(below) <= depth).unwrap_or(outline.len());
+    let last = row_rect(after - 1);
+    TreeGap { insert: after, parent, mark: tree_line(last, rtl, step, depth, last.max.y) }
 }
 
 /// The row that holds a row of `depth` placed right below row `above`: the nearest row from `above` upward that is
@@ -203,6 +248,13 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     let picked = if step > 0.0 { (lead.max(0.0) / step).floor() as usize } else { depth };
     let landed = picked.clamp(next.min(depth), depth);
     TreeGap { insert: over + 1, parent: holder_below(outline, over, landed), mark: line(row.max.y, landed) }
+}
+
+/// Where a drop in the empty space below the last row of a tree lands, `last` being that row's rect: at the end of the
+/// top level, whatever the pointer's indent, marked across the whole width under the last row
+/// (`ReorderRule::below_rows_at_top_level`). The last row's own bottom edge still goes through [`tree_gap_at`].
+pub fn tree_gap_past_end(outline: &dyn NavOutline, last: Rect, rtl: bool, step: f32) -> TreeGap {
+    TreeGap { insert: outline.len(), parent: None, mark: tree_line(last, rtl, step, 0, last.max.y) }
 }
 
 /// [`tree_gap_at`] for items that cannot lie at the top level. Where `tree_gap_at` would land the drop beside a root
@@ -282,4 +334,27 @@ pub fn key_move(len: usize, tree: Option<&dyn NavOutline>, places: &[usize], tow
         held = parent(row);
     }
     Some(gap)
+}
+
+/// [`key_move`] for items that stay in their group: `places` are siblings, and one place is past the sibling before or
+/// after them, with everything in it. `None` when they are already at that end of the group, or not all of one group.
+pub(crate) fn key_move_among_siblings(outline: &dyn NavOutline, places: &[usize], toward_end: bool, all_the_way: bool) -> Option<KeyGap> {
+    let (&first, &last) = (places.first()?, places.last()?);
+    let (mut siblings, end) = siblings_of(outline, first);
+    // The rows of a group's own parts share its children's depth.
+    siblings.retain(|&row| !outline.is_part(row));
+    if places.iter().any(|row| siblings.binary_search(row).is_err()) {
+        return None;
+    }
+    let place = |row: usize| siblings.iter().position(|&sibling| sibling == row);
+    let (from, to) = (place(first)?, place(last)?);
+    let packed = to - from + 1 == places.len();
+    let insert = match (toward_end, all_the_way) {
+        (false, false) => siblings[from.checked_sub(1)?],
+        (true, false) => past_subtree(outline, *siblings.get(to + 1)?, end),
+        (false, true) if !(from == 0 && packed) => siblings[0],
+        (true, true) if !(to + 1 == siblings.len() && packed) => past_subtree(outline, *siblings.last()?, end),
+        _ => return None,
+    };
+    Some(KeyGap { insert, parent: parent_of(outline, first) })
 }

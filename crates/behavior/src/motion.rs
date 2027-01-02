@@ -7,7 +7,7 @@ pub enum MotionMode {
     /// Every animation runs.
     #[default]
     Full,
-    /// Travel and loops are replaced by short fades.
+    /// Travel snaps to its end, loops paint their still frame, fades run, and the caret stays visible.
     Reduced,
     /// Nothing animates.
     Off,
@@ -47,9 +47,9 @@ impl MotionMode {
         match (kind, self) {
             (MotionKind::Fade, MotionMode::Off) | (MotionKind::Travel, MotionMode::Reduced | MotionMode::Off) => Playback::Snap,
             (MotionKind::Fade | MotionKind::Travel, _) => Playback::Run,
-            (MotionKind::Loop, MotionMode::Full) | (MotionKind::Blink, MotionMode::Full | MotionMode::Reduced) => Playback::Run,
+            (MotionKind::Loop | MotionKind::Blink, MotionMode::Full) => Playback::Run,
             (MotionKind::Loop, _) => Playback::Still,
-            (MotionKind::Blink, MotionMode::Off) => Playback::Solid,
+            (MotionKind::Blink, _) => Playback::Solid,
         }
     }
 

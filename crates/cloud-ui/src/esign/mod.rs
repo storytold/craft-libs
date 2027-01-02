@@ -126,6 +126,8 @@ pub struct SendRequest {
 pub struct EsignDialog {
     open: bool,
     labels: EsignLabels,
+    /// See [`EsignDialog::no_random_number_label`].
+    no_random_number: String,
     backend: Option<Box<dyn EsignBackend>>,
     capabilities: Option<Vec<EsignCapability>>,
     responsible: Option<String>,
@@ -197,6 +199,7 @@ impl Default for EsignDialog {
         EsignDialog {
             open: false,
             labels: EsignLabels::default(),
+            no_random_number: "The request was not sent because the system gave no random number. Try again.".into(),
             backend: None,
             capabilities: None,
             responsible: None,
@@ -239,21 +242,6 @@ impl Default for EsignDialog {
     }
 }
 
-/// A send operation id no other send in this process has used, from a random
-/// start so one saved by an earlier process is unlikely to repeat either. A
-/// counter kept on one [`EsignDialog`] would repeat across two dialog instances
-/// (two windows, or one replaced after a document closes), and two sends
-/// sharing an idempotency key have a conforming provider return the first
-/// envelope for the second.
-fn fresh_send_id() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: OnceLock<AtomicU64> = OnceLock::new();
-    let next = NEXT.get_or_init(|| AtomicU64::new(std::collections::hash_map::RandomState::new().build_hasher().finish() >> 1));
-    next.fetch_add(1, Ordering::Relaxed)
-}
-
 /// Whether the dialog stays open after one [`EsignDialog::show`] frame.
 ///
 /// `window_open` is egui's own title-bar close control; `dialog_open` is
@@ -272,6 +260,13 @@ impl EsignDialog {
 
     pub fn labels(mut self, labels: EsignLabels) -> EsignDialog {
         self.labels = labels;
+        self
+    }
+
+    /// The text shown instead of sending, when the system or the browser gives
+    /// no random number for the request. [`EsignLabels`] holds the other texts.
+    pub fn no_random_number_label(mut self, text: impl Into<String>) -> EsignDialog {
+        self.no_random_number = text.into();
         self
     }
 
@@ -633,6 +628,14 @@ impl EsignDialog {
     }
 
     fn queue_send(&mut self) {
+        self.queue_send_with(getrandom::u64);
+    }
+
+    /// Queues a send whose idempotency key holds a number from `random`. A
+    /// conforming provider answers two sends that share a key with the first
+    /// one's envelope, so the number has to differ between dialogs, processes
+    /// and page loads. When `random` fails, nothing is queued.
+    fn queue_send_with(&mut self, random: impl FnOnce() -> Result<u64, getrandom::Error>) {
         let Some(sender) = self.sender.clone() else {
             self.error = Some(self.labels.sign_in_first.clone());
             return;
@@ -655,10 +658,17 @@ impl EsignDialog {
             placements: self.placements.clone(),
             expires: None,
         };
-        if self.draft_idempotency_key.is_none() {
-            self.draft_idempotency_key = Some(format!("esign-{}-{}", self.document_id, fresh_send_id()));
-        }
-        let idempotency_key = self.draft_idempotency_key.clone().unwrap_or_default();
+        let idempotency_key = match &self.draft_idempotency_key {
+            Some(key) => key.clone(),
+            None => {
+                let Ok(send) = random() else {
+                    self.error = Some(self.no_random_number.clone());
+                    return;
+                };
+                format!("esign-{}-{send}", self.document_id)
+            }
+        };
+        self.draft_idempotency_key = Some(idempotency_key.clone());
         self.busy = true;
         self.error = None;
         self.send_out = Some(SendRequest { draft, idempotency_key });
@@ -978,6 +988,30 @@ mod tests {
         let a = send_key("doc-A");
         let b = send_key("doc-A");
         assert_ne!(a, b, "two fresh dialog instances for the same document produced the same idempotency key: {a}");
+    }
+
+    #[test]
+    fn a_send_key_holds_the_random_number_and_a_retry_keeps_it() {
+        let mut dialog = EsignDialog { linked: true, sender: Some(ada()), document_id: "doc-A".into(), ..Default::default() };
+        dialog.add_email("bob@example.com".into());
+        dialog.queue_send_with(|| Ok(7));
+        assert_eq!(dialog.take_send_request().expect("send").idempotency_key, "esign-doc-A-7");
+        dialog.queue_send_with(|| panic!("retry requested a new random number"));
+        assert_eq!(dialog.take_send_request().expect("retry").idempotency_key, "esign-doc-A-7");
+    }
+
+    #[test]
+    fn a_send_without_a_random_number_is_not_queued() {
+        let mut dialog = EsignDialog { linked: true, sender: Some(ada()), ..Default::default() }.no_random_number_label("Kein Zufall");
+        dialog.add_email("bob@example.com".into());
+        dialog.queue_send_with(|| Err(getrandom::Error::UNSUPPORTED));
+        assert!(dialog.take_send_request().is_none());
+        assert!(!dialog.busy);
+        assert_eq!(dialog.error.as_deref(), Some("Kein Zufall"));
+
+        dialog.queue_send_with(|| Ok(7));
+        assert!(dialog.take_send_request().is_some(), "the next send failed too");
+        assert_eq!(dialog.error, None);
     }
 
     #[test]

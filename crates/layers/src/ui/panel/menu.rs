@@ -19,6 +19,7 @@ use super::Session;
 use super::context::PanelContext;
 use super::drag::stacking_event;
 use super::events::{LayerColumn, LayerToggle, LayersEvent, MenuTarget};
+use super::row::has_effects_disclosure;
 use crate::ui::options::LayersSettings;
 use crate::ui::thumbs::ThumbContents;
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -112,8 +113,9 @@ impl LayersPanelCommands {
         }
     }
 
-    /// The event a stacking command makes over `tree`'s selection; `None` when there is nothing to do. `label` names
-    /// the undo step of a move.
+    /// The event a stacking command makes over `tree`'s selection; `None` when there is nothing to do, or when the
+    /// tree refuses the place through [`LayerTree::accepts_layer_move`]. `label` names the undo step of a move. The move names its place as a drag does in the list with no filter on: the command
+    /// knows the tree, not the panel's filter.
     pub fn event<T: LayerTree>(self, tree: &T, label: impl Into<Arc<str>>) -> Option<LayersEvent<T::Id>> {
         match self {
             LayersPanelCommands::MoveUp | LayersPanelCommands::MoveDown | LayersPanelCommands::MoveToTop | LayersPanelCommands::MoveToBottom => {
@@ -125,8 +127,9 @@ impl LayersPanelCommands {
 }
 
 impl LayersPanelKeys {
-    /// The event the key makes over `tree`'s active layer; `None` when it has no effects or Smart Filters.
-    pub(super) fn event<T: LayerTree>(self, tree: &T) -> Option<LayersEvent<T::Id>> {
+    /// The event the key makes over `tree`'s active layer; `None` when its row has no effects disclosure
+    /// ([`has_effects_disclosure`]), `effects_parts` being [`LayersPanel::effects_parts`](super::LayersPanel::effects_parts).
+    pub(super) fn event<T: LayerTree>(self, tree: &T, effects_parts: bool) -> Option<LayersEvent<T::Id>> {
         let (open, all) = match self {
             LayersPanelKeys::ShowEffects => (true, false),
             LayersPanelKeys::HideEffects => (false, false),
@@ -134,8 +137,7 @@ impl LayersPanelKeys {
             LayersPanelKeys::HideAllEffects => (false, true),
         };
         let layer = tree.selection().active?;
-        let info = tree.info(&layer);
-        (info.has_effects || info.has_smart_filters).then_some(LayersEvent::FxOpen { layer, open, all })
+        has_effects_disclosure(&tree.info(&layer), effects_parts).then_some(LayersEvent::FxOpen { layer, open, all })
     }
 }
 

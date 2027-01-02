@@ -276,7 +276,7 @@ fn slid_along(point: Point, along: Vec2, lines: Vec<SnapLine>, reach: f64) -> Op
         .iter()
         .filter_map(|line| {
             let (gap, step) = gap(line);
-            (step.abs() > 1e-9).then(|| gap / step)
+            (step.abs() > 1e-9).then_some(gap / step)
         })
         .filter(|s| s.is_finite() && (s * along.x).abs() <= reach && (s * along.y).abs() <= reach)
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))?;

@@ -1,6 +1,6 @@
 //! PdfCraft patch tests: the fallback query for a Type 0 font the PDF does not embed says whether
-//! its descendant is a TrueType (`CIDFontType2`) CIDFont, so a resolver can tell a font whose CIDs
-//! are glyph ids of the font it names from a CFF one.
+//! its descendant is a TrueType (`CIDFontType2`) CIDFont. In the Identity collection used here,
+//! the CIDs of such a font are glyph ids of the font it names, and those of a CFF one are not.
 
 use crate::font::cid::Type0Font;
 use crate::font::{FallbackFontQuery, FontQuery};

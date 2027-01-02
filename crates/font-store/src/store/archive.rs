@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use craft_zip::{Archive, Limits};
 
 use super::{Error, FontStore};
-use crate::http::Cancel;
+use crate::cancel::Cancel;
 use crate::index::{ArchiveMember, MAX_ARCHIVE_BYTES};
 use crate::verify::{VerifyError, sha256_hex};
 

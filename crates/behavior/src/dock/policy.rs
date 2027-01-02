@@ -30,6 +30,14 @@ pub struct Permissions {
     /// an edge of the docked area, where it can lie across the window. Without it the panel docks only in dock columns
     /// or floats: refused is any action that leaves it in a frame, so a toolbar is always a vertical strip.
     pub docks_outside_columns: bool,
+    /// Set by [`Self::locked`] on a panel that was no canvas, so the rights a lock takes away make it none.
+    locked_off_canvas: bool,
+    /// A panel dropped at the start or end edge of the docked area ([`DockPlacement::Edge`](super::DockPlacement::Edge))
+    /// takes a dock column of its own there, the innermost of that edge's dock, or a new dock where the edge has none:
+    /// it collapses to icons and keeps its own width as every dock column does. Without it, or where a frame stands
+    /// between the edge and the dock, the drop adds a frame of the docked tree. Off in [`Self::ALL`]: an
+    /// application whose palettes live in dock columns turns it on.
+    pub side_edge_columns: bool,
 }
 
 impl Default for Permissions {
@@ -40,7 +48,7 @@ impl Default for Permissions {
 
 impl Permissions {
     /// Every right: the panel moves, floats, closes, takes tabs and splits, collapses, shares its column and docks
-    /// outside dock columns.
+    /// outside dock columns. [`Self::side_edge_columns`] is a choice of layout, not a right, and stays off.
     pub const ALL: Self = Self {
         movable: true,
         floatable: true,
@@ -50,6 +58,8 @@ impl Permissions {
         collapses: true,
         shares_column: true,
         docks_outside_columns: true,
+        locked_off_canvas: false,
+        side_edge_columns: false,
     };
 
     /// A document canvas: it stays docked and open, and takes neither tabs nor side splits.
@@ -105,17 +115,24 @@ impl Permissions {
         self
     }
 
+    /// These permissions with [`Self::side_edge_columns`] set to `side_edge_columns`.
+    pub const fn side_edge_columns(mut self, side_edge_columns: bool) -> Self {
+        self.side_edge_columns = side_edge_columns;
+        self
+    }
+
     /// A canvas: it can neither move, close nor take tabs. `accepts_splits` and `floatable`
-    /// do not matter, so a canvas that opens panels beside it still counts.
+    /// do not matter, so a canvas that opens panels beside it still counts. What [`Self::locked`]
+    /// takes away does not count: a panel is a canvas when locked only if it was one before.
     pub fn is_protected(self) -> bool {
-        !self.movable && !self.closable && !self.accepts_tabs
+        !self.locked_off_canvas && !self.movable && !self.closable && !self.accepts_tabs
     }
 
     /// Lock Workspace: nothing moves, floats or closes; tab and split drops and the column rights keep their policy.
     /// A workspace applies this when it is locked; an application with a global lock preference
-    /// applies it in its own permissions callback.
+    /// applies it in its own permissions callback. [`Self::is_protected`] answers as before the lock.
     pub fn locked(self) -> Self {
-        Self { movable: false, floatable: false, closable: false, ..self }
+        Self { movable: false, floatable: false, closable: false, locked_off_canvas: !self.is_protected(), ..self }
     }
 }
 

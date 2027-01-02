@@ -16,9 +16,12 @@ pub(crate) mod stories;
 /// The style of the layout components: no minimum size, and padding only at the start edge, one
 /// `space.pad.regular` per level of indent.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
 pub struct LayoutStyle {
+    /// Padding around the content and the least size. The gap has no effect: the children stand as far apart as the
+    /// component's `gap` says. The rows inside a `ToolRail` keep none: the dock sizes the rail's column.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 impl LayoutStyle {
@@ -98,6 +101,14 @@ macro_rules! layout_component {
                 self
             }
 
+            /// The padding around the children on each side along each axis in points, in place of a tier: for a
+            /// composite whose style gives it.
+            #[doc(hidden)]
+            pub fn pad_points(mut self, pad: egui::Vec2) -> Self {
+                self.props = self.props.pad_points(pad);
+                self
+            }
+
             /// The edges the padding tier applies to (every edge by default).
             pub fn pad_edges(mut self, edges: PadEdges) -> Self {
                 self.props = self.props.pad_edges(edges);
@@ -139,10 +150,25 @@ macro_rules! layout_component {
                 self
             }
 
+            /// One drag sets every check box under the container it crosses, across the nested stacks and columns too
+            /// ([`ContainerProps::toggle_sweep`]). A nested container with its own `toggle_sweep`, a container with a header,
+            /// a collection's row and a popup, dialog or window opened inside keep their own check boxes apart.
+            pub fn toggle_sweep(mut self) -> Self {
+                self.props = self.props.toggle_sweep(true);
+                self
+            }
+
             /// The container, everything it shows and every layer opened from inside it resolve their tokens through
             /// `theme`.
             pub fn theme(mut self, theme: ThemeScope) -> Self {
                 self.props = self.props.theme(theme);
+                self
+            }
+
+            /// Shows the children through `transform` on a layer of their own: a picture of an interface shown
+            /// zoomed. They lay out in the container's rect and are scaled about its top start.
+            pub fn transform(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+                self.props = self.props.transform(transform);
                 self
             }
 
@@ -207,14 +233,14 @@ layout_component!(
     /// a collection that fills it.
     Stack,
     StackStyleKey,
-    [command_scope, surface, fallback_collection],
+    [command_scope, surface, framed_surface, fallback_collection],
     <'a> { header: Option<RegionFn<'a>>, footer: Option<RegionFn<'a>> }
 );
 layout_component!(
     /// Children side by side.
     Row,
     RowStyleKey,
-    [fit_rank, fallback_collection]
+    [fit_rank, command_scope, surface, framed_surface, fallback_collection]
 );
 layout_component!(
     /// Children row-major over a column list: a child in flow takes the next cell.
@@ -306,7 +332,8 @@ impl<'a> Stack<'a> {
     }
 
     /// The line length `wrap` of the paragraphs in a stack sized from its content: a wrapping text breaks its lines
-    /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`).
+    /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`). [`WrapWidth::Room`]
+    /// also applies to a stack that is given its width.
     #[must_use]
     pub fn wrap_width(mut self, wrap: WrapWidth) -> Self {
         self.props = self.props.wrap_width(wrap);
@@ -353,6 +380,23 @@ impl Row {
     /// Whether children continue on a new line.
     pub fn wrap(mut self, on: bool) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).wrap(on);
+        self
+    }
+
+    /// Makes the children one roving group: one Tab entry whose members the arrows move between. With
+    /// `Roving::grid_row` the row is one row of a grid of controls, and Up and Down go to the rows beside it.
+    #[must_use]
+    pub fn roving(mut self, roving: craft_behavior::Roving) -> Self {
+        self.props = self.props.roving(roving);
+        self
+    }
+
+    /// Centre the line vertically when the row is given a height, including when it fills the
+    /// height of a taller sibling, and in its [`least_height`](Row::least_height). The line keeps its inline padding.
+    /// Wrapping rows and rows that scroll vertically keep their usual placement.
+    #[must_use]
+    pub fn center_line(mut self) -> Self {
+        self.props.center_line = true;
         self
     }
 
@@ -425,6 +469,11 @@ impl Grid {
     /// What the grid does when its columns do not fit beside each other: [`GridFit::Stack`] (the default) puts the
     /// cells one under another; [`GridFit::Fixed`] keeps the columns and overflows the room. Leave a cell empty with
     /// `layout::empty_cell`.
+    ///
+    /// Under `Stack`, a container asking for more than its column's room makes the grid measure the least width of each
+    /// column, and the cells stack when those widths do not fit. What a container scrolls along x does not count,
+    /// nor does a container in a fixed column or one that fills both axes of a grid given its height. A giving-way
+    /// column still narrows to its declared least.
     pub fn fit(mut self, fit: GridFit) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).fit(fit);
         self

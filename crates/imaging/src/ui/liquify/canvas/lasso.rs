@@ -23,13 +23,16 @@ pub enum LassoTone {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LassoLineStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    line: StyleColor,
+    /// The lasso's path: `status.bad.solid` while it freezes, `overlay.line` while it thaws.
+    pub line: StyleColor,
 }
 
 /// The Freeze Lasso's path while it is drawn, a canvas control over document points: the bad tone when it freezes,
-/// the accent when it thaws.
+/// the canvas line colour (`overlay.line`) when it thaws.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(canvas_control, sample = LassoLine::sample)]
 pub struct LassoLine<'a> {
@@ -72,7 +75,7 @@ impl Component for LassoLine<'_> {
         let colors = &cx.tokens.color;
         let line = match key.tone {
             LassoTone::Freeze => colors.status.bad.solid,
-            LassoTone::Thaw => colors.accent.solid,
+            LassoTone::Thaw => colors.overlay.line,
         };
         LassoLineStyle { metrics: Metrics::new(), line: cx.color(line) }
     }

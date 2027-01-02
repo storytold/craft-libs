@@ -13,3 +13,4 @@ mod lenient_zip_entry_detection;
 mod lenient_zip_split_volumes;
 mod lenient_zip_stored_cap;
 mod public_api;
+mod verify;

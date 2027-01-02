@@ -7,7 +7,7 @@
 //! colour survives a round trip through OKLCH unchanged.
 
 /// An sRGB colour with 8-bit channels and unmultiplied alpha.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct Rgba(pub [u8; 4]);
 
 /// A colour in OKLab: lightness `l` in 0..=1, opponent axes `a` (green-red) and `b` (blue-yellow).

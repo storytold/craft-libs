@@ -105,7 +105,8 @@ pub struct InterpreterSettings {
     /// the PDF file. Providing a callback allows you to catch those warnings and handle them, if desired.
     pub warning_sink: WarningSinkFn,
     /// Optional callback for extended PdfCraft warnings (`ColorFallback`, `MalformedIndexedImage`,
-    /// `Type3WidthsMissing`) kept separate from [`InterpreterWarning`] for backward compatibility.
+    /// `Type3WidthsMissing`, `IccProfileFallback`) kept separate from [`InterpreterWarning`] for
+    /// backward compatibility.
     pub extended_warning_sink: ExtendedWarningSinkFn,
     /// Whether annotations should be rendered as well.
     ///
@@ -197,10 +198,14 @@ pub enum InterpreterWarning {
     /// Currently, only CID fonts with non-identity encoding are unsupported.
     UnsupportedFont,
     /// An image failed to decode.
+    /// Craft patch (skipped images): or the renderer left a decoded image out because it is past
+    /// one of the renderer's own limits or its buffers could not be allocated.
     ImageDecodeFailure,
     /// PdfCraft patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
+    /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
+    /// filter stopped at one of the document's decode limits. What was decoded is drawn.
     ContentTruncated,
 }
 
@@ -220,6 +225,20 @@ pub enum ExtendedWarning {
     /// which ISO 32000-2 Table 110 requires, was selected; its glyphs advance by the widths
     /// their glyph procedures set with `d0`/`d1`. Reported each time such a font is selected.
     Type3WidthsMissing,
+    /// Craft patch (ICC fallback): an `/ICCBased` colour space did not use its embedded profile,
+    /// for the reason given, and was drawn in its `/Alternate` space, else in the device space
+    /// for `/N` (ISO 32000-2 §8.6.5.5). Reported once per profile per page, when the content
+    /// stream that first met it ends. At most 64 profiles are reported per page: past that,
+    /// later profiles on the page are not reported.
+    IccProfileFallback(crate::color::IccFallback),
+}
+
+/// Craft patch (ICC fallback): report the ICC profile fallbacks the content stream met that the
+/// page has not reported yet.
+fn report_icc_fallbacks(context: &Context<'_>) {
+    for reason in crate::color::take_icc_fallbacks() {
+        (context.settings.extended_warning_sink)(ExtendedWarning::IccProfileFallback(reason));
+    }
 }
 
 /// PdfCraft patch (73): ends a page's JBIG2 allowance with the page, so that what decodes on its
@@ -241,6 +260,8 @@ pub fn interpret_page<'a>(
     // PdfCraft patch (73): a context used again is another page.
     hayro_syntax::set_page_jbig2_work(context.settings.jbig2_work);
     let _allowance = PageJbig2Work;
+    // Craft patch (ICC fallback): and reports its own ICC profile fallbacks.
+    crate::color::reset_icc_fallbacks();
     let resources = page.resources();
     let mut content = page.content_reader();
     // PdfCraft patch: the page's own contents count against its content budget too, where they
@@ -587,6 +608,11 @@ fn interpret_window<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
+    // Craft patch: page, form, pattern and glyph content all come through here, so their inline
+    // images have the document's decode limits. Limits that a caller of `interpret` set are kept.
+    if ops.decode_limits().is_none() {
+        ops.set_decode_limits(context.xref.decode_limits());
+    }
     // PdfCraft patch (38): the resources' DefaultGray, DefaultRGB and DefaultCMYK replace the
     // device spaces that colour operators and images select (ISO 32000-2 §8.6.5.6).
     let defaults = DefaultColorSpaces::new(
@@ -929,6 +955,11 @@ fn interpret_window<'a>(
                 }
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}
+            // Craft patch (stream state): as with `Q`, an `EMC` without a sequence that this content
+            // began cannot end one of its caller.
+            TypedInstruction::EndMarkedContent(_) if context.marked_content_floor_reached() => {
+                warn!("ignored an `EMC` with no matching `BMC` or `BDC` in its content stream");
+            }
             TypedInstruction::EndMarkedContent(_) => {
                 context.ocg_state.end_marked_content();
                 device.end_marked_content();
@@ -939,6 +970,10 @@ fn interpret_window<'a>(
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {
+                // Craft patch (text operators)
+                end_text_object(context, device);
+                context.in_text_object = true;
+                device.begin_text_object();
                 context.text_clip = Default::default();
                 context.get_mut().text_state.text_matrix = Affine::IDENTITY;
                 context.get_mut().text_state.text_line_matrix = Affine::IDENTITY;
@@ -956,6 +991,8 @@ fn interpret_window<'a>(
                 context.get_mut().text_state.text_matrix = m;
             }
             TypedInstruction::EndText(_) => {
+                // Craft patch (text operators)
+                end_text_object(context, device);
                 let pending = std::mem::take(&mut context.text_clip);
                 let has_outline = pending.path.segments().next().is_some();
                 // No outlines means no clipping, even if outline-less glyphs were shown.
@@ -1194,7 +1231,26 @@ fn interpret_window<'a>(
     }
 }
 
+/// Craft patch (text operators): ends the text object that the current content is in, if any.
+fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    if std::mem::take(&mut context.in_text_object) {
+        device.end_text_object();
+    }
+}
+
+/// Craft patch (stream state): ends the marked-content sequences that the current content leaves
+/// open, so none of them hides or tags what its caller draws next.
+fn end_open_marked_content<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    while !context.marked_content_floor_reached() {
+        context.ocg_state.end_marked_content();
+        device.end_marked_content();
+    }
+}
+
 /// Interpret the instructions from `ops` and render them into the device.
+///
+/// Craft patch: the inline images in `ops` have the decode limits set on it
+/// ([`TypedIter::set_decode_limits`]), or those of the context's document when none were set.
 pub fn interpret<'a>(
     mut ops: TypedIter<'_>,
     resources: &Resources<'a>,
@@ -1208,6 +1264,9 @@ pub fn interpret<'a>(
 
     interpret_window(&mut ops, resources, context, device);
 
+    // Craft patch (text operators)
+    end_text_object(context, device);
+    end_open_marked_content(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }
@@ -1220,6 +1279,7 @@ pub fn interpret<'a>(
     if crate::color::take_color_fallback() {
         (context.settings.extended_warning_sink)(ExtendedWarning::ColorFallback);
     }
+    report_icc_fallbacks(context);
 }
 
 /// PdfCraft patch: the bytes of a window of page content. A window grows only while an instruction
@@ -1272,6 +1332,9 @@ fn interpret_content<'a>(
         }
     }
 
+    // Craft patch (text operators)
+    end_text_object(context, device);
+    end_open_marked_content(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }
@@ -1284,4 +1347,5 @@ fn interpret_content<'a>(
     if crate::color::take_color_fallback() {
         (context.settings.extended_warning_sink)(ExtendedWarning::ColorFallback);
     }
+    report_icc_fallbacks(context);
 }

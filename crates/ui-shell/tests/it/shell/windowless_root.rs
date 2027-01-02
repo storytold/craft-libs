@@ -13,6 +13,7 @@ use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{ViewportCommand, ViewportId, ViewportInfo};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A windowless root with no window of its own: its facts say it never has the focus.
 fn windowless() -> Windows {
@@ -66,6 +67,92 @@ fn a_windowless_root_closes_when_its_last_document_window_goes() {
     assert!(root_closed(&out), "no document is left: the root is asked to close and the app's decision runs");
     let (out, _) = frame(&windows, &[], nothing);
     assert!(!root_closed(&out), "the close is asked once");
+}
+
+/// A document window that only a discarded pass leaves out is still open: the app does not end. One that the pass in its
+/// place leaves out too has closed.
+#[trial]
+fn a_document_window_left_out_of_only_a_discarded_pass_does_not_end_the_app() {
+    let windows = windowless();
+    for _ in 0..3 {
+        frame(&windows, &["a"], nothing);
+    }
+    for closes in [false, true] {
+        let mut passes = 0;
+        let out = windows.frame(vec![], vec![], |ui| {
+            passes += 1;
+            if passes == 1 {
+                ui.ctx().request_discard("the trial leaves the document out of this pass");
+            } else if !closes {
+                let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |_, _| {});
+            }
+        });
+        assert_eq!(passes, 2, "the frame runs its pass again");
+        assert_eq!(root_closed(&out), closes, "the document is left out of both passes: {closes}");
+    }
+}
+
+/// A plugin registered after the runtime, whose end hook asks for a discard in each pass while the flag is set.
+struct LateDiscard(Arc<AtomicBool>);
+
+impl egui::Plugin for LateDiscard {
+    fn debug_name(&self) -> &'static str {
+        "late discard"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if self.0.load(Ordering::Relaxed) {
+            ui.ctx().request_discard("a plugin changed state");
+        }
+    }
+}
+
+/// A document window left out of a pass that a plugin discards after the runtime ended it is still open. It has closed
+/// when the pass in its place leaves it out too, and when egui runs no other pass.
+#[trial]
+fn a_document_window_left_out_of_a_pass_a_later_plugin_discards_does_not_end_the_app() {
+    for (max_passes, shows_again) in [(2, true), (2, false), (1, false)] {
+        let windows = windowless();
+        windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(max_passes).unwrap());
+        let discards = Arc::new(AtomicBool::new(false));
+        windows.ctx.add_plugin(LateDiscard(Arc::clone(&discards)));
+        for _ in 0..3 {
+            frame(&windows, &["a"], nothing);
+        }
+        let mut passes = 0;
+        let out = windows.frame(vec![], vec![], |ui| {
+            passes += 1;
+            discards.store(passes == 1, Ordering::Relaxed);
+            if passes == 2 && shows_again {
+                let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |_, _| {});
+            }
+        });
+        assert_eq!(passes, max_passes, "the passes of the frame");
+        assert_eq!(root_closed(&out), !shows_again, "{max_passes} passes, the document shows again: {shows_again}");
+        discards.store(false, Ordering::Relaxed);
+        let docs: &[&str] = if shows_again { &["a"] } else { &[] };
+        assert!(!root_closed(&frame(&windows, docs, nothing).0), "the next frame asks for no close");
+    }
+}
+
+/// The first document window, left out of the second of three passes, does not end the app as it opens.
+#[trial]
+fn a_first_document_window_left_out_of_a_second_discarded_pass_does_not_end_the_app() {
+    let windows = windowless();
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(3).unwrap());
+    frame(&windows, &[], nothing);
+    let mut passes = 0;
+    let out = windows.frame(vec![], vec![], |ui| {
+        passes += 1;
+        if passes < 3 {
+            ui.ctx().request_discard("the trial runs three passes");
+        }
+        if passes != 2 {
+            let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |_, _| {});
+        }
+    });
+    assert_eq!(passes, 3, "the frame runs three passes");
+    assert!(!root_closed(&out), "the last pass shows the document");
 }
 
 /// A modal layer in another window holds the root's close: the app ends once the modal is gone, not before.

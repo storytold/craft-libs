@@ -4,6 +4,7 @@
 //! The crate depends on no egui crate: it uses `emath`, `kurbo` (geometry), `serde` (saved data) and the `accesskit`
 //! data crate only.
 #![warn(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod anchor;
 
@@ -75,7 +76,9 @@ pub use kurbo;
 pub use codec::{Caret, Codec, NotAValue, NumberCodec, ParseNote, PlainText, decimals_for_step};
 pub use columns::{ColumnKey, ColumnWidth, GridSection, GridView, sub_row_cells};
 pub use command::{CommandFlags, pick_instance, resolve_flags};
-pub use cursor::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
+pub use cursor::{
+    CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, CursorRing, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone,
+};
 pub use digit_keys::{DigitEntry, DigitKeys};
 pub use doc_key::DocKey;
 pub use dock::DockSide;
@@ -88,7 +91,7 @@ pub use grid::{GridCursor, GridMeasure, resolve_columns};
 pub use hit::{HitLevel, HitPriority, HitShape, ResolveFor, Shape, Winner, resolve, resolve_mapped};
 pub use input::Input;
 pub use intent::{AccessRequest, EditCommand, Granularity, Intent, MoveMods, NavMove, TextPos};
-pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout};
+pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout, TileNav};
 pub use item_marquee::{MarqueeMode, MarqueeSelect};
 pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, SizeHint, keyed};
 pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
@@ -124,7 +127,8 @@ pub use value::{
 };
 pub use value_drag::{DragModifier, DragModifiers, DragSegments, ValueDrag, wrap_value};
 pub use wheel::{
-    GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
+    GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelMods, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker,
+    WheelUnit,
 };
 
 #[cfg(test)]

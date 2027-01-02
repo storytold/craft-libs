@@ -264,7 +264,7 @@ pub const OUTLINE: f64 = 2.0;
 
 /// The colour story objects are drawn in: the theme's accent at `strength` (0 to 1) of its opacity.
 pub fn accent(ui: &Ui, strength: f32) -> Color32 {
-    crate::style::rgba_color(Env::of(ui).tokens.color.accent.solid).gamma_multiply(strength)
+    crate::style::rgba_color(Env::of(ui).tokens.color.accent.indicator).gamma_multiply(strength)
 }
 
 /// A shape on a story's picture ([`paint_shapes`]), in document pixels: filled, outlined, or both.

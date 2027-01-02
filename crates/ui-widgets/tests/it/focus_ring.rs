@@ -136,6 +136,38 @@ fn keyboard_focus_rings_the_whole_list_or_table() {
     }
 }
 
+/// With a lead row, the keyboard focus stroke on the collection must still stand out from its surface.
+#[trial]
+fn the_focus_ring_contrasts_with_the_collection_surface_with_a_lead() {
+    use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio, non_text_contrast_min, over};
+    use craft_ui::style::SurfaceKind;
+
+    for (theme, mode, select) in [("craft.classic", Mode::Light, true), ("craft.adwaita", Mode::Dark, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let names = ["First file", "Second file"];
+            let source = keyed(&names, |name: &&str| *name);
+            List::new("Files").surface(SurfaceKind::Background).arrows_select(select).show_items(ui, &source, &mut |name, _| ListRow::new(*name));
+        });
+        fixture.theme_id(ThemeId::parse(theme).unwrap()).theme(mode, Contrast::Standard).settle();
+        let list = fixture.by_label("Files").expect("the list");
+        let row = fixture.by_label("First file").expect("the first row");
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), row.node, "{theme}: Down reaches the first row");
+
+        // Two rows distinguish the outer stroke and its background from the lead row's fill.
+        let shapes = fixture.frame_shapes();
+        let mut whole = shapes.iter().rev().filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.rect.expand(1.0).contains_rect(list.rect) => Some(rect),
+            _ => None,
+        });
+        let stroke = whole.find(|rect| rect.stroke.width >= 2.0).expect("the collection focus ring").stroke.color;
+        let surface = whole.find(|rect| rect.fill.a() == 255).expect("the opaque surface behind the ring").fill;
+        let surface = Rgba::from(surface);
+        let ratio = contrast_ratio(over(Rgba::from(stroke), surface), surface);
+        assert!(ratio >= non_text_contrast_min(Contrast::Standard), "{theme}: the collection focus ring contrast is {ratio:.2}:1");
+    }
+}
+
 /// The rects of the focus rings in the latest frame: rectangle strokes at least two points wide.
 fn rings(fixture: &mut Fixture) -> Vec<egui::Rect> {
     fixture
@@ -238,4 +270,72 @@ fn a_list_whose_lead_scrolled_away_stays_ringed() {
     let gone = fixture.by_label("File 0").is_none_or(|row| !list.rect.contains(row.center()));
     assert!(gone, "the lead scrolled out of view");
     assert!(whole_is_ringed(&mut fixture, list.rect), "the whole list stays ringed");
+}
+
+static PROFILE: craft_ui::runtime::motion::ControlMotion = {
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    ControlMotion::new(Transition::new(200, [20, 0, 80, 100]), Transition::new(800, [20, 0, 80, 100])).with_expand(Transition::new(0, [0; 4]))
+};
+
+fn profiled_frames() -> craft_ui::testing::Frames {
+    let mut frames = craft_ui::testing::Frames::new();
+    let mut root = craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Full);
+    root.control_motion = Some(&PROFILE);
+    frames.root(root);
+    frames.still_clock();
+    frames
+}
+
+#[trial]
+fn the_disclosure_triangle_follows_the_profile_expand_and_exit_curves() {
+    use craft_ui::contract::{Bind, Props as _};
+    use craft_ui::controls::disclosure::Disclosure;
+    let mut frames = profiled_frames();
+    let mut triangle = |open, elapsed| {
+        frames.advance(elapsed);
+        frames
+            .frame_shapes(|ui| {
+                let _ = Disclosure::new(Bind::given(open)).label("Details").show(ui);
+            })
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) => Some(mesh.calc_bounds().size()),
+                _ => None,
+            })
+            .expect("the disclosure triangle")
+    };
+    let closed = triangle(false, 0.0);
+    let opened = triangle(true, 0.0);
+    assert_ne!(closed, opened, "the profile expands immediately");
+    assert_eq!(opened, triangle(false, 0.0));
+    let closing = triangle(false, 0.4);
+    assert_ne!(closing, closed);
+    assert_ne!(closing, opened);
+    assert_eq!(triangle(false, 0.5), closed);
+}
+
+#[trial]
+fn keyboard_focus_precedes_the_painted_ring() {
+    let mut frames = profiled_frames();
+    let show = |ui: &mut egui::Ui| {
+        let _ = Button::new("Go").show(ui);
+    };
+    frames.idle(2, show);
+    frames.frame(vec![craft_ui::testing::input::key_press(Key::Tab, Modifiers::NONE)], show);
+    let mut opacity = |elapsed| {
+        frames.advance(elapsed);
+        frames
+            .frame_shapes(show)
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.stroke.width >= 2.0 => Some(rect.stroke.color.a()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or_default()
+    };
+    let initial = opacity(0.0);
+    let midway = opacity(0.1);
+    let settled = opacity(0.2);
+    assert!(initial < midway && midway < settled, "ring alpha {initial}, {midway}, {settled}");
 }

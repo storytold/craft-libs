@@ -1,17 +1,17 @@
 //! `Bar`: the container of a toolbar, an options bar or a status bar.
 
 use super::words::BarWords;
-use crate::buttons::IconButton;
+use crate::buttons::{ControlPlace, IconButton};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
-    PadEdges, Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PadEdges, PanelRules, Politeness, PressKeepsFocus, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
+use crate::style::{BarRules, ComponentStyle, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{IconId, Metrics, NavShape, Roving, Sense};
 use craft_theme::ControlSize;
 use egui::{Response, Ui};
@@ -24,7 +24,7 @@ pub enum BarLook {
     /// The standard chrome surface.
     #[default]
     Chrome,
-    /// A pill scrim with ghost members in on-strong text.
+    /// A pill scrim with ghost members in `text.on_picture` text.
     OverPicture,
 }
 
@@ -73,7 +73,8 @@ type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BarKind {
-    /// A strip of tools or commands.
+    /// A strip of tools or commands. They act on what holds the keyboard, so a pointer press on one leaves key focus
+    /// there (`PressKeepsFocus`): Space after a tool pick still reaches the app's chord.
     Tool,
     /// The options of the active tool.
     Options,
@@ -99,10 +100,13 @@ pub enum BarCommands {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarStyle {
+    /// The padding around the members, beside the bar's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface of a bar over a picture, and of one with an accent edge. `None` for any other bar, whose chrome is its
+    /// container's and covers a surface set here.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
 }
 
 /// What a bar reports: its response and the commit and cancel buttons clicked this pass.
@@ -168,6 +172,12 @@ pub struct Bar<'a> {
     /// Whether empty bar space owns background presses through drag and release.
     #[prop]
     background_press: BarBackgroundPress,
+    /// The look of the rules between the bar's groups, upright and level ones alike, on the bar's own surface: the
+    /// theme's divider unless set. No line of a bar glows: with [`PanelRules::AccentGlow`] the rules look as with
+    /// [`PanelRules::Accent`]. Layers opened from the bar and a bar [`over_picture`](Bar::over_picture) keep the
+    /// theme's divider, and so does every bar with the high contrast setting.
+    #[prop]
+    rules: PanelRules,
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
     cancelled: bool,
@@ -225,6 +235,7 @@ impl<'a> Bar<'a> {
             chrome_surface: SurfaceKind::Chrome,
             edge: BarEdge::Surface,
             background_press: BarBackgroundPress::PassThrough,
+            rules: PanelRules::Theme,
             commit_cancel: None,
             committed: false,
             cancelled: false,
@@ -273,6 +284,7 @@ impl<'a> Bar<'a> {
     /// view choices under them in a narrow panel. The fit is the groups' own widths against the bar's room
     /// ([`fits_one_line`](crate::layout::fits_one_line)), found when the bar measures.
     pub fn show_middle_drops(mut self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup)) -> BarOutput {
+        self = self.with_changes(ui);
         self.props = self.props.layout(BodyLayout::stack());
         self.props.scroll = None;
         let gap = self.props.body_gap;
@@ -341,6 +353,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Sets the bar's inset without changing the size or spacing of its controls.
+    /// A two-line transport can keep full-sized keys inside a smaller frame.
+    #[must_use]
+    pub fn pad(mut self, pad: Pad) -> Self {
+        self.props = self.props.pad(pad);
+        self
+    }
+
     /// Applies the kind's padding to `edges` only: a bar of several rows set in a container that gives it a pad of its
     /// own above and under it (a media bin's header) keeps the kind's padding at its ends alone.
     #[must_use]
@@ -373,6 +393,16 @@ impl<'a> Bar<'a> {
     pub fn commit_cancel(mut self, commit: impl Into<Label>, cancel: impl Into<Label>) -> Self {
         self.commit_cancel = Some((commit.into(), cancel.into()));
         self.props = self.props.end(EndRegion::new().gap(Gap::Stack)).command_scope(BarCommands::SCOPE);
+        self
+    }
+
+    /// Puts the end group (the [`commit_cancel`](Self::commit_cancel) buttons, the [`trailing`](Self::trailing) group)
+    /// right after the last member while the bar has room for both, instead of at the bar's end edge. In a shorter bar
+    /// the group stays in view at the end edge while the members scroll. Call it after the calls that add the group; a
+    /// bar without one is unchanged.
+    #[must_use]
+    pub fn end_after_members(mut self) -> Self {
+        self.props.end = self.props.end.map(|end| end.after_body(true));
         self
     }
 
@@ -463,10 +493,20 @@ impl Component for Bar<'_> {
         }
     }
 
-    fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
+    /// Sets the look of the bar's dividers. Dividers on a picture scrim use the theme's look.
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
+        let framed = self.chrome_surface == SurfaceKind::Frame;
+        let on_scrim = self.look == BarLook::OverPicture || (framed && cx.env.get::<ControlPlace>() == ControlPlace::OverPicture);
+        let rules = if on_scrim { PanelRules::Theme } else { self.rules };
+        // A frame has no fill, so its rules stand on what is around the bar.
+        let ground = if framed { cx.env.surface() } else { self.chrome_surface };
+        values.set(BarRules::new(rules, ground));
+        if self.kind == BarKind::Tool {
+            values.set(PressKeepsFocus::new(true));
+        }
         if self.look == BarLook::OverPicture {
-            values.set(crate::buttons::ControlPlace::OverPicture);
+            values.set(ControlPlace::OverPicture);
             // A track over a picture fills in the accent, as a player's progress does, so it reads on the scrim.
             values.set(crate::style::TrackFill::Accent);
         }

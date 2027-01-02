@@ -1,6 +1,6 @@
 //! The pointer hold of a label scrub, against a fake system pointer that obeys the frames' `CursorPosition` and
 //! `CursorGrab` commands as each platform does: X11 reports the put-back as a move of its own, Windows folds it into the
-//! next move, and Wayland locks the pointer and reports raw motion.
+//! next move, and macOS and Wayland lock the pointer and report raw motion.
 
 use super::START;
 use super::kit::{Dial, Field, Seen};
@@ -31,11 +31,13 @@ enum Platform {
     X11,
     Windows,
     Wayland,
+    Mac,
 }
 
 impl Platform {
     fn shell(self) -> ShellInfo {
         match self {
+            Platform::Mac => ShellInfo::default().os(Os::Mac),
             Platform::X11 => ShellInfo::default().os(Os::Linux).backend(Backend::X11),
             Platform::Windows => ShellInfo::default().os(Os::Windows),
             Platform::Wayland => ShellInfo::default().os(Os::Linux).backend(Backend::Wayland),
@@ -79,6 +81,9 @@ struct FakeSystem {
     clamp: Vec2,
     /// The system ignores `CursorPosition`, as a refused warp or a headless run does.
     refuses: bool,
+    /// The system runs headless, as test frames do: it reports absolute moves only, with no raw motion, and ignores
+    /// `CursorPosition` and `CursorGrab`.
+    headless: bool,
 }
 
 impl FakeSystem {
@@ -101,6 +106,7 @@ impl FakeSystem {
             let_go_at: None,
             clamp: Vec2::ZERO,
             refuses: false,
+            headless: false,
         }
     }
 
@@ -114,6 +120,7 @@ impl FakeSystem {
         let sent = self.sent.lock().map(|mut sent| std::mem::take(&mut *sent)).unwrap_or_default();
         for command in sent {
             match command {
+                ViewportCommand::CursorPosition(_) | ViewportCommand::CursorGrab(_) if self.headless => {}
                 ViewportCommand::CursorPosition(_) if self.refuses => {}
                 ViewportCommand::CursorPosition(to) => {
                     // Wayland moves a locked pointer only by such a hint, which is why the hold sends it before the
@@ -137,8 +144,14 @@ impl FakeSystem {
         passes
     }
 
-    /// The hand moves the mouse by `by`: raw motion always, and the pointer with it unless it is locked.
+    /// The hand moves the mouse by `by`: raw motion always, and the pointer with it unless it is locked. A headless
+    /// system moves the pointer alone.
     fn move_by(&mut self, by: Vec2, ui: impl FnMut(&mut Ui)) -> usize {
+        if self.headless {
+            self.pointer += by;
+            self.trail.push(self.pointer);
+            return self.frame(vec![moved(self.pointer)], ui);
+        }
         let mut events = vec![Event::MouseMoved(by)];
         if !self.locked {
             self.pointer += by;
@@ -290,6 +303,36 @@ fn a_locked_pointer_reads_raw_motion_and_is_let_go_where_the_press_began() {
     let let_go = run.let_go_at.unwrap_or_else(|| panic!("the release lets the lock go"));
     assert!(let_go.distance(run.from) <= REACH, "the lock ends with the pointer at the press point: {let_go:?} vs {:?}", run.from);
     assert!(run.shown_after, "the pointer shows again after the release");
+}
+
+/// macOS locks the pointer and reports raw motion, as Wayland does.
+#[trial]
+fn a_mac_scrub_locks_the_pointer_and_reads_raw_motion() {
+    let steps = 6;
+    let run = scrub(Platform::Mac, WINDOW, steps, false);
+    assert!(run.locked.iter().all(|&locked| locked), "the pointer is locked while the scrub runs: {:?}", run.locked);
+    assert!((run.released - carried(steps)).abs() < SAME, "the scrub's travel sums the raw motion: {} after {steps} moves", run.released);
+    assert!(!run.still_locked, "the release ends the lock");
+}
+
+/// A headless system reports absolute moves and no raw motion, and neither locks nor moves its pointer: on every
+/// platform the scrub counts each of those moves once, the ones back to the press point included. Raw motion from
+/// before the scrub's moves does not make it hold the pointer.
+#[trial]
+fn a_headless_scrub_counts_each_absolute_move_once_on_every_platform() {
+    let steps = 6;
+    let mut moves = vec![STEP; steps];
+    moves.extend(vec![-STEP; steps]);
+    for platform in [Platform::Mac, Platform::Windows, Platform::Wayland, Platform::X11] {
+        let mut system = FakeSystem::new(platform, WINDOW);
+        system.headless = true;
+        system.frame(vec![Event::MouseMoved(STEP)], |_| {});
+        let run = scrub_on(system, &moves, false);
+        let (out, back) = run.values.split_at(steps);
+        assert!(out.windows(2).all(|pair| pair[1] > pair[0]), "every move out raises the value on {platform:?}: {:?}", run.values);
+        assert!(back.windows(2).all(|pair| pair[1] < pair[0]), "every move back lowers it on {platform:?}: {:?}", run.values);
+        assert!((run.released - START).abs() < SAME, "every move counts once on {platform:?}: {}", run.released);
+    }
 }
 
 /// A scrub carried past twice the window's width keeps changing its value with every move: the held pointer has no

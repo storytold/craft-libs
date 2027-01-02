@@ -10,7 +10,7 @@ use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
     CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, DropperMode, DropperTool,
     EyedropperOptions, EyedropperTool, MAX_SAMPLERS, PickedColor, SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick,
-    ScreenPickerWords, StillCapture,
+    ScreenPickGesture, ScreenPickerWords, StillCapture,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
@@ -121,6 +121,46 @@ fn the_sampling_ring_stays_where_nothing_can_be_sampled() {
 }
 
 #[trial]
+fn the_sampling_ring_is_cut_at_the_scroll_bars_and_stays_centred_on_the_pointer() {
+    // Measured in the reference application: only the part of the ring inside the image area is drawn, and the ring is
+    // never moved to the edge (photocraft#28260). A view without scroll bars keeps the whole view.
+    fn grey(shape: &egui::Shape, clip: Rect, out: &mut Vec<(Rect, Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| grey(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|c| grey(&c.shape, clip.intersect(c.clip_rect), out)),
+            egui::Shape::Path(p) if p.fill == egui::Color32::from_gray(127) => out.push((shape.visual_bounding_rect(), clip)),
+            egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == egui::Color32::from_gray(127)) => out.push((m.calc_bounds(), clip)),
+            _ => {}
+        }
+    }
+    for bars in [true, false] {
+        let tool = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(Srgba::rgb(1.0, 0.0, 0.0))).scroll_bars(bars);
+        let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+        tool.fixture().room(vec2(800.0, 600.0));
+        tool.fixture().settle();
+        let view = tool.canvas().rect;
+        let at = view.max - vec2(30.0, 30.0);
+        tool.fixture().record_paint();
+        tool.press_at(at);
+        let mut paint = tool.fixture().take_paint().expect("the frames were recorded");
+        paint.textures_delta.clear();
+        let mut parts = Vec::new();
+        for clipped in &paint.shapes {
+            grey(&clipped.shape, clipped.clip_rect, &mut parts);
+        }
+        let whole = parts.iter().map(|(bounds, _)| *bounds).reduce(Rect::union).expect("the held button paints the ring");
+        let seen = parts.iter().map(|(bounds, clip)| bounds.intersect(*clip)).reduce(Rect::union).unwrap();
+        assert!((whole.center() - at).length() < 3.0, "centred on the pointer: {whole:?} vs {at:?}");
+        if bars {
+            assert!(seen.max.x < view.max.x && seen.max.y < view.max.y, "the scroll bars stay clear: {seen:?} in {view:?}");
+        } else {
+            assert!((seen.max - view.max).length() < 0.5, "no scroll bars: the ring reaches the view's corner: {seen:?} in {view:?}");
+        }
+        tool.release_at(at);
+    }
+}
+
+#[trial]
 fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     // A new point: nothing at the press, an Add at the release; off the canvas or on Escape, nothing.
     let mut tool = sampler_fixture(&[]);
@@ -128,7 +168,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     tool.press_at(at);
     assert!(events(&tool).is_empty(), "a press only starts the carry");
     tool.release_at(at);
-    assert_eq!(events(&tool), [SamplerEvent::add([100.0, 50.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::add([100.5, 50.5])]);
     let outside = doc_to_screen(&tool, [320.5, 50.5]);
     tool.press_at(at).release_at(outside);
     assert!(events(&tool).is_empty(), "released off the canvas places none");
@@ -142,7 +182,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     tool.press_at(on).release_at(on);
     assert!(events(&tool).is_empty(), "a click on the point's own pixel moves nothing");
     tool.press_at(near).release_at(near);
-    assert_eq!(events(&tool), [SamplerEvent::moved(0, [102.0, 50.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::moved(0, [102.5, 50.5])]);
     let outside = doc_to_screen(&tool, [320.5, 50.5]);
     tool.drag_from(on, outside - on);
     assert_eq!(events(&tool), [SamplerEvent::removed(0)], "a point dropped off the canvas is removed");
@@ -153,7 +193,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     assert_eq!(events(&tool), [SamplerEvent::removed(0)]);
     let empty = doc_to_screen(&tool, [200.5, 150.5]);
     tool.press_at(empty).release_at(empty);
-    assert_eq!(events(&tool), [SamplerEvent::add([200.0, 150.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::add([200.5, 150.5])]);
     tool.fixture().hold(Modifiers::NONE);
 
     // At the limit nothing is carried and one notice is set.
@@ -164,6 +204,19 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     assert!(events(&tool).is_empty(), "no point is placed at the limit");
     assert!(tool.tool_mut().take_error().is_some(), "the refused press sets a notice");
     assert!(tool.tool_mut().take_error().is_none(), "once");
+}
+
+#[trial]
+fn a_point_is_taken_from_its_pixels_centre_however_small_the_reach_is() {
+    // Zoomed in, the pointer's reach is less than a document pixel: it lies around the pixel's centre, the same to
+    // every side, and not around the pixel's top-left corner (photocraft#33272).
+    let mut samplers = ColorSamplers::new();
+    samplers.add([30.2, 20.9], [60, 40]).unwrap();
+    let reach = 0.25;
+    for off in [[0.0, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]] {
+        assert_eq!(samplers.hit([30.5 + off[0], 20.5 + off[1]], reach), Some(0), "{off:?} off the centre");
+    }
+    assert_eq!(samplers.hit([30.0, 20.0], reach), None, "the pixel's corner is out of reach");
 }
 
 /// A capture that has no answer until `ready` is set.
@@ -579,6 +632,36 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
     };
     assert_eq!(color, under(&monitors[1]), "the pixel under the pointer on the monitor it is over");
     assert_ne!(color, under(&monitors[0]), "not the same coordinates on the first monitor");
+}
+
+/// A host's own press (a canvas tool's) let go outside the window picks the color there, and one let go inside the
+/// window captures nothing.
+#[trial]
+fn a_host_press_let_go_outside_the_window_picks_the_color_there() {
+    let pick = Rc::new(RefCell::new(ScreenPick::new()));
+    let released = Rc::new(Cell::new(None));
+    let (shared, at) = (pick.clone(), released.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(at) = at.take() {
+            shared.borrow_mut().hold(ui.ctx(), "tool", ScreenPickGesture::released(at));
+        }
+    });
+    fixture.window(vec2(300.0, 200.0));
+    fixture.settle();
+    released.set(Some(Pos2::new(150.0, 100.0)));
+    fixture.frame(vec![]);
+    assert!(!pick.borrow().busy(), "inside the window");
+
+    released.set(Some(Pos2::new(340.0, 50.0)));
+    fixture.frame(vec![]);
+    assert!(pick.borrow().busy());
+    let capture = || -> Box<dyn CaptureSource> {
+        Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![monitor([0, 0], [400, 300], 1)]))))
+    };
+    pick.borrow_mut().tick_with(&Context::default(), 1, &capture);
+    assert!(!pick.borrow().busy());
+    // Pixel (340, 50) of the monitor, whose first byte wraps at 256.
+    assert_eq!(pick.borrow_mut().take("tool"), Some(Srgba::rgb(84.0 / 255.0, 50.0 / 255.0, 1.0 / 255.0)));
 }
 
 /// An armed pick waits while the pointer is over the app's window, on its last pixel too, and the OS reporting the

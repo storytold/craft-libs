@@ -8,6 +8,7 @@ use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, 
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Row};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::popover::Popover;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::layout::{Block, in_region, measured_block};
@@ -215,6 +216,71 @@ fn tab_reaches_the_control_of_a_child_out_of_view() {
     assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(next), "Tab moved focus to the next child's control");
     let (_, rect) = buttons[1].get();
     assert!(view.get().contains_rect(rect), "the body scrolled the control into view: {rect:?} in {:?}", view.get());
+}
+
+/// Where the control that leaves Page Down untaken stands in the scrolling body around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Inner {
+    /// In a scrolling body whose content fits.
+    Fits,
+    /// In a scrolling body with content to scroll.
+    Overflows,
+    /// In a popover opened inside the body, whose content fits.
+    Popover,
+}
+
+/// Page Down goes past a scrolling body whose content fits to the one around it. A body with content to scroll takes
+/// it, and a popover's body never passes it to what lies behind the popover.
+#[trial]
+fn page_down_passes_a_scrolling_body_whose_content_fits() {
+    use craft_ui::contract::scroll_position;
+
+    for inner in [Inner::Fits, Inner::Overflows, Inner::Popover] {
+        let (outer_id, inner_id) = (Id::unique("page outer"), Id::unique("page inner"));
+        let button = Rc::new(Cell::new(Id::NULL));
+        let shown = Rc::clone(&button);
+        let mut fixture = Fixture::new(move |ui| {
+            let child = |ui: &mut Ui| {
+                let out = Button::new("Child").show(ui);
+                if !ui.is_sizing_pass() {
+                    shown.set(out.id);
+                }
+            };
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical()).room_height(HUNDRED)).id(outer_id).show(ui, |ui, _| {
+                    if inner == Inner::Popover {
+                        Popover::new("Card", Bind::given(true)).show(ui, |ui, _| child(ui));
+                    } else {
+                        Slab::new(ContainerProps::new().room_height(HUNDRED / 2.0)).show(ui, |ui, _| {
+                            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(inner_id).show(ui, |ui, _| {
+                                child(ui);
+                                if inner == Inner::Overflows {
+                                    Block::new(Vec2::new(LINE.x, 2.0 * VIEW.y)).show(ui);
+                                }
+                            });
+                        });
+                    }
+                    Block::new(Vec2::new(LINE.x, 2.0 * VIEW.y)).show(ui);
+                });
+            });
+        });
+        fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+        request(fixture.ctx(), FocusTarget::Id(button.get()));
+        fixture.settle();
+        fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+        let (outer_y, inner_y) = (scroll_position(fixture.ctx(), outer_id).y, scroll_position(fixture.ctx(), inner_id).y);
+        // One press moves the body around by one view, not by two.
+        let page = if inner == Inner::Fits { f64::from(HUNDRED) } else { 0.0 };
+        assert_eq!(outer_y, page, "{inner:?}: the place of the body around");
+        assert_eq!(inner_y > 0.0, inner == Inner::Overflows, "{inner:?}: the inner body is at {inner_y}");
+        if inner == Inner::Overflows {
+            fixture.key(egui::Key::End, egui::Modifiers::NONE).settle();
+            let end = scroll_position(fixture.ctx(), inner_id).y;
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+            assert_eq!(scroll_position(fixture.ctx(), inner_id).y, end, "the inner body stays at its end");
+            assert_eq!(scroll_position(fixture.ctx(), outer_id).y, 0.0, "a body at its end keeps the key");
+        }
+    }
 }
 
 /// A scroll region inside another: focus arriving at a control out of the inner region's view, which lies itself out
@@ -857,6 +923,32 @@ fn content_in_view_stays_when_an_estimate_above_it_resolves() {
     let next = frames.frame(vec![], &mut show);
     assert!(resolved > idle, "the frame the estimate resolved in ran the pass again at the anchored offset");
     assert_eq!(next, idle, "an idle frame after it runs no extra pass");
+}
+
+/// Wheel steps that leave the offset between two pixels move the content by whole pixels, up to a pixel more or less
+/// than the step: the anchor's child is where the content moved it, so the frame runs no second pass. Guards that the
+/// anchor rule compares the places of the content, not the offset, with the places of the children.
+#[trial]
+fn a_wheel_step_to_an_offset_between_pixels_runs_no_extra_pass() {
+    const CHILDREN: usize = 40;
+    let column = LazyColumn::new(CHILDREN);
+    let mut show = |ui: &mut Ui| column.show(ui, |_| HUNDRED, |_| HUNDRED);
+    let mut frames = Frames::new();
+    frames.pixels_per_point(1.0);
+    frames.idle(3, &mut show);
+    let end = |column: &LazyColumn| column.rects().get(&0).expect("the first child is in view").max.y;
+    let rest = end(&column);
+    // The first step brings a child into view that never ran, so its frame may run a second pass for that child.
+    wheel_at(&mut frames, column.view.get().center(), -10.4, &mut show);
+    frames.idle(2, &mut show);
+    let idle = frames.frame(vec![], &mut show);
+    // The offset after each step and where the content is then: a step of 1.1 from 10.4 moves the content 2 points.
+    for (step, offset, placed) in [(1.1, 11.5, 12.0), (-1.1, 10.4, 10.0), (1.1, 11.5, 12.0)] {
+        let passes = frames.frame(vec![pointer::wheel(-step)], &mut show);
+        assert_eq!(passes, idle, "the step of {step} to the offset {offset} runs no extra pass");
+        let moved = rest - end(&column);
+        assert!((moved - placed).abs() < 0.01, "at the offset {offset} the content is {placed} points up: {moved}");
+    }
 }
 
 /// A reveal of a child far below the view that never ran glides the body to it: the frames between show children

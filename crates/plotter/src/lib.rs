@@ -305,9 +305,14 @@ pub fn clip_band(path: &[(f64, f64)], y0: f64, y1: f64, last: bool) -> (Vec<Path
         let &[a, b] = pair else { continue };
         // Half differences: finite for any finite coordinates, where a whole difference can overflow.
         let half = |p: f64, q: f64| q * 0.5 - p * 0.5;
-        let (hx, hy) = (half(a.0, b.0), half(a.1, b.1));
+        // Heights near the smallest number are scaled up by 2^52 first, which is exact: half of one
+        // can round, to zero as well.
+        let scale = if a.1.abs().max(b.1.abs()) < f64::MIN_POSITIVE / f64::EPSILON { f64::EPSILON.recip() } else { 1.0 };
+        let (ay, by) = (a.1 * scale, b.1 * scale);
+        let (hx, hy) = (half(a.0, b.0), half(ay, by));
+        let flat = a.1 == b.1;
         let inside = |y: f64| y0 <= y && y <= y1;
-        if hy == 0.0 {
+        if flat {
             if !(y0 <= a.1 && (a.1 < y1 || (last && a.1 <= y1))) {
                 open = false;
                 continue;
@@ -327,19 +332,20 @@ pub fn clip_band(path: &[(f64, f64)], y0: f64, y1: f64, last: bool) -> (Vec<Path
             // Measured from `a`, unless the edge's offset from `a` is lost at large coordinates and
             // the midpoint's y is exact: then from the midpoint, so two edges keep apart. Kept within
             // the segment's x range, where rounding at large coordinates can step out.
-            let d = e - a.1;
-            let (mx, my) = (a.0 + hx, a.1 + hy);
-            let x = if (!d.is_finite() || a.1 + d != e) && my - a.1 == hy && b.1 - my == hy {
-                mx + hx * ((e - my) / hy).clamp(-1.0, 1.0)
+            let ey = e * scale;
+            let d = ey - ay;
+            let (mx, my) = (a.0 + hx, ay + hy);
+            let x = if (!d.is_finite() || ay + d != ey) && my - ay == hy && by - my == hy {
+                mx + hx * ((ey - my) / hy).clamp(-1.0, 1.0)
             } else {
-                let t = (half(a.1, e) / hy).clamp(0.0, 1.0);
+                let t = (half(ay, ey) / hy).clamp(0.0, 1.0);
                 a.0 + hx * t + hx * t
             };
             (x.clamp(a.0.min(b.0), a.0.max(b.0)), e)
         };
-        let (a_in, b_in) = (hy == 0.0 || inside(a.1), hy == 0.0 || inside(b.1));
-        let (start, end) = if hy == 0.0 { (a, b) } else { (clip(a), clip(b)) };
-        if hy != 0.0 && start == end {
+        let (a_in, b_in) = (flat || inside(a.1), flat || inside(b.1));
+        let (start, end) = if flat { (a, b) } else { (clip(a), clip(b)) };
+        if !flat && start == end {
             // A crossing of a band with no height, a single point.
             open = false;
             continue;
@@ -675,6 +681,19 @@ mod tests {
         assert_eq!(clip_band(&[(0.0125, 0.0), (0.0125, 10.0)], 3.0, 10.0, false).0, vec![vec![(0.0125, 3.0), (0.0125, 10.0)]]);
         // A band with no height crossed at one point traces nothing.
         assert_eq!(clip_band(&[(0.0, 0.0), (0.0, 10.0)], 5.0, 5.0, false), (vec![], 0));
+    }
+
+    #[test]
+    fn clip_band_measures_a_line_whose_height_is_near_the_smallest_number() {
+        // `n` times the smallest number above zero.
+        let tiny = f64::from_bits;
+        // A line that only touches a band with no height traces nothing.
+        assert_eq!(clip_band(&[(0.0, 0.0), (1.0, tiny(1))], 0.0, 0.0, true), (vec![], 0));
+        // A line up from the band's lower edge is kept: it does not run along that edge.
+        let up = vec![(0.0, tiny(1)), (1.0, 0.0)];
+        assert_eq!(clip_band(&up, 0.0, tiny(1), false), (vec![up.clone()], 0));
+        // The crossings of both edges are a quarter of the way from each end.
+        assert_eq!(clip_band(&[(0.0, 0.0), (4.0, tiny(4))], tiny(1), tiny(3), false), (vec![vec![(1.0, tiny(1)), (3.0, tiny(3))]], 2));
     }
 
     #[test]

@@ -56,7 +56,11 @@ pub fn write_connection(dir: &Path, c: &Connection) -> std::io::Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     let path = dir.join(CONNECTION_FILE);
     let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
-    craft_atomic::atomic_write(&path, text.as_bytes()).map_err(|e| io_error(&path, e))
+    match craft_atomic::atomic_write(&path, text.as_bytes()) {
+        // Readers find the connection, so it is published; it does not have to outlive this process.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+        written => written.map_err(|e| io_error(&path, e)),
+    }
 }
 
 /// Publishes `c` in `dir` (created if missing) only if the connection file is absent.
@@ -236,9 +240,15 @@ pub fn remove_connection(dir: &Path, pid: u32) {
 /// crashed or quit without removing it), or when it does not read as a connection. A live
 /// instance's file is kept, and so is anything but a regular file. Errors are ignored.
 pub fn remove_stale_connection(dir: &Path) {
+    remove_stale_connection_with(dir, |port| probe(port, PROBE_TIMEOUT));
+}
+
+/// [`remove_stale_connection`] with `alive` in place of [`probe`], so tests decide liveness
+/// deterministically instead of depending on how a dropped listener's port settles.
+fn remove_stale_connection_with(dir: &Path, alive: impl Fn(u16) -> bool) {
     let path = dir.join(CONNECTION_FILE);
     let stale = match read_connection(dir) {
-        Ok(Some(c)) => !probe(c.port, PROBE_TIMEOUT),
+        Ok(Some(c)) => !alive(c.port),
         Ok(None) => path.is_file(),
         Err(_) => false,
     };
@@ -285,17 +295,19 @@ mod tests {
         assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
 
-        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let live_port = live.local_addr().unwrap().port();
-        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(live_port, dir.path().join(TOKEN_FILE), "newer") };
+        let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+        let live = reserved.listen().unwrap();
+        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(reserved.port(), dir.path().join(TOKEN_FILE), "newer") };
         write_connection(dir.path(), &newer).unwrap();
         assert!(!replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(newer.clone()));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing stays aside");
 
         // The newer window closed while its file was aside: the stale record is not put back.
+        // Liveness is decided by the injected probe here, because a dropped listener's port can
+        // keep answering briefly on macOS and that timing is not what this test guards.
         drop(live);
-        assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
+        assert!(replace_unreadable_at(dir.path(), &mine, SystemTime::now(), |_| false).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
 
         std::fs::remove_file(&path).unwrap();
@@ -319,6 +331,22 @@ mod tests {
 
         assert!(replace_unreadable_at(dir.path(), &mine, created + PUBLISHING * 2, never).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine));
+    }
+
+    /// Stale removal keeps a live instance's file and removes a dead one's, with liveness
+    /// decided by the injected probe rather than a real port's settling behaviour.
+    #[test]
+    fn removing_a_stale_connection_keeps_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONNECTION_FILE);
+        let live = Connection::new(7878, dir.path().join(TOKEN_FILE), "live");
+        write_connection(dir.path(), &live).unwrap();
+        remove_stale_connection_with(dir.path(), |_| true);
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(live));
+        remove_stale_connection_with(dir.path(), |_| false);
+        assert!(!path.exists(), "a dead instance's file is removed");
+        remove_stale_connection_with(dir.path(), |_| false);
+        assert!(!path.exists(), "a missing file stays missing");
     }
 
     /// A connection found aside whose window closes after it answered, before it is put back, is

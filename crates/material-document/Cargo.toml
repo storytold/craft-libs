@@ -1,0 +1,17 @@
+[package]
+name = "craft-material-document"
+description = "Procedural material document model: packages, graphs, nodes, connections and typed parameters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["rc"] }
+# Without `float_roundtrip` a parameter's decimal text can read back as a neighboring `f32`.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror = { workspace = true }

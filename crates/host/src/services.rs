@@ -47,6 +47,59 @@ pub struct AppInfo {
     pub version: &'static str,
 }
 
+/// An app's shipped icon, as the app embeds it: the full-colour master and optional drawings for the small sizes
+/// (16, 24 and 32 points) where the master does not read. Each drawing is SVG text or PNG data, told apart by the PNG
+/// signature. An app declares it from its `assets/app-icon/` files:
+///
+/// ```
+/// # use craft_host::AppIconSource;
+/// # const MASTER: &[u8] = b"<svg/>";
+/// # const SMALL: &[u8] = b"<svg/>";
+/// const ICON: AppIconSource = AppIconSource::new(MASTER).small(&[(16, SMALL)]);
+/// ```
+#[derive(Clone, Copy)]
+pub struct AppIconSource {
+    master: &'static [u8],
+    small: &'static [(u32, &'static [u8])],
+}
+
+impl AppIconSource {
+    /// An icon with only its master drawing.
+    pub const fn new(master: &'static [u8]) -> Self {
+        AppIconSource { master, small: &[] }
+    }
+
+    /// The drawings for small sizes, each with its size in points: 16, 24 or 32. A drawing for another size is not
+    /// used.
+    #[must_use]
+    pub const fn small(mut self, drawings: &'static [(u32, &'static [u8])]) -> Self {
+        self.small = drawings;
+        self
+    }
+
+    /// The master drawing.
+    pub fn master(&self) -> &'static [u8] {
+        self.master
+    }
+
+    /// The drawings for small sizes, with their sizes in points.
+    pub fn small_drawings(&self) -> &'static [(u32, &'static [u8])] {
+        self.small
+    }
+
+    /// Whether `other` is this very icon: the same embedded drawings, compared by address, not by content.
+    pub fn same(&self, other: &AppIconSource) -> bool {
+        std::ptr::eq(self.master, other.master) && std::ptr::eq(self.small, other.small)
+    }
+}
+
+impl fmt::Debug for AppIconSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let small: Vec<(u32, usize)> = self.small.iter().map(|(side, drawing)| (*side, drawing.len())).collect();
+        f.debug_struct("AppIconSource").field("master", &self.master.len()).field("small", &small).finish()
+    }
+}
+
 /// Library features' settings sections in the app's settings file, one TOML table per section.
 /// [`MemorySections`] keeps them in memory (tests, wasm without storage).
 pub trait SectionStore: Send + Sync {
@@ -108,7 +161,13 @@ pub trait Jobs: Send + Sync {
     }
 }
 
-/// Spawns a thread per job.
+/// The stack of each [`ThreadJobs`] thread, in bytes, in place of std's smaller default (and of `RUST_MIN_STACK`). Jobs
+/// read documents, and a thread that runs out of stack ends the whole process. The size is address space: the system
+/// gives the thread memory only for the part it uses.
+#[cfg(not(target_arch = "wasm32"))]
+const JOB_STACK_SIZE: usize = 16 << 20;
+
+/// Spawns a thread per job, with a larger stack than std's default so that a job can read a document.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ThreadJobs;
 
@@ -116,7 +175,7 @@ pub struct ThreadJobs;
 impl Jobs for ThreadJobs {
     fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
         // A failed spawn drops the job: background work is never required for correctness.
-        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(job);
+        let _ = std::thread::Builder::new().name(name.to_owned()).stack_size(JOB_STACK_SIZE).spawn(job);
     }
 }
 
