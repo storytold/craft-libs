@@ -37,7 +37,8 @@
 //!   ([`Catalog::font_services_changed`]), and runs a full [`Catalog::rescan`] at most every
 //!   [`AppFonts::full_rescan_every`]. [`Catalog::watch`] hears of those changes without an activation.
 //!   [`stop`] ends all of it when the app quits. When it returns `true`, no thread of the catalog is inside the font
-//!   service any more. `false` means that one still was after [`STOP_LIMIT`].
+//!   service any more. `false` means that some work of the catalog had not ended after [`STOP_LIMIT`]: a call of the
+//!   font service, or [`AppFonts::on_change`], which runs as part of an activation's rescan.
 //! - CLI: [`configure`] instead of [`start`]: the first lookup scans and waits for it, and nothing
 //!   watches the store.
 //! - wasm: there are no folders, no font service and no threads. Fonts come in through
@@ -61,7 +62,7 @@ pub const FULL_RESCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 /// the store, one per installed family.
 pub const STORE_POLL: Duration = Duration::from_secs(1);
 
-/// How long [`stop`] waits at most for the system's font service.
+/// How long [`stop`] waits at most for the catalog's running work.
 pub const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// Called on a worker thread after a family was added, removed or changed.

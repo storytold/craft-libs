@@ -1342,9 +1342,9 @@ impl Catalog {
     ///
     /// A scan stops between two fonts and keeps nothing it read: the catalog has the faces of the last finished scan and
     /// the added ones, and the saved font list stays as it was. One that has read all its files finishes. A single call
-    /// of the font service or of a lister is not interrupted, which is what `limit` is for: with `false`, a thread can
-    /// still be inside the font service when the process ends. From then on the catalog starts no scan and no watch, a lookup doesn't
-    /// scan, and the change checks give `false`.
+    /// of the font service or of a lister is not interrupted, and neither is [`crate::app::AppFonts::on_change`], which is
+    /// what `limit` is for: with `false`, a thread can still be inside one of them when the process ends. From then on
+    /// the catalog starts no scan and no watch, a lookup doesn't scan, and the change checks give `false`.
     ///
     /// Don't call it from a lister or from a function that the catalog calls after a change or a scan: it would wait for
     /// its own end until `limit`.
