@@ -324,7 +324,8 @@ pub struct CellSelection<K> {
     anchor: Option<CellAt<K>>,
     /// The column the current run of Tabs started in, while the last move was a Tab.
     tab_run: Option<u32>,
-    /// Cells taken out of the ranges: a cell is selected when a range holds it and it is not listed here.
+    /// Cells taken out of the ranges: a cell is selected when a range holds it and it is not listed here. A merged
+    /// cell is listed by its top-left cell.
     toggled: Vec<CellAt<K>>,
 }
 
@@ -355,7 +356,7 @@ impl<K> CellSelection<K> {
         self.anchor.as_ref()
     }
 
-    /// The cells taken out of the ranges.
+    /// The cells taken out of the ranges, a merged cell by its top-left cell.
     pub fn toggled(&self) -> &[CellAt<K>] {
         &self.toggled
     }
