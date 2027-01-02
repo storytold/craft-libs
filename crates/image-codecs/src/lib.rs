@@ -16,6 +16,7 @@
 
 mod allocation;
 pub mod apng;
+pub mod applesingle;
 pub mod bmp_probe;
 pub mod cache;
 pub mod cicp;
