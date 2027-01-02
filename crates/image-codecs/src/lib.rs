@@ -19,6 +19,7 @@ pub mod apng;
 pub mod bmp_probe;
 pub mod cache;
 pub mod cicp;
+pub mod classic_icon;
 mod codecs;
 #[cfg(feature = "cms")]
 mod display;
