@@ -9546,6 +9546,12 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-media: the Matroska writer takes a display size
+
+- `matroska::TrackSpec` has two new public fields, `display_size` and `display_unit`, for pixels that are not square.
+  They write `DisplayWidth`, `DisplayHeight` and `DisplayUnit`. `TrackSpec::new` leaves them unset, and the file is
+  then written as before. A `TrackSpec` built field by field needs the two fields added; no Craft app builds it so.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

@@ -11,12 +11,12 @@ use crate::matroska::ids::{
     AUDIO, BIT_DEPTH, BITS_PER_CHANNEL, BLOCK, BLOCK_ADD_ID_EXTRA_DATA, BLOCK_ADD_ID_NAME, BLOCK_ADD_ID_TYPE, BLOCK_ADD_ID_VALUE,
     BLOCK_ADDITION_MAPPING, BLOCK_DURATION, BLOCK_GROUP, CB_SUBSAMPLING_HORZ, CB_SUBSAMPLING_VERT, CHANNELS, CHROMA_SITING_HORZ, CHROMA_SITING_VERT,
     CHROMA_SUBSAMPLING_HORZ, CHROMA_SUBSAMPLING_VERT, CLUSTER, CODEC_DELAY, CODEC_ID, CODEC_PRIVATE, COLOUR, CUE_CLUSTER_POSITION, CUE_POINT,
-    CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS, CUES, DEFAULT_DURATION, DISCARD_PADDING, DOC_TYPE, DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION, DURATION,
-    EBML, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION, EBML_VERSION, FLAG_LACING, INFO, LANGUAGE, LUMINANCE_MAX, LUMINANCE_MIN,
-    MASTERING_METADATA, MATRIX_COEFFICIENTS, MAX_CLL, MAX_FALL, MUXING_APP, NAME, PIXEL_HEIGHT, PIXEL_WIDTH, PRIMARIES, PRIMARY_B_X, PRIMARY_B_Y,
-    PRIMARY_G_X, PRIMARY_G_Y, PRIMARY_R_X, PRIMARY_R_Y, RANGE, REFERENCE_BLOCK, SAMPLING_FREQUENCY, SEEK, SEEK_HEAD, SEEK_ID, SEEK_POSITION,
-    SEEK_PRE_ROLL, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TITLE, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACK_UID, TRACKS,
-    TRANSFER_CHARACTERISTICS, VIDEO, VOID, WHITE_POINT_X, WHITE_POINT_Y, WRITING_APP,
+    CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS, CUES, DEFAULT_DURATION, DISCARD_PADDING, DISPLAY_HEIGHT, DISPLAY_UNIT, DISPLAY_WIDTH, DOC_TYPE,
+    DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION, DURATION, EBML, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION, EBML_VERSION, FLAG_LACING,
+    INFO, LANGUAGE, LUMINANCE_MAX, LUMINANCE_MIN, MASTERING_METADATA, MATRIX_COEFFICIENTS, MAX_CLL, MAX_FALL, MUXING_APP, NAME, PIXEL_HEIGHT,
+    PIXEL_WIDTH, PRIMARIES, PRIMARY_B_X, PRIMARY_B_Y, PRIMARY_G_X, PRIMARY_G_Y, PRIMARY_R_X, PRIMARY_R_Y, RANGE, REFERENCE_BLOCK, SAMPLING_FREQUENCY,
+    SEEK, SEEK_HEAD, SEEK_ID, SEEK_POSITION, SEEK_PRE_ROLL, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TITLE, TRACK_ENTRY, TRACK_NUMBER,
+    TRACK_TYPE, TRACK_UID, TRACKS, TRANSFER_CHARACTERISTICS, VIDEO, VOID, WHITE_POINT_X, WHITE_POINT_Y, WRITING_APP,
 };
 use crate::matroska::track::{Color, TrackKind};
 
@@ -51,6 +51,11 @@ pub struct TrackSpec {
     pub name: Option<String>,
     /// Pixel width/height for video tracks.
     pub video_size: Option<(u32, u32)>,
+    /// `DisplayWidth` and `DisplayHeight`, for pixels that are not square: in `display_unit`. `None` leaves them
+    /// out, which players read as square pixels. Ignored without a `video_size`; with one, a zero is refused.
+    pub display_size: Option<(u32, u32)>,
+    /// `DisplayUnit` of `display_size`: 0 pixels (written as nothing), 3 the aspect ratio of the picture.
+    pub display_unit: u8,
     /// The video track's `Colour` element (RFC 9559): the fields that are set are written. VP9's
     /// own colour syntax carries only the matrix and range, so without it a Rec. 2020, P3, PQ or
     /// HLG stream reads as BT.709. Ignored without a `video_size`.
@@ -78,6 +83,8 @@ impl TrackSpec {
             language: None,
             name: None,
             video_size: None,
+            display_size: None,
+            display_unit: 0,
             color: None,
             audio: None,
             codec_delay_ns: 0,
@@ -315,6 +322,9 @@ impl<W: Write + Seek> MkvWriter<W> {
         if tracks.iter().any(|t| t.block_addition_mappings.iter().filter(|m| is_dolby_vision_type(m.id_type)).count() > 1) {
             return Err(Error::Invalid("a track has more than one Dolby Vision block addition mapping, so which one applies is unknown".into()));
         }
+        if tracks.iter().any(|t| t.video_size.is_some() && t.display_size.is_some_and(|(w, h)| w == 0 || h == 0)) {
+            return Err(Error::Invalid("a track's display size has a zero, which Matroska does not allow".into()));
+        }
         // A block stores its frame count minus one in a byte.
         opts.max_lace_frames = opts.max_lace_frames.clamp(1, 256);
         let mut out = Vec::new();
@@ -392,6 +402,13 @@ impl<W: Write + Seek> MkvWriter<W> {
                 let mut v = Vec::new();
                 el_uint(&mut v, PIXEL_WIDTH, pw as u64);
                 el_uint(&mut v, PIXEL_HEIGHT, ph as u64);
+                if let Some((dw, dh)) = t.display_size {
+                    el_uint(&mut v, DISPLAY_WIDTH, dw as u64);
+                    el_uint(&mut v, DISPLAY_HEIGHT, dh as u64);
+                    if t.display_unit != 0 {
+                        el_uint(&mut v, DISPLAY_UNIT, u64::from(t.display_unit));
+                    }
+                }
                 if let Some(c) = &t.color {
                     write_colour(&mut v, c);
                 }
@@ -761,6 +778,30 @@ mod tests {
         let bytes = m.finish().unwrap().into_inner();
         let got: Vec<_> = Demuxer::from_slice(&bytes).unwrap().map(|p| p.unwrap()).map(|p| (p.track, p.pts, p.lace)).collect();
         assert_eq!(got, [(0, 0, 0), (0, 100, 0), (0, 110, 1), (0, 120, 2), (0, 200, 0), (1, 300, 0), (1, 310, 0)]);
+    }
+
+    /// Pixels that are not square read back as they were given; without a display size the track is written as before.
+    #[test]
+    fn a_display_size_gives_the_pixel_shape() {
+        let write = |display: Option<(u32, u32)>, unit: u8| {
+            let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
+            v.video_size = Some((720, 576));
+            v.display_size = display;
+            v.display_unit = unit;
+            written(vec![v])
+        };
+        let shape = |bytes: &[u8]| open(bytes).unwrap().tracks[0].video.clone().unwrap().pixel_aspect();
+        assert_eq!(shape(&write(Some((768, 576)), 0)), (16, 15));
+        assert_eq!(shape(&write(Some((720 * 10, 576 * 11)), 3)), (10, 11));
+        // RFC 9559 has no zero display size
+        for zero in [(0, 576), (768, 0)] {
+            let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
+            v.video_size = Some((720, 576));
+            v.display_size = Some(zero);
+            assert!(matches!(MkvWriter::new(Cursor::new(Vec::new()), vec![v], MuxOptions::default()), Err(Error::Invalid(_))), "{zero:?}");
+        }
+        let square = write(None, 0);
+        assert_eq!(shape(&square), (1, 1));
     }
 
     /// A video track's `Colour` element reads back as it was given, and is absent when not set.
