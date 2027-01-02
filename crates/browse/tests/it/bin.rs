@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_behavior::keyed;
 use craft_behavior::{ColumnKey, ColumnWidth, Selection};
-use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView, OpenHow};
+use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView, OpenHow, name_matches};
 use craft_browse::ui::{BinEvent, BinState, MediaBin};
 use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, ListDrag, ShowCollection as _};
 use craft_ui::list::{List, ListRow};
@@ -117,6 +117,26 @@ fn a_list_search_shows_each_match_under_its_open_bin() {
     assert!(matched > archive, "the match sits under its bin");
     assert!(row("Footage").is_some() && row("Interviews").is_some(), "every bin shows, the nested one under its open bin");
     assert!(row("Beach.mov").is_none(), "an item that does not match is left out");
+}
+
+/// A name and a search typed in different Unicode spellings of the same text match (filmcraft#7471): macOS file names are
+/// often decomposed, and a keyboard types composed text. An accent, or the last consonant of a Hangul syllable, still counts.
+#[trial]
+fn a_search_finds_a_name_in_the_other_unicode_spelling() {
+    let hangul = ("\u{d55c}\u{ae00}", "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}");
+    let accented = ("caf\u{e9}", "cafe\u{301}");
+    for (composed, decomposed) in [hangul, accented] {
+        for (name, typed) in [(composed, decomposed), (decomposed, composed), (composed, composed), (decomposed, decomposed)] {
+            assert!(name_matches(&format!("My {name}_01.wav"), &format!("01 {typed}")), "{typed:?} finds {name:?}");
+        }
+    }
+    assert!(name_matches("\u{301}clip.wav", "\u{301}clip.wav"), "a name that starts with a combining mark");
+    for name in [hangul.0, hangul.1] {
+        assert!(!name_matches(name, "\u{d558}"), "a syllable without its last consonant is another one: {name:?}");
+    }
+    for name in [accented.0, accented.1] {
+        assert!(!name_matches(name, "cafe"), "an accent counts: {name:?}");
+    }
 }
 
 /// `Project` with Beach.mov unreadable.
