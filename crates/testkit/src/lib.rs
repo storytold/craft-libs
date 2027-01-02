@@ -120,6 +120,11 @@
 //! The [`fonts`] module makes test fonts from font bytes the caller supplies:
 //! [`fonts::rename_family`] gives a face a family name of the same length, and
 //! [`fonts::collection`] builds a TrueType collection from standalone faces.
+//!
+//! ### Test JPEG files
+//!
+//! [`jpeg::gray`] makes a baseline JPEG of 8 x 8 gray pixels with three components. The test chooses their sampling
+//! factors and the scans that hold them.
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod bin;
@@ -138,6 +143,7 @@ pub mod guards;
 pub mod hostile;
 #[cfg(feature = "image")]
 pub mod image;
+pub mod jpeg;
 #[cfg(all(feature = "log", not(target_arch = "wasm32")))]
 pub mod log;
 #[cfg(all(feature = "mcp", not(target_arch = "wasm32")))]

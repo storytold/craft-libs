@@ -426,6 +426,9 @@ ported.
   rest of the page is drawn. Only the second decode of deep palette indices keeps the image, with its
   indices rounded to 8 bits. This needs the `std` feature and a target where panics unwind. Test:
   `filter::jpx::tests::a_panic_in_the_decoder_is_caught` in hayro-syntax.
+- A panic in the JPEG decoder counts as an error of the decoder, so the image is refused and the rest
+  of the page is drawn. This needs the `std` feature and a target where panics unwind. Test:
+  `filter::dct::tests::an_image_that_makes_the_decoder_panic_is_refused` in hayro-syntax.
 - A JPEG 2000 image whose components have different numbers of decomposition levels is drawn, which
   takes `hayro-jpeg2000` 0.6.0. An image whose data ends before its codestream or one of its tile
   parts does is refused, because the decoder would take what there is of it. Tests:
