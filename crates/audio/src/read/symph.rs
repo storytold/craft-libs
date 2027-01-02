@@ -332,6 +332,12 @@ impl Symph {
                 if self.info.channels == 0 {
                     return Err(AudioError::Malformed("stream contains no audio".into()));
                 }
+                // FLAC frames missing before the declared end are lost too, and no later frame's
+                // timestamp shows it. They are counted, not padded: a few bytes can declare hours.
+                if let Some(next) = self.flac_next.as_mut().filter(|next| self.frames_known && **next < self.info.frames) {
+                    *next = self.info.frames;
+                    self.info.damaged += 1;
+                }
                 return Ok(None);
             }
             let next = match &mut self.mkv_vorbis {
@@ -419,6 +425,11 @@ impl Symph {
                     crate::pcm::silence(usize::from(self.info.channels), frames)?
                 }
                 Err(SymError::IoError(_)) => {
+                    // A FLAC frame whose samples stop early: the end is missing from here on.
+                    if let Some(next) = &mut self.flac_next {
+                        *next = self.info.frames;
+                        self.info.damaged += 1;
+                    }
                     self.ended = true;
                     continue;
                 }
@@ -440,6 +451,8 @@ impl Symph {
         // At or past a known end: nothing is left to decode.
         if self.frames_known && frame >= self.info.frames {
             self.ended = true;
+            // the caller skipped what comes before it: nothing is missing
+            self.flac_next = self.flac_next.map(|_| self.info.frames);
             self.discard = 0;
             return Ok(self.info.frames);
         }
