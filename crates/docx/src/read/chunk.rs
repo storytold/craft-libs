@@ -80,11 +80,12 @@ impl Reader<'_> {
         // `w:matchSrc`: a Word document's content keeps its own styles (other formats' formatting
         // is their own already).
         let keep = is_docx && e.child("w:altChunkPr").and_then(|p| p.child("w:matchSrc")).is_some_and(crate::units::on_off);
+        for name in doc.skipped_parts.drain(..) {
+            self.report_skipped_part(format!("{part} > {name}"));
+        }
         // The pictures the chunk's own reader dropped are the file's too (strict export, #6005),
         // each named by the chunk and its part in it (`word/afchunk1.docx > word/header1.xml`).
         // A chunk in another format brings none: those importers record nothing yet (#6007).
-        let skipped = std::mem::take(&mut doc.skipped_parts);
-        self.doc.skipped_parts.extend(skipped.into_iter().map(|name| format!("{part} > {name}")));
         let nested = std::mem::take(&mut doc.missing_pictures);
         let list_len = nested.list.len() as u64;
         for mut item in nested.list {
@@ -134,7 +135,9 @@ impl Reader<'_> {
             Ok(read) => read,
             Err(e) => {
                 log::warn!("docx: unreadable nested document chunk: {e}");
-                self.doc.skipped_parts.extend(pkg.skipped().iter().map(|name| format!("{part} > {name}")));
+                for name in pkg.skipped() {
+                    self.report_skipped_part(format!("{part} > {name}"));
+                }
                 return None;
             }
         };
@@ -164,6 +167,8 @@ pub(crate) struct ChunkState<'a> {
     /// Comment extension markup bytes left in the file's budget
     /// ([`super::meta::MAX_COMMENT_EXTENSIONS`]): nested documents' count against it too.
     pub extensions: usize,
+    /// Limit on model parts in each document, not a count shared across chunks.
+    pub max_parts: usize,
     /// How deep in nested WordprocessingML chunks this reader is.
     pub nesting: u8,
     /// The XML depth its stories start at (a nested document's: that of the chunk naming it).
@@ -179,6 +184,7 @@ impl<'a> ChunkState<'a> {
             graphic: super::MAX_GRAPHIC_WORK,
             elements: crate::xml::MAX_ELEMENTS_TOTAL,
             extensions: super::meta::MAX_COMMENT_EXTENSIONS,
+            max_parts: super::MAX_PARTS,
             nesting: 0,
             depth: 0,
             import,
@@ -269,6 +275,21 @@ mod tests {
     /// Whether the body holds a paragraph with `s`.
     fn has(d: &Document, s: &str) -> bool {
         d.body.iter().any(|b| b.as_para().map(|p| p.text.contains(s)).unwrap_or(false))
+    }
+
+    #[test]
+    fn opening_reports_a_skipped_part_once_per_chunk_path_in_first_use_order() {
+        let inner = super::super::tests::comment_footnote_and_body_endnote();
+        // Both chunks lose their endnote. Import the first one again after the second.
+        let outer = package_parts(
+            r#"<w:altChunk r:id="rIdC"/><w:altChunk r:id="rIdD"/><w:altChunk r:id="rIdC"/>"#,
+            &[("rIdC", "aFChunk", "afchunk.docx"), ("rIdD", "aFChunk", "a.docx")],
+            &[("word/afchunk.docx", &inner), ("word/a.docx", &inner)],
+        );
+        let pkg = Package::open(&outer).unwrap();
+        let (doc, ..) = super::super::read_opened_in(&pkg, ChunkState { max_parts: 2, ..ChunkState::new(None) }).unwrap();
+        assert_eq!(doc.body.iter().filter(|b| b.as_para().is_some_and(|p| p.text.contains("Body"))).count(), 3);
+        assert_eq!(doc.skipped_parts, ["word/afchunk.docx > word/endnotes.xml", "word/a.docx > word/endnotes.xml"]);
     }
 
     #[test]

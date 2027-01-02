@@ -1,6 +1,6 @@
 use super::{
-    Arc, Blocks, ContentTypes, DocxError, El, MAX_FONT_NAME, MAX_HF_DEPTH, MAX_PARTS, MAX_TABLE_FONTS, MAX_VBA_RELATED, MissingPicture,
-    MissingPictureReason, PartKind, Reader, Rels, Revision, RevisionKind, Rgb, StoryCtx, VBA_PROJECT_PART, VBA_RELATED, props, shape_style,
+    Arc, Blocks, ContentTypes, DocxError, El, MAX_FONT_NAME, MAX_HF_DEPTH, MAX_TABLE_FONTS, MAX_VBA_RELATED, MissingPicture, MissingPictureReason,
+    PartKind, Reader, Rels, Revision, RevisionKind, Rgb, StoryCtx, VBA_PROJECT_PART, VBA_RELATED, props, shape_style,
 };
 
 impl Reader<'_> {
@@ -147,11 +147,31 @@ impl Reader<'_> {
         p
     }
 
+    /// Keep the first report for each path. Several sections can share a header, and the
+    /// same chunk can be imported more than once.
+    pub(super) fn report_skipped_part(&mut self, name: String) {
+        if self.reported_parts.insert(name.clone()) {
+            self.doc.skipped_parts.push(name);
+        }
+    }
+
+    /// Report an incomplete read only when a story actually had to be left out, not when
+    /// the last one just fit. A missing relationship target has no part to report.
+    pub(super) fn at_part_limit(&mut self, path: &str) -> bool {
+        if self.doc.parts.len() < self.chunks.max_parts {
+            return false;
+        }
+        if !self.reported_parts.contains(path) && self.pkg.get(path).is_some() {
+            self.report_skipped_part(path.to_string());
+        }
+        true
+    }
+
     pub fn load_header_footer(&mut self, path: &str, footer: bool) -> Option<u32> {
         if let Some(id) = self.hf_by_path.get(path) {
             return Some(*id);
         }
-        if self.doc.parts.len() >= MAX_PARTS || self.hf_depth >= MAX_HF_DEPTH {
+        if self.hf_depth >= MAX_HF_DEPTH || self.at_part_limit(path) {
             return None;
         }
         // Reserve the id first so a (malformed) self-reference can't recurse.
