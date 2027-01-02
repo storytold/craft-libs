@@ -82,6 +82,22 @@ fn text_box_column_controls_do_not_change_the_body_section() {
 }
 
 #[test]
+fn text_box_line_numbering_words_do_not_change_the_body_section() {
+    use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
+    let body = TEXT_BOX.replace(r"\rtf1\ansi Before", r"\rtf1\ansi\sectd\linemod2\linex720\linestarts5\linecont Before");
+    // The box's own words, and a box that starts by resetting its section formatting.
+    for boxed in [r"\pard\plain\linemod0\linex100\linestarts9\lineppage", r"\sectd\pard\plain"] {
+        let rtf = body.replace(r"\shptxt \pard\plain Boxed note", &format!(r"\shptxt {boxed} Boxed note"));
+        let doc = import(rtf.as_bytes()).unwrap();
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 1);
+        let want = LineNumbering { count_by: 2, start: 5, distance: 36.0, restart: LineNumberRestart::Continuous };
+        assert_eq!(sections[0].1.line_numbers, Some(want), "{boxed}");
+        assert_eq!(shapes(&doc)[0].6, "Boxed note");
+    }
+}
+
+#[test]
 fn an_arrow_in_a_shape_field_is_read_in_line() {
     // Word writes a shape in line with text as a SHAPE field whose result is the shape, then a
     // picture of it for readers without shapes.
