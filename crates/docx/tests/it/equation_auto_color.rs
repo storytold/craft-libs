@@ -135,3 +135,16 @@ fn a_drawingml_colour_all_runs_share_is_taken_off() {
     assert!(xml.contains(r#"<a:rPr sz="1400"/>"#), "{xml}");
     assert_eq!(color, None);
 }
+
+#[test]
+fn the_lines_of_a_fraction_change_with_its_runs() {
+    let fraction = |line: &str, runs: &str| {
+        let run = format!("<m:r><w:rPr>{runs}</w:rPr><m:t>x</m:t></m:r>");
+        format!("<m:oMath><m:f><m:fPr><m:ctrlPr><w:rPr>{line}</w:rPr></m:ctrlPr></m:fPr><m:num>{run}</m:num><m:den>{run}</m:den></m:f></m:oMath>")
+    };
+    let color = |c: &str| format!(r#"<w:color w:val="{c}"/>"#);
+    for (line, after) in [(color("FF0000"), AUTO.to_string()), (String::new(), AUTO.to_string()), (color("0000FF"), color("0000FF"))] {
+        let math = Math { omml: fraction(&line, &color("FF0000")), ..source(&[""]) };
+        assert_eq!(save(math, Some(TextColor::Auto)).0, fraction(&after, AUTO), "{line}");
+    }
+}

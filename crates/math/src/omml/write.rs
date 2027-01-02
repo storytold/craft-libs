@@ -158,13 +158,13 @@ fn auto_source(omml: &str) -> Option<String> {
     Some(e.to_xml()).filter(|x| is_well_formed(x))
 }
 
-/// Give the runs in `e` an automatic colour, but not one with a colour of its own (other than
-/// `shared`, the whole equation's). Tracked deletions stay as they are.
+/// Give the runs in `e` an automatic colour, and the lines and brackets around them (`m:ctrlPr`), but
+/// not one with a colour of its own (other than `shared`, the whole equation's). Tracked deletions stay as they are.
 fn set_auto_color(e: &mut El, shared: Option<Rgb>, level: usize) {
     if level > MAX_LEVELS || matches!(e.name.as_str(), "w:del" | "w:moveFrom") {
         return;
     }
-    if !is_run(e) {
+    if !is_run(e) && e.name != "m:ctrlPr" {
         for c in e.elements_mut() {
             set_auto_color(c, shared, level + 1);
         }
