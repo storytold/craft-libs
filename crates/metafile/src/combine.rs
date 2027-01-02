@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use crate::budget;
 use crate::canvas::RawClipPath;
 use crate::cliprect::{convex, cross, ops_bbox};
-use crate::geom::{Op, P, encloses_area, rect};
+use crate::geom::{Op, P, encloses_area, lead_cubic, rect};
 
 /// Rectangles read from one region (GDI's `RGNDATA`, a WMF region object).
 pub(crate) const MAX_REGION_RECTS: usize = 4096;
@@ -47,7 +47,8 @@ impl Combine {
 
 impl RawClipPath {
     /// The filled path `ops`.
-    pub fn new(ops: Vec<Op>, even_odd: bool) -> Self {
+    pub fn new(mut ops: Vec<Op>, even_odd: bool) -> Self {
+        lead_cubic(&mut ops);
         RawClipPath { ops, even_odd, inverse: false }
     }
 
@@ -309,7 +310,7 @@ fn read(ops: &[Op]) -> Option<()> {
 /// rectangle around everything.
 fn finish(ops: Vec<Op>, even_odd: bool, inverse: bool) -> Option<RawClipPath> {
     if !inverse {
-        return Some(RawClipPath { ops, even_odd, inverse });
+        return Some(RawClipPath::new(ops, even_odd));
     }
     let ops = if even_odd { ops } else { RawClipPath::new(ops, even_odd).even_odd_ops()?.into_owned() };
     Some(RawClipPath { ops: led(ops), even_odd: true, inverse })
@@ -321,13 +322,10 @@ fn led(mut ops: Vec<Op>) -> Vec<Op> {
     // Nothing is open yet for a close at the start to close.
     let open = ops.iter().position(|op| *op != Op::Z).unwrap_or(ops.len());
     ops.drain(..open);
-    match ops.first().copied() {
-        Some(Op::L(p)) => ops[0] = Op::M(p),
-        Some(Op::C(a, ..)) => {
-            ops.reserve_exact(1);
-            ops.insert(0, Op::M(a));
-        }
-        _ => {}
+    if let Some(Op::L(p)) = ops.first().copied() {
+        ops[0] = Op::M(p);
+    } else {
+        lead_cubic(&mut ops);
     }
     ops
 }

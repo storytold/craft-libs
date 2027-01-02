@@ -55,8 +55,9 @@ impl<'a, P> Placing<'a, P> {
 pub fn with_area_rules<P, R>(sizes: &DockSizes, spec: &dyn Fn(&P) -> PanelSpec, f: impl FnOnce(FrameRules<'_, P>) -> R) -> R {
     let limits = |panel: &P| spec(panel).limits;
     let dock_width = |columns: &[Column<P>]| sizes.natural(columns, spec).iter().map(|(width, _)| *width).sum::<f32>();
-    let stripless = |panel: &P| spec(panel).canvas;
-    f(FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(sizes.dock_gap))
+    let canvas = |panel: &P| spec(panel).canvas;
+    let rail_heights = |panel: &P| spec(panel).rail_heights(sizes);
+    f(FrameRules::new(&limits).rail_heights(&rail_heights).dock_width(&dock_width).stripless(&canvas).canvas(&canvas).dock_gap(sizes.dock_gap))
 }
 
 /// The rect the panels `moved` take in `layout`, the layout after a drop, laid out in `room` (the room the dock
@@ -100,12 +101,20 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
 }
 
 /// The room a dock laid its panels out in and how it lays them out: what [`split_keeping_row_below`] measures with.
-#[derive(Clone, Copy)]
 pub(super) struct Laid<'a, P> {
     pub room: Rect,
     pub placing: &'a Placing<'a, P>,
     pub rtl: bool,
 }
+
+// A derive would ask for a panel type that copies.
+impl<P> Clone for Laid<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for Laid<'_, P> {}
 
 /// The size of the split between the frame of `canvas` and the rows under it in `rest`, `layout` without the panels a
 /// drop moves, with which those rows together stay as high as `layout` shows them: what the moved panels leave goes to

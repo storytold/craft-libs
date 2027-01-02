@@ -29,6 +29,15 @@ pub enum TextEditorCommand {
     /// Toggle All Caps on the selection.
     #[command(label = "All Caps", default = "Cmd+Shift+K")]
     AllCaps,
+    /// Toggle Small Caps on the selection.
+    #[command(label = "Small Caps", default = "Cmd+Shift+H")]
+    SmallCaps,
+    /// Toggle Superscript on the selection. The `=` chord is the same key where the system reports it without Shift.
+    #[command(label = "Superscript", default = "Cmd+Shift++", default = "Cmd+Shift+=")]
+    Superscript,
+    /// Toggle Subscript on the selection.
+    #[command(label = "Subscript", default = "Cmd+Alt+Shift++", default = "Cmd+Alt+Shift+=")]
+    Subscript,
     /// Toggle Underline on the selection.
     #[command(label = "Underline", default = "Cmd+Shift+U")]
     Underline,
@@ -116,6 +125,19 @@ pub enum TextEditorCommand {
 }
 
 impl TextEditorCommand {
+    /// The toggle commands with the toggle each applies; the editor offers one only where the host takes its toggle
+    /// ([`TextEditorHost::takes_toggle`](super::TextEditorHost::takes_toggle)).
+    pub(super) const TOGGLES: [(TextEditorCommand, CharToggle); 8] = [
+        (TextEditorCommand::AllCaps, CharToggle::AllCaps),
+        (TextEditorCommand::SmallCaps, CharToggle::SmallCaps),
+        (TextEditorCommand::Superscript, CharToggle::Superscript),
+        (TextEditorCommand::Subscript, CharToggle::Subscript),
+        (TextEditorCommand::Underline, CharToggle::Underline),
+        (TextEditorCommand::FauxBold, CharToggle::FauxBold),
+        (TextEditorCommand::FauxItalic, CharToggle::FauxItalic),
+        (TextEditorCommand::Strikethrough, CharToggle::Strikethrough),
+    ];
+
     /// The formatting key the command stands for; `None` for `Commit`, `Cancel` and `CharacterPanel`. Tracking at a
     /// caret is kerning.
     pub(super) fn style_key(self, selection_is_empty: bool) -> Option<StyleKey> {
@@ -124,6 +146,9 @@ impl TextEditorCommand {
         Some(match self {
             C::Commit | C::Cancel | C::CharacterPanel => return None,
             C::AllCaps => StyleKey::Toggle(CharToggle::AllCaps),
+            C::SmallCaps => StyleKey::Toggle(CharToggle::SmallCaps),
+            C::Superscript => StyleKey::Toggle(CharToggle::Superscript),
+            C::Subscript => StyleKey::Toggle(CharToggle::Subscript),
             C::Underline => StyleKey::Toggle(CharToggle::Underline),
             C::FauxBold => StyleKey::Toggle(CharToggle::FauxBold),
             C::FauxItalic => StyleKey::Toggle(CharToggle::FauxItalic),

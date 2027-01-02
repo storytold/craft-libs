@@ -151,8 +151,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// one set after a step of the same pass.
     pub stepped: bool,
     /// The popup slider made this pass's edit. False for typed text, a step, the wheel, a preset and a scrub, also a
-    /// scrub by the slider's chevron, and when Escape puts back the value from before a finished slider step.
+    /// scrub by the slider's chevron ([`arrow_dragged`](Self::arrow_dragged)), and when Escape puts back the value from
+    /// before a finished slider step.
     pub slid: bool,
+    /// A drag on the arrow that opens the popup slider made this pass's edit. It moves the value along the slider's track,
+    /// so a host that rounds it keeps it on the track, as it does for `slid`.
+    pub arrow_dragged: bool,
     /// The presets row the user picked this pass.
     pub preset: Option<NumberPick>,
     /// The hovered preset's preview, when enabled. A number uses the value a pick would store after rounding,
@@ -171,8 +175,11 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// and `typed` the number before the range held it. The host words it as an invalid entry over the range. A strict
     /// field that also cancels a rejected Enter ([`NumberField::cancel_rejected_submit`]) reports text that is no
     /// number here too, in the pass the edit was cancelled, with `typed` and `kept` the number it went back to (not a
-    /// number while it holds none).
+    /// number while it holds none). A field where a typed fraction is an invalid entry
+    /// ([`NumberField::invalid_fractions`]) reports the fraction here, in the pass it committed, with `typed` the
+    /// number typed and `kept` the whole number it was cut to.
     ///
+    /// [`NumberField::invalid_fractions`]: super::NumberField::invalid_fractions
     /// [`NumberField::strict_decimal`]: super::NumberField::strict_decimal
     /// [`NumberField::cancel_rejected_submit`]: super::NumberField::cancel_rejected_submit
     pub invalid_entry: Option<RangeAlert>,

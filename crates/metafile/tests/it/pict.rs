@@ -690,6 +690,207 @@ fn an_uncompressed_quicktime_image_is_placed_by_its_matrix() {
     assert_eq!(rgba[..4], RED);
 }
 
+/// A Planar RGB image: the length of each line, then the lines, plane after plane.
+fn planar(lines: &[&[u8]]) -> Vec<u8> {
+    let lengths = lines.iter().flat_map(|l| (l.len() as u16).to_be_bytes());
+    lengths.chain(lines.iter().flat_map(|l| l.iter().copied())).collect()
+}
+
+#[test]
+fn planar_images_play_a_line_of_each_plane() {
+    const YELLOW: [u8; 4] = [255, 255, 0, 255];
+    // Runs of three, three literals, and a last blue line of two pixels only.
+    let lines: [&[u8]; _] = [&[254, 255], &[254, 0], &[2, 0, 255, 0], &[254, 0], &[254, 0], &[1, 255, 255]];
+    let expected = [RED, YELLOW, RED, BLUE, BLUE, CLEAR];
+    assert_eq!(decoded(image(b"8BPS", 24, 3, 2, &planar(&lines))).unwrap(), expected);
+    // The fourth plane of 32 bits comes last.
+    let last: [&[u8]; _] = [&[254, 7], &[254, 7]];
+    let four = [&lines[..], &last].concat();
+    assert_eq!(decoded(image(b"8BPS", 32, 3, 2, &planar(&four))).unwrap(), expected);
+    // One plane of palette indexes.
+    assert_eq!(decoded(image(b"8BPS", 8, 2, 1, &planar(&[&[1, 0, 255]]))).unwrap(), [WHITE, BLACK]);
+    // A run and literals past the end of the line, and a line that ends before its literals do.
+    let damaged: [&[u8]; _] = [&[254, 0], &[2, 0, 0, 0], &[1, 0]];
+    assert_eq!(damaged.map(|line| decoded(image(b"8BPS", 8, 2, 1, &planar(&[line])))), [None, None, None]);
+}
+
+/// A Cinepak frame of one 4 × 4 block that names the only entry of its codebook, in chunk `kind`.
+fn cinepak(width: u8, kind: u8, entry: &[u8]) -> Vec<u8> {
+    let book = [&[kind, 0, 0, 4 + entry.len() as u8], entry].concat();
+    let blocks = usize::from(width / 4);
+    let vectors = [&[0x32, 0, 0, 4 + blocks as u8][..], &vec![0; blocks]].concat();
+    let size = (12 + book.len() + vectors.len()) as u8;
+    let strip = [0x10, 0, 0, size, 0, 0, 0, 0, 0, 4, 0, width];
+    let frame = [0, 0, 0, 10 + size, 0, width, 0, 4, 0, 1];
+    [&frame[..], &strip, &book, &vectors].concat()
+}
+
+#[test]
+fn cinepak_images_are_read_in_color_and_in_palette_colors() {
+    // Four levels of a 2 × 2 square each, and U and V for the whole block.
+    let color = cinepak(4, 0x22, &[100, 50, 0, 0, 10, 20]);
+    let (left, right) = ([140, 75, 120, 255], [90, 25, 70, 255]);
+    // The frame is the image rounded up to a whole block.
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &color)).unwrap(), [left, left, right, left, left, right]);
+    // Without U and V, the levels are palette indexes at 8 bits a pixel and grays otherwise.
+    let levels = cinepak(4, 0x26, &[0, 255, 0, 0]);
+    assert_eq!(decoded(image(b"cvid", 8, 3, 1, &levels)).unwrap(), [WHITE, WHITE, BLACK]);
+    assert_eq!(decoded(image(b"cvid", 40, 3, 1, &levels)).unwrap(), [BLACK, BLACK, WHITE]);
+    // A frame of another size, and one that ends early.
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &cinepak(8, 0x22, &[100, 50, 0, 0, 10, 20]))), None);
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &color[..color.len() - 1])), None);
+    let mut skips = color.clone();
+    skips[32] = 0x31;
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &skips)), None, "vectors that can skip blocks");
+    let mut repeated = color.clone();
+    repeated.extend_from_slice(&color[color.len() - 5..]);
+    repeated[3] += 5;
+    repeated[13] += 5;
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &repeated)), None, "two vector chunks in one strip");
+    let mut book = color;
+    book.truncate(book.len() - 5);
+    book[13] -= 5;
+    book[3] -= 5;
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &book)), None, "a codebook without vectors");
+    let mut short_strip = cinepak(4, 0x22, &[100, 50, 0, 0, 10, 20]);
+    short_strip[19] = 1;
+    assert_eq!(decoded(image(b"cvid", 24, 3, 2, &short_strip)), None, "a strip that covers only the first row");
+}
+
+#[test]
+fn cinepak_strips_have_to_follow_each_other_down_the_image() {
+    let one = cinepak(4, 0x22, &[100, 50, 0, 0, 10, 20]);
+    let block = decoded(image(b"cvid", 24, 3, 4, &one)).unwrap();
+    let strip = &one[10..];
+    // An image of 3 × `rows` pixels in a frame of 4 × 12, with strips from `left`, each between its top and its bottom.
+    let frame = |rows: i16, left: u8, spans: &[[u8; 2]]| {
+        let mut frame = one[..10].to_vec();
+        (frame[3], frame[7], frame[9]) = ((10 + spans.len() * strip.len()) as u8, 12, spans.len() as u8);
+        for &[top, bottom] in spans {
+            let at = frame.len();
+            frame.extend_from_slice(strip);
+            (frame[at + 5], frame[at + 7], frame[at + 9]) = (top, left, bottom);
+        }
+        decoded(image(b"cvid", 24, 3, rows, &frame))
+    };
+    assert_eq!(frame(12, 0, &[[0, 4], [4, 8], [8, 12]]).unwrap(), block.repeat(3));
+    // A strip after the first whose top is 0 starts below the one before it.
+    assert_eq!(frame(12, 0, &[[0, 4], [0, 4], [0, 4]]).unwrap(), block.repeat(3));
+    assert_eq!(frame(12, 0, &[[0, 4], [4, 8], [4, 8]]), None, "the last four rows are not coded");
+    assert_eq!(frame(12, 0, &[[0, 4], [8, 12], [8, 12]]), None, "the middle four rows are not coded");
+    assert_eq!(frame(12, 1, &[[0, 4], [4, 8], [8, 12]]), None, "the first column is not coded");
+    // The last strip can end with the image, inside a block, and a strip without rows can follow it.
+    let short = &block.repeat(3)[..33];
+    assert_eq!(frame(11, 0, &[[0, 4], [4, 8], [8, 11]]).unwrap(), short);
+    assert_eq!(frame(11, 0, &[[0, 4], [0, 4], [0, 3]]).unwrap(), short);
+    assert_eq!(frame(11, 0, &[[0, 4], [4, 8], [8, 11], [11, 11]]).unwrap(), short);
+    assert_eq!(frame(11, 0, &[[0, 4], [4, 7], [7, 11]]), None, "the last strip starts inside the blocks of the one before it");
+    assert_eq!(frame(11, 0, &[[0, 4], [0, 3], [0, 4]]), None, "the same with a top of 0");
+}
+
+/// The opcode `q` with a matte: the image of the opcode `matte`, and the part of it to use.
+fn with_matte(mut q: Vec<u8>, part: &[u8], matte: &[u8]) -> Vec<u8> {
+    let coded = &matte[72..];
+    q[42..46].copy_from_slice(&(coded.len() as u32 - 86).to_be_bytes());
+    q[46..54].copy_from_slice(part);
+    q.splice(72..72, coded.iter().copied());
+    let size = q.len() as u32 - 4;
+    q[..4].copy_from_slice(&size.to_be_bytes());
+    q
+}
+
+/// The alpha of each pixel of the only image, the clips not applied and the modes not played.
+fn weighed(op: u16, data: Vec<u8>) -> (Vec<u8>, [u32; 2]) {
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(op, data)])).unwrap();
+    assert_eq!((p.items.len(), p.dropped_images), (1, 0));
+    let Item::Bitmap { rgba, .. } = &p.items[0] else { panic!("expected a bitmap") };
+    (rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect(), [p.ignored_clips, p.unplayed_raster_ops])
+}
+
+#[test]
+fn a_matte_weighs_the_pixels_of_a_quicktime_image() {
+    let picture = |w: i16| image(b"raw ", 24, w, 1, &vec![9; 3 * w as usize]);
+    // Gray levels go from white, which hides, to black, which shows.
+    let matte = image(b"raw ", 40, 4, 1, &[255, 0, 128, 102]);
+    let whole = rect(0, 0, 0, 0);
+    assert_eq!(weighed(0x8200, with_matte(picture(4), &whole, &matte)), (vec![255, 0, 128, 102], [0, 0]));
+    // The matte's two middle pixels.
+    assert_eq!(weighed(0x8200, with_matte(picture(2), &rect(0, 1, 1, 3), &matte)), (vec![0, 128], [0, 0]));
+    // The image's two middle pixels, in the coordinates of the whole matte.
+    let mut middle = picture(4);
+    middle[56..64].copy_from_slice(&rect(0, 1, 1, 3));
+    assert_eq!(weighed(0x8200, with_matte(middle, &whole, &matte)), (vec![0, 128], [0, 0]));
+    // A matte of four pixels whose last two are clear: a black run of one, one more, and the end.
+    let half = image(b"rle ", 16, 4, 1, &[0, 0, 0, 0, 0, 0, 1, 0xFE, 0, 0, 0xFF]);
+    assert_eq!(weighed(0x8200, with_matte(picture(2), &rect(0, 0, 1, 2), &half)), (vec![255, 255], [0, 0]));
+    // Red takes a third of the weight away, and its channels differ.
+    let red = image(b"raw ", 24, 1, 1, &[255, 0, 0]);
+    assert_eq!(weighed(0x8200, with_matte(picture(1), &whole, &red)), (vec![170], [0, 1]));
+}
+
+#[test]
+fn the_limit_of_a_mode_stays_off_what_a_matte_hides() {
+    let blends = |mut picture: Vec<u8>, levels: [u8; 2]| {
+        picture[54..56].copy_from_slice(&be(&[33]));
+        let op = with_matte(picture, &rect(0, 0, 0, 0), &image(b"raw ", 40, 2, 1, &levels));
+        let p = parse_pict_blended(&v2([0, 0, 50, 50], &[color(0x1F, [0x4000; 3]), (0x8200, op)])).unwrap();
+        (p.blends, p.picture.unplayed_raster_ops)
+    };
+    let picture = image(b"raw ", 24, 2, 1, &[255; 6]);
+    assert_eq!(blends(picture.clone(), [255, 255]), (vec![None, Some(Blend::Screen), Some(Blend::Darken)], 0));
+    assert_eq!(blends(picture, [255, 0]), (vec![None, Some(Blend::Screen)], 1));
+    // The Animation line paints only the first pixel, and the crop takes just that pixel.
+    let mut cropped = image(b"rle ", 24, 2, 1, &[0, 0, 0, 0, 0, 0, 1, 1, 255, 255, 255, 0xFF]);
+    cropped[56..64].copy_from_slice(&rect(0, 0, 1, 1));
+    assert_eq!(blends(cropped, [255, 255]), (vec![None, Some(Blend::Screen), Some(Blend::Darken)], 1));
+}
+
+#[test]
+fn a_matte_that_does_not_fit_or_cannot_be_read_is_counted() {
+    let picture = image(b"raw ", 24, 2, 1, &[9; 6]);
+    let matte = image(b"raw ", 40, 2, 1, &[0, 0]);
+    let unread = image(b"none", 40, 2, 1, &[0, 0]);
+    let narrow = image(b"raw ", 40, 1, 1, &[0, 0]);
+    let clear = image(b"rle ", 40, 4, 1, &[0, 0, 0, 0, 0, 0, 0]);
+    let whole = rect(0, 0, 0, 0);
+    // Another size than the source's, past the matte's side, and before its first pixel.
+    let parts = [rect(0, 0, 1, 1), rect(0, 1, 1, 3), rect(0, -1, 1, 1)];
+    let cases = parts.iter().map(|part| (part, &matte)).chain([(&whole, &unread), (&whole, &narrow), (&whole, &clear)]);
+    let drawn: Vec<_> = cases.map(|(part, matte)| weighed(0x8200, with_matte(picture.clone(), part, matte))).collect();
+    assert_eq!(drawn, vec![(vec![255, 255], [1, 0]); 6]);
+}
+
+#[test]
+fn a_matte_weighs_the_pixel_map_of_an_uncompressed_image() {
+    let op = |src: Vec<u8>, matte: &[u8; 4]| {
+        let row = vec![0, 255, 0, 0, 0, 0, 0, 255];
+        let map = [be(&[0, 0xFF, 0x8008u16 as i16]), rect(5, 7, 6, 9), pixmap_fields(1, 32, 3)].concat();
+        let bits = [be(&[0x9A]), map, src, rect(0, 0, 1, 2), be(&[0]), row].concat();
+        let matrix = &quicktime(b"none", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 2, 1, &[])[4..42];
+        let matte = &image(matte, 40, 2, 1, &[51, 255])[72..];
+        let body = [matrix, &2u32.to_be_bytes(), &rect(0, 0, 0, 0), matte, &bits].concat();
+        [(body.len() as u32).to_be_bytes().to_vec(), body].concat()
+    };
+    assert_eq!(weighed(0x8201, op(rect(5, 7, 6, 9), b"raw ")), (vec![51, 255], [0, 0]));
+    // A matte that cannot be read counts only for a drawing that shows something.
+    assert_eq!(weighed(0x8201, op(rect(5, 7, 6, 9), b"none")), (vec![255, 255], [1, 0]));
+    let p = parse_pict(&v2([0, 0, 50, 50], &[(0x8201, op(rect(6, 9, 5, 7), b"none"))])).unwrap();
+    assert_eq!((p.items.len(), p.dropped_images, p.ignored_clips), (0, 0, 0));
+}
+
+#[test]
+fn damaged_mattes_never_panic() {
+    let whole = with_matte(image(b"raw ", 24, 2, 1, &[9; 6]), &rect(0, 0, 1, 2), &image(b"raw ", 40, 2, 1, &[0, 255]));
+    assert!(decoded(whole.clone()).is_some());
+    for at in (42..54).chain(72..whole.len()) {
+        for v in [0, 1, 0x7F, 0x80, 0xFF] {
+            let mut op = whole.clone();
+            op[at] = v;
+            decoded(op);
+        }
+    }
+}
+
 #[test]
 fn a_quicktime_image_declared_too_large_is_refused_before_it_is_decoded() {
     let ops = [(0x8200, image(b"rpza", 16, 8_000, 5_001, &[0xE1, 0, 0, 0, 0x80])), (0x31, rect(0, 0, 5, 5))];
@@ -699,7 +900,19 @@ fn a_quicktime_image_declared_too_large_is_refused_before_it_is_decoded() {
 
 #[test]
 fn damaged_quicktime_images_never_panic() {
-    let samples: [(&[u8; 4], i16, &[u8]); 5] = [
+    let line: &[u8] = &[8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let run: &[u8] = &[248, 7];
+    let planes = planar(&[line, run, line, run, line].repeat(3));
+    // A frame of 12 × 5 pixels: a second row of three blocks, and the sizes that count them.
+    let mut vectors = [cinepak(12, 0x22, &[100, 50, 0, 0, 10, 20]), vec![0; 3]].concat();
+    (vectors[7], vectors[19]) = (5, 5);
+    for size in [3, 13, 35] {
+        vectors[size] += 3;
+    }
+    assert!(decoded(image(b"cvid", 24, 9, 5, &vectors)).is_some());
+    let samples: [(&[u8; 4], i16, &[u8]); _] = [
+        (b"8BPS", 24, &planes),
+        (b"cvid", 24, &vectors),
         (b"raw ", 8, &[1, 2, 3, 4]),
         (b"rle ", 8, &[0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 2, 0, 0, 1, 2, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF]),
         (b"rle ", 32, &[0, 0, 0, 0, 0, 0, 1, 0xFE, 0, 1, 2, 3, 0xFF, 0]),

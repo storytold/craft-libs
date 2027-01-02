@@ -6,7 +6,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::memory::{Remember, SaveKey, saved_value, set_saved_value};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::memory::{Stage, dispose_evicted, forget, forget_saved, global, records_written};
+use craft_ui::testing::memory::{Stage, dispose_evicted, forget, forget_saved, global, records_written, slot_records_at};
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Response, Ui, Vec2};
@@ -45,6 +45,28 @@ fn counted_host() -> (Arc<Counted>, Arc<Host>) {
     let store = Arc::new(Counted::default());
     let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).settings(store.clone()).build());
     (store, host)
+}
+
+/// A session value at rest makes no slot, and takes away the slot of the value before it.
+#[trial]
+fn a_session_value_at_rest_has_no_slot() {
+    let mut frames = Frames::new();
+    let id = Id::unique("resting");
+    let mut keep = |value: u32| {
+        let mut before = 0;
+        frames.frame(vec![], |ui| {
+            let mut stage = Stage::open(ui.ctx(), id);
+            before = stage.recall_session();
+            stage.keep_session(value);
+            assert_eq!(stage.recall_session(), value, "the stage reads what it kept");
+            stage.finish();
+        });
+        (before, slot_records_at(&frames.ctx, id))
+    };
+    let (_, without) = keep(0);
+    assert_eq!(keep(7), (0, without + 1), "a value that is not at rest has a slot");
+    assert_eq!(keep(0), (7, without), "the value at rest takes the slot away");
+    assert_eq!(keep(0), (0, without), "and reads as the default");
 }
 
 /// The saved `u32` of `KEPT` a stage of `id` reads in one frame of `frames`.

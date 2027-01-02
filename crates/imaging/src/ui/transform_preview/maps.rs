@@ -351,7 +351,8 @@ fn clip_to_quad(mesh: PreviewMesh, quad: [Point; 4]) -> PreviewMesh {
 
 fn clip_quad(mesh: PreviewMesh, quad: [Point; 4], source: bool) -> PreviewMesh {
     let cross = |a: Point, b: Point, p: Point| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-    let area: f64 = (0..4).map(|i| quad[i].x * quad[(i + 1) % 4].y - quad[(i + 1) % 4].x * quad[i].y).sum();
+    // The cross product of the diagonals gives twice the signed area.
+    let area = (quad[2] - quad[0]).cross(quad[3] - quad[1]);
     if !area.is_finite() || area.abs() < 1e-12 || (0..4).any(|i| cross(quad[i], quad[(i + 1) % 4], quad[(i + 2) % 4]) * area < 0.0) {
         return PreviewMesh::default();
     }

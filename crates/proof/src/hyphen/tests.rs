@@ -6,9 +6,10 @@ fn pack_exception_words_need_no_pattern_letters() {
     let chars = |w: &str| w.chars().collect::<Vec<_>>();
     let p = Patterns::parse("1на 1ка ё-ка");
     let w = chars("ёка");
-    assert!(pack_patterns_fit(ProofLang::Ru, &p, &w));
-    assert_eq!(core_breaks_patterns(&p, &w), (vec![1], Source::Dictionary));
-    assert!(!pack_patterns_fit(ProofLang::Ru, &p, &chars("ёна")));
+    let exception = p.source_exception_points(&w, &w);
+    assert!(pack_patterns_fit(ProofLang::Ru, &p, &w, exception.is_some()));
+    assert_eq!(core_breaks_patterns(&p, &w, exception, heuristic_points), (vec![1], Source::Dictionary));
+    assert!(!pack_patterns_fit(ProofLang::Ru, &p, &chars("ёна"), false));
 }
 
 /// CodeRabbit on craft-libs#484: a Turkish word with a suffix after an apostrophe is
@@ -19,6 +20,8 @@ fn turkish_apostrophe_suffixes_follow_turkish_rules() {
     assert_eq!(tr("Ankara'dan"), "An-ka-ra'dan");
     assert_eq!(tr("Türkiye'nin"), "Tür-ki-ye'nin");
     assert_eq!(tr("İstanbul'daki"), "İs-tan-bul'da-ki");
+    let (points, source) = word_breaks_in("İstanbul'daki", ProofLang::Tr);
+    assert_eq!(word_breaks_in("I\u{0307}stanbul'daki", ProofLang::Tr), (points.into_iter().map(|point| point + 1).collect::<Vec<_>>(), source));
     assert_eq!(word_breaks_in("Ankara'dan", ProofLang::Tr).1, Source::Rules);
     assert_eq!(tr("Ankara"), "An-ka-ra", "no apostrophe: as before");
 }
@@ -237,10 +240,10 @@ fn russian_hyphenation_and_hyphenated_output_are_linear() {
 fn gujarati_pack_patterns_fit_checks_script_and_exceptions() {
     let pats = Patterns::parse("1ક 1ત પુ-સ્ત-ક");
     let gu_word: Vec<char> = "પુસ્તક".chars().collect();
-    assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &gu_word));
-    assert_eq!(indic_breaks(crate::indic::Script::Gujarati, Some(&pats), &gu_word), (vec![2, 5], Source::Dictionary));
+    assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &gu_word, true));
+    assert_eq!(indic_breaks(crate::indic::Script::Gujarati, Some(&pats), &gu_word, &gu_word), (vec![2, 5], Source::Dictionary));
     let en_word: Vec<char> = "hyphenation".chars().collect();
-    assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &en_word));
+    assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &en_word, false));
 }
 
 /// CodeRabbit on craft-libs#3905: a word with a joiner in a conjunct still reaches its pack's
@@ -251,7 +254,7 @@ fn indic_pack_exceptions_reach_words_with_joiners() {
         let pats = Patterns::parse(&format!("1ક 1क \\hyphenation{{{word}}}"));
         let core: Vec<char> = word.chars().collect();
         let script = crate::indic::Script::of(lang).unwrap();
-        assert_eq!(indic_breaks(script, Some(&pats), &core), (vec![], Source::Dictionary), "{lang:?}");
+        assert_eq!(indic_breaks(script, Some(&pats), &core, &core), (vec![], Source::Dictionary), "{lang:?}");
     }
 }
 

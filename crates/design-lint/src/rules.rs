@@ -42,7 +42,7 @@ const OLDER: [&str; 15] = [
 const SCOPED: usize = crate::contract::IDS.len();
 
 /// Every rule id the checker emits, including the marker and exemption rules and the scoped rules
-/// (`contract/*`, `test/*`, `api/*`, `behavior/*`, `props/*`, `style/*`) that `check_with_scope` runs.
+/// (`contract/*`, `test/*`, `api/*`, `behavior/*`, `props/*`, `style/*`, `layout/*`) that `check_with_scope` runs.
 pub const RULES: [&str; OLDER.len() + SCOPED] = {
     let mut all = [""; OLDER.len() + SCOPED];
     let mut i = 0;
@@ -395,6 +395,36 @@ pub(crate) fn is_test_attr(attr: &Attribute) -> bool {
     }
     match &attr.meta {
         Meta::List(l) => l.parse_args::<Meta>().is_ok_and(|m| cfg_is_test(&m)),
+        _ => false,
+    }
+}
+
+/// Whether the attribute is `#[test]` or a `cfg` that only tests or a feature for tests turn on, such as
+/// `#[cfg(any(test, feature = "testing"))]`. Code under `#[cfg(any(test, windows))]` ships on one system.
+pub(crate) fn is_test_support_attr(attr: &Attribute) -> bool {
+    attr.path().is_ident("test") || attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|meta| cfg_needs_tests(&meta, true))
+}
+
+/// Whether the condition has the value `value` only when tests or a feature for tests are on.
+fn cfg_needs_tests(meta: &Meta, value: bool) -> bool {
+    let inner = |l: &syn::MetaList| l.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).unwrap_or_default();
+    match meta {
+        Meta::Path(p) => value && p.is_ident("test"),
+        Meta::List(l) if l.path.is_ident("not") => l.parse_args::<Meta>().is_ok_and(|meta| cfg_needs_tests(&meta, !value)),
+        Meta::List(l) if l.path.is_ident("all") || l.path.is_ident("any") => {
+            let inner = inner(l);
+            // `all(..)` is true, and `any(..)` is false, when every condition in it is.
+            if l.path.is_ident("all") == value {
+                inner.iter().any(|meta| cfg_needs_tests(meta, value))
+            } else {
+                !inner.is_empty() && inner.iter().all(|meta| cfg_needs_tests(meta, value))
+            }
+        }
+        Meta::NameValue(nv) if nv.path.is_ident("feature") => {
+            value
+                && matches!(&nv.value, Expr::Lit(syn::ExprLit { lit: Lit::Str(name), .. })
+                    if name.value().split(['-', '_']).any(|word| word == "test" || word == "testing"))
+        }
         _ => false,
     }
 }

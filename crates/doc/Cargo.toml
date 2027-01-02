@@ -18,6 +18,8 @@ pcraft-pixels = ["dep:blake3", "dep:ruzstd"]
 
 [dependencies]
 craft-ecproj-format = { workspace = true }
+# `ByteSource`, for bundles read by ranges.
+craft-media = { workspace = true }
 craft-pcraft-format = { workspace = true }
 craft-vectorcraft-format = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

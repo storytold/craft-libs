@@ -164,6 +164,12 @@ fn a_refused_list_leaves_the_constraints_and_the_history() {
     assert_eq!(events(), [WideAngleEvent::Constraints(WideAngleConstraintEdit::Add(constraint(40.0)))]);
     assert_eq!(set(&[("redo", yes)]), Ok(()));
     assert_eq!(constraints(&app), [constraint(20.0), constraint(40.0)], "Redo still brings back the undone constraint");
+
+    // A constraint's index can be written with a zero fraction.
+    let turned = serde_json::json!({"index": 1.0, "orientation": ConstraintOrientation::Vertical});
+    assert_eq!(set(&[("orient", turned), ("remove", serde_json::json!(0.0))]), Ok(()));
+    assert_eq!(constraints(&app).iter().map(|constraint| constraint.orientation).collect::<Vec<_>>(), [ConstraintOrientation::Vertical]);
+    assert!(set(&[("remove", serde_json::json!(0.5))]).is_err());
 }
 
 #[trial]

@@ -2,7 +2,7 @@
 
 use craft_ui::buttons::{ControlPlace, RibbonLook};
 use craft_ui::contract::{Bind, Role, Show as _};
-use craft_ui::form::SliderField;
+use craft_ui::form::{FieldDecimals, SliderField};
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -119,6 +119,87 @@ fn a_slider_field_keeps_typed_values_inside_its_typed_range() {
     open.type_in("1.38");
     assert_eq!(open.value.get(), 1.5, "a value typed into an unbounded range did not snap to the step");
     assert!(!open.alerted.get(), "an unbounded range raised a range alert");
+}
+
+/// A key or a wheel notch on the track takes a value between two stops to the next stop in its direction, with Alt too
+/// and from an end of the range that is off the stops. An f32 rounding of a stop counts as the stop.
+#[trial]
+fn a_slider_steps_from_between_two_stops_to_the_next_one() {
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let shown = |start: f64, high: f64| {
+        let value = Rc::new(Cell::new(start));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            SliderField::new("Angle", Bind::bound(&mut now), -180.0..=high).step(0.1).typed_decimals(6).show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        (fixture, value, slider)
+    };
+    for (start, high, key, mods, expected) in [
+        (35.264, 180.0, Key::ArrowRight, Modifiers::NONE, 35.3),
+        (35.264, 180.0, Key::ArrowLeft, Modifiers::NONE, 35.2),
+        (35.21, 180.0, Key::ArrowRight, Modifiers::ALT, 35.3),
+        (35.29, 180.0, Key::ArrowLeft, Modifiers::ALT, 35.2),
+        (35.264, 180.0, Key::ArrowRight, Modifiers::SHIFT, 36.2),
+        (35.299999, 180.0, Key::ArrowRight, Modifiers::NONE, 35.3),
+        (f64::from(35.3_f32), 180.0, Key::ArrowRight, Modifiers::NONE, 35.4),
+        // The rounding is a little less than 35.3: a fine move down does not go up to it.
+        (f64::from(35.3_f32), 180.0, Key::ArrowLeft, Modifiers::ALT, f64::from(35.3_f32)),
+        (35.3, 180.0, Key::ArrowRight, Modifiers::NONE, 35.4),
+        (1.04, 1.04, Key::ArrowLeft, Modifiers::NONE, 1.0),
+        (1.02, 1.04, Key::ArrowRight, Modifiers::NONE, 1.04),
+        (35.264, 180.0, Key::Home, Modifiers::NONE, -180.0),
+    ] {
+        let (mut fixture, value, _) = shown(start, high);
+        fixture.key(key, mods).settle();
+        assert!((value.get() - expected).abs() < 1e-9, "{key:?} with {mods:?} from {start}: {}, expected {expected}", value.get());
+    }
+    for (lines, expected) in [(1.0, 35.3), (-1.0, 35.2)] {
+        let (mut fixture, value, slider) = shown(35.264, 180.0);
+        fixture.frame(vec![moved(slider.rect.center())]);
+        fixture.frame(vec![wheel_lines(lines)]).settle();
+        assert!((value.get() - expected).abs() < 1e-9, "a wheel notch of {lines} from 35.264: {}, expected {expected}", value.get());
+    }
+}
+
+/// A move goes past a stop that the host's decimals round back to where it began, but not past one the host keeps and
+/// only the field's text rounds. A step widened from an f32 has its stops at the decimals it stands for.
+#[trial]
+fn a_slider_step_reaches_a_value_the_host_keeps() {
+    use craft_ui::testing::focus::AccessActionKind;
+    // The start of the range, the step, the host's decimals, the key and the value it gives from 0.3.
+    for (low, step, kept, key, expected) in [
+        (0.05, 0.2, 1, Key::ArrowLeft, 0.1),
+        (0.05, 0.2, 2, Key::ArrowLeft, 0.25),
+        (0.005, 0.01, 1, Key::ArrowRight, 0.4),
+        (0.005, 0.01, 1, Key::ArrowLeft, 0.2),
+        (0.0, 0.03, 1, Key::ArrowRight, 0.4),
+        (0.0, f64::from(0.1_f32), 1, Key::ArrowRight, 0.4),
+    ] {
+        let value = Rc::new(Cell::new(0.3));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            SliderField::new("Offset", Bind::bound(&mut now), low..=low + 1.0)
+                .step(step)
+                .typed_decimals(kept)
+                .field_decimals(FieldDecimals::AtMost(1))
+                .stored_offsets(Some(kept))
+                .show(ui);
+            let scale = if kept == 1 { 10.0 } else { 100.0 };
+            held.set((now * scale).round() / scale);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(value.get(), expected, "{key:?} from 0.3 by {step} in a host that keeps {kept} decimals");
+    }
 }
 
 #[trial]

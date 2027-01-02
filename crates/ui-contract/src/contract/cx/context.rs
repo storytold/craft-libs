@@ -3,6 +3,7 @@
 use super::parts::{PartKeys, Toggle};
 use super::pointer::Pointer;
 use super::scroll::ScrollMove;
+use crate::contract::steps::scroll_owner::AskedRect;
 use crate::contract::{Component, Hover, Resolved, Validity, ValueOf};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::{PaintRecord, TextLayout};
@@ -121,6 +122,10 @@ pub struct CxCore<'a> {
     pub(crate) clip: Rect,
     /// Start and end geometry of the rect.
     pub flow: Flow,
+    /// The gap the enclosing `Stack` leaves before each of its children after the first. None outside a `Stack`'s flow
+    /// and for a component shown at a rect its caller gives (`Show::show_at`), which may touch what is around it.
+    #[doc(hidden)]
+    pub flow_gap: Option<f32>,
     /// The root widget's response.
     pub response: Response,
     /// The bound command, resolved at step 1.
@@ -182,8 +187,11 @@ pub struct CxCore<'a> {
     pub(crate) claims: Vec<Chord>,
     /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
     pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
-    pub(crate) reveal: Option<Rect>,
-    pub(crate) forwarded_reveal: Option<Rect>,
+    /// The rect this component asked the scroll owner around it to show, and when, for step 15.
+    pub(crate) reveal: Option<AskedRect>,
+    /// What a component that is a scroll owner itself passes on of a reveal it was asked, with the moment of that
+    /// request, so the owner around weighs it against its own resets.
+    pub(crate) forwarded_reveal: Option<AskedRect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,
     /// The stops of the container's header parts at the end edge, which the body step registers after the header's
@@ -249,6 +257,8 @@ pub struct CxCore<'a> {
     pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
+    /// The text part's draft shows invalid though it parses (`Codec::misreads`).
+    pub(crate) text_misread: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
     /// binding gives none.
     pub(crate) text_unparsed: Option<crate::runtime::env::Message>,
@@ -378,17 +388,20 @@ impl<C: Component> Cx<'_, C> {
 
     /// Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the
     /// active part, `Pointer` for a click on it, `Access` for an AccessKit click on its sub-node; `None` when
-    /// `part` was not activated. A part that is not declared is never activated. An AccessKit click also activates the
-    /// part it focuses as a key would; it reads as `Access`, so a part that tells a press from Enter (a marker flag
-    /// seeks on a press and opens on Enter) takes it as the press it stands for.
+    /// `part` was not activated. A part that is not declared is never activated. A secondary click on a part that senses
+    /// `Sense::CONTEXT_CLICK` asks for the part's menu ([`part_context_menu`](Self::part_context_menu)) and is no
+    /// activation. An AccessKit click also activates the part it focuses as a key would; it reads as `Access`, so a part
+    /// that tells a press from Enter (a marker flag seeks on a press and opens on Enter) takes it as the press it stands
+    /// for.
     pub fn part_activated(&self, part: impl Into<PartRef>) -> Option<FireSource> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
+        let secondary = result.press.phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Secondary);
         if self.core.intents.access_click(part) {
             Some(FireSource::Access)
         } else if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
-        } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
+        } else if result.press.phase.is_click() && !secondary && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
         } else {
             None

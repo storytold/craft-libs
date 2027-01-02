@@ -192,8 +192,9 @@ impl WindowLink for PopupOpener {
             return Ok(());
         }
         self.close();
+        let random = || getrandom::u64().map_err(|e| LinkError::Failed(format!("the browser gave no random number ({e})")));
+        let token = format!("{:016x}{:016x}", random()?, random()?);
         self.link.listen()?;
-        let token = format!("{}-{}", js_sys::Date::now(), js_sys::Math::random());
         let href = self.link.window.location().href().map_err(error)?;
         let base = href.split_once('#').map_or(href.as_str(), |(base, _)| base);
         let url = format!("{base}{ROLE_PREFIX}{token}");

@@ -351,6 +351,11 @@ pub fn detect(bytes: &[u8], ext: Option<&str>) -> Option<Format> {
     if ext.as_deref() != Some("srt") && !has_arrow_timing && first_lines.iter().any(|l| subviewer::parse_timing(l).is_some()) {
         return Some(Format::SubViewer);
     }
+    // Before VPlayer: a JACOsub line's end time would read as the text of a VPlayer line. Only in a
+    // file named as VPlayer's is it that text.
+    if ext.as_deref() != Some("vpl") && !first_lines.is_empty() && first_lines.iter().all(|l| jacosub::starts_with_times(l)) {
+        return Some(Format::JacoSub);
+    }
     if !first_lines.is_empty()
         && head.lines().map(str::trim_start).filter(|line| !line.trim().is_empty()).take(3).all(|line| vplayer::split_line(line).is_some())
     {

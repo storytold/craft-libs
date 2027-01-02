@@ -261,19 +261,26 @@ impl GnomeCaret {
             self.publish(shared);
         }
     }
-    /// Reads the fallback for missing keys after the first portal attempt.
-    async fn ask_missing(&self, gsettings: impl AsyncFn() -> Caret) {
+    /// Reads the fallback for missing keys after the first portal attempt, and returns what it said.
+    async fn ask_missing(&self, gsettings: impl AsyncFn() -> Caret) -> Caret {
         let portal = self.portal.get();
-        if self.asked.get() && (portal.blink.is_none() || portal.cycle.is_none()) {
-            let started = self.tick();
-            let answer = gsettings().await;
-            self.learn(answer.missing_from(self.portal.get()), started);
+        if !self.asked.get() || (portal.blink.is_some() && portal.cycle.is_some()) {
+            return Caret::default();
         }
+        let started = self.tick();
+        let answer = gsettings().await;
+        self.learn(answer.missing_from(self.portal.get()), started);
+        answer
     }
     /// Fills in missing keys (`ask_missing`). While a value waits for the other key's, publishes only when that key cannot
-    /// change the caret: both are known, or the caret is known to be steady.
+    /// change the caret: both are known, or the caret is known to be steady. While the switch is being read, one that
+    /// neither this session nor this fallback read gave does not count, as in `publish_changed`.
     async fn fill(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
-        self.ask_missing(gsettings).await;
+        let read = self.ask_missing(gsettings).await;
+        if self.reading.get() && self.portal.get().or(read).blink.is_none() {
+            self.waiting.set(self.waiting.get() || read.answered());
+            return;
+        }
         let known = self.known.get();
         if !self.waiting.get() || matches!((known.blink, known.cycle), (Some(false), _) | (Some(true), Some(_))) {
             self.publish(shared);
@@ -1763,6 +1770,36 @@ mod tests {
         assert_eq!(caret(&shared), CaretBlink::from_millis(800, 800), "the earlier session's switch does not count");
         gnome_caret.first(&shared, Caret { blink: Some(false), cycle: None });
         assert_eq!(caret(&shared), Some(CaretBlink::STEADY));
+    }
+    // The switch may have changed between two sessions, so an activation takes it only from this session or `gsettings`.
+    #[test]
+    fn an_activation_after_a_reconnect_does_not_take_the_earlier_sessions_switch() {
+        use futures_lite::future::block_on;
+
+        let none = async || Caret::default();
+        let time = Caret { blink: None, cycle: Some(1200) };
+        let earlier = CaretBlink::from_millis(800, 800);
+        let reconnected = || {
+            let shared = Shared::new(false, Box::new(|| {}));
+            let gnome_caret = GnomeCaret::default();
+            block_on(gnome_caret.answered(&shared, Caret { blink: Some(true), cycle: Some(1600) }, none));
+            block_on(gnome_caret.ended(&shared, none));
+            gnome_caret.reading.set(true);
+            (shared, gnome_caret)
+        };
+
+        let (shared, gnome_caret) = reconnected();
+        gnome_caret.first(&shared, time);
+        block_on(gnome_caret.fill(&shared, none));
+        assert_eq!(caret(&shared), earlier, "the portal's new time waits for the switch");
+        block_on(gnome_caret.fill(&shared, async || Caret { blink: Some(false), cycle: None }));
+        assert_eq!(caret(&shared), Some(CaretBlink::STEADY), "the switch `gsettings` gives counts");
+
+        let (shared, gnome_caret) = reconnected();
+        block_on(gnome_caret.fill(&shared, async || time));
+        assert_eq!(caret(&shared), earlier, "a new time from `gsettings` waits too");
+        block_on(gnome_caret.ended(&shared, none));
+        assert_eq!(caret(&shared), CaretBlink::from_millis(600, 600), "no switch can come any more");
     }
     /// A settings portal at the other end of a socket, and what the watcher under test published from it.
     struct Portal {

@@ -3955,7 +3955,6 @@ fn automatic_splits_the_anti_aliasing_beside_a_cut_edge_outline() {
     // the outline, and each pixel of it traces as the color it is nearer to. Traced so, the
     // outline's paths average 2.18 and 2.27 px wide; traced as the outline, the anti-aliasing
     // adds 0.075 px.
-    use kurbo::Shape;
     let main = [[253, 247, 227], [34, 125, 250], [5, 5, 3]].map(quantize::tests_oklab);
     let is_main = |c: [u8; 3]| {
         let o = quantize::tests_oklab(c);
@@ -3964,7 +3963,7 @@ fn automatic_splits_the_anti_aliasing_beside_a_cut_edge_outline() {
     let mut failed = vec![];
     for (alpha, widest) in [(0.7, 2.22), (0.75, 2.31)] {
         let res = trace(&cut_out_with_outline(2.5, alpha), &preset("Auto Color").unwrap());
-        let area: f64 = res.paths.iter().filter(|p| !is_main(p.color)).map(|p| p.path.to_bezpath().area().abs()).sum();
+        let area: f64 = res.paths.iter().filter(|p| !is_main(p.color)).map(|p| craft_geom::signed_area(&p.path.to_bezpath()).abs()).sum();
         let width = area / (2.0 * std::f64::consts::PI * 190.0);
         if distinct_colours(&res) != 4 || width > widest {
             failed.push(format!("alpha {alpha}: {} colors, outline {width:.2} px wide", distinct_colours(&res)));

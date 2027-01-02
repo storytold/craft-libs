@@ -20,7 +20,9 @@ use crate::list::{List, ListRow, TreeLeaves};
 use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
-use crate::text::{Adornment, place, reserve};
+use crate::text::number::ladder_steps;
+use crate::text::{Adornment, adorned_height, place, reserve};
+use craft_behavior::nav::{ValueAxes, WheelRule, wheel_notches};
 use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
 use egui::{Rect, Response, Vec2};
@@ -82,7 +84,8 @@ impl Outcome for ComboBoxOutput {
 /// A text field with a list of options. The typed text filters the list by the options' labels: the labels that
 /// match it best first, ignoring case and accents. The chevron and Alt+Down open the list on every option. Enter or a
 /// click on a row puts the option's text in the field; Escape closes the list, and the next Escape restores the text.
-/// Up, Down and the wheel on the focused, closed field step to the previous or next stepped option ([`Entry::stepped`]).
+/// Up, Down and the wheel on the focused, closed field step to the previous or next stepped option
+/// ([`Entry::stepped`]), the wheel one option a whole notch.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay)]
 pub struct ComboBox<'a> {
@@ -176,10 +179,16 @@ impl<'a> ComboBox<'a> {
         self.options.iter().filter(|option| option.is_item()).any(|option| matcher.score(cx.env.resolve(option.label()).as_str()).is_some())
     }
 
-    /// The option whose text steps from the field's text in the direction of the move, over the stepped options.
-    fn neighbour(&self, text: &str, forward: bool) -> Option<usize> {
+    /// The option `count` steps from the field's text in the direction of the move, over the stepped options. A step
+    /// holds at either end.
+    fn neighbour(&self, text: &str, forward: bool, count: usize) -> Option<usize> {
         let here = self.options.iter().position(|option| option.value().is_some_and(|value| value == text));
-        step_stop(&step_stops(self.options), here, forward)
+        let stops = step_stops(self.options);
+        let more = count.checked_sub(1)?;
+        let first = step_stop(&stops, here, forward)?;
+        let at = stops.iter().position(|&stop| stop == first)?;
+        let to = if forward { at.saturating_add(more).min(stops.len() - 1) } else { at.saturating_sub(more) };
+        Some(stops[to])
     }
 }
 
@@ -209,12 +218,15 @@ impl Component for ComboBox<'_> {
     /// scrolls the rest, so only the chevron's room counts.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let current = cx.value().map_or("", String::as_str);
-        let placeholder = self.placeholder.as_ref().map_or("", Label::as_str);
-        let texts = self.options.iter().filter_map(|option| option.value().map(String::as_str)).chain([current, placeholder]);
-        let widest = texts.map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+        let look = crate::text::FieldStyle::sample_text(&cx.style.text);
+        let placeholder = cx.field_text(&TextRun::new(self.placeholder.as_ref().map_or("", Label::as_str)).look(&look));
+        let look = look.as_written();
+        let texts = self.options.iter().filter_map(|option| option.value().map(String::as_str)).chain([current]);
+        let widest = texts.map(|text| cx.field_text(&TextRun::new(text).look(&look))).fold(placeholder, Vec2::max);
         let text = if cx.proposal == Proposal::Min { 0.0 } else { widest.x };
         let name = cx.words::<PickerWords>().combo_options.clone();
-        Vec2::new(text + reserve(cx.style, &[], &Self::trailing(name, cx.env.get())), widest.y)
+        let trailing = Self::trailing(name, cx.env.get());
+        Vec2::new(text + reserve(cx.style, &[], &trailing), widest.y.max(adorned_height(cx.style, &[], &trailing)))
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -235,7 +247,7 @@ impl Component for ComboBox<'_> {
             }
         }
         if let Some(value) = value.or(Some(&self.empty)) {
-            cx.text(text_key(), placed.text, &PlainText, value, &self.text_options());
+            cx.text(text_key(), placed.text, &PlainText, value, &self.text_options().set_in(&cx.style.text));
         }
     }
 
@@ -278,15 +290,18 @@ impl Component for ComboBox<'_> {
                 _ => continue,
             };
             let text = cx.value().map_or("", String::as_str);
-            if let Some(value) = self.neighbour(text, forward).and_then(|at| self.options[at].value()) {
+            if let Some(value) = self.neighbour(text, forward, 1).and_then(|at| self.options[at].value()) {
                 cx.set(value.clone());
             }
         }
-        if let Some(wheel) = cx.take_wheel()
-            && wheel.scroll.y != 0.0
-            && let Some(value) = self.neighbour(cx.value().map_or("", String::as_str), wheel.scroll.y < 0.0).and_then(|at| self.options[at].value())
+        // One option a whole notch, as a select steps: part notches add up across the shares of a gesture.
+        if let Some(wheel) = cx.take_value_wheel()
+            && let Some(turn) = wheel_notches(&ladder_steps(), ValueAxes::Vertical, &wheel, false, WheelRule::Scaled)
         {
-            cx.set(value.clone());
+            let text = cx.value().map_or("", String::as_str);
+            if let Some(value) = self.neighbour(text, turn.direction < 0, turn.count as usize).and_then(|at| self.options[at].value()) {
+                cx.set(value.clone());
+            }
         }
     }
 
@@ -334,7 +349,11 @@ impl Component for ComboBox<'_> {
             }
         }
         if let Some(value) = picked.and_then(|key| options.get(key)).and_then(Entry::value) {
-            cx.memory::<Typing>().keyed = None;
+            // The text the keys put in stays the draft for a pass, and as a new draft it would open the list again.
+            let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
+            let typing = cx.memory::<Typing>();
+            typing.keyed = None;
+            typing.draft = draft;
             self.end_preview(cx);
             cx.set(value.clone());
             popup.close(cx);

@@ -33,6 +33,9 @@ pub struct Span<'a> {
     pub link: bool,
     /// Underlined in the ink of this tone.
     pub flag: Option<Tone>,
+    /// Without the kerning to the spans beside it, also where they look the same. Neighbors that look different are
+    /// never kerned.
+    pub apart: bool,
 }
 
 impl<'a> Span<'a> {
@@ -52,6 +55,7 @@ impl<'a> Span<'a> {
             strong: false,
             link: false,
             flag: None,
+            apart: false,
         }
     }
 

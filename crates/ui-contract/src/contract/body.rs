@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 mod hooks;
 mod inherit;
+mod looks;
 mod open;
 mod pane;
 mod placement;
@@ -27,6 +28,7 @@ pub(crate) use size::EnvFacts;
 mod view;
 mod window;
 
+use looks::SharedLooks;
 pub(crate) use open::unshown;
 pub(crate) use pane::holds_pane_grip;
 pub(crate) use placement::{forget_drop, saved_layer_size, shown_placement};
@@ -44,6 +46,8 @@ pub use window::{WindowKeys, grip_band, keep_inside};
 #[derive(Clone, Default)]
 struct BodyView {
     view: Option<[f32; 4]>,
+    /// The part of `view` the content scrolled through (`seen_view`), as the pass's input step found it.
+    seen: Option<[f32; 4]>,
 }
 
 pub(super) struct BodyHooks<'b> {
@@ -89,12 +93,19 @@ pub(super) struct BodyHooks<'b> {
     header_view_capped: bool,
     /// The bands the rules between the regions take.
     rules: regions::RuleBands,
+    /// The scroll bars and edge marks, and the rules, bands and spacing of the regions, from step 2 (`ShapeHooks::shared_looks`).
+    looks: Option<SharedLooks>,
     /// The least width of the content, from `ContainerProps::least_width`.
     least_width: f32,
     /// The most width of the content, from `ContainerProps::most_width`; unbounded without one.
     most_width: f32,
     /// How far the widest region wants to exceed the width the room allows, from this pass's measure.
     overflow: f32,
+    /// `overflow`, with what the children that fill the body asked for past their own room (`note_asked`).
+    asked_past: f32,
+    /// The width this run's own measuring run recorded for `asked_past`, zero without one: a probe
+    /// (`layout_memory::probing`) reads no record of it.
+    asked_here: f32,
     /// The room the mount offers, in which a content-sized body runs.
     room: Vec2,
     /// A footer placed in the end region lays its buttons out in a row this pass: the end region's column with the
@@ -130,6 +141,8 @@ pub(super) struct BodyHooks<'b> {
     scroll_bound: bool,
     moved: bool,
     last: BodyView,
+    /// This pass's `BodyView::seen`.
+    seen: Option<[f32; 4]>,
     /// The content's extent. Step 4 reads the last pass's, kept with the offset it bounds (`ScrollState`): the moves
     /// it applies act on the content that pass showed. A measuring run lays the content out for the extent it sets
     /// (`measure_run`); from step 5 the real run takes what this pass's measuring run found.
@@ -152,8 +165,8 @@ pub(super) struct BodyHooks<'b> {
     /// How far the rows of a content-sized `Through` body reached past the group's columns in this measuring run, and
     /// whether the body is a row, for the container to hand on once its measure is known.
     reached: Option<(crate::layout::Reached, bool)>,
-    /// The widths the body's own label group opens at in its measuring run's second sweep, and the widths a sweep
-    /// found it has to run again at (`ColumnGroup::scope_measured`).
+    /// The widths the body's own label group opens at in a repeated sweep of its measuring run
+    /// (`layout::settle_columns`), and the widths a sweep found it has to run again at (`ColumnGroup::scope_measured`).
     settle: Option<crate::layout::Columns>,
     unsettled: Option<crate::layout::Columns>,
     /// How far the ranked units of an end region that joins the body's fit (`EndRegion::fit`) give way in the
@@ -199,6 +212,8 @@ pub(super) struct BodyHooks<'b> {
     /// The container is given both axes in a finite room and is not a share of a scrolling view
     /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
     takes_room: bool,
+    /// What an adjustment of the container's padding changes for the body, as this run measures it.
+    adjusted_pad: size::AdjustedPad,
     /// `pass_extent` took the `fixed_extent` shortcut without running `measured_extent` in this pass.
     fixed_shortcut: bool,
     /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
@@ -225,8 +240,11 @@ pub(super) struct BodyHooks<'b> {
     held: bool,
     /// A held fill-width container (`held`) whose content column measured its held children across its width
     /// (`ColumnSweep::Column`): in the column's second sweep and in the real run after one. Its body is laid out
-    /// across that width as if it were given it.
+    /// across that width as if it were given it. It is set with `held` for a container across a grid column (`cell`).
     across: bool,
+    /// The width of the `Grid` column that the container lays its body out across (`BodyHooks::fills_cell`), in the
+    /// grid's sweep at its settled widths and in the real run after one.
+    cell: Option<f32>,
     /// The container is a row of a vertical flow, not a member of a row's line (`label::in_column`), as its parent
     /// flow showed it this run: its own measuring run shows its content in a flow of its own.
     in_column: bool,
@@ -270,9 +288,12 @@ impl<'b> BodyHooks<'b> {
             header_freed: 0.0,
             header_view_capped: false,
             rules: regions::RuleBands::default(),
+            looks: None,
             least_width: 0.0,
             most_width: f32::INFINITY,
             overflow: 0.0,
+            asked_past: 0.0,
+            asked_here: 0.0,
             room: Vec2::ZERO,
             squeezed: false,
             view_room: None,
@@ -295,6 +316,7 @@ impl<'b> BodyHooks<'b> {
             scroll_bound: false,
             moved: false,
             last: BodyView::default(),
+            seen: None,
             last_extent: (0.0, 0.0),
             strip: 0.0,
             bar: 0.0,
@@ -328,6 +350,7 @@ impl<'b> BodyHooks<'b> {
             window_from_content: false,
             given: (false, false),
             takes_room: false,
+            adjusted_pad: size::AdjustedPad::default(),
             fixed_shortcut: false,
             flow_unbounded: false,
             content_capped: false,
@@ -338,6 +361,7 @@ impl<'b> BodyHooks<'b> {
             framed: false,
             held: false,
             across: false,
+            cell: None,
             in_column: true,
             egui_cell: false,
             after_rule: false,

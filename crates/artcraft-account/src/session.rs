@@ -1,8 +1,9 @@
 //! The session: the secret itself, and the guard that ends one nobody saved.
 use crate::{
+    craft_id::{self, Grant, SignInWay},
     error::{Error, ErrorKind},
     service::Core,
-    store::{self, SignInStore},
+    store::{self, SavedSignIn, SignInStore},
 };
 use craft_suite_account::Secret;
 use std::{fmt, sync::Arc};
@@ -10,9 +11,16 @@ use std::{fmt, sync::Arc};
 /// Longer than any session the server signs.
 const MAX_LEN: usize = 4096;
 
-/// A signed-in session. It works as the whole account, so `Debug` does not show it.
+/// A signed-in session. It works as the whole account, so `Debug` does not show it. The tokens of a
+/// Craft ID session change while it is used, and its clones share them.
 #[derive(Clone, Debug)]
-pub struct Session(Secret);
+pub struct Session(Kind);
+
+#[derive(Clone, Debug)]
+pub(crate) enum Kind {
+    Website(Secret),
+    CraftId(Arc<Grant>),
+}
 
 impl Session {
     /// The saved session, or `None` when nobody is signed in.
@@ -29,23 +37,66 @@ impl Session {
         Self::read(saved.session.expose()).map(Some).ok_or_else(|| Error::new(ErrorKind::Damaged, "the saved ArtCraft sign-in is damaged"))
     }
 
-    /// Accepts only what can travel in a request header.
-    pub(crate) fn read(value: &str) -> Option<Self> {
-        let fits = !value.is_empty() && value.len() <= MAX_LEN;
-        (fits && value.bytes().all(|b| b.is_ascii_graphic())).then(|| Self(Secret::new(value)))
+    /// The way the person signed in.
+    pub fn way(&self) -> SignInWay {
+        match self.0 {
+            Kind::Website(_) => SignInWay::Website,
+            Kind::CraftId(_) => SignInWay::CraftId,
+        }
     }
 
-    pub(crate) fn expose(&self) -> &str {
-        self.0.expose()
+    /// Reads what a store keeps.
+    pub(crate) fn read(saved: &str) -> Option<Self> {
+        if craft_id::is_saved_form(saved) { Grant::read(saved).map(Self::craft_id) } else { Self::website(saved) }
     }
 
-    pub(crate) fn secret(&self) -> &Secret {
+    /// A session of the website. Accepts only what can travel in a request header.
+    pub(crate) fn website(value: &str) -> Option<Self> {
+        let fits = !value.is_empty() && value.len() <= MAX_LEN && !craft_id::is_saved_form(value);
+        (fits && value.bytes().all(|b| b.is_ascii_graphic())).then(|| Self(Kind::Website(Secret::new(value))))
+    }
+
+    pub(crate) fn craft_id(grant: Grant) -> Self {
+        Self(Kind::CraftId(Arc::new(grant)))
+    }
+
+    pub(crate) fn kind(&self) -> &Kind {
         &self.0
     }
 
-    /// Whether the store gives back this session.
-    pub(crate) fn is_saved(&self, store: &dyn SignInStore) -> Result<bool, Error> {
-        Ok(store::read(store)?.is_some_and(|saved| saved.session == self.0))
+    /// The text a store keeps.
+    pub(crate) fn to_saved(&self) -> Secret {
+        match &self.0 {
+            Kind::Website(session) => session.clone(),
+            Kind::CraftId(grant) => grant.to_saved(),
+        }
+    }
+
+    /// Whether both are one session, also when one of them has older tokens.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Kind::Website(one), Kind::Website(other)) => one == other,
+            (Kind::CraftId(one), Kind::CraftId(other)) => one.is(other),
+            _ => false,
+        }
+    }
+
+    /// The store's copy of this session, with its current tokens.
+    pub(crate) fn saved_in(&self, store: &dyn SignInStore) -> Result<Option<SavedSignIn>, Error> {
+        Ok(store::read(store)?.filter(|saved| Self::read(saved.session.expose()).is_some_and(|saved| self.is(&saved))))
+    }
+}
+
+/// The same error without the session `saved`, which a store may repeat whole or one token of.
+pub(crate) fn hidden(error: Error, saved: &Secret) -> Error {
+    let error = error.hiding(&[saved]);
+    match Session::read(saved.expose()) {
+        Some(Session(Kind::CraftId(grant))) => {
+            let [access, refresh] = grant.secrets();
+            error.hiding(&[&access, &refresh])
+        }
+        None if craft_id::is_saved_form(saved.expose()) => Error { message: "the saved Craft ID sign-in is unreadable".into(), ..error },
+        _ => error,
     }
 }
 
@@ -132,5 +183,19 @@ impl StillOpen {
 impl fmt::Debug for StillOpen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StillOpen").field("error", &self.0.error).finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_craft_id_sign_in_hides_its_tokens() {
+        let saved = Secret::new(r#"craft-id:{"format":2,"access":"needle-access"}"#);
+        let error = Error { retry_after_secs: Some(30), ..Error::new(ErrorKind::Storage, "could not store needle-access") };
+        let hidden = hidden(error, &saved);
+        assert!(!hidden.message.contains("needle-access"));
+        assert_eq!((hidden.kind, hidden.retry_after_secs), (ErrorKind::Storage, Some(30)));
     }
 }

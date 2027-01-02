@@ -1,6 +1,7 @@
 //! The transform box: corner, edge, turn and distort drags.
 
 use craft_behavior::Anchor9;
+use craft_behavior::geometry::quad::outset;
 use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
@@ -12,6 +13,16 @@ fn p(x: f64, y: f64) -> Point {
 /// 100 by 50 at the origin, the reference point at its centre.
 fn session() -> BoxState {
     BoxState::from_rect(Rect::new(0.0, 0.0, 100.0, 50.0))
+}
+
+/// The area of a unit square there is far below the rounding of its products of coordinates.
+#[test]
+fn a_small_quad_far_from_the_origin_grows_outward_in_either_winding() {
+    let at = |x: f32, y: f32| emath::pos2(100_000.0 + x, 100_000.0 + y);
+    let (quad, grown) = ([at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], [at(-1.0, -1.0), at(2.0, -1.0), at(2.0, 2.0), at(-1.0, 2.0)]);
+    let reversed = |[a, b, c, d]: [emath::Pos2; 4]| [d, c, b, a];
+    assert_eq!(outset(&quad, 1.0), grown);
+    assert_eq!(outset(&reversed(quad), 1.0), reversed(grown));
 }
 
 #[test]
@@ -443,6 +454,33 @@ fn a_box_flattened_or_mirrored_while_turned_keeps_its_direction() {
     assert!(near(line.quad[1], line.pivot + direction(30.0) * 100.0), "{line:?}");
     let mirrored = set(&line, &|to| (to.w, to.angle) = (-0.5, 40.0));
     assert!(near(mirrored.quad[1], line.pivot - direction(40.0) * 50.0), "a flip and an angle set together: {mirrored:?}");
+}
+
+/// Beyond a quarter turn a mirrored W reads as a mirrored H half a turn on. Setting it must not turn the box by that half.
+#[test]
+fn a_negative_factor_mirrors_a_box_in_place_at_any_angle() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    for degrees in [30.0f64, 90.0, 100.0, 180.0, -91.0, -135.0] {
+        for skew in [0.0, 20.0] {
+            let level = BoxState { pivot: p(10.0, 5.0), ..session() };
+            let mut to = level.parts(rect, 0.0);
+            to.skew_h = skew;
+            let start = level.with_parts(rect, 0.0, to).turned_about_pivot(degrees.to_radians());
+            for (kx, ky) in [(-1.0, 1.0), (1.0, -1.0), (-0.5, 2.0)] {
+                let mut to = start.parts(rect, 0.0);
+                (to.w, to.h) = (to.w * kx, to.h * ky);
+                let (got, want) = (start.with_parts(rect, 0.0, to), start.scaled_about_pivot(kx, ky));
+                assert!((0..4).all(|i| near(got.quad[i], want.quad[i])), "{degrees} leaned {skew} by {kx}, {ky}: {got:?} for {want:?}");
+            }
+        }
+        // The left and right are equally long, so the flipped box is read from the one that leans the other way.
+        let trapezoid = [p(20.0, 0.0), p(80.0, 0.0), p(100.0, 50.0), p(0.0, 50.0)];
+        let start = BoxState::new(trapezoid, p(50.0, 25.0)).turned_about_pivot(degrees.to_radians());
+        let mut to = start.parts(rect, 0.0);
+        to.w = -to.w;
+        let (got, q) = (start.with_parts(rect, 0.0, to), start.quad);
+        assert!([q[1], q[0], q[3], q[2]].iter().zip(got.quad).all(|(want, got)| near(*want, got)), "{degrees}: {got:?} for {start:?}");
+    }
 }
 
 #[test]
