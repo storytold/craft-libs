@@ -58,6 +58,7 @@ pub(crate) mod pin_warp;
 pub(crate) mod posterize_field_input;
 pub(crate) mod posterize_levels_text;
 pub(crate) mod raw_develop;
+pub(crate) mod raw_develop_automation_fields;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;
 pub(crate) mod raw_develop_ratings;
