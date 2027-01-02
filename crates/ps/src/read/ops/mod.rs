@@ -125,7 +125,7 @@ pub static OPS: &[(&[u8], OpFn)] = named! {
     "setuserparams" => misc::pop_dict, "currentuserparams" => misc::currentuserparams, "setsystemparams" => misc::pop_dict,
     "currentsystemparams" => misc::currentsystemparams, "setdevparams" => misc::write_ops, "currentdevparams" => misc::empty_dict,
     "setscreen" => misc::setscreen, "currentscreen" => misc::currentscreen, "setcolorscreen" => misc::setcolorscreen,
-    "currentcolorscreen" => misc::currentcolorscreen, "sethalftone" => misc::pop_dict, "currenthalftone" => misc::empty_dict,
+    "currentcolorscreen" => misc::currentcolorscreen, "sethalftone" => misc::pop_dict, "currenthalftone" => misc::currenthalftone,
     "settransfer" => misc::pop1, "currenttransfer" => misc::empty_proc, "setcolortransfer" => misc::setcolortransfer,
     "currentcolortransfer" => misc::currentcolortransfer, "setblackgeneration" => misc::pop1,
     "currentblackgeneration" => misc::empty_proc, "setundercolorremoval" => misc::pop1,
