@@ -689,8 +689,8 @@ fn momentary_spaces(
 /// focus; inside a layer its `Overlay.keys` class ranks with the component's. A `Recorder` keeps every key and a `Menu`
 /// its navigation keys (`keeps_key`); a text field keeps the text its presses typed. `consumed` is what
 /// routing did with each press, `taken_texts` whether a component took each text of the pass, `over` whether each
-/// press is a repeat of a key held across a modal or popup transition, which runs no shortcut either, and
-/// `scalar_owned` whether a scalar row took each press.
+/// press is a repeat of a key held across a modal or popup transition, which runs no shortcut either, `over_chords` the
+/// same of each shortcut, and `scalar_owned` whether a scalar row took each press.
 fn owned_shortcuts(
     ctx: &Context,
     target: Option<&StopRec>,

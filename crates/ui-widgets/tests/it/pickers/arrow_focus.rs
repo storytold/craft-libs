@@ -4,7 +4,7 @@
 use super::combo_list::list_open;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PartKey};
-use craft_host::target::Os;
+use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Overlay, Props as _, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::layout_components::Stack;
@@ -19,9 +19,9 @@ use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, key_release, pop_scope, push_scope};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, install_spec, last_frame_memo_runs, trial};
 use craft_ui::text::{NumberField, NumberPick, StepArrows, TextField, ZoomField};
-use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect};
+use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Ui};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -1066,7 +1066,7 @@ fn a_held_chord_of_an_apps_own_command_edits_nothing() {
 #[trial]
 fn a_held_clipboard_chord_edits_nothing() {
     let paste = Event::Paste("7".to_owned());
-    for (key, event) in [(Key::V, paste.clone()), (Key::X, Event::Cut)] {
+    for (key, event) in [(Key::X, Event::Cut), (Key::V, paste.clone())] {
         let mut scene = Scene::new(false);
         scene.fixture.os(Os::Windows);
         hold_ctrl_over_the_arrow(&mut scene, key, Some(&event), (SIZE, "presets"));
@@ -1080,6 +1080,51 @@ fn a_held_clipboard_chord_edits_nothing() {
         scene.fixture.hold(Modifiers::NONE).settle();
         assert_eq!(scene.font(), "Arial7", "{key:?}: a fresh Ctrl+V is the field's");
     }
+}
+
+/// A browser on a Mac sends no release of the V of Cmd+V. A later paste from the browser's menu, which comes without a key,
+/// still reaches the field that has the focus on loan, and the lender after it.
+#[trial]
+fn a_menu_paste_after_cmd_v_in_a_mac_browser_reaches_the_field() {
+    let mut frames = Frames::uninstalled();
+    let mut spec = install_spec();
+    spec.shell_info = ShellInfo::default().os(Os::Mac).runtime(Runtime::Web).caps(Caps::web());
+    craft_ui::install(&frames.ctx, spec).expect("the runtime installs");
+    let held = Rc::new(RefCell::new((String::new(), "Arial".to_owned(), [Rect::NOTHING; 2])));
+    let shown = Rc::clone(&held);
+    let mut show = move |ui: &mut Ui| {
+        let (note, font, at) = &mut *shown.borrow_mut();
+        at[0] = TextField::new("Note", Bind::bound(note)).show(ui).response.rect;
+        let options = FAMILIES.map(|family| Entry::new(family.to_owned(), family));
+        at[1] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.rect;
+    };
+    let text = || (held.borrow().0.clone(), held.borrow().1.clone());
+    let paste = |text: &str| Event::Paste(text.to_owned());
+    frames.idle(3, &mut show);
+    let [note, font] = held.borrow().2;
+    let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+    let mut send = |frames: &mut Frames, events: Vec<Event>| {
+        frames.frame(events, &mut show);
+        frames.idle(3, &mut show);
+    };
+    for event in [moved(note.center()), press(note.center()), release(note.center())] {
+        send(&mut frames, vec![event]);
+    }
+    frames.hold(cmd);
+    send(&mut frames, vec![key_press(Key::V, cmd), paste("a")]);
+    frames.hold(Modifiers::NONE);
+    send(&mut frames, vec![]);
+    assert_eq!(text(), ("a".to_owned(), "Arial".to_owned()), "Cmd+V");
+    let arrow = Pos2::new(font.right() - 8.0, font.center().y);
+    for event in [moved(arrow), press(arrow), release(arrow), paste("7")] {
+        send(&mut frames, vec![event]);
+    }
+    assert_eq!(text().1, "Arial7", "the field takes the paste");
+    for _ in 0..2 {
+        send(&mut frames, vec![key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]);
+    }
+    send(&mut frames, vec![paste("b")]);
+    assert_eq!(text(), ("ab".to_owned(), "Arial".to_owned()), "the lender takes the next one");
 }
 
 /// A command whose chord is pressed while the list is open, and which opens a dialog, does not run again in the dialog while

@@ -27,6 +27,9 @@ struct Strip<'a> {
     pages: bool,
     /// The focused component reads every press as a chord (`OwnerClass::Recorder`).
     records: bool,
+    /// A browser on a Mac sends no release of a key while Cmd is held, so the keys down may hold one that is up
+    /// ([`still_held`]).
+    cmd_hides_releases: bool,
     /// The focused stop reads what is typed (`FocusedRecord::typed`).
     typed: bool,
     /// The focus is on something that takes text editing keys (`focus::typing`), a document editor included.
@@ -601,8 +604,9 @@ impl Strip<'_> {
         }
     }
 
-    /// What [`Self::withhold`] says of `read` where it `repeats` a key of `holds` (`Stage::loan_holds`, and the keys down);
-    /// the clipboard event behind such a repeat goes nowhere. `None` for any other event.
+    /// Takes `read` if it is a repeat of a key in `holds` (`Stage::loan_holds`), as `repeats` says of a press
+    /// ([`Self::withhold`]) and `down`, the keys held, of a clipboard event, which then goes nowhere. Returns whether egui
+    /// keeps it; `None` for an event that is read as any other.
     fn withheld(
         &self,
         batch: &mut Batch,
@@ -623,7 +627,7 @@ impl Strip<'_> {
 
     /// Takes a repeat of a key that was down as the focus went on loan or came back (`Stage::loan_holds`): neither the
     /// control that has the focus now, nor its list, nor a focus move gets it, and its text is no typing. A Cmd or Ctrl chord
-    /// stays with the command it runs. The release still goes its way, so a momentary command ends with it. Returns
+    /// stays with the command it runs, except where the app runs it itself and a text stop has the focus. The release still goes its way, so a momentary command ends with it. Returns
     /// whether egui keeps the press; `None` for a press that is read as any other: an Escape, whose repeats cancel nothing,
     /// and the canvas's Space.
     fn withhold(&self, batch: &mut Batch, alt: &mut AltTrack, key: Key, input: &KeyInput, arrival: Arrival) -> Option<bool> {
@@ -659,7 +663,8 @@ impl Strip<'_> {
 
     /// Whether the clipboard event of `command` is an edit of the focused control that comes from a key of `holds`
     /// (`Stage::loan_holds`): the web sends one behind each repeat of Ctrl+V. The desktop sends the event alone, without a
-    /// press that would put the key among `down`.
+    /// press that would put the key among `down`. Never in a browser on a Mac: a key of `down` may be up there, and the
+    /// event the browser menu's.
     fn repeats_held_clip(&self, holds: &[Key], down: &[(Key, KeyInput)], command: EditCommand, mods: Mods) -> bool {
         let with_shift = mods.shift && !mods.cmd && !mods.ctrl;
         let keys: &[Key] = match command {
@@ -674,7 +679,8 @@ impl Strip<'_> {
             press.mods = Mods::CMD;
             keys.iter().any(|key| self.layout.matches(&Chord::new(Mods::CMD, *key), &press, self.os))
         };
-        (self.edits)(command) && clip_is_edit(mods) && down.iter().any(|(key, press)| holds.contains(key) && sends(press))
+        let edits = ((self.edits)(command) && clip_is_edit(mods)) || self.egui_edits.contains(command);
+        !self.cmd_hides_releases && edits && down.iter().any(|(key, press)| holds.contains(key) && sends(press))
     }
 
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
@@ -1265,6 +1271,7 @@ pub(crate) fn input_hook(
             shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
+            cmd_hides_releases,
             typed: record.typed,
             typing,
             stop_keys: keys,
