@@ -5602,6 +5602,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
   see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
 
+### craft-ui-contract: the first name in another script no longer waits for a lookup of every font file
+
+- The list of installed fonts for `SystemCandidates` takes each entry's type from the folder listing. With 507 font files
+  on Windows it took about 30 ms on the UI thread, and takes about 4 ms in a debug build. Linked folders are still
+  followed. Apps change nothing.
+
 ### craft-print: list every paper size of a Windows printer
 
 - `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.

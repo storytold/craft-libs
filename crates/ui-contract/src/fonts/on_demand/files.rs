@@ -239,7 +239,12 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // The listing already has each entry's type. Asking again by path is a slow extra lookup per font on Windows.
+        let is_dir = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
             collect(&path, depth + 1, out);
         } else if is_font_file(&path) {
             out.push(path);
