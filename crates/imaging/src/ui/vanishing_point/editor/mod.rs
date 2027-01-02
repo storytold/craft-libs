@@ -106,7 +106,9 @@ impl From<StampFields> for StampSettings {
 }
 
 impl StampSettings {
-    /// The brush diameter's range in pixels (PhotoCraft's field and its control channel).
+    /// The diameter accepted by the Stamp field, in pixels.
+    pub(super) const FIELD_DIAMETER: RangeInclusive<f64> = 1.0..=500.0;
+    /// Recorded strokes and the control channel retain the wider diameter range.
     pub const DIAMETER: RangeInclusive<f64> = 1.0..=2000.0;
     /// The range of hardness and opacity, in percent.
     pub const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
@@ -264,7 +266,7 @@ impl From<SettingsFields> for VanishingPointSettings {
 
 impl VanishingPointSettings {
     /// The grid cell size's range in pixels (PhotoCraft's range).
-    pub const GRID_SIZE: RangeInclusive<f64> = 2.0..=2000.0;
+    pub const GRID_SIZE: RangeInclusive<f64> = 1.0..=1000.0;
 }
 
 impl Default for VanishingPointSettings {

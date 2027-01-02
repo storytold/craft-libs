@@ -41,7 +41,7 @@ impl Outcome for VanishingPointBarOutput {
     }
 }
 
-/// The options bar, full width under the title: for Stamp Diameter (1..=2000 px), Hardness, Opacity (0..=100 %),
+/// The options bar, full width under the title: for Stamp Diameter (1..=500 px), Hardness, Opacity (0..=100 %),
 /// Aligned; for every tool Grid Size (px); with an image on the clipboard Paste and Width (percent of the plane); New
 /// Layer. PhotoCraft's tool pills and its check and ban buttons go: the strip holds the tools and the side column's
 /// footer OK and Cancel.
@@ -91,7 +91,9 @@ impl<'a> VanishingPointBar<'a> {
             if tool == VanishingTool::Stamp {
                 type StampCell<'a> = (&'static str, &'a Label, f64, RangeInclusive<f64>, UnitKind, fn(&mut VanishingPointSettings, f64));
                 let cells: [StampCell<'_>; 3] = [
-                    ("diameter", &words.diameter, settings.stamp.diameter, StampSettings::DIAMETER, UnitKind::Pixels, |s, v| s.stamp.diameter = v),
+                    ("diameter", &words.diameter, settings.stamp.diameter, StampSettings::FIELD_DIAMETER, UnitKind::Pixels, |s, v| {
+                        s.stamp.diameter = v
+                    }),
                     ("hardness", &words.hardness, settings.stamp.hardness, StampSettings::PERCENT, UnitKind::Percent, |s, v| s.stamp.hardness = v),
                     ("opacity", &words.opacity, settings.stamp.opacity, StampSettings::PERCENT, UnitKind::Percent, |s, v| s.stamp.opacity = v),
                 ];
@@ -131,7 +133,21 @@ impl<'a> VanishingPointBar<'a> {
 fn number(ui: &mut Ui, key: &'static str, caption: &Label, value: f64, range: RangeInclusive<f64>, kind: UnitKind) -> EditEvents<f64> {
     let mut edited = EditEvents::new();
     Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
-        let out = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).unit_kind(kind).scrub_by_label().show(ui);
+        let field = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).unit_kind(kind).scrub_by_label();
+        let field = if key == "grid-size" { field.max_decimals(2) } else { field };
+        let out = field.show(ui);
+        if matches!(key, "grid-size" | "diameter") {
+            let id = out.response().id.with("range-alert");
+            if let Some(alert) = &out.out_of_range {
+                ui.ctx().data_mut(|data| data.insert_temp(id, alert.clone()));
+            }
+            let alert = ui.ctx().data(|data| data.get_temp::<craft_ui::text::RangeAlert>(id));
+            if let Some(alert) = alert
+                && craft_ui::dialog::Alert::range(caption.clone(), &alert, &Env::of(ui)).opened(Bind::given(true)).show(ui).closed.is_some()
+            {
+                ui.ctx().data_mut(|data| data.remove::<craft_ui::text::RangeAlert>(id));
+            }
+        }
         edited = out.edit.events.map(|v| v.unwrap_or(value));
     });
     edited
