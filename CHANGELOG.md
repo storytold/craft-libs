@@ -73,6 +73,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PanelRow::Tinted` or `PanelRow::Hidden` too. Before, only a bare one or one in a submenu was found, and picking a
   wrapped one did nothing. Give the menu a command row instead.
 
+### craft-ui-contract: a pointer's clear margin does not count toward the largest cursor image
+
+- On Linux, where the window takes cursor images, a pointer an icon draws, such as `PaintedCursor::drawn`, is one
+  wherever its visible part fits in 255 pixels a side. Before, the whole box of the icon had to fit, so at a high
+  display and interface scale some tool pointers were painted in the window and followed the mouse a frame late. An icon
+  wider than 1024 pixels still counts with its whole box.
+
 ### craft-ui-patterns: the preset manager deselects a preset that becomes a group
 
 - `HostedPresetManager::rows` deselects a preset whose row is now a group of the same name, and takes it out of the

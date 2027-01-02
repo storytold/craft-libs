@@ -222,7 +222,13 @@ pub(crate) struct State {
     /// The last image handed to the window with the art and scale it was drawn from. egui-winit uploads an image to
     /// the OS whenever its `Arc` changes, so an unchanged pointer hands over the same one.
     image: Option<(Box<dyn Any + Send + Sync>, f32, CursorBitmap)>,
+    /// The art that had no image at its target, the most recent last and at most [`KEPT_REFUSALS`]: a pointer painted
+    /// in the window is not measured again in every pass.
+    refused: Vec<(Box<dyn Any + Send + Sync>, ImageTarget)>,
 }
+
+/// How many refused arts a viewport remembers: a whole brush tip and its marks.
+const KEPT_REFUSALS: usize = 2;
 
 /// Requests `cursor` for the running pass of this viewport.
 pub fn request(ctx: &Context, cursor: Cursor, priority: CursorPriority) {
@@ -275,6 +281,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         state.region = region;
         if !matches!(won, Some(Cursor::Painted(_))) {
             state.image = None;
+            state.refused.clear();
         }
         let lift_cursor = system_fallback(won.as_ref(), hides);
         let lift_changed = state.lift_cursor.replace(lift_cursor) != Some(lift_cursor);
@@ -382,7 +389,8 @@ pub(crate) trait CursorArt: Any + Clone + PartialEq + Send + Sync {
 
 /// Hands `art` to the window as its cursor image at `target`, drawing it only when the art or the scale changed since
 /// the last image; the crosshair is the system cursor an integration that cannot take the image falls back to.
-/// Returns false, and hands nothing over, when the art has no image at that size.
+/// Returns false, and hands nothing over, when the art has no image at that size; the next passes remember that and do
+/// not draw it again.
 pub(crate) fn show_image<A: CursorArt>(ctx: &Context, art: &A, target: ImageTarget) -> bool {
     let bitmap = PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         if let Some((last, scale, bitmap)) = &state.image
@@ -391,7 +399,16 @@ pub(crate) fn show_image<A: CursorArt>(ctx: &Context, art: &A, target: ImageTarg
         {
             return Some(bitmap.clone());
         }
-        let bitmap = art.rasterise(target.scale, target.max_side)?;
+        if state.refused.iter().any(|(last, at)| *at == target && last.downcast_ref::<A>() == Some(art)) {
+            return None;
+        }
+        let Some(bitmap) = art.rasterise(target.scale, target.max_side) else {
+            if state.refused.len() >= KEPT_REFUSALS {
+                state.refused.remove(0);
+            }
+            state.refused.push((Box::new(art.clone()), target));
+            return None;
+        };
         state.image = Some((Box::new(art.clone()), target.scale, bitmap.clone()));
         Some(bitmap)
     });
@@ -399,4 +416,53 @@ pub(crate) fn show_image<A: CursorArt>(ctx: &Context, art: &A, target: ImageTarg
     output::set_cursor_image(ctx, Some(&bitmap));
     output::set_cursor(ctx, CursorIcon::Crosshair);
     true
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod trials {
+    use super::{Cursor, CursorArt, CursorBitmap, CursorPriority, ImageTarget, PaintedCursor, request, show_image};
+    use crate::testing::{Frames, trial};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Art `side` pixels wide that counts how often it is drawn.
+    #[derive(Clone)]
+    struct Counted {
+        side: u16,
+        drawn: Arc<AtomicUsize>,
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.side == other.side
+        }
+    }
+
+    impl CursorArt for Counted {
+        fn rasterise(&self, _scale: f32, max_side: u16) -> Option<CursorBitmap> {
+            self.drawn.fetch_add(1, Ordering::Relaxed);
+            (self.side <= max_side).then(|| CursorBitmap { rgba: Arc::from([0; 4]), size: [1, 1], hotspot: [0, 0] })
+        }
+    }
+
+    /// A brush tip and its marks that are both too large for an image are each drawn once over several frames that offer
+    /// the two in turn, and the tip is drawn again for a window that takes larger images.
+    #[trial]
+    fn a_pointer_with_no_image_is_drawn_once_for_each_target() {
+        let counted = |side| Counted { side, drawn: Arc::default() };
+        let drawn = |art: &Counted| art.drawn.load(Ordering::Relaxed);
+        let (tip, marks) = (counted(99), counted(66));
+        let target = |max_side| ImageTarget { scale: 1.0, max_side };
+        let mut frames = Frames::new();
+        for _ in 0..3 {
+            frames.frame_shapes(|ui| {
+                request(ui.ctx(), Cursor::Painted(PaintedCursor::Crosshair), CursorPriority::Tool);
+                assert!(!show_image(ui.ctx(), &tip, target(50)), "the tip is too large");
+                assert!(!show_image(ui.ctx(), &marks, target(50)), "the marks are too large");
+            });
+        }
+        assert_eq!([drawn(&tip), drawn(&marks)], [1, 1], "each is drawn once");
+        frames.frame_shapes(|ui| assert!(show_image(ui.ctx(), &tip, target(200)), "the tip fits a larger target"));
+        assert_eq!(drawn(&tip), 2, "the larger target draws the tip again");
+    }
 }

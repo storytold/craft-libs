@@ -6,6 +6,7 @@ use crate::runtime::cursor::{CursorArt, CursorBitmap, MAX_SIDE};
 use crate::runtime::egui::memory::Service;
 use craft_svg::tree::draw::tiny_skia;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// How far past a mark's geometry its antialiasing reaches, in device pixels.
@@ -17,6 +18,8 @@ const RASTER_ORIGIN: Pos2 = Pos2::new(0.5, 0.5);
 /// How many painted solids a context keeps rasterized: the halo and the mark of two pointers, so the open and the closed
 /// hand, or one pointer on displays of two densities, are kept together.
 const KEPT_RASTERS: usize = 4;
+/// The widest icon, in device pixels, that is drawn to find out where it has ink.
+const MAX_MEASURED_SIDE: f32 = 1024.0;
 
 /// One mark, in points from the hotspot.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +188,44 @@ impl Art {
         self.marks.iter().map(Mark::bounds).reduce(|a, b| a.union(b))
     }
 
+    /// The rect the marks other than icons cover, [`Rect::NOTHING`] without any, and the icons with their boxes. The marks
+    /// of a cutout count as marks of the art.
+    fn parts(&self) -> (Rect, Vec<(Rect, &SvgIcon)>) {
+        let (mut rest, mut icons) = (Rect::NOTHING, Vec::new());
+        for mark in &self.marks {
+            match mark {
+                Mark::Icon(rect, icon, _) => icons.push((*rect, icon)),
+                Mark::Cutout(art, _) => {
+                    let (inner, inner_icons) = art.parts();
+                    rest = rest.union(inner);
+                    icons.extend(inner_icons);
+                }
+                _ => rest = rest.union(mark.bounds()),
+            }
+        }
+        (rest, icons)
+    }
+
+    /// How many pixels an image needs on each side of the hotspot's pixel when an icon counts with the pixels it draws. An
+    /// icon wider than [`MAX_MEASURED_SIDE`] pixels counts with its whole box. `None` for art that draws nothing. Once the
+    /// answer is over `limit` no further icon is drawn to measure it.
+    fn inked_half(&self, masks: &mut Masks, limit: f32) -> Option<f32> {
+        let scale = masks.scale;
+        let (rest, icons) = self.parts();
+        let (measured, whole): (Vec<_>, Vec<_>) = icons.into_iter().partition(|(rect, _)| masks.pixels(*rect) <= MAX_MEASURED_SIDE);
+        let rest = whole.iter().fold(rest, |all, (rect, _)| all.union(*rect));
+        let mut half = (!rest.is_negative()).then(|| half_of(rest, scale));
+        for (rect, icon) in measured {
+            if half.is_some_and(|half| half > limit) {
+                break;
+            }
+            if let Some(ink) = masks.of(rect, icon).half(rect, scale) {
+                half = Some(half.unwrap_or(0.0).max(ink));
+            }
+        }
+        half
+    }
+
     /// Paints the art with solid hotspots centered on the display pixel at `at`, bounding the raster size at one shared
     /// density from all solids' bounds.
     pub(crate) fn paint(&self, painter: &Painter, at: Pos2) {
@@ -272,16 +313,20 @@ impl Art {
     }
 
     /// The art as a cursor image at `scale` device pixels per point, its hotspot on the centre pixel of an odd square;
-    /// `None` for art with no marks, with a size that is not finite, or wider than `max_side` pixels. The size is
-    /// checked before anything is allocated.
+    /// `None` for art with no marks, with a size that is not finite, or wider than `max_side` pixels. Where the boxes of
+    /// the icons are too wide, the image is as wide as what they draw needs. The size is checked before the image is
+    /// allocated.
     fn rasterise_art(&self, scale: f32, max_side: u16) -> Option<CursorBitmap> {
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
-        let bounds = self.bounds()?;
-        let reach = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y].into_iter().map(f32::abs).fold(0.0, f32::max);
-        let half = (reach * scale + FRINGE_PX).ceil();
-        if !half.is_finite() || half > f32::from(max_side.saturating_sub(1) / 2) {
+        let limit = f32::from(max_side.saturating_sub(1) / 2);
+        let mut masks = Masks { scale, kept: Vec::new() };
+        let mut half = half_of(self.bounds()?, scale);
+        if half.is_finite() && half > limit {
+            half = self.inked_half(&mut masks, limit)?;
+        }
+        if !half.is_finite() || half > limit {
             return None;
         }
         let hot = half as u16;
@@ -291,7 +336,7 @@ impl Art {
         let origin = f32::from(hot) + 0.5;
         let transform = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, origin, origin);
         for mark in &self.marks {
-            draw(&mut pixmap, mark, transform, scale, origin);
+            draw(&mut pixmap, mark, transform, &mut masks, origin);
         }
         let rgba: Vec<u8> = pixmap
             .pixels()
@@ -303,6 +348,77 @@ impl Art {
             .collect();
         Some(CursorBitmap { rgba: Arc::from(rgba), size: [side, side], hotspot: [hot, hot] })
     }
+}
+
+/// How many pixels an image needs on each side of the hotspot's pixel for geometry that covers `bounds` at `scale`, its
+/// antialiasing included.
+fn half_of(bounds: Rect, scale: f32) -> f32 {
+    let reach = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y].into_iter().map(f32::abs).fold(0.0, f32::max);
+    (reach * scale + FRINGE_PX).ceil()
+}
+
+/// The icons of one art drawn at `scale` device pixels per point. An icon the art repeats, as a halo does, is drawn once.
+struct Masks {
+    scale: f32,
+    kept: Vec<IconMask>,
+}
+
+struct IconMask {
+    icon: SvgIcon,
+    /// The side the icon was asked for, in whole pixels.
+    px: f32,
+    image: egui::ColorImage,
+    /// The first and the last column and row of the image with ink, once they were asked for.
+    ink: OnceCell<Option<[i64; 4]>>,
+}
+
+impl Masks {
+    /// The side in whole pixels of an icon in `rect`.
+    fn pixels(&self, rect: Rect) -> f32 {
+        (rect.width().min(rect.height()) * self.scale).round()
+    }
+
+    /// The mask of `icon` in `rect`.
+    fn of(&mut self, rect: Rect, icon: &SvgIcon) -> &IconMask {
+        let px = self.pixels(rect);
+        let known = self.kept.iter().position(|mask| mask.px == px && mask.icon == *icon);
+        let at = known.unwrap_or_else(|| {
+            let image = icon.mask(rect.width().min(rect.height()), self.scale);
+            self.kept.push(IconMask { icon: icon.clone(), px, image, ink: OnceCell::new() });
+            self.kept.len() - 1
+        });
+        &self.kept[at]
+    }
+}
+
+impl IconMask {
+    /// How many pixels an image needs on each side of the hotspot's pixel for the pixels the mask draws in `rect` at
+    /// `scale`; `None` for a mask that draws nothing.
+    fn half(&self, rect: Rect, scale: f32) -> Option<f32> {
+        let [first_x, first_y, last_x, last_y] = (*self.ink.get_or_init(|| ink_of(&self.image)))?;
+        let [left, top] = icon_corner(rect, self.image.size, scale);
+        [left + first_x, top + first_y, left + last_x, top + last_y].into_iter().map(|at| at.abs() as f32).reduce(f32::max)
+    }
+}
+
+/// The first column and row and the last column and row of `mask` with a pixel that is not fully transparent; `None` when
+/// all are.
+fn ink_of(mask: &egui::ColorImage) -> Option<[i64; 4]> {
+    let width = mask.size[0].max(1);
+    let inked = mask.pixels.iter().enumerate().filter(|(_, pixel)| pixel.a() > 0);
+    let cells = inked.map(|(at, _)| ((at % width) as i64, (at / width) as i64));
+    cells.map(|(x, y)| [x, y, x, y]).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+}
+
+/// How many pixels right of and below the hotspot's pixel the first pixel of an icon's mask of `size` lies, for an icon
+/// centred in `rect`: on whole pixels, centred as the painted icon is, and the same in an image of any size.
+fn icon_corner(rect: Rect, [w, h]: [usize; 2], scale: f32) -> [i64; 2] {
+    let first = |middle: f32, pixels: usize| {
+        let exact = middle * scale - pixels as f32 / 2.0 + 0.5;
+        // The product of a place on a half pixel can miss it by 1/32768 pixel; steps of 1/4096 put it back there.
+        ((exact * 4096.0).round() / 4096.0 + 0.5).floor() as i64
+    };
+    [first(rect.center().x, w), first(rect.center().y, h)]
 }
 
 /// The painted solids a context drew last, by shape, cuts, color and raster density, the most recent one last: a pointer
@@ -515,7 +631,9 @@ fn snapped_rule(a: Pos2, b: Pos2, width: f32) -> Rect {
     }
 }
 
-fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Transform, scale: f32, origin: f32) {
+/// Draws `mark` at the scale of `masks` with the hotspot at `origin`, the middle of a pixel, on both axes.
+fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Transform, masks: &mut Masks, origin: f32) {
+    let scale = masks.scale;
     match mark {
         Mark::Line(a, b, stroke) => stroke_path(pixmap, polyline(&[*a, *b], false), *stroke, transform),
         Mark::Rule(a, b, stroke) => {
@@ -538,15 +656,11 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
         Mark::Fill(points, _, color) => fill_path(pixmap, polyline(points, true), *color, transform),
         Mark::Path(points, closed, stroke) => stroke_path(pixmap, polyline(points, *closed), *stroke, transform),
         Mark::Icon(rect, icon, color) => {
-            let side = rect.width().min(rect.height());
-            let mask = icon.mask(side, scale);
-            let [w, h] = mask.size;
-            // On whole pixels, centred as the painted icon is.
-            let left = (origin + rect.center().x * scale - w as f32 / 2.0).round() as i64;
-            let top = (origin + rect.center().y * scale - h as f32 / 2.0).round() as i64;
-            composite(pixmap, mask.size, |at| mask.pixels[at].a(), [left, top], *color);
+            let mask = &masks.of(*rect, icon).image;
+            let corner = icon_corner(*rect, mask.size, scale).map(|at| origin.floor() as i64 + at);
+            composite(pixmap, mask.size, |at| mask.pixels[at].a(), corner, *color);
         }
-        Mark::Cutout(art, hole) => draw_cutout(pixmap, art, *hole, transform, scale, origin),
+        Mark::Cutout(art, hole) => draw_cutout(pixmap, art, *hole, transform, masks, origin),
         Mark::Solid(shape, cuts, color) => {
             if let Some(coverage) = Coverage::of(shape, cuts, scale, Pos2::new(origin, origin)) {
                 composite(pixmap, coverage.size, |at| coverage.alpha[at], coverage.min, *color);
@@ -556,14 +670,15 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
 }
 
 /// Draw the group to a layer, then composite it only outside the badge rectangle.
-fn draw_cutout(pixmap: &mut tiny_skia::Pixmap, art: &Art, hole: Rect, transform: tiny_skia::Transform, scale: f32, origin: f32) {
+fn draw_cutout(pixmap: &mut tiny_skia::Pixmap, art: &Art, hole: Rect, transform: tiny_skia::Transform, masks: &mut Masks, origin: f32) {
+    let scale = masks.scale;
     let (width, height) = (pixmap.width(), pixmap.height());
     let bounds = Rect::from_min_max(Pos2::ZERO, Pos2::new(width as f32, height as f32));
     let device = |point: Pos2| (point.to_vec2() * scale + Vec2::splat(origin)).to_pos2();
     let hole = Rect::from_min_max(device(hole.min), device(hole.max)).intersect(bounds);
     let (Some(outer), Some(inner)) = (rect_path(bounds), rect_path(hole)) else {
         for mark in &art.marks {
-            draw(pixmap, mark, transform, scale, origin);
+            draw(pixmap, mark, transform, masks, origin);
         }
         return;
     };
@@ -575,7 +690,7 @@ fn draw_cutout(pixmap: &mut tiny_skia::Pixmap, art: &Art, hole: Rect, transform:
     {
         mask.fill_path(&path, tiny_skia::FillRule::EvenOdd, true, tiny_skia::Transform::identity());
         for mark in &art.marks {
-            draw(&mut layer, mark, transform, scale, origin);
+            draw(&mut layer, mark, transform, masks, origin);
         }
         pixmap.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&mask));
     }

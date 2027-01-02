@@ -293,6 +293,14 @@ const MARK: &str = concat!("zz_i25678_", "mark");
 const HOLLOW_MARK: &str = concat!("zz_i25678_", "hollow_mark");
 /// A black square that fills its box.
 const WHOLE_BOX: &str = concat!("zz_i25678_", "whole_box");
+/// A line whose stroke reaches six units past its path.
+const THICK_LINE: &str = concat!("zz_i25678_", "thick_line");
+/// A drawing that shows nothing.
+const BLANK: &str = concat!("zz_i25678_", "blank");
+/// Blocks that end 127 and 128 pixels right of the point (14, 14) at four pixels a unit.
+const LAST_FIT: &str = concat!("zz_i25678_", "last_fit");
+const FIRST_OVER: &str = concat!("zz_i25678_", "first_over");
+/// Plain shapes written by hand for these tests.
 const DRAWN_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIcons::new(
     "i25678-drawn-pointers",
     None,
@@ -308,6 +316,14 @@ const DRAWN_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIco
 <path d=\"M30 30H42V42H30Z\" fill=\"#000\"/><path d=\"M33 33H39V39H33Z\" fill=\"#fff\"/></svg>",
         ),
         (WHOLE_BOX, b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><path d=\"M0 0H48V48H0Z\" fill=\"#000\"/></svg>"),
+        (
+            THICK_LINE,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\">\
+<path d=\"M38 20V40\" fill=\"none\" stroke=\"#000\" stroke-width=\"12\"/></svg>",
+        ),
+        (BLANK, b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><path d=\"M0 0H48V48H0Z\" fill=\"none\"/></svg>"),
+        (LAST_FIT, b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><path d=\"M30 30H45.75V42H30Z\" fill=\"#000\"/></svg>"),
+        (FIRST_OVER, b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><path d=\"M30 30H46V42H30Z\" fill=\"#000\"/></svg>"),
     ],
 );
 const DRAWN_SIDE: f32 = 48.0;
@@ -381,16 +397,80 @@ fn the_smallest_drawn_pointer_is_no_larger_when_compact() {
     }
 }
 
+/// The pixels of `image` that are not fully transparent, by their place from the hotspot.
+fn cells(image: &CustomCursorImage) -> std::collections::HashMap<(i32, i32), [u8; 4]> {
+    let (side, [hx, hy]) = (i32::from(image.size[0]), image.hotspot.map(i32::from));
+    let cells = image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0);
+    cells.map(|(i, px)| ((i as i32 % side - hx, i as i32 / side - hy), *px)).collect()
+}
+
+/// The halo of a tool's icon reaches as far left of the icon as right of it where the icon's edge falls on half a pixel.
+#[trial]
+fn a_tool_cursor_halo_is_even_at_a_half_pixel_tie() {
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    let mut root = root(ToolCursorSize::Standard).library_theme(super::tinted_theme(true)).mode(craft_theme::ModeChoice::Dark);
+    root.values.set(DrawingCursorLook::Themed);
+    let sizes = craft_theme::AppSizes::parse(br#"{"all":{"size.icon.md":32,"size.icon.lg":32,"stroke.thin":1}}"#).expect("valid cursor sizes");
+    root.sizes = std::sync::Arc::new(sizes);
+    let mut frames = frames(linux().os(Os::Windows), 9.0);
+    frames.root(root);
+    frames.frame(Vec::new(), |_| {});
+
+    let cursor = PaintedCursor::tool(IconId::new(WHOLE_BOX), Vec2::new(23.5, 12.0), None);
+    let image = painted(&mut frames, cursor).image.expect("the window takes the tool cursor");
+    let [hx, hy] = image.hotspot.map(i32::from);
+    let [left, _, right, _] = reach(&image);
+    let row = |x| pixel(&image, hx + x, hy);
+    let ink = row((right - left) / 2);
+    let inked = |x: &i32| row(*x) == ink;
+    let (first, last) = ((-left..=right).find(inked), (-left..=right).rfind(inked));
+    // The line of the halo is a point wide, nine pixels here.
+    assert_eq!((first, last), (Some(9 - left), Some(right - 9)), "the halo shows nine pixels on each side");
+}
+
+/// The clear margin of an icon's box takes no room in the 255 pixels a side X11 takes: an icon whose box is wider is the
+/// window's cursor image while what it draws fits, pixel for pixel the one a window without that limit takes. An icon
+/// that draws in all of its box, one that draws a pixel too far, and one that draws nothing have no such image.
+#[trial]
+fn the_clear_margin_of_an_icon_takes_no_room_in_the_cursor_image() {
+    const X11_SIDE: u16 = 255;
+    craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
+    let drawn_icon = |icon| PaintedCursor::drawn(IconId::new(icon), DRAWN_SIDE, DRAWN_HOTSPOT);
+    let beside_arrow = |icon| PaintedCursor::drawn_beside(PointerGlyph::Arrow, IconId::new(icon), DRAWN_SIDE, DRAWN_HOTSPOT);
+    let rows = [
+        ("black on white", drawn_icon(MARK), 4.0),
+        ("a stroke past its path", drawn_icon(THICK_LINE), 4.0),
+        ("a block to the last pixel", drawn_icon(LAST_FIT), 4.0),
+        ("beside an arrow", beside_arrow(MARK), 4.0),
+        ("nothing beside an arrow", beside_arrow(BLANK), 4.0),
+        ("a tool's icon on its halo", PaintedCursor::tool(IconId::new(MARK), Vec2::splat(13.5), None), 12.0),
+    ];
+    for (name, cursor, scale) in rows {
+        let image = |shell: ShellInfo| image_of(&shell, scale, root(ToolCursorSize::Standard), &cursor);
+        let (roomy, tight) = (image(linux().os(Os::Windows)), image(linux()));
+        assert!(roomy.size[0] > X11_SIDE, "{name}: the box is too wide for X11: {:?}", roomy.size);
+        assert!(tight.size[0] <= X11_SIDE && tight.size[0] == tight.size[1], "{name}: {:?}", tight.size);
+        assert_eq!(tight.hotspot, tight.size.map(|side| side / 2), "{name}: the hotspot is the centre pixel");
+        assert!(!cells(&roomy).is_empty() && cells(&tight) == cells(&roomy), "{name}: the same pixels round the hotspot");
+    }
+    for (icon, shapes) in [(WHOLE_BOX, true), (FIRST_OVER, true), (BLANK, false)] {
+        let mut frames = frames(linux(), 4.0);
+        frames.root(root(ToolCursorSize::Standard));
+        // The second frame has the same answer as the first.
+        for frame in 0..2 {
+            let seen = painted(&mut frames, drawn_icon(icon));
+            assert!(seen.image.is_none(), "{icon}, frame {frame}: no image");
+            assert_eq!(seen.shapes > 0, shapes, "{icon}, frame {frame}: painted in the window");
+        }
+        assert!(painted(&mut frames, drawn_icon(MARK)).image.is_some(), "{icon}: the next pointer has its image");
+    }
+}
+
 /// Marks drawn clear of a pointer leave the pointer as it is on its own: every pixel of the arrows and the crosshair is the
 /// same, and the marks add theirs below and right of it.
 #[trial]
 fn drawn_marks_leave_their_pointer_unchanged() {
     craft_ui::primitives::register_app_icons(&DRAWN_ICONS);
-    let cells = |image: &CustomCursorImage| {
-        let (side, [hx, hy]) = (i32::from(image.size[0]), image.hotspot.map(i32::from));
-        let cells = image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0);
-        cells.map(|(i, px)| ((i as i32 % side - hx, i as i32 / side - hy), *px)).collect::<std::collections::HashMap<_, _>>()
-    };
     for (plain, pointer) in [
         (PaintedCursor::arrow(false), PointerGlyph::Arrow),
         (PaintedCursor::arrow(true), PointerGlyph::HollowArrow),
