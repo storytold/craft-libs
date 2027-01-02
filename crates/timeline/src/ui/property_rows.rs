@@ -168,6 +168,9 @@ pub struct PropertyRowInfo<'a> {
     pub enabled: bool,
     /// Whether the row is selected.
     pub selected: bool,
+    /// Whether the work is on one of the rows under a selected group: the group's row is marked weaker then, so the
+    /// value in hand stands out.
+    pub within: bool,
     /// Whether a separator stands above the row.
     pub separator_above: bool,
     /// The row's keys.
@@ -188,6 +191,7 @@ impl<'a> PropertyRowInfo<'a> {
             depth: 0,
             enabled: true,
             selected: false,
+            within: false,
             separator_above: false,
             keys: &[],
             bounds: None,
@@ -210,6 +214,12 @@ impl<'a> PropertyRowInfo<'a> {
     /// Whether the row is selected.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Whether the work is on one of the rows under a selected group, which marks the group's row weaker.
+    pub fn within(mut self, within: bool) -> Self {
+        self.within = within;
         self
     }
 
@@ -987,8 +997,12 @@ pub struct RowItemStyle {
     pub icon: StyleColor,
     /// The side of a group's icon, centred in its button-sized place: a larger one reaches into the gaps beside it.
     pub icon_side: f32,
+    /// A group row's fill, a little darker than the surface under the rows, so the sections read as such.
+    pub group: StyleColor,
     /// A selected row's fill.
     pub selected: StyleColor,
+    /// A selected group's fill over its own while one of its rows is in hand.
+    pub within: StyleColor,
     /// The rule above a row that starts a section.
     pub accent: StyleColor,
     /// The accent rule's thickness.
@@ -1048,7 +1062,9 @@ impl Component for RowItem<'_> {
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.ink(cx.surface_ink))),
             icon: cx.color(color.accent.indicator),
             icon_side: cx.tokens.size.icon.sm,
+            group: cx.color(color.surface.background.faded(0.4)),
             selected: cx.color(color.accent.soft),
+            within: cx.color(color.accent.soft.faded(0.35)),
             accent: cx.color(color.accent.indicator),
             rule: cx.tokens.stroke.thin,
         }
@@ -1111,9 +1127,14 @@ impl Component for RowItem<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let row = self.row();
-        // A selected row fills its list cell; the lane beside it keeps its keys' own marks, as the separator does.
+        // A group and a selected row fill their list cell; the lane beside it keeps its keys' own marks, as the
+        // separator does.
+        let list = PaintShape::Rect(self.cell(&LIST).unwrap_or(row), CornerRadius::ZERO);
+        if matches!(self.info.kind, RowKind::Group { .. }) {
+            draw.fill(&list, style.group);
+        }
         if self.info.selected {
-            draw.fill(&PaintShape::Rect(self.cell(&LIST).unwrap_or(row), CornerRadius::ZERO), style.selected);
+            draw.fill(&list, if self.info.within { style.within } else { style.selected });
         }
         if self.info.separator_above {
             draw.fill(&PaintShape::Rect(self.separator(style.rule), CornerRadius::ZERO), style.accent);

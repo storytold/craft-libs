@@ -9546,6 +9546,12 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-timeline: property rows show their sections
+
+- A group row of the property rows has a slightly darker fill in its list cell, so the sections read as such.
+- `PropertyRowInfo::within` marks a selected group weaker while the work is on one of its rows.
+- `RowItemStyle` gains the fields `group` and `within`.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
