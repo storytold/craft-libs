@@ -2236,6 +2236,12 @@ Each is off, or as before, unless the app sets it.
 - An invalid HTTPS address is refused before it can replace a source or clear its cached index.
 - A download that ends after its address left the list is left out of the result and the cache.
 
+### craft-draw: an artboard drag ends when its boards change under it
+
+- `ArtboardOverlay` cancels a move when boards are added, removed or reordered during the drag, or a moved board is
+  locked, as it does a resize. Before, the release moved whichever boards were at the old indices, or the locked one.
+  Reordered boards that share a name are not told apart.
+
 ### craft-ui: `Link::spoken`
 
 - `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.

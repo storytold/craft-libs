@@ -145,10 +145,19 @@ fn several_selected_boards_move_together_and_have_no_handles() {
     }
 }
 
-/// What the overlay reports of a resize of the first of two boards when `change` hits the boards or the selection
-/// between the drag and the release.
-fn resize_through(change: fn(&mut Vec<ArtboardItem>, &mut Vec<usize>)) -> Vec<ArtboardEvent> {
-    let document = Rc::new(RefCell::new((vec![ArtboardItem::new(NAME, BOARD), ArtboardItem::new(SECOND, BOARD_TWO)], vec![0usize])));
+/// The change a host makes to its boards and its selection while a drag runs.
+type Change = fn(&mut Vec<ArtboardItem>, &mut Vec<usize>);
+
+/// The second board's rect where a drag to the right by `by` has it.
+fn dragged(by: f64) -> Rect {
+    BOARD_TWO + craft_behavior::kurbo::Vec2::new(by, 0.0)
+}
+
+/// What the overlay reports of a drag over `items` with the first board selected, pressed at `from` measured from the
+/// start of the second board's name, when `changes` hit the boards or the selection between the drag and the release, one a
+/// frame.
+fn drag_through(items: Vec<ArtboardItem>, from: Vec2, changes: &[Change]) -> Vec<ArtboardEvent> {
+    let document = Rc::new(RefCell::new((items, vec![0usize])));
     let shown = Rc::clone(&document);
     let events = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&events);
@@ -168,20 +177,40 @@ fn resize_through(change: fn(&mut Vec<ArtboardItem>, &mut Vec<usize>)) -> Vec<Ar
     fixture.settle();
     fixture.hold(Modifiers::NONE);
     let name = fixture.texts().iter().find(|text| text.text == SECOND).expect("the second board's name is drawn").rect;
-    let from = Pos2::new(name.left() + 300.0, name.bottom() - 250.0);
+    let from = name.left_bottom() + from;
     fixture.frame(vec![pointer::moved(from)]);
     fixture.frame(vec![pointer::press(from)]);
     fixture.frame(vec![pointer::moved(from + Vec2::new(40.0, 0.0))]);
-    {
-        let (items, boards) = &mut *document.borrow_mut();
-        change(items, boards);
+    for change in changes {
+        {
+            let (items, boards) = &mut *document.borrow_mut();
+            change(items, boards);
+        }
+        fixture.frame(vec![pointer::moved(from + Vec2::new(60.0, 0.0))]);
     }
-    fixture.frame(vec![pointer::moved(from + Vec2::new(60.0, 0.0))]);
     fixture.frame(vec![pointer::release(from + Vec2::new(60.0, 0.0))]);
     fixture.frame(Vec::new());
-    let resizes: Vec<_> = events.borrow().iter().filter(|event| matches!(event, ArtboardEvent::Resize { .. })).cloned().collect();
-    assert!(!resizes.is_empty(), "the resize began: {:?}", events.borrow());
+    events.take()
+}
+
+/// What the overlay reports of a resize of the first of two boards through `change` ([`drag_through`]).
+fn resize_through(change: Change) -> Vec<ArtboardEvent> {
+    // The middle of the first board's right edge.
+    let events = drag_through(vec![ArtboardItem::new(NAME, BOARD), ArtboardItem::new(SECOND, BOARD_TWO)], Vec2::new(300.0, -250.0), &[change]);
+    let resizes: Vec<_> = events.iter().filter(|event| matches!(event, ArtboardEvent::Resize { .. })).cloned().collect();
+    assert!(!resizes.is_empty(), "the resize began: {events:?}");
     resizes
+}
+
+/// What the overlay reports of a move of the second of three boards by its name through `changes` ([`drag_through`]).
+fn move_through(changes: &[Change]) -> Vec<ArtboardEvent> {
+    let third = ArtboardItem::new("Third page", Rect::new(500.0, 500.0, 800.0, 800.0));
+    let boards = vec![ArtboardItem::new(NAME, BOARD), ArtboardItem::new(SECOND, BOARD_TWO), third];
+    let events = drag_through(boards, Vec2::new(10.0, -5.0), changes);
+    let moves: Vec<_> = events.iter().filter(|event| matches!(event, ArtboardEvent::Move { .. })).cloned().collect();
+    let second = |event: &ArtboardEvent| matches!(event, ArtboardEvent::Move { indices, .. } if indices[..] == [1]);
+    assert!(!moves.is_empty() && moves.iter().all(second), "the move of the second board began: {events:?}");
+    moves
 }
 
 fn commits(event: &ArtboardEvent) -> bool {
@@ -207,5 +236,62 @@ fn a_resize_of_a_board_deleted_or_locked_meanwhile_is_cancelled() {
     for resizes in [deleted, locked] {
         assert!(!resizes.iter().any(commits), "nothing commits: {resizes:?}");
         assert!(matches!(resizes.last(), Some(ArtboardEvent::Resize { event: EditEvent::Cancel { .. }, .. })), "it is cancelled: {resizes:?}");
+    }
+}
+
+/// A move whose board can no longer take it before the release ends in one cancel, never in a commit: another board
+/// would move in its place, or a locked one.
+#[trial]
+fn a_move_of_a_board_deleted_reordered_or_locked_meanwhile_is_cancelled() {
+    let changes: [(&str, &[Change]); 6] = [
+        ("a board before it deleted", &[|items, _| drop(items.remove(0))]),
+        ("the board itself deleted", &[|items, _| drop(items.remove(1))]),
+        ("reordered", &[|items, _| items.swap(1, 2)]),
+        (
+            "reordered, the other board where the drag has the moved one",
+            &[|items, _| {
+                items[2].rect = dragged(40.0);
+                items.swap(1, 2);
+            }],
+        ),
+        (
+            "the other board renamed, then reordered in the same way",
+            &[
+                |items, _| items[2].name = "Renamed page".to_owned(),
+                |items, _| {
+                    items[2].rect = dragged(60.0);
+                    items.swap(1, 2);
+                },
+            ],
+        ),
+        ("locked", &[|items, _| items[1].locked = true]),
+    ];
+    for (case, change) in changes {
+        let moves = move_through(change);
+        let ends = |event: &&ArtboardEvent| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. } | EditEvent::Cancel { .. }, .. });
+        assert_eq!(moves.iter().filter(ends).count(), 1, "{case}: the move ends once: {moves:?}");
+        assert!(matches!(moves.last(), Some(ArtboardEvent::Move { event: EditEvent::Cancel { .. }, .. })), "{case}: it is cancelled: {moves:?}");
+    }
+}
+
+/// A change that leaves the moved board itself in its place does not end its move: a rename, a host that shows the board
+/// where the drag has it, another selection, another board locked.
+#[trial]
+fn a_move_goes_on_while_its_board_stays_the_same() {
+    let changes: [(&str, &[Change]); 6] = [
+        ("renamed", &[|items, _| items[1].name = "Renamed page".to_owned()]),
+        ("given the name another board has", &[|items, _| items[1].name = items[2].name.clone()]),
+        ("shown where the drag has it", &[|items, _| items[1].rect = dragged(40.0)]),
+        ("renamed and shown where the drag has it", &[|items, _| items[1] = ArtboardItem::new("Renamed page", dragged(40.0))]),
+        ("another selection", &[|_, selected| *selected = vec![2]]),
+        ("another board locked", &[|items, _| items[0].locked = true]),
+    ];
+    for (case, change) in changes {
+        let moves = move_through(change);
+        let commit = |event: &ArtboardEvent| match event {
+            ArtboardEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(after.x),
+            _ => None,
+        };
+        assert_eq!(moves.last().and_then(commit), Some(60.0), "{case}: the release commits the move: {moves:?}");
     }
 }
