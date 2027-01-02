@@ -228,6 +228,29 @@ pub enum WebMetadata {
     All,
 }
 
+/// How the preview panes simulate the colours a display shows. It changes the previews only, never the written file;
+/// the app applies the transform, and says so for an entry it does not simulate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum WebPreviewColor {
+    /// The colours as this display shows them.
+    #[default]
+    MonitorColor,
+    /// A legacy Macintosh display, without colour management.
+    LegacyMacintosh,
+    /// A standard sRGB display, without colour management.
+    InternetStandardRgb,
+    /// The colours as the document's own profile describes them.
+    DocumentProfile,
+}
+
+impl WebPreviewColor {
+    /// The entries in the order the list shows them.
+    pub const ALL: [WebPreviewColor; 4] =
+        [WebPreviewColor::MonitorColor, WebPreviewColor::LegacyMacintosh, WebPreviewColor::InternetStandardRgb, WebPreviewColor::DocumentProfile];
+}
+
 /// The view tabs over the panes. 2-Up is the default; the last tab is remembered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -545,6 +568,9 @@ pub struct SaveForWebOptions {
     pub matte_kind: WebMatte,
     /// Converts the colours to sRGB before encoding.
     pub convert_srgb: bool,
+    /// How the preview panes simulate display colours; the written file does not depend on it.
+    #[serde(default)]
+    pub preview_color: WebPreviewColor,
     /// What metadata goes into the file.
     pub metadata: WebMetadata,
     /// The output size in percent of the document, 0.01 to 4096 with two decimals; the output keeps every side within
@@ -686,6 +712,7 @@ impl Default for SaveForWebOptions {
             matte: WHITE,
             matte_kind: WebMatte::White,
             convert_srgb: true,
+            preview_color: WebPreviewColor::MonitorColor,
             metadata: WebMetadata::Copyright,
             percent: 100.0,
             size: None,
@@ -859,6 +886,7 @@ impl SaveForWebOptions {
                     resample: self.resample,
                     slices: self.slices.clone(),
                     artboard: self.artboard,
+                    preview_color: self.preview_color,
                     ..current.clone()
                 }
                 .without_hidden_colors()
@@ -910,7 +938,7 @@ impl WebPreset {
     }
 
     /// Whether the preset is what `current` shows apart from what belongs to the document: the size and its link, the
-    /// resample method, the slices and the artboard. The matte is compared by its entry; its colour counts only for
+    /// resample method, the slices and the artboard, and the preview colour. The matte is compared by its entry; its colour counts only for
     /// an entry that holds one (a picked colour), not for one that stands for a colour or for no matte. A picked white
     /// or black counts as the White or Black entry, and a White or Black entry holding another colour as that picked
     /// colour. A Foreground Color or Background Color preset is also what `current` shows when `current` holds its
