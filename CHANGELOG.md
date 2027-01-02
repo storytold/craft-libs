@@ -9546,6 +9546,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-checkpoint
+
+- New crate: float32 tensors of PyTorch zip checkpoints, from LightCraft's weight reader, on
+  `craft-zip`.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
