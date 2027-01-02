@@ -429,7 +429,7 @@ impl Component for LabelLeaf {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         use crate::contract::Pointer as _;
-        self.double_click = self.resettable && cx.press().double_pressed();
+        self.double_click = cx.double_pressed() && self.resettable;
         self.dot_click = self.slot > 0.0 && self.differs && cx.part(DOT).press.phase.is_click();
         self.activated = cx.activation().is_some();
     }

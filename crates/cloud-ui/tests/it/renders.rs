@@ -203,7 +203,7 @@ fn ordinary() -> Vec<Capability> {
 #[test]
 fn renders_of_every_state_in_both_themes() {
     let Ok(directory) = std::env::var("CRAFT_UI_RENDERS") else {
-        println!("set CRAFT_UI_RENDERS to a directory to write renders");
+        eprintln!("SKIPPED: set CRAFT_UI_RENDERS to a directory to write renders");
         return;
     };
     let into = PathBuf::from(directory);

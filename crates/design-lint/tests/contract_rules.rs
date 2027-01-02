@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 25] = [
+const REJECT: [(&str, &[&str]); 26] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -57,6 +57,7 @@ const REJECT: [(&str, &[&str]); 25] = [
     ("contract-json-integers.rs", &["contract/json-integers"]),
     ("layout-radio-row.rs", &["layout/radio-row"]),
     ("contract-dialog-id.rs", &["contract/dialog-id"]),
+    ("contract-monitor-zoom.rs", &["contract/monitor-zoom"]),
 ];
 
 #[test]
@@ -109,6 +110,7 @@ fn accept_fixtures_pass() {
         "json-integers-no-dialog.rs",
         "radio-row.rs",
         "dialog-id.rs",
+        "monitor-zoom.rs",
     ] {
         let findings = analyze_contract(&fixture("accept", file), Path::new(FAMILY), &scope(), false);
         assert!(findings.is_empty(), "{file}: {findings:?}");
@@ -182,6 +184,21 @@ fn the_ways_to_a_dialog_are_followed_up_to_a_limit() {
         !analyze_contract(&src, Path::new(FAMILY), &scope(), false).iter().any(|f| f.rule == "contract/dialog-id")
     };
     assert_eq!([2, 9].map(accepted), [true, true], "a condition with too many cases is compared as a whole");
+}
+
+/// The lines of the reject fixture that say `// reported` are the ones reported, in the layers a workspace maps.
+#[test]
+fn every_monitor_lookup_without_the_interface_zoom_is_flagged() {
+    let src = fixture("reject", "contract-monitor-zoom.rs");
+    let marked: Vec<_> = (1_usize..).zip(src.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| at).collect();
+    let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
+    assert_eq!(marked.len(), 15);
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), marked, "{found:?}");
+    assert!(rules_at(&src, "crates/unmapped/src/lib.rs", &scope()).is_empty(), "a module without a layer is not checked");
+
+    let tests = analyze_contract(&fixture("accept", "monitor-zoom.rs"), Path::new(FAMILY), &scope(), true);
+    let lookups = tests.iter().filter(|f| f.rule == "contract/monitor-zoom").count();
+    assert_eq!(lookups, 1, "test code is checked where the config includes it: {tests:?}");
 }
 
 #[test]

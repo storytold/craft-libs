@@ -110,24 +110,26 @@ opacity instead of the composited page. Changes that are not in #7292:
   `filter::jpx::tests::components_that_match_the_color_space_are_not_opacity`.
 - The opacity of a file with a palette is kept when the `/ColorSpace` takes the palette indices,
   from a component of its own or from a palette column. For indices of more than 8 bits the
-  decoder runs a second time, with a palette of the opacity alone, because it writes the indices
-  themselves in 8 bits. When that fails, as for an index past the 65535 rows a palette can have,
-  the image is refused. Tests:
+  decoder runs a second time for the indices at their own depth, because the filter takes its
+  samples in 8 bits. An index past the rows of the palette takes the last row. When the second run
+  fails, as without memory for it, the image is refused. Tests:
   `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
   `filter::jpx::tests::a_palette_column_gives_the_opacity_of_indices`,
   `filter::jpx::tests::the_opacity_of_palette_indices_deeper_than_8_bits_is_read_at_their_depth` and
   `filter::jpx::tests::indices_that_pass_the_output_limit_with_their_opacity_are_refused`.
 - The indices of an image in an Indexed color space are read at their own depth when it is more than
-  8 bits, with a second decode through a palette of their high and low bytes. They were scaled from
-  the decoder's 8-bit samples, so neighboring indices became one. When the second decode fails, as for
-  an index of 65535, they stay rounded and the log has a warning. `/BitsPerComponent` does not scale
+  8 bits, with a second decode. They were scaled from the decoder's 8-bit samples, so neighboring
+  indices became one. When the second decode fails, as without memory for it, they stay rounded and
+  the log has a warning. `/BitsPerComponent` does not scale
   indices of any depth, as JPXDecode ignores it (ISO 32000-2 §7.4.9), and an Indexed image is not
   decoded at a reduced resolution, which averages indices. Indices of more than 16 bits are given in
   16, the most that the interpreter reads. Tests:
   `filter::jpx::tests::indices_deeper_than_8_bits_keep_their_values`,
   `filter::jpx::tests::indices_deeper_than_16_bits_are_given_in_16`,
   `filter::jpx::tests::a_dictionary_depth_does_not_scale_indices`,
-  `filter::jpx::tests::deep_indices_that_cannot_be_read_stay_rounded` and
+  `filter::jpx::tests::the_largest_index_of_16_bits_keeps_its_value`,
+  `filter::jpx::tests::deep_indices_that_cannot_be_read_stay_rounded`,
+  `filter::jpx::tests::deep_indices_without_memory_stay_rounded` and
   `jpx_opacity_tests::palette_indices_deeper_than_8_bits_choose_their_own_color`.
 - A color-key `/Mask` is matched against the samples before `/Decode` for the drawn image as for its
   inks. An inverted `/Decode` array of an 8-bit image was applied first, for every image format.
@@ -374,21 +376,26 @@ ported.
   `filter::jpx::tests::repacked_samples_are_counted_with_one_alpha_byte_per_pixel`,
   `filter::jpx::tests::alpha_keeps_eight_bit_samples_at_every_depth` and
   `filter::jpx::tests::a_stream_without_a_color_space_follows_the_image_limit` in hayro-syntax.
-- A JPEG 2000 image is refused before decoding when the decoder's buffer for a tile, which holds
-  all components at full resolution with 4 bytes for each sample, would take more than
-  `isize::MAX` bytes, because the decoder allocates it infallibly. Images reach that size only with
-  32-bit pointers. The check includes the capacity a `Vec` takes when it grows for a larger tile.
+- A JPEG 2000 image is refused before decoding when the system has no memory for the decoder's
+  buffers, because the decoder allocates them infallibly: the plane of each component, those for one
+  component of a tile, its palette, and the records for its tiles, precincts, code blocks and layers. The size for
+  a tile includes the capacity a `Vec` takes when it grows for a larger tile.
   An image with a tile that ends past the 32-bit reference grid is refused on every platform. The
   image area's offset and the tile sizes are read from the last codestream of a JP2 file, the one
   the decoder reads. Tests:
-  `filter::jpx::tests::a_tile_larger_than_one_allocation_is_refused`,
+  `filter::jpx::tests::an_image_without_memory_for_the_decoders_buffers_is_refused`,
+  `filter::jpx::tests::a_large_image_is_refused_with_narrow_pointers`,
   `filter::jpx::tests::the_largest_tile_is_measured_inside_the_image_area`,
   `filter::jpx::tests::a_buffer_that_grows_for_a_later_tile_is_counted_at_its_new_capacity`,
+  `filter::jpx::tests::the_buffers_of_a_narrow_or_reduced_tile_are_rounded_up`,
+  `filter::jpx::tests::both_buffers_of_a_tile_count_their_growth`,
+  `filter::jpx::tests::a_buffer_counts_its_growth_between_components`,
   `filter::jpx::tests::a_tile_size_that_cannot_be_read_is_not_measured`,
   `filter::jpx::tests::a_tile_that_ends_past_the_reference_grid_is_refused` and
   `filter::jpx::tests::the_last_codestream_of_a_jp2_file_is_the_one_checked` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when the decoder would need far more memory than its
-  samples to keep track of its tiles, precincts, code blocks and layers. The estimate
+  samples to keep track of its tiles, precincts, code blocks, layers, progression order changes and
+  packed packet headers. The estimate
   (`Bookkeeping`) is read from the marker segments of the main header and of every tile-part header.
   The most it may be is 16 bytes for each sample of all components, or 64 MiB when that is more.
   With 32-bit pointers the budget is also at most half of `isize::MAX` bytes.
@@ -399,12 +406,15 @@ ported.
   `filter::jpx::tests::coding_parameters_are_read_wherever_the_decoder_reads_them`,
   `filter::jpx::tests::tile_part_coding_counts_at_the_size_of_its_tile`,
   `filter::jpx::tests::long_quantization_segments_count_for_every_tile`,
+  `filter::jpx::tests::records_past_the_budget_are_refused_without_reserving_them`,
+  `filter::jpx::tests::progression_order_changes_count_for_every_packet`,
+  `filter::jpx::tests::packed_packet_headers_count_for_their_copies`,
   `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
   `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
   `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
 - A JPEG 2000 image drawn at a smaller size skips no more resolutions than every tile has. The
-  decoder chooses how many to skip from the main header alone, and panicked when a tile-part header
-  gives fewer decomposition levels. Test:
+  decoder chooses how many to skip from the main header alone, and returns an error when a tile-part
+  header gives fewer decomposition levels. Test:
   `filter::jpx::tests::a_size_hint_skips_no_more_resolutions_than_every_tile_has` in hayro-syntax.
 - A JPEG 2000 image is refused before decoding when a precinct of the largest size in its headers
   would end past the 32-bit reference grid. Only an image area that ends within one precinct of
@@ -415,10 +425,15 @@ ported.
 - A panic in the JPEG 2000 decoder counts as an error of the decoder, so the image is refused and the
   rest of the page is drawn. Only the second decode of deep palette indices keeps the image, with its
   indices rounded to 8 bits. This needs the `std` feature and a target where panics unwind. Test:
-  `filter::jpx::tests::an_image_that_makes_the_decoder_panic_is_refused` in hayro-syntax.
+  `filter::jpx::tests::a_panic_in_the_decoder_is_caught` in hayro-syntax.
+- A JPEG 2000 image whose components have different numbers of decomposition levels is drawn, which
+  takes `hayro-jpeg2000` 0.6.0. An image whose data ends before its codestream or one of its tile
+  parts does is refused, because the decoder would take what there is of it. Tests:
+  `filter::jpx::tests::components_with_different_numbers_of_levels_are_decoded` and
+  `filter::jpx::tests::data_that_ends_early_is_refused` in hayro-syntax.
 - A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
   With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
-  components, with at most four components. Otherwise the palette output uses the channel count
+  components. Otherwise the palette output uses the channel count
   when the header color space is unknown or does not fit. A channel definition box can mark the
   last written channel as opacity. The decoder needs at least three channels for sYCC or CIELab
   conversion. Unsupported channel layouts and palette columns of 31 bits or more used by written

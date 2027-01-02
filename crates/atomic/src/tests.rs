@@ -558,7 +558,7 @@ fn a_save_into_a_folder_without_read_permission_succeeds() {
     std::fs::write(&p, ORIGINAL).unwrap();
     std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
     if std::fs::read_dir(&d.0).is_ok() {
-        // Running as root: the folder stays readable, so there is nothing to check.
+        eprintln!("SKIPPED: root can read a folder whatever its mode is");
         return;
     }
     let replaced = atomic_write_custom(&RealFs, NO_RETRY, &p, b"new");
@@ -578,7 +578,7 @@ fn a_folder_without_any_access_is_a_failed_flush() {
     let d = TempDir::new("dir-flush-no-access");
     std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read_dir(&d.0).is_ok() {
-        // Running as root: the folder stays readable, so there is nothing to check.
+        eprintln!("SKIPPED: root can read a folder whatever its mode is");
         return;
     }
     let no_access = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
@@ -3567,6 +3567,7 @@ fn a_checked_write_checks_the_stored_name_of_the_file() {
     let stored = root.join("inside/Report.txt");
     std::fs::write(&stored, b"old").unwrap();
     if !root.join("inside/report.txt").exists() {
+        eprintln!("SKIPPED: this volume keeps letter case apart");
         return;
     }
     let exact = |p: &Path| if p == stored { Ok(()) } else { Err(io::Error::other(format!("{} is not granted", p.display()))) };
@@ -3587,6 +3588,7 @@ fn a_checked_write_replaces_the_requested_hard_link() {
     let requested = root.join("inside/report.txt");
     std::fs::write(&stored, b"old").unwrap();
     if requested.exists() {
+        eprintln!("SKIPPED: this volume ignores letter case");
         return;
     }
     std::fs::hard_link(&stored, &requested).unwrap();
@@ -3608,6 +3610,7 @@ fn a_checked_write_follows_a_rename_in_letter_case_while_it_fills() {
     let renamed = root.join("inside/REPORT.txt");
     std::fs::write(&first, b"old").unwrap();
     if !renamed.exists() {
+        eprintln!("SKIPPED: this volume keeps letter case apart");
         return;
     }
     let seen = std::cell::RefCell::new(Vec::new());
@@ -3752,6 +3755,7 @@ fn a_checked_folder_that_cannot_be_searched_keeps_the_error_kind() {
         let searchable = std::fs::canonicalize(&dir).is_ok();
         std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o755)).unwrap();
         if searchable {
+            eprintln!("SKIPPED: root can search a folder whatever its mode is");
             continue;
         }
         let error = result.err();

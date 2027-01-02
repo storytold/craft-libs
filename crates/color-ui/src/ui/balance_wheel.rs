@@ -187,7 +187,7 @@ impl Component for BalanceWheel<'_> {
         }
         // Press phases are events of this pass; a second pass receives no repeated input.
         // The contract's update step emits the reset on the second press of a double click.
-        if !press.double_pressed() {
+        if !cx.part_double_pressed(WELL) {
             cx.follow_press(WELL, |pos| Some(bounded([f64::from((pos.x - g.center.x) / g.inner), f64::from((g.center.y - pos.y) / g.inner)])));
         }
         let running = cx.gesture().is_some();

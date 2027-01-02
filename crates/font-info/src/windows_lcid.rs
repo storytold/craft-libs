@@ -310,7 +310,8 @@ pub(super) const UNLISTED_REGION: &[(u16, &str)] = &[(0x0460, "ks-Arab-IN")];
 ///
 /// They follow CLDR's likely subtags (`quz` as `qu`). Arabic and Central Atlas Tamazight have the default region of
 /// Windows instead. English is absent, because the default names of a font are in US English. A language with one region
-/// above takes that region, also where CLDR has another one, as Windows takes `ku-Arab-IQ` for `ku`.
+/// above takes that region, also where CLDR has another one: `gsw` takes `gsw-FR`. `ku` is the exception, because CLDR
+/// has it in Latin script, and `ku-Arab-IQ` is in Arabic script.
 /// <https://www.unicode.org/cldr/charts/latest/supplemental/likely_subtags.html>
 /// <https://learn.microsoft.com/en-us/dotnet/api/system.globalization.cultureinfo.createspecificculture>
 pub(super) const MAIN_REGION: &[&str] = &[

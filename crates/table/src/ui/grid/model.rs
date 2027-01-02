@@ -178,7 +178,8 @@ pub enum GridEdit {
         range: EditEvent<CellRange<u32>>,
     },
     /// The selection dragged by its border: the cell its top-left corner moves to, as one gesture like
-    /// [`Fill`](Self::Fill). The app moves the cells; the grid selects the moved range when the gesture commits.
+    /// [`Fill`](Self::Fill). The whole range fits in the sheet there: a drag over an edge of the sheet stops at it. The
+    /// app moves the cells; the grid selects the moved range when the gesture commits.
     #[non_exhaustive]
     MoveCells {
         /// The cell the selection's top-left corner moves to.

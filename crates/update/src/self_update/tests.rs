@@ -328,12 +328,16 @@ impl Drop for ModeGuard {
     }
 }
 
-/// Root passes the permission checks these tests rely on.
+/// Whether this is root, who passes the permission checks that these tests rely on. Then it prints a line about it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn running_as_root() -> bool {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ModeGuard::set(dir.path(), 0o555);
-    std::fs::write(dir.path().join("probe"), b"").is_ok()
+    let is_root = std::fs::write(dir.path().join("probe"), b"").is_ok();
+    if is_root {
+        eprintln!("SKIPPED: file modes do not limit root");
+    }
+    is_root
 }
 
 #[cfg(unix)]
@@ -1395,7 +1399,8 @@ fn an_unreadable_folder_in_the_release_stops_the_update_before_anything_changes(
     let readable = std::fs::read_dir(&probe).is_ok();
     std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
     if readable {
-        return; // running as root: permissions don't stop reads, so there's nothing to test
+        eprintln!("SKIPPED: root can read a folder whatever its mode is");
+        return;
     }
     let prefix = dir.path().join("local");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();

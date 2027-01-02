@@ -243,7 +243,7 @@ mod tests {
         let dir = craft_media_testkit::private_dir("file-fifo");
         let fifo = dir.join("pipe");
         if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
-            return; // no mkfifo here
+            return craft_media_testkit::skip_test("named pipe", "mkfifo does not run");
         }
         assert!(FileReader::open(&fifo).is_err());
         std::fs::remove_dir_all(&dir).ok();
@@ -270,6 +270,8 @@ mod tests {
         if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
             let f = super::open_nonblocking(&fifo).unwrap();
             assert!(!f.metadata().unwrap().is_file());
+        } else {
+            craft_media_testkit::skip_test("named pipe", "mkfifo does not run");
         }
         std::fs::remove_dir_all(&dir).ok();
     }
