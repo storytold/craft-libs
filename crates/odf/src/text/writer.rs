@@ -216,6 +216,8 @@ pub(super) struct Writer {
     pub(super) indexes: usize,
     /// An index's entries are being written: their links are in LibreOffice's Index Link style.
     in_index: bool,
+    /// An index that goes on in the sections that start inside it: how many blocks are still to come, and its end.
+    index_open: Option<(usize, String)>,
     /// The named dashes, gradients and arrowheads its graphic styles use.
     pub(super) draw_defs: super::strokes::DrawDefs,
     /// The custom paragraph styles paragraphs were written in (document style ids).
@@ -847,7 +849,7 @@ impl Writer {
         let Some(FBlock::Para(p)) = blocks.get(i) else { return None };
         let ix = p.index.as_deref()?;
         // Its paragraphs' groups whole (one tied to a paragraph since edited writes it anew).
-        let run = blocks.get(i..i + ix.1.max(1)).unwrap_or(&[]);
+        let run = blocks.get(i..i + ix.1.max(1))?;
         if !run.iter().all(|b| !matches!(b, FBlock::Para(q) if !self.group_whole(q))) {
             return None;
         }
@@ -949,30 +951,54 @@ impl Writer {
     }
 
     pub(super) fn blocks(&mut self, blocks: &[FBlock], out: &mut String, depth: usize) {
+        self.section_blocks(blocks, blocks.len(), false, out, depth);
+    }
+
+    /// The first `len` blocks of `flow` (a section's, a `text:section` if `columned`), and how many after them were
+    /// written too: a list or an index kept as read is written whole, also when a section starts inside it.
+    pub(super) fn section_blocks(&mut self, flow: &[FBlock], len: usize, columned: bool, out: &mut String, depth: usize) -> usize {
+        let blocks = flow.get(..len).unwrap_or(flow);
         let joined = join_deleted_marks(blocks);
         let (blocks, chains) = match &joined {
             Some((b, c)) => (b.as_slice(), Some(c)),
             None => (blocks, None),
         };
+        // (That start is in its markup, so only while the page setup is as read.)
+        let kept_in = if self.kept_pages { flow } else { blocks };
         let chain = |i: usize| chains.and_then(|c| c.get(&i));
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
             // Only the first top-level block of a section starts its page.
             if depth == 0 {
+                self.end_index(1, out);
                 self.master = self.pending_start.take();
                 // An index or a list kept as read (its paragraphs all as read): as it was.
                 if chains.is_none()
-                    && let Some(n) = self.kept_run(blocks, i, out)
+                    && let Some(n) = self.kept_run(kept_in, i, out)
                 {
                     i += n;
                     continue;
                 }
-                // A table of contents or another index, with its entries.
-                if let Some((n, kind, titled)) = index_at(blocks, i) {
+                // A table of contents or another index, with its entries. One as read goes on after the section, for as
+                // many blocks as it was read with. (Not when it begins in a `text:section`: that ends first, and elements
+                // don't overlap.)
+                let read = match b {
+                    FBlock::Para(p) if chains.is_none() && !columned => p.index.as_deref().map_or(0, |ix| ix.1),
+                    _ => 0,
+                };
+                let whole = flow.get(i..).and_then(|f| f.get(..read)).filter(|w| w.len() > blocks.len() - i);
+                // (One without a title is found by its end, which is after the section: all its blocks go on.)
+                let index = index_at(blocks, i).or_else(|| index_at(whole?, 0).map(|ix| (0, ix.1, ix.2)));
+                if let Some((n, kind, titled)) = index {
                     let joined = chains.is_some_and(|c| (i..i + n).any(|k| c.contains_key(&k)));
                     if !joined {
-                        self.index(blocks.get(i..i + n).unwrap_or(&[]), &kind, titled, out);
+                        // (A section kept around one that goes on would cross the edge too.)
+                        if whole.is_some() {
+                            self.close_sections(out);
+                        }
+                        self.index(blocks.get(i..i + n).unwrap_or(&[]), whole.map_or(n, <[_]>::len), &kind, titled, out);
                         i += n;
+                        i += self.index_entries(blocks.get(i..).unwrap_or(&[]), out);
                         continue;
                     }
                 }
@@ -1059,6 +1085,7 @@ impl Writer {
                 }
             }
         }
+        i.saturating_sub(blocks.len())
     }
 
     /// The ODF element for field `instr` showing `result`, with the date style and sequence

@@ -7,7 +7,7 @@
 use crate::text::tests::{NS_T, content_of, package, styles_of};
 use crate::text::{export, import};
 use craft_wordmodel::para::{InlineObject, OBJ};
-use craft_wordmodel::{Document, Paragraph, para_block};
+use craft_wordmodel::{Document, Paragraph, Pos, para_block};
 
 const NS_X: &str = r#"xmlns:xlink="http://www.w3.org/1999/xlink""#;
 
@@ -38,7 +38,7 @@ fn open(body: &str) -> Document {
         r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Contents_20_Heading" style:display-name="Contents Heading" style:family="paragraph"><style:text-properties fo:font-size="16pt" fo:font-weight="bold"/></style:style><style:style style:name="Contents_20_1" style:display-name="Contents 1" style:family="paragraph"/><style:style style:name="Contents_20_2" style:display-name="Contents 2" style:family="paragraph"><style:paragraph-properties fo:margin-left="0.2in"/></style:style></office:styles></office:document-styles>"#
     );
     let content = format!(
-        r#"<office:document-content {NS_T} {NS_X}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Contents_20_1"/><style:style style:name="P2" style:family="paragraph" style:parent-style-name="Contents_20_2"/></office:automatic-styles><office:body><office:text>{body}<text:p>After.</text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T} {NS_X}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Contents_20_1"/><style:style style:name="P2" style:family="paragraph" style:parent-style-name="Contents_20_2"/><style:style style:name="P3" style:family="paragraph" style:parent-style-name="Contents_20_Heading" style:master-page-name="Standard"/></office:automatic-styles><office:body><office:text>{body}<text:p>After.</text:p></office:text></office:body></office:document-content>"#
     );
     import(&package(&content, Some(&styles))).unwrap()
 }
@@ -92,6 +92,37 @@ fn indexes_round_trip() {
         assert!(c.contains("<text:table-of-content ") && c.contains("<text:index-body>"), "{c}");
         assert_eq!(paras(&import(&bytes).unwrap()), paras(&d), "{c}");
     }
+}
+
+#[test]
+fn an_entry_typed_after_the_last_one_is_in_the_index_when_the_page_setup_changes() {
+    // Its title names a page style, so it is written from the model then. The entries before are all as read.
+    let mut d = open(
+        &("<text:p>Before.</text:p>".to_string()
+            + &TOC.replace(r#"<text:p text:style-name="Contents_20_Heading">"#, r#"<text:p text:style-name="P3">"#)),
+    );
+    let last = d.body.iter().position(|b| b.as_para().is_some_and(|p| p.text.starts_with("Section 1.1"))).unwrap();
+    let new = d.split_paragraph(&Pos::body(last, d.body[last].as_para().unwrap().text.len())).unwrap();
+    d.insert_text(&new, "Section 1.2", &Default::default()).unwrap();
+    d.last_section.margin_left += 9.0;
+    let c = content_of(&export(&d).unwrap());
+    let index = c.split("</text:index-body>").next().unwrap();
+    assert!(index.contains("Section 1.1") && index.contains("Section 1.2"), "{c}");
+}
+
+#[test]
+fn an_index_said_to_have_no_blocks_is_written_once() {
+    // No reader says so, but the type allows it. (Its markup marks a change that isn't there, so it isn't written as read.)
+    use craft_flow::{FBlock, Inline, Para};
+    let field = Inline::Field { instr: TOC_INSTR.into(), result: String::new(), fmt: Default::default(), locked: false };
+    let title = Para {
+        inlines: vec![Inline::Text("Overview".into(), Default::default()), field],
+        index: Some(Box::new((r#"<text:change text:change-id="gone"/>"#.into(), 0))),
+        ..Default::default()
+    };
+    let mut out = String::new();
+    crate::text::writer::Writer::default().blocks(&[FBlock::Para(title)], &mut out, 0);
+    assert_eq!(out.matches("Overview").count(), 1, "{out}");
 }
 
 #[test]
