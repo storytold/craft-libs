@@ -379,3 +379,78 @@ fn directory_chain_terminated_by_freesect_is_readable() {
     assert_eq!(cf.read_path("s").unwrap(), vec![0u8; 100]);
     assert!(directory_names(&b, &Limits::default()).is_some());
 }
+
+fn get_u32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// Move the last directory sector of a small file `f` (one FAT sector) to the end of the file, as
+/// writers that grow the directory last lay it out. Returns where it now starts.
+fn move_last_directory_sector_to_end(f: &mut Vec<u8>, ss: usize) -> usize {
+    let fat_at = |f: &[u8], sector: u32| (get_u32(f, 76) as usize + 1) * ss + sector as usize * 4;
+    let (mut pointer, mut last) = (48, get_u32(f, 48));
+    while get_u32(f, fat_at(f, last)) <= MAXREGSECT {
+        pointer = fat_at(f, last);
+        last = get_u32(f, pointer);
+    }
+    let new = (f.len() / ss - 1) as u32;
+    assert!((new as usize) < ss / 4, "the new sector has an entry in the one FAT sector");
+    assert_eq!(get_u32(f, fat_at(f, new)), FREESECT);
+    let start = f.len();
+    f.extend_from_within((last as usize + 1) * ss..(last as usize + 2) * ss);
+    let end = get_u32(f, fat_at(f, last));
+    for (at, value) in [(fat_at(f, new), end), (fat_at(f, last), FREESECT), (pointer, new)] {
+        put_u32(f, at, value);
+    }
+    start
+}
+
+/// A file that ends inside its last directory sector opens, without the entries after the end.
+/// `directory_complete` tells a cut (inside an entry, or before an entry that is still linked)
+/// from a last sector its writer did not pad.
+#[test]
+fn directory_complete_tells_a_cut_directory_from_an_unpadded_one() {
+    // The directory's last sector holds 3 of 4, 3 of 32 and 2 of 4 entries.
+    for (version, streams) in [(Version::V3, 2), (Version::V4, 2), (Version::V3, 5)] {
+        let ss = v_sector(version);
+        let mut w = Writer::new(version);
+        for i in 0..streams {
+            w.stream(Writer::ROOT, &format!("s{i}"), vec![i as u8; 10]).unwrap();
+        }
+        let written = w.finish();
+        assert!(CompoundFile::open(&written).unwrap().directory_complete());
+        let mut f = written.clone();
+        let start = move_last_directory_sector_to_end(&mut f, ss);
+        let used = streams + 1;
+        let in_last = used - (used - 1) / (ss / 128) * (ss / 128);
+        let found = |cf: &CompoundFile| (0..streams).filter(|i| cf.has_stream(&format!("s{i}"))).count();
+
+        let whole = CompoundFile::open(&f).unwrap();
+        assert!(whole.directory_complete());
+        assert_eq!(found(&whole), streams);
+        // The writer did not pad the sector after its last entry.
+        let unpadded = CompoundFile::open(&f[..start + in_last * 128]).unwrap();
+        assert!(unpadded.directory_complete(), "{version:?} {streams}");
+        assert_eq!(found(&unpadded), streams);
+        // Cut inside the last entry in use, and inside an unused one after it.
+        for cut in [start + (in_last - 1) * 128 + 64, start + in_last * 128 + 1] {
+            let cf = CompoundFile::open(&f[..cut]).unwrap();
+            assert!(!cf.directory_complete(), "{version:?} {streams} cut at {cut}");
+        }
+        // Cut between two entries: the one after the cut is still linked.
+        let between = CompoundFile::open(&f[..start + (in_last - 1) * 128]).unwrap();
+        assert!(!between.directory_complete(), "{version:?} {streams}");
+        assert!(found(&between) < streams);
+        // Nothing of the sector is left: not a compound file that opens.
+        assert!(CompoundFile::open(&f[..start]).is_err());
+
+        // A link to an entry past the directory's sectors is damage, not a cut.
+        let mut stray = written;
+        let dir = (get_u32(&stray, 48) as usize + 1) * ss;
+        let leftmost = (1..used).map(|i| dir + i * 128 + 68).find(|&at| get_u32(&stray, at) == NOSTREAM).unwrap();
+        put_u32(&mut stray, leftmost, 1000);
+        let cf = CompoundFile::open(&stray).unwrap();
+        assert!(cf.directory_complete());
+        assert_eq!(found(&cf), streams);
+    }
+}
