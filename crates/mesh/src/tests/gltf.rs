@@ -492,6 +492,133 @@ fn what_is_not_read_is_refused_or_named() {
     assert!(parse(b"").is_err());
 }
 
+/// [`QUAD`] with normals and UVs, drawn as a list and as a strip, on a node that turns, with everything
+/// but the key times and an image in compressed buffer views. The streams were made with
+/// meshoptimizer 1.2 (MIT) from these values.
+fn packed_quad(required: bool) -> Vec<u8> {
+    let mut b = B::default();
+    let times = b.f32s(&[0.0, 1.0, 2.0, 3.0], "SCALAR", 1);
+    let image = b.view(b"\x89PNG");
+    let mut unpacked = 0;
+    let mut acc = |stream: &str, mode: &str, filter: &str, stride: usize, count: usize, (component, kind): (u32, &str)| {
+        let view = b.view(&crate::base64_decode(stream).unwrap());
+        let mut packed = b.views[view].clone();
+        packed
+            .as_object_mut()
+            .unwrap()
+            .extend(json!({ "mode": mode, "filter": filter, "byteStride": stride, "count": count }).as_object().unwrap().clone());
+        b.views[view] =
+            json!({ "buffer": 1, "byteOffset": unpacked, "byteLength": count * stride, "extensions": { "EXT_meshopt_compression": packed } });
+        if mode == "ATTRIBUTES" {
+            b.views[view]["byteStride"] = json!(stride);
+        }
+        unpacked += count * stride;
+        b.accessors.push(json!({ "bufferView": view, "componentType": component, "count": count, "type": kind, "normalized": filter != "EXPONENTIAL" && component < 5123 }));
+        b.accessors.len() - 1
+    };
+    let p = acc(
+        "oAAAATMAAAD//wEzAAAAfn0AAAEMAAAA/wEMAAAAfgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "ATTRIBUTES",
+        "NONE",
+        12,
+        4,
+        (5126, "VEC3"),
+    );
+    let n = acc("oAEMAAAA/gE/AAAA/W9sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AA==", "ATTRIBUTES", "OCTAHEDRAL", 4, 4, (5120, "VEC3"));
+    let wide =
+        acc("oAEEAAAAAQwAAAAOAS8AAADd2gE/AAAADxgGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/BwAA", "ATTRIBUTES", "OCTAHEDRAL", 8, 4, (5122, "VEC3"));
+    let t = acc(
+        "oAABMwAAAEA/AAEwAAAAygABDAAAAEAAATAAAADKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAjgAAAI4=",
+        "ATTRIBUTES",
+        "EXPONENTIAL",
+        8,
+        4,
+        (5126, "VEC2"),
+    );
+    let turns = acc(
+        "oAEYAAAAATwAAAD+/QAAAQMAAADHAQMAAADYAR8AAAADBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/fw==",
+        "ATTRIBUTES",
+        "QUATERNION",
+        8,
+        4,
+        (5122, "VEC4"),
+    );
+    let list = acc("4fAAAHaHVmd4qYZliWiYAWkAAA==", "TRIANGLES", "NONE", 2, 6, (5123, "SCALAR"));
+    let strip = acc("0QAECAIAAAAA", "INDICES", "NONE", 2, 4, (5123, "SCALAR"));
+    let primitive = |normal: usize, indices: usize, mode: u32| json!({ "attributes": { "POSITION": p, "NORMAL": normal, "TEXCOORD_0": t }, "indices": indices, "mode": mode });
+    let extensions = if required { "extensionsRequired" } else { "extensionsUsed" };
+    b.glb(json!({
+        extensions: ["EXT_meshopt_compression"],
+        "buffers": [{ "byteLength": b.bin.len() }, { "uri": "whole.bin", "byteLength": unpacked, "extensions": { "EXT_meshopt_compression": { "fallback": true } } }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [primitive(n, list, 4), primitive(wide, strip, 5)] }],
+        "images": [{ "bufferView": image }],
+        "animations": [{ "samplers": [{ "input": times, "output": turns }], "channels": [{ "sampler": 0, "target": { "node": 0, "path": "rotation" } }] }]
+    }))
+}
+
+#[test]
+fn compressed_buffer_views_hold_what_was_compressed() {
+    let s = parse(&packed_quad(true)).unwrap();
+    s.validate().unwrap();
+    // The file with the uncompressed data is not asked for.
+    assert!(s.warnings.is_empty() && s.external.is_empty(), "{:?} {:?}", s.warnings, s.external);
+    let m = &s.meshes[0];
+    let quad: Vec<[f64; 3]> = QUAD.as_chunks::<3>().0.iter().map(|p| p.map(f64::from)).collect();
+    // Two normals lists, so the primitives have vertices of their own.
+    assert_eq!(m.positions, [quad.clone(), quad].concat());
+    assert_eq!(m.uv_sets[0][..4], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    // Stored as whole numbers, of 8 bits in the first primitive and of 12 in the second.
+    let normals = [[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.6, 0.0, -0.8], [0.0, 0.0, -1.0]];
+    let off = |first: usize| {
+        (0..4).flat_map(|i| (0..3).map(move |k| (i, k))).map(|(i, k)| (m.normals[first + i][k] - normals[i][k]).abs()).fold(0.0, f64::max)
+    };
+    assert!(off(0) < 0.01 && off(4) < 0.001, "{:?}", m.normals);
+    let corners = |part: usize| m.parts[part].corners.iter().map(|c| c.position % 4).collect::<Vec<_>>();
+    assert_eq!(corners(0), [0, 1, 2, 0, 2, 3]);
+    // The strip 0, 1, 3, 2 as two triangles.
+    assert_eq!(corners(1).len(), 6);
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turns = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, h, h, 1.0, 0.0, 0.0, 0.0, 0.0, 0.6, 0.8, 0.0];
+    let read = &s.animations[0].channels[0].values;
+    assert!(read.len() == 16 && read.iter().zip(turns).all(|(a, b)| (a - b).abs() < 1e-4), "{read:?}");
+    // Views that are not compressed are read beside them.
+    assert_eq!(s.images[0].data.as_deref(), Some(&b"\x89PNG"[..]));
+}
+
+#[test]
+fn compressed_buffer_views_count_and_are_checked() {
+    let glb = packed_quad(true);
+    let (_, bin) = split_glb(&glb).unwrap();
+    // Seven views of 4 or 6 elements: 12, 4, 8, 8 and 8 bytes each, and two of indices.
+    let holds = bin.unwrap().len() + 4 * (12 + 4 + 8 + 8 + 8) + 2 * (6 + 4);
+    assert!(too(with(&glb, &|l| l.max_data_bytes = holds - 1)));
+    assert!(with(&glb, &|l| l.max_data_bytes = holds + 1000).is_ok());
+    // A file that does not require the extension has the data uncompressed, and that is what is read.
+    assert_eq!(parse(&packed_quad(false)).err(), Some(Error::Missing("whole.bin".into())));
+    hammer(&glb, &parse);
+}
+
+/// An accessor steps by the stride of its view, and the extension unpacks elements of a stride of its own: where
+/// the two differ, every element but the first would be read from the wrong place.
+#[test]
+fn a_compressed_buffer_view_of_two_strides_is_refused() {
+    let glb = packed_quad(true);
+    let (json, bin) = split_glb(&glb).unwrap();
+    let mut doc: Value = serde_json::from_slice(json).unwrap();
+    let mut read = |stride: usize| {
+        // Normals of 6 bytes, unpacked from elements of 8.
+        let view = doc["bufferViews"].as_array_mut().unwrap().iter_mut().find(|v| {
+            let packed = &v["extensions"]["EXT_meshopt_compression"];
+            packed["filter"] == "OCTAHEDRAL" && packed["byteStride"] == 8
+        });
+        view.unwrap()["byteStride"] = json!(stride);
+        parse(&glb_container(&serde_json::to_vec(&doc).unwrap(), bin.unwrap()).unwrap())
+    };
+    assert!(read(8).is_ok());
+    assert!(matches!(read(6), Err(Error::Malformed(_))));
+}
+
 /// A skinned, animated triangle with a camera and lights.
 fn rigged() -> Vec<u8> {
     let mut b = B::default();

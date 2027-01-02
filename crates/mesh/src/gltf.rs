@@ -4,8 +4,9 @@
 //! Read: the default scene's node hierarchy (matrix or translation/rotation/scale), triangle
 //! primitives (`TRIANGLES`, `TRIANGLE_STRIP`, `TRIANGLE_FAN`, indexed or not) with POSITION,
 //! NORMAL, TANGENT, every TEXCOORD_n, COLOR_0, JOINTS_0 and WEIGHTS_0 of any component type the
-//! specification or `KHR_mesh_quantization` allows, strided buffer views, sparse accessors,
-//! metallic-roughness materials (factors, the five texture slots with their UV set, wrap
+//! specification or `KHR_mesh_quantization` allows, strided buffer views, buffer views compressed
+//! with `EXT_meshopt_compression` (when the file requires it; otherwise it has them uncompressed
+//! too, and those are read), sparse accessors, metallic-roughness materials (factors, the five texture slots with their UV set, wrap
 //! modes and `KHR_texture_transform`, alpha modes, double-sided, `KHR_materials_emissive_strength`, `KHR_materials_unlit`;
 //! `KHR_materials_pbrSpecularGlossiness` as its diffuse colour and texture with roughness from
 //! the glossiness), textures whose image is only in `EXT_texture_webp`, images (embedded
@@ -20,16 +21,17 @@
 //! [`Node::morph_weights`]. A mesh with more targets than [`Limits::max_morph_targets`] is read
 //! in its base shape, and its targets are named in a warning. The offsets count against
 //! [`Limits::max_data_bytes`] at 8 bytes per value, the zero offsets of vertices a target does
-//! not move included, and so does each [`MorphTarget`] itself. The buffers count against the
-//! same limit, and the offsets, images, skins and animations get what the buffers leave of it.
+//! not move included, and so does each [`MorphTarget`] itself. The buffers and what their
+//! compressed views unpack to count against the same limit, and the offsets, images, skins and
+//! animations get what those leave of it.
 //!
 //! The `extensions` and `extras` of the file, its nodes, meshes and materials are kept as
 //! written ([`Scene::extensions`], [`Node::extensions`], …), for a caller that reads an
 //! extension this module does not. They are kept whole: an extension that is also read into
 //! the model's own fields (lights, the material extensions) stays in them as written.
 //!
-//! Not read: required extensions that change how geometry is stored (Draco, meshopt) are
-//! [`Error::Unsupported`]; points, lines, scenes other than the default and animations of
+//! Not read: other required extensions that change how geometry is stored (Draco,
+//! `KHR_meshopt_compression`) are [`Error::Unsupported`]; points, lines, scenes other than the default and animations of
 //! morph target weights are passed over (skipped primitives and the other scenes are named in
 //! warnings).
 //!
@@ -56,6 +58,8 @@
 //! triangles or an image without bytes or a URI: the later ones then move up. Indices into
 //! accessors, buffer views and buffers are not rewritten. Authored tangents and their morph target
 //! offsets are also written. Animations, cameras and lights are not written.
+
+mod meshopt;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -248,6 +252,8 @@ fn scalar(ct: usize, s: &[u8], norm: bool) -> Option<f64> {
 struct Doc<'a> {
     j: &'a Value,
     buffers: Vec<Vec<u8>>,
+    /// What the compressed buffer views hold, by the number of the view.
+    unpacked: Vec<Option<Vec<u8>>>,
     vertices_left: Cell<usize>,
     triangles_left: Cell<usize>,
     parts_left: Cell<usize>,
@@ -273,6 +279,9 @@ impl Doc<'_> {
 
     /// The bytes of a buffer view.
     fn view(&self, bv: usize) -> Result<&[u8]> {
+        if let Some(Some(unpacked)) = self.unpacked.get(bv) {
+            return Ok(unpacked);
+        }
         let view = arr(self.j, "bufferViews").get(bv).ok_or_else(|| malformed(KIND, format!("no bufferView {bv}")))?;
         let buf =
             self.buffers.get(idx(view, "buffer").unwrap_or(0)).ok_or_else(|| malformed(KIND, "a bufferView names a buffer that does not exist"))?;
@@ -650,10 +659,13 @@ fn buffers(j: &Value, bin: Option<&[u8]>, limits: &Limits, scene: &mut Scene, re
     if list.len() > limits.max_extras {
         return Err(too_large(KIND, format!("more than {} buffers", limits.max_extras)));
     }
+    let packed = requires_meshopt(j);
     let mut out = Vec::new();
     let mut total = 0usize;
     for (i, b) in list.iter().enumerate() {
         let data = match b.get("uri").and_then(Value::as_str) {
+            // Only readers without the extension need the file of a fallback buffer.
+            _ if packed && meshopt::is_fallback(b) => vec![],
             Some(uri) => match data_uri(uri) {
                 Some(data) => data?.1,
                 None => {
@@ -673,6 +685,31 @@ fn buffers(j: &Value, bin: Option<&[u8]>, limits: &Limits, scene: &mut Scene, re
         out.push(data);
     }
     Ok(out)
+}
+
+fn requires_meshopt(j: &Value) -> bool {
+    arr(j, "extensionsRequired").iter().any(|e| e == meshopt::EXTENSION)
+}
+
+/// Unpack the buffer views of a file that requires `EXT_meshopt_compression`. They take what they
+/// declare from `room`, the bytes the file may still take.
+fn unpacked_views(j: &Value, buffers: &[Vec<u8>], room: &mut usize) -> Result<Vec<Option<Vec<u8>>>> {
+    if !requires_meshopt(j) {
+        return Ok(vec![]);
+    }
+    let unpack = |view: &Value| {
+        let Some(extension) = meshopt::extension(view) else { return Ok(None) };
+        let packed = meshopt::Packed::new(extension)?;
+        if idx(view, "byteStride").is_some_and(|stride| stride != packed.stride) {
+            return Err(malformed(KIND, "a compressed bufferView whose byteStride is not that of its extension"));
+        }
+        let end = packed.offset.checked_add(packed.len);
+        let data = buffers.get(packed.buffer).and_then(|b| b.get(packed.offset..end?));
+        let data = data.ok_or_else(|| malformed(KIND, "a compressed bufferView runs past its buffer"))?;
+        *room = room.checked_sub(packed.unpacked).ok_or_else(|| too_large(KIND, "compressed bufferViews hold more bytes than the limit allows"))?;
+        packed.unpack(data).map(Some)
+    };
+    arr(j, "bufferViews").iter().map(unpack).collect()
 }
 
 fn images(d: &Doc, limits: &Limits, scene: &mut Scene) -> Result<()> {
@@ -977,8 +1014,9 @@ fn uv_transform(t: &Value) -> UvTransform {
 /// the reader handles: the geometry reads without the others being understood.
 fn check_extensions(j: &Value, scene: &mut Scene) -> Result<()> {
     const LOOKS: [&str; 3] = ["KHR_texture_basisu", "MSFT_texture_dds", "KHR_lights_punctual"];
-    const READ: [&str; 8] = [
+    const READ: [&str; 9] = [
         TEXTURE_TRANSFORM,
+        meshopt::EXTENSION,
         "KHR_mesh_quantization",
         "KHR_materials_unlit",
         "KHR_materials_emissive_strength",
@@ -1017,10 +1055,12 @@ pub fn read(bytes: &[u8], limits: &Limits, resolve: Resolver) -> Result<Scene> {
     check_extensions(&j, &mut scene)?;
     let buffers = buffers(&j, bin, limits, &mut scene, resolve)?;
     // What is read out of the buffers shares one limit with the buffers themselves.
-    let data_left = limits.max_data_bytes.saturating_sub(buffers.iter().map(Vec::len).sum());
+    let mut data_left = limits.max_data_bytes.saturating_sub(buffers.iter().map(Vec::len).sum());
+    let unpacked = unpacked_views(&j, &buffers, &mut data_left)?;
     let d = Doc {
         j: &j,
         buffers,
+        unpacked,
         vertices_left: Cell::new(limits.max_vertices),
         triangles_left: Cell::new(limits.max_triangles),
         parts_left: Cell::new(limits.max_parts),
