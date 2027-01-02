@@ -5602,6 +5602,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
   see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
 
+### craft-xlsx: `.xlsb` cells saved in short records are read
+
+- A cell record can leave out its column when it follows the cell before it. The reader passed over those records, so the
+  cells were missing without a warning.
+
 ### craft-print: list every paper size of a Windows printer
 
 - `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.

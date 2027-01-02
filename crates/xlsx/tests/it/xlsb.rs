@@ -203,6 +203,87 @@ fn cells_carry_their_format_index_and_blank_cells_their_format() {
     assert_eq!((cells[0].style, cells[0].phonetic, &cells[0].value), (7, true, &craft_xlsx::CellValue::Empty));
 }
 
+/// The first sheet's cells as the reader hands them over.
+fn cells_of(bytes: &[u8]) -> Vec<craft_xlsx::Cell> {
+    let mut p = Package::open(bytes, &Limits::default()).unwrap();
+    let wb = p.workbook().unwrap();
+    let mut cells = vec![];
+    p.sheet(&wb.sheets[0], |r| {
+        cells.extend(r.cells);
+        Ok(())
+    })
+    .unwrap();
+    cells
+}
+
+/// A cell record without its column.
+fn short_cell(id: u16, format: u32, value: &[u8]) -> Vec<u8> {
+    record(id, &[&format.to_le_bytes(), value].concat())
+}
+
+#[test]
+fn a_short_cell_record_follows_the_previous_cell() {
+    let data = [
+        row(0),
+        cell(5, 1, &1.0f64.to_le_bytes()),
+        short_cell(12, 7, &[]),
+        short_cell(13, 0, &(5u32 << 2 | 2).to_le_bytes()),
+        short_cell(14, 0, &[0x2a, 0, 0, 0]),
+        short_cell(15, 0, &[1]),
+        record(49, &1i32.to_le_bytes()), // Cell metadata, of the next cell.
+        short_cell(16, 0, &2.5f64.to_le_bytes()),
+        short_cell(17, 8 | 0x0100_0000, &wide("inline")),
+        // An error may also be as short as in the long record.
+        short_cell(14, 0, &[0x07]),
+        // After a gap.
+        cell(5, 20, &3.0f64.to_le_bytes()),
+        short_cell(18, 0, &0u32.to_le_bytes()),
+        cell(5, 22, &4.0f64.to_le_bytes()),
+        // A row that starts with one.
+        row(1),
+        short_cell(15, 0, &[0]),
+    ]
+    .concat();
+    let bytes = file(&worksheet(&data, &[]));
+    let wb = read(&bytes).unwrap();
+    let sheet = &wb.sheets[0];
+    for (a1, value) in [
+        ("B1", Value::Number(1.0)),
+        ("C1", Value::Empty),
+        ("D1", Value::Number(5.0)),
+        ("E1", Value::Error(CellError::NA)),
+        ("F1", Value::Bool(true)),
+        ("G1", Value::Number(2.5)),
+        ("H1", text("inline")),
+        ("I1", Value::Error(CellError::Div0)),
+        ("U1", Value::Number(3.0)),
+        ("V1", text("shared 🦀 café")),
+        ("W1", Value::Number(4.0)),
+        ("A2", Value::Bool(false)),
+    ] {
+        assert_eq!(sheet.value(at(a1)), value, "{a1}");
+    }
+    let cells = cells_of(&bytes);
+    assert_eq!(cells.len(), 12);
+    assert_eq!((cells[1].at, cells[1].style, cells[1].phonetic), (at("C1"), 7, false));
+    assert_eq!((cells[6].at, cells[6].style, cells[6].phonetic), (at("H1"), 8, true));
+
+    assert_eq!(cells.iter().filter_map(|c| Some((c.at, c.cell_metadata?))).collect::<Vec<_>>(), [(at("G1"), 1)]);
+
+    let in_the_last_column = [row(0), cell(5, 16382, &1.0f64.to_le_bytes()), short_cell(15, 0, &[1])].concat();
+    let wb = read(&file(&worksheet(&in_the_last_column, &[]))).unwrap();
+    assert_eq!(wb.sheets[0].value(at("XFD1")), Value::Bool(true));
+
+    let past_the_last_column = [row(0), cell(5, 16383, &1.0f64.to_le_bytes()), short_cell(15, 0, &[1])].concat();
+    let with_a_column = [row(0), cell(5, 0, &1.0f64.to_le_bytes()), cell(15, 1, &[1])].concat();
+    let long_padding = [row(0), short_cell(14, 0, &[7, 0, 0, 0, 0])].concat();
+    let padded_boolean = [row(0), short_cell(15, 0, &[1, 0, 0, 0])].concat();
+    let before_a_row = short_cell(15, 0, &[1]);
+    for bad in [past_the_last_column, with_a_column, long_padding, padded_boolean, before_a_row] {
+        assert!(read(&file(&worksheet(&bad, &[]))).is_err(), "{bad:?}");
+    }
+}
+
 #[test]
 fn extension_blocks_are_skipped_with_strict_boundaries_and_record_framing() {
     let mut data = row(0);
