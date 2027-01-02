@@ -6,7 +6,7 @@ use super::common;
 use std::sync::Arc;
 
 use common::{add_slide, export, import, part, rewrite};
-use craft_pptx::{Comment, CommentExport, Plain, Presentation, export_as_with_comments};
+use craft_pptx::{Comment, CommentExport, MediaClip, MediaId, Plain, Presentation, Shape, ShapeId, ShapeKind, Xfrm, export_as_with_comments};
 
 fn deck() -> Presentation {
     let mut p = common::deck();
@@ -233,6 +233,488 @@ fn modern_only_package_imports() {
     assert_eq!(b[0].replies.len(), 2);
     assert!(b[0].resolved);
     assert_eq!((b[0].x, b[0].y), (90.0, 45.0), "modern positions are EMU");
+}
+
+/// A comment attached to a shape comes back attached to that shape, and an unattached one stays
+/// unattached: the shape anchor is written with the shape's own id, not as an unknown anchor.
+#[test]
+fn comment_on_a_shape_round_trips_to_that_shape() {
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[0]).shapes = vec![
+        Shape { id: ShapeId(4), name: "Title".into(), ..Default::default() },
+        Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() },
+    ];
+    Arc::make_mut(&mut p.slides[0]).comments = vec![
+        Comment { author: "Ada".into(), text: "On the box".into(), shape: Some(ShapeId(9)), ..Default::default() },
+        Comment { author: "Bob".into(), text: "Loose".into(), shape: None, ..Default::default() },
+    ];
+    let bytes = export(&p);
+    let q = import(&bytes);
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 2, "{b:?}");
+    assert_eq!(b[0].shape, Some(ShapeId(9)));
+    assert_eq!(b[1].shape, None);
+    // Only the unattached comment still carries the unknown anchor.
+    let xml = part(&bytes, "ppt/comments/modernComment1.xml");
+    assert_eq!(xml.matches("p188:unknownAnchor").count(), 1);
+    // The normative flat chain: the document and slide monikers (sldId is the slide's written id,
+    // 256 for the first slide), then the drawing element.
+    assert!(xml.contains(r#"<ac:deMkLst><pc:docMk/><pc:sldMk sldId="256"/><ac:spMk id="#), "{xml}");
+}
+
+const AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
+const PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
+const MODERN: &str = "ppt/comments/modernComment1.xml";
+
+/// A slide with a title (model id 4) and a box (model id 9), and a comment on the box.
+fn titled_and_boxed() -> Presentation {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.shapes = vec![
+        Shape { id: ShapeId(4), name: "Title".into(), ..Default::default() },
+        Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() },
+    ];
+    s.comments = vec![Comment { author: "Ada".into(), text: "On the box".into(), shape: Some(ShapeId(9)), ..Default::default() }];
+    p
+}
+
+/// The file id (`cNvPr id`) the first slide gives the shape called `name`.
+fn file_id(bytes: &[u8], name: &str) -> u32 {
+    let slide = craft_xml::Options::default().strict().parse(&common::bytes_of(bytes, "ppt/slides/slide1.xml")).unwrap();
+    slide
+        .descendants()
+        .find(|e| e.local() == "cNvPr" && e.attr("name") == Some(name))
+        .and_then(|e| e.attr("id"))
+        .and_then(|id| id.parse().ok())
+        .expect("a shape id")
+}
+
+/// The package with its one modern comment replaced by a hand-written comment whose `ac:deMkLst`
+/// holds `anchor`. The XML is written here, not by this crate's writer.
+fn with_hand_anchor(bytes: &[u8], anchor: &str) -> Vec<u8> {
+    let xml = format!(
+        r#"<p188:cmLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:ac="{AC}" xmlns:pc="{PC}"><p188:cm id="{{6F1C2E3A-0000-4000-8000-000000000001}}" authorId="{{6F1C2E3A-0000-4000-8000-0000000000AA}}" created="2025-03-04T05:06:07.000"><ac:deMkLst>{anchor}</ac:deMkLst><p188:pos x="0" y="0"/><p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Hand written</a:t></a:r></a:p></p188:txBody></p188:cm></p188:cmLst>"#
+    );
+    rewrite(bytes, |name, data| Some(if name == MODERN { xml.as_bytes().to_vec() } else { data.to_vec() }), &[])
+}
+
+/// The target is the drawing-element moniker that ends the chain. The `pc:` monikers carry an
+/// `id` that collides with another shape's file id, and the reader must not take it.
+#[test]
+fn the_drawing_moniker_that_ends_the_chain_is_the_target() {
+    let bytes = export(&titled_and_boxed());
+    let (title, boxed) = (file_id(&bytes, "Title"), file_id(&bytes, "Box"));
+    assert_ne!(title, boxed);
+    let anchor = format!(r#"<pc:docMk/><pc:sldMk sldId="256" id="{title}"/><ac:spMk id="{boxed}"/>"#);
+    let q = import(&with_hand_anchor(&bytes, &anchor));
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].shape, Some(ShapeId(9)));
+}
+
+/// Only an `ac:` drawing-element moniker names a shape: a moniker in another namespace, one
+/// that redeclares `ac:` to something else, or a `pc:` moniker, does not.
+#[test]
+fn only_an_ac_drawing_moniker_names_a_shape() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = r#"<pc:docMk/><pc:sldMk sldId="256"/>"#;
+    let targets = [
+        format!(r#"<x:spMk xmlns:x="urn:not-office" id="{boxed}"/>"#),
+        format!(r#"<ac:spMk xmlns:ac="urn:not-office" id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256" id="{boxed}"/>"#),
+    ];
+    for target in targets {
+        let q = import(&with_hand_anchor(&bytes, &format!("{chain}{target}")));
+        assert_eq!(q.slides[0].comments[0].shape, None, "{target}");
+    }
+}
+
+/// An anchor with no drawing-element moniker, one naming an id the slide lacks, or no moniker at
+/// all leaves the comment in place and unattached.
+#[test]
+fn an_anchor_without_a_known_drawing_moniker_stays_unattached() {
+    let bytes = export(&titled_and_boxed());
+    for anchor in [r#"<pc:docMk/><pc:sldMk sldId="256"/>"#, r#"<pc:docMk/><pc:sldMk sldId="256"/><ac:spMk id="999999"/>"#, ""] {
+        let q = import(&with_hand_anchor(&bytes, anchor));
+        let b = &q.slides[0].comments;
+        assert_eq!(b.len(), 1, "{anchor}");
+        assert_eq!(b[0].text, "Hand written");
+        assert_eq!(b[0].shape, None, "{anchor}");
+    }
+}
+
+/// Two slides, each with a box of model id 9, and a comment on the second slide's box.
+fn two_boxed_slides() -> Presentation {
+    let mut p = common::deck();
+    Arc::make_mut(&mut p.slides[0]).shapes = vec![Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() }];
+    let second = add_slide(&mut p);
+    second.shapes = vec![Shape { id: ShapeId(9), name: "Box".into(), ..Default::default() }];
+    second.comments = vec![Comment { author: "Ada".into(), text: "On the second box".into(), shape: Some(ShapeId(9)), ..Default::default() }];
+    p
+}
+
+/// An anchor names a shape only through the slide the comment is on. The comment on slide 2 is
+/// re-pointed at slide 1's `sldId` (256): its shape id matches a shape on slide 2, but the anchor
+/// names slide 1, so it stays unattached. Unchanged, the same comment attaches to slide 2's box.
+#[test]
+fn an_anchor_through_another_slides_id_does_not_attach() {
+    let bytes = export(&two_boxed_slides());
+    let own = import(&bytes);
+    assert_eq!(own.slides[1].comments[0].shape, Some(own.slides[1].shapes[0].id));
+
+    let cross = rewrite(
+        &bytes,
+        |_, data| {
+            let text = String::from_utf8_lossy(data);
+            Some(if text.contains("ac:deMkLst") { text.replace(r#"sldId="257""#, r#"sldId="256""#).into_bytes() } else { data.to_vec() })
+        },
+        &[],
+    );
+    let q = import(&cross);
+    assert_eq!(q.slides[1].comments.len(), 1);
+    assert_eq!(q.slides[1].comments[0].shape, None);
+}
+
+/// The target is the last child of the anchor and nothing else. A malformed, unrecognised or
+/// foreign last moniker leaves the comment unattached, even though an earlier moniker names a
+/// shape the slide has.
+#[test]
+fn a_malformed_last_moniker_is_not_replaced_by_an_earlier_one() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = format!(r#"<pc:docMk/><pc:sldMk sldId="256"/><ac:spMk id="{boxed}"/>"#);
+    let trailing = [
+        format!(r#"<ac:unknownMk id="{boxed}"/>"#),
+        format!(r#"<x:spMk xmlns:x="urn:not-office" id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256" id="{boxed}"/>"#),
+    ];
+    for last in trailing {
+        let q = import(&with_hand_anchor(&bytes, &format!("{chain}{last}")));
+        assert_eq!(q.slides[0].comments[0].shape, None, "{last}");
+    }
+}
+
+/// The target's shape id is the unqualified `id` attribute. Directly after the slide moniker, a
+/// terminal `ac:spMk` whose id is `ac:id` names no shape, while the same chain with an
+/// unqualified `id` attaches (the positive control).
+#[test]
+fn a_qualified_id_does_not_name_a_shape() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = r#"<pc:docMk/><pc:sldMk sldId="256"/>"#;
+    let control = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:spMk id="{boxed}"/>"#)));
+    assert_eq!(control.slides[0].comments[0].shape, Some(ShapeId(9)));
+    let q = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:spMk ac:id="{boxed}"/>"#)));
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].text, "Hand written");
+    assert_eq!(b[0].shape, None);
+}
+
+/// Two slides whose `p:sldId`s both hold 256, and a comment on the second slide anchored to 256.
+/// No single slide owns 256, so the anchor names no slide and the comment stays unattached. The
+/// unchanged package is the positive control: the same comment attaches to the second box.
+#[test]
+fn a_duplicated_slide_id_leaves_the_anchor_unattached() {
+    let bytes = export(&two_boxed_slides());
+    assert!(import(&bytes).slides[1].comments[0].shape.is_some());
+
+    let dup = rewrite(
+        &bytes,
+        |name, data| {
+            let text = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/presentation.xml" => text.replace(r#"<p:sldId id="257""#, r#"<p:sldId id="256""#).into_bytes(),
+                _ if text.contains("ac:deMkLst") => text.replace(r#"sldId="257""#, r#"sldId="256""#).into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let q = import(&dup);
+    assert_eq!(q.slides[1].comments.len(), 1);
+    assert_eq!(q.slides[1].comments[0].text, "On the second box");
+    assert_eq!(q.slides[1].comments[0].shape, None);
+}
+
+/// Two shapes on the slide carry the box's file id: the title is renumbered to it. The reader
+/// cannot tell which shape the anchor means, so the comment on the box stays unattached. The
+/// unchanged package is the positive control.
+#[test]
+fn a_shape_id_two_shapes_share_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    assert_eq!(import(&bytes).slides[0].comments[0].shape, Some(ShapeId(9)));
+
+    let boxed = file_id(&bytes, "Box");
+    let title = file_id(&bytes, "Title");
+    let from = format!(r#"<p:cNvPr id="{title}" name="Title""#);
+    let to = format!(r#"<p:cNvPr id="{boxed}" name="Title""#);
+    let dup = rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let text = String::from_utf8_lossy(data);
+            assert!(text.contains(&from), "the title's cNvPr is found");
+            Some(text.replace(&from, &to).into_bytes())
+        },
+        &[],
+    );
+    let q = import(&dup);
+    assert_eq!(q.slides[0].comments.len(), 1);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
+/// A content part the reader skips (its relationship is missing, so it is not a 3-D model it can
+/// read) still holds its file id on the slide. Added after the box, it shares the box's id, so the
+/// id names no single shape and the comment on the box stays unattached. The unchanged package is
+/// the positive control.
+#[test]
+fn a_skipped_content_part_sharing_a_shape_id_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    assert_eq!(import(&bytes).slides[0].comments[0].shape, Some(ShapeId(9)));
+
+    let boxed = file_id(&bytes, "Box");
+    let part = format!(
+        r#"<p:contentPart r:id="rIdMissing"><p:nvContentPartPr><p:cNvPr id="{boxed}" name="Part"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr></p:contentPart></p:spTree>"#
+    );
+    let dup = rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let text = String::from_utf8_lossy(data);
+            assert_eq!(text.matches("</p:spTree>").count(), 1, "the tree closes once");
+            Some(text.replace("</p:spTree>", &part).into_bytes())
+        },
+        &[],
+    );
+    let q = import(&dup);
+    assert_eq!(q.slides[0].comments.len(), 1);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
+/// The slide's `p:sldId` has no `id`, so the reader reads its file id as 0. An anchor naming
+/// `sldId="0"` must not attach to that slide. The unchanged package (file id 256) is the positive
+/// control.
+#[test]
+fn a_slide_without_a_file_id_owns_no_anchor() {
+    let bytes = export(&titled_and_boxed());
+    assert_eq!(import(&bytes).slides[0].comments[0].shape, Some(ShapeId(9)));
+
+    let no_id = rewrite(
+        &bytes,
+        |name, data| {
+            let text = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/presentation.xml" => {
+                    assert!(text.contains(r#"<p:sldId id="256""#), "the slide id is found");
+                    text.replace(r#"<p:sldId id="256""#, "<p:sldId").into_bytes()
+                }
+                _ if text.contains("ac:deMkLst") => text.replace(r#"sldId="256""#, r#"sldId="0""#).into_bytes(),
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let q = import(&no_id);
+    assert_eq!(q.slides[0].comments.len(), 1);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
+/// A malformed slide owner may still render, but a comment cannot point to its truncated or
+/// clamped numeric id. The unchanged package is the positive control.
+#[test]
+fn a_malformed_slide_owner_id_does_not_attach() {
+    let bytes = export(&titled_and_boxed());
+    assert!(import(&bytes).slides[0].comments[0].shape.is_some());
+    let boxed = file_id(&bytes, "Box");
+    for (raw, target) in [("256.5", 256), ("4294967296", u32::MAX)] {
+        let malformed = rewrite(
+            &bytes,
+            |name, data| {
+                let text = String::from_utf8_lossy(data);
+                Some(if name == "ppt/presentation.xml" {
+                    assert!(text.contains(r#"<p:sldId id="256""#));
+                    text.replace(r#"<p:sldId id="256""#, &format!(r#"<p:sldId id="{raw}""#)).into_bytes()
+                } else {
+                    data.to_vec()
+                })
+            },
+            &[],
+        );
+        let anchor = format!(r#"<pc:docMk/><pc:sldMk sldId="{target}"/><ac:spMk id="{boxed}"/>"#);
+        let q = import(&with_hand_anchor(&malformed, &anchor));
+        assert_eq!(q.slides.len(), 1, "{raw}");
+        assert!(q.slides[0].shapes.iter().any(|s| s.name == "Box"), "{raw}");
+        assert_eq!(q.slides[0].comments.len(), 1, "{raw}");
+        assert_eq!(q.slides[0].comments[0].shape, None, "{raw}");
+    }
+}
+
+/// A malformed shape owner remains visible, but its truncated or clamped id cannot name it
+/// in a comment anchor. The unchanged package is the positive control.
+#[test]
+fn a_malformed_shape_owner_id_does_not_attach() {
+    let bytes = export(&titled_and_boxed());
+    assert!(import(&bytes).slides[0].comments[0].shape.is_some());
+    let boxed = file_id(&bytes, "Box");
+    let old = format!(r#"<p:cNvPr id="{boxed}" name="Box""#);
+    for (raw, target) in [(format!("{boxed}.5"), boxed), ("4294967296".to_string(), u32::MAX)] {
+        let malformed = rewrite(
+            &bytes,
+            |name, data| {
+                let text = String::from_utf8_lossy(data);
+                Some(if name == "ppt/slides/slide1.xml" {
+                    assert!(text.contains(&old));
+                    text.replace(&old, &format!(r#"<p:cNvPr id="{raw}" name="Box""#)).into_bytes()
+                } else {
+                    data.to_vec()
+                })
+            },
+            &[],
+        );
+        let anchor = format!(r#"<pc:docMk/><pc:sldMk sldId="256"/><ac:spMk id="{target}"/>"#);
+        let q = import(&with_hand_anchor(&malformed, &anchor));
+        assert!(q.slides[0].shapes.iter().any(|s| s.name == "Box"), "{raw}");
+        assert_eq!(q.slides[0].comments.len(), 1, "{raw}");
+        assert_eq!(q.slides[0].comments[0].shape, None, "{raw}");
+    }
+}
+
+/// A drawing-element moniker needs its slide moniker right before it. Without one, or with the
+/// slide moniker further back, the anchor names no shape of this slide.
+#[test]
+fn a_drawing_moniker_needs_its_slide_moniker_before_it() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    for anchor in [
+        format!(r#"<ac:spMk id="{boxed}"/>"#),
+        format!(r#"<pc:docMk/><ac:spMk id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256"/><pc:docMk/><ac:spMk id="{boxed}"/>"#),
+    ] {
+        let q = import(&with_hand_anchor(&bytes, &anchor));
+        assert_eq!(q.slides[0].comments[0].shape, None, "{anchor}");
+    }
+}
+
+/// The terminal moniker names the kind the slide wrote the shape as. The box is a plain shape, so
+/// a picture, group, connector, frame or ink moniker names no shape, while `ac:spMk` (the positive
+/// control) attaches to it.
+#[test]
+fn a_wrong_kind_moniker_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let chain = r#"<pc:docMk/><pc:sldMk sldId="256"/>"#;
+    let control = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:spMk id="{boxed}"/>"#)));
+    assert_eq!(control.slides[0].comments[0].shape, Some(ShapeId(9)));
+    for kind in ["picMk", "grpSpMk", "cxnSpMk", "graphicFrameMk", "inkMk"] {
+        let q = import(&with_hand_anchor(&bytes, &format!(r#"{chain}<ac:{kind} id="{boxed}"/>"#)));
+        let b = &q.slides[0].comments;
+        assert_eq!(b.len(), 1, "{kind}");
+        assert_eq!(b[0].text, "Hand written");
+        assert_eq!(b[0].shape, None, "{kind}");
+    }
+}
+
+/// The anchor is exactly `pc:docMk`, `pc:sldMk`, then one drawing moniker. An extra, missing,
+/// reordered or foreign-namespace chain child leaves the comment unattached, even though the
+/// target names the box. The exact chain is the positive control.
+#[test]
+fn an_extra_or_reordered_chain_child_leaves_the_anchor_unattached() {
+    let bytes = export(&titled_and_boxed());
+    let boxed = file_id(&bytes, "Box");
+    let target = format!(r#"<ac:spMk id="{boxed}"/>"#);
+    let control = import(&with_hand_anchor(&bytes, &format!(r#"<pc:docMk/><pc:sldMk sldId="256"/>{target}"#)));
+    assert_eq!(control.slides[0].comments[0].shape, Some(ShapeId(9)));
+    let anchors = [
+        format!(r#"<pc:docMk/><pc:docMk/><pc:sldMk sldId="256"/>{target}"#),
+        format!(r#"<pc:docMk/><pc:sldMk sldId="256"/><pc:sldMk sldId="256"/>{target}"#),
+        format!(r#"<pc:docMk/><pc:sldMk sldId="256"/>{target}<ac:spMk id="{boxed}"/>"#),
+        format!(r#"<pc:sldMk sldId="256"/><pc:docMk/>{target}"#),
+        format!(r#"<pc:docMk/>{target}"#),
+        format!(r#"<x:docMk xmlns:x="urn:not-office"/><pc:sldMk sldId="256"/>{target}"#),
+    ];
+    for anchor in anchors {
+        let q = import(&with_hand_anchor(&bytes, &anchor));
+        let b = &q.slides[0].comments;
+        assert_eq!(b.len(), 1, "{anchor}");
+        assert_eq!(b[0].text, "Hand written");
+        assert_eq!(b[0].shape, None, "{anchor}");
+    }
+}
+
+/// A group and a media clip (written as a picture) each anchor with their own moniker and come
+/// back on the shape they name.
+#[test]
+fn group_and_picture_anchors_name_their_own_moniker() {
+    let mut p = deck();
+    let video = p.add_media("clip.mp4", "video/mp4", b"video".to_vec()).unwrap();
+    let xfrm = Xfrm::new(0.0, 0.0, 10.0, 10.0);
+    let group = Shape {
+        id: ShapeId(p.alloc_id().unwrap()),
+        name: "Group".into(),
+        kind: ShapeKind::Group { children: vec![], child: xfrm },
+        xfrm: Some(xfrm),
+        ..Default::default()
+    };
+    let clip = Shape {
+        id: ShapeId(p.alloc_id().unwrap()),
+        name: "Clip".into(),
+        kind: ShapeKind::Media(MediaClip { media: video, video: true, ..Default::default() }),
+        xfrm: Some(xfrm),
+        ..Default::default()
+    };
+    let (g, c) = (group.id, clip.id);
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.shapes = vec![group, clip];
+    s.comments = vec![
+        Comment { author: "Ada".into(), text: "On the group".into(), shape: Some(g), ..Default::default() },
+        Comment { author: "Bob".into(), text: "On the clip".into(), shape: Some(c), ..Default::default() },
+    ];
+    let bytes = export(&p);
+    let xml = part(&bytes, MODERN);
+    assert!(xml.contains("<ac:grpSpMk id=") && xml.contains("<ac:picMk id="), "{xml}");
+    let q = import(&bytes);
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 2, "{b:?}");
+    assert_eq!(b[0].shape, Some(g));
+    assert_eq!(b[1].shape, Some(c));
+}
+
+/// A comment on a shape the slide does not write (a 3-D model whose media is missing, so nothing
+/// is written for it) has no drawing element to name: it is written unattached, not against a
+/// cNvPr id that is not on the slide.
+#[test]
+fn comment_on_an_unwritten_shape_is_unattached() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.shapes =
+        vec![Shape { id: ShapeId(9), name: "Model".into(), kind: ShapeKind::Model3d { media: MediaId(999), poster: None }, ..Default::default() }];
+    s.comments = vec![Comment { author: "Ada".into(), text: "On the model".into(), shape: Some(ShapeId(9)), ..Default::default() }];
+    let bytes = export(&p);
+    let xml = part(&bytes, MODERN);
+    assert!(!xml.contains("<ac:deMkLst"), "{xml}");
+    assert_eq!(xml.matches("p188:unknownAnchor").count(), 1, "{xml}");
+    let q = import(&bytes);
+    assert_eq!(q.slides[0].comments[0].shape, None);
+}
+
+/// An anchor to a shape the slide does not have stays unattached rather than naming a dangling
+/// shape, and the comment itself is kept.
+#[test]
+fn comment_on_a_missing_shape_stays_unattached() {
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[0]).comments =
+        vec![Comment { author: "Ada".into(), text: "Gone".into(), shape: Some(ShapeId(77)), ..Default::default() }];
+    let q = import(&export(&p));
+    let b = &q.slides[0].comments;
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].text, "Gone");
+    assert_eq!(b[0].shape, None);
 }
 
 /// Every prefix an exported part uses is bound: PowerPoint refuses a package whose part is not

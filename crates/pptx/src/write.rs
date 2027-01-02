@@ -26,6 +26,10 @@ pub(crate) const NS_R: &str = craft_drawingml::ns::NS_R;
 pub(crate) const NS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 pub(crate) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 pub(crate) const NS_P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
+/// The drawing-element monikers a comment's `ac:deMkLst` anchor uses (MS-ODRAWXML).
+pub(crate) const NS_AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
+/// The slide-base monikers (`pc:docMk`, `pc:sldMk`) a comment's `ac:deMkLst` anchor starts with (MS-PPTX).
+pub(crate) const NS_PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
 pub(crate) const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 pub(crate) const RT_MEDIA: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
 pub(crate) const RT_MODEL3D: &str = "http://schemas.microsoft.com/office/2017/06/relationships/model3d";
@@ -767,6 +771,8 @@ pub fn export_with(
             x.pkg.rels(&nname, &no.rels);
         }
         let mut comment_rel = None;
+        // The modern part is written after the slide, since its anchors name what the slide wrote.
+        let mut modern = None;
         if !s.comments.is_empty() {
             n_comments += 1;
             // Keep the legacy filename as the threaded comment ID seed in either mode.
@@ -776,13 +782,16 @@ pub fn export_with(
                 x.pkg.xml_part(&legacy_name, CT_COMMENTS, comments_xml(&s.comments, &mut authors, &mut author_map));
             }
             let mname = format!("ppt/comments/modernComment{n_comments}.xml");
-            let rid = so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false);
-            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &mut authors, &mut author_map));
-            comment_rel = Some(rid);
+            comment_rel = Some(so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false));
+            modern = Some((mname, legacy_name));
         }
-        let xml = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
+        let (xml, ids) = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
         x.pkg.xml_part(&sname, CT_SLIDE, xml);
         x.pkg.rels(&sname, &so.rels);
+        if let Some((mname, legacy_name)) = modern {
+            let anchors = anchor_targets(&ids, slide_id(i));
+            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &anchors, &mut authors, &mut author_map));
+        }
         slide_rids.push(pres.rels.add("slide", &craft_opc::relative("ppt/presentation.xml", &sname), false));
     }
     if !authors.is_empty() {
@@ -907,7 +916,9 @@ fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -
     w.into_bytes()
 }
 
-fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> Vec<u8> {
+/// The slide part, and the ids its shapes were written with, including the drawing element each
+/// one was written as (the comment anchor targets).
+fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> (Vec<u8>, shapes::IdMap) {
     let mut w = Writer::document();
     root_open(&mut w, "p:sld", A::new().o("showMasterSp", (!s.show_master_shapes).then_some("0")).o("show", s.hidden.then_some("0")));
     let ids = csld(&mut w, x, o, &s.name, s.background.as_ref(), &s.shapes, &s.tags);
@@ -920,7 +931,7 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     }
     slide_ext_list(&mut w, s.raw_ext.as_deref(), comment_rel);
     w.close();
-    w.into_bytes()
+    (w.into_bytes(), ids)
 }
 
 fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
@@ -998,16 +1009,45 @@ fn author_slot(c: &Comment, authors: &mut Vec<(String, String, u32)>, map: &mut 
 fn modern_comments_xml(
     list: &[Comment],
     part: &str,
+    anchors: &HashMap<ShapeId, Moniker>,
     authors: &mut Vec<(String, String, u32)>,
     author_map: &mut std::collections::HashMap<String, usize>,
 ) -> Vec<u8> {
     let mut w = Writer::document();
-    w.tag("p188:cmLst").attr("xmlns:p188", NS_P188).attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).open();
+    w.tag("p188:cmLst")
+        .attr("xmlns:p188", NS_P188)
+        .attr("xmlns:a", NS_A)
+        .attr("xmlns:r", NS_R)
+        .attr("xmlns:ac", NS_AC)
+        .attr("xmlns:pc", NS_PC)
+        .open();
     for (ti, c) in list.iter().take(10_000).enumerate() {
-        modern_comment(&mut w, c, part, ti, authors, author_map, 0);
+        modern_comment(&mut w, c, part, ti, anchors, authors, author_map);
     }
     w.close();
     w.into_bytes()
+}
+
+/// The id a slide is written with in `p:sldIdLst` (and so in a comment's `pc:sldMk`): the slide's
+/// position in the file, from 256 as PowerPoint numbers them.
+fn slide_id(index: usize) -> usize {
+    256 + index
+}
+
+/// Where a comment's anchor points: the slide's written id, the `cNvPr` id the slide part writes
+/// for the shape, and the drawing-element moniker that names its kind.
+#[derive(Clone, Copy)]
+struct Moniker {
+    slide: usize,
+    id: u32,
+    elem: &'static str,
+}
+
+/// The anchor target of every shape the slide wrote, by model id, from the drawing elements the
+/// slide writer recorded. A shape it did not write (a SmartArt child, a model without media, a
+/// shape past the depth limit) has no target, so its comment stays unattached.
+fn anchor_targets(ids: &shapes::IdMap, slide: usize) -> HashMap<ShapeId, Moniker> {
+    ids.targets.iter().map(|(sid, &(id, elem))| (*sid, Moniker { slide, id, elem })).collect()
 }
 
 fn modern_comment(
@@ -1015,9 +1055,9 @@ fn modern_comment(
     c: &Comment,
     part: &str,
     ti: usize,
+    anchors: &HashMap<ShapeId, Moniker>,
     authors: &mut Vec<(String, String, u32)>,
     author_map: &mut std::collections::HashMap<String, usize>,
-    depth: usize,
 ) {
     let ai = author_slot(c, authors, author_map);
     let author = authors.get(ai).map(|(n, _, _)| n.clone()).unwrap_or_default();
@@ -1030,10 +1070,23 @@ fn modern_comment(
         a = a.a("status", "resolved");
     }
     w.tag("p188:cm").list(a).open();
-    w.empty("p188:unknownAnchor", &[]);
+    match c.shape.and_then(|sid| anchors.get(&sid)) {
+        // The shape's drawing element, named by the id its `cNvPr` carries on the slide.
+        Some(m) => {
+            // MS-ODRAWXML CT_DrawingElementMonikerList is flat: the slide-base chain (MS-PPTX
+            // SLIDEMONIKERLIST: a document moniker, then the slide moniker), then the drawing element.
+            w.open("ac:deMkLst", &[]);
+            w.tag("pc:docMk").empty();
+            w.tag("pc:sldMk").attr("sldId", m.slide).empty();
+            w.tag(m.elem).attr("id", m.id).empty();
+            w.close();
+        }
+        // Unattached (or attached to a shape the slide no longer has): the anchor stays unknown.
+        None => w.empty("p188:unknownAnchor", &[]),
+    }
     let emu = |v: f64| if v.is_finite() { (v * 12_700.0).round().clamp(0.0, 1.0e9) as i64 } else { 0 };
     w.tag("p188:pos").attr("x", emu(c.x)).attr("y", emu(c.y)).empty();
-    if depth < 4 && !c.replies.is_empty() {
+    if !c.replies.is_empty() {
         w.open("p188:replyLst", &[]);
         for (ri, r) in c.replies.iter().take(1000).enumerate() {
             let ri_ai = author_slot(r, authors, author_map);
@@ -1244,7 +1297,7 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
     if !slides.is_empty() {
         w.open("p:sldIdLst", &[]);
         for (i, rid) in slides.iter().enumerate() {
-            w.tag("p:sldId").attr("id", 256 + i).attr("r:id", rid).empty();
+            w.tag("p:sldId").attr("id", slide_id(i)).attr("r:id", rid).empty();
         }
         w.close();
     }

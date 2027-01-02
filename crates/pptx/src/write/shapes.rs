@@ -17,6 +17,10 @@ use super::{Exp, NS_MC, Out, Snk};
 pub struct IdMap {
     pub map: HashMap<ShapeId, u32>,
     next: u32,
+    /// The drawing element each shape was written as, by model id: its cNvPr id and the
+    /// MS-ODRAWXML moniker element that names it. A shape the slide does not write (a child of
+    /// SmartArt, past the depth limit, a model without media) has none.
+    pub targets: HashMap<ShapeId, (u32, &'static str)>,
 }
 
 impl IdMap {
@@ -40,7 +44,7 @@ impl IdMap {
             used.insert(id);
             map.entry(s.id).or_insert(id);
         });
-        IdMap { map, next }
+        IdMap { map, next, targets: HashMap::new() }
     }
     pub fn get(&self, id: ShapeId) -> Option<u32> {
         self.map.get(&id).copied()
@@ -66,6 +70,11 @@ impl Ctx<'_> {
         let f = self.ids.fresh();
         self.written.insert(f);
         f
+    }
+    /// Records that `s` was written as the element `elem`, with cNvPr id `id`. The first write
+    /// of a model id is its anchor target, as comment anchors are keyed by model id.
+    fn note(&mut self, s: &Shape, id: u32, elem: &'static str) {
+        self.ids.targets.entry(s.id).or_insert((id, elem));
     }
 }
 
@@ -298,6 +307,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
                 w.tag("mc:AlternateContent").attr("xmlns:mc", NS_MC).open();
                 w.tag("mc:Choice").attr("xmlns:a14", craft_drawingml::ns::NS_A14).attr("Requires", "a14").open();
                 let id = cx.id_for(s);
+                cx.note(s, id, "ac:spMk");
                 sp(w, x, o, id, s, true);
                 w.close();
                 w.open("mc:Fallback", &[]);
@@ -306,11 +316,13 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
                 w.close();
             } else {
                 let id = cx.id_for(s);
+                cx.note(s, id, "ac:spMk");
                 sp(w, x, o, id, s, false);
             }
         }
         ShapeKind::Picture { fill } => {
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:picMk");
             w.open("p:pic", &[]);
             w.open("p:nvPicPr", &[]);
             cnvpr(w, x, o, id, s);
@@ -337,6 +349,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
         }
         ShapeKind::Group { children, child } => {
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:grpSpMk");
             w.open("p:grpSp", &[]);
             w.open("p:nvGrpSpPr", &[]);
             cnvpr(w, x, o, id, s);
@@ -373,6 +386,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
         }
         ShapeKind::Connector { start, end } => {
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:cxnSpMk");
             w.open("p:cxnSp", &[]);
             w.open("p:nvCxnSpPr", &[]);
             cnvpr(w, x, o, id, s);
@@ -409,6 +423,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
         }
         ShapeKind::Table(t) => {
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:graphicFrameMk");
             frame_open(w, x, o, id, s);
             w.tag("a:graphicData").attr("uri", "http://schemas.openxmlformats.org/drawingml/2006/table").open();
             table(w, x, o, t);
@@ -417,6 +432,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
         }
         ShapeKind::Chart(c) => {
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:graphicFrameMk");
             // An unchanged Office 2016 chart goes back as itself, with a plain chart of the same
             // data for readers without `cx1`, as PowerPoint writes it.
             let ex = x.chartex_rel(o, c);
@@ -450,12 +466,14 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
         }
         ShapeKind::Media(m) => {
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:picMk");
             media(w, x, o, id, s, m);
         }
         ShapeKind::Model3d { media, poster } => write_model(w, x, o, cx, s, *media, *poster),
         ShapeKind::Ink { strokes } => {
             // Ink becomes a group of freeform lines.
             let id = cx.id_for(s);
+            cx.note(s, id, "ac:grpSpMk");
             let xf = s.xfrm.unwrap_or_default();
             w.open("p:grpSp", &[]);
             w.open("p:nvGrpSpPr", &[]);
@@ -533,6 +551,8 @@ fn write_model(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape
 fn diagram(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, d: &crate::Diagram, children: &[Shape], child: &Xfrm) {
     use craft_drawingml::diagram::parts as dgm;
     let id = cx.id_for(s);
+    // A diagram is a graphic frame; its children have no cNvPr of their own on the slide.
+    cx.note(s, id, "ac:graphicFrameMk");
     let n = x.next_diagram();
     let frame = s.xfrm.unwrap_or(*child);
     let name = |kind: &str| format!("ppt/diagrams/{kind}{n}.xml");

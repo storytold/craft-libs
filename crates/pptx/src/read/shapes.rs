@@ -24,33 +24,50 @@ const MAX_SHAPES: usize = 20_000;
 #[derive(Default)]
 pub struct IdCtx {
     pub used: HashSet<u32>,
-    /// File id → model id.
-    pub map: HashMap<u32, ShapeId>,
+    /// File id → model id, and the drawing-element moniker the slide names that shape with
+    /// (`spMk` for a `p:sp`, and so on, as the element is written). `None` for an element no
+    /// comment anchor can name (a 3-D model's content part).
+    pub map: HashMap<u32, (ShapeId, Option<&'static str>)>,
+    /// File ids that more than one shape of this part carries. `map` keeps the first of them, so
+    /// a lookup by one of these ids names no single shape.
+    pub duplicated: HashSet<u32>,
+    /// Every file id assigned so far, to find `duplicated`.
+    pub seen: HashSet<u32>,
     /// Always allocate new ids (shapes pulled in from other parts).
     pub fresh: bool,
     pub count: usize,
 }
 
 impl IdCtx {
-    fn assign(&mut self, imp: &mut Imp, file_id: Option<u32>) -> ShapeId {
+    /// Records a file id the part carries, whether or not a shape is read with it. A second use
+    /// of an id marks it duplicated.
+    fn note_file_id(&mut self, file_id: Option<u32>) {
+        if let Some(i) = file_id
+            && !self.seen.insert(i)
+        {
+            self.duplicated.insert(i);
+        }
+    }
+    fn assign(&mut self, imp: &mut Imp, file_id: Option<u32>, moniker: Option<&'static str>) -> ShapeId {
+        self.note_file_id(file_id);
         if !self.fresh
             && let Some(i) = file_id
             && (2..MAX_KEPT_ID).contains(&i)
             && !self.used.contains(&i)
         {
             self.used.insert(i);
-            self.map.insert(i, ShapeId(i));
+            self.map.insert(i, (ShapeId(i), moniker));
             return ShapeId(i);
         }
         let n = imp.alloc();
         self.used.insert(n);
         if let Some(i) = file_id {
-            self.map.entry(i).or_insert(ShapeId(n));
+            self.map.entry(i).or_insert((ShapeId(n), moniker));
         }
         ShapeId(n)
     }
     pub fn lookup(&self, file_id: u32) -> Option<ShapeId> {
-        self.map.get(&file_id).copied()
+        self.map.get(&file_id).map(|&(id, _)| id)
     }
 }
 
@@ -73,6 +90,8 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
             "cxnSp" => Some(cxn(imp, part, ctx, e)),
             "graphicFrame" => Some(frame(imp, part, ctx, e, depth)),
             "contentPart" => content_part(imp, part, ctx, e).or_else(|| {
+                // Not read, but the part still holds its file id on the slide.
+                ctx.note_file_id(cnvpr_file_id(e.child(Local("nvContentPartPr"))));
                 log::warn!("pptx: content part in {} not imported", part.name);
                 None
             }),
@@ -145,10 +164,20 @@ fn picture_aspect_lock(pic: &El) -> AspectLock {
     aspect_lock(locks).unwrap_or(AspectLock::Omitted)
 }
 
+/// The file id (`cNvPr/@id`) of a shape's non-visual properties element.
+fn cnvpr_file_id(nv: Option<&El>) -> Option<u32> {
+    nv?.child(Local("cNvPr"))?.attr_local("id").and_then(value::to_u32_lossy)
+}
+
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
-fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
+fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>, moniker: Option<&'static str>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
-    let mut s = Shape { id: ctx.assign(imp, c.and_then(|c| c.attr_local("id").and_then(value::to_u32_lossy))), ..Default::default() };
+    let file_id = cnvpr_file_id(nv);
+    // Keep the rendering id and its existing duplicate handling, but a malformed or qualified
+    // owner id must never acquire a comment-anchor moniker via lossy numeric conversion.
+    let anchor_id = c.and_then(|c| c.attr("id")).and_then(|id| id.parse::<u32>().ok());
+    let moniker = moniker.filter(|_| anchor_id.is_some() && anchor_id == file_id);
+    let mut s = Shape { id: ctx.assign(imp, file_id, moniker), ..Default::default() };
     if let Some(c) = c {
         s.name = c.attr_local("name").unwrap_or("").to_string();
         s.descr = c.attr_local("descr").unwrap_or("").to_string();
@@ -287,7 +316,7 @@ fn style(st: &El) -> ShapeStyle {
 }
 
 fn sp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvSpPr")));
+    let mut s = base(imp, part, ctx, e.child(Local("nvSpPr")), Some("spMk"));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -329,7 +358,7 @@ fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<S
         log::warn!("pptx: 3-D model part missing in {}", part.name);
         None
     })?;
-    let mut s = base(imp, part, ctx, e.child(Local("nvContentPartPr")));
+    let mut s = base(imp, part, ctx, e.child(Local("nvContentPartPr")), None);
     if let Some(x) = e.child(Local("xfrm")) {
         s.xfrm = Some(dml::xfrm(x).0);
     }
@@ -352,11 +381,19 @@ fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> 
         }
         return Some(s);
     }
-    e.child(Local("Fallback")).and_then(|fb| fb.elements().find(|c| c.is(Local("pic"))).map(|p| pic(imp, part, ctx, p)))
+    // The model is not read, but its part still holds its file id on the slide. PowerPoint gives
+    // the fallback picture that same id (it is the one shape), so the id counts only when the
+    // fallback carries another.
+    let skipped = e.children(Local("Choice")).find_map(find_content_part).and_then(|c| cnvpr_file_id(c.child(Local("nvContentPartPr"))));
+    let fallback = e.child(Local("Fallback")).and_then(|fb| fb.elements().find(|c| c.is(Local("pic"))));
+    if skipped.is_some() && fallback.and_then(|p| cnvpr_file_id(p.child(Local("nvPicPr")))) != skipped {
+        ctx.note_file_id(skipped);
+    }
+    fallback.map(|p| pic(imp, part, ctx, p))
 }
 
 fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvPicPr")));
+    let mut s = base(imp, part, ctx, e.child(Local("nvPicPr")), Some("picMk"));
     s.aspect_lock = Some(picture_aspect_lock(e));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
@@ -410,7 +447,7 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
 }
 
 fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvGrpSpPr")));
+    let mut s = base(imp, part, ctx, e.child(Local("nvGrpSpPr")), Some("grpSpMk"));
     let mut child = None;
     if let Some(pr) = e.child(Local("grpSpPr")) {
         if let Some(x) = pr.child(Local("xfrm")) {
@@ -437,7 +474,7 @@ fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Sha
 
 fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     let nv = e.child(Local("nvCxnSpPr"));
-    let mut s = base(imp, part, ctx, nv);
+    let mut s = base(imp, part, ctx, nv, Some("cxnSpMk"));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -453,7 +490,7 @@ fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
 }
 
 fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvGraphicFramePr")));
+    let mut s = base(imp, part, ctx, e.child(Local("nvGraphicFramePr")), Some("graphicFrameMk"));
     if let Some(x) = e.child(Local("xfrm")) {
         s.xfrm = Some(dml::xfrm(x).0);
     }
@@ -711,7 +748,7 @@ fn text_on_rect(imp: &mut Imp, ctx: &mut IdCtx, s: &mut Shape, t: Xfrm) -> Optio
         st
     });
     Some(Shape {
-        id: ctx.assign(imp, None),
+        id: ctx.assign(imp, None, None),
         name: s.name.clone(),
         xfrm: Some(Xfrm { rot: turn(x.rot + t.rot), flip_h: false, flip_v: false, ..t }),
         fill: Some(Fill::None),
