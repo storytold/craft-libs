@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: the hyperlink of an object
+
+- New module `hyperlink`: `read` gives the address, the text and the place of the link in the extended data of `PE_URL`,
+  and `write` gives the data with another link in it. What is not known of the data, and a text that does not change,
+  stay as written. Moved from CADCraft, which keeps the check of addresses and the editing.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

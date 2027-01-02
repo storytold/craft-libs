@@ -16,6 +16,7 @@ use std::io::Write as _;
 
 pub mod acis;
 pub mod drawing;
+pub mod hyperlink;
 pub mod lin_pat;
 pub mod model;
 pub mod mtext;
