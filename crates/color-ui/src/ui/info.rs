@@ -275,6 +275,7 @@ impl InfoDocumentSizes {
 /// dimensions or memory sizes, then a position block and a colour block per sampler; a dash for a missing value. A
 /// move's offsets or a transform's scale, angle and skew take the CMYK half's place, and the RGB half keeps its names
 /// without values; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// A sampler on a fully transparent pixel has no colour block.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -469,9 +470,12 @@ impl<'a> InfoPanel<'a> {
                     Divider::horizontal().show(ui);
                     Text::new(Label::from(format!("#{}", readout.number))).show(ui);
                     let place = [vec![(name(&words.x), Some(position[0].clone()))], vec![(name(&words.pos_y), Some(position[1].clone()))]];
+                    block(ui, &place);
+                    if readout.transparent {
+                        continue;
+                    }
                     let rgb = rgb_names.iter().zip(readout.rgb).map(|(name, value)| (name.clone(), number(Some(value)))).collect();
                     let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), percent(Some(value)))).collect();
-                    block(ui, &place);
                     block(ui, &[rgb, cmyk]);
                 }
             })
