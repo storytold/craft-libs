@@ -1026,7 +1026,26 @@ fn the_note_states_the_colour_the_final_settings_name() {
     assert_eq!(printed_note(&colour_pages, &gray, false, mono_only).unwrap(), GreyNote::Quiet, "monochrome-only printer");
     assert_eq!(printed_note(&no_colour, &gray, false, offers).unwrap(), GreyNote::ColorUnknown, "grey asked, colour unnamed");
     assert_eq!(printed_note(&no_colour, &grey_pages, false, offers).unwrap(), GreyNote::GreyPagesUnknown, "grey pages, colour unnamed");
-    assert_eq!(printed_note(&no_colour, &grey_pages, false, mono_only).unwrap(), GreyNote::Quiet, "grey pages, monochrome-only printer");
+    // Pre-grey pages on a monochrome-only printer: the final ticket's colour is read, never hidden.
+    assert_eq!(printed_note(&no_colour, &grey_pages, false, mono_only).unwrap(), GreyNote::GreyPagesUnknown, "grey pages, colour unnamed");
+    assert_eq!(
+        printed_note(&colour_pages, &grey_pages, false, mono_only).unwrap(),
+        GreyNote::GreyPagesColorMode,
+        "grey pages, colour printed, monochrome-only printer"
+    );
+    assert_eq!(printed_note(&ticket_xml(&gray, false), &grey_pages, false, mono_only).unwrap(), GreyNote::Quiet, "grey pages, monochrome printed");
+    // A driver that does not offer grey still has its final colour read for pre-grey pages.
+    let no_grey = Offered { color: Some(true), grey: None, ..Offered::default() };
+    assert_eq!(
+        printed_note(&colour_pages, &grey_pages, false, no_grey).unwrap(),
+        GreyNote::GreyPagesColorMode,
+        "grey pages, no grey offer, colour printed"
+    );
+    assert_eq!(
+        printed_note(&no_colour, &grey_pages, false, no_grey).unwrap(),
+        GreyNote::GreyPagesUnknown,
+        "grey pages, no grey offer, colour unnamed"
+    );
     assert_eq!(printed_note(&colour_pages, &grey_pages, false, offers).unwrap(), GreyNote::GreyPagesColorMode, "grey pages, colour printed");
     assert_eq!(colour_state(&colour_pages).unwrap(), Some(false));
     assert_eq!(colour_state(&no_colour).unwrap(), None);

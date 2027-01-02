@@ -385,10 +385,11 @@ pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool, off
 /// by [`verify_job_options_for`] before this is read, so the note only ever describes a job that
 /// printed the colour it asked for or was left in colour by a build without the rewrites.
 pub(crate) fn printed_note(xml: &str, job: &Job, rewrites: bool, offered: Offered) -> Result<GreyNote, Error> {
-    // A monochrome-only printer cannot print grey pages in colour, and pre-grey pages need a driver
-    // that offers grey; neither is noted.
+    // A monochrome-only printer cannot print a grayscale request in colour, so its receipt says
+    // nothing. Pre-grey pages are not exempt: whatever colour the final ticket names is read and
+    // surfaced, even when the driver does not offer grey.
     let monochrome_only = offered.color == Some(false);
-    if !job.grayscale || (monochrome_only && !job.grey_pages) || (job.grey_pages && offered.grey != Some(true)) {
+    if !job.grayscale || (monochrome_only && !job.grey_pages) {
         return Ok(GreyNote::Quiet);
     }
     Ok(grey_receipt(job, colour_state(xml)?, rewrites))
