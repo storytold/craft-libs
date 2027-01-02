@@ -47,7 +47,8 @@ craft_ui::words! {
         exposure: "scopes.exposure" = "Exposure";
         highlights: "scopes.highlights" = "Highlights";
         whites: "scopes.whites" = "Whites";
-        /// A zone's tooltip: `{zone}` its name, `{value}` the host's value text.
+        contrast: "scopes.contrast" = "Contrast";
+        /// A zone's tooltip and its line under the plot: `{zone}` its name, `{value}` the host's value text.
         zone_tooltip: template "scopes.zoneTooltip" = "{zone}  {value}";
         /// The video scopes' text when none is shown.
         no_scopes: "scopes.noScopes" = "No scopes shown";

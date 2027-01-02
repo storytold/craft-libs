@@ -460,7 +460,12 @@ fn the_docked_histogram_stays_above_the_scrolling_settings() {
         fixture.idle(10);
         let pane = fixture.by_label("Settings").expect("the named settings pane").rect;
         let float = fixture.by_label("Float").expect("the docked histogram").rect;
-        let contrast_row = slider(&fixture, "Contrast").rect;
+        // The panel's row: the scope's Contrast zone is a slider of the same name and comes before it.
+        let row = |fixture: &Fixture| {
+            let tree = fixture.tree();
+            fixture.by_role(Role::SLIDER).into_iter().rfind(|slider| tree.name_of(slider.node) == Some("Contrast")).expect("a Contrast row").rect
+        };
+        let contrast_row = row(&fixture);
         assert!(pane.contains_rect(float) && float.bottom() < contrast_row.top());
         assert!(fixture.texts().iter().all(|text| text.text != "Settings"), "the pane name consumes no visible row");
 
@@ -468,7 +473,7 @@ fn the_docked_histogram_stays_above_the_scrolling_settings() {
         let light = fixture.texts().iter().find(|text| text.text == "Light").expect("the Light settings section").rect.center();
         let before = contrast(&host);
         fixture.frame(vec![pointer::moved(light)]).frame(vec![pointer::wheel(-160.0)]).idle(8);
-        assert!(slider(&fixture, "Contrast").rect.top() < contrast_row.top(), "the controls scroll");
+        assert!(row(&fixture).top() < contrast_row.top(), "the controls scroll");
         assert_eq!(fixture.by_label("Float").expect("histogram remains available").rect, float);
         assert_eq!(contrast(&host), before, "scrolling does not edit the settings");
     }
@@ -547,7 +552,7 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_item(0, start.clone(), start, None);
     fixture.idle(4);
 
-    // The Exposure zone spans the middle half of the plot: a drag of its width is half the plot's, 5 stops.
+    // A drag moves Exposure by 0.01 stops for each point it travels (storytold/photocraft#28715): here, the zone's width.
     let zone = slider(&fixture, "Exposure");
     let from = pos2(zone.rect.left() + 2.0, zone.center().y);
     let by = Vec2::new(zone.rect.width(), 0.0);
@@ -560,5 +565,5 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     fixture.frame(vec![pointer::release(from + by)]);
     fixture.idle(4);
     let moved = exposure(&host);
-    assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
+    assert!((moved - (0.01 * by.x - 2.0)).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
 }

@@ -22,7 +22,7 @@ use craft_ui::contract::{
     Bind, BodyCx, Entry, FieldLabelRole, Gap, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _, SideLabel, ThemeScope, clicked,
 };
 use craft_ui::contract::{CommandSet as _, Commands as _};
-use craft_ui::display::{Badge, Shade, Text};
+use craft_ui::display::{Badge, Elide, Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
@@ -61,7 +61,8 @@ fn themed<R>(ui: &mut Ui, dark: bool, mut content: impl FnMut(&mut Ui) -> R) -> 
 /// - With [`ScopeFrame::clipping`]: the two [`ClipWarning`] buttons in the plot's top corners, shadows at the left and
 ///   highlights at the right. With [`ScopeFrame::vectorscope`] and Show Vectorscope: the [`VectorscopePlot`] under the
 ///   plot. With a [`readout`](ScopeFrame::readout): the badge in the plot's top centre.
-/// - With [`zones`](Self::zones): the [`ToneZones`] over the plot.
+/// - With [`zones`](Self::zones): the [`ToneZones`] over the plot. With [`zone_line`](Self::zone_line) too: the name and
+///   value of the zone that shows its band, in a line under the plot that keeps its room while no zone does.
 ///
 /// **Pointer.** Hover reports the level and fills Level, Count and Percentile; a drag selects a level range (arrows
 /// move it, Esc or a click clears it), except with tone zones, where the drag edits the zone; a double click, a click
@@ -90,6 +91,10 @@ pub struct ScopePanel<'a> {
     zone_scales: &'a [ZoneScale],
     zone_texts: &'a [Label],
     zone_values: Bind<'a, ZoneValues>,
+    /// A line under the plot names the tone zone that shows its band (under the pointer, dragged, or the one the keys
+    /// are on) and its value text. The line keeps its room while no zone does, so nothing under it moves.
+    #[prop(flag)]
+    zone_line: bool,
     /// The document has a selection: the scope menu offers Show Selected Region.
     #[prop]
     has_selection: bool,
@@ -107,12 +112,14 @@ impl<'a> ScopePanel<'a> {
             zone_scales: &[],
             zone_texts: &[],
             zone_values: Bind::kept(),
+            zone_line: false,
             has_selection: false,
         }
     }
 
-    /// The tone zones over the plot ([`ToneZone::CAMERA_RAW`] or [`ToneZone::LIGHTROOM`]) and, in the same order, each
-    /// zone's scale and value text (the tooltip and the slider's value), over the values of the controls they edit.
+    /// The tone zones over the plot ([`ToneZone::CAMERA_RAW`], [`ToneZone::LIGHTROOM`] or [`ToneZone::RAW_DEVELOP`])
+    /// and, in the same order, each zone's scale and value text (the tooltip and the slider's value), over the values
+    /// of the controls they edit.
     pub fn zones(mut self, zones: &'a [ToneZone], scales: &'a [ZoneScale], texts: &'a [Label], values: Bind<'a, ZoneValues>) -> Self {
         self.zones = zones;
         self.zone_scales = scales;
@@ -234,9 +241,11 @@ impl Pass<'_> {
         self.report.hovered_level = histogram.hovered_level;
         self.report.refresh |= histogram.refresh || (!zoned && histogram.double_click);
         let mut openers = vec![histogram.response.clone()];
+        let lit = std::cell::Cell::new(None);
         if zoned {
             let (zones, scales, texts) = (self.panel.zones, self.panel.zone_scales, self.panel.zone_texts);
-            let edit = ToneZones::new(words.tone_zones.clone(), zones, scales, texts).value(self.panel.zone_values.reborrowed()).show_at(ui, rect);
+            let zones = ToneZones::new(words.tone_zones.clone(), zones, scales, texts).lit_into(&lit);
+            let edit = zones.value(self.panel.zone_values.reborrowed()).show_at(ui, rect);
             self.report.zone = edit.events;
         }
         if let Some(clipping) = frame.clipping {
@@ -244,6 +253,9 @@ impl Pass<'_> {
         }
         if let Some(readout) = frame.readout {
             self.readout(ui, rect, readout);
+        }
+        if zoned && self.panel.zone_line {
+            self.zone_line(ui, lit.get());
         }
 
         let settings = &self.panel.state.settings;
@@ -353,6 +365,18 @@ impl Pass<'_> {
             self.report.clipping_toggled = true;
             self.report.settings_changed = true;
         }
+    }
+
+    /// The line under the plot: the name and value text of the zone `lit`, as its tooltip words them, on one line; empty
+    /// without a zone, so the line keeps its room.
+    fn zone_line(&self, ui: &mut Ui, lit: Option<usize>) {
+        let words = &self.words;
+        let text = lit.and_then(|at| {
+            let zone = self.panel.zones.get(at)?;
+            let value = self.panel.zone_texts.get(at).map_or("", Label::as_str);
+            Some(words.zone_tooltip.fill(&[("zone", zone.label(words)), ("value", value)]).trim_end().to_owned())
+        });
+        Text::new(text.unwrap_or_default()).role(TypeRole::Caption).elide(Elide::End).show(ui);
     }
 
     /// The hover readout badge in the plot's top centre, between the two warning buttons.
