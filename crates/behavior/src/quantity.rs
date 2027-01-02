@@ -206,8 +206,8 @@ impl Reader {
     /// `text` without its whitespace. One whitespace between a digit and exactly three more is a digit-group mark
     /// (`1 234`, as fr, ru and pl write it with U+0020, U+00A0 or U+202F, whatever the reader's group mark), so the
     /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
-    /// rather than merging two numbers. With `either_decimal` both `.` and `,` are number characters where they cannot
-    /// group digits (`1 .5` with a decimal comma).
+    /// rather than merging two numbers. With `either_decimal` both `.` and `,` are number characters, except the
+    /// reader's group mark before exactly three digits.
     fn squeeze(&self, text: &str, either_decimal: bool) -> Result<Vec<char>, NotAValue> {
         let raw: Vec<char> = text.chars().collect();
         let mut chars = Vec::with_capacity(raw.len());
@@ -224,7 +224,7 @@ impl Reader {
             }
             // `mark` is the place whose next character starts the digits that a mark would group.
             let number_char = |c: &char, mark: usize| {
-                let other_decimal = || either_decimal && matches!(c, '.' | ',') && !three_digits_after(&raw, mark);
+                let other_decimal = || either_decimal && matches!(c, '.' | ',') && !(Some(*c) == self.group && three_digits_after(&raw, mark));
                 digit(*c).is_some() || *c == self.decimal || other_decimal()
             };
             let before = start.checked_sub(1).and_then(|i| raw.get(i));
@@ -312,7 +312,16 @@ impl Reader {
     /// The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator;
     /// `None` for any other text.
     pub fn share(&self, text: &str) -> Option<f64> {
-        let either_decimal = !self.own_decimal_only;
+        self.read_share(text, !self.own_decimal_only)
+    }
+
+    /// [`Self::share`] for a strict field: a fraction reads only with the reader's own decimal separator.
+    pub(crate) fn share_strict(&self, text: &str) -> Option<f64> {
+        self.read_share(text, false)
+    }
+
+    /// [`Self::share`], where `either_decimal` says whether both `.` and `,` can be the decimal separator.
+    fn read_share(&self, text: &str, either_decimal: bool) -> Option<f64> {
         let chars = self.squeeze(text, either_decimal).ok()?;
         let number = chars.strip_suffix(&['%'])?;
         let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0, either_decimal };
@@ -859,6 +868,11 @@ mod tests {
             assert_eq!(arabic.read(text, None), Ok(want), "{text:?}");
         }
         assert_eq!(arabic.read_tagged_strict("18.5", None), Err(StrictReadError::Invalid), "strict reading takes the reader's own mark only");
+        let comma = Reader::new().decimal(',');
+        assert_eq!(comma.read("0.125", None), Ok(0.125));
+        for text in ["0 .125", "0. 125", "1 .234"] {
+            assert_eq!(comma.read(text, None), Err(NotAValue), "{text:?}");
+        }
     }
 
     #[test]

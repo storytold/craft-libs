@@ -181,6 +181,39 @@ fn typing_on_keeps_a_preset_or_a_reference_point_set_during_the_typing() {
     }
 }
 
+/// A reference point picked in the fields while a number is typed stays at its point of the box when the typing goes on,
+/// after Enter and after Escape. The fields report the pick as a row with the same corners and another pivot.
+#[trial]
+fn a_point_picked_in_the_fields_during_the_typing_stays() {
+    let start = BoxState::from_rect(FRAME);
+    let anchor = Anchor9::TopLeft;
+    let start_point = start.point_at(anchor);
+    assert_ne!(start_point, start.pivot);
+
+    let pick_during_typing = || {
+        let (mut s, id) = typing_a_width();
+        let typed = *s.state();
+        let picked = row(BoxState::new(typed.quad, typed.point_at(anchor)));
+        s.apply(TransformEdit::Fields(Box::new(set(picked))), 0.2);
+        (s, id)
+    };
+
+    let (mut s, id) = pick_during_typing();
+    let updated = start.scaled_about_pivot(2.5, 1.0);
+    s.apply(TransformEdit::Fields(Box::new(update(id, row(updated)))), 0.3);
+    assert_eq!(s.state().pivot, updated.point_at(anchor));
+    let committed = start.scaled_about_pivot(3.0, 1.0);
+    s.apply(TransformEdit::Fields(Box::new(commit(id, row(committed)))), 0.4);
+    assert_eq!(s.state().quad, committed.quad);
+    assert_eq!(s.state().pivot, committed.point_at(anchor));
+
+    let (mut s, id) = pick_during_typing();
+    let cancel = EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row(start))));
+    s.apply(TransformEdit::Fields(Box::new(cancel)), 0.3);
+    assert_eq!(s.state().quad, start.quad);
+    assert_eq!(s.state().pivot, start_point);
+}
+
 /// A warp that the app sets while a number is typed ends the typing: the box under the warp stays as it is, a cancel of
 /// the typing takes nothing back, and Undo works.
 #[trial]

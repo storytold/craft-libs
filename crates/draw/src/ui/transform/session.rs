@@ -620,8 +620,9 @@ impl<W: TransformWarp> TransformSession<W> {
     ///   phase, as PhotoCraft refuses it ("Commit or cancel the transform first").
     /// - `WarpRequested` in the Box phase answers [`TransformRequest::NeedWarp`] with the current
     ///   box; `Warp(w)` stores the warp (entering the Warp phase); `LeaveWarp` drops it.
-    /// - While a gesture runs, `Preset` and `Pivot` are kept: a later Update or Commit sets the gesture's value under
-    ///   them, and the Cancel takes back only what the gesture did. `Warp(w)` ends the gesture and keeps the box as it is.
+    /// - While a gesture runs, `Preset`, `Pivot` and a reference point picked in the fields are kept: a later Update or
+    ///   Commit sets the gesture's value under them, and the Cancel takes back only what the gesture did. `Warp(w)` ends
+    ///   the gesture and keeps the box as it is.
     ///
     /// Ending the session is [`commit`](Self::commit) or [`discard`](Self::discard), which the app
     /// calls after the pass's edits when a widget reported `apply` or `discard`.
@@ -653,14 +654,7 @@ impl<W: TransformWarp> TransformSession<W> {
                     draft.set_reading(state.reading_after(&before, held, draft.frame));
                 });
             }
-            TransformEdit::Fields(event) => self.gesture(*event, now, false, |draft, row| {
-                if draft.state != row.state || draft.skew_v != row.skew_v {
-                    draft.quarter_turns = 0;
-                }
-                draft.state = row.state;
-                draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
-                draft.flat = row.flat;
-            }),
+            TransformEdit::Fields(event) => self.apply_fields(*event, now),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => self.apply_kept(KeptEdit::Preset(preset)),
             TransformEdit::Interpolation(interpolation) => self.interpolation = interpolation,
@@ -703,6 +697,32 @@ impl<W: TransformWarp> TransformSession<W> {
         None
     }
 
+    /// One event of the fields: a typed or scrubbed number, or a pick of the reference point.
+    fn apply_fields(&mut self, event: EditEvent<TransformRow>, now: f64) {
+        if let Some(anchor) = self.picked_reference(&event) {
+            self.keep(KeptEdit::Pivot(anchor));
+        }
+        self.gesture(event, now, false, |draft, row| {
+            if draft.state != row.state || draft.skew_v != row.skew_v {
+                draft.quarter_turns = 0;
+            }
+            draft.state = row.state;
+            draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
+            draft.flat = row.flat;
+        });
+    }
+
+    /// The point of the box that `event` moves the reference point to: a Set that leaves the corners where they are and
+    /// has another pivot. `None` for any other event.
+    fn picked_reference(&self, event: &EditEvent<TransformRow>) -> Option<Anchor9> {
+        match event {
+            EditEvent::Set { after, .. } if after.state.quad == self.draft.state.quad && after.state.pivot != self.draft.state.pivot => {
+                after.state.anchor_of_pivot()
+            }
+            _ => None,
+        }
+    }
+
     /// Applies a rotate or flip preset as part of one undo step for consecutive calls, even across
     /// idle passes. An ordinary [`apply`](Self::apply), Undo or Redo ends the run. The pending
     /// change is immediately available to Undo. Use ordinary `TransformEdit::Preset` for presets
@@ -741,16 +761,20 @@ impl<W: TransformWarp> TransformSession<W> {
         self.revision += 1;
     }
 
-    /// Makes `edit` to the draft. While a gesture runs, the draft that its cancel puts back gets the edit too, and the
-    /// gesture's later values go under it ([`set_gesture_value`](Self::set_gesture_value)).
+    /// Makes `edit` to the draft, and keeps it while a gesture runs ([`keep`](Self::keep)).
     fn apply_kept(&mut self, edit: KeptEdit) {
-        let paired = self.paired_quarter_turn_readout;
+        self.keep(edit);
+        edit.apply(&mut self.draft, self.paired_quarter_turn_readout);
+    }
+
+    /// While a gesture runs, makes `edit` to the draft that its cancel puts back and records it for the gesture's later
+    /// values ([`set_gesture_value`](Self::set_gesture_value)). The draft itself stays as it is.
+    fn keep(&mut self, edit: KeptEdit) {
         if let Some(before) = &mut self.before {
             let kept = self.kept.get_or_insert_with(|| KeptEdits { start: before.clone(), gesture: self.draft.clone(), edits: Vec::new() });
             kept.edits.push(edit);
-            edit.apply(before, paired);
+            edit.apply(before, self.paired_quarter_turn_readout);
         }
-        edit.apply(&mut self.draft, paired);
     }
 
     /// Sets a value of the running gesture. It is made from the box that the gesture began on, so the edits kept since
