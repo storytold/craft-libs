@@ -42,7 +42,8 @@ const FOCUS_TAGS: [u16; 6] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402];
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderRead {
-    /// The focus point a whole-file read gives ([`crate::extract`]`(file).focus`).
+    /// The focus point a whole-file read gives: [`crate::extract`]`(file).focus`, or for a HEIF, which
+    /// [`crate::extract`] does not open, [`crate::read_exif`] of the Exif [`craft_heif::items::read`] returns.
     pub focus: Option<FocusPoint>,
     /// Bytes read from the file.
     pub bytes_read: u64,
