@@ -202,6 +202,7 @@ impl Component for CodeView<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<ListWords>();
+        access.name(Name::Lines(cx.resolved.label.to_owned()));
         access.pans(false, true);
         access.description(words.scrolls_sideways.as_str());
         for (at, rect) in &self.shown {

@@ -126,8 +126,10 @@ pub enum Name {
     /// The component's label (an enclosing field label replaces it).
     #[default]
     FromLabel,
-    /// This text.
+    /// This text, read as one line: a line break in it is a space.
     Text(String),
+    /// This text with its line breaks, where they are part of what it says, as in code.
+    Lines(String),
     /// These texts, joined with a comma.
     Joined(Vec<String>),
     /// The text of the node with this id.
@@ -137,11 +139,11 @@ pub enum Name {
 }
 
 impl Name {
-    /// The text the name gives itself: a `Text`'s, or a `Joined`'s texts joined with a comma. `None` for a name taken
-    /// from a label or another node, and for no name.
+    /// The text the name gives itself: a `Text`'s or a `Lines`', or a `Joined`'s texts joined with a comma. `None` for a
+    /// name taken from a label or another node, and for no name.
     pub(crate) fn own_text(&self) -> Option<String> {
         match self {
-            Name::Text(text) => Some(text.clone()),
+            Name::Text(text) | Name::Lines(text) => Some(text.clone()),
             Name::Joined(parts) => Some(parts.join(", ")),
             Name::FromLabel | Name::LabelledBy(_) | Name::Decorative => None,
         }

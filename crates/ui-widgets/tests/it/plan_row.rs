@@ -564,7 +564,8 @@ fn code_scrolls_sideways() {
             rig.key(Key::Tab, Modifiers::NONE);
             let tree = rig.frames.tree();
             stops.push(tree.name_of(tree.focused_key()).unwrap_or_default().to_owned());
-            if stops.last().is_some_and(|name| *name == WIDE.replace('\n', " ")) {
+            // Its lines are lines to assistive technology too.
+            if stops.last().is_some_and(|name| name == WIDE) {
                 break;
             }
         }
@@ -621,6 +622,14 @@ fn a_long_row_has_a_short_name_and_all_its_texts() {
     let mut short = Rig::new(linked(), Direction::Ltr);
     short.frame(Vec::new());
     assert!(node_of(&mut short, Role::PARAGRAPH).is_empty(), "the name of a short row has all of it");
+
+    // A name has no lines, but code has.
+    let lines = "if ready {\n    go();\n}";
+    let block = |text: &str| PlanBlock::Code { text: code(text), bar: 8.0, part: CODE.into() };
+    let mut short = Rig::new(RowPlan::new(vec![text("Do this:"), block(lines), block("go();")]), Direction::Ltr);
+    short.frame(Vec::new());
+    let paragraphs: Vec<String> = node_of(&mut short, Role::PARAGRAPH).into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(paragraphs, [lines]);
 }
 
 /// The colour of the text that starts with `text`.

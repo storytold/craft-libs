@@ -139,7 +139,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New blocks of a `RowPlan`: `Lead` puts something beside wrapped text, and `Code` shows lines that do not wrap, which
   scroll sideways by the wheel, a bar and the Left and Right keys. A `Clamp` has `is_open`, a chip can be as wide as its
   text (`FlowItem::labelled`), and a stretch of text has a type size of its own (`TextSpan::role`). `FlowItem` is made by
-  `FlowItem::new`.
+  `FlowItem::new`. Assistive technology reads the lines of `Code` as lines (`Name::Lines`).
 - The row that the person presses, or acts on by the keyboard or assistive technology, stays where it is while it opens or
   closes, or rows after it do. `RichListState::hold` and `ListWindow::hold` do this for a change that comes from elsewhere.
   A list that follows its end stops that then, until the person scrolls to the end or the app calls `follow_end`.

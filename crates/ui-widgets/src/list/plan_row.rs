@@ -319,12 +319,13 @@ type Slots<'r> = Box<dyn FnMut(&mut PaintUi<'_>, PlanSlot) + 'r>;
 /// what does not fit. A press on a text is then one for the text; [`press_selects_row`](Self::press_selects_row) gives it to
 /// the row while rows are selected by a click.
 ///
-/// A [`PlanBlock::Code`] wider than its room scrolls sideways: by the wheel, its bar, and the Left and Right keys once Tab
-/// has reached it.
+/// A [`PlanBlock::Code`] wider than its room scrolls sideways: by the wheel, its bar, and the Left and Right keys once it has the
+/// focus. In a list, which is one stop of Tab, Right goes from the row to its controls and such code, and Escape goes back;
+/// a row by itself has them as stops of Tab.
 ///
 /// Assistive technology reads the start of the texts as the row's name, after its label if it has one. Where the name does
-/// not have all of them, each text is a paragraph in the row too. Links, explained words, marks and code that scrolls are
-/// nodes in the row.
+/// not have all of them, each text is a paragraph in the row too; code of more than one line always is, with its line breaks.
+/// Links, explained words, marks and code that scrolls are nodes in the row.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct PlanRow<'r> {
     #[common]
@@ -362,8 +363,9 @@ pub struct PlanRow<'r> {
     links: Vec<LinkPart>,
     /// The marks near the view, each with its rect.
     marked: Vec<(CodeMark, Rect)>,
-    /// The texts near the view, by number, where the name of the row does not have all of them.
-    paragraphs: Vec<(u64, Rect)>,
+    /// The texts near the view, by number, where the name of the row does not have all of them, and whether each is code.
+    /// Where it has all, only the code of more than one line, as a name has no lines.
+    paragraphs: Vec<(u64, Rect, bool)>,
     /// The name of the row without its label.
     said: String,
 }
@@ -446,6 +448,9 @@ impl<'r> PlanRow<'r> {
 
     /// Shows what the app has for a part of the plan, with [`PaintUi::child`] at [`PlanSlot::rect`], or paints there. It is
     /// called in reading order, for the parts near the view only.
+    ///
+    /// Page Up and Page Down on a control in a row turn the page of a [`RichList`](super::RichList) and leave the focus on the
+    /// control, also where that is a widget of egui that the app draws over the rows by itself.
     #[must_use]
     pub fn slots(mut self, show: impl FnMut(&mut PaintUi<'_>, PlanSlot) + 'r) -> Self {
         self.slots = Some(Box::new(show));
@@ -717,11 +722,16 @@ impl Component for PlanRow<'_> {
         let paragraphs = &mut self.paragraphs;
         pieces((&self.plan, &placed), (rect, view), cx.flow.is_rtl(), self.cards.as_ref(), &mut |piece, clip| match piece {
             Piece::Text { nth, spec, rect, room, .. } => {
-                paragraphs.push((nth, rect.intersect(clip)));
+                if !is_whole {
+                    paragraphs.push((nth, rect.intersect(clip), false));
+                }
                 texts.push((nth, Cow::Borrowed(spec), rect, room, clip));
             }
             Piece::Code { nth, spec, rect, size, bar, .. } => {
-                paragraphs.push((nth, rect.intersect(clip)));
+                let has_lines = || bar.is_none() && spec.spans.iter().any(|span| span.text.contains('\n'));
+                if !is_whole || has_lines() {
+                    paragraphs.push((nth, rect.intersect(clip), true));
+                }
                 // One that scrolls is a component of its own.
                 if bar.is_none() {
                     texts.push((nth, spec.unwrapped(), rect, size.x, clip));
@@ -729,9 +739,6 @@ impl Component for PlanRow<'_> {
             }
             _ => {}
         });
-        if is_whole {
-            self.paragraphs.clear();
-        }
         for (nth, spec, rect, room, clip) in &texts {
             let (nth, rect, room, clip) = (*nth, *rect, *room, *clip);
             let marks = marks_of(&self.marks, nth);
@@ -815,11 +822,11 @@ impl Component for PlanRow<'_> {
         }
         if !self.paragraphs.is_empty() {
             let texts = self.plan.texts();
-            for (nth, rect) in &self.paragraphs {
+            for (nth, rect, is_code) in &self.paragraphs {
                 let text = usize::try_from(*nth).ok().and_then(|nth| texts.get(nth)).map(|spec| written(spec)).unwrap_or_default();
                 let node = access.node(PARAGRAPH.at(*nth), Role::PARAGRAPH);
                 node.bounds(*rect);
-                node.name = Name::Text(text);
+                node.name = if *is_code { Name::Lines(text) } else { Name::Text(text) };
             }
         }
     }

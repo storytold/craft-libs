@@ -137,7 +137,7 @@ struct Named {
 fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
     let (text, labelled_by, hidden) = match name {
         Name::FromLabel => (label.to_owned(), Vec::new(), false),
-        Name::Text(_) | Name::Joined(_) => (name.own_text().unwrap_or_default(), Vec::new(), false),
+        Name::Text(_) | Name::Lines(_) | Name::Joined(_) => (name.own_text().unwrap_or_default(), Vec::new(), false),
         Name::LabelledBy(id) => (String::new(), vec![*id], false),
         Name::Decorative => (String::new(), Vec::new(), true),
     };
@@ -146,12 +146,12 @@ fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
     } else {
         text
     };
-    let text = one_line(text);
+    let text = if matches!(name, Name::Lines(_)) { text } else { one_line(text) };
     Named { text: (!text.is_empty()).then_some(text), labelled_by, hidden }
 }
 
-/// A name is read as one line: a label's own line break ("Effect\nOptions", a stacked face's two lines) reads as a
-/// space.
+/// A name is read as one line, unless it is [`Name::Lines`]: a label's own line break ("Effect\nOptions", a stacked
+/// face's two lines) reads as a space.
 fn one_line(text: String) -> String {
     if !text.contains('\n') {
         return text;
