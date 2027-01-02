@@ -3327,7 +3327,8 @@ fn an_overflowing_fitting_strip_shows_the_shown_tab_whole() {
 }
 
 /// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked. A
-/// tab that is disabled while a secondary press is down on it asks for no menu.
+/// tab that is disabled while a secondary press is down on it asks for no menu, and neither does one in a strip that is
+/// disabled before the press comes up on the tab.
 #[trial]
 fn a_disabled_tab_that_peeks_out_takes_no_click() {
     use craft_behavior::{DisplayOrder, ItemSource};
@@ -3354,11 +3355,11 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let enabled = Rc::new(Cell::new(false));
     let picked = Rc::new(Cell::new(None));
     let source = Source { titles: (0..12).map(view_title).collect(), enabled: enabled.clone() };
-    let menus = Rc::new(Cell::new(0));
-    let (seen, asked) = (picked.clone(), menus.clone());
+    let (menus, strip_on) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let (seen, asked, on) = (picked.clone(), menus.clone(), strip_on.clone());
     let mut fixture = Fixture::new(move |ui| {
         ui.set_max_width(700.0);
-        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
+        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0).enabled(on.get());
         let out = strip.show_items(ui, &source, &mut |key, _| Tab::new(view_title(*key)));
         if out.picked.is_some() {
             seen.set(out.picked);
@@ -3393,6 +3394,19 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
         fixture.frame(vec![]);
         fixture.frame(vec![secondary(at, false)]).settle();
         assert_eq!(menus.get(), requests, "the tab stays enabled: {stays}");
+    }
+
+    enabled.set(true);
+    fixture.settle();
+    let start = peek(&fixture).rect.left_center();
+    let (beside, inside) = (start - egui::vec2(1.0, 0.0), start + egui::vec2(1.0, 0.0));
+    for (stays, requests) in [(true, 1), (false, 0)] {
+        fixture.advance(1.0).frame(vec![moved(beside)]).settle();
+        menus.set(0);
+        fixture.frame(vec![secondary(beside, true)]);
+        strip_on.set(stays);
+        fixture.frame(vec![secondary(inside, false)]).settle();
+        assert_eq!(menus.get(), requests, "the strip stays enabled: {stays}");
     }
 }
 
@@ -3614,6 +3628,9 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     assert_eq!(menus.take(), [], "a release farther away than a click may move asks for none");
     fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true), secondary(at, false)]).settle();
     assert_eq!(menus.take(), [(hidden, true, Some(at))], "a click within one frame asks once");
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true)]);
+    fixture.key(Key::Escape, Modifiers::NONE).frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [], "Escape ends the press, so its release asks for no menu");
     fixture.advance(1.0).frame(vec![moved(at)]);
 
     fixture.frame(vec![secondary(at, true)]);
@@ -3622,6 +3639,16 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     fixture.frame(vec![secondary(at, false)]).settle();
     assert_eq!(menus.take(), [(hidden + 1, false, Some(at))], "the tab under the release is another than the one pressed");
     assert!(!picked.get(), "a secondary click shows no tab");
+
+    // While the primary button is down on the tab, too, only a secondary press on the tab itself is a click on it.
+    swapped.set(None);
+    fixture.settle();
+    for (from, click) in [(before, false), (inside, true)] {
+        fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![press(inside)]);
+        fixture.frame(vec![moved(from), secondary(from, true)]);
+        fixture.frame(vec![moved(inside), release(inside), secondary(inside, false)]).settle();
+        assert_eq!(menus.take(), [(hidden, click, Some(inside))], "the secondary press went down on the tab: {click}");
+    }
 }
 
 /// A secondary press on the tab that peeks out whose release the window never got is no click on the tab: the host ends the
