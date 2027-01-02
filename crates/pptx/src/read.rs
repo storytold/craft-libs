@@ -13,7 +13,7 @@ use craft_drawingml::part::{self, Source};
 use craft_drawingml::read as dml;
 use craft_drawingml::xmlx::{self, has_rel_refs, keep_with};
 use craft_opc::Rels;
-use craft_xml::{El, Local, value};
+use craft_xml::{El, Local, Pat, value};
 
 use crate::package::{Doc, Package};
 use crate::placeholder::{Owner, parents};
@@ -62,12 +62,18 @@ pub struct Imp<'a> {
     /// only; the model keeps it unique in the presentation, so a later slide's shape that repeats
     /// one is given a fresh id (the slide's own references follow it through its [`shapes::IdCtx`]).
     pub slide_shape_ids: HashSet<u32>,
-    /// Warnings for content cut to fit a limit during import.
+    /// Warnings for content reduced or omitted during import.
     pub warnings: Vec<String>,
+    /// How many of `warnings` are about embedded controls, which have a cap of their own.
+    pub control_warnings: usize,
 }
 
-/// Import warnings kept; a hostile file with many oversized tables adds no more than this.
+/// Maximum number of warnings kept in the import report, not counting those about embedded controls.
 const MAX_IMPORT_WARNINGS: usize = 32;
+
+/// Maximum number of embedded-control warnings kept in the import report, so many slides with
+/// controls cannot push out the other warnings.
+const MAX_CONTROL_WARNINGS: usize = 8;
 
 impl<'a> Imp<'a> {
     fn new(pkg: &'a Package, defaults: &'a dyn Defaults, next: u32, chart_points_cap: usize) -> Self {
@@ -93,12 +99,21 @@ impl<'a> Imp<'a> {
             has_rels: HashMap::new(),
             slide_shape_ids: HashSet::new(),
             warnings: vec![],
+            control_warnings: 0,
         }
     }
     /// Record something the file lost, and log it.
     pub fn warn(&mut self, msg: String) {
         log::warn!("pptx: {msg}");
-        if self.warnings.len() < MAX_IMPORT_WARNINGS {
+        if self.warnings.len() - self.control_warnings < MAX_IMPORT_WARNINGS {
+            self.warnings.push(msg);
+        }
+    }
+    /// Like [`Self::warn`], for an embedded control; these are capped apart from the others.
+    pub fn warn_control(&mut self, msg: String) {
+        log::warn!("pptx: {msg}");
+        if self.control_warnings < MAX_CONTROL_WARNINGS {
+            self.control_warnings += 1;
             self.warnings.push(msg);
         }
     }
@@ -361,7 +376,11 @@ fn load(pkg: &Package, name: &str) -> Option<Doc> {
     let rels = pkg.rels(name);
     // A 3-D model choice stays (even when its `Requires` prefix is not otherwise understood), so
     // the shape reader can keep the model and its fallback picture.
-    xmlx::resolve_mc_keeping(&mut d.root, &|ac| ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels)));
+    // A control wrapper stays too, so the control reader can prefer an inert preview and
+    // report any controls it cannot represent.
+    xmlx::resolve_mc_keeping_with_parent(&mut d.root, &|parent, ac| {
+        (Local("controls").matches(parent) && shapes::wraps_control(ac)) || ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels))
+    });
     Some(d)
 }
 
@@ -418,8 +437,7 @@ pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presenta
     import_report(bytes, defaults).map(|(p, lost, _)| (p, lost))
 }
 
-/// [`import_checked`], plus warnings for content the file had that was cut to fit a limit (a
-/// table past the cell cap keeps its leading rows).
+/// [`import_checked`], plus warnings for content reduced or omitted during import.
 pub fn import_report(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
     import_report_with_chart_points(bytes, defaults, chart::MAX_PRESENTATION_CHART_POINTS)
 }
