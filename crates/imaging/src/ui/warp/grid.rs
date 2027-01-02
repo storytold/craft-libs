@@ -555,9 +555,11 @@ impl<'a> WarpGrid<'a> {
         {
             cx.memory::<Slot>().toggle_anchor(index);
         }
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
-            let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            let by = space.view.unmap_vec(direction) * step;
+        let mut by = craft_behavior::kurbo::Vec2::ZERO;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
+            by += space.view.unmap_vec(direction) * if mods.shift { NUDGE_FAR } else { NUDGE };
+        }
+        if by != craft_behavior::kurbo::Vec2::ZERO {
             let group = &cx.memory::<Slot>().selected_anchors;
             let group = if group.contains(&index) { group.as_slice() } else { &[] };
             let edit = WarpEdit::Point { index, by };

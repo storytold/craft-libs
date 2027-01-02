@@ -1744,18 +1744,18 @@ impl<'a> TransformBox<'a> {
         let picked = keyed.0;
         self.report.picked = picked;
         let takes_arrows = self.session_arrows || (cx.is_focused() && (focused.is_none() || picked.is_some()));
-        if takes_arrows && let Some((direction, mods)) = cx.intents().take_nudge() {
+        let part = picked.filter(|&part| self.rules.allows(part) && (self.reference_point || part != BoxPart::Pivot)).unwrap_or(BoxPart::Inside);
+        let mut next: Option<BoxState> = None;
+        while takes_arrows && let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let doc = space.view.unmap_vec(direction);
             let length = doc.hypot();
             if length > 0.0 {
-                let part =
-                    picked.filter(|&part| self.rules.allows(part) && (self.reference_point || part != BoxPart::Pivot)).unwrap_or(BoxPart::Inside);
-                let next = self.nudged(shown, part, doc * (step / length));
-                if next != *shown {
-                    cx.set(next);
-                }
+                next = Some(self.nudged(next.as_ref().unwrap_or(shown), part, doc * (step / length)));
             }
+        }
+        if let Some(next) = next.filter(|next| next != shown) {
+            cx.set(next);
         }
         if self.session_commit && cx.intents().take(Intent::Submit) {
             self.report.apply = Some(ApplyBy::Key);

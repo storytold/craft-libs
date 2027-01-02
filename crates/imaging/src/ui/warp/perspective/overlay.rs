@@ -328,18 +328,21 @@ impl PerspectiveWarp<'_> {
         let focused = cx.active_part().filter(|part| part.key == CORNER).and_then(|part| part.index).map(corner_of);
         let Some(corner) = focused.filter(|c| c.plane < planes.len()) else { return };
         let layout = !self.warp();
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        let mut nudged = None;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let toward = space.view.unmap_vec(direction);
             if toward.hypot() > 0.0 {
                 let by = toward / toward.hypot() * step;
-                let mut moved = planes.to_vec();
+                let moved = nudged.get_or_insert_with(|| planes.to_vec());
                 for c in group_of(planes, corner) {
                     let at = corners(&moved[c.plane], !layout)[c.corner] + by;
-                    place(&mut moved, &[c], at, layout);
+                    place(moved, &[c], at, layout);
                 }
-                cx.set(moved);
             }
+        }
+        if let Some(moved) = nudged {
+            cx.set(moved);
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
         let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));

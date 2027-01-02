@@ -227,6 +227,8 @@ pub(crate) struct FocusedRecord {
     pub(crate) pages: bool,
     /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
     pub(crate) typed: bool,
+    /// The focused stop takes the arrows as nudges of its content (`KeyRole::nudge`).
+    pub(crate) nudges: bool,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,

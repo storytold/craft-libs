@@ -520,7 +520,7 @@ impl<'a> Guides<'a> {
         }
         let nudge_range = self.nudge_range(space, guide.along);
         let mut position = guide.position;
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { self.big_step } else { self.step };
             position += place::nudge_sign(&space.view, guide.along, direction) * step;
         }

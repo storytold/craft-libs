@@ -2381,6 +2381,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
         true
     }
 
+    /// Offers the arrow nudges to the tool one by one, in the order of their presses, up to the first one it leaves.
+    fn offer_nudges(&mut self, intents: &mut keys::Intents) -> bool {
+        let mut taken = false;
+        while self.offer(intents, take_nudge) {
+            taken = true;
+        }
+        taken
+    }
+
     /// The keys the canvas holds: intents routed to it while it has focus, the arrows, Enter and Escape while nothing
     /// in the window has focus and no modal layer covers the canvas, and the chords the tool claimed at the end of the
     /// last pass. A session control in the canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts
@@ -2389,7 +2398,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// canvas's, for the scopes around it.
     fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool) {
         keys::with_canvas_window_intents(ctx, rtl, |window| {
-            let mut taken = self.offer(window, take_nudge);
+            let mut taken = self.offer_nudges(window);
             taken |= self.offer(window, |intents| intents.take(Intent::Submit).then_some(ToolKey::Submit));
             if !self.cancelled {
                 taken |= self.offer(window, |intents| intents.take(Intent::Cancel).then_some(ToolKey::Cancel));
@@ -2397,7 +2406,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             taken
         });
         let mut intents = keys::intents_of(ctx, Some(canvas), rtl);
-        let mut taken = self.offer(&mut intents, take_nudge);
+        let mut taken = self.offer_nudges(&mut intents);
         if self.state.claims.nudges {
             // Increment is the arrow toward the reading end, as for any focused control.
             let forward = if rtl { -Vec2::X } else { Vec2::X };

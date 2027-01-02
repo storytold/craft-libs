@@ -499,12 +499,13 @@ impl<'a> SliceOverlay<'a> {
         if arrived && self.events.is_empty() {
             self.events.push(SliceEvent::Select { number: Some(item.number), add: false, mods: Mods::NONE });
         }
-        if let Some((direction, mods)) = cx.intents().take_nudge()
-            && item.origin == SliceOrigin::User
-        {
+        let mut rect = item.rect;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let doc = space.view.unmap_vec(direction);
-            let rect = item.rect + whole(doc * (step / doc.hypot().max(f64::EPSILON)));
+            rect = rect + whole(doc * (step / doc.hypot().max(f64::EPSILON)));
+        }
+        if item.origin == SliceOrigin::User && rect != item.rect {
             let event = Run::set(words.move_slice.as_str().into(), item.rect, rect);
             self.events.push(SliceEvent::moved(item.number, event));
         }

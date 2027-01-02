@@ -330,7 +330,7 @@ impl<'a> BlurPinsOverlay<'a> {
         if arrived {
             next.selected = Some(index);
         }
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             next.selected = Some(index);
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let by = view.unmap_vec(direction);

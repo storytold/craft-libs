@@ -270,7 +270,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 && nudges(press)
                 && let Some(nudge) = nudge_of(press)
             {
-                routed.entry(None).or_default().nudge = Some(nudge);
+                routed.entry(None).or_default().nudges.push_back(nudge);
                 *taken = if canvas.is_some() { Taken::Canvas } else { Taken::Yes };
             } else if let Some(canvas) = &canvas
                 && let Some(Intent::Move(mv @ (NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End), mods)) =
@@ -1465,7 +1465,7 @@ pub(super) fn undeclared_arrow(keys: &focus::KeyUse, key: Key, mods: Mods) -> bo
     is_arrow(key) && (keeps_arrow_key(keys.keep, key) || keys.moves) && !keys.keeps_arrow_mods(mods)
 }
 
-fn is_arrow(key: Key) -> bool {
+pub(super) fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
 }
 
@@ -1521,7 +1521,7 @@ fn apply_press(
         PressRoute::Activate => route_activate(ctx, rec, press.repeat, routed, activated),
         PressRoute::Close(layer) => overlay::request_close(ctx, layer, overlay::CloseReason::Requested),
         PressRoute::Intent(intent) => push(routed, id, intent, false),
-        PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudge = Some(nudge),
+        PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudges.push_back(nudge),
     }
     Taken::Yes
 }

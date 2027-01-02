@@ -404,14 +404,16 @@ impl PinWarp<'_> {
         let Some(picked) = focused.filter(|&i| i < pins.len()) else {
             return;
         };
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        let mut nudged = None;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let toward = space.view.unmap_vec(direction);
             if toward.hypot() > 0.0 {
-                let mut moved = pins.to_vec();
-                moved[picked].at += toward / toward.hypot() * step;
-                cx.set(moved);
+                nudged.get_or_insert_with(|| pins.to_vec())[picked].at += toward / toward.hypot() * step;
             }
+        }
+        if let Some(moved) = nudged {
+            cx.set(moved);
         }
         if cx.intents().take_edit() == Some(EditCommand::SelectAll) {
             self.report.select = Some((0..pins.len()).collect());

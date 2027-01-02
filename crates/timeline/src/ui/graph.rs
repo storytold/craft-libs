@@ -882,6 +882,18 @@ impl Frame {
     }
 }
 
+/// Takes this pass's arrows: how many frames and how many value steps the ones without a modifier move the keys.
+fn taken_steps(cx: &mut Cx<'_, GraphEditor<'_>>) -> (i64, f64) {
+    let (mut frames, mut steps) = (0, 0.0);
+    while let Some((direction, mods)) = cx.intents().take_nudge() {
+        if mods.is_none() {
+            frames += i64::from(direction.x > 0.0) - i64::from(direction.x < 0.0);
+            steps -= f64::from(direction.y);
+        }
+    }
+    (frames, steps)
+}
+
 /// The index of the handle part of the `n`-th key on `side`.
 fn handle_index(n: usize, side: u64) -> u64 {
     2 * n as u64 + side
@@ -1121,13 +1133,12 @@ impl Component for GraphEditor<'_> {
         }
 
         // The keys: arrows move the selected keys, F9 the Easy Ease family, Delete deletes.
-        if let Some((direction, _)) = cx.intents().take_nudge().filter(|(_, mods)| mods.is_none())
-            && !self.shown.items.is_empty()
-        {
-            let delta_time = if direction.x == 0.0 { Tick::ZERO } else { Tick(axis.frame().0 * if direction.x < 0.0 { -1 } else { 1 }) };
+        let (frames, steps) = taken_steps(cx);
+        if (frames != 0 || steps != 0.0) && !self.shown.items.is_empty() {
             let curve = self.keys_of_curves().find(|(_, _, key)| self.shown.contains(&key.id)).map(|(_, curve, _)| curve.id);
             if let Some(curve) = curve {
-                self.keys = Some(DragEvent::Set(GraphKeyMove { curve, delta_time, delta_value: -f64::from(direction.y) * step }));
+                let delta_time = Tick(axis.frame().0.saturating_mul(frames));
+                self.keys = Some(DragEvent::Set(GraphKeyMove { curve, delta_time, delta_value: steps * step }));
             }
         }
         for (chord, action) in

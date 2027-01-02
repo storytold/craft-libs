@@ -118,7 +118,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'static> BackstageView<'a,
             let mut enter = false;
             if !measure::active(&ctx) && focus::focused_rec(&ctx).is_none() && commands::focus_within(&ctx, cx.resolved.id) {
                 keys::with_window_intents(&ctx, frame.env.direction().is_rtl(), |intents| {
-                    enter = intents.take_nudge().is_some();
+                    while intents.take_nudge().is_some() {
+                        enter = true;
+                    }
                     enter
                 });
             }

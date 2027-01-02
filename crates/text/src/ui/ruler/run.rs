@@ -92,7 +92,7 @@ fn take_steps(cx: &mut Cx<'_, TextRuler<'_>>, g: &super::Geometry, step: f32) ->
             _ => {}
         }
     }
-    if let Some((direction, mods)) = cx.intents().take_nudge() {
+    while let Some((direction, mods)) = cx.intents().take_nudge() {
         let size = nudge_size(step, mods.alt, mods.shift);
         by += direction.x * size * g.sign();
     }

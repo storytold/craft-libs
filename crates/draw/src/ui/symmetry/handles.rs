@@ -172,23 +172,25 @@ impl<'a> SymmetryHandles<'a> {
             return;
         }
         let picked = cx.active_part().filter(|part| part.key == SYMMETRY).and_then(|part| part.index);
-        let Some((direction, mods)) = cx.intents().take_nudge() else { return };
-        let next = if picked == Some(HANDLE) {
-            // Right is clockwise in every language: the canvas does not mirror.
-            if direction.x == 0.0 {
-                return;
+        let mut next = *shown;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
+            if picked == Some(HANDLE) {
+                // Right is clockwise in every language: the canvas does not mirror.
+                if direction.x == 0.0 {
+                    continue;
+                }
+                let step = if mods.shift { TURN_STEP_DEGREES } else { 1.0 };
+                next = Self::with(&next, next.center, next.rotation + step * f64::from(direction.x.signum()));
+            } else {
+                let doc = space.view.unmap_vec(direction);
+                let length = doc.hypot();
+                if length <= 0.0 {
+                    continue;
+                }
+                let step = if mods.shift { NUDGE_FAR } else { NUDGE };
+                next = Self::with(&next, next.center + doc * (step / length), next.rotation);
             }
-            let step = if mods.shift { TURN_STEP_DEGREES } else { 1.0 };
-            Self::with(shown, shown.center, shown.rotation + step * f64::from(direction.x.signum()))
-        } else {
-            let doc = space.view.unmap_vec(direction);
-            let length = doc.hypot();
-            if length <= 0.0 {
-                return;
-            }
-            let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            Self::with(shown, shown.center + doc * (step / length), shown.rotation)
-        };
+        }
         if next != *shown {
             cx.set(next);
         }

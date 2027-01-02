@@ -320,15 +320,19 @@ impl<'a> CylinderWarp<'a> {
         }
     }
 
-    /// The arrows move the picked handle by one unit (Shift ten) as one `Set`. The nudge is taken from the intents, so
-    /// a second pass finds none.
+    /// The arrows move the picked handle by one unit each (Shift ten), all of a pass as one `Set`. The nudges are taken
+    /// from the intents, so a second pass finds none.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, values: CylinderValues) {
         let focused =
             cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index).and_then(|index| HANDLES.get(index as usize).copied());
         let Some(handle) = focused else { return };
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        let mut next = None;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            cx.set(values.moved(handle, space.view.unmap_vec(direction) * step));
+            next = Some(next.unwrap_or(values).moved(handle, space.view.unmap_vec(direction) * step));
+        }
+        if let Some(next) = next {
+            cx.set(next);
         }
     }
 }

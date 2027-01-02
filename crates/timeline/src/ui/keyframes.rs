@@ -640,23 +640,28 @@ impl KeyframeLane<'_> {
     /// Left and Right select the previous and next key, Shift+Left and Right nudge the selected keys a frame, Delete
     /// asks to delete them.
     fn run_keys(&self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, sorted: &[&KeyframeMark], group: &KeyGroup<'_>, out: &mut Report) {
-        if let Some((direction, mods)) = cx.intents().take_nudge()
-            && direction.x != 0.0
-        {
+        let last = sorted.len() - 1;
+        let mut lead = self.selection.lead.and_then(|lead| sorted.iter().position(|key| key.id == lead));
+        let mut moved = 0;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
+            if direction.x == 0.0 {
+                continue;
+            }
             let toward = if direction.x < 0.0 { -1 } else { 1 };
             if mods.shift {
-                let selected: Vec<KeyframeId> = sorted.iter().filter(|key| self.selection.contains(&key.id)).map(|key| key.id).collect();
                 let (low, high) = group.limits();
-                let step = Tick(axis.frame().0 * toward);
-                if !selected.is_empty() && (low.0..=high.0).contains(&step.0) {
-                    out.delta = Some(EditEvent::set(Mixed::Same(Tick::ZERO), step, Arc::from(cx.resolved.label.to_owned()), None));
+                let next = axis.frame().0.saturating_mul(toward).saturating_add(moved);
+                if (low.0..=high.0).contains(&next) {
+                    moved = next;
                 }
             } else {
-                let last = sorted.len() - 1;
-                let lead = self.selection.lead.and_then(|lead| sorted.iter().position(|key| key.id == lead));
                 let at = if toward > 0 { lead.map_or(0, |at| (at + 1).min(last)) } else { lead.map_or(last, |at| at.saturating_sub(1)) };
+                lead = Some(at);
                 out.select = Some(SelectionChange::Set(vec![sorted[at].id]));
             }
+        }
+        if moved != 0 && sorted.iter().any(|key| self.selection.contains(&key.id)) {
+            out.delta = Some(EditEvent::set(Mixed::Same(Tick::ZERO), Tick(moved), Arc::from(cx.resolved.label.to_owned()), None));
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
         let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));

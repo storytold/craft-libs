@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::{layout_of, leaves_field, undeclared_arrow};
+use super::route::{is_arrow, layout_of, leaves_field, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -33,6 +33,10 @@ struct Strip<'a> {
     typing: bool,
     /// The focused stop's key use, if a stop has the focus.
     stop_keys: Option<KeyUse>,
+    /// The focused stop takes the arrows as nudges (`FocusedRecord::nudges`).
+    nudges: bool,
+    /// The key use of the window's document canvas while nothing has the focus (`target_canvas`).
+    canvas_keys: Option<KeyUse>,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
     press_captured: bool,
     claims: &'a Claims,
@@ -746,6 +750,27 @@ impl Strip<'_> {
             && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
     }
 
+    /// Whether a press of `key` with `mods` is a nudge: an arrow on a focused stop that takes nudges, or, with nothing
+    /// focused, an arrow the window's document canvas acts on, or any arrow in a window without one. An arrow with Cmd,
+    /// Ctrl or Alt that an enabled command is bound to is that command's.
+    fn is_nudge(&self, key: Key, mods: Mods) -> bool {
+        let takes = match (&self.stop_keys, &self.canvas_keys) {
+            (Some(_), _) => self.nudges,
+            (None, Some(canvas)) => canvas.nudge_mods.contains(mods),
+            (None, None) => !self.foreign,
+        };
+        takes && is_arrow(key) && !((mods.cmd || mods.ctrl || mods.alt) && (self.bound)(&Chord::new(mods, key)))
+    }
+
+    /// Whether a nudge with `mods`, an auto-repeat when `repeats`, waits for the keys in `batch`: for a nudge with other
+    /// modifiers, and, when it is no auto-repeat, for a key that acts at the component that reads the nudges (a claimed
+    /// chord, an Escape, an edit command, or an Enter, a Delete or a Backspace that is no auto-repeat).
+    fn nudge_waits(&self, batch: &Batch, mods: Mods, repeats: bool) -> bool {
+        let acts = |press: &Press| !press.repeat && matches!(press.key, Key::Enter | Key::Delete | Key::Backspace);
+        batch.presses.iter().any(|press| press.mods != mods && self.is_nudge(press.key, press.mods))
+            || (!repeats && (!batch.claimed.is_empty() || !batch.escapes.is_empty() || !batch.clips.is_empty() || batch.presses.iter().any(acts)))
+    }
+
     /// Where the input behind a press of `key` with `mods` at `place` starts to wait for the next frame, when the press takes
     /// the focus off a text field (`leaves_field`): behind the press, or behind the end of a composition that runs in the
     /// field (`ime::split_behind`).
@@ -761,8 +786,11 @@ impl Strip<'_> {
     /// (`split_behind`) or a text field replacement that must commit before the next draft. Editors apply replacements in
     /// input order.
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
-    /// press of it for the first one's step (`repeats_step`). The auto-repeats of a held key do not wait for one another:
-    /// they run in one pass, so the key does not go on after its release when frames are slow.
+    /// press of it for the first one's step (`repeats_step`). Another key, a claimed chord, an Escape or a clipboard event
+    /// waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before it that a component reads apart from
+    /// its nudges (`nudge_waits`), so a move, an undo and a move run in that order. Nudges with the same modifiers do not
+    /// wait for one another. The auto-repeats of a held key do not wait for one another either: they run in one pass, so
+    /// the key does not go on after its release when frames are slow.
     /// `down` are the keys held before `event`.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, (event, alt_gr): (&KeyEvent, bool), down: &[Key]) -> bool {
         let typed = !batch.texts.is_empty()
@@ -780,6 +808,9 @@ impl Strip<'_> {
                     || Self::access_may_move_focus(ctx, viewport, request)
             })
         };
+        // The commands of a pass run before its components read their nudges, and a component reads its nudges apart from
+        // its other keys, so a key and a nudge run in their order only in passes of their own.
+        let nudged = || batch.presses.iter().any(|press| self.is_nudge(press.key, press.mods));
         // Every press of a pass is routed from the stop that has the focus as the pass begins.
         let waits_for_leave = || {
             batch.presses.iter().filter(|press| !press.repeat).any(|press| {
@@ -796,18 +827,23 @@ impl Strip<'_> {
                 let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
                 let held = match self.use_of(*key, input) {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
-                    PressUse::Press => (typed || edited || selected) && !repeats && leaves_field(ctx, viewport, self.os, *key, input.mods),
+                    PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods, repeats),
+                    PressUse::Press => {
+                        !repeats && (nudged() || ((typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods)))
+                    }
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
                         edited
                             || Self::history_moves(batch, command)
                             || (!repeats && Self::repeats_step(ctx, viewport, batch, command))
                             || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
                     }
+                    PressUse::Claimed { .. } | PressUse::Edit(..) | PressUse::Escape => !repeats && nudged(),
                     _ => false,
                 };
                 after_move || held || waits_for_access() || waits_for_leave()
             }
-            KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access() || waits_for_leave(),
+            KeyEvent::Text(_) => waits_for_access() || waits_for_leave(),
+            KeyEvent::Clip { .. } => nudged() || waits_for_access() || waits_for_leave(),
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
                     || (request.edits_text()
@@ -1169,6 +1205,8 @@ pub(crate) fn input_hook(
             typed: record.typed,
             typing,
             stop_keys: keys,
+            nudges: record.nudges,
+            canvas_keys: canvas,
             press_captured,
             claims: &claims,
             edits: &edits,

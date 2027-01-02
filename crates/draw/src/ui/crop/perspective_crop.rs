@@ -573,28 +573,33 @@ impl PerspectiveCropQuad<'_> {
         if cx.intents().take(Intent::Cancel) {
             self.report.discard = true;
         }
-        let Some((direction, mods)) = cx.intents().take_nudge() else { return };
-        let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
-        let by = screen_step(view, DocVec::new(f64::from(direction.x), f64::from(direction.y)) * distance);
-        let (next, grab) = match picked {
-            Some((key, index)) if key == CORNER => {
-                let mut moved = quad;
-                moved[index] += by;
-                (moved, Grab::Corner { index, offset: DocVec::ZERO })
+        let mut now = quad;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
+            let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
+            let by = screen_step(view, DocVec::new(f64::from(direction.x), f64::from(direction.y)) * distance);
+            let (next, grab) = match picked {
+                Some((key, index)) if key == CORNER => {
+                    let mut moved = now;
+                    moved[index] += by;
+                    (moved, Grab::Corner { index, offset: DocVec::ZERO })
+                }
+                // The keys move a picked edge's two corners straight.
+                Some((key, index)) if key == EDGE => {
+                    let mut moved = now;
+                    moved[index] += by;
+                    moved[(index + 1) % 4] += by;
+                    (moved, Grab::Edge { index })
+                }
+                _ => (now.map(|p| p + by), Grab::Move),
+            };
+            let next = clamped(&now, next, grab, self.bounds);
+            if finite(&next) {
+                now = next;
             }
-            // The keys move a picked edge's two corners straight.
-            Some((key, index)) if key == EDGE => {
-                let mut moved = quad;
-                moved[index] += by;
-                moved[(index + 1) % 4] += by;
-                (moved, Grab::Edge { index })
-            }
-            _ => (quad.map(|p| p + by), Grab::Move),
-        };
-        let next = clamped(&quad, next, grab, self.bounds);
+        }
         // A nudge into the bounds' edge leaves the quad as it is and sets nothing.
-        if finite(&next) && next != quad {
-            cx.set(Some(next));
+        if now != quad {
+            cx.set(Some(now));
         }
     }
 }

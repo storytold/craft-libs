@@ -411,24 +411,42 @@ impl CanvasSpace {
         self.keys
     }
 
-    /// Takes this pass's arrow that nothing in the canvas's body took: the one routed to the focused canvas, or, with
-    /// nothing in the window focused, the window's. A body that pages its document itself
-    /// ([`Canvas::keys_to_body`](super::Canvas)) runs its tool host and controls first, which take the arrows a tool
-    /// or a session claims, and moves its view with what is left in the same pass. `None` when the arrow was taken,
-    /// or there was none; a measuring run reads it without taking it.
+    /// Takes this pass's next arrow that nothing in the canvas's body took: one routed to the focused canvas, or, with
+    /// nothing in the window focused, one of the window's. `None` when the arrows were taken, or there was none; a
+    /// measuring run reads the first one without taking it, so a body that reads every arrow of the pass calls
+    /// [`take_nudges`](Self::take_nudges) instead of calling this in a loop.
     pub fn take_nudge(&self, ctx: &egui::Context) -> Option<(Vec2, Mods)> {
-        let canvas = self.canvas?;
+        self.take_nudges_up_to(ctx, 1).pop()
+    }
+
+    /// Takes this pass's arrows that nothing in the canvas's body took, in the order of their presses: the ones routed
+    /// to the focused canvas and, with nothing in the window focused, the window's. A body that pages its document
+    /// itself ([`Canvas::keys_to_body`](super::Canvas)) runs its tool host and controls first, which take the arrows a
+    /// tool or a session claims, and moves its view with what is left in the same pass. Empty when the arrows were
+    /// taken, or there was none; a measuring run reads them without taking them.
+    pub fn take_nudges(&self, ctx: &egui::Context) -> Vec<(Vec2, Mods)> {
+        self.take_nudges_up_to(ctx, usize::MAX)
+    }
+
+    /// Takes at most `limit` of the arrows that [`take_nudges`](Self::take_nudges) takes.
+    fn take_nudges_up_to(&self, ctx: &egui::Context, limit: usize) -> Vec<(Vec2, Mods)> {
+        let mut nudges = Vec::new();
+        let Some(canvas) = self.canvas else { return nudges };
+        let mut take = |intents: &mut crate::runtime::keys::Intents| {
+            let before = nudges.len();
+            while nudges.len() < limit
+                && let Some(nudge) = intents.take_nudge()
+            {
+                nudges.push(nudge);
+            }
+            nudges.len() > before
+        };
         let mut own = crate::runtime::keys::intents_of(ctx, Some(canvas), false);
-        if let Some(nudge) = own.take_nudge() {
+        if take(&mut own) {
             crate::runtime::keys::settle(ctx, Some(canvas), &own);
-            return Some(nudge);
         }
-        let mut nudge = None;
-        crate::runtime::keys::with_canvas_window_intents(ctx, false, |window| {
-            nudge = window.take_nudge();
-            nudge.is_some()
-        });
-        nudge
+        crate::runtime::keys::with_canvas_window_intents(ctx, false, take);
+        nudges
     }
 
     /// Claims this pass's wheel share ([`wheel`](Self::wheel)) for the canvas's body, recording `spent`, the part of

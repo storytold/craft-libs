@@ -300,7 +300,7 @@ impl Component for VerticalRuler<'_> {
                     _ => {}
                 }
             }
-            if let Some((direction, nudge)) = cx.intents().take_nudge() {
+            while let Some((direction, nudge)) = cx.intents().take_nudge() {
                 let size = nudge_size(step, nudge.alt, nudge.shift);
                 mods = nudge;
                 by += direction.y * size;
