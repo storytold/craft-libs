@@ -1027,8 +1027,8 @@ pub(crate) struct Record {
     popup_had_focus: bool,
     /// What such a popup window needed the keys for in its opener's last pass.
     key_need: crate::runtime::focus::KeyNeed,
-    /// A text field in such a popup window has the key focus, or takes it in the window's next pass: the keys that arrive
-    /// in the opener's window are for it ([`typing_popup`]).
+    /// The opener forwards keys to this popup while it waits for OS focus ([`typing_popup`]).
+    /// A pending focus request starts forwarding, and the popup's key needs determine whether it continues.
     types: bool,
     /// Such a popup window's layer took the need for the keys, and its window waits for the opener's to have the focus to
     /// take it from there.

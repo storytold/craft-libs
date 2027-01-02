@@ -812,7 +812,7 @@ pub(crate) fn split_after_typed(ctx: &Context, viewport: ViewportId, place: usiz
                     false
                 }
                 os::Raw::Commit { text, .. } => !text.is_empty(),
-                os::Raw::DeleteSurrounding { .. } | os::Raw::DeleteSurroundingBytes { .. } => !marked,
+                os::Raw::DeleteSurrounding { .. } | os::Raw::DeleteSurroundingBytes { .. } => true,
                 os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_) | os::Raw::WindowLeft => false,
             };
             follow_marked(&mut composing, &mut cleared, raw);

@@ -1099,13 +1099,15 @@ pub(crate) fn popup_opener(ctx: &Context, viewport: ViewportId) -> Option<Viewpo
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.opener.filter(|_| !record.lifted && record.marks.is_none())).flatten()
 }
 
-/// Notes whether a text field in the popup window of layer `id` takes what is typed in its opener's window until the OS
-/// focus has moved: `need` is what the window needs the keys for, `None` while the layer closes.
+/// Forwards keys from the opener to the popup window of layer `id` while it waits for OS focus.
+/// A pending focus request starts forwarding. Without a pending request, forwarding continues only for
+/// `KeyNeed::Typing` or `KeyNeed::Unsettled`. Forwarding stops when the popup gets OS focus or `need` is `None`.
 pub(crate) fn note_typing(ctx: &Context, id: Id, need: Option<KeyNeed>) {
     let viewport = viewports::viewport_id(id);
     let asked = need.is_some() && crate::runtime::focus::request_pending_in(ctx, viewport);
     PerViewport::<Record>::with(ctx, viewport, |record| {
-        record.types = asked || need == Some(KeyNeed::Typing) || (need == Some(KeyNeed::Unsettled) && record.types);
+        record.types =
+            need.is_some() && !record.popup_had_focus && (asked || (matches!(need, Some(KeyNeed::Typing | KeyNeed::Unsettled)) && record.types));
     });
 }
 

@@ -237,6 +237,7 @@ fn text_typed_beside_a_composition_stays_in_order() {
         (&[&[marked("7")], &[typed("8")], &[done("")]], "8"),
         (&[&[marked("7")], &[typed("8")], &[done("8")]], "8"),
         (&[&[marked("7")], &[typed("8"), done("")]], "8"),
+        (&[&[marked("7")], &[typed("35"), Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 1, after_chars: 0 })]], "3"),
         (&[&[marked("7")], &[typed("8"), done("8")]], "8"),
         (&[&[marked("7"), typed("7"), done("7")]], "7"),
         // The next composition starts behind it.
