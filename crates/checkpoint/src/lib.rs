@@ -19,6 +19,7 @@
 //!
 //! What a caller does with the tensors (which model they belong to, whether its terms allow using them, where it runs)
 //! is the caller's.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
