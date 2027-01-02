@@ -1742,6 +1742,19 @@ Each is off, or as before, unless the app sets it.
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
 
+### craft-pathops: work bounds on merging runs, joining paths, coverage masks and the faces' fills
+
+- `tidy_segments` ends a run of collinear or split pieces after about 4,000 line pieces (1,000 curves) instead of
+  re-testing the run for every piece it adds; real art merges runs of a few dozen. The pieces left are merged in
+  the next run, with the same outline.
+- `join` takes the open paths left in the order given once its search has used 2^26 steps (about 5,000 open
+  paths); below that it joins as before.
+- `start_nearest` places points tied at the start along the original path within a budget of 2^24 segment searches.
+- Divide, Hard Mix and Soft Mix list no faces when their distinct coverages would hold over 2^24 input indices or
+  take over 2^26 steps to read (a stack of thousands of shapes), instead of the square of the stack in memory.
+- The Shape Builder and Live Paint find the inputs that fill a face by an index of the inputs' bounds, and refuse a
+  map (`TooManyPieces`) whose faces take over 2^27 steps of winding numbers.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

@@ -34,6 +34,8 @@ thread_local! {
     pub(crate) static MOST_SWEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The input curves [`exact_merge`] tested on this thread.
     static EXACT_MERGE_CURVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The pieces [`try_merge`] was given, summed over its calls on this thread.
+    static MERGE_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Default curve-refit tolerance (document points) used to merge split curve pieces back together.
@@ -687,6 +689,14 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
     Some(SubPath::new(anchors, closed))
 }
 
+/// The most work, in pieces tested, that [`tidy_segments`] spends re-testing one run it merges. Merging `n` collinear
+/// pieces tests `n²/2` of them, so a run on a straight line ends at about 4,000 pieces, and one on a curve, which
+/// costs [`MERGE_CURVE_COST`] a piece, at about 1,000. Real art merges runs of a few dozen pieces.
+const MAX_MERGE_WORK: usize = 1 << 23;
+
+/// Pieces tested a curved piece counts for: it is sampled and fitted, not just compared with a line.
+const MERGE_CURVE_COST: usize = 16;
+
 /// Merge segments that were split from one curve (or collinear lines) back together, dropping
 /// degenerate pieces. A line that lies on an input curve beside a piece of it is a piece of that
 /// curve too. `closed` segments form a loop.
@@ -734,9 +744,16 @@ pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Se
     let mut out: Vec<Seg> = Vec::with_capacity(n);
     let mut i = 0;
     while i < n {
+        // Each piece added to a run tests the whole run again, so a run costs the square of its length.
+        let mut work = 0usize;
         let mut cur = segs[i];
         let mut j = i + 1;
         while j < n && mergeable(&segs[j - 1], &segs[j]) {
+            // Past the work a run may take it ends, and the next run starts from the pieces left (more anchors, the same outline).
+            work = work.saturating_add((j - i + 1).saturating_mul(if segs[i].line { 1 } else { MERGE_CURVE_COST }));
+            if work > MAX_MERGE_WORK {
+                break;
+            }
             match try_merge(&segs[i..=j], tidy) {
                 Some(m) => {
                     cur = m;
@@ -752,6 +769,8 @@ pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Se
 }
 
 fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
+    #[cfg(test)]
+    MERGE_PIECES.with(|n| n.set(n.get() + run.len()));
     let precision = tidy.precision;
     let first = run[0].c;
     let last = run[run.len() - 1].c;
@@ -1906,6 +1925,28 @@ mod tests {
         lens.curve_to(upper.p2, upper.p1, upper.p0);
         lens.close_path();
         assert_eq!(tidy.repair(&lens), lens);
+    }
+
+    /// A long run of collinear pieces is merged by testing the whole run again for each piece added; the work is
+    /// bounded, and what is left unmerged past it is still the same line.
+    #[test]
+    fn merging_a_long_straight_run_takes_bounded_work() {
+        let n = 40_000usize;
+        let line = |a: usize, b: usize| Seg::line(Point::new(a as f64, 0.0), Point::new(b as f64, 0.0));
+        let pieces: Vec<Seg> = (0..n).map(|k| line(k, k + 1)).collect();
+        let mut row = BezPath::new();
+        row.move_to((0.0, 0.0));
+        row.line_to((n as f64, 0.0));
+        let tidy = Tidy::keeping(DEFAULT_PRECISION, [&row]);
+        MERGE_PIECES.with(|c| c.set(0));
+        let merged = tidy_segments(pieces, false, &tidy);
+        let tested = MERGE_PIECES.with(std::cell::Cell::get);
+        // Unbounded, the run would test about n²/2 = 800 million pieces.
+        assert!(tested < n * 4_500, "{tested} pieces tested");
+        assert!(merged.len() < n / 1000, "{} pieces left of {n}", merged.len());
+        assert_eq!(merged.first().map(|s| s.c.p0), Some(Point::new(0.0, 0.0)));
+        assert_eq!(merged.last().map(|s| s.c.p3), Some(Point::new(n as f64, 0.0)));
+        assert!(merged.windows(2).all(|w| w[0].c.p3 == w[1].c.p0));
     }
 
     /// An outline without a corner, whose lines run smoothly into its curves, comes out the same

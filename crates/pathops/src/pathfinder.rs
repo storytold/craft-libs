@@ -129,11 +129,13 @@ fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Result<
     Ok(arr)
 }
 
-/// [`arrangement_of`], or [`TooManyPieces`](crate::TooManyPieces) when the sweep cuts the outlines
-/// into more than `max_edges` pieces, found before anything is built from them.
-fn arrangement_within(outlines: Vec<(BezPath, FillRule)>, precision: f64, max_edges: usize) -> Result<Option<Arrangement>, crate::TooManyPieces> {
-    let Ok(within) = Arrangement::new_within(outlines, max_edges) else { return Ok(None) };
-    let mut arr = within.ok_or(crate::TooManyPieces)?;
+/// Builds the arrangement within the edge and sweep work limits. A limit returns `Ok(None)`.
+fn arrangement_within(outlines: Vec<(BezPath, FillRule)>, precision: f64, max_edges: usize) -> Result<Option<Arrangement>, PathOpsError> {
+    let mut arr = match Arrangement::new_within(outlines, max_edges) {
+        Ok(Some(arr)) => arr,
+        Ok(None) | Err(PathOpsError::TooComplex) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     arr.refit_to(precision);
     Ok(Some(arr))
 }
@@ -158,11 +160,16 @@ pub fn pathfinder(op: PathfinderOp, shapes: &[Shape]) -> Vec<Shape> {
 /// segments, or the sweep cuts them into more than
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`](crate::SHAPE_BUILDER_MAX_MAP_EDGES) pieces, or they exceed the
 /// sweep's work budget. [`pathfinder_with`] then divides only the filled areas and leaves the open
-/// paths out.
+/// paths out. Divide, Hard Mix and Soft Mix also return the error when the filled arrangement exceeds
+/// its sweep or coverage limits.
 pub fn try_pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, crate::TooManyPieces> {
-    if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
+    if matches!(op, PathfinderOp::Divide | PathfinderOp::HardMix | PathfinderOp::SoftMix) {
         let precision = if precision.is_finite() && precision > 0.0 { precision } else { DEFAULT_PRECISION };
-        let (faces, outcome) = divide_with_open_paths(shapes, precision, false);
+        let (faces, outcome) = if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
+            divide_with_open_paths(shapes, precision, false)
+        } else {
+            pathfinder_checked(op, shapes, precision)
+        };
         return if outcome == Err(PathOpsError::TooComplex) { Err(crate::TooManyPieces) } else { Ok(faces) };
     }
     Ok(pathfinder_with(op, shapes, precision))
@@ -343,15 +350,15 @@ fn regions_of(arr: &Arrangement) -> Vec<Region> {
     regions_found(arr).0
 }
 
-/// [`regions_of`], and the error of a contour pass that failed.
+/// [`regions_of`] with the outcome of the contour passes. A coverage limit returns [`PathOpsError::TooComplex`].
 fn regions_found(arr: &Arrangement) -> Found<Region> {
-    regions_of_within(arr, usize::MAX).unwrap_or((Vec::new(), Ok(())))
+    regions_of_within(arr, usize::MAX).unwrap_or((Vec::new(), Err(PathOpsError::TooComplex)))
 }
 
 /// [`regions_found`] while there are at most `limit` faces: `None` as soon as one more is found,
-/// without building the faces after it.
+/// without building the faces after it. A coverage limit also returns `None`.
 fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Found<Region>> {
-    let (masks, sides) = coverages(arr);
+    let (masks, sides) = coverages_within(arr, MAX_MASK_WORK, MAX_MASK_ENTRIES)?;
     let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); masks.len()];
     let mut found = 0usize;
     let walk = each_classified_group_until(arr, masks.len(), &sides, face_groups, |m, c, group| {
@@ -393,7 +400,47 @@ type Sides = HalfOutputSegVec<Option<usize>>;
 /// and the index of the one on each side of every edge.
 fn coverages(arr: &Arrangement) -> (Vec<Vec<usize>>, Sides) {
     let mut ids = CoverIds::new(vec![]);
-    let mut sides = arr.top.map_sides(|w| ids.add(arr, w));
+    let sides = arr.top.map_sides(|w| ids.add(arr, w));
+    sorted_coverages(arr, ids, sides)
+}
+
+/// Maximum number of winding entries for a region walk. An empty side counts as one entry.
+const MAX_MASK_WORK: usize = 1 << 26;
+
+/// Maximum number of input indices in the distinct coverage lists for a region walk.
+const MAX_MASK_ENTRIES: usize = 1 << 24;
+
+/// Returns `None` before a region walk if the coverage table exceeds either limit.
+fn coverages_within(arr: &Arrangement, mut work: usize, mut entries: usize) -> Option<(Vec<Vec<usize>>, Sides)> {
+    let mut ids = CoverIds::new(vec![]);
+    let mut refused = false;
+    let sides = arr.top.map_sides(|w| {
+        if refused {
+            return None;
+        }
+        let n = w.iter().count();
+        let Some(left) = work.checked_sub(n.max(1)) else {
+            refused = true;
+            return None;
+        };
+        work = left;
+        // Only a new list needs storage. Check its size before allocating it.
+        if n > entries && arr.covered(w).count() > entries {
+            let known = ids.of(arr, w);
+            refused = known.is_none();
+            return known;
+        }
+        let before = ids.lists.len();
+        let i = ids.add(arr, w)?;
+        if ids.lists.len() > before {
+            entries -= ids.lists[i].len();
+        }
+        Some(i)
+    });
+    (!refused).then(|| sorted_coverages(arr, ids, sides))
+}
+
+fn sorted_coverages(arr: &Arrangement, ids: CoverIds, mut sides: Sides) -> (Vec<Vec<usize>>, Sides) {
     // Masks sort by the first input only one of them covers: the one without it comes first. That
     // input is the smaller of the first two entries that differ, or the next entry of the longer
     // list where the shorter one ends.
@@ -732,8 +779,7 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
     arrangement(shapes, precision).map(|a| regions_of(&a)).unwrap_or_default()
 }
 
-/// [`regions_with`] and the error of a contour pass that failed, or `None` when the sweep cuts the
-/// shapes into more than `max_edges` pieces (the faces are then not built).
+/// [`regions_with`] with the sweep or contour error, if any. A work, storage or edge limit returns `None`.
 pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Found<Region>> {
     regions_capped_with_sweep(shapes, precision, max_edges, None)
 }
@@ -745,24 +791,26 @@ pub(crate) fn regions_capped_with_sweep(
     max_edges: usize,
     sweep: Option<&mut FilledSweep>,
 ) -> Option<Found<Region>> {
-    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some((Vec::new(), Ok(()))) };
-    let regions = regions_found(&a);
+    let a = match arrangement_within(outlines(shapes), precision, max_edges) {
+        Ok(within) => within?,
+        Err(error) => return Some((Vec::new(), Err(error))),
+    };
+    let regions = regions_of_within(&a, usize::MAX);
     if let Some(sweep) = sweep {
         *sweep = FilledSweep::new(a, shapes);
     }
-    Some(regions)
+    regions
 }
 
 /// The areas of [`regions_capped`], or `None` as well when one is missing because its contour pass
 /// failed, or an outline runs through one of them ([`own_edges_inside`]): the areas are then not all
 /// bounded by edges. `sweep`, when given, becomes the sweep they come from.
 pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
-    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    let a = arrangement_within(outlines(shapes), precision, max_edges).ok()??;
     let regions = if own_edges_inside(&a) {
         None
     } else {
-        let (regions, outcome) = regions_found(&a);
-        outcome.is_ok().then_some(regions)
+        regions_of_within(&a, usize::MAX).and_then(|(regions, outcome)| outcome.is_ok().then_some(regions))
     };
     if let Some(sweep) = sweep {
         *sweep = FilledSweep::new(a, shapes);
@@ -807,12 +855,13 @@ fn own_edges_inside(arr: &Arrangement) -> bool {
 }
 
 /// [`regions`] when there are at most `limit` of them; `None` when there are more, found as soon
-/// as the face past `limit` is built (the faces after it are not built).
+/// as the face past `limit` is built. A sweep or coverage limit also returns `None`.
 /// Faces from a failed contour pass are left out and do not count toward `limit`.
 pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
-    match arrangement(shapes, DEFAULT_PRECISION) {
-        Some(a) => regions_of_within(&a, limit).map(|(regions, _)| regions),
-        None => Some(Vec::new()),
+    match arrangement_of(outlines(shapes), DEFAULT_PRECISION) {
+        Ok(a) => regions_of_within(&a, limit).map(|(regions, _)| regions),
+        Err(PathOpsError::TooComplex) => None,
+        Err(_) => Some(Vec::new()),
     }
 }
 
@@ -1658,6 +1707,45 @@ mod tests {
             }
         }
         assert_eq!(regions_of(&arr), regions_one_mask_at_a_time(&arr));
+    }
+
+    /// A stack of squares, each inside the last, makes a mask for every edge as long as the stack is high there: the
+    /// masks held are bounded, and past the bound no faces are listed, instead of a list of the square of the stack.
+    #[test]
+    fn distinct_masks_stop_at_their_limits() {
+        let n = 200usize;
+        let stack: Vec<Shape> =
+            (0..n).map(|k| Shape::new(rect(k as f64, k as f64, 1000.0 - k as f64, 1000.0 - k as f64), FillRule::NonZero, k as u64)).collect();
+        let arr = arrangement(&stack, DEFAULT_PRECISION).expect("arrangement");
+        let masks = |max_work, max_entries| coverages_within(&arr, max_work, max_entries).map(|(masks, _)| masks.len());
+        assert_eq!(masks(MAX_MASK_WORK, MAX_MASK_ENTRIES), Some(n));
+        // The masks hold 1 + 2 + .. + n indices.
+        let held = n * (n + 1) / 2;
+        assert_eq!(masks(usize::MAX, held), Some(n));
+        assert_eq!(masks(usize::MAX, held - 1), None);
+        assert_eq!(masks(10, usize::MAX), None);
+    }
+
+    #[test]
+    fn capped_regions_keep_the_successful_contours_and_their_sweep() {
+        use crate::boolean::with_failing_passes;
+        let shapes = [0.0, 20.0].map(|x| Shape::new(rect(x, 0.0, x + 10.0, 10.0), FillRule::NonZero, 1));
+        let all = regions(&shapes);
+        let mut sweep = FilledSweep::default();
+        // The two disjoint squares share a batch. Fail the batch and its first half.
+        let partial = with_failing_passes(0..2, || regions_capped_with_sweep(&shapes, DEFAULT_PRECISION, usize::MAX, Some(&mut sweep)));
+        let (faces, outcome) = partial.unwrap();
+        assert_eq!(outcome, Err(PathOpsError::Degenerate));
+        assert_eq!(faces.len(), 1);
+        assert!(all.contains(&faces[0]) && sweep.arr.is_some());
+        let mut sweep = FilledSweep::default();
+        assert!(with_failing_passes(0..2, || undivided_regions(&shapes, DEFAULT_PRECISION, usize::MAX, Some(&mut sweep))).is_none());
+        assert!(sweep.arr.is_some());
+        assert!(regions_capped(&shapes, DEFAULT_PRECISION, 0).is_none());
+        let mut twice = shapes[0].path.clone();
+        twice.subpaths.extend_from_within(..);
+        let empty = [Shape::new(twice, FillRule::EvenOdd, 0)];
+        assert_eq!(regions_capped(&empty, DEFAULT_PRECISION, usize::MAX), Some((Vec::new(), Ok(()))));
     }
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PathData {

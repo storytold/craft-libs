@@ -324,11 +324,11 @@ fn builder_from_gaps_impl(
 /// belonging to an input with closed contours, and the regions keep the original indices.
 /// The sweep is saved when it uses every input in its original order.
 /// There are none when the sweep cuts the filled shapes into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces.
-/// The error is that of a contour pass that failed, which leaves some of them out.
+/// A work, storage or edge limit returns [`PathOpsError::TooComplex`]. A contour error comes with the faces that were found.
 fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSweep>) -> Found<Region> {
-    let none = (Vec::new(), Ok(()));
+    let refused = (Vec::new(), Err(PathOpsError::TooComplex));
     if shapes.iter().all(|s| s.path.subpaths.iter().all(|sp| sp.closed)) {
-        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or(none);
+        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or(refused);
     }
     let mut keep = Vec::new();
     let mut kept = Vec::new();
@@ -339,7 +339,7 @@ fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSwe
             kept.push(Shape::new(PathData::new(closed), shape.rule, shape.key));
         }
     }
-    let (regions, outcome) = crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or(none);
+    let (regions, outcome) = crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or(refused);
     let regions = regions
         .into_iter()
         .map(|mut r| {
