@@ -242,6 +242,14 @@ fn adjustment_ratio(natural: f64, width: f64, stretch: f64, shrink: f64, last: b
 }
 
 /// Adjustment ranges for the glyph's custom internal and boundary gaps.
+///
+/// Supplying these records selects the custom-spacing layout policy. A line may always shrink
+/// its controlled gaps and boundary ranges. Ordinary word, letter and glyph-scaling shrink
+/// needs at least one uncontrolled word space, even if every custom record is defaulted. A
+/// single word or CJK-only line therefore cannot shrink ordinary ranges to fit, though it may
+/// stretch them. This matches the line-setting behavior: a line without uncontrolled word
+/// spaces uses ordinary letter/glyph adjustments only to grow, not to close. Pass an empty
+/// custom slice for ordinary spacing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CustomSpacing {
     /// The stretch and shrink of the controlled gap after the glyph.
@@ -398,6 +406,7 @@ fn candidate_capacity<F: Flexibility>(
     };
     stretch += first.0 + end.0;
     shrink += first.1 + end.1;
+    // The line setter only closes ordinary ranges when an uncontrolled word space survives.
     if has_word_space {
         shrink += ordinary;
     }
@@ -414,7 +423,37 @@ struct Narrowing<'a, G, F> {
     legacy: bool,
 }
 
+/// Cumulative measurements used to score candidate lines without walking their glyphs.
+struct PrefixSums {
+    w: Vec<f64>,
+    st: Vec<f64>,
+    sh: Vec<f64>,
+    ordinary_shrink: Vec<f64>,
+    uncontrolled_spaces: Vec<usize>,
+}
+
 impl<G: Glyph, F: Flexibility> Narrowing<'_, G, F> {
+    /// Prefix sums of advances and each kind of adjustment capacity.
+    fn prefix_sums(&self) -> Option<PrefixSums> {
+        let n = self.g.len();
+        let mut w = vec![0.0; n + 1];
+        let mut st = vec![0.0; n + 1];
+        let mut sh = vec![0.0; n + 1];
+        let mut ordinary_shrink = vec![0.0; n + 1];
+        let mut uncontrolled_spaces = vec![0; n + 1];
+        for (i, gl) in self.g.iter().enumerate() {
+            let f = self.flex.get(i).map_or_else(SpacingFlex::default, Flexibility::spacing);
+            w[i + 1] = w[i] + gl.advance();
+            let pair = self.custom.get(i).and_then(|gap| gap.pair);
+            let (stretch, shrink) = pair.map_or((f.word.0 + f.letter.0 + f.glyph.0, 0.0), |(grow, close)| (grow + f.glyph.0, close));
+            st[i + 1] = st[i] + stretch + self.custom.get(i).map_or(0.0, |gap| gap.spread);
+            sh[i + 1] = sh[i] + shrink;
+            ordinary_shrink[i + 1] = ordinary_shrink[i] + self.inside(i) + if pair.is_none() && !self.legacy { f.word.1 } else { 0.0 };
+            uncontrolled_spaces[i + 1] = uncontrolled_spaces[i] + usize::from(pair.is_none() && gl.is_word_space());
+        }
+        w[n].is_finite().then_some(PrefixSums { w, st, sh, ordinary_shrink, uncontrolled_spaces })
+    }
+
     /// What they take off glyph `i` where the line's start or end takes `credit` off the glyph too.
     /// `letter`: letter spacing sets the gap after the glyph.
     fn of(&self, i: usize, credit: f64, letter: bool) -> f64 {
@@ -463,6 +502,16 @@ impl<G: Glyph, F: Flexibility> Narrowing<'_, G, F> {
     }
 }
 
+/// Clamp a boundary credit to the last advance, allowing signed spacing only for detailed
+/// composition. A non-finite callback result provides no credit.
+fn bounded_end_credit<G: Glyph>(glyphs: &[G], end: usize, credit: f64, legacy: bool) -> f64 {
+    if !credit.is_finite() {
+        return 0.0;
+    }
+    let most = end.checked_sub(1).and_then(|k| glyphs.get(k)).map_or(0.0, |g| g.advance().max(0.0));
+    if legacy { credit.clamp(0.0, most) } else { credit.min(most) }
+}
+
 /// [`compose_detailed`] with each line's width from `measure`, which follows where the lines above it went.
 pub fn compose_detailed_with<G: Glyph, F: Flexibility, M: Measure>(
     g: &[G],
@@ -483,25 +532,7 @@ pub fn compose_detailed_with<G: Glyph, F: Flexibility, M: Measure>(
         return Some(vec![]);
     }
     let narrowing = Narrowing { g, flex, custom, legacy };
-    // Prefix sums of advances and of how far the glyphs may stretch and shrink.
-    let mut w = vec![0.0; n + 1];
-    let mut st = vec![0.0; n + 1];
-    let mut sh = vec![0.0; n + 1];
-    let mut ordinary_shrink = vec![0.0; n + 1];
-    let mut uncontrolled_spaces = vec![0; n + 1];
-    for (i, gl) in g.iter().enumerate() {
-        let f = flex.get(i).map_or_else(SpacingFlex::default, Flexibility::spacing);
-        w[i + 1] = w[i] + gl.advance();
-        let pair = custom.get(i).and_then(|gap| gap.pair);
-        let (stretch, shrink) = pair.map_or((f.word.0 + f.letter.0 + f.glyph.0, 0.0), |(grow, close)| (grow + f.glyph.0, close));
-        st[i + 1] = st[i] + stretch + custom.get(i).map_or(0.0, |gap| gap.spread);
-        sh[i + 1] = sh[i] + shrink;
-        ordinary_shrink[i + 1] = ordinary_shrink[i] + narrowing.inside(i) + if pair.is_none() && !legacy { f.word.1 } else { 0.0 };
-        uncontrolled_spaces[i + 1] = uncontrolled_spaces[i] + usize::from(pair.is_none() && gl.is_word_space());
-    }
-    if !w[n].is_finite() {
-        return None;
-    }
+    let PrefixSums { w, st, sh, ordinary_shrink, uncontrolled_spaces } = narrowing.prefix_sums()?;
     // Trailing spaces are dropped at a break.
     let trim = |mut b: usize, a: usize| {
         while b > a && g.get(b - 1).is_some_and(Glyph::is_space) {
@@ -509,11 +540,7 @@ pub fn compose_detailed_with<G: Glyph, F: Flexibility, M: Measure>(
         }
         b
     };
-    let line_end_credit = |t: usize| {
-        let credit = end_credit(t);
-        let most = t.checked_sub(1).and_then(|k| g.get(k)).map_or(0.0, |gl| gl.advance().max(0.0));
-        if credit.is_finite() { if legacy { credit.clamp(0.0, most) } else { credit.min(most) } } else { 0.0 }
-    };
+    let line_end_credit = |t: usize| bounded_end_credit(g, t, end_credit(t), legacy);
     let max_end_shrink = custom.iter().map(|gap| gap.end.1.max(gap.alone_end.1)).fold(0.0, f64::max);
     let mut all: Vec<DetailedBreakpoint> = cands.iter().copied().filter(|c| c.end > 0 && c.end < n).collect();
     all.push(DetailedBreakpoint { end: n, hyphen: 0.0, drawn: false });
@@ -926,6 +953,31 @@ pub(crate) mod detailed_tests {
         assert_ne!(lines(&custom), Some(vec![(3, false)]));
         // Reject a malformed range rather than indexing past its end.
         assert_eq!(lines(&custom[..1]), None);
+    }
+
+    /// Custom spacing follows the renderer's closing policy: an uncontrolled word space allows
+    /// ordinary letter and glyph shrink, without one only the custom capacities close.
+    #[trial]
+    fn custom_spacing_only_closes_ordinary_ranges_with_an_uncontrolled_word_space() {
+        let glyphs = [MeasuredGlyph(10.0, 'A'), MeasuredGlyph(10.0, 'B')];
+        let first = SpacingFlex { glyph: (1.0, 1.0), letter: (1.0, 1.0), ..SpacingFlex::default() };
+        let flex = [first, SpacingFlex::default()];
+        let custom = [CustomSpacing::default(); 2];
+        let p = justified();
+        let lines = |width, custom: &[CustomSpacing]| compose_detailed(&glyphs, &|_| width, &|_| 0.0, &|_| 0.0, &[], Spacing::new(&flex, custom), &p);
+        assert_eq!(lines(19.0, &[]), Some(vec![(2, false)]));
+        assert_eq!(lines(19.0, &custom), None);
+        assert_eq!(lines(21.0, &custom), Some(vec![(2, false)]));
+        let custom_gap = [CustomSpacing { pair: Some((0.0, 1.0)), ..CustomSpacing::default() }, CustomSpacing::default()];
+        assert_eq!(lines(19.0, &custom_gap), Some(vec![(2, false)]));
+
+        let glyphs = [MeasuredGlyph(10.0, 'A'), MeasuredGlyph(2.0, ' '), MeasuredGlyph(10.0, 'B')];
+        let flex = [first, SpacingFlex::default(), SpacingFlex::default()];
+        let custom = [CustomSpacing::default(); 3];
+        let lines = |custom: &[CustomSpacing]| compose_detailed(&glyphs, &|_| 20.0, &|_| 0.0, &|_| 0.0, &[], Spacing::new(&flex, custom), &p);
+        assert_eq!(lines(&custom), Some(vec![(3, false)]));
+        let controlled = [CustomSpacing::default(), CustomSpacing { pair: Some((0.0, 0.0)), ..CustomSpacing::default() }, CustomSpacing::default()];
+        assert_eq!(lines(&controlled), None);
     }
 
     #[trial]
