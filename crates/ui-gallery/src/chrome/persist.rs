@@ -38,9 +38,21 @@ mod store {
             self.store.set(settings)
         }
 
-        /// Writes the settings now.
-        pub fn save(&mut self) {
+        /// Writes the settings now; whether the save reset a setting or moved a damaged file aside, which the notes then
+        /// tell.
+        pub fn save(&mut self) -> bool {
+            let told = self.notes.len();
             self.save_error = self.store.flush().err().map(|error| error.to_string());
+            self.note_save();
+            self.notes.len() > told
+        }
+
+        /// Notes what the last save did to the file besides writing it.
+        fn note_save(&mut self) {
+            for moved in self.store.take_moved_aside() {
+                self.notes.push(format!("A damaged settings file was moved aside to {}", moved.display()));
+            }
+            self.notes.extend(reset_note(self.store.take_reset_values().len()));
         }
 
         /// Saves what is due; the next time to tick, and the settings another process changed, if any.
@@ -51,11 +63,13 @@ mod store {
                 SaveStatus::Saved => self.save_error = None,
                 _ => {}
             }
-            for moved in self.store.take_moved_aside() {
-                self.notes.push(format!("A damaged settings file was moved aside to {}", moved.display()));
-            }
-            let merged = self.store.take_merged_change().then(|| self.store.get().clone());
-            (tick.next_deadline, merged)
+            self.note_save();
+            (tick.next_deadline, self.take_merged_change())
+        }
+
+        /// Takes the merged settings after a save changed what the viewer should show.
+        pub(in crate::chrome) fn take_merged_change(&mut self) -> Option<GallerySettings> {
+            self.store.take_merged_change().then(|| self.store.get().clone())
         }
 
         /// What the status bar says about the settings.
@@ -81,11 +95,18 @@ mod store {
         if let Source::Legacy(from) = &report.source {
             notes.push(format!("Settings were imported from {}", from.display()));
         }
-        if !report.section_errors.is_empty() {
-            notes.push(format!("{} settings were reset to their defaults", report.section_errors.len()));
-        }
+        notes.extend(reset_note(report.section_errors.len()));
         notes.extend(report.warning.iter().cloned());
         notes
+    }
+
+    /// The note for `count` settings that could not be read; none for zero.
+    fn reset_note(count: usize) -> Option<String> {
+        match count {
+            0 => None,
+            1 => Some("1 setting was reset to its default".to_owned()),
+            _ => Some(format!("{count} settings were reset to their defaults")),
+        }
     }
 }
 
@@ -115,12 +136,19 @@ mod store {
             false
         }
 
-        /// Nothing is written on the web.
-        pub fn save(&mut self) {}
+        /// Nothing is written on the web, so there is nothing to tell.
+        pub fn save(&mut self) -> bool {
+            false
+        }
 
         /// Nothing is due on the web.
         pub fn tick(&mut self, _now: Instant) -> (Option<Instant>, Option<GallerySettings>) {
             (None, None)
+        }
+
+        /// Settings on the web have no outside edits to merge.
+        pub(in crate::chrome) fn take_merged_change(&mut self) -> Option<GallerySettings> {
+            None
         }
 
         /// The web has nothing to report about the settings.

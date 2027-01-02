@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-settings: a save that takes in an outside edit reports the values it could not read
+
+- `SettingsStore::take_reset_values` lists, once, each value that did not fit the settings type after a save merged an
+  outside edit to `config.toml`. Before, the value was reset without a report. Call it after `tick` or `flush`, next to
+  `take_moved_aside`, and tell the user.
+- That save also replaces the value in the file: by the app's own change to the setting if there is one, otherwise by
+  the default. `config.toml.bak` keeps the edited text.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

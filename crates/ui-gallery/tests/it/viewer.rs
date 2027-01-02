@@ -38,6 +38,156 @@ fn a_saved_layout_round_trips_its_component_tabs_by_name() {
     assert_eq!(unreadable, default_layout());
 }
 
+/// A setting that another program writes with the wrong type while the gallery is open is reset by the next save, and
+/// the status bar says so.
+#[trial]
+fn a_setting_reset_by_a_save_is_noted() {
+    use craft_settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
+    use craft_ui_gallery::chrome::Persisted;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let files = Arc::new(MemoryFiles::new());
+    let options = OpenOptions::new(Location::Dir("/m".into())).files(files.clone());
+    let (store, report) = SettingsStore::open_with(options);
+    let mut persisted = Persisted::new(store, &report);
+    assert_eq!(persisted.notes(), Vec::<String>::new());
+
+    files.put_bytes("/m/config.toml", "schema_version = 2\ntheme = 7\n");
+    let mut settings = persisted.get().clone();
+    settings.filter = "button".to_owned();
+    assert!(persisted.set(settings));
+    let (_, merged) = persisted.tick(Instant::now() + Duration::from_secs(1));
+    assert_eq!(persisted.notes(), [RESET_NOTE]);
+    assert_eq!(merged, None, "the default is what the gallery already showed");
+    assert_eq!(persisted.get().filter, "button");
+}
+
+const RESET_NOTE: &str = "1 setting was reset to its default";
+
+/// A command delivered before the close pass must be part of the save that merges outside edits.
+#[trial]
+fn reset_layout_survives_a_close_that_repairs_settings() {
+    use craft_behavior::dock::Action;
+    use craft_settings::{Location, OpenOptions, SettingsStore, document, testing::MemoryFiles};
+    use craft_ui::runtime::{
+        commands::{FirePhase, FireSource, Fired},
+        frame::FrameOutput,
+    };
+    use craft_ui::shell::{app::ShellApp as _, embed::CloseDecision};
+    use craft_ui_gallery::chrome::{Gallery, Persisted};
+    use craft_ui_gallery::viewer::{GalleryCommands, GallerySettings, Viewer};
+    use std::sync::Arc;
+
+    let files = Arc::new(MemoryFiles::new());
+    let path = std::path::Path::new("/m/config.toml");
+    let open = || SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Dir("/m".into())).files(files.clone()));
+    let catalog = || Catalog::listing(Vec::new());
+    let (mut store, report) = open();
+    let mut layout = default_layout();
+    let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(300.0, 200.0));
+    layout.apply(Action::float(PanelId::Stories, rect), false, |panel| panel.permissions()).unwrap();
+    let mut saved = GallerySettings::of(&Viewer::new(catalog(), store.get()));
+    saved.dock = save_layout(&layout);
+    saved.filter = "button".to_owned();
+    assert!(store.set(saved));
+    store.flush().unwrap();
+    assert!(store.update(|settings| settings.mode = "dark".to_owned()));
+    let mut gallery = Gallery::new(catalog(), Persisted::new(store, &report));
+
+    let mut outside = document::parse(&files.text(path).unwrap()).unwrap();
+    let edit = document::parse("theme = 7\nfilter = \"slider\"\n").unwrap();
+    for (key, item) in edit.iter() {
+        outside[key] = item.clone();
+    }
+    files.put_bytes(path, outside.to_string());
+
+    let mut output = FrameOutput::default();
+    output.fired.push(Fired::new(GalleryCommands::ResetLayout.into(), FireSource::Pointer, FirePhase::Press, 0.0));
+    gallery.output(output);
+    assert_eq!(gallery.close_requested(), CloseDecision::Hold);
+
+    let (reopened, report) = open();
+    assert!(report.section_errors.is_empty(), "{report:?}");
+    assert_eq!(reopened.get().filter, "slider");
+    assert_eq!(load_layout(&reopened.get().dock, &catalog()), default_layout());
+}
+
+/// When the save on closing resets a setting, the gallery stays open to say so, and the next close closes it.
+#[trial]
+fn a_setting_reset_as_the_gallery_closes_is_shown_first() {
+    use craft_settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
+    use craft_ui::shell::{app::ShellApp as _, embed::CloseDecision};
+    use craft_ui_gallery::chrome::{Gallery, Persisted};
+    use craft_ui_gallery::viewer::GallerySettings;
+    use std::sync::Arc;
+
+    let files = Arc::new(MemoryFiles::new());
+    let options = OpenOptions::new(Location::Dir("/m".into())).files(files.clone());
+    let (mut store, report) = SettingsStore::<GallerySettings>::open_with(options);
+    assert!(store.update(|settings| settings.filter = "button".to_owned()));
+    let mut gallery = Gallery::new(Catalog::listing(Vec::new()), Persisted::new(store, &report));
+    files.put_bytes("/m/config.toml", "schema_version = 2\ntheme = 7\n");
+    assert_eq!(gallery.close_requested(), CloseDecision::Hold);
+    assert_eq!(gallery.close_requested(), CloseDecision::Close);
+}
+
+/// An input pass while the close is held must see the settings that the close just merged.
+#[trial]
+fn input_after_a_held_close_keeps_the_outside_filter() {
+    use craft_settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
+    use craft_ui::shell::{app::ShellApp as _, embed::CloseDecision};
+    use craft_ui::testing::Fixture;
+    use craft_ui_gallery::chrome::{Gallery, Persisted};
+    use craft_ui_gallery::viewer::GallerySettings;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    let files = Arc::new(MemoryFiles::new());
+    let open = || SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Dir("/m".into())).files(files.clone()));
+    files.put_bytes("/m/config.toml", "schema_version = 2\nfilter = \"button\"\n");
+    let (mut store, report) = open();
+    assert!(store.update(|settings| settings.mode = "dark".to_owned()));
+    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::listing(Vec::new()), Persisted::new(store, &report))));
+    files.put_bytes("/m/config.toml", "schema_version = 2\ntheme = 7\nfilter = \"slider\"\n");
+    assert_eq!(gallery.borrow_mut().close_requested(), CloseDecision::Hold);
+
+    let shown = Rc::clone(&gallery);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    fixture.room(egui::Vec2::new(1400.0, 900.0)).key(egui::Key::F9, egui::Modifiers::NONE);
+    assert_eq!(gallery.borrow_mut().close_requested(), CloseDecision::Close);
+
+    let (reopened, _) = open();
+    assert_eq!(reopened.get().filter, "slider");
+    assert_eq!(reopened.get().mode, "dark");
+}
+
+/// A start and a later save that each reset a setting show a toast each, though the two read the same.
+#[trial]
+fn each_reset_of_a_setting_shows_its_own_toast() {
+    use craft_settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
+    use craft_ui::runtime::{env::WindowKey, toast};
+    use craft_ui::shell::app::ShellApp as _;
+    use craft_ui::testing::Fixture;
+    use craft_ui_gallery::chrome::{Gallery, Persisted};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let files = Arc::new(MemoryFiles::new());
+    files.put_bytes("/m/config.toml", "schema_version = 2\ntheme = 7\n");
+    let (store, report) = SettingsStore::open_with(OpenOptions::new(Location::Dir("/m".into())).files(files.clone()));
+    let mut gallery = Gallery::new(Catalog::listing(Vec::new()), Persisted::new(store, &report));
+    // The repaired file is due at once, and that save finds another wrong value.
+    files.put_bytes("/m/config.toml", "schema_version = 2\nmode = 7\n");
+    gallery.tick(Instant::now() + Duration::from_secs(1));
+    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    fixture.room(egui::Vec2::new(1400.0, 900.0)).settle();
+    let cards = toast::cards(fixture.ctx(), &WindowKey::main());
+    let messages: Vec<_> = cards.iter().map(|card| card.toast.message.as_str()).collect();
+    assert_eq!(messages, [RESET_NOTE, RESET_NOTE]);
+}
+
 /// A crate with no registrations here was linked out, which in a release web build loses its stories.
 #[trial]
 fn every_linked_crate_registers() {

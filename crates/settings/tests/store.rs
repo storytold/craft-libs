@@ -5,13 +5,14 @@ use super::common;
 use std::any::Any;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
 use crate::testing::MemoryFiles;
 use crate::{Location, OpenOptions, ReadOnlyReason, SaveStatus, SettingsFiles, SettingsStore};
-use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
+use common::{Keyed, Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
@@ -149,6 +150,328 @@ fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     assert!(text.contains("[future]\nkept = true"), "{text}");
     let (_, report) = open_keyed(tmp.path());
     assert!(report.section_errors.is_empty(), "{report:?}");
+}
+
+fn sections(errors: &[crate::SectionError]) -> Vec<&str> {
+    errors.iter().map(|e| e.section.as_str()).collect()
+}
+
+/// Memory files where `config.toml` cannot be written while `failing` is on; its backup can.
+struct ConfigWriteFails {
+    memory: MemoryFiles,
+    failing: AtomicBool,
+}
+
+impl SettingsFiles for ConfigWriteFails {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.memory.read_bytes(path)
+    }
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(io::Error::other("the config cannot be written"));
+        }
+        self.memory.write(path, text)
+    }
+    fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        self.memory.move_aside(path)
+    }
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write_backup(path, text)
+    }
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        self.memory.check_writable(dir)
+    }
+}
+
+// A value of the wrong type that is written to the file while the store is open is reset and repaired by the next save,
+// as one found at startup is, and reported once by the save that wrote the file.
+#[test]
+fn a_wrongly_typed_value_of_an_outside_edit_is_reported_by_the_save_that_resets_it() {
+    let config = config_path(Path::new("/m"));
+    let backup = crate::recovery::backup_path(&config);
+    let files = Arc::new(ConfigWriteFails { memory: MemoryFiles::new(), failing: AtomicBool::new(false) });
+    files.memory.put_bytes(&config, "schema_version = 1\n[general]\nlanguage = \"de\"\nautosave_minutes = 9\n");
+    let open = || SettingsStore::<Keyed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+    let (mut store, report) = open();
+    assert!(report.section_errors.is_empty(), "{report:?}");
+    assert_eq!(store.get().general.autosave_minutes, 9);
+
+    let edited = "schema_version = 1\n[general]\nlanguage = \"it\" # outside\nautosave_minutes = \"ten\"\n[shortcuts]\n\"edit.fill\" = \"Cmd+F\"\n\"file.open\" = 7\n[future]\nkept = true\n";
+    files.memory.put_bytes(&config, edited);
+    store.update(|p| p.general.recent = vec!["a.txt".into()]);
+
+    files.failing.store(true, Ordering::SeqCst);
+    assert!(store.flush().is_err());
+    assert_eq!(files.memory.text(&backup).as_deref(), Some(edited), "the save got as far as the config");
+    assert_eq!(files.memory.text(&config).as_deref(), Some(edited));
+    assert!(store.take_reset_values().is_empty(), "a failed save resets nothing");
+    assert_eq!(store.get().general.autosave_minutes, 9);
+    files.failing.store(false, Ordering::SeqCst);
+    store.flush().unwrap();
+
+    assert_eq!(sections(&store.take_reset_values()), ["general.autosave_minutes", "shortcuts.file.open"]);
+    assert!(store.take_reset_values().is_empty(), "the list is drained");
+    assert!(store.take_merged_change());
+    let general = &store.get().general;
+    assert_eq!((general.language.as_str(), general.autosave_minutes, general.recent.as_slice()), ("it", 5, &["a.txt".to_owned()][..]));
+    assert_eq!(store.get().shortcuts.iter().collect::<Vec<_>>(), [(&"edit.fill".to_owned(), &"Cmd+F".to_owned())]);
+
+    let text = files.memory.text(&config).unwrap();
+    assert!(text.contains("language = \"it\" # outside"), "{text}");
+    assert!(text.contains("autosave_minutes = 5"), "{text}");
+    assert!(!text.contains("file.open"), "{text}");
+    assert!(text.contains("[future]\nkept = true"), "{text}");
+    assert_eq!(files.memory.text(&backup).as_deref(), Some(edited), "the backup keeps the edit");
+
+    store.update(|p| p.general.language = "fr".into());
+    store.flush().unwrap();
+    assert!(store.take_reset_values().is_empty(), "a later save does not report the values again");
+    let (_, report) = open();
+    assert!(report.section_errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn only_values_the_save_resets_are_reported_from_an_outside_edit() {
+    // The outside edit and the values reported. This store changes the minutes to 12 in each case, which replaces minutes
+    // that do not fit.
+    let cases: [(&str, &[&str]); 4] = [
+        ("[general]\nlanguage = \"it\"\n", &[]),
+        ("[general]\nautosave_minutes = \"ten\"\n", &[]),
+        ("shortcuts = 5\n[general]\nautosave_minutes = 9\n", &["shortcuts"]),
+        ("[general]\nlanguage = 5\nautosave_minutes = -1\n", &["general.language"]),
+    ];
+    for (edit, reported) in cases {
+        let config = config_path(Path::new("/m"));
+        let files = Arc::new(MemoryFiles::new());
+        files.put_bytes(&config, "schema_version = 1\n[general]\nautosave_minutes = 9\n");
+        let (mut store, _) =
+            SettingsStore::<Keyed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+        files.put_bytes(&config, format!("schema_version = 1\n{edit}"));
+        store.update(|p| p.general.autosave_minutes = 12);
+        store.flush().unwrap();
+        assert_eq!(sections(&store.take_reset_values()), reported, "{edit}");
+        assert_eq!(store.get().general.autosave_minutes, 12, "{edit}");
+        let saved = files.text(&config).unwrap();
+        let (_, errors) = crate::document::deserialize_sections::<Keyed>(&crate::document::parse(&saved).unwrap());
+        assert!(errors.is_empty(), "{edit}: {errors:?}\n{saved}");
+    }
+}
+
+/// Settings with a list that is merged entry by entry, whose entries the merge takes by their text alone, and a list of
+/// tables.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+struct Listed {
+    level: u32,
+    themes: Vec<Theme>,
+    sets: Vec<Set>,
+    profiles: std::collections::BTreeMap<String, Profile>,
+    rules: Option<Vec<Rule>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+struct Set {
+    name: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct Profile {
+    name: String,
+    #[serde(default)]
+    themes: Vec<Theme>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct Rule {
+    theme: Theme,
+}
+
+impl crate::Settings for Listed {
+    const APP_ID: &'static str = "listedcraft";
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn merge_rule(path: &[&str]) -> crate::MergeRule {
+        match path {
+            ["themes"] | ["profiles", _, "themes"] => crate::MergeRule::Entries { key: |v| v.as_str().map(str::to_owned) },
+            ["rules"] => crate::MergeRule::Entries { key: |v| v.as_inline_table()?.get("theme")?.as_str().map(str::to_owned) },
+            _ => crate::MergeRule::ByKey,
+        }
+    }
+}
+
+// The repair writes only the values that do not fit: a list keeps the entries of both sides when the outside edit put one
+// into it that cannot be read, and a list next to it keeps its comment and the key this build does not know.
+#[test]
+fn repairing_an_outside_edit_keeps_this_stores_changes_and_the_other_settings() {
+    let config = config_path(Path::new("/m"));
+    let files = Arc::new(MemoryFiles::new());
+    files.put_bytes(&config, "schema_version = 1\nthemes = [\"light\"]\n");
+    let options = OpenOptions::<Listed>::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone());
+    let (mut store, _) = SettingsStore::open_with(options);
+    let edit = "schema_version = 1\nlevel = \"high\" # outside\nthemes = [\"light\", \"plaid\", \"light\"]\n\n[[sets]]\n# a note\nname = \"a\"\nfuture = 1\n";
+    files.put_bytes(&config, edit);
+    store.update(|p| p.themes.push(Theme::Dark));
+    store.flush().unwrap();
+
+    assert_eq!(sections(&store.take_reset_values()), ["level", "themes"]);
+    assert_eq!(
+        store.get(),
+        &Listed { themes: vec![Theme::Light, Theme::Dark, Theme::Light], sets: vec![Set { name: "a".into() }], ..Listed::default() }
+    );
+    let text = files.text(&config).unwrap();
+    assert!(text.contains("level = 0 # outside"), "{text}");
+    assert!(text.contains("[[sets]]\n# a note\nname = \"a\"\nfuture = 1\n"), "{text}");
+    let (read, errors) = crate::document::deserialize_sections::<Listed>(&crate::document::parse(&text).unwrap());
+    assert!(errors.is_empty(), "{errors:?}\n{text}");
+    assert_eq!(&read, store.get());
+}
+
+#[test]
+fn repairing_a_list_keeps_entries_that_fit_with_required_siblings() {
+    let config = config_path(Path::new("/m"));
+    let files = Arc::new(MemoryFiles::new());
+    files.put_bytes(&config, "schema_version = 1\n");
+    let open = || SettingsStore::<Listed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+    let (mut store, _) = open();
+    files.put_bytes(&config, "schema_version = 1\n[profiles.work]\nname = \"Work\"\nthemes = [\"light\", \"plaid\", \"dark\"]\n");
+    store.update(|p| p.level = 1);
+    store.flush().unwrap();
+
+    assert_eq!(sections(&store.take_reset_values()), ["profiles.work.themes"]);
+    let (reopened, report) = open();
+    assert!(report.section_errors.is_empty(), "{report:?}");
+    assert_eq!(reopened.get(), store.get());
+    assert_eq!(store.get().profiles["work"], Profile { name: "Work".into(), themes: vec![Theme::Light, Theme::Dark] });
+}
+
+#[test]
+fn repairing_more_bad_list_entries_does_not_redecode_unrelated_settings() {
+    use std::sync::atomic::AtomicUsize;
+
+    static PAYLOAD_READS: AtomicUsize = AtomicUsize::new(0);
+
+    fn read_payload<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(de)?;
+        if !text.is_empty() {
+            PAYLOAD_READS.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(text)
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq)]
+    #[serde(default)]
+    struct WithPayload {
+        level: u32,
+        #[serde(deserialize_with = "read_payload")]
+        payload: String,
+        themes: Vec<Theme>,
+    }
+
+    impl crate::Settings for WithPayload {
+        const APP_ID: &'static str = "payloadcraft";
+        const SCHEMA_VERSION: u32 = 1;
+
+        fn merge_rule(path: &[&str]) -> crate::MergeRule {
+            <Listed as crate::Settings>::merge_rule(path)
+        }
+    }
+
+    let payload = "x".repeat(4096);
+    let repair = |bad_entries: usize| {
+        let config = config_path(Path::new("/m"));
+        let files = Arc::new(MemoryFiles::new());
+        files.put_bytes(&config, "schema_version = 1\n");
+        let options = OpenOptions::<WithPayload>::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone());
+        let (mut store, _) = SettingsStore::open_with(options);
+        let bad = "\"plaid\", ".repeat(bad_entries);
+        files.put_bytes(&config, format!("schema_version = 1\npayload = \"{payload}\"\nthemes = [{bad}\"light\"]\n"));
+        store.update(|p| p.level = 1);
+        PAYLOAD_READS.store(0, Ordering::Relaxed);
+        store.flush().unwrap();
+        assert_eq!(sections(&store.take_reset_values()), ["themes"]);
+        assert_eq!(store.get().payload, payload);
+        assert_eq!(store.get().themes, [Theme::Light]);
+        PAYLOAD_READS.load(Ordering::Relaxed)
+    };
+
+    let short = repair(1);
+    let long = repair(128);
+    assert!(long <= short, "the unchanged payload was read {short} times for one bad entry and {long} times for 128");
+}
+
+#[test]
+fn repairing_a_fixed_length_list_falls_back_when_the_filtered_list_does_not_fit() {
+    #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+    #[serde(default)]
+    struct Fixed {
+        themes: [Theme; 2],
+    }
+
+    impl Default for Fixed {
+        fn default() -> Self {
+            Self { themes: [Theme::Dark, Theme::Dark] }
+        }
+    }
+
+    impl crate::Settings for Fixed {
+        const APP_ID: &'static str = "fixedcraft";
+        const SCHEMA_VERSION: u32 = 1;
+
+        fn merge_rule(path: &[&str]) -> crate::MergeRule {
+            <Listed as crate::Settings>::merge_rule(path)
+        }
+    }
+
+    let config = config_path(Path::new("/m"));
+    let files = Arc::new(MemoryFiles::new());
+    files.put_bytes(&config, "schema_version = 1\nthemes = [\"dark\", \"dark\"]\n");
+    let open = || SettingsStore::<Fixed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+    let (mut store, _) = open();
+    files.put_bytes(&config, "schema_version = 1\nthemes = [\"dark\", \"plaid\"]\n");
+    let local = [Theme::Light, Theme::Dark];
+    store.update(|p| p.themes = local);
+    store.flush().unwrap();
+
+    assert_eq!(sections(&store.take_reset_values()), ["themes"]);
+    let (reopened, report) = open();
+    assert!(report.section_errors.is_empty(), "{report:?}");
+    assert_eq!(reopened.get(), store.get());
+    assert_eq!(store.get().themes, local);
+}
+
+#[test]
+fn repairing_an_array_of_tables_saves_an_explicit_empty_list() {
+    let config = config_path(Path::new("/m"));
+    let files = Arc::new(MemoryFiles::new());
+    files.put_bytes(&config, "schema_version = 1\n");
+    let open = || SettingsStore::<Listed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
+    let (mut store, _) = open();
+    files.put_bytes(&config, "schema_version = 1\n[[rules]]\ntheme = \"plaid\"\n");
+    store.update(|p| p.level = 1);
+    store.flush().unwrap();
+
+    assert_eq!(sections(&store.take_reset_values()), ["rules"]);
+    assert_eq!(store.get().rules, Some(Vec::new()));
+    let (reopened, report) = open();
+    assert!(report.section_errors.is_empty(), "{report:?}");
+    assert_eq!(reopened.get(), store.get());
+}
+
+// Another program can replace the file between the look at it and the save that writes the backup's values back. What that
+// save resets is part of what opening the store did.
+#[test]
+fn values_reset_by_the_save_that_opening_makes_are_in_the_report() {
+    let config = PathBuf::from("/m/config.toml");
+    let text = "schema_version = 2\n[general]\nlanguage = \"fr\"\nautosave_minutes = \"ten\"\n".to_owned();
+    let files = Arc::new(ReplacedBeforeSave { memory: MemoryFiles::new(), text, reads: Mutex::new(0) });
+    files.memory.put_bytes(&config, "");
+    files.memory.put_bytes(crate::recovery::backup_path(&config), "schema_version = 2\n[general]\nlanguage = \"it\"\n");
+    let options = OpenOptions::<Prefs>::new(Location::Dir(PathBuf::from("/m"))).probe(empty_probe()).files(files);
+    let (mut store, report) = SettingsStore::open_with(options);
+    assert_eq!((store.get().general.language.as_str(), store.get().general.autosave_minutes), ("fr", 5));
+    assert_eq!(sections(&report.section_errors), ["general.autosave_minutes"]);
+    assert!(store.take_reset_values().is_empty(), "reported once");
 }
 
 // An entry the app takes out of a map leaves the file too; keys the type doesn't know stay.
