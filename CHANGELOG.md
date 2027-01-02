@@ -1912,6 +1912,12 @@ Each is off, or as before, unless the app sets it.
   counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
   the style sheet from the options of the conversion.
 
+### craft-mime: pictures of a web archive are found when their addresses are folded or encoded in the header
+
+- `Resources` finds a part whose `Content-Location` is folded over several lines or written as encoded-words, as RFC 2557
+  §4.4 has it for long addresses and for those with spaces or letters outside ASCII. `Resources::find` reads the page's
+  own location the same way. A location that matches as written still comes first.
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when

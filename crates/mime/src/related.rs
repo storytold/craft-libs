@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::part::Part;
+use crate::words::decode_words;
 
 /// The part that the `start` parameter of `root`'s `Content-Type` names by its `Content-ID`
 /// (RFC 2387 §3.2), looked for among all the leaves of `root`. `None` when there is no `start`
@@ -18,10 +19,16 @@ pub fn start_part(root: &Part) -> Option<&Part> {
 /// page to its pictures. The first part of each id and of each location wins. HTTP(S) locations
 /// compare scheme and host without regard to ASCII letter case and keep the rest as written.
 /// Other locations keep the legacy ASCII case-insensitive comparison.
+///
+/// Locations as written come first, then the URIs their header fields stand for: a long one is
+/// folded, and one with characters a header can't hold is written as encoded-words (RFC 2557
+/// §4.4).
 #[derive(Clone, Debug, Default)]
 pub struct Resources<'a> {
     by_id: HashMap<&'a str, &'a Part>,
     by_location: HashMap<String, &'a Part>,
+    /// The parts whose location stands for another URI than its header value, by that URI.
+    by_uri: HashMap<String, &'a Part>,
 }
 
 impl<'a> Resources<'a> {
@@ -34,6 +41,9 @@ impl<'a> Resources<'a> {
             }
             if let Some(location) = part.content_location() {
                 resources.by_location.entry(location_key(location)).or_insert(part);
+                if let Some(uri) = header_uri(location) {
+                    resources.by_uri.entry(location_key(&uri)).or_insert(part);
+                }
             }
         }
         resources
@@ -44,23 +54,42 @@ impl<'a> Resources<'a> {
         self.by_id.get(id).copied()
     }
 
-    /// The part with this `Content-Location`, as written.
+    /// The part with this `Content-Location`, as written, else as the URI it stands for.
     pub fn by_location(&self, location: &str) -> Option<&'a Part> {
-        self.by_location.get(&location_key(location)).copied()
+        self.first_at(&[location])
+    }
+
+    /// The part at the first of `locations` that one has as written, else at the first that one's
+    /// header field stands for.
+    fn first_at(&self, locations: &[&str]) -> Option<&'a Part> {
+        let keys: Vec<String> = locations.iter().map(|location| location_key(location)).collect();
+        [&self.by_location, &self.by_uri].into_iter().find_map(|parts| keys.iter().find_map(|key| parts.get(key).copied()))
     }
 
     /// The part a reference in a page names. A `cid:` URL is percent-decoded before the
     /// `Content-ID` lookup. Other references use `Content-Location`, as written or resolved
-    /// against `base`, the page's own location ([`resolve_location`]). Nothing is fetched.
+    /// against `base`, the page's own location as its header has it ([`resolve_location`]).
+    /// Nothing is fetched.
     pub fn find(&self, reference: &str, base: &str) -> Option<&'a Part> {
         let reference = reference.trim();
         match reference.get(..4).filter(|s| s.eq_ignore_ascii_case("cid:")).and(reference.get(4..)) {
             // RFC 2392 percent-decodes the URL, without form-style plus substitution.
             Some(id) if id.contains('%') => self.by_content_id(&crate::mailto::percent_decode(id)).or_else(|| self.by_content_id(id)),
             Some(id) => self.by_content_id(id),
-            None => self.by_location(reference).or_else(|| self.by_location(&resolve_location(base, reference))),
+            None => self
+                .first_at(&[reference, &resolve_location(base, reference)])
+                .or_else(|| self.by_location(&resolve_location(&header_uri(base)?, reference))),
         }
     }
+}
+
+/// The URI a `Content-Location` value stands for when it isn't the value itself (RFC 2557
+/// §4.4.3): the white space a long URI is folded at is no part of it (RFC 2017 §3.1), and
+/// encoded-words are decoded.
+fn header_uri(location: &str) -> Option<String> {
+    let unfolded: String = location.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let uri = decode_words(&unfolded);
+    (uri != location).then_some(uri)
 }
 
 /// Compare HTTP(S) scheme and host case-insensitively (RFC 3986 §6.2.2.1) without
@@ -294,6 +323,49 @@ mod tests {
         {
             assert_eq!(resources.find(reference, base).and_then(Part::content_id), Some(expected), "{reference}");
         }
+    }
+
+    #[test]
+    fn a_folded_location_names_its_part() {
+        let message = resource_archive(&[
+            ("photo", "https://example.test/archive/2026/12/a-long-folder-name/\r\n and-another-one/photo.png"),
+            ("tab", "https://example.test/\r\n\tlogo.png"),
+        ]);
+        let resources = Resources::of(&message.root);
+        let photo = "https://example.test/archive/2026/12/a-long-folder-name/and-another-one/photo.png";
+        assert_eq!(resources.by_location(photo).and_then(Part::content_id), Some("photo"));
+        assert_eq!(resources.find("/logo.png", photo).and_then(Part::content_id), Some("tab"));
+        // The page's own location, folded, as `Part::content_location` gives it.
+        let page = "https://example.test/archive/2026/12/a-long-folder-name/ and-another-one/page.html";
+        assert_eq!(resources.find("photo.png", page).and_then(Part::content_id), Some("photo"));
+    }
+
+    #[test]
+    fn an_encoded_location_names_its_part() {
+        // RFC 2557 §4.4.1: a URI with a space or a letter outside ASCII goes as encoded-words.
+        let message = resource_archive(&[
+            ("space", "=?US-ASCII?Q?file:///C:/My_Pictures/dot.png?="),
+            ("umlaut", "=?UTF-8?Q?https://example.test/B=C3=BCcher/?=\r\n =?UTF-8?Q?Titel.png?="),
+        ]);
+        let resources = Resources::of(&message.root);
+        assert_eq!(resources.find("file:///C:/My Pictures/dot.png", "").and_then(Part::content_id), Some("space"));
+        assert_eq!(resources.find("https://example.test/Bücher/Titel.png", "").and_then(Part::content_id), Some("umlaut"));
+        let page = "=?UTF-8?Q?https://example.test/B=C3=BCcher/index.html?=";
+        assert_eq!(resources.find("Titel.png", page).and_then(Part::content_id), Some("umlaut"));
+    }
+
+    #[test]
+    fn a_location_as_written_wins_over_a_decoded_one() {
+        // Some archives leave the spaces of a file name in the header.
+        let message = resource_archive(&[("spaced", "file:///C:/My Pictures/a b.png"), ("plain", "file:///C:/MyPictures/ab.png")]);
+        let resources = Resources::of(&message.root);
+        assert_eq!(resources.find("a b.png", "file:///C:/My Pictures/page.htm").and_then(Part::content_id), Some("spaced"));
+        assert_eq!(resources.find("file:///C:/MyPictures/ab.png", "").and_then(Part::content_id), Some("plain"));
+        // Also when only the reference resolved against the page is written so.
+        let message = resource_archive(&[("spaced", "lo go.png"), ("plain", "https://example.test/logo.png")]);
+        let resources = Resources::of(&message.root);
+        assert_eq!(resources.find("logo.png", "https://example.test/page.html").and_then(Part::content_id), Some("plain"));
+        assert_eq!(resources.find("logo.png", "https://example.test/other/page.html").and_then(Part::content_id), Some("spaced"));
     }
 
     #[test]
