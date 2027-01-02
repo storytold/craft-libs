@@ -59,8 +59,10 @@ fn layouts() -> Vec<(String, Cfa, Method)> {
             v.push((format!("{name} {m:?}"), Cfa::bayer(name).unwrap(), m));
         }
     }
-    v.push(("X-Trans directional".into(), Cfa::xtrans(), Method::Ahd));
-    v.push(("X-Trans directional (shifted)".into(), Cfa::xtrans().shifted(2, 3), Method::Ahd));
+    // Ahd: residual interpolation (directional beside clipped samples); Ppg: directional
+    v.push(("X-Trans Ahd".into(), Cfa::xtrans(), Method::Ahd));
+    v.push(("X-Trans Ahd (shifted)".into(), Cfa::xtrans().shifted(2, 3), Method::Ahd));
+    v.push(("X-Trans Ppg".into(), Cfa::xtrans(), Method::Ppg));
     v
 }
 
