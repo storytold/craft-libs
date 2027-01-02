@@ -1185,10 +1185,10 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
         return;
     }
     let mut props = m.props.clone();
-    if let Some((ftc, _)) = symbol {
-        if let Some(font) = ctx.fonts.get(usize::from(ftc)) {
-            props.font = Some(font.clone());
-        }
+    if let Some((ftc, _)) = symbol
+        && let Some(font) = ctx.fonts.get(usize::from(ftc))
+    {
+        props.font = Some(font.clone());
     }
     match field {
         Some(f) => match f.sep.as_mut() {
