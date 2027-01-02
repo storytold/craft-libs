@@ -5694,6 +5694,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
   dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
 
+### craft-menu: the pictures of a ribbon gallery without captions keep their shape
+
+- A `Gallery` tile without a caption is as high as its thumbnail and the padding around it, in the middle of the strip.
+  It took the height of the three buttons beside it before, so a wide preview that the app paints was drawn as a narrow
+  upright one. Captioned galleries are unchanged.
+
 ### craft-menu: rows with an exact letter, a shared letter or none
 
 - `MenuBarUi::fixed_mnemonics` names the exact letter of a row, or `None` for a row with no letter. Rows of one menu may

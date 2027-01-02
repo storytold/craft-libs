@@ -114,7 +114,7 @@ fn first_tile(size: Option<ThumbSize>) -> Rect {
 }
 
 /// A gallery's tiles take the thumbnail size it names: a square large tile is much wider than the default medium one
-/// (every tile is as high as the strip, so its width shows its picture's size), and `ThumbSize::None` keeps the
+/// and no shorter, and `ThumbSize::None` keeps the
 /// medium size, since a gallery tile always shows its picture.
 #[trial]
 fn a_gallery_at_the_large_thumbnail_size_shows_larger_tiles() {
@@ -126,9 +126,8 @@ fn a_gallery_at_the_large_thumbnail_size_shows_larger_tiles() {
 }
 
 /// A style gallery's tiles are twice as wide as a square one's and name their items under the pictures, inside the
-/// tile; a plain gallery's tiles are square and show no names. Every tile is as high as the strip (its column of
-/// buttons), as the ribbon's gallery tiles always were, so a caption takes its line inside the tile rather than
-/// making it taller.
+/// tile; a plain gallery's tiles are square and show no names. A captioned tile is as
+/// high as the strip (its column of buttons), so a caption takes its line inside the tile rather than making it taller.
 #[trial]
 fn a_wide_captioned_gallery_names_its_tiles_under_wide_pictures() {
     let (square, plain) = tiles(false);
@@ -360,26 +359,94 @@ fn in_row(row: u8, size: ThumbSize) -> InRow {
     InRow { gallery, tile, column, rows, frames }
 }
 
-/// Taller rows don't stretch a gallery: its tiles keep their shape, its buttons and frame are as high as the tiles,
-/// and all of them are centred in the gallery's room.
+/// Taller rows don't stretch a gallery: its tiles keep their shape, its buttons and frame are as high as the tiles or
+/// as three small buttons, whichever is taller, and all of them are centred in the gallery's room.
 #[trial]
 fn taller_rows_keep_a_gallerys_tiles_and_centre_its_strip() {
     for size in [ThumbSize::Medium, ThumbSize::Large] {
         let (low, high) = (in_row(20, size), in_row(24, size));
         assert!((high.tile.size() - low.tile.size()).length() < 0.5, "{size:?}: the tile keeps its shape: {:?} against {:?}", high.tile, low.tile);
-        assert!(high.column.height() <= high.tile.height() + 0.5, "{size:?}: the buttons {:?} are no taller than {:?}", high.column, high.tile);
-        assert!(high.gallery.height() > high.tile.height(), "{size:?}: the gallery keeps the room of its rows");
+        let strip = high.tile.height().max(low.column.height());
+        assert!((high.column.height() - strip).abs() < 0.5, "{size:?}: the buttons {:?} are {strip} high", high.column);
+        assert!(high.gallery.height() > strip, "{size:?}: the gallery keeps the room of its rows");
         assert!((high.gallery.min.y - high.rows.min.y).abs() < 0.5, "{size:?}: the gallery starts with the rows {:?}", high.rows);
         assert!((high.gallery.max.y - high.rows.max.y).abs() < 0.5, "{size:?}: {:?} ends with the rows {:?}", high.gallery, high.rows);
         for part in [high.tile, high.column] {
             assert!((part.center().y - high.gallery.center().y).abs() < 0.5, "{size:?}: {part:?} is centred in {:?}", high.gallery);
         }
         assert!(
-            high.frames.iter().any(|frame| (frame.height() - high.tile.height()).abs() < 1.0 && frame.contains_rect(high.tile.shrink(1.0))),
-            "{size:?}: the frame follows the tile {:?}: {:?}",
+            high.frames.iter().any(|frame| (frame.height() - strip).abs() < 1.0 && frame.contains_rect(high.tile.shrink(1.0))),
+            "{size:?}: a frame {strip} high holds the tile {:?}: {:?}",
             high.tile,
             high.frames
         );
+    }
+}
+
+/// A gallery of three shown tiles in a ribbon.
+#[derive(Clone, Copy, Debug)]
+struct Shaped {
+    /// The height of the ribbon's rows; 0 for a look that sets none.
+    row: u8,
+    /// The width and height of the pictures' shape.
+    aspect: (u16, u16),
+    size: ThumbSize,
+    caption: CaptionPlace,
+    framed: bool,
+    /// Whether every item shows, so the gallery has no buttons.
+    every: bool,
+}
+
+/// The first tile, the room its picture is drawn in and the "More" button of `shaped`; no button's rect without one.
+fn drawn(shaped: Shaped) -> (Rect, Rect, Rect) {
+    let picture = Rc::new(Cell::new(Rect::NOTHING));
+    let held = Rc::clone(&picture);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let held = &held;
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(RibbonLook::default().row(shaped.row)).show(ui, |body, _| {
+            body.group(RibbonGroup::new("styles", "Styles", IconId::new("list").into()), |ui| {
+                let first = |_: &ContentPainterCx, rect: Rect| held.set(rect);
+                let other = |_: &ContentPainterCx, _: Rect| {};
+                let face = |at: usize| if at == 0 { GalleryFace::Paint(&first) } else { GalleryFace::Paint(&other) };
+                let count = if shaped.every { 3 } else { 9 };
+                let items: Vec<GalleryItem<'_, usize>> =
+                    (0..count).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: face(at) }).collect();
+                let (width, height) = shaped.aspect;
+                let gallery = Gallery::new("Styles", &items, None).tiles(3, 3).spare_buttons();
+                let gallery = gallery.aspect(ThumbAspect::new(width, height)).thumb(shaped.size).caption(shaped.caption);
+                let _ = if shaped.framed { gallery.framed() } else { gallery }.show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let tile = fixture.by_label("Tile 0").unwrap_or_else(|| panic!("{shaped:?}: the first tile shows")).rect;
+    (tile, picture.get(), fixture.by_label("More").map_or(Rect::NOTHING, |more| more.rect))
+}
+
+/// A tile's picture keeps its shape beside a taller column of buttons, for every row height, size, shape and caption.
+/// A tile without a caption is only as high as its picture and its edge, in the middle of the column.
+#[trial]
+fn a_tiles_picture_keeps_its_shape_beside_a_taller_column_of_buttons() {
+    for row in [0, 20, 24, 28] {
+        for aspect in [(1, 1), (16, 9), (2, 1), (2, 3)] {
+            for size in [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large] {
+                for caption in [CaptionPlace::None, CaptionPlace::Below] {
+                    for (framed, every) in [(false, false), (true, false), (false, true), (true, true)] {
+                        let shaped = Shaped { row, aspect, size, caption, framed, every };
+                        let (tile, picture, more) = drawn(shaped);
+                        let wanted = picture.height() * f32::from(aspect.0) / f32::from(aspect.1);
+                        assert!((picture.width() - wanted).abs() < 1.0, "{shaped:?}: the picture {picture:?} keeps its shape");
+                        assert!(tile.contains_rect(picture), "{shaped:?}: {picture:?} is inside its tile {tile:?}");
+                        assert_eq!(more.is_positive(), !every, "{shaped:?}: the buttons show while there is more to see");
+                        if caption == CaptionPlace::None {
+                            let (across, down) = (tile.width() - picture.width(), tile.height() - picture.height());
+                            assert!((across - down).abs() < 1.0, "{shaped:?}: the tile {tile:?} is an even edge around {picture:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

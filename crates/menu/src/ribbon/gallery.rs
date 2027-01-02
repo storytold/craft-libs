@@ -209,6 +209,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Gallery<'a, K> {
         let strip = sizes.tile.y.max(3.0 * sizes.button.y.min(cx.style.least_button));
         (strip < 3.0 * sizes.button.y).then_some(strip)
     }
+
+    /// The tile inside its `slot` of the strip: one without a caption keeps its picture's shape, centred in the slot; a
+    /// captioned one fills the slot and draws its name under the picture.
+    fn tile_in(&self, slot: Rect, sizes: &Sizes) -> Rect {
+        if self.captioned() {
+            return slot;
+        }
+        Rect::from_center_size(slot.center(), Vec2::new(slot.width(), sizes.tile.y.min(slot.height())))
+    }
 }
 
 /// One tile of a gallery.
@@ -638,7 +647,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         self.laid.clear();
         let start = self.start_of(&cx.recall::<State>(), level);
         for at in 0..shown {
-            let cell = rest.span(at as f32 * (sizes.tile.x + sizes.gap), sizes.tile.x);
+            let cell = self.tile_in(rest.span(at as f32 * (sizes.tile.x + sizes.gap), sizes.tile.x), &sizes);
             self.laid.push(cell);
             // The pointer over a tile fills it and names the item: a captioned tile's name elides.
             let part = cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
