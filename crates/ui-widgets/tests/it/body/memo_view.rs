@@ -1553,6 +1553,33 @@ fn events_sent_to_a_replaying_focused_field_reach_it_in_their_frame() {
     }
 }
 
+/// A typing run in a field of a view that replays goes on: the replay shows the field though no component runs. Once the
+/// view is gone, its run is reported as removed, once.
+#[trial]
+fn a_typing_run_in_a_replaying_view_is_removed_only_with_the_view() {
+    let mut frames = still_frames();
+    let mut text = String::new();
+    let frame = |frames: &mut Frames, events: Vec<egui::Event>, text: &mut String, shown: bool| {
+        frames.frame(events, |ui| {
+            if shown {
+                MemoView::new("typing", Typing { text: Bind::bound(text) }, typing).show(ui);
+            }
+        });
+        frame::take_output(&frames.ctx).removed_gestures.len()
+    };
+    for _ in 0..SETTLE {
+        frame(&mut frames, vec![], &mut text, true);
+    }
+    assert_eq!(frame(&mut frames, vec![craft_ui::testing::input::text("a")], &mut text, true), 0);
+    assert_eq!(text, "a", "premise: the field takes the text");
+    for _ in 0..WARM {
+        assert_eq!(frame(&mut frames, vec![], &mut text, true), 0, "the field shows");
+    }
+    assert!(last_pass_runs(&frames.ctx).is_empty(), "premise: the view replays: {:?}", last_pass_runs(&frames.ctx));
+    let gone: usize = (0..WARM).map(|_| frame(&mut frames, vec![], &mut text, false)).sum();
+    assert_eq!(gone, 1, "the run ends with the view, once");
+}
+
 /// A popover the rooted view shows, open, and whether its layer is modal.
 #[derive(MemoProps)]
 struct Rooted<'a> {

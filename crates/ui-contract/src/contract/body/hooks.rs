@@ -906,7 +906,6 @@ impl BodyHooks<'_> {
                 let (vertical, horizontal) = (scroll.vertical_on() && max.y > 0.0, scroll.horizontal_on() && max.x > 0.0);
                 if vertical || horizontal {
                     let reset_extent = Vec2::new(max.x as f32, max.y as f32);
-                    let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
                     scroll_wheel = Some((
                         WheelTaker::new(here.id, regions.body)
                             .vertical(vertical)
@@ -915,7 +914,7 @@ impl BodyHooks<'_> {
                             .gated(here.scope.wheel == crate::runtime::env::WheelScope::Gated)
                             .notch(notch)
                             .room(self.wheel_room(max, rtl)),
-                        WheelRoom::new(reset_positive, reset_extent - reset_positive),
+                        wheel::scroll_room(Vec2::ZERO, reset_extent, rtl),
                     ));
                 }
             }
@@ -1376,9 +1375,7 @@ impl BodyHooks<'_> {
             self.moved = true;
         }
         if let Some(share) = if quiet { wheel::peek(&ctx, id) } else { wheel::take(&ctx, id) } {
-            let sign = if rtl { 1.0 } else { -1.0 };
-            self.offset.x += f64::from(sign * share.scroll.x);
-            self.offset.y -= f64::from(share.scroll.y);
+            self.offset = wheel::scrolled(self.offset, share.scroll, rtl);
             self.moved = true;
         }
         self.apply_moves(&ctx, id, env, quiet, scroll.vertical_on(), view);
@@ -1460,9 +1457,7 @@ impl BodyHooks<'_> {
     fn wheel_room(&self, max: ScrollPos, rtl: bool) -> WheelRoom {
         let before = Vec2::new(self.offset.x as f32, self.offset.y as f32);
         let after = Vec2::new((max.x - self.offset.x) as f32, (max.y - self.offset.y) as f32);
-        // A positive wheel moves the offset back on y, and on x in left-to-right flow.
-        let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
-        WheelRoom::new(positive, negative)
+        wheel::scroll_room(before, after, rtl)
     }
 
     /// Step 13 of a body, without the component: what `updated` does for every container type, kept out of the

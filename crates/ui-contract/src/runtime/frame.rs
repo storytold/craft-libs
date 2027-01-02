@@ -189,8 +189,10 @@ pub struct FrameOutput {
     /// tools stay. The shells take their own toggles in the pass that records them; the host reads this list only to
     /// know that a toggle happened.
     pub chrome_toggles: Vec<(ViewportId, ChromeToggle)>,
-    /// The gestures whose component was evicted while they ran. Every `GestureHost` reads the list with
-    /// `handle_output` and ends the gestures it owns as a cancel with `CancelReason::Removed`.
+    /// The gestures whose component stopped showing while they ran, each once: a value gesture at the end of the first
+    /// pass of its window that leaves the component out, the outer gesture of a container with the container's memory.
+    /// Every `GestureHost` reads the list with `handle_output` and ends the gestures it owns as a cancel with
+    /// `CancelReason::Removed`.
     pub removed_gestures: Vec<GestureId>,
     /// The steps of outer gestures since the last call, in order. Every `GestureHost` reads them with `handle_output`,
     /// before `removed_gestures`.
@@ -754,7 +756,7 @@ pub(crate) fn set_frame_layers(ctx: &Context, painter: Option<fn(&Context)>) {
     pass_state::with::<FrameState, _>(ctx, |state| state.frame_layers = painter);
 }
 
-/// Adds a gesture whose component was evicted to the next `FrameOutput`.
+/// Adds a gesture whose component stopped showing to the next `FrameOutput`.
 pub(crate) fn note_removed_gesture(ctx: &Context, id: GestureId) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.removed_gestures.push(id));
 }
@@ -1316,9 +1318,12 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     for sweep in sweeps {
         sweep(&ctx);
     }
+    layout_memory::end_hook(&ctx);
+    // End the gestures of the components the pass left out: egui knows now whether layout runs the pass again, and
+    // eviction has not taken their slots yet.
+    crate::runtime::edit::report_unshown(&ctx);
     // Evict shown memory by id and queue the evicted slots (7.2).
     memory::evict(&ctx);
-    layout_memory::end_hook(&ctx);
     motion::end_pass(&ctx);
     windows::end(&ctx);
     pointer::end_pass(&ctx);

@@ -13,8 +13,8 @@ use crate::runtime::sampler;
 use craft_behavior::nav::WheelCarry;
 use craft_behavior::wheel::{split, under_pointer};
 use craft_behavior::{
-    GESTURE_GAP, MultiTouch, PointerButton, PointerEvent, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource,
-    WheelTaker, WheelUnit,
+    GESTURE_GAP, MultiTouch, PointerButton, PointerEvent, ScrollPos, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom,
+    WheelSource, WheelTaker, WheelUnit,
 };
 use craft_keymap::Mods;
 use egui::{Context, Id, IdMap, Pos2, Rect, Vec2};
@@ -873,6 +873,19 @@ impl State {
 /// none: it would hold the wheel over what already shows through it.
 pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>, clip: Option<Rect>) {
     register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), None, None, clip.map(Clip::new));
+}
+
+/// The scroll offset after a wheel share of `scroll`. A positive share moves the offset back on y, and on x in content
+/// that runs from left to right; in content that runs from right to left it moves the offset on x forward.
+pub(crate) fn scrolled(offset: ScrollPos, scroll: Vec2, rtl: bool) -> ScrollPos {
+    let x = f64::from(scroll.x);
+    ScrollPos { x: if rtl { offset.x + x } else { offset.x - x }, y: offset.y - f64::from(scroll.y) }
+}
+
+/// The wheel room of a scroll region whose offset can still move back by `before` and forward by `after`, with the
+/// signs of [`scrolled`].
+pub(crate) fn scroll_room(before: Vec2, after: Vec2, rtl: bool) -> WheelRoom {
+    if rtl { WheelRoom::new(Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { WheelRoom::new(before, after) }
 }
 
 /// Whether a scroll region's offset changed between two passes that left it the rooms `old` and `new`. Content that grows
