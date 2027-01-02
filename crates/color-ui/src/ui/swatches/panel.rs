@@ -415,6 +415,7 @@ impl<'a> SwatchesPanel<'a> {
                     .toolbar(true)
                     .tools_at_start(tools_at_start)
                     .search(search)
+                    .reset_on_search_escape(true)
                     .select(select)
                     .select_groups(select_groups)
                     .columns(columns)

@@ -585,6 +585,7 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Escape in the search field keeps its text and goes on to the enclosing scope (a picker's popover closes on it)
     /// instead of clearing the field.
     search_passes_escape: bool,
+    reset_on_search_escape: bool,
     /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     search_key: Option<Arc<str>>,
@@ -688,6 +689,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             host_version: None,
             search_first: false,
             search_passes_escape: false,
+            reset_on_search_escape: false,
             search_key: None,
             search_hint: None,
             footer: None,
@@ -731,6 +733,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// Makes the search field, when shown, its scope's default stop.
     pub(super) fn search_first(mut self) -> Self {
         self.search_first = true;
+        self
+    }
+
+    /// Close all groups and clear the selection when Escape clears a nonempty search field.
+    pub fn reset_on_search_escape(mut self, on: bool) -> Self {
+        self.reset_on_search_escape = on;
         self
     }
 
@@ -1181,6 +1189,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             host_version,
             search_first,
             search_passes_escape,
+            reset_on_search_escape,
             search_key,
             search_hint,
             footer,
@@ -1233,6 +1242,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 memory.menu_target.clone()
             };
 
+            let mut escaped = false;
             if toolbar {
                 let modes = [
                     Entry::new(PresetView::Grid, words.grid_view.clone()).icon(IconId::new("layout_grid")),
@@ -1251,7 +1261,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                             Some(key) => field.automation_key(key),
                             None => field,
                         };
-                        field.show(ui);
+                        escaped = field.show(ui).escaped;
                     }
                 };
                 let mut view_buttons = |ui: &mut Ui| {
@@ -1286,6 +1296,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             if toolbar && !search {
                 local.filter.clear();
             }
+            let reset_search = reset_on_search_escape && escaped && search_edited && local.filter.is_empty();
+            if reset_search && let Some(group) = rows.iter().find(|row| row.is_group()) {
+                local.apply_open(rows, &OpenChange { key: group.key.clone(), open: false, all: true }, default_open);
+            }
             let mut events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
             // Under `Rule` every group is open and the state's open groups are not read.
             let open: Vec<bool> = if group_heads == GroupHeads::Rule {
@@ -1298,6 +1312,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 Some(Some(Mixed::Same(held))) => held,
                 _ => Selection::default(),
             };
+            if reset_search && !view_selection && !held.items.is_empty() {
+                let before = held.clone();
+                held.apply(SelectionChange::Clear);
+                let edit = EditEvent::set(Mixed::Same(before), held.clone(), Arc::from(name.as_str()), None);
+                if !selection.borrow_mut().as_mut().is_some_and(|bind| bind.reborrow().write(cx, &edit)) {
+                    events.push(PresetEvent::Selection(SelectionChange::Clear));
+                }
+            }
             let mut restored = None;
             if view_selection {
                 let memory = cx.keep::<BrowserMemory<K>>();
