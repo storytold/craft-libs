@@ -1378,3 +1378,337 @@ fn an_insert_gap_at_rest_is_muted() {
     let hovered = strokes(&fixture.frame_shapes());
     assert!(hovered.iter().any(|color| !rest.contains(color)), "the gap under the pointer is drawn in another colour: {rest:?} / {hovered:?}");
 }
+
+/// A grid of one row keeps every card on one line and scrolls along it: it builds the cards near its view only, the
+/// wheel, End and Home move along the row, a revealed tile scrolls into view, and a bar under the row shows where the
+/// view is.
+#[craft_ui::testing::trial]
+fn a_grid_of_one_row_scrolls_sideways_and_builds_only_the_cards_in_view() {
+    let reveal = Rc::new(Cell::new(None));
+    let requested = reveal.clone();
+    let built = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let held = built.clone();
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Strip").one_row(true);
+        let grid = if let Some(key) = requested.get() { grid.reveal(key) } else { grid };
+        held.borrow_mut().clear();
+        let out = grid.show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().push((*key, icx.rect));
+            Tile::new(format!("Tile {key}"))
+        });
+        shown.set(out.response.response.rect);
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    // The tiles whole inside the grid's view, in order, and how many tiles the pass built.
+    let seen = || {
+        let mut inside: Vec<(usize, Rect)> = built.borrow().iter().copied().filter(|(_, rect)| view.get().expand(1.0).contains_rect(*rect)).collect();
+        inside.sort_by_key(|(key, _)| *key);
+        inside.dedup_by_key(|(key, _)| *key);
+        inside
+    };
+    let count = || built.borrow().iter().map(|(key, _)| *key).collect::<std::collections::HashSet<_>>().len();
+
+    let first = seen();
+    assert_eq!(first.first().map(|(key, _)| *key), Some(0), "the row starts at the first tile");
+    assert!(
+        first.len() >= 2 && first.windows(2).all(|pair| pair[1].1.top() == pair[0].1.top() && pair[1].1.left() >= pair[0].1.right()),
+        "one line: {first:?}"
+    );
+    assert!(count() < 30, "the grid builds the cards near its view, not all thousand: {}", count());
+    // The bar under the row: a track as wide as the view along its bottom edge.
+    let track = |shape: &egui::Shape| match shape {
+        egui::Shape::Rect(rect) => (rect.rect.width() - view.get().width()).abs() < 1.0 && (rect.rect.bottom() - view.get().bottom()).abs() < 1.0,
+        _ => false,
+    };
+    assert!(fixture.frame_shapes().iter().any(track), "a scroll bar's track lies under the row");
+    assert!(first.iter().all(|(_, rect)| rect.bottom() <= view.get().bottom()), "and the cards stand above it");
+
+    // The wheel moves along the row.
+    fixture.frame(vec![pointer::moved(view.get().center())]);
+    fixture.frame(vec![pointer::wheel_lines(-6.0)]).idle(3);
+    let wheeled = seen();
+    let from = wheeled.first().map(|(key, _)| *key).expect("tiles show after the wheel");
+    assert!(from > 0, "the wheel scrolled the row sideways");
+    assert_eq!(wheeled[0].1.top(), first[0].1.top(), "and not down");
+
+    // End and Home go to the row's ends and bring their tiles in.
+    fixture.click_at(wheeled[0].1.center()).idle(2);
+    fixture.key(Key::End, Modifiers::NONE).idle(3);
+    assert_eq!(seen().last().map(|(key, _)| *key), Some(999), "End brings the last tile into view");
+    assert!(count() < 30, "still few cards: {}", count());
+    fixture.key(Key::Home, Modifiers::NONE).idle(3);
+    assert_eq!(seen().first().map(|(key, _)| *key), Some(0), "Home brings the first tile back");
+
+    // A revealed tile scrolls into view along the row.
+    reveal.set(Some(500));
+    fixture.settle();
+    reveal.set(None);
+    assert!(seen().iter().any(|(key, _)| *key == 500), "the revealed tile is in view: {:?}", seen().iter().map(|(key, _)| *key).collect::<Vec<_>>());
+}
+
+/// A grid of one row is as high as its row and the bar under it, in a room shorter than that too: it has no rows to
+/// scroll down to.
+#[craft_ui::testing::trial]
+fn a_grid_of_one_row_keeps_its_height_in_a_room_too_short_for_it() {
+    use craft_ui::contract::Sizing;
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Strip").sizing(Sizing::FillWidth).one_row(true);
+        let out = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        shown.set(out.response.response.rect);
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    let high = view.get().height();
+    assert!(high > 40.0 && high < 300.0, "in a tall room the grid is as high as its row and bar: {high}");
+    fixture.room(Vec2::new(600.0, 40.0)).settle();
+    assert_eq!(view.get().height(), high, "and in a room shorter than the row");
+}
+
+/// A grid of one row of a thousand tiles in a 600 by 300 room, built with `with` applied and its zoom bound, and what it
+/// shows.
+fn one_row(with: impl Fn(TileGrid<'static, usize>) -> TileGrid<'static, usize> + 'static) -> (Fixture, Rc<RefCell<Shown>>, Rc<Cell<f64>>) {
+    let zoom = Rc::new(Cell::new(TileZoom::Ladder.default_value()));
+    let shown = Shown::shared();
+    let (held_zoom, held) = (zoom.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        held.borrow_mut().tiles.clear();
+        let mut value = held_zoom.get();
+        // The zoom's binding lives for the pass, which `with` does not name: the grid takes it last.
+        let grid: TileGrid<'_, usize> = with(TileGrid::new("Strip").one_row(true));
+        let out = grid.zoom(GridZoom::Bound(Bind::bound(&mut value), TileZoom::Ladder)).show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().tiles.insert(*key, icx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held_zoom.set(value);
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    (fixture, shown, zoom)
+}
+
+/// The wheel zooms a grid of one row whatever its column rule, which has no effect on it, and the tile under the pointer
+/// keeps its left edge.
+#[craft_ui::testing::trial]
+fn a_wheel_zoom_of_one_row_keeps_the_tile_under_the_pointer_in_place() {
+    for fit in [false, true] {
+        let rule = if fit { ColumnRule::fit_to_view(4) } else { ColumnRule::Zoom };
+        let (mut fixture, shown, zoom) = one_row(move |grid| grid.column_rule(rule));
+        let view = shown.borrow().view;
+        // A scrolled row, so the tile has room to move either way.
+        fixture.frame(vec![pointer::moved(view.center())]);
+        fixture.frame(vec![pointer::wheel_lines(-6.0)]).settle();
+        let (key, before) = shown.borrow().nearest(view.center());
+        assert!(key > 0, "the row is scrolled");
+        fixture.frame(vec![pointer::moved(before.center())]);
+        let start = zoom.get();
+        fixture.frame(vec![pointer::zoom_wheel(120.0)]).settle();
+        assert!(zoom.get() != start, "the wheel zoom moved the bound value from {start} (fit: {fit})");
+        let after = shown.borrow().tile(key);
+        assert!((after.left() - before.left()).abs() <= 1.0, "the tile keeps its left edge (fit: {fit}): {before:?} to {after:?}");
+    }
+}
+
+/// A tile dragged to either end of the view of one row scrolls the row on past it, so a tile out of view can be the place
+/// it is dropped at.
+#[craft_ui::testing::trial]
+fn a_tile_dragged_to_the_end_of_one_row_scrolls_the_row() {
+    let (mut fixture, shown, _) = one_row(|grid| grid.reorder(ReorderRule::new()));
+    let view = shown.borrow().view;
+    fixture.frame(vec![pointer::moved(view.center())]);
+    fixture.frame(vec![pointer::wheel_lines(-9.0)]).settle();
+    let first_whole = |shown: &Shown| shown.tiles.iter().filter(|(_, rect)| rect.left() >= view.left()).map(|(key, _)| *key).min();
+    let start = first_whole(&shown.borrow());
+    let from = shown.borrow().nearest(view.center()).1.center();
+    fixture.drag_hold_at(from, egui::pos2(view.right() - 3.0, from.y) - from);
+    fixture.idle(90);
+    let on = first_whole(&shown.borrow());
+    assert!(on > start, "held at the end edge, the row scrolls on: from {start:?} to {on:?}");
+    for x in [view.center().x, view.left() + 3.0] {
+        fixture.frame(vec![pointer::moved(egui::pos2(x, from.y))]);
+    }
+    fixture.idle(90);
+    let back = first_whole(&shown.borrow());
+    assert!(back < on, "held at the start edge, it scrolls back: from {on:?} to {back:?}");
+    fixture.release_at(egui::pos2(view.left() + 3.0, from.y));
+}
+
+/// Files held at the end edge of one row scroll it, and land in the gap last shown there, not at the one the tiles moved to
+/// since. The space between two tiles stops neither.
+#[craft_ui::testing::trial]
+fn files_dropped_while_one_row_scrolls_land_in_the_gap_last_shown() {
+    use craft_ui::contract::{DropAt, DropKind, DropPlace, OsFiles, PendingDrop};
+    let mut last = 0;
+    for ticks in (3..24).chain([90]) {
+        let (pending, dropped, view) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(Rect::NOTHING)));
+        let (held, landed, shown) = (pending.clone(), dropped.clone(), view.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..200).collect();
+            let source = keyed(&keys, |key| *key);
+            let between = DropKind::new(DropPlace::Between, |_: &OsFiles, _: &DropAt<usize>| true);
+            let grid = TileGrid::new("Strip").one_row(true).takes_drop(between);
+            let out = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+            shown.set(out.response.response.rect);
+            *held.borrow_mut() = out.response.pending_drop;
+            landed.borrow_mut().extend(out.response.events.into_iter().filter_map(|event| match event {
+                CollectionEvent::Dropped { at, .. } => Some(at),
+                _ => None,
+            }));
+        });
+        fixture.room(Vec2::new(600.0, 300.0)).settle();
+        let edge = view.get().right_center() - Vec2::new(5.0, 0.0);
+        fixture.hover_files(&["page.pdf"]);
+        fixture.frame(vec![pointer::moved(edge)]).idle(ticks);
+        let preview = match &*pending.borrow() {
+            Some(PendingDrop::Drop(at)) => at.clone(),
+            other => panic!("the hovering file has a pending gap at tick {ticks}: {other:?}"),
+        };
+        fixture.drop_with_bytes("page.pdf", b"%PDF");
+        fixture.frame(vec![]).idle(2);
+        if let DropAt::Gap { insert, .. } = &preview {
+            assert!(*insert >= last, "the row scrolls on: from gap {last} to {insert} at tick {ticks}");
+            last = *insert;
+        }
+        assert_eq!(*dropped.borrow(), [preview], "the gap seen before the release at tick {ticks}");
+    }
+    assert!(last > 6, "past more than one space between tiles: gap {last}");
+}
+
+/// Tiles in groups, justified tiles and a grid with tail rows or a body below the tiles do not stand in one row: `one_row`
+/// leaves them wrapped, and the plain wheel scrolls them down.
+#[craft_ui::testing::trial]
+fn one_row_leaves_groups_tails_and_justified_tiles_wrapped() {
+    const KINDS: [&str; 4] = ["groups", "tail", "tail body", "justified"];
+    for kind in KINDS {
+        for after in [false, true] {
+            let shown = Shown::shared();
+            let held = shown.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let keys: Vec<usize> = (0..200).collect();
+                let source = keyed(&keys, |key| *key);
+                let groups = [TileGroup::new(1000, 0, keys.len(), "Album")];
+                let tails = [TailRow::new(1001, "Add")];
+                held.borrow_mut().tiles.clear();
+                let grid = TileGrid::new("Library").one_row(!after);
+                let grid = match kind {
+                    "groups" => grid.groups(&groups),
+                    "tail" => grid.tail(&tails),
+                    "tail body" => grid.tail_body(|ui| {
+                        Text::new("Below the tiles").show(ui);
+                    }),
+                    _ => grid.justified(),
+                };
+                let grid = if after { grid.one_row(true) } else { grid };
+                let out = grid.show_items(ui, &source, &mut |key, icx| {
+                    held.borrow_mut().tiles.insert(*key, icx.rect);
+                    Tile::new(format!("Tile {key}"))
+                });
+                held.borrow_mut().view = out.response.response.rect;
+            });
+            fixture.room(Vec2::new(600.0, 300.0)).settle();
+            let view = shown.borrow().view;
+            let tops: std::collections::HashSet<i32> = shown.borrow().tiles.values().map(|rect| rect.top() as i32).collect();
+            assert!(tops.len() > 1, "the tiles wrap into rows ({kind}, one_row after: {after})");
+            let first = shown.borrow().tiles.keys().copied().min();
+            fixture.frame(vec![pointer::moved(view.center())]);
+            fixture.frame(vec![pointer::wheel_lines(-9.0)]).settle();
+            let scrolled = shown.borrow().tiles.keys().copied().min();
+            assert!(scrolled > first, "the wheel scrolls them ({kind}, one_row after: {after}): {first:?} to {scrolled:?}");
+        }
+    }
+}
+
+/// The bar under one row takes a press where it stands after a reveal, without a move of the pointer or another event
+/// between: the pass that scrolled the row asks for the one that places the bar.
+#[craft_ui::testing::trial]
+fn a_reveal_along_one_row_asks_for_the_pass_that_places_its_bar() {
+    let reveal = Rc::new(Cell::new(None));
+    let requested = reveal.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Strip").one_row(true);
+        let grid = if let Some(key) = requested.take() { grid.reveal(key) } else { grid };
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    fixture.idle(3);
+    assert!(!fixture.ctx().has_requested_repaint(), "the grid rests");
+    reveal.set(Some(500));
+    fixture.idle(1);
+    assert!(fixture.by_label("Tile 500").is_some(), "the tile is revealed in the pass that asks for it");
+    assert!(fixture.ctx().has_requested_repaint(), "and the bar's part follows in the next");
+}
+
+/// The space after a card of one row belongs to that card for a drop, also when it is wider than the card, and at any
+/// scroll position. A plain hit has none there.
+#[craft_ui::testing::trial]
+fn the_space_after_a_card_of_one_row_is_that_cards_whatever_its_width() {
+    use craft_behavior::{ItemLayout as _, ScrollPos};
+    use craft_ui::tile_grid::GridLayout;
+    let keys: Vec<usize> = (0..4).collect();
+    let source = keyed(&keys, |key| *key);
+    for (gap, inset) in [(20.0, 0.0), (20.0, 6.0), (4.0, 0.0), (0.0, 3.0)] {
+        let layout = GridLayout::row(&source, inset, Vec2::new(10.0, 10.0), gap);
+        for scrolled in [0.0, 7.0, 31.0] {
+            let offset = ScrollPos { x: scrolled, y: 0.0 };
+            for tenth in 0..1400 {
+                let content = tenth as f32 / 10.0 + 0.05;
+                let point = egui::pos2(content - scrolled as f32, inset + 5.0);
+                let along = content - inset;
+                let (card, into) = ((along / (10.0 + gap)).floor(), along.rem_euclid(10.0 + gap));
+                let expected = (0.0..4.0).contains(&card).then_some(card as usize);
+                let case = format!("{content} of a row with gap {gap}, inset {inset}, scrolled {scrolled}");
+                assert_eq!(layout.drop_hit(point, offset), expected, "{case}");
+                assert_eq!(layout.hit(point, offset), expected.filter(|_| into < 10.0), "{case}");
+            }
+            assert_eq!(layout.drop_hit(egui::pos2(inset + 15.0 - scrolled as f32, inset + 11.0), offset), None, "below the row");
+        }
+    }
+}
+
+/// A drop between the tiles of one row lands before or after a tile by the half of its width the pointer is over, with a
+/// single tile in the row too. A wrapped grid one tile wide goes by the height.
+#[craft_ui::testing::trial]
+fn a_drop_beside_the_only_tile_of_one_row_goes_by_its_width() {
+    use craft_ui::contract::{DropAt, DropKind, DropPlace, OsFiles, PendingDrop};
+    for (one_row, count) in [(true, 1), (true, 2), (false, 1)] {
+        for (right, lower) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (pending, tile) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(Rect::NOTHING)));
+            let (held, shown) = (pending.clone(), tile.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let keys: Vec<usize> = (0..count).collect();
+                let source = keyed(&keys, |key| *key);
+                let between = DropKind::new(DropPlace::Between, |_: &OsFiles, _: &DropAt<usize>| true);
+                let grid = TileGrid::new("Strip").one_row(one_row).takes_drop(between);
+                let out = grid.show_items(ui, &source, &mut |key, icx| {
+                    if *key == 0 {
+                        shown.set(icx.rect);
+                    }
+                    Tile::new(format!("Tile {key}"))
+                });
+                *held.borrow_mut() = out.response.pending_drop;
+            });
+            // The wrapped grid has room for one column.
+            fixture.room(Vec2::new(if one_row { 600.0 } else { 150.0 }, 300.0)).settle();
+            let quarter = tile.get().size() / 4.0;
+            let by = Vec2::new(if right { quarter.x } else { -quarter.x }, if lower { quarter.y } else { -quarter.y });
+            fixture.hover_files(&["page.pdf"]);
+            fixture.frame(vec![pointer::moved(tile.get().center() + by)]).idle(2);
+            let insert = match &*pending.borrow() {
+                Some(PendingDrop::Drop(DropAt::Gap { insert, .. })) => Some(*insert),
+                _ => None,
+            };
+            let after = if one_row { right } else { lower };
+            assert_eq!(insert, Some(usize::from(after)), "one row: {one_row}, {count} tiles, right: {right}, lower: {lower}");
+        }
+    }
+}

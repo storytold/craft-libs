@@ -2199,6 +2199,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn cell_space<'s>(&'s self, space: CellSpace<'s, Self::Key>) -> CellSpace<'s, Self::Key>`. The grid a model of cells selects in (17.7).
   - `fn reveal(&self) -> Option<&Self::Key>`. A one-shot request to scroll an item into view.
   - `fn center_reveal(&self) -> bool`. Centre an explicit reveal in the collection's own viewport so neighbouring rows are visible too.
+  - `fn scrolls_along_row(&self) -> bool`. Whether the collection is one row that it scrolls along itself: the vertical wheel moves along x, a bar shows under a row longer than the view, a revealed item scrolls into view along x, and a collection sized by its content is as high as its row and bar in any room, since it has no rows to scroll down to.
   - `fn lead_to(&self) -> Option<&Self::Key>`. A one-shot request to move the lead to an item, taken before the pass's keys act on the lead.
   - `fn item_layout(&self, source: &dyn ItemSource<Self::Key>, width: f32, cx: &StyleCx<'_>) -> Self::ItemLayout`. The layout of `source` at `width`.
   - `fn item_layout_in_room(&self, _previous: Option<Self::ItemLayout>, source: &dyn ItemSource<Self::Key>, room: Vec2, _item: Option<Vec2>, cx: &StyleCx<'_>,) -> Self::ItemLayout`. The layout of `source` in `room`, given the layout of the last pass.

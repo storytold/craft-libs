@@ -408,6 +408,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     notch: craft_behavior::WheelNotch,
     /// The axis the rows overflow along.
     overflow: Axis,
+    /// The collection is one row it scrolls along (`Collection::scrolls_along_row`).
+    along_row: bool,
     selection: C::Selection,
     /// The selection as step 4 read it, which the rows were measured with.
     selection_at_read: C::Selection,
@@ -555,6 +557,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
+            along_row: false,
             selection: C::Selection::default(),
             selection_at_read: C::Selection::default(),
             own_selection: None,

@@ -40,7 +40,7 @@ use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
+use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, read_json, serde_fields, set_serde_field, whole_number,
@@ -78,7 +78,8 @@ use grid::Mark;
 
 /// The saved slot of the scope's settings, shared by every open of the workspace.
 const SCOPE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.scope");
-/// The saved slot of how the raws are browsed (grid view, sort, filmstrip orientation and what its tiles show).
+/// The saved slot of how the raws are browsed (grid view, sort, whether the filmstrip shows, its orientation and what
+/// its tiles show).
 const BROWSE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.browse");
 
 /// The saved slot of the settings Apply Previous Settings applies: those of the raw last opened or finished with Done.
@@ -428,6 +429,10 @@ pub struct RawDevelopWorkspace {
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
+    /// The filmstrip tile to scroll into view on the next pass it is drawn.
+    reveal_item: Option<usize>,
+    /// How the filmstrip was drawn on the last pass; `None` while it is not drawn.
+    strip_drawn: Option<StripDrawn>,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
@@ -526,6 +531,8 @@ impl RawDevelopWorkspace {
             demosaic: open.demosaic,
             filmstrip: open.filmstrip,
             current: open.current,
+            reveal_item: Some(open.current),
+            strip_drawn: None,
             navigation: open.navigation,
             checkerboard: open.checkerboard,
             view: FullWindowView::new(),
@@ -577,8 +584,25 @@ impl RawDevelopWorkspace {
     /// Sets `mark` on `targets`; only raws being opened have marks.
     fn mark(&mut self, mark: Mark, targets: &[usize]) {
         if self.target == RawTarget::OpenRaw {
-            mark.apply(&mut self.filmstrip, targets);
+            self.marking(|w| mark.apply(&mut w.filmstrip, targets));
         }
+    }
+
+    /// Runs `change`, which sets marks, and has the filmstrip scroll to the photo shown when its own marks moved it in the
+    /// sort's order. A mark on another photo leaves the strip where it is.
+    fn marking<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let seen = |w: &Self| {
+            let marks = w.filmstrip.get(w.current).map(|item| (item.rating, item.label, item.rejected, item.delete));
+            let order = w.browse.as_ref().map(|browse| browse.order(&w.filmstrip)).unwrap_or_default();
+            (marks, order.iter().position(|index| *index == w.current))
+        };
+        let (marks, place) = seen(self);
+        let done = change(self);
+        let now = seen(self);
+        if now.0 != marks && now.1.is_some() && now.1 != place {
+            self.reveal_item = Some(self.current);
+        }
+        done
     }
 
     /// Runs `set` on each photo the marks act on, for the automation surface. Refused for a filter, which has no
@@ -587,11 +611,13 @@ impl RawDevelopWorkspace {
         if self.target != RawTarget::OpenRaw || self.targets().is_empty() {
             return Err(FieldRefusal::Inactive.message(field));
         }
-        for i in self.targets() {
-            if let Some(item) = self.filmstrip.get_mut(i) {
-                set(item);
+        self.marking(|w| {
+            for i in w.targets() {
+                if let Some(item) = w.filmstrip.get_mut(i) {
+                    set(item);
+                }
             }
-        }
+        });
         Ok(())
     }
 
@@ -614,11 +640,12 @@ impl RawDevelopWorkspace {
         }
     }
 
-    /// Runs a browse command: the grid view, the filmstrip's orientation and what its tiles show.
+    /// Runs a browse command: the grid view, whether the filmstrip shows, its orientation and what its tiles show.
     fn run_browse(&mut self, command: RawDevelopCommands) {
         let browse = self.browse.get_or_insert_with(RawBrowse::default);
         match command {
             RawDevelopCommands::GridView => browse.grid = !browse.grid,
+            RawDevelopCommands::ShowFilmstrip => browse.show_strip = !browse.show_strip,
             RawDevelopCommands::FilmstripHorizontal => browse.orientation = StripOrientation::Horizontal,
             RawDevelopCommands::FilmstripVertical => browse.orientation = StripOrientation::Vertical,
             RawDevelopCommands::FilmstripOrientation => {
@@ -662,6 +689,7 @@ impl RawDevelopWorkspace {
             (RawDevelopCommands::FilmstripHorizontal, checked(browse.orientation == StripOrientation::Horizontal).enabled(strip)),
             (RawDevelopCommands::FilmstripVertical, checked(browse.orientation == StripOrientation::Vertical).enabled(strip)),
             (RawDevelopCommands::FilmstripOrientation, CommandState::new().enabled(strip)),
+            (RawDevelopCommands::ShowFilmstrip, checked(browse.show_strip).enabled(strip)),
             (RawDevelopCommands::ShowFilenames, checked(browse.show_names).enabled(strip)),
             (RawDevelopCommands::ShowRatings, checked(browse.show_marks).enabled(strip)),
         ];
@@ -709,6 +737,9 @@ impl RawDevelopWorkspace {
         self.settings = settings;
         self.original = original;
         self.demosaic = demosaic;
+        if left != current {
+            self.reveal_item = Some(current);
+        }
         self.current = current;
         self.selected = Selection::single(current);
         self.diagnostic = None;
@@ -1121,6 +1152,7 @@ struct Checkpoint {
     /// Each tile's stars, label, reject and delete marks.
     marks: Vec<(u8, Option<RawLabel>, bool, bool)>,
     browse: Option<RawBrowse>,
+    reveal_item: Option<usize>,
     before: bool,
     view: FullWindowView,
     scope: Option<ScopePanelState>,
@@ -1144,6 +1176,7 @@ impl Checkpoint {
             demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
             marks: w.filmstrip.iter().map(|item| (item.rating, item.label, item.rejected, item.delete)).collect(),
             browse: w.browse.clone(),
+            reveal_item: w.reveal_item,
             before: w.before,
             view: w.view,
             scope: w.scope.clone(),
@@ -1172,6 +1205,7 @@ impl Checkpoint {
         // The batch may have saved the browse state: the old one is saved again.
         w.browse = self.browse;
         w.save_browse(ctx);
+        w.reveal_item = self.reveal_item;
         w.before = self.before;
         w.view = self.view;
         // The batch wrote no saved scope, so only the state goes back.
@@ -1192,6 +1226,35 @@ impl Checkpoint {
 /// The boolean an action field asks for.
 fn flag(field: &str, value: &serde_json::Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))
+}
+
+/// What places the filmstrip's tiles: its orientation, whether they show the names under them, and their sort.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StripDrawn {
+    orientation: StripOrientation,
+    names: bool,
+    sort: RawSortBy,
+    reverse: bool,
+}
+
+impl StripDrawn {
+    fn of(browse: &RawBrowse) -> Self {
+        StripDrawn { orientation: browse.orientation, names: browse.show_names, sort: browse.sort, reverse: browse.reverse }
+    }
+}
+
+/// The filmstrip tile to scroll into view, now or once it can be: the one asked for, `asked`, or `current`, the
+/// photograph shown, in a strip drawn in another way than on the last pass (`before`, against `drawn` now; `None` is not
+/// drawn). A strip that was not drawn, or was drawn in the other orientation, starts scrolled to its first tile, and
+/// tiles of another size or in another order move the photographs it showed.
+fn pending_reveal(asked: Option<usize>, current: usize, before: Option<StripDrawn>, drawn: Option<StripDrawn>) -> Option<usize> {
+    asked.or((drawn.is_some() && drawn != before).then_some(current))
+}
+
+/// The tile of `pending` if it can be scrolled to now: it waits while the strip is not `drawn` or its photograph is
+/// filtered out of the shown order.
+fn due_reveal(pending: Option<usize>, drawn: bool, order: &[usize]) -> Option<usize> {
+    pending.filter(|key| drawn && order.contains(key))
 }
 
 impl FullWindowWorkspace for RawDevelopWorkspace {
@@ -1428,6 +1491,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let browse = browse.borrow();
                     (browse.orientation == StripOrientation::Vertical, show_strip && browse.grid)
                 };
+                // The strip's own toggle hides the tiles only: the bar, the filter row and Grid View stay.
+                let strip_on = show_strip && browse.borrow().show_strip;
+                // With no tile on screen, in the strip or the grid, the bar says how many photos are selected.
+                let tiles_show = (strip_on || grid_on) && !order.is_empty();
+                let unseen = Some(w.selected().len()).filter(|count| *count > 1 && show_strip && !tiles_show);
                 let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
                 let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
@@ -1436,7 +1504,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
                 let mut canvas_id = None;
-                // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
+                // The filmstrip: its tiles in the sort's order, the filter's ones only.
+                // Every run of the strip this pass gets the reveal. A run that measures the workspace (its first pass, and
+                // the first at another size) scrolls nothing, so it leaves the reveal to the run that shows it.
+                let drawn = strip_on.then(|| StripDrawn::of(&browse.borrow()));
+                let pending = pending_reveal(w.reveal_item, w.current, w.strip_drawn, drawn);
+                let reveal = due_reveal(pending, strip_on, &order);
+                if !craft_ui::runtime::measure::active(ui.ctx()) {
+                    w.reveal_item = pending.filter(|_| reveal.is_none());
+                    w.strip_drawn = drawn;
+                }
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
                     let mut at = current.get();
@@ -1447,12 +1524,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
+                        .natural_height(false)
+                        .reveal(reveal)
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {
                         *rated.borrow_mut() = Some(found);
                     }
-                    grid::browse_bar(ui, &words, &items, &mut browse.borrow_mut());
                 };
 
                 Stack::new().fill().command_scope(ScopeCommand::SCOPE).show(ui, |ui, scope_cx| {
@@ -1462,23 +1540,29 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         }
                     }
                     Row::new().fill().show(ui, |ui, _| {
-                        if show_strip && vertical {
-                            Stack::new().show(ui, |ui, _| strip(ui));
+                        if strip_on && vertical {
+                            Stack::new().sizing(Sizing::FillHeight).show(ui, |ui, _| strip(ui));
                         }
                         let mut body = Stack::new().fill();
-                        if marks_on || (show_strip && !vertical) {
+                        if marks_on || show_strip {
                             body = body.footer(|ui, _| {
-                                if marks_on
-                                    && (!grid_on || order.contains(&current.get()))
-                                    && let Some(item) = items.get(current.get())
-                                {
+                                // No star rating for a photo the grid hides.
+                                let item = items.get(current.get()).filter(|_| marks_on && (!grid_on || order.contains(&current.get())));
+                                if show_strip {
+                                    let mut held = browse.borrow_mut();
+                                    grid::browse_bar(ui, &words, &items, unseen, &mut held, |ui| {
+                                        if let Some(mark) = item.and_then(|item| grid::star_items(ui, &words, item)) {
+                                            star_mark.set(Some(mark));
+                                        }
+                                    });
+                                } else if let Some(item) = item {
                                     Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
-                                        if let Some(mark) = grid::star_bar(ui, &words, item) {
+                                        if let Some(mark) = grid::star_items(ui, &words, item) {
                                             star_mark.set(Some(mark));
                                         }
                                     });
                                 }
-                                if show_strip && !vertical {
+                                if strip_on && !vertical {
                                     strip(ui);
                                 }
                             });
@@ -1850,7 +1934,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     };
                     (item.rating, item.label, item.rejected, item.delete) = (rating, label, rejected, delete);
                 }
-                self.filmstrip = next;
+                self.marking(|w| w.filmstrip = next);
                 Ok(())
             }
             "rating" => {

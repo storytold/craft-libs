@@ -1,5 +1,6 @@
 //! Bringing a row into view: a requested reveal and the scroll that does it.
 
+use super::hooks::anchor_place;
 use super::measure::{Known, RowMeasure};
 use super::{ItemsHooks, Revealing, rows};
 use crate::contract::steps::scroll_owner;
@@ -198,7 +199,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let last = match target {
                 Revealing::Row(at) => {
                     let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
-                    self.aim_reveal(layout, at, view.height(), center);
+                    self.aim_reveal(layout, at, view.size(), center);
                     Some(at)
                 }
                 Revealing::Tail(span) => {
@@ -227,9 +228,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // read, as the anchor rule takes the reveal's own move off it. The body below the rows names no row:
                 // the anchor rule names the first row in view.
                 if let Some(at) = last {
-                    let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
+                    let read = layout.rect(at, ScrollPos { x: self.offset_x_at_read, y: self.offset_at_read });
                     let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                    self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
+                    self.anchor = Some(lazy::Anchor { child, at: anchor_place(read, self.along_row), edge: false });
                 }
                 return measured;
             }
@@ -266,13 +267,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Moves the offset so that row `at` shows wholly in a view `view` high, below the frozen rows, centred there if
-    /// requested, otherwise from the nearer edge. A frozen row shows at every offset, so it moves nothing.
-    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32, center: bool) {
+    /// Moves the offset so that row `at` shows wholly in a view of the size `view`, below the frozen rows, centred there
+    /// along y if requested, otherwise from the nearer edge. A frozen row shows at every offset, so it moves nothing. One
+    /// row that the collection scrolls along (`Collection::scrolls_along_row`) scrolls along x to the item too, from the
+    /// nearer edge; other rows keep their sideways offset.
+    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: Vec2, center: bool) {
         if at < layout.first_navigable() {
             return;
         }
-        let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
+        let rect = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset });
+        if self.along_row {
+            if rect.min.x < 0.0 {
+                self.offset_x += f64::from(rect.min.x);
+            } else if rect.max.x > view.x {
+                self.offset_x += f64::from(rect.max.x - view.x);
+            }
+            self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(view.x));
+        }
+        let view = view.y;
         let top = layout.frozen_band(at);
         if center && rect.height() <= view - top {
             self.offset += f64::from(rect.center().y - (top + view) * 0.5);

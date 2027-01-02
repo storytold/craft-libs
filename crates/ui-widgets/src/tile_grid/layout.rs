@@ -615,6 +615,15 @@ impl GridLayout {
         GridLayout { kind: Kind::Equal { tiles, inset } }
     }
 
+    /// Equal cards of `card` in no group, all in one row `inset` from every edge, however long the row is: the row runs
+    /// past the grid's width, and a grid whose rows overflow along x scrolls along it.
+    pub fn row<K>(source: &dyn ItemSource<K>, inset: f32, card: Vec2, gap: f32) -> Self {
+        let count = source.len().max(1);
+        let width = count as f32 * (card.x + gap) - gap;
+        let tiles = EqualTiles::new(source, width.max(1.0), card, gap).in_columns(count);
+        GridLayout { kind: Kind::Equal { tiles, inset } }
+    }
+
     /// The layout `arrangement` makes in `width`; each card is its picture and `around`. The positions of the layout are
     /// those of the grid's outline: the header of every group stands just before the group's first tile, and the tail
     /// rows follow every tile and header.
@@ -731,7 +740,18 @@ impl ItemLayout for GridLayout {
 
     fn visible(&self, offset: ScrollPos, view: Vec2, out: &mut Vec<usize>) {
         match &self.kind {
-            Kind::Equal { tiles, inset } => tiles.visible(shifted(offset, *inset), view, out),
+            Kind::Equal { tiles, inset } => {
+                let at = shifted(offset, *inset);
+                let pitch = Vec2::new(tiles.tile.x + tiles.gap, tiles.tile.y + tiles.gap);
+                if tiles.count > tiles.columns() || pitch.x <= 0.0 {
+                    tiles.visible(at, view, out);
+                } else if at.y < f64::from(pitch.y) && at.y + f64::from(view.y) > 0.0 {
+                    // One row: the cards the view shows along it, so a row longer than the view builds those only.
+                    let first = (at.x / f64::from(pitch.x)).floor().max(0.0) as usize;
+                    let last = (((at.x + f64::from(view.x)) / f64::from(pitch.x)).ceil().max(0.0) as usize).min(tiles.count);
+                    out.extend(first.min(last)..last);
+                }
+            }
             Kind::Arranged { arrangement, starts, .. } => {
                 let top = offset.y as f32;
                 let bottom = top + view.y;
@@ -770,6 +790,21 @@ impl ItemLayout for GridLayout {
                 }
             },
         }
+    }
+
+    /// The space after a card of one row belongs to that card: a drag held at the row's edge goes on scrolling when that
+    /// space comes under it.
+    fn drop_hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
+        self.hit(point, offset).or_else(|| {
+            let Kind::Equal { tiles, inset } = &self.kind else { return None };
+            let pitch = f64::from(tiles.tile.x + tiles.gap);
+            if tiles.count > tiles.columns() || pitch <= 0.0 {
+                return None;
+            }
+            // The middle of the card the space follows: the space can be wider than a card.
+            let past = (f64::from(point.x) + shifted(offset, *inset).x).rem_euclid(pitch) as f32;
+            self.hit(pos2(point.x - past + tiles.tile.x / 2.0, point.y), offset)
+        })
     }
 
     fn hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {

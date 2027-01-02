@@ -137,6 +137,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // what the collection shows.
         self.in_view = shares_view(comp.items(), env);
         self.overflow = overflow;
+        self.along_row = comp.scrolls_along_row();
         self.selection = bound_selection(comp).unwrap_or_else(|| stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0);
         self.selection_at_read = self.selection.clone();
         self.own_selection = None;
@@ -214,7 +215,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             Some(distance) => Scrolled { y: end.end.unwrap_or(0.0) - distance, ..scrolled },
             None => scrolled,
         });
-        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel);
+        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel, self.along_row);
         (self.offset, self.offset_x, self.anchor) = (read.offset.y, read.offset.x, read.anchor);
         (self.offset_at_read, self.offset_x_at_read, self.anchor_at_read) = (read.at_read.y, read.at_read.x, read.anchor);
         // A bound distance from the end follows the end at 0; otherwise the end is followed until the user leaves it.
@@ -278,7 +279,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let mut size = size;
         if lane != self.measured_bar {
             size.y = (size.y - self.measured_bar).max(0.0) + lane;
-            if matches!(sizing, Sizing::Content | Sizing::FillWidth) {
+            if matches!(sizing, Sizing::Content | Sizing::FillWidth) && !self.along_row {
                 size.y = self.whole_rows(size.y - around.y, self.inner_room(comp, tokens, self.room).y, self.header.height + lane) + around.y;
             }
         }
@@ -291,6 +292,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true, weight)
             }
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) => size.y.min(self.room.y),
+            // One row that scrolls sideways has no rows to scroll down to: it is as high as the row and its bar.
+            (true, Sizing::Content | Sizing::FillWidth) if self.along_row => size.y,
             (true, Sizing::Content | Sizing::FillWidth) => size.y.min(self.room.y),
             (false, _) => size.y,
         };
@@ -377,6 +380,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             scrolls: self.scrolls && !self.in_view,
             notch: self.notch,
             overflow: self.overflow,
+            along_row: self.along_row,
             content: self.content,
             offset: ScrollPos { x: self.offset_x, y: along },
             rows,
@@ -466,9 +470,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
             self.drag_step(comp, cx, &layout, (rect, offset, rtl), &props);
             if let Some(point) = comp.drag_scroll_pointer(cx) {
-                self.edge_scroll(cx, &layout, rect.height(), Self::logical(&layout, rect, rtl, point).y);
+                self.edge_scroll(cx, &layout, rect.size(), Self::logical(&layout, rect, rtl, point));
             }
-            self.marquee_step(comp, cx, &layout, (rect, offset, rtl), &props);
+            self.marquee_step(comp, cx, &layout, (rect, rtl), &props);
         }
         if props.hover_lead != HoverLead::Off {
             self.hover_lead(comp, cx, &layout, props.hover_lead);
@@ -587,7 +591,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
-        let declared = self.offset;
+        let declared = (self.offset_x, self.offset);
         let tail_span = match self.revealing {
             Some(super::Revealing::Tail(span)) => Some(span),
             _ => None,
@@ -602,7 +606,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
-        if self.offset != declared {
+        if (self.offset_x, self.offset) != declared {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
@@ -1376,6 +1380,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// the row under `Collection::zoom_anchor`'s point, at its place in this pass's layout, the one the zoom changes
     /// from. `settle` keeps it with the offset and the next pass, laid out at the new zoom, puts that row back where it
     /// is now. While a zoom runs over several passes, the row that pass shifts back keeps its anchor.
+    ///
+    /// One row that the collection scrolls along (`Collection::scrolls_along_row`) keeps the item's place along x, by the
+    /// sideways offset; every other collection keeps the row's place along y.
     fn follow_anchor(&mut self, comp: &mut C, (ctx, id): (&Context, Id), layout: &C::ItemLayout, (rect, rtl): (Rect, bool)) {
         if comp.scroll().is_some() {
             self.anchor = None;
@@ -1385,7 +1392,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
         let source = &*self.source;
         let named = self.anchor.map(|anchor| anchor.child);
-        let mut placed = lazy::Placed::named(named, None, (false, true));
+        let axes = (self.along_row, !self.along_row);
+        let place = |row: Rect| anchor_place(row, axes.0);
+        let mut placed = lazy::Placed::named(named, None, axes);
         // Frozen rows and section rows can stay put while the rows scroll: only a row that scrolls names the position.
         let first = layout.first_navigable();
         let scrolling = |at: usize| at >= first && layout.shown(at) && !source.section_stop(at);
@@ -1398,7 +1407,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         for at in self.visible.clone().filter(|&at| scrolling(at)) {
             let row = layout.rect(at, offset);
             let item = super::members::item_id(ctx, id, &self.source.key(at));
-            placed.note(item, Vec2::new(0.0, row.min.y), row.size());
+            placed.note(item, place(row), row.size());
         }
         // A zoom reflows the rows, so the anchor's row may lie outside the rows this pass built: the layout still
         // knows where it is.
@@ -1406,14 +1415,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let away = (0..source.len()).filter(|&at| scrolling(at)).find(|&at| super::members::item_id(ctx, id, &source.key(at)) == child);
             if let Some(at) = away {
                 let row = layout.rect(at, offset);
-                placed.note(child, Vec2::new(0.0, row.min.y), row.size());
+                placed.note(child, place(row), row.size());
             }
         }
-        let moved = Vec2::new(0.0, (self.offset - self.offset_at_read) as f32);
-        let room = (Vec2::new(0.0, (self.offset - self.min_offset(view.y)) as f32), Vec2::new(0.0, (self.max_offset(view.y) - self.offset) as f32));
+        let (moved, room) = if self.along_row {
+            let ahead = (self.max_offset_x(view.x) - self.offset_x) as f32;
+            (Vec2::X * (self.offset_x - self.offset_x_at_read) as f32, (Vec2::X * self.offset_x as f32, Vec2::X * ahead))
+        } else {
+            let (back, ahead) = (self.offset - self.min_offset(view.y), self.max_offset(view.y) - self.offset);
+            (Vec2::Y * (self.offset - self.offset_at_read) as f32, (Vec2::Y * back as f32, Vec2::Y * ahead as f32))
+        };
         // The anchor an earlier pass named is followed first: egui spreads one wheel notch's zoom over the passes of
         // several frames, and each of them lays the rows out at the zoom the pass before it stepped to.
-        if let Some(shift) = lazy::follow(&mut self.anchor, &placed, moved, view, room, (false, true)) {
+        if let Some(shift) = lazy::follow(&mut self.anchor, &placed, moved, view, room, axes) {
+            self.offset_x += f64::from(shift.x);
             self.offset += f64::from(shift.y);
             log::debug!(target: crate::runtime::egui::sizing::RERUN_LOG, "collection {id:?} keeps its anchor row in place by {shift:?}");
             crate::runtime::egui::sizing::request_discard(ctx, crate::runtime::egui::sizing::Rerun::Layout);
@@ -1426,10 +1441,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let under = self.visible.clone().filter(|&at| scrolling(at)).find(|&at| self.screen(layout, rect, at, offset, rtl).contains(point));
             if let Some(at) = under {
                 let child = super::members::item_id(ctx, id, &source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, layout.rect(at, offset).min.y), edge: false });
+                self.anchor = Some(lazy::Anchor { child, at: place(layout.rect(at, offset)), edge: false });
             }
         }
     }
+}
+
+/// The place of `row` an anchor keeps: along x for one row scrolled along (`along_row`), else along y.
+pub(super) fn anchor_place(row: Rect, along_row: bool) -> Vec2 {
+    if along_row { Vec2::new(row.min.x, 0.0) } else { Vec2::new(0.0, row.min.y) }
 }
 
 /// The latch's mark over the rows in `rect`, at the place the middle press latched; nothing while no latch is held.
@@ -1473,6 +1493,8 @@ struct RowsWheel {
     scrolls: bool,
     notch: craft_behavior::WheelNotch,
     overflow: Axis,
+    /// The collection is one row it scrolls along (`Collection::scrolls_along_row`).
+    along_row: bool,
     content: Vec2,
     offset: ScrollPos,
     /// The rows' rect, below the header row.
@@ -1499,6 +1521,8 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
         let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.content.x > view.width());
         let max = Vec2::new((rows.content.x - view.width()).max(0.0), rows.max_y as f32);
         let offset = Vec2::new(rows.offset.x as f32, rows.offset.y as f32);
+        // One row takes the vertical wheel along it (`read_scroll`): its room is the room along x.
+        let (max, offset) = if rows.along_row { (Vec2::splat(max.x), Vec2::splat(offset.x)) } else { (max, offset) };
         wheel::register(
             &core.ctx,
             WheelTaker::new(core.id, core.rect)
@@ -1900,8 +1924,16 @@ struct ReadScroll {
 /// takes the wheel itself (`own_wheel`). `(scrolls, in_view)` say whether the rows scroll and whether the collection
 /// sits in a view's body (a canvas's node graph), where the view pans what it shows and the body it paints at its own
 /// origin (wires, captions) could not follow an offset. A collection whose rows do not scroll, or that sits in a view's
-/// body, stays at the origin; the wheel share is still taken while the rows scroll.
-fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scrolls, in_view): (bool, bool), own_wheel: bool) -> ReadScroll {
+/// body, stays at the origin; the wheel share is still taken while the rows scroll. One row that the
+/// collection scrolls along (`along_row`) takes the share along y sideways too: the wheel moves along the row.
+fn read_scroll(
+    stage: &mut MemoryStage,
+    id: Id,
+    bound: Option<Scrolled>,
+    (scrolls, in_view): (bool, bool),
+    own_wheel: bool,
+    along_row: bool,
+) -> ReadScroll {
     let scrolled = match bound {
         Some(bound) => bound,
         None => stage.recall_session::<Scrolled>(sub(id, "scroll")),
@@ -1922,7 +1954,11 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
         wheel::take(&ctx, id)
     };
     if let Some(share) = taken {
-        read.offset.y -= f64::from(share.scroll.y);
+        if along_row {
+            read.offset.x -= f64::from(share.scroll.y);
+        } else {
+            read.offset.y -= f64::from(share.scroll.y);
+        }
         read.offset.x -= f64::from(share.scroll.x);
         if moves && !quiet && share.scroll != Vec2::ZERO {
             focus::note_body_scroll(&ctx, id);
@@ -2124,7 +2160,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     fn scrollbar_lane(&self, width: f32) -> f32 {
         let overflows = self.max_offset_x(width) > OVERFLOW_TOLERANCE;
-        if self.scrolls && self.header.has_columns() && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
+        // Columns that run past the view, or one row that does: the sideways scroll is the collection's.
+        let sideways = self.header.has_columns() || self.along_row;
+        if self.scrolls && sideways && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
     }
 
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
@@ -2345,6 +2383,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_) => {
                 Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 })
             }
+            Sizing::Content | Sizing::FillWidth if self.along_row => Vec2::new(wide, height),
             Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y, fixed)),
         }
     }
