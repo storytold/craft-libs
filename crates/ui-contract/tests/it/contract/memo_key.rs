@@ -131,3 +131,20 @@ fn equal_props_give_equal_keys_and_any_change_gives_a_new_key() {
     struct Nothing {}
     assert_eq!(MemoKey::of(&Empty), MemoKey::of(&Nothing {}));
 }
+
+#[trial]
+fn a_zoom_scheme_keys_by_what_a_widened_scheme_keeps() {
+    use craft_behavior::ZoomScheme;
+    let wide = ZoomScheme::PHOTOSHOP.widened(64.0, 640.0);
+    let mut unwidened = wide;
+    unwidened.widening = None;
+    let mut other_kept = wide;
+    other_kept.widening = ZoomScheme::PHOTOSHOP.widened(32.0, 640.0).widening;
+    assert_eq!(wide.max, other_kept.max, "the two schemes differ only in `widening`");
+    assert_eq!(MemoKey::of(&wide), MemoKey::of(&ZoomScheme::PHOTOSHOP.widened(64.0, 640.0)), "equal schemes key alike");
+    let keys = [MemoKey::of(&wide), MemoKey::of(&unwidened), MemoKey::of(&other_kept)];
+    let mut distinct = keys.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), keys.len(), "schemes differing only in `widening` key apart: {keys:x?}");
+}

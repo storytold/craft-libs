@@ -12,3 +12,4 @@ pub(crate) mod text_tables;
 pub(crate) mod thumbnails;
 pub(crate) mod view_rulers;
 pub(crate) mod views;
+pub(crate) mod zoom_range;

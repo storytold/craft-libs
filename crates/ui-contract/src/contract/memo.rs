@@ -1051,7 +1051,7 @@ impl MemoProps for craft_behavior::canvas::CanvasView {
 }
 
 /// Every field (`#[non_exhaustive]`, so a field added later is listed here by hand): the rungs, the greatest zoom, the
-/// least zoom and the device zoom of 100 %.
+/// least zoom, the device zoom of 100 % and what a widened scheme keeps.
 impl MemoProps for craft_behavior::ZoomScheme {
     fn key(&self, key: &mut MemoKey) {
         self.rungs.key(key);
@@ -1074,6 +1074,14 @@ impl MemoProps for craft_behavior::ZoomScheme {
             other => format!("{other:?}").key(key),
         }
         self.hundred.key(key);
+        match self.widening {
+            Some(widening) => {
+                key.write_u32(1);
+                widening.was_max.key(key);
+                widening.kept.key(key);
+            }
+            None => key.write_u32(0),
+        }
     }
 }
 

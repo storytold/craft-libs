@@ -29,6 +29,9 @@ pub const SCREEN_POINTS_PER_POINT: f64 = 96.0 / 72.0;
 /// The zooms a page view shows, 8 % to 6400 % (Acrobat's range; PdfCraft clamps to it).
 pub const ZOOM_RANGE: RangeInclusive<f64> = 0.08..=64.0;
 
+/// The greatest zoom of a view that shows deep zoom ([`PageView::deep_zoom`](crate::ui::PageView::deep_zoom)): 64000 %.
+pub const DEEP_ZOOM_END: f64 = 640.0;
+
 /// The page size a non-finite or tiny page counts as, page points.
 const FALLBACK_PAGE: f64 = 72.0;
 
@@ -39,12 +42,15 @@ fn sane_dim(v: f64) -> f64 {
     if v.is_finite() && v >= 1.0 { v } else { FALLBACK_PAGE }
 }
 
-fn sane_scale(scale: f64) -> f64 {
-    if scale.is_finite() {
-        scale.clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, ZOOM_RANGE.end() * SCREEN_POINTS_PER_POINT)
-    } else {
-        SCREEN_POINTS_PER_POINT
-    }
+/// `end` when it is a finite zoom of at least the start of [`ZOOM_RANGE`], else the end of [`ZOOM_RANGE`].
+fn sane_end(end: f64) -> f64 {
+    if end.is_finite() && end >= *ZOOM_RANGE.start() { end } else { *ZOOM_RANGE.end() }
+}
+
+fn sane_scale(scale: f64, end: f64) -> f64 {
+    let end = sane_end(end);
+    let scale = if scale.is_finite() { scale } else { SCREEN_POINTS_PER_POINT };
+    scale.clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, end * SCREEN_POINTS_PER_POINT)
 }
 
 fn sane_extent(v: f64) -> f64 {
@@ -170,7 +176,13 @@ pub struct PagedLayout {
 // pdfcraft: crates/ui-egui/src/canvas/zoom.rs:306 `layout`; wordcraft:
 // crates/ui-egui/src/canvas/geometry.rs:126 `columns_for`, :139 `place_pages`.
 pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutOptions, spacing: &PageSpacing) -> PagedLayout {
-    let scale = sane_scale(scale);
+    place_pages_within(sizes, scale, viewport, options, spacing, *ZOOM_RANGE.end())
+}
+
+/// [`place_pages`] with the scale clamped to [`ZOOM_RANGE`]'s start and `end` (a zoom, 1.0 = 100 %) instead of its end.
+/// An `end` that is NaN, infinite or below the start of [`ZOOM_RANGE`] counts as its end.
+pub fn place_pages_within(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutOptions, spacing: &PageSpacing, end: f64) -> PagedLayout {
+    let scale = sane_scale(scale, end);
     let vw = sane_extent(viewport.width);
     let vh = sane_extent(viewport.height);
     let gap = if options.page_gaps { spacing.gap } else { 0.0 };
@@ -255,11 +267,16 @@ impl PagedLayout {
     // wordcraft: crates/ui-egui/src/canvas/geometry.rs:28 `collapse_white_space` (its
     // `WHITE_SPACE_PAD` and `SEAM` are the spacing's pad and seam).
     pub fn hide_white_space(&mut self, bodies: &[(f64, f64)], scale: f64, viewport_height: f64, spacing: &PageSpacing) {
+        self.hide_white_space_within(bodies, scale, viewport_height, spacing, *ZOOM_RANGE.end());
+    }
+
+    /// [`hide_white_space`](Self::hide_white_space) for a layout placed by [`place_pages_within`] with the same `end`.
+    pub fn hide_white_space_within(&mut self, bodies: &[(f64, f64)], scale: f64, viewport_height: f64, spacing: &PageSpacing, end: f64) {
         let count = self.rects.len();
         if self.columns != 1 || count < 2 {
             return;
         }
-        let scale = sane_scale(scale);
+        let scale = sane_scale(scale, end);
         let mut cursor = self.rects[0].y0;
         let mut rects = Vec::with_capacity(count);
         let mut bands = Vec::with_capacity(count);

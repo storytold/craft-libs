@@ -189,6 +189,8 @@ pub(crate) struct ViewMotion {
     pub(crate) scrolled_in: Option<u64>,
     /// The wheel zoom still owed under `NavigationOptions::eased_wheel_zoom`.
     pub(crate) wheel_zoom: WheelZoomEase,
+    /// Set by [`drop_wheel_zoom`]: the next pass drops what the eased wheel zoom still owes.
+    pub(crate) drop_owed: bool,
     /// The captured middle drag's press time and last applied pointer position in screen space.
     pub(crate) middle_drag: Option<(f64, Pos2)>,
     /// The owned middle press over content: press-time hits, screen origin and drag slop.
@@ -302,6 +304,13 @@ impl ViewMotion {
 /// outside the canvas's pass (its tool input before the canvas shows, a panel), so it lands where the picture is.
 pub fn easing_view(ctx: &Context, canvas: Id) -> Option<CanvasView> {
     with_session(ctx, ViewMotion::id(canvas), |motion: &mut ViewMotion| motion.animation.drawn())
+}
+
+/// Drops the wheel zoom that the canvas `canvas` (its id, `CanvasOutput::response.id`) still owes under
+/// `NavigationOptions::eased_wheel_zoom`, at the start of its next pass: for an app that holds the zoom a notch asks for
+/// at a limit of its own, so the notch ends there and only the next one goes on.
+pub fn drop_wheel_zoom(ctx: &Context, canvas: Id) {
+    with_session(ctx, ViewMotion::id(canvas), |slot: &mut ViewMotion| slot.drop_owed = true);
 }
 
 /// Asks the canvas `canvas` (its id, `CanvasOutput::response.id`) to ease its next view or to stop easing: the

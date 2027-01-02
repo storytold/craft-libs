@@ -144,3 +144,18 @@ fn size_adapters_keep_invalid_wheel_dimensions_unclamped() {
     assert!(nearest.distance(view.to_screen(Point::new(0.0, 200.0))) < 0.01);
     assert_ne!(nearest, pointer);
 }
+
+#[test]
+fn a_widened_scheme_steps_down_from_the_callers_range_as_the_scheme_it_was_made_from() {
+    let own = ZoomScheme::new(&[0.5, 1.0], ZoomFloor::Fixed(0.1), 1.0);
+    let wide = own.widened(4.0, 16.0);
+    let size = Size::new(100.0, 100.0);
+    let range = 0.1..=16.0;
+    for from in [1.5, 2.0, 3.0, 4.0] {
+        assert_eq!(wide.step_in_range(from, -1, range.clone()), own.step_in_range(from, -1, range.clone()), "down from {from}");
+    }
+    assert!(near(wide.step_in_range(2.0, -1, range), 1.0));
+    // The scheme's own range still ends at the greatest zoom it had: a step down from above it lands on the rung below it.
+    assert!(near(wide.step(2.0, -1, size), 0.5));
+    assert!(near(wide.step(1.0, -1, size), 0.5));
+}

@@ -21,7 +21,8 @@ use self::pictures::{PageMetrics, PagePictures, detail_needed, page_clip_band, p
 use super::access::AccessDescriber;
 use super::view_rulers::nearest_beside;
 use crate::layout::{
-    Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, shown_row,
+    DEEP_ZOOM_END, Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale,
+    place_pages_within, shown_row,
 };
 use craft_behavior::geometry::{SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
@@ -34,7 +35,7 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, BodyCx, Held, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::textures::{Priority, TextureState, TextureStatistics, ThumbRequest, ThumbSource, texture_side};
 use craft_ui::primitives::{EditorPurpose, PaintSlot};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, with_values};
 use craft_ui::runtime::focus::{EditSet, NudgeMods};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::DataColor;
@@ -255,11 +256,19 @@ impl PageViewState {
         self.zoom = scheme.step_in_range(self.zoom, if larger { 1 } else { -1 }, ZOOM_RANGE);
     }
 
+    /// [`zoom_step`](Self::zoom_step) for a view that shows [deep zoom](PageView::deep_zoom): steps below 6400 % and
+    /// the step to it go as they do there, and the ones above go on through the rungs up to [`DEEP_ZOOM_END`].
+    pub fn zoom_step_deep(&mut self, larger: bool, scheme: &ZoomScheme) {
+        self.fit = Fit::None;
+        let deep = scheme.widened(*ZOOM_RANGE.end(), DEEP_ZOOM_END);
+        self.zoom = deep.step_in_range(self.zoom, if larger { 1 } else { -1 }, *ZOOM_RANGE.start()..=DEEP_ZOOM_END);
+    }
+
     /// The state as a pass reads it: the rotation one of the four quarter turns (rounded down), the zoom within
-    /// [`ZOOM_RANGE`] (a zoom that is no number is 100 %), so the layout never hides a field out of range.
-    fn normalise(&mut self) {
+    /// [`ZOOM_RANGE`] up to `end` (a zoom that is no number is 100 %), so the layout never hides a field out of range.
+    fn normalise(&mut self, end: f64) {
         self.rotation = self.rotation % 360 / 90 * 90;
-        self.zoom = if self.zoom.is_finite() { self.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()) } else { 1.0 };
+        self.zoom = if self.zoom.is_finite() { self.zoom.clamp(*ZOOM_RANGE.start(), end) } else { 1.0 };
     }
 }
 
@@ -447,7 +456,7 @@ impl PageViewOutput {
 
 /// The page view, built per pass over the app's [`PageSource`] and [`PageViewState`].
 ///
-/// - Layout: [`place_pages`] at the state's zoom, or the fit's ([`fit_scale`]), with the [`PageSpacing`] of the
+/// - Layout: [`place_pages`](crate::place_pages) at the state's zoom, or the fit's ([`fit_scale`]), with the [`PageSpacing`] of the
 ///   view's style, recomputed when the viewport or the pages change; the zoom is written back so it equals what
 ///   shows. Pages draw as [`PageFrame`]s on a [`Pasteboard`], the page picture over each through `Thumbnails` at
 ///   `Priority::VISIBLE`, one row either side at `Priority::NEAR`; a page larger than the texture side adds a
@@ -494,6 +503,7 @@ pub struct PageView<'a> {
     floating_scrollbars: bool,
     pixel_aligned_pages: bool,
     turn_per_line_event: bool,
+    deep_zoom: bool,
 }
 
 /// How far from the view, in view heights above and below it (and one view width either side), the page view keeps a
@@ -529,6 +539,7 @@ impl<'a> PageView<'a> {
             floating_scrollbars: false,
             pixel_aligned_pages: false,
             turn_per_line_event: false,
+            deep_zoom: false,
         }
     }
 
@@ -546,6 +557,18 @@ impl<'a> PageView<'a> {
     #[must_use]
     pub fn fill_screen(mut self, on: bool) -> Self {
         self.fill_screen = on;
+        self
+    }
+
+    /// Let the view zoom past 6400 % up to [`DEEP_ZOOM_END`] (64000 %). Off by default: the zoom stops at 6400 %.
+    /// Zooms and fits up to 6400 % are the same either way. The zoom commands step through the rungs to 6400 % and
+    /// from it through 12800 %, 25600 % and 51200 %; a wheel notch or a zoom key that would cross 6400 % ends on it
+    /// and the next goes on; a fit, a Go To rectangle and a spread's fit stay within 6400 %. Above 2 pixels per
+    /// point the base maximum is 12800 % / scale, and a deep view differs from it below 6400 % there. Use
+    /// [`PageViewState::zoom_step_deep`] for the zoom commands of such a view.
+    #[must_use]
+    pub fn deep_zoom(mut self, on: bool) -> Self {
+        self.deep_zoom = on;
         self
     }
 
@@ -752,6 +775,7 @@ impl<'a> PageView<'a> {
             floating_scrollbars,
             pixel_aligned_pages,
             turn_per_line_event,
+            deep_zoom,
         } = self;
         let mut spacing = PageMetrics::new().show_at(ui, Rect::from_min_size(rect.min, Vec2::ZERO)).spacing;
         // Filling the screen, the pages keep no margin above or below and no gutter beside them, and draw no border.
@@ -780,8 +804,9 @@ impl<'a> PageView<'a> {
         let viewport = Size::new(f64::from(rect.width()), f64::from(rect.height()));
         // The canvas is given the view of the state as the pass will read it.
         let mut start = state.clone();
-        start.normalise();
-        let build = Geometry { sizes: &sizes, viewport, options, spacing, bodies, go_to_place, fill_screen, cache: RefCell::new(None) };
+        let end = if deep_zoom { DEEP_ZOOM_END } else { *ZOOM_RANGE.end() };
+        start.normalise(end);
+        let build = Geometry { sizes: &sizes, viewport, options, spacing, bodies, go_to_place, fill_screen, end, cache: RefCell::new(None) };
         let geo = build.of(&start);
         let frame = Frame::of(&geo);
         let given = frame.view(rect, start.offset, geo.scale / SCREEN_POINTS_PER_POINT);
@@ -842,8 +867,22 @@ impl<'a> PageView<'a> {
             seen = Some(next);
             decided
         };
-        let mut shown =
-            if take_room { canvas.show_at_taking_room(ui, canvas_rect, &mut canvas_body) } else { canvas.show_at(ui, canvas_rect, &mut canvas_body) };
+        let scheme = deep_zoom.then(|| deep_scheme(ui));
+        let mut shown = with_values(
+            ui,
+            |values| {
+                if let Some(scheme) = scheme {
+                    values.set(scheme);
+                }
+            },
+            |ui| {
+                if take_room {
+                    canvas.show_at_taking_room(ui, canvas_rect, &mut canvas_body)
+                } else {
+                    canvas.show_at(ui, canvas_rect, &mut canvas_body)
+                }
+            },
+        );
         // Once per pass, after the real run: the memory and the state the pass decided are stored.
         shown.settle(|cx, decided| {
             if let Some(Next { started, state, mem, edit }) = decided.take() {
@@ -855,6 +894,10 @@ impl<'a> PageView<'a> {
         });
         let output = shown.output;
         let seen = seen.unwrap_or_else(|| Seen::empty(given, frame));
+        // A notch that the view held at 6400 % ends there: the canvas keeps no zoom owed past it.
+        if seen.held_zoom {
+            craft_ui::canvas::drop_wheel_zoom(ui.ctx(), output.response.id);
+        }
         let toggle_white_space = match output.press.phase {
             PressPhase::Release { start, pos, click: true, .. } => {
                 start.clicks == 2 && seen.geo.layout.on_page_gap(seen.frame.layout_point(seen.view.to_doc(pos)))
@@ -919,6 +962,8 @@ struct Seen {
     resident: usize,
     /// What the caller stores after the real run.
     next: Option<Next>,
+    /// A zoom the canvas made past 6400 % was held at 6400 % this pass, so the canvas drops what it still owes.
+    held_zoom: bool,
 }
 
 /// The state and memory a pass decided, stored by `run` once per pass after the real run.
@@ -952,6 +997,7 @@ impl Seen {
             textures: TextureStatistics::default(),
             resident: 0,
             next: None,
+            held_zoom: false,
         }
     }
 }
@@ -1081,7 +1127,7 @@ fn run_pass(
         *inputs;
     let mut state = held.read(cx)?;
     let started = state.clone();
-    state.normalise();
+    state.normalise(build.end);
     let mut space = canvas_space(&cx.env)?;
     // The canvas's settled view decides the zoom and the pan; the view on screen, part way there while a zoom eases,
     // draws.
@@ -1132,6 +1178,7 @@ fn run_pass(
     // user's, anchored at the point that stayed still; a different centre is a scroll.
     let zooming = (target.zoom - given.zoom).abs() > given.zoom * 1e-9;
     let mut want = state.offset;
+    let mut held_zoom = false;
     if zooming {
         // The point that stayed still, in the given view's frame: the canvas places the given view in its own rect (inside
         // the rulers) about the same centre. The wheel's and a pinch's point is the canvas's own: its clamp of the
@@ -1145,6 +1192,7 @@ fn run_pass(
                 rect.center() + Vec2::new(fixed.x as f32, fixed.y as f32)
             }
         };
+        held_zoom = zoom_held(geo.scale / SCREEN_POINTS_PER_POINT, state.zoom * (target.zoom / given.zoom), build.end);
         geo = zoom_about(build, &mut state, &geo, rect, pointer, target.zoom / given.zoom);
         // The anchor rebuilds the zoomed layout. Moving its content with the fingers reduces
         // the scroll offset, in the same screen units, before the new layout's bounds take effect.
@@ -1246,7 +1294,7 @@ fn run_pass(
         shown = space.view;
         if (view.zoom - drawn_frame.zoom).abs() > drawn_frame.zoom * 1e-9 {
             state.fit = Fit::None;
-            state.zoom = view.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+            state.zoom = zoom_within(geo.scale / SCREEN_POINTS_PER_POINT, view.zoom, build.end);
             geo = build.of(&state);
         }
         want = Frame::of(&geo).offset_of(view.center, vw, vh);
@@ -1470,6 +1518,7 @@ fn run_pass(
             textures,
             resident: textures.entries,
             next: None,
+            held_zoom,
         };
         let pending =
             Pending { started, state, mem, geo, want, bar_want, wheel_turned, pointer_zoom, started_on, space, edit: words.edit.as_str().to_owned() };
@@ -1876,7 +1925,7 @@ fn scale_settled(before: f64, after: f64) -> bool {
     (before - after).abs() <= before.abs().max(after.abs()) * 1e-9
 }
 
-/// The layout of this pass: what [`place_pages`] and the state's fit give, the row shown and the scrollable document.
+/// The layout of this pass: what [`place_pages`](crate::place_pages) and the state's fit give, the row shown and the scrollable document.
 #[derive(Debug)]
 struct Placed {
     layout: PagedLayout,
@@ -1987,6 +2036,8 @@ struct Geometry<'a> {
     go_to_place: GoToPlace,
     /// `PageView::fill_screen`: a spread that is not continuous fits by its own pages and stands centred.
     fill_screen: bool,
+    /// The greatest zoom the state may hold: [`ZOOM_RANGE`]'s end, or [`DEEP_ZOOM_END`] with `PageView::deep_zoom`.
+    end: f64,
     /// The last layout and its inputs.
     cache: RefCell<Option<(LayoutKey, Arc<Placed>)>>,
 }
@@ -2035,13 +2086,13 @@ impl Geometry<'_> {
         };
         let scale = fitted
             .unwrap_or(state.zoom * SCREEN_POINTS_PER_POINT)
-            .clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, ZOOM_RANGE.end() * SCREEN_POINTS_PER_POINT);
-        let mut layout = place_pages(self.sizes, scale, self.viewport, &options, &self.spacing);
+            .clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, self.end * SCREEN_POINTS_PER_POINT);
+        let mut layout = place_pages_within(self.sizes, scale, self.viewport, &options, &self.spacing, self.end);
         if spread {
             centre_row(&mut layout, row, self.viewport.width);
         }
         if let Some(bodies) = self.bodies.filter(|_| state.hide_white_space) {
-            layout.hide_white_space(bodies, scale, self.viewport.height, &self.spacing);
+            layout.hide_white_space_within(bodies, scale, self.viewport.height, &self.spacing, self.end);
         }
         let count = self.sizes.len();
         let row = if state.continuous { 0..count } else { shown_row(count, state.current, &options) };
@@ -2154,12 +2205,26 @@ fn page_on_line(layout: &PagedLayout, y: f64) -> usize {
 /// differently once the offset is applied.
 const PAGE_TIE: f64 = 0.5;
 
+/// The zoom `proposed` from `from` within [`ZOOM_RANGE`]'s start and `end`. A zoom below 6400 % that is asked past it
+/// ends on 6400 %, as it does where 6400 % is the greatest; the next one goes on.
+fn zoom_within(from: f64, proposed: f64, end: f64) -> f64 {
+    let top = *ZOOM_RANGE.end();
+    let zoom = proposed.clamp(*ZOOM_RANGE.start(), end);
+    if zoom_held(from, proposed, end) { top } else { zoom }
+}
+
+/// Whether [`zoom_within`] ends on 6400 % a zoom that was asked past it.
+fn zoom_held(from: f64, proposed: f64, end: f64) -> bool {
+    let top = *ZOOM_RANGE.end();
+    proposed.clamp(*ZOOM_RANGE.start(), end) > top && from < top * (1.0 - 1e-9)
+}
+
 /// Zoom by `delta` keeping the page point under `pointer` where it is.
 fn zoom_about(build: &Geometry, state: &mut PageViewState, old: &Placed, rect: Rect, pointer: egui::Pos2, delta: f64) -> Arc<Placed> {
     let inside = (f64::from(pointer.x - rect.min.x), f64::from(pointer.y - rect.min.y));
     let at = Point::new(state.offset.0 + inside.0, state.offset.1 + inside.1);
     state.fit = Fit::None;
-    state.zoom = (state.zoom * delta).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+    state.zoom = zoom_within(old.scale / SCREEN_POINTS_PER_POINT, state.zoom * delta, build.end);
     let new = build.of(state);
     // The page under the pointer, or in a gap (between columns, rows or pages) the nearest: the point keeps its place
     // relative to that page, outside it too, since the gaps keep their size and the pages may reflow.
@@ -2175,6 +2240,14 @@ fn zoom_about(build: &Geometry, state: &mut PageViewState, old: &Placed, rect: R
     };
     state.offset = (x - inside.0, y - inside.1);
     new
+}
+
+/// The scheme a deep-zoom view's keys, wheel and pinch zoom by: the app's, [widened](ZoomScheme::widened) to
+/// [`DEEP_ZOOM_END`] with 6400 % kept, both at the interface scale since the scheme counts device pixels.
+fn deep_scheme(ui: &Ui) -> ZoomScheme {
+    let env = Env::of(ui);
+    let ppp = f64::from(env.scale.0);
+    env.view().get::<ZoomScheme>().widened(ZOOM_RANGE.end() * ppp, DEEP_ZOOM_END * ppp)
 }
 
 /// The page whose shown band lies nearest `p` (content coordinates); the earlier page on a tie, `None` with no pages.

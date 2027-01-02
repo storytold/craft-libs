@@ -55,6 +55,13 @@ const PHOTOSHOP_RUNGS: [f64; 33] = [
     128.0,
 ];
 
+/// The rungs a widened scheme adds above its own, in scheme units: 25600 %, 51200 %, 102400 % and 204800 % of a
+/// `hundred` of 1. A rung at or below the scheme's own last one, or above its greatest zoom, is never stopped on.
+const WIDENED_RUNGS: [f64; 4] = [256.0, 512.0, 1024.0, 2048.0];
+
+/// A zoom within this fraction of the zoom a widened scheme keeps counts as on it.
+const KEPT_TOLERANCE: f64 = 1e-9;
+
 /// The least zoom: the document's shorter side that many device pixels, or a fixed zoom in scheme units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -98,6 +105,18 @@ pub struct ZoomScheme {
     pub floor: ZoomFloor,
     /// The device zoom of 100 %.
     pub hundred: f64,
+    /// Set by [`widened`](Self::widened).
+    pub widening: Option<Widening>,
+}
+
+/// What a [`widened`](ZoomScheme::widened) scheme keeps of the scheme it was made from, in scheme units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Widening {
+    /// The greatest zoom the scheme had before it was widened.
+    pub was_max: f64,
+    /// The zoom up to which every step goes where it went before: the greatest zoom the app showed.
+    pub kept: f64,
 }
 
 impl ZoomScheme {
@@ -107,6 +126,7 @@ impl ZoomScheme {
         max: 128.0,
         floor: ZoomFloor::ShorterSideWithin { pixels: 2.0, least: 0.001, most: 0.5 },
         hundred: 1.0,
+        widening: None,
     };
 
     /// Illustrator's: 26 stops from 3.13 % to 64000 %.
@@ -118,17 +138,28 @@ impl ZoomScheme {
         max: 640.0,
         floor: ZoomFloor::Fixed(0.0313),
         hundred: 1.0,
+        widening: None,
     };
 
     /// A scheme with its own rungs, floor and greatest zoom in scheme units, `hundred` 1. Scheme units times `hundred`
     /// are device zoom; a range measured in points per unit is built with [`with_hundred`](Self::with_hundred).
     pub const fn new(rungs: &'static [f64], floor: ZoomFloor, max: f64) -> ZoomScheme {
-        ZoomScheme { rungs, max, floor, hundred: 1.0 }
+        ZoomScheme { rungs, max, floor, hundred: 1.0, widening: None }
     }
 
     /// The scheme with `device` as the device zoom of 100 %.
     pub const fn with_hundred(self, device: f64) -> Self {
         ZoomScheme { hundred: device, ..self }
+    }
+
+    /// The scheme reaching `reach` device zoom, with `kept` (the greatest zoom before) a zoom to land on. A step up
+    /// that starts below `kept` goes where it went before, to `kept` at most (from above the old greatest zoom it
+    /// goes up to `kept`, not back down); a step down that starts at or below `kept` goes where it went before. Past
+    /// `kept` the steps go through the rungs and the wider rungs to `reach`.
+    #[must_use]
+    pub fn widened(self, kept: f64, reach: f64) -> Self {
+        let widening = Widening { was_max: self.max, kept: kept / self.hundred };
+        ZoomScheme { max: self.max.max(reach / self.hundred), widening: Some(widening), ..self }
     }
 
     /// The least device zoom for a document of `size`. An empty size (a view before its first frame) gives the lowest
@@ -168,6 +199,12 @@ impl ZoomScheme {
     /// Zoom In (`dir` > 0) or Zoom Out (`dir` < 0) from `device`: the next rung past it (a zoom within 0.1 % of a rung
     /// counts as on it), within the document's range.
     pub fn step(&self, device: f64, dir: i32, size: Size) -> f64 {
+        let device = match self.widening {
+            Some(widening) if dir < 0 && device <= widening.kept * self.hundred * (1.0 + KEPT_TOLERANCE) => {
+                device.min(widening.was_max * self.hundred)
+            }
+            _ => device,
+        };
         self.step_in_range(device, dir, self.min(size)..=self.max_device())
     }
 
@@ -176,13 +213,37 @@ impl ZoomScheme {
     pub fn step_in_range(&self, device: f64, dir: i32, range: RangeInclusive<f64>) -> f64 {
         let (lo, hi) = range.into_inner();
         let z = if device.is_finite() { device.min(hi).max(lo) } else { self.hundred };
-        let rungs = self.rungs.iter().map(|rung| rung * self.hundred);
-        let next = if dir > 0 {
-            rungs.clone().find(|s| *s > z * RUNG_TOLERANCE_UP).unwrap_or(hi)
-        } else {
-            rungs.rev().find(|s| *s < z * RUNG_TOLERANCE_DOWN).unwrap_or(z)
+        let next = match self.widening {
+            Some(widening) => self.step_widened(&widening, z, dir, hi),
+            None => {
+                let rungs = self.rungs.iter().map(|rung| rung * self.hundred);
+                if dir > 0 {
+                    rungs.clone().find(|s| *s > z * RUNG_TOLERANCE_UP).unwrap_or(hi)
+                } else {
+                    rungs.rev().find(|s| *s < z * RUNG_TOLERANCE_DOWN).unwrap_or(z)
+                }
+            }
         };
         if next.is_finite() { next.min(hi).max(lo) } else { z }
+    }
+
+    /// The step of a [`widened`](Self::widened) scheme from `z` within its range's greatest `hi`.
+    fn step_widened(&self, widening: &Widening, z: f64, dir: i32, hi: f64) -> f64 {
+        let hundred = self.hundred;
+        let kept = widening.kept * hundred;
+        let own = || self.rungs.iter().map(|rung| rung * hundred);
+        let last = own().next_back().unwrap_or(0.0);
+        let above = || WIDENED_RUNGS.iter().map(|rung| rung * hundred).filter(move |rung| *rung > last);
+        let (is_below, is_within) = (z < kept * (1.0 - KEPT_TOLERANCE), z <= kept * (1.0 + KEPT_TOLERANCE));
+        if dir > 0 && is_below {
+            own().find(|s| *s > z * RUNG_TOLERANCE_UP).map_or(kept, |s| s.min(kept))
+        } else if dir > 0 {
+            own().chain(above()).find(|s| *s > z * RUNG_TOLERANCE_UP).unwrap_or(hi)
+        } else if is_within {
+            own().rev().find(|s| *s < z * RUNG_TOLERANCE_DOWN).unwrap_or(z)
+        } else {
+            own().chain(above()).chain(std::iter::once(kept)).filter(|s| *s < z * RUNG_TOLERANCE_DOWN).reduce(f64::max).unwrap_or(z)
+        }
     }
 
     /// The greatest rung not above `device` (a zoom within 0.1 % of a rung counts as on it), within the document's

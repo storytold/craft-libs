@@ -37,8 +37,8 @@ pub mod setup;
 pub mod ui;
 
 pub use layout::{
-    Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, display_token, fit_scale, page_at,
-    parse_display_token, place_pages, shown_row, spread_first,
+    DEEP_ZOOM_END, Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, display_token,
+    fit_scale, page_at, parse_display_token, place_pages, place_pages_within, shown_row, spread_first,
 };
 pub use numbering::{NumberStyle, PAGE_NUMBER_STYLES, PageNumbering};
 pub use range::{PageRange, PageRangeError, PageScope, Subset, format_pages, parse_pages};
