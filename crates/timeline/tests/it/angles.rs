@@ -99,6 +99,42 @@ fn angle_grid_reports_a_secondary_activation_apart_from_a_press() {
     assert_eq!(seen.borrow().1.len(), 3, "and no secondary activation");
 }
 
+/// A secondary click reports the modifiers held as the button went down, whatever the user let go of or pressed before it
+/// came up.
+#[trial]
+fn angle_grid_reports_the_modifiers_of_the_secondary_press() {
+    use craft_ui::testing::pointer;
+    let seen: Rc<RefCell<Vec<(usize, bool, bool)>>> = Rc::default();
+    let sink = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let cells: Vec<_> = ["A", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
+        let output = AngleGrid::new("Angles", &cells, 2, 2).show(ui);
+        // Off macOS the keymap represents Control as the platform command key.
+        sink.borrow_mut().extend(output.secondary.map(|s| (s.cell, s.mods.ctrl || s.mods.cmd, s.mods.shift)));
+    });
+    fixture.settle();
+    let at = fixture.by_label("B").expect("the second cell's node").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    // (modifiers at the press, modifiers at the release, whether Control and Shift are reported)
+    let cases = [
+        (Modifiers::CTRL, Modifiers::NONE, (true, false)),
+        (Modifiers::NONE, Modifiers::SHIFT, (false, false)),
+        (Modifiers::CTRL, Modifiers::SHIFT, (true, false)),
+        (Modifiers::CTRL | Modifiers::SHIFT, Modifiers::CTRL, (true, true)),
+    ];
+    for (pressed_with, released_with, (control, shift)) in cases {
+        seen.borrow_mut().clear();
+        fixture.advance(1.0);
+        for (modifiers, pressed) in [(pressed_with, true), (released_with, false)] {
+            fixture.hold(modifiers);
+            fixture.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers }]);
+        }
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(Vec::new());
+        assert_eq!(*seen.borrow(), vec![(1, control, shift)], "pressed with {pressed_with:?} and released with {released_with:?}");
+    }
+}
+
 /// The active cell's caption plate stands inside the active outline, which frames it rather than running across it.
 #[trial]
 fn the_active_angles_caption_stands_inside_its_outline() {

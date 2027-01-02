@@ -131,10 +131,12 @@ pub(crate) struct HeldInput {
 impl HeldInput {
     /// Moves the keys, text and clipboard events out of `events` for the input hook of `popup`. The keys in `down`, whose
     /// presses this window read before, stay with their repeats, the text of a repeat and their releases. A modifier change
-    /// goes to both windows. Returns whether any event left.
-    pub(crate) fn hand_over(&mut self, popup: ViewportId, events: &mut Vec<Arrived>, mut down: Vec<Key>) -> bool {
-        let mut handed = Vec::new();
+    /// goes to both windows. A clipboard event has no modifiers of its own, so `mods`, the ones held before `events`, go
+    /// ahead of the first one that no modifier change precedes. Returns whether any event left.
+    pub(crate) fn hand_over(&mut self, popup: ViewportId, events: &mut Vec<Arrived>, mut down: Vec<Key>, mods: egui::Modifiers) -> bool {
+        let mut handed: Vec<Arrived> = Vec::new();
         let mut text_stays = false;
+        let mut mods_handed = false;
         events.retain(|arrived| {
             let goes = match &arrived.event {
                 Event::Key { key, physical_key, pressed, .. } => {
@@ -146,8 +148,14 @@ impl HeldInput {
                     held.is_none()
                 }
                 Event::Text(_) => !std::mem::take(&mut text_stays),
-                Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => true,
+                Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => {
+                    if !std::mem::replace(&mut mods_handed, true) {
+                        handed.push(Arrived { event: Event::ModifiersChanged(mods), ..arrived.clone() });
+                    }
+                    true
+                }
                 Event::ModifiersChanged(_) => {
+                    mods_handed = true;
                     handed.push(arrived.clone());
                     false
                 }

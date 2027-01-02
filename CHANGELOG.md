@@ -4,6 +4,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas, craft-ui-contract: a touch pinch keeps the art under the fingers
+
+- A pinch of two fingers on a touch screen zooms a `Canvas` about the point between the fingers, and moving both fingers
+  moves that point with them. Before, the zoom used the last place of the pointer, so the art slid away from the fingers.
+  `ZoomAnchor::at` is the same point. A trackpad pinch and a wheel still zoom about the pointer.
+- In a layer that is shown scaled, `Wheel::touch_pan` is in the points of the layer, as `Wheel::at` is.
+
+### craft-ui-contract: a range added with Cmd+Shift keeps its anchor
+
+- A click with Cmd+Shift (Ctrl+Shift on Windows and Linux) in a list or tree keeps the anchor in every case: on the anchor
+  row itself, and where the anchor row is not selected. A Shift click after it selects from the same anchor. Where the
+  anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. A click that leaves the
+  selection as it was reports no `SelectionChange`.
+- An app that kept an anchor of its own beside the list for these clicks can remove it.
+
+### craft-timeline: a secondary click on an angle has the modifiers of its press
+
+- `AngleGrid` reports a secondary click with the modifiers that were held when the button went down. Before, it reported
+  the ones held when the button came up.
+
+### craft-ui-contract: a paste right behind the key that opens a list is in its search field
+
+- A paste, copy or cut that arrives in the same frame as the key that opens a searchable list acts in the search field of
+  that list, also where the list opens in a window of its own. Before, a paste ran the Paste command of the app. A chord
+  with Shift, such as Ctrl+Shift+V, still runs the command the app binds to it, once.
+- The answer to `request_paste_at` goes to the command that asked for it, also when it arrives behind such a key.
+
 ### craft-ui-contract, craft-ui-canvas, craft-ui-widgets: every key and letter of a slow frame counts
 
 - Several arrow presses that arrive in one frame are one nudge each, in the order of the presses and each with its own

@@ -1211,7 +1211,8 @@ fn hand_to_popup(ctx: &Context, viewport: ViewportId, events: &mut Vec<Arrived>)
     }
     let Some(popup) = windows::typing_popup(ctx, viewport) else { return false };
     let down = keys::pressed_in(ctx, viewport).into_iter().map(|(key, _)| key.to_egui()).collect();
-    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hand_over(popup, events, down))
+    let mods = keys::mods_in(ctx, viewport).to_egui(windows::os_of(ctx));
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hand_over(popup, events, down, mods))
 }
 
 /// The begin hook, where the viewport is current.

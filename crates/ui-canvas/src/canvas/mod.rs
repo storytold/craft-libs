@@ -961,8 +961,9 @@ impl<'a> Canvas<'a> {
                         }
                     };
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
-                    // its body covers it.
-                    let at = wheel.at.unwrap_or_else(|| view.rect.center());
+                    // its body covers it. A pinch of touch fingers zooms about their middle.
+                    let pinched = matches!(action, WheelAction::Zoom(_)).then(|| pinch_center(wheel, &self.navigation)).flatten();
+                    let at = pinched.or(wheel.at).unwrap_or_else(|| view.rect.center());
                     let (anchor, zoom) = (WheelNavigation::zoom_anchor_in(view, action, at, document, &self.navigation), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
                     read.jumped |= WheelNavigation::apply_in(view, action, at, document, pixels_per_point, &scheme, &self.navigation);
@@ -1904,6 +1905,17 @@ fn eases_zoom(wheel: &Wheel, fine_gesture: bool) -> bool {
         && wheel.source != WheelSource::Trackpad
         && !wheel.source.fingers();
     modifier_notch || line_notch
+}
+
+/// The point a pinch of touch fingers in `wheel` zooms about under `options`: their middle before the movement of the
+/// pass, which the canvas pans by after the zoom. `None` for a zoom the fingers have no part in.
+fn pinch_center(wheel: &Wheel, options: &NavigationOptions) -> Option<Pos2> {
+    let pinched = wheel.touch_zoom.is_finite() && wheel.touch_zoom > 0.0 && wheel.touch_zoom != 1.0;
+    if !(pinched && options.touch_gestures && (options.pinch_zooms || wheel.mods.cmd || wheel.mods.ctrl)) {
+        return None;
+    }
+    let moved = if wheel.touch_pan.is_finite() { wheel.touch_pan } else { Vec2::ZERO };
+    wheel.touch_center.map(|center| center - moved)
 }
 
 /// What a pass's wheel did to the view ([`Canvas::read_wheel`]).

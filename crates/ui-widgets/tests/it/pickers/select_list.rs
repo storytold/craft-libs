@@ -651,6 +651,38 @@ fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
     }
 }
 
+/// A paste in the frame of the key that opens a searchable list is in its search field, once, also where the platform sends
+/// the press of the chord before the clipboard event, as the web does.
+#[trial]
+fn a_paste_as_a_searchable_list_opens_is_in_its_search_field() {
+    use std::cell::RefCell;
+    for (opener, mods) in [(Key::Enter, Modifiers::NONE), (Key::F4, Modifiers::NONE), (Key::ArrowDown, Modifiers::ALT)] {
+        for pressed in [false, true] {
+            let case = format!("{opener:?}, with the press of the chord: {pressed}");
+            let value = Rc::new(RefCell::new(1u8));
+            let held = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let entries = [Entry::new(1u8, "Bat"), Entry::new(2u8, "Hat"), Entry::new(3u8, "Cat")];
+                Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries).searchable().opens_on_f4().show(ui);
+            });
+            fixture.os(Os::Windows).settle();
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            let mut events = vec![key_press(opener, mods), key_release(opener, mods), Event::ModifiersChanged(Modifiers::COMMAND)];
+            events.extend(pressed.then(|| key_press(Key::V, Modifiers::COMMAND)));
+            events.push(Event::Paste("cat".into()));
+            events.extend(pressed.then(|| key_release(Key::V, Modifiers::COMMAND)));
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+            fixture.frame(events);
+            fixture.settle();
+            assert!(list_open(&mut fixture), "{case}: the key opens the list");
+            let shown = fixture.texts().iter().filter(|shown| shown.text == "cat").count();
+            assert_eq!(shown, 1, "{case}: the search field shows the pasted text");
+            fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*value.borrow(), 3, "{case}: the list picks the match");
+        }
+    }
+}
+
 /// Over a list a search query narrows, the wheel steps over the entries the query leaves shown: a notch passes the
 /// hidden ones, so the wheel keeps moving, and Enter picks the entry the field shows.
 #[trial]

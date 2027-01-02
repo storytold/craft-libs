@@ -33,6 +33,8 @@ struct Strip<'a> {
     typing: bool,
     /// The focused stop's key use, if a stop has the focus.
     stop_keys: Option<KeyUse>,
+    /// A command waits for the clipboard content it asked for (`commands::request_paste_at`).
+    paste_requested: bool,
     /// The focused stop takes the arrows as nudges (`FocusedRecord::nudges`).
     nudges: bool,
     /// The key use of the window's document canvas while nothing has the focus (`target_canvas`).
@@ -172,6 +174,17 @@ fn clip_chord(command: EditCommand, mods: Mods, bound: &dyn Fn(&Chord) -> bool) 
     };
     let chord_mods = if shift_only { Mods::CMD } else { Mods { cmd: true, ..mods } };
     (key, KeyInput::new(chord_mods).with_typed(key))
+}
+
+/// Whether a press of `key` with `mods` is a chord that a platform sends a clipboard event for: Cmd with C, X, V or
+/// Insert, Shift+Insert or Shift+Delete, with any other modifiers.
+fn is_clip_press(key: Key, mods: Mods) -> bool {
+    match key {
+        Key::C | Key::X | Key::V => mods.cmd,
+        Key::Insert => mods.cmd || mods.shift,
+        Key::Delete => mods.shift,
+        _ => false,
+    }
 }
 
 /// Whether a clipboard event with `mods` held is the focused editor's edit: the platform sends it for the edit's own
@@ -780,13 +793,26 @@ impl Strip<'_> {
     /// Down with Alt, or a chord the control claims that types no text, as F4 is. The field takes the focus after the pass
     /// that opens the list, so text behind the key waits for it. In a text field the text belongs to that field.
     fn opens_list(&self, batch: &Batch) -> bool {
+        self.opens_with(batch, |chord| !types_text(chord))
+    }
+
+    /// Whether `batch` has a key behind which a clipboard event, and the press of its chord that the web sends before it,
+    /// waits: one that can open a list (`opens_list`). A clipboard chord that the control claims is none, so the event
+    /// behind its press stays in the pass of the press.
+    fn clip_follows_opening(&self, batch: &Batch) -> bool {
+        self.opens_with(batch, |chord| !types_text(chord) && !is_clip_press(chord.key, chord.mods))
+    }
+
+    /// Whether `batch` has a press that can open a list from the focused control, or a chord the control claims for which
+    /// `claim_opens` holds.
+    fn opens_with(&self, batch: &Batch, claim_opens: impl Fn(Chord) -> bool) -> bool {
         let opens = |press: &Press| match press.key {
             Key::Enter | Key::Space => !(press.mods.cmd || press.mods.ctrl || press.mods.alt),
             Key::Down | Key::Up => press.mods.alt,
             _ => false,
         };
         self.stop_keys.is_some_and(|keys| keys.owner != OwnerClass::Text)
-            && (batch.presses.iter().any(|press| !press.repeat && opens(press)) || batch.claimed.iter().any(|&chord| !types_text(chord)))
+            && (batch.presses.iter().any(|press| !press.repeat && opens(press)) || batch.claimed.iter().any(|&chord| claim_opens(chord)))
     }
 
     /// Whether the focused text field has marked text at the event being read and `batch` has an edit command or a key that
@@ -826,8 +852,9 @@ impl Strip<'_> {
     /// the keys before it that a component reads apart from its nudges (`nudge_waits`), so a move, an undo and a move run
     /// in that order.
     /// Text and a key that types text wait for a key before them that can open a list (`opens_list`,
-    /// `text_follows_opening`), and for an edit before them that ends a composition (`edited_beside_marked`). Nudges with the
-    /// same modifiers do not wait for one another. The auto-repeats of a held key do not wait for one another either: they
+    /// `text_follows_opening`), and for an edit before them that ends a composition (`edited_beside_marked`). A clipboard
+    /// event and the press of a clipboard chord wait for an opening key too (`clip_follows_opening`). Nudges with the same
+    /// modifiers do not wait for one another. The auto-repeats of a held key do not wait for one another either: they
     /// run in one pass, so the key does not go on after its release when frames are slow.
     /// `down` are the keys held before `event`.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, (event, alt_gr): (&KeyEvent, bool), down: &[Key]) -> bool {
@@ -881,7 +908,8 @@ impl Strip<'_> {
                     PressUse::Claimed { .. } | PressUse::CanvasSpace | PressUse::Edit(..) | PressUse::Escape => nudged(),
                     _ => false,
                 };
-                after_move || held || waits_for_access() || waits_for_leave()
+                let clip = is_clip_press(*key, input.mods) && self.clip_follows_opening(batch);
+                after_move || held || clip || waits_for_access() || waits_for_leave()
             }
             KeyEvent::Text(text) => {
                 // Text that no press typed is read as a press of its key (`text_as_key`).
@@ -891,7 +919,11 @@ impl Strip<'_> {
                     || waits_for_access()
                     || waits_for_leave()
             }
-            KeyEvent::Clip { .. } => nudged() || waits_for_access() || waits_for_leave(),
+            KeyEvent::Clip { command, pasted, .. } => {
+                // The answer to a paste the app asked for goes to the command that asked, also behind an opening key.
+                let answers = self.paste_requested && *command == EditCommand::Paste && pasted.is_some();
+                nudged() || (!answers && self.clip_follows_opening(batch)) || waits_for_access() || waits_for_leave()
+            }
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
                     || (request.edits_text()
@@ -1268,6 +1300,7 @@ pub(crate) fn input_hook(
             typed: record.typed,
             typing,
             stop_keys: keys,
+            paste_requested: requested_paste,
             nudges: record.nudges,
             canvas_keys: canvas,
             press_captured,
@@ -1840,6 +1873,11 @@ impl HeldKeys {
 /// its physical key (or typed key without one) and its typed key.
 pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Option<Key>)> {
     with(ctx, viewport, |stage| stage.pressed.clone())
+}
+
+/// The modifiers held in `viewport` after the events its input hook read.
+pub(crate) fn mods_in(ctx: &Context, viewport: ViewportId) -> Mods {
+    with(ctx, viewport, |stage| stage.alt.last.unwrap_or(Mods::NONE))
 }
 
 /// Whether a key ([`pressed_in`]) or a modifier is held in the running pass's viewport.

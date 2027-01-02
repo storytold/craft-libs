@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, keyed};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
+use craft_keymap::Mods;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::overlay::Dismiss;
@@ -16,7 +17,7 @@ use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::{Popover, PopupList};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope, request_paste_at};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
@@ -80,6 +81,8 @@ struct Held {
     renamed: Vec<String>,
     /// The row the keys last led a list to.
     lead: Option<usize>,
+    /// The palette asks for the clipboard in the next frame.
+    paste_asked: bool,
 }
 
 impl Held {
@@ -146,8 +149,8 @@ fn show_names(ui: &mut Ui, held: &mut Held, id: Id, tiles: bool) {
     }
 }
 
-/// The palette with one control, the main window's shortcuts on the plain letters A, I and L, and the window that has the
-/// system's focus.
+/// The palette with one control, the main window's shortcuts on the plain letters A, I and L and on Cmd+Shift+V, and the
+/// window that has the system's focus.
 struct Palette {
     os: Os,
     windows: Windows,
@@ -166,7 +169,8 @@ impl Palette {
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         let place = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(240.0, 160.0)));
         windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
-        let tools = [("paletteLists.a", "A"), ("paletteLists.i", "I"), ("paletteLists.l", "L")].map(|(id, key)| {
+        let keys = [("paletteLists.a", "A"), ("paletteLists.i", "I"), ("paletteLists.l", "L"), ("paletteLists.pasteInPlace", "Cmd+Shift+V")];
+        let tools = keys.map(|(id, key)| {
             CommandDef::new(CommandRef::new(id), "Tool", Scope::app()).with_default(Binding::parse(key).expect("the trial's chord parses"))
         });
         windows.commands(CommandInput::new().catalog(AppCatalog::new(tools.into(), 1).expect("the trial's catalog is valid")));
@@ -205,6 +209,9 @@ impl Palette {
 
     fn show(&self, ui: &mut Ui) {
         let held = &mut *self.held.borrow_mut();
+        if std::mem::take(&mut held.paste_asked) {
+            request_paste_at(ui.ctx(), Pos2::new(20.0, 20.0));
+        }
         let entries: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
         match self.control {
             Control::Combo => drop(ComboBox::new("Font", Bind::bound(&mut held.font), &entries).show(ui)),
@@ -495,6 +502,58 @@ fn letters_typed_while_a_searchable_list_opens_are_in_its_search_field() {
                 assert_eq!((bed.font().as_str(), bed.popup(), bed.ran.get()), ("Arial", None, 0), "{case}");
             }
         }
+    }
+}
+
+/// A paste right behind the key that opens a searchable select is in its search field, whichever of the two frames has the
+/// chord's modifiers and its clipboard event. A chord with Shift that the app binds to a command runs that command, once,
+/// and pastes nothing into the field.
+#[trial]
+fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
+    for os in EVERY_OS {
+        for shift in [false, true] {
+            let chord = Mods { cmd: true, shift, ..Mods::NONE }.to_egui(os);
+            for at in 0..=3 {
+                let case = format!("{os:?}, Shift: {shift}, {at} events with the opener");
+                let bed = Palette::new(os, Control::Searchable);
+                bed.key(Key::Tab, Modifiers::NONE);
+                let paste = [Event::ModifiersChanged(chord), Event::Paste("arial".into()), Event::ModifiersChanged(Modifiers::NONE)];
+                let (with_opener, after) = paste.split_at(at);
+                let mut first = vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)];
+                first.extend_from_slice(with_opener);
+                bed.windows.send(bed.palette.get(), first);
+                bed.frame();
+                let mut second = after.to_vec();
+                if at == 1 && bed.focused.get() != bed.palette.get() {
+                    // The window system reports the held modifiers to the window it gives the focus.
+                    second.insert(0, Event::ModifiersChanged(chord));
+                }
+                bed.windows.send(bed.focused.get(), second);
+                bed.frames(PAST_THE_WAIT);
+                let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+                assert_eq!(bed.text_at(popup, "arial").is_some(), !shift, "{case}: the search field shows the pasted text");
+                assert_eq!(bed.ran.get(), usize::from(shift), "{case}: the commands that ran");
+            }
+        }
+    }
+}
+
+/// The answer to a paste the palette asked for goes to the command that asked, also where it arrives behind the key that
+/// opens a list whose search field takes the keys.
+#[trial]
+fn a_requested_paste_behind_an_opening_key_goes_to_the_command_that_asked() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Searchable);
+        bed.key(Key::Tab, Modifiers::NONE);
+        bed.held.borrow_mut().paste_asked = true;
+        bed.frame();
+        assert_eq!(bed.ran.get(), 0, "{os:?}: the command waits for the clipboard");
+        let events = vec![key_press(Key::Enter, Modifiers::NONE), Event::Paste("arial".into()), key_release(Key::Enter, Modifiers::NONE)];
+        bed.windows.send(bed.palette.get(), events);
+        bed.frames(PAST_THE_WAIT);
+        let popup = bed.popup().expect("the list is open");
+        assert_eq!(bed.ran.get(), 1, "{os:?}: the command that asked runs once");
+        assert!(bed.text_at(popup, "arial").is_none(), "{os:?}: the search field stays empty");
     }
 }
 

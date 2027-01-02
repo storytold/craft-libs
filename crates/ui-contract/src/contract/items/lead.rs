@@ -202,15 +202,16 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// Shift+Cmd: the rows from the anchor to `at` join the selection. `Set` takes its first key as the anchor and its
-    /// last as the lead, so the anchor's key goes first and the key of `at` last.
+    /// last as the lead, so the anchor's key goes first and the key of `at` last. A selected anchor stays the anchor, also
+    /// while its row cannot be picked. An anchor that is not selected and cannot be picked gives its place to the row of
+    /// the range nearest to it. Where that first row is the row at `at` itself, as for a click
+    /// on the anchor, the row joins as the anchor and the lead, and a row that is selected already changes nothing.
     fn add_range(&mut self, at: usize, by: PickBy) {
         let anchor = self.anchor_at(self.lead.at);
-        let anchor_key = self.source.key(anchor);
-        let mut keys = self.selected_keys(&self.selection);
-        if let Some(held) = keys.iter().position(|key| *key == anchor_key) {
-            keys[..=held].rotate_right(1);
-        }
         let range = self.range(self.layout.as_deref(), anchor, at);
+        let Some(nearest) = range.first().cloned() else { return };
+        let (anchor_key, end) = (self.source.key(anchor), self.source.key(at));
+        let mut keys = self.selected_keys(&self.selection);
         let added: Vec<C::Key> = if range.len() > RANGE_SET_ABOVE {
             let held: HashSet<&C::Key> = keys.iter().collect();
             range.into_iter().filter(|key| !held.contains(key)).collect()
@@ -218,7 +219,16 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             range.into_iter().filter(|key| !keys.contains(key)).collect()
         };
         keys.extend(added);
-        let end = self.source.key(at);
+        let place = |wanted: &C::Key| keys.iter().position(|key| key == wanted);
+        if let Some(first) = place(&anchor_key).or_else(|| place(&nearest)) {
+            if keys[first] == end {
+                if !self.holds(at) {
+                    self.change_by(SelectionChange::Toggle(end), by);
+                }
+                return;
+            }
+            keys[..=first].rotate_right(1);
+        }
         if let Some(held) = keys.iter().position(|key| *key == end) {
             keys[held..].rotate_left(1);
         }

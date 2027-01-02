@@ -373,7 +373,14 @@ impl Component for AngleCells<'_> {
             if let Some((_, pointer)) = cx.part_context_menu(part)
                 && self.secondary.is_none()
             {
-                let mods = if pointer { cx.part(part).press.mods } else { craft_keymap::Mods::NONE };
+                let mods = if pointer {
+                    // The part's own modifiers are those of the release.
+                    let press = cx.part(part).press;
+                    let taken = press.phase.start().and_then(|start| craft_ui::runtime::pointer::taken_press(&cx.ctx, &start));
+                    taken.map_or(press.mods, |taken| taken.mods)
+                } else {
+                    craft_keymap::Mods::NONE
+                };
                 self.secondary = Some(AngleSecondary { cell: i, mods, pointer });
             }
         }
