@@ -428,7 +428,8 @@ mod tests {
     }
 
     /// GDI is not asked for Windows' own fonts, which DirectWrite's set has, and the list has every file that GDI gives
-    /// when it is asked for all fonts. A file that only the set gives shares its font name with another installed file.
+    /// when it is asked for all fonts. A file that only the set gives shares its font name with another installed file, or
+    /// GDI was asked for that name too.
     #[test]
     fn installed_fonts_are_listed_without_asking_gdi_for_them() {
         let _look = one_look_at_a_time();
@@ -446,8 +447,12 @@ mod tests {
 
         let missing: Vec<_> = all_files.difference(&files).collect();
         assert!(missing.is_empty(), "{missing:?}");
-        let shared: BTreeSet<String> =
-            all_names.iter().filter_map(|name| set.installed(name, 2)).flatten().map(|f| f.to_string_lossy().to_lowercase()).collect();
+        let shared: BTreeSet<String> = all_names
+            .iter()
+            .filter(|name| set.installed(name).len() > 1 || asked.contains(*name))
+            .flat_map(|name| set.installed(name))
+            .map(|f| f.to_string_lossy().to_lowercase())
+            .collect();
         let added: Vec<_> = files.difference(&all_files).filter(|f| !shared.contains(*f)).collect();
         assert!(added.is_empty(), "{added:?}");
     }
@@ -476,11 +481,13 @@ mod tests {
     }
 
     /// A font loaded with the family name, weight and style of an installed font is listed by its
-    /// own file, which GDI uses in its place.
+    /// own file, which GDI uses in its place. The installed font's file stays listed.
     #[test]
     fn a_gdi_font_named_like_an_installed_one_is_listed_by_its_file() {
         let (files, file) = files_with_private_font("Tahoma");
         assert!(listed(&files, &file), "{} not in {} files", file.display(), files.len());
+        let installed = Path::new(&std::env::var("WINDIR").unwrap()).join(r"Fonts\tahoma.ttf");
+        assert!(listed(&files, &installed), "{} not in {} files", installed.display(), files.len());
     }
 
     /// A face GDI now takes from another file is listed by the new file at the next look, even

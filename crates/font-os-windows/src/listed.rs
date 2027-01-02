@@ -2,9 +2,9 @@
 //!
 //! GDI's list names a font once for each character set it has, without its file. DirectWrite's set gives the file of each
 //! installed font at once. It can still hold a font that a program has just unloaded, and lack one that was just loaded.
-//! So a name takes its files from the set only when the set has as many fonts of that name as GDI lists, and all of them
-//! are in a folder of installed fonts. GDI is asked for such a name too when the full names of its fonts in the set do
-//! not account for each font that GDI lists.
+//! So a name that GDI lists takes the files of its installed fonts from the set, and GDI is asked for the name too, unless
+//! all fonts of that name in the set are in a folder of installed fonts and their full names account for each font that
+//! GDI lists.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ pub struct FontSet(BTreeMap<FontName, Named>);
 
 #[derive(Default)]
 struct Named {
-    /// The file of each font with the name. A file with two such fonts is in it twice.
+    /// The file of each installed font with the name. A file with two such fonts is in it twice.
     files: Vec<PathBuf>,
     /// The full names of each of these fonts.
     full_names: Vec<BTreeSet<FullName>>,
@@ -103,16 +103,17 @@ impl FontSet {
         Self(names)
     }
 
-    /// The files of the fonts with `name`, when there are at least `count` and all of them are installed.
-    pub fn installed(&self, name: &FontName, count: usize) -> Option<&[PathBuf]> {
-        self.0.get(name).filter(|n| !n.elsewhere && n.files.len() >= count).map(|n| n.files.as_slice())
+    /// The files of the installed fonts with `name`, one for each font.
+    pub fn installed(&self, name: &FontName) -> &[PathBuf] {
+        self.0.get(name).map_or(&[], |n| n.files.as_slice())
     }
 
-    /// Whether the installed fonts with `name` have the full names in `missing`, each as often as its number says. A font
-    /// counts for one full name, and for none when several of its full names are in `missing`. Fonts that differ only in
-    /// their metrics are not told apart.
+    /// Whether all fonts with `name` are installed and have the full names in `missing`, each as often as its number says.
+    /// A font counts for one full name, and for none when several of its full names are in `missing`. Fonts that differ
+    /// only in their metrics are not told apart.
     pub fn accounts_for(&self, name: &FontName, mut missing: BTreeMap<FullName, usize>) -> bool {
-        for full_names in self.0.get(name).iter().flat_map(|n| &n.full_names) {
+        let Some(named) = self.0.get(name).filter(|n| !n.elsewhere) else { return false };
+        for full_names in &named.full_names {
             let mut wanted = full_names.iter().filter(|n| missing.contains_key(*n));
             if let (Some(full_name), None) = (wanted.next(), wanted.next())
                 && let Some(count) = missing.get_mut(full_name)
@@ -143,12 +144,12 @@ pub struct Plan<F> {
     pub ask: Vec<Entry<F>>,
 }
 
-/// Takes the files of installed fonts from `set`, and leaves the other names to ask GDI for. A name whose installed fonts
-/// lack a full name that GDI lists has its files taken and is asked for too. The fonts of a name
-/// are counted for each of its looks, as the most entries with that look for one character set. Fonts of one name can come
-/// from different files for different character sets, so a name is asked for once for each character set, or only once
-/// when GDI lists a single font of it. Without a set every name is asked for, once for each character set. Each lookup
-/// uses the first entry GDI listed for that name and character set.
+/// Takes the files of the installed fonts of each listed name from `set`. A name is also left to ask GDI for when `set` has
+/// a font of it that is not installed, or when its installed fonts do not account for each font that GDI lists. The fonts
+/// of a name are counted for each of its looks, as the most entries with that look for one character set. Fonts of one
+/// name can come from different files for different character sets, so a name is asked for once for each character set, or
+/// only once when GDI lists a single font of it. Without a set every name is asked for, once for each character set. Each
+/// lookup uses the first entry GDI listed for that name and character set.
 pub fn plan<F>(entries: Vec<Entry<F>>, set: Option<&FontSet>) -> Plan<F> {
     let mut names: BTreeMap<FontName, Vec<Entry<F>>> = BTreeMap::new();
     for entry in entries {
@@ -160,18 +161,15 @@ pub fn plan<F>(entries: Vec<Entry<F>>, set: Option<&FontSet>) -> Plan<F> {
             // Sort only the count keys so entries with the same charset keep their GDI order.
             let mut appearances: Vec<_> = group.iter().map(|e| (&e.looks, e.charset)).collect();
             appearances.sort_unstable();
-            let count = fonts_listed(&appearances);
-            if let Some(files) = set.installed(&name, count) {
-                plan.files.extend(files.iter().cloned());
-                let listed = appearances
-                    .chunk_by(|a, b| a.0.full_name == b.0.full_name)
-                    .filter_map(|named| Some((named.first()?.0.full_name, fonts_listed(named))))
-                    .collect();
-                if set.accounts_for(&name, listed) {
-                    continue;
-                }
+            plan.files.extend(set.installed(&name).iter().cloned());
+            let listed = appearances
+                .chunk_by(|a, b| a.0.full_name == b.0.full_name)
+                .filter_map(|named| Some((named.first()?.0.full_name, fonts_listed(named))))
+                .collect();
+            if set.accounts_for(&name, listed) {
+                continue;
             }
-            count == 1
+            fonts_listed(&appearances) == 1
         } else {
             false
         };
@@ -239,9 +237,9 @@ mod tests {
         assert_eq!(left, [Some(PathBuf::from(there)), None]);
     }
 
-    /// A name takes its files from the set when the set has as many installed fonts of it as GDI lists: for each look
-    /// the most entries for one character set, in any order of the list. It is asked for too when a listed full name has
-    /// no installed font of its own.
+    /// A name takes the files of its installed fonts from the set. It is asked for too when the set has fewer fonts of it
+    /// than GDI lists, which are for each look the most entries for one character set, in any order of the list, or when a
+    /// listed full name has no installed font of its own.
     #[test]
     fn a_name_needs_as_many_fonts_in_the_set_as_gdi_lists() {
         const A: &str = r"C:\WINDOWS\FONTS\A.TTF";
@@ -251,16 +249,17 @@ mod tests {
         // the files taken, the character sets asked.
         type Case = (&'static [(u8, u16)], &'static [(&'static str, &'static [u16])], &'static [&'static str], &'static [u8]);
         let cases: [Case; _] = [
-            (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2])], &[], &[0, 2]),
+            (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2])], &[A, B], &[0, 2]),
             (&[(0, 1)], &[], &[], &[0]),
-            (&[(0, 1), (2, 2)], &[(A, &[1])], &[], &[0, 2]),
+            (&[(0, 1), (2, 2)], &[(A, &[1])], &[A], &[0, 2]),
             (&[(0, 1), (2, 2)], &[(A, &[1]), (B, &[2])], &[A, B], &[]),
             (&[(0, 1), (161, 1), (204, 1)], &[(A, &[1])], &[A], &[]),
-            (&[(0, 1), (0, 2)], &[(A, &[1])], &[], &[0]),
-            (&[(204, 2), (0, 1), (204, 1)], &[(A, &[1])], &[], &[0, 204]),
+            (&[(0, 1), (0, 2)], &[(A, &[1])], &[A], &[0]),
+            (&[(204, 2), (0, 1), (204, 1)], &[(A, &[1])], &[A], &[0, 204]),
             (&[(0, 1), (0, 2)], &[(A, &[1]), (B, &[2])], &[A, B], &[]),
             (&[(0, 1)], &[(A, &[1]), (B, &[1])], &[A, B], &[]),
-            (&[(0, 1), (0, 2), (0, 3)], &[(A, &[1]), (B, &[2])], &[], &[0]),
+            // GDI gives one file for the three fonts of the character set, and both installed files stay listed.
+            (&[(0, 1), (0, 2), (0, 3)], &[(A, &[1]), (B, &[2])], &[A, B], &[0]),
             // A spare installed font does not stand for a font with another full name.
             (&[(0, 1), (2, 2)], &[(A, &[1]), (B, &[1])], &[A, B], &[0, 2]),
             (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2]), (C, &[2])], &[A, B, C], &[0, 2]),
@@ -268,7 +267,7 @@ mod tests {
             (&[(0, 1)], &[(A, &[])], &[A], &[0]),
             // A font with full names in two languages stands for one font.
             (&[(0, 2)], &[(A, &[1, 2])], &[A], &[]),
-            (&[(0, 1), (2, 2)], &[(A, &[1, 2])], &[], &[0, 2]),
+            (&[(0, 1), (2, 2)], &[(A, &[1, 2])], &[A], &[0, 2]),
             (&[(0, 1), (2, 2)], &[(A, &[1, 2]), (B, &[3])], &[A, B], &[0, 2]),
         ];
         for (entries, fonts, files, asked) in cases {
@@ -278,7 +277,8 @@ mod tests {
         }
     }
 
-    /// GDI is asked for a name when one of its fonts in the set is not directly in a folder of installed fonts.
+    /// GDI is asked for a name when one of its fonts in the set is not directly in a folder of installed fonts. The files
+    /// of its installed fonts stay listed.
     #[test]
     fn a_font_outside_the_folders_of_installed_fonts_is_asked_for() {
         let installed = r"C:\WINDOWS\FONTS\A.TTF";
@@ -291,11 +291,16 @@ mod tests {
             (r"D:\Windows\Fonts\b.ttf", false),
             ("b.ttf", false),
         ] {
-            let (files, asked) = planned(vec![entry("Name", 0, 1)], vec![font(&["Name"], installed), font(&["Name"], file)]);
-            assert_eq!((files.len(), asked.len()), if taken { (2, 0) } else { (0, 1) }, "{file}");
+            let (mut files, asked) = planned(vec![entry("Name", 0, 1)], vec![font(&["Name"], installed), font(&["Name"], file)]);
+            let (mut wanted, ask) = if taken { (vec![installed, file], vec![]) } else { (vec![installed], vec![0]) };
+            files.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(files, wanted, "{file}");
+            assert_eq!(asked, ask, "{file}");
         }
         let no_file = SetFont { file: None, ..font(&["Name"], "") };
-        assert_eq!(planned(vec![entry("Name", 0, 1)], vec![font(&["Name"], installed), no_file]), (vec![], vec![0]));
+        let found = planned(vec![entry("Name", 0, 1)], vec![font(&["Name"], installed), no_file]);
+        assert_eq!(found, (vec![installed.to_owned()], vec![0]));
     }
 
     /// A font is found by its family name in each language and by a name cut to GDI's length. Another weight, style or
@@ -343,8 +348,9 @@ mod tests {
     /// GDI is asked with the first entry that it listed for a character set, whatever the entries look like.
     #[test]
     fn gdi_fallback_keeps_the_first_entry_for_each_charset() {
-        let set = FontSet::new(vec![font(&["Name"], r"C:\Windows\Fonts\A.ttf")], &folders());
-        for set in [None, Some(&set)] {
+        let installed = r"C:\Windows\Fonts\A.ttf";
+        let set = FontSet::new(vec![font(&["Name"], installed)], &folders());
+        for (set, files) in [(None, BTreeSet::new()), (Some(&set), BTreeSet::from([PathBuf::from(installed)]))] {
             let entries = vec![
                 Entry { font: 1, ..entry("Name", 204, 2) },
                 Entry { font: 2, ..entry("Name", 0, 2) },
@@ -352,7 +358,7 @@ mod tests {
                 Entry { font: 4, ..entry("Name", 0, 1) },
             ];
             let fallback = plan(entries, set);
-            assert!(fallback.files.is_empty());
+            assert_eq!(fallback.files, files);
             assert_eq!(fallback.ask.into_iter().map(|e| e.font).collect::<Vec<_>>(), [2, 1]);
         }
     }

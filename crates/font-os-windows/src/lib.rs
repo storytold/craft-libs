@@ -57,8 +57,10 @@ pub fn broadcast_font_change() {
 /// The local files of the fonts GDI has loaded, fonts a font service loads from its own folders
 /// included, which DirectWrite's system font collection doesn't always hold. The files of installed fonts come from
 /// DirectWrite's font set, and GDI is asked only for the other fonts. When several installed files have the same font
-/// name, all of them are listed. The files GDI gave for a font are remembered while it stays listed and they exist;
-/// with `refresh` GDI is asked for them anew. Empty when DirectWrite or GDI fails, and on other systems.
+/// name, all of them are listed, also when GDI is asked for that name. Without DirectWrite's font set, as before
+/// Windows 10, GDI is asked for every font and can give one file for fonts with the same name. The files GDI gave for a
+/// font are remembered while it stays listed and they exist; with `refresh` GDI is asked for them anew. Empty when
+/// DirectWrite or GDI fails, and on other systems.
 pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
     #[cfg(windows)]
     {

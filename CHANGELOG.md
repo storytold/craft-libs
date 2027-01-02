@@ -11,7 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   no font for a full name that GDI lists.
   Fonts that are loaded at run time are still listed by their own files. Before, GDI was asked for every font at each
   launch.
-- When several installed files have the same font name, `gdi_font_files` lists all of them.
+- When several installed files have the same font name, `gdi_font_files` lists all of them, also when GDI is asked for
+  that name. If DirectWrite gives no font set, GDI is asked for every font as before and can give one file for such fonts.
 
 ### craft-font-catalog, craft-font-os-windows: a scan on Windows lists DirectWrite's fonts without opening them
 
