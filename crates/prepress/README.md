@@ -89,6 +89,10 @@ every paint knocks out. Clipping, anti-aliasing, soft masks, transparency and kn
 stay the renderer's own. `Separation` and `DeviceN` colorants paint their own plates (`All`
 every plate, `None` none), DeviceCMYK its components, DeviceGray black only.
 
+Plates render up to four at once on native targets (one after another on the web), with at most
+three helper threads in the whole process. Each plate being rendered holds its own film and
+decoded images, so a separation's peak memory grows with the plates in flight.
+
 Inks are found by a low-resolution pass that records each spot ink a paint uses, in the order
 first painted. Spot inks used only inside soft masks are left out. Each spot gets a Lab
 alternate measured from its sRGB appearance at 100%, so out-of-sRGB spots are clipped.
