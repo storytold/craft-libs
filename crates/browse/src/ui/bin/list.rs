@@ -179,6 +179,9 @@ where
         if let Some(color) = item.label_color {
             line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
         }
+        if let Some(tip) = item.tip.clone() {
+            line = line.tooltip(tip);
+        }
         let row_key = prefix.zip(item_key).and_then(|(prefix, item_key)| super::key(Some(prefix), &item_key(key)));
         if let Some(row_key) = &row_key {
             line = line.automation_key(row_key.clone());
