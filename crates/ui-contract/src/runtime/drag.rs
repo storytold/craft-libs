@@ -523,6 +523,12 @@ pub trait WindowDropTarget<P> {
         false
     }
 
+    /// Whether this target only takes what no other target took: it ranks below every window target that is not a fallback,
+    /// whatever their layer or order.
+    fn fallback(&self) -> bool {
+        false
+    }
+
     /// `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse. As with
     /// [`DropTarget::accept`], it is also asked while another window covers the target, and only answers.
     fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>;
@@ -801,6 +807,8 @@ impl Registration {
 pub(crate) struct TargetReach {
     /// The target covers the whole window: any target over a component beats it.
     pub(crate) window: bool,
+    /// A window target that any window target without this flag beats (`WindowDropTarget::fallback`).
+    pub(crate) fallback: bool,
     /// The target takes OS files under a modal layer (`DropTarget::under_modal`).
     pub(crate) under_modal: bool,
     /// Another window of the app lies over the target's at the pointer ([`covered`]), so the target neither wins nor takes
@@ -813,12 +821,12 @@ pub(crate) struct TargetReach {
 
 impl TargetReach {
     /// Which of the targets under the pointer has the drop: one over a component that accepts, then one that refuses, then
-    /// one over the whole window.
+    /// one over the whole window, a fallback one last.
     fn rank(self) -> u8 {
         match (self.window, self.refuses) {
-            (false, false) => 2,
-            (_, true) => 1,
-            (true, false) => 0,
+            (false, false) => 3,
+            (_, true) => 2,
+            (true, false) => u8::from(!self.fallback),
         }
     }
 }
@@ -2037,7 +2045,7 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
         return None;
     }
     let op = current_operation(ctx, target.copy_keys());
-    let reach = TargetReach { window: false, under_modal: target.under_modal(), covered, refuses: false };
+    let reach = TargetReach { window: false, fallback: false, under_modal: target.under_modal(), covered, refuses: false };
     let Some(drop) = target.accept(&*payload, at, op) else {
         let refused = target.refusal(&*payload, at);
         if refused.is_some() {

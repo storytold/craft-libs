@@ -1910,6 +1910,14 @@ Each is off, or as before, unless the app sets it.
 - For a subpath with anchors, `usize::MAX` no longer panics with overflow checks. `smooth_anchor` returns `false`,
   and `segment` and `segment_is_line` wrap the index around the anchor count.
 
+### craft-ui-shell, craft-ui-contract, craft-ui-widgets: a window drop target around `AppShell` gets the dropped files
+
+- An app that put a `DropVeil`, or a window drop target of its own, around `AppShell` lost the files dropped on the
+  window: the shell's own target won, the files went to `AppShellOutput::dropped_files` and no veil showed. The shell's
+  target now ranks below every window target that is not a fallback.
+- Added `WindowDropTarget::fallback` (`false` by default) and `WholeWindow::fallback` for a target that takes only what
+  no other target took.
+
 ### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
 
 - When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
