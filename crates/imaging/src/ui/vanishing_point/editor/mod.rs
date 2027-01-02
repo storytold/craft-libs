@@ -379,8 +379,8 @@ impl VanishingPointEditor {
     }
 
     /// Delete or Backspace: removes the selected plane from `session`; planes torn off it keep their place as drawn
-    /// planes, later parents' indices shift down. Returns the edit, which is also reported (a `Planes` `Set`).
-    /// Nothing while a drag runs: the gesture ends first.
+    /// planes, later parents' indices shift down. With no plane left, Edit Plane gives way to Create Plane. Returns the
+    /// edit, which is also reported (a `Planes` `Set`). Nothing while a drag runs: the gesture ends first.
     pub fn delete_selected(&mut self, session: &mut VanishingPointSession, scene: &dyn VanishingScene, step: &str) -> Option<PlaneEdit> {
         // pc: crates/ui-egui/src/dialogs/vp_ui.rs:398 `delete_selected`.
         if self.drag.is_some() {
@@ -400,6 +400,8 @@ impl VanishingPointEditor {
         }
         if !session.planes.is_empty() {
             session.planes = scene.resolve(&session.planes, &session.torn);
+        } else if self.tool == VanishingTool::EditPlane {
+            self.set_tool(VanishingTool::CreatePlane);
         }
         let edit = PlaneEdit::new(session.planes.clone(), session.torn.clone());
         self.events.push(VanishingPointEvent::Planes(EditEvent::set(craft_behavior::Mixed::Same(before), edit.clone(), step.into(), None)));
