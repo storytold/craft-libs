@@ -24,6 +24,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::layout::allocate;
+use craft_ui::testing::pointer::{press, release};
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::Windows;
@@ -1024,4 +1025,45 @@ fn a_web_press_and_its_clipboard_event_run_once() {
         let id = command.id().to_owned();
         assert_eq!(fired, [(id.clone(), content.map(str::to_owned))], "{id}: the press and its clipboard event run the command once");
     }
+}
+
+/// What a plain Space does with the focus on a control, under an app catalog binding it to `SPELLING`: the commands it
+/// fired and how often it pressed the control. The focus got there by a pointer press, or by a request with `clicked`
+/// false.
+fn space_on_a_control(clicked: bool) -> (Vec<String>, u32) {
+    let binding = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog =
+        AppCatalog::new(vec![CommandDef::new(SPELLING, "Play", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    let (at, id) = (seen.borrow().rect.center(), seen.borrow().id.expect("the control shows"));
+    if clicked {
+        frames.frame(vec![press(at)], &mut show);
+        frames.frame(vec![release(at)], &mut show);
+    } else {
+        request(&frames.ctx, FocusTarget::Id(id));
+    }
+    frames.idle(2, &mut show);
+    assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(id), "the control has the focus");
+    take_output(&frames.ctx);
+    let before = seen.borrow().activations;
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_release(Key::Space, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    let pressed = seen.borrow().activations - before;
+    (fired, pressed)
+}
+
+/// After a click the keyboard never went to the control, so Space stays the window's command (a video editor's Play).
+/// A control the keyboard or a request moved the focus to keeps its Space.
+#[trial]
+fn space_after_a_click_runs_the_command_not_the_clicked_control_again() {
+    assert_eq!(space_on_a_control(true), (vec![SPELLING.to_owned()], 0), "after a click Space is the command's");
+    assert_eq!(space_on_a_control(false), (Vec::new(), 1), "a control focused by a request keeps its Space");
 }

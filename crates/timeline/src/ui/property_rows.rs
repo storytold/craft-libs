@@ -921,7 +921,14 @@ impl RowsCollection {
         RowsCollection {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()),
-            items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
+            // Space is the app's (a timeline's Play/Stop), not a second press of the row the pointer clicked; Enter
+            // activates the lead row.
+            items: CollectionProps::new()
+                .select(SelectMode::None)
+                .columns(columns)
+                .header(false)
+                .item_keys(ItemKeys::Owner)
+                .space(craft_ui::contract::SpaceAction::None),
             heights,
         }
         .label(label)
