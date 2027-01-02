@@ -1791,6 +1791,36 @@ fn compatibility_mode_round_trips() {
 /// #3308: A document without `<w:compat>` or without `<w:compatSetting w:name="compatibilityMode">`
 /// round-trips without synthesizing the tag on save.
 #[test]
+fn character_spacing_control_round_trips() {
+    use craft_wordmodel::CharSpacing;
+    assert_eq!(rt(&Document::new()).settings.char_spacing, CharSpacing::DoNotCompress);
+    for mode in [CharSpacing::DoNotCompress, CharSpacing::CompressPunctuation, CharSpacing::CompressPunctuationAndJapaneseKana] {
+        let mut d = Document::new();
+        d.settings.char_spacing = mode;
+        assert_eq!(rt(&d).settings.char_spacing, mode);
+    }
+}
+
+/// A file whose settings part also has settings the model doesn't own is merged on save; the
+/// punctuation compression the file states must survive that merge.
+#[test]
+fn character_spacing_control_survives_a_merged_settings_save() {
+    use craft_wordmodel::CharSpacing;
+    let base = craft_docx::write(&Document::new()).unwrap();
+    let original = settings_part(&base);
+    assert!(original.contains(r#"<w:characterSpacingControl w:val="doNotCompress"/>"#), "{original}");
+    let custom = original
+        .replace(r#"<w:characterSpacingControl w:val="doNotCompress"/>"#, r#"<w:characterSpacingControl w:val="compressPunctuation"/>"#)
+        .replace("</w:settings>", r#"<w:proofState w:spelling="clean" w:grammar="clean"/></w:settings>"#);
+    let bytes = replace_part(&base, "word/settings.xml", custom.as_bytes());
+    let doc = craft_docx::read(&bytes).unwrap();
+    assert_eq!(doc.settings.char_spacing, CharSpacing::CompressPunctuation);
+    let saved = settings_part(&craft_docx::write(&doc).unwrap());
+    assert!(saved.contains(r#"<w:characterSpacingControl w:val="compressPunctuation"/>"#), "{saved}");
+    assert!(!saved.contains("doNotCompress"), "{saved}");
+}
+
+#[test]
 fn compatibility_mode_omitted_round_trips_without_synthesizing() {
     let settings_xml_of = |bytes: &[u8]| {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();

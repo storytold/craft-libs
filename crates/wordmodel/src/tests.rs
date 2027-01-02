@@ -346,6 +346,24 @@ fn settings_compat_mode_serde_round_trip() {
 }
 
 #[test]
+fn settings_char_spacing_serde_round_trip() {
+    assert_eq!(Settings::default().char_spacing, CharSpacing::DoNotCompress);
+    let from_old: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(from_old.char_spacing, CharSpacing::DoNotCompress);
+    for (mode, name) in [
+        (CharSpacing::DoNotCompress, "doNotCompress"),
+        (CharSpacing::CompressPunctuation, "compressPunctuation"),
+        (CharSpacing::CompressPunctuationAndJapaneseKana, "compressPunctuationAndJapaneseKana"),
+    ] {
+        let s = Settings { char_spacing: mode, ..Settings::default() };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(&format!(r#""charSpacing":"{name}""#)), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.char_spacing, mode);
+    }
+}
+
+#[test]
 fn ensure_nonempty_repairs() {
     let mut d = Document::new();
     d.body.clear();
