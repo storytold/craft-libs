@@ -61,8 +61,11 @@ pub enum FieldKind {
     GradientMethod,
     /// A gradient: a preset select over the stop bar (`craft_color_ui::ui::gradient::GradientEditor`).
     Gradient,
-    #[allow(missing_docs)]
+    /// A checkbox on its own row.
     Check,
+    /// A checkbox beside the immediately preceding Blend or Choice field in the same section.
+    /// It takes its own row when there is no such field or the two controls cannot fit.
+    InlineCheck,
     /// An angle dial and field, −180..=180°. With the effect's `useGlobalLight` on, it edits the
     /// shared light angle.
     Angle,
@@ -554,7 +557,7 @@ impl EffectSpec {
         match &field.kind {
             FieldKind::Slider { min, .. } => Some(num(*min)),
             FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => Some(num(0.0)),
-            FieldKind::Check => Some(StyleValue::Bool(false)),
+            FieldKind::Check | FieldKind::InlineCheck => Some(StyleValue::Bool(false)),
             FieldKind::Color => Some(StyleValue::Color(Srgba::BLACK)),
             FieldKind::Blend => Some(text("Normal")),
             FieldKind::Choice(options) | FieldKind::Radio(options) => options.first().map(|first| text(&first.value)),
