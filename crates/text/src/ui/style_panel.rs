@@ -89,8 +89,8 @@ pub enum RedefineUnchanged {
     Nowhere,
 }
 
-/// A style in the list. Id 0 is the base style: "None" for character styles (shown dimmed, never deleted,
-/// redefined or edited) and "Basic Paragraph" for paragraph styles (editable, never deleted). With
+/// A style in the list. Id 0 is the base style: "None" for character styles (shown dimmed and italic, never deleted,
+/// redefined or edited) and "Basic Paragraph" for paragraph styles (shown italic, editable, never deleted). With
 /// [`TextStylesPanel::base_character_style`], character style 0 is editable and never deleted as well.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1003,7 +1003,9 @@ impl<'a> TextStylesPanel<'a> {
                     let name = if marked { words.overridden_name.fill(&[("name", row.name.as_str())]) } else { row.name.clone() };
                     let spoken = if marked { words.overridden_spoken.fill(&[("name", row.name.as_str())]) } else { row.name.clone() };
                     let description = if none { words.no_character_style.as_str().to_owned() } else { tip.clone() };
-                    let styled = ListRow::new(name).accessible_name(spoken).description(description).highlight(is_current);
+                    // The built-in rows are italic; a style the user named stays upright, whatever its name.
+                    let built_in = *id == 0 && (none || paragraph);
+                    let styled = ListRow::new(name).accessible_name(spoken).description(description).highlight(is_current).italic(built_in);
                     if none { styled.ink(RowInk::Dimmed) } else { styled }
                 });
                 // The list takes a click or a key before it draws its rows, so they can show another selection than
