@@ -180,3 +180,30 @@ fn a_hostile_meta_is_read_within_budget() {
     ranged(&valid);
     assert!(opens() > before);
 }
+
+/// The census counts item metadata in every top-level box, however far into the file: a second
+/// `meta` past the caps makes `probe` refuse the whole file, so a ranged probe must not describe it
+/// from its first `meta` alone.
+#[test]
+fn item_metadata_after_the_first_meta_is_read_whole() {
+    let valid = photo();
+    let ipma = [&[0u8, 0, 0, 0][..], &[0u8; 6 * 40_000]].concat();
+    let iprp = bx(b"iprp", &bx(b"ipma", &ipma));
+    for trailing in [bx(b"meta", &[&[0u8, 0, 0, 0][..], &iprp].concat()), iprp.clone(), bx(b"ipma", &ipma)] {
+        let file = [valid.as_slice(), &trailing].concat();
+        assert!(matches!(probe(&file), Err(crate::Error::Limit(_))));
+        let (r, _) = ranged(&file);
+        assert!(matches!(r.probe, Probed::WholeFile(_)), "{:?}", r.probe);
+    }
+    // any other box there changes nothing, and is not read
+    let file = [valid.as_slice(), &bx(b"free", &[0; 100_000])].concat();
+    let (r, reads) = ranged(&file);
+    let Probed::Read { info, metadata } = r.probe else { panic!("read whole: {:?}", r.probe) };
+    assert_eq!((info, metadata), (probe(&file), items::read(&file)));
+    assert!(reads.iter().all(|&(_, end)| end <= valid.len() as u64 + 4096), "{reads:?}");
+    // more boxes than the reads allow
+    let file = [valid.as_slice(), &bx(b"free", &[0; 8192]).repeat(2 * crate::MAX_READS as usize)].concat();
+    let (r, _) = ranged(&file);
+    assert!(matches!(r.probe, Probed::WholeFile(_)), "{:?}", r.probe);
+    assert!(r.reads <= crate::MAX_READS);
+}
