@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: a text box keeps its text direction
+
+- `read` takes the direction of a text box's text (`txflTextFlow`) into `TextBody::vert`, in groups too. Text that runs
+  up or down was read as horizontal.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

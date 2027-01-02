@@ -332,6 +332,8 @@ pub(crate) struct Props {
     pub(crate) line: Option<bool>,
     /// An arrowhead at either end of a line.
     pub(crate) arrowhead: bool,
+    /// `txflTextFlow`: which way the shape's text runs (an `MSOTXFL`, §2.4.5).
+    pub(crate) text_flow: Option<u32>,
     /// `posh`/`posrelh`/`posv`/`posrelv`: alignment and reference frame (Word 2000 and later).
     pub(crate) posh: Option<u32>,
     pub(crate) posrelh: Option<u32>,
@@ -378,6 +380,7 @@ impl Props {
                     let v = fixed(op);
                     self.crop[slot] = if v.is_finite() { v.clamp(0.0, 0.99) } else { 0.0 };
                 }
+                0x0088 => self.text_flow = Some(op),
                 0x0104 => self.pib = Some(op),
                 0x0181 => self.fill_color = color(op),
                 // fFilled (bit 4) is valid when fUsefFilled (bit 20) is set.

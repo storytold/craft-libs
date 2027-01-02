@@ -383,9 +383,14 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
             tb_stories.insert(spid, doc.add_part(PartKind::TextBox, blocks));
         }
     }
-    let build = drawing::Build { bstore: &art.bstore, delay: &word, stories: &tb_stories };
+    let build = drawing::Build { bstore: &art.bstore, delay: &word, stories: &tb_stories, turned: Default::default() };
     let mut drawn = drawing::anchors(&table, fib.pair(fib::pair::PLC_SPA_MOM), 0, &art.main, &build, &mut pics);
     drawn.extend(drawing::anchors(&table, fib.pair(fib::pair::PLC_SPA_HDR), hdd_base, &art.header, &build, &mut pics));
+    for (id, vert) in build.turned.take() {
+        if let Some(part) = doc.parts.get_mut(&id) {
+            part.body.vert = vert;
+        }
+    }
     drawn.sort_by_key(|(cp, _)| *cp);
     let ctx = WalkCtx { drawn: &drawn, ..ctx };
 

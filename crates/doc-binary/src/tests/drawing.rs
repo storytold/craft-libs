@@ -3,7 +3,7 @@
 
 use craft_wordmodel::fill::Fill;
 use craft_wordmodel::para::{Anchor, InlineObject, ShapeKind, Wrap};
-use craft_wordmodel::props::Rgb;
+use craft_wordmodel::props::{Rgb, TextVert};
 use proptest::prelude::*;
 
 use super::{StructSpec, grpprl, plc, read, struct_doc, structured_spec};
@@ -278,6 +278,42 @@ fn shapes_keep_kind_colours_wrap_and_text_box_text() {
     let part = story.and_then(|id| doc.parts.get(&id)).expect("text box story part");
     assert_eq!(part.kind, craft_wordmodel::PartKind::TextBox);
     assert_eq!(part.blocks.first().and_then(|b| b.as_para()).map(|p| p.text.as_str()), Some("Inside"));
+}
+
+/// A text box's text runs the way its `txflTextFlow` says ([MS-ODRAW] §2.4.5 `MSOTXFL`): with the
+/// tops of its letters to the left it runs up, with them to the right down. Without the property,
+/// and with a value the format doesn't have, it is horizontal.
+#[test]
+fn a_text_box_keeps_its_text_direction() {
+    let direction = |flow: Option<u32>| {
+        let props: Vec<_> = flow.map(|f| (0x0088, f)).into_iter().collect();
+        let tb = sp(&[fsp(202, 1026, 0xA00), fopt(&props, &[]), rec(0, 0, 0xF00D, &0x0001_0000u32.to_le_bytes())]);
+        let spas = plc(&[1, 3], &spa(1026, [0, 0, 720, 2880], spa_flags(0, 0, 1, false)));
+        // An FTXBXS: cTxbx 1, and the shape's spid as its lid at byte 14.
+        let mut ftxbxs = [0u8; 22];
+        ftxbxs[0] = 1;
+        ftxbxs[14..18].copy_from_slice(&1026u32.to_le_bytes());
+        let text = "A\u{8}B\r";
+        let ccp = text.chars().count() as u32;
+        // The story is written as an endnote, which the FIB then calls a text box (see above).
+        let spec = StructSpec {
+            text,
+            endnote_stories: vec!["Inside\r"],
+            extra_pairs: vec![(40, spas), (50, art_content(&[], &[tb])), (56, plc(&[0, 7], &ftxbxs))],
+            ..structured_spec(text, ccp)
+        };
+        let doc = read(&patch_word(&struct_doc(&spec), &[(0x60, 0), (0x64, 7)])).expect("opens");
+        let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+        let Some(InlineObject::Shape { story: Some(id), .. }) = p0.objects.first() else { panic!("{:?}", p0.objects) };
+        doc.parts.get(id).expect("text box story part").body.vert
+    };
+    assert_eq!(direction(Some(2)), TextVert::Vert270);
+    for down in [1, 3, 5] {
+        assert_eq!(direction(Some(down)), TextVert::Vert, "{down}");
+    }
+    for across in [None, Some(0), Some(4), Some(u32::MAX)] {
+        assert_eq!(direction(across), TextVert::Horz, "{across:?}");
+    }
 }
 
 #[test]
