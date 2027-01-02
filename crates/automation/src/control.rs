@@ -75,6 +75,38 @@ pub fn undrawn_error_after(limit: Duration) -> String {
     )
 }
 
+/// Names one client connection of a transport. The ids of two connections are never equal, also when one has ended or
+/// they belong to different servers. The clones of an id are equal.
+#[derive(Clone)]
+pub struct ConnectionId(std::sync::Arc<()>);
+
+impl ConnectionId {
+    /// An id that equals only its own clones.
+    pub fn unique() -> Self {
+        Self(std::sync::Arc::new(()))
+    }
+}
+
+impl PartialEq for ConnectionId {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ConnectionId {}
+
+impl std::hash::Hash for ConnectionId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::sync::Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+impl std::fmt::Debug for ConnectionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ConnectionId").field(&std::sync::Arc::as_ptr(&self.0)).finish()
+    }
+}
+
 /// One request from a transport, with where its reply goes.
 #[non_exhaustive]
 pub struct ControlRequest {
@@ -88,13 +120,16 @@ pub struct ControlRequest {
     pub deadline: Option<Instant>,
     /// Shared with the transport, so when it stops waiting it knows whether the command ran.
     pub dispatch: Dispatch,
+    /// The connection the request came on, the same for all its requests; `None` for a request that came on none.
+    /// `ServeOptions::disconnected` reports the id when the connection has ended.
+    pub connection: Option<ConnectionId>,
 }
 
 impl ControlRequest {
-    /// A request with no deadline and a fresh reply channel (tests, in-process clients).
+    /// A request with no deadline, no connection and a fresh reply channel (tests, in-process clients).
     pub fn new(method: impl Into<String>, params: Value) -> (Self, Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx, deadline: None, dispatch: Dispatch::default() }, rx)
+        (Self { method: method.into(), params, reply: tx, deadline: None, dispatch: Dispatch::default(), connection: None }, rx)
     }
 
     /// `self` with its deadline [`REPLY_DEADLINE`] from now.

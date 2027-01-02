@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -984,6 +985,56 @@ fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting
     drop(silent);
     // The two clients ended too.
     assert!(nothing_more_dispatched(&rx, server, &ended, connections + 2), "nothing was dispatched");
+}
+
+/// All requests of a connection carry one id, which no other connection gets. The id is reported when that connection
+/// has ended, with a frame for the app to see it in; a connection that never authenticated is not reported.
+#[trial]
+fn requests_name_their_connection_and_its_end_is_reported() {
+    let ctx = Context::default();
+    let frames = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::clone(&frames);
+    ctx.set_repaint_observer(move |_| {
+        asked.fetch_add(1, Ordering::Relaxed);
+    });
+    let (ended, connection_ended) = channel();
+    let (gone, disconnected) = channel();
+    let limits = ServerLimits::default().auth_deadline(HANG).pickup_deadline(HANG);
+    let options = ServeOptions::from(limits).ended(ended).disconnected(gone);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let (rx, server) = server::serve_with(listener, TOKEN.into(), WindowHost::of(&ctx), options).expect("started");
+    let ask = |(stream, reader): &mut (TcpStream, BufReader<TcpStream>)| {
+        writeln!(stream, "{}", json!({"id": 1, "method": "test.ping"})).expect("written");
+        let request = rx.recv_timeout(HANG).expect("a request");
+        request.reply.send(json!({"ok": true})).expect("replied");
+        assert_eq!(read_json(reader).expect("a reply")["ok"], true);
+        request.connection.expect("the request names its connection")
+    };
+    let end = || connection_ended.recv_timeout(HANG).expect("a connection ended");
+
+    let (mut first, mut second) = (authenticated(server.addr), authenticated(server.addr));
+    let (first_id, second_id) = (ask(&mut first), ask(&mut second));
+    assert_ne!(first_id, second_id);
+    assert_eq!(ask(&mut first), first_id, "a later request names the same connection");
+
+    frames.store(0, Ordering::Relaxed);
+    drop(TcpStream::connect(server.addr).expect("connected"));
+    end();
+    assert!(disconnected.try_recv().is_err(), "a connection that never authenticated is not reported");
+    assert_eq!(frames.load(Ordering::Relaxed), 0);
+
+    drop(first);
+    end();
+    assert_eq!(disconnected.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&first_id));
+    assert!(frames.load(Ordering::Relaxed) > 0, "the app gets a frame to see the end in");
+
+    let mut third = authenticated(server.addr);
+    let third_id = ask(&mut third);
+    assert!(third_id != first_id && third_id != second_id, "an id is not used again");
+    assert_eq!(ask(&mut second), second_id);
+    drop(second);
+    end();
+    assert_eq!(disconnected.try_iter().collect::<Vec<_>>(), [second_id]);
 }
 
 /// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer

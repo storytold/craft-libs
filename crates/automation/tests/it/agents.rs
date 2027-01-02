@@ -12,6 +12,7 @@ use craft_automation::agents::{
     AgentLink, AgentSettings, AgentSwitch, CONNECTION_FILE, Connection, LinkProblem, PROBE_TIMEOUT, TOKEN_FILE, agents_allowed, probe,
     publish_connection_if_absent, read_connection, remove_connection, remove_stale_connection, write_connection,
 };
+use craft_automation::client::ControlClient;
 use craft_automation::server;
 use craft_automation::ui::agents::AgentsPage;
 use craft_host::{AppInfo, Host, InlineJobs, ManualJobs, PickId, Picked, ScriptedFiles};
@@ -522,6 +523,29 @@ fn the_link_starts_on_a_thread_by_default() {
     assert!(link.sync(Some(&on(0)), &host).requests.is_some(), "{:?}", link.status());
     drop(link);
     assert!(!dir.path().join(CONNECTION_FILE).exists());
+}
+
+/// The end of an agent's connection is reported for every server the link starts, each with an id of its own.
+#[trial]
+fn the_link_reports_an_ended_connection_of_each_server_it_starts() {
+    let dir = temp_dir("link-disconnected");
+    let reserved = reserved_port();
+    let host = host();
+    let (gone, disconnected) = mpsc::channel();
+    let mut link = link_in(dir.path(), "x").disconnected(gone);
+    let mut ended = Vec::new();
+    for port in [0, reserved.port()] {
+        let started = link.sync(Some(&on(u32::from(port))), &host);
+        assert!(started.requests.is_some(), "{:?}", link.status());
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], link.status().port.expect("listening")));
+        let token = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap();
+        let client = ControlClient::connect(addr, token.trim()).expect("signed in");
+        assert!(disconnected.try_recv().is_err(), "the connection is open");
+        drop(client);
+        // Only stops a hung test.
+        ended.push(disconnected.recv_timeout(Duration::from_secs(60)).expect("the end is reported"));
+    }
+    assert_ne!(ended[0], ended[1]);
 }
 
 /// A new port restarts the server with the same token; a taken port is named, publishes nothing, and is tried again
