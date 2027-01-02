@@ -1294,8 +1294,9 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         });
         (hovered, under.is_some_and(|under| under.contains(arena.0)), captured)
     });
-    let (mut cancelled, mut release_held) = (false, false);
+    let (mut cancelled, mut release_held, mut secondary_ends) = (false, false, false);
     let outcome = with_arena(ctx, arena, pass_nr, |state| {
+        secondary_ends = cancel.is_some() && state.machine.holds_secondary();
         // A press open when the pass began, on another arena, takes the hover from this one.
         let others_press = captured && state.machine.target().is_none();
         let pos = pos.unwrap_or(Pos2::ZERO);
@@ -1401,6 +1402,9 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
     if cancelled {
         crate::runtime::frame::note_cancelled_press(ctx);
     }
+    if secondary_ends {
+        pointer::end_secondary_press(ctx);
+    }
     if release_held {
         crate::runtime::egui::repaint::request(ctx);
     }
@@ -1421,8 +1425,8 @@ fn sweep_undrawn(ctx: &Context) {
                 .as_ref()
                 .is_some_and(|frame| frame.buttons.intersects(craft_behavior::Buttons::MIDDLE | craft_behavior::Buttons::SECONDARY))
     });
-    let gone = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
-        let mut gone = false;
+    let (gone, secondary_ends) = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        let (mut gone, mut secondary_ends) = (false, false);
         for state in arenas.by_root.values_mut() {
             let orphaned = |state: &ArenaState| {
                 state.machine.target().is_some_and(|target| {
@@ -1431,6 +1435,7 @@ fn sweep_undrawn(ctx: &Context) {
                 })
             };
             if orphaned(state) {
+                secondary_ends |= state.machine.holds_secondary();
                 state.machine.remove();
                 state.host_cancel = None;
                 gone = true;
@@ -1439,10 +1444,13 @@ fn sweep_undrawn(ctx: &Context) {
                 state.machine = PressMachine::default();
             }
         }
-        gone
+        (gone, secondary_ends)
     });
     if gone {
         crate::runtime::frame::note_cancelled_press(ctx);
+    }
+    if secondary_ends {
+        pointer::end_secondary_press(ctx);
     }
 }
 

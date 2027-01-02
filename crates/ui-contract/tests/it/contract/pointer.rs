@@ -462,15 +462,19 @@ fn a_dragged_part_no_longer_declared_still_reads_its_release() {
     assert!(!matches!(seen.last(), Some(PressPhase::Drag { .. })), "the press ended: {seen:?}");
 }
 
-/// What a click did to a part: where the part's activation came from, and whether the part was asked for its menu.
-type ClickResult = (Option<FireSource>, bool);
+/// What a click did to a part: where the part's activation came from, and where the part was asked for its menu and
+/// whether by the pointer.
+type ClickResult = (Option<FireSource>, Option<(Pos2, bool)>);
 
 /// A leaf whose one part takes the clicks of every button, and which records what each click did to the part.
 #[derive(craft_ui::contract::Component)]
 struct ClickedPart<'a> {
     #[common]
     common: craft_ui::contract::Common,
+    part_rect: Option<Rect>,
     seen: &'a RefCell<Vec<ClickResult>>,
+    /// For each pass that recorded a context request of the component: whether it was made at the part.
+    requests: &'a RefCell<Vec<bool>>,
 }
 
 const CLICKED_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("clicked");
@@ -489,17 +493,22 @@ impl craft_ui::contract::Component for ClickedPart<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
-        cx.part(CLICKED_PART, rect).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::MIDDLE_CLICK).pointer_only("a test button");
+        cx.part(CLICKED_PART, self.part_rect.unwrap_or(rect))
+            .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::MIDDLE_CLICK)
+            .pointer_only("a test button");
     }
 
     fn update(&mut self, cx: &mut craft_ui::contract::Cx<'_, Self>) {
-        let did = (cx.part_activated(CLICKED_PART), cx.part_context_menu(CLICKED_PART).is_some());
-        if did != (None, false) {
+        let did = (cx.part_activated(CLICKED_PART), cx.part_context_menu(CLICKED_PART));
+        if did != (None, None) {
             self.seen.borrow_mut().push(did);
         }
     }
 
     fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        if cx.context_requested() {
+            self.requests.borrow_mut().push(cx.context_part() == Some(CLICKED_PART.into()));
+        }
         cx.response.clone()
     }
 }
@@ -510,15 +519,17 @@ impl craft_ui::contract::Component for ClickedPart<'_> {
 fn a_secondary_click_on_a_part_asks_for_its_menu_and_activates_nothing() {
     type Button = fn(Pos2, bool) -> egui::Event;
     let mut frames = Frames::new();
-    let seen = RefCell::new(Vec::new());
+    let (seen, requests) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let mut show = |ui: &mut Ui| {
-        ClickedPart { common: craft_ui::contract::Common::new(), seen: &seen }.id_salt("clicked").show_at(ui, rect(10.0, 10.0, 40.0, 20.0));
+        ClickedPart { common: craft_ui::contract::Common::new(), part_rect: None, seen: &seen, requests: &requests }
+            .id_salt("clicked")
+            .show_at(ui, rect(10.0, 10.0, 40.0, 20.0));
     };
     let at = Pos2::new(20.0, 20.0);
     let buttons: [(&str, Button, ClickResult); 3] = [
-        ("primary", |at, down| if down { press(at) } else { release(at) }, (Some(FireSource::Pointer), false)),
-        ("secondary", secondary, (None, true)),
-        ("middle", middle, (Some(FireSource::Pointer), false)),
+        ("primary", |at, down| if down { press(at) } else { release(at) }, (Some(FireSource::Pointer), None)),
+        ("secondary", secondary, (None, Some((at, true)))),
+        ("middle", middle, (Some(FireSource::Pointer), None)),
     ];
     frames.frame(vec![], &mut show);
     for (name, button, expected) in buttons {
@@ -527,5 +538,67 @@ fn a_secondary_click_on_a_part_asks_for_its_menu_and_activates_nothing() {
         frames.frame(vec![button(at, false)], &mut show);
         frames.frame(vec![], &mut show);
         assert_eq!(seen.take(), [expected], "what a click of the {name} button did");
+        assert_eq!(requests.take(), if name == "secondary" { vec![true] } else { vec![] }, "the context requests of a click of the {name} button");
+    }
+}
+
+/// A secondary click on a part while the primary button is down, on another part of the same body or on the part itself,
+/// asks once for the menu of the part under the click, at the pointer, and for no other part's. A component that is
+/// disabled by the release is not asked.
+#[trial]
+fn a_secondary_click_during_a_primary_press_asks_for_the_menu_of_the_part_under_it() {
+    let (other, clicked) = (rect(10.0, 10.0, 40.0, 20.0), rect(60.0, 10.0, 40.0, 20.0));
+    let at = clicked.center();
+    let beside = Pos2::new(150.0, 40.0);
+    // Where the primary press goes down, the events of the frame in which the secondary button comes up, the clicked
+    // component's rect and whether it is enabled then, and where it is asked for its menu. It has a context request
+    // only for one on the part.
+    let cases = [
+        ("on another part", other.center(), vec![secondary(at, false)], clicked, true, Some(at)),
+        ("on the same part", at, vec![secondary(at, false)], clicked, true, Some(at)),
+        ("on a part beyond its component", other.center(), vec![secondary(at, false)], rect(60.0, 10.0, 10.0, 20.0), true, Some(at)),
+        ("and the primary button comes up in the same frame", other.center(), vec![secondary(at, false), release(at)], clicked, true, Some(at)),
+        (
+            "and the secondary button comes up beside the part",
+            other.center(),
+            vec![moved(beside), secondary(beside, false)],
+            clicked,
+            true,
+            Some(beside),
+        ),
+        ("and the component is disabled by the release", other.center(), vec![secondary(at, false)], clicked, false, None),
+    ];
+    for (name, held, up, component_rect, enabled_at_release, asked_at) in cases {
+        let mut frames = Frames::new();
+        let enabled = Cell::new(true);
+        let (on_other, on_clicked) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let (of_other, of_clicked) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let mut show = |ui: &mut Ui| {
+            Panel::new().arena(true).id_salt("body").show_at(ui, rect(0.0, 0.0, 200.0, 60.0), |ui, _| {
+                ClickedPart { common: craft_ui::contract::Common::new(), part_rect: None, seen: &on_other, requests: &of_other }
+                    .id_salt("other")
+                    .show_at(ui, other);
+                ClickedPart { common: craft_ui::contract::Common::new(), part_rect: Some(clicked), seen: &on_clicked, requests: &of_clicked }
+                    .id_salt("clicked")
+                    .enabled(enabled.get())
+                    .show_at(ui, component_rect);
+            });
+        };
+        frames.idle(2, &mut show);
+        frames.frame(vec![moved(held)], &mut show);
+        frames.frame(vec![press(held)], &mut show);
+        frames.frame(vec![moved(at)], &mut show);
+        frames.frame(vec![secondary(at, true)], &mut show);
+        assert!(on_clicked.borrow().is_empty(), "{name}: the press alone asks for no menu");
+        enabled.set(enabled_at_release);
+        frames.frame(up, &mut show);
+        frames.frame(vec![release(at)], &mut show);
+        frames.idle(1, &mut show);
+        let menus = |seen: &RefCell<Vec<ClickResult>>| seen.borrow().iter().filter_map(|(_, menu)| *menu).collect::<Vec<_>>();
+        assert_eq!(menus(&on_clicked), asked_at.map(|at| (at, true)).into_iter().collect::<Vec<_>>(), "{name}: the part under the click");
+        assert_eq!(menus(&on_other), [], "{name}: the other part");
+        let requested = if asked_at == Some(at) { vec![true] } else { vec![] };
+        assert_eq!(of_clicked.take(), requested, "{name}: the component's request, made at the part");
+        assert!(of_other.borrow().is_empty(), "{name}: the other component has no request");
     }
 }

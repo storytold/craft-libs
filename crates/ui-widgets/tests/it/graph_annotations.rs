@@ -230,6 +230,32 @@ fn a_backdrop_drag_and_grip_drag_report_one_gesture_each() {
     assert!(menus[0].distance(from) < 0.5, "the menu opens at the click in the parent's layer space, not through the zoom");
 }
 
+/// A secondary click on the backdrop while the primary button is down, on a note or on the backdrop itself, asks once for
+/// the backdrop's menu at the click.
+#[trial]
+fn a_secondary_click_during_a_primary_press_asks_for_the_annotations_menu() {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut fixture = graph(&seen, 2.0);
+    let at = backdrop_only(&fixture);
+    for (name, held) in [("a note", rect_of(&fixture, "Check the blend").center()), ("the backdrop", at)] {
+        fixture.advance(1.0).frame(vec![pointer::moved(held)]).frame(vec![pointer::press(held)]);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]).frame(vec![pointer::release(at)]).settle();
+        let events = std::mem::take(&mut seen.borrow_mut().events);
+        let menus: Vec<(AnnotationKey, Pos2)> = events
+            .iter()
+            .filter_map(|event| match event {
+                AnnotationEvent::ContextMenu { key, at, .. } => Some((*key, *at)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(menus.as_slice(), [(AnnotationKey::Backdrop(0), menu)] if menu.distance(at) < 0.5),
+            "the primary button is down on {name}: {menus:?}, the click was at {at:?}"
+        );
+    }
+}
+
 #[trial]
 fn the_response_reports_where_each_annotation_part_shows_at_a_zoom() {
     let seen = Rc::new(RefCell::new(Seen::default()));

@@ -807,6 +807,12 @@ impl<T: Copy> PressMachine<T> {
         self.open.map(|open| open.target)
     }
 
+    /// Whether a secondary press is down in this machine: the open press, or the one beside an open primary press. One
+    /// whose button went up and whose release waits for a later pass is not.
+    pub fn holds_secondary(&self) -> bool {
+        self.aside.is_some() || self.open.is_some_and(|open| open.start.button == PointerButton::Secondary && open.released_at.is_none())
+    }
+
     /// The button of the open press.
     pub fn button(&self) -> Option<PointerButton> {
         self.open.map(|open| open.start.button)
@@ -889,6 +895,8 @@ impl<T: Copy> PressMachine<T> {
         } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
             cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
             self.open = None;
+            // The secondary press beside it ends too, also where its release comes in this pass.
+            self.aside = None;
         }
         // The press was held through to this pass: judged before its events, so a release in this pass after the hold
         // ends a drag, not a click. `follow` judges it again where the events take the pointer.
@@ -1172,6 +1180,24 @@ mod tests {
         pass(&[PointerEvent::pressed(from, 1.0, 1)]);
         pass(&[PointerEvent::pressed_by(PointerButton::Secondary, menu, 1.2, 1)]);
         assert!(pass(&[PointerEvent::released_by(PointerButton::Secondary, menu)]).aside.is_none(), "a drag-only target takes no aside");
+    }
+
+    /// What ends the primary press ends the secondary press beside it: a secondary release in the same pass asks for no
+    /// menu.
+    #[test]
+    fn a_cancel_in_the_pass_of_a_secondary_release_leaves_no_aside() {
+        let at = pos2(0.0, 0.0);
+        for (cancel, asks) in [(None, true), (Some(PressCancel::Escape), false), (Some(PressCancel::Disabled), false)] {
+            let mut machine = PressMachine::new();
+            let mut pass = |events: &[PointerEvent], cancel| {
+                machine
+                    .step(PassInput::new(events, SLOP, at, true).cancel(cancel), |_, _| Some(PressPick::new(1, Sense::CLICK | Sense::CONTEXT_CLICK)))
+            };
+            pass(&[PointerEvent::pressed(at, 1.0, 1)], None);
+            pass(&[PointerEvent::pressed_by(PointerButton::Secondary, at, 1.2, 1)], None);
+            let up = pass(&[PointerEvent::released_by(PointerButton::Secondary, at)], cancel);
+            assert_eq!(up.aside.is_some(), asks, "a release in a pass with the cancel {cancel:?}");
+        }
     }
 
     /// The phases a sequence of passes reports, as `D`own, `H`eld, `S` (drag start), `G` (drag), `R`elease with `!` for an
