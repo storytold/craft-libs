@@ -172,7 +172,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                             };
                             moved.notify_all();
                             // Hold the junction until the reader has started an attempt on it, or the reader has ended.
-                            wait_until(&race, &moved, |r| r.started_on_junction > seen || r.reader_done);
+                            drop(wait_until(&race, &moved, |r| r.started_on_junction > seen || r.reader_done));
                         } else {
                             make_real_folder(&sub);
                         }
