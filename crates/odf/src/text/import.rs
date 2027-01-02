@@ -299,6 +299,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
                 tabs
             }),
             contextual_spacing: look.contextual,
+            suppress_line_numbers: look.number_lines.map(|n| !n),
             bidi: look.rtl.filter(|r| *r),
             // The document's nine levels; ODF's tenth is the last of them.
             outline_level: def.outline.map(|o| o.clamp(1, 9) - 1),
@@ -361,6 +362,9 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     p.shading_auto = look.shading_auto;
     if look.contextual.is_some() {
         p.contextual_spacing = look.contextual;
+    }
+    if look.number_lines.is_some() {
+        p.suppress_line_numbers = look.number_lines.map(|n| !n);
     }
 }
 
@@ -807,6 +811,8 @@ struct Parsed {
     kern: bool,
     /// Widow and orphan control the document states for every paragraph, if it does.
     widows: Option<bool>,
+    /// Whether the document numbers every paragraph's lines, if it says.
+    number_lines: Option<bool>,
     /// The document's default Asian and complex-script fonts and languages.
     scripts: craft_wordmodel::props::CharProps,
     /// The document's default language, if it states one.
@@ -1030,6 +1036,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         outline: styles.outline.clone(),
         kern: styles.default_kern,
         widows: styles.stated_widows(),
+        number_lines: styles.stated_number_lines(),
         scripts: styles.document_scripts(),
         default_lang: styles.document_lang(),
         default_tab: styles.default_tab,
@@ -1077,6 +1084,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         outline,
         kern,
         widows,
+        number_lines,
         scripts,
         default_lang,
         default_tab,
@@ -1148,6 +1156,9 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     (d.indent_left, d.indent_right, d.indent_first) = (spacing.left, spacing.right, spacing.first);
     // Unstated: on, XSL's initial value of 2 lines (§20.312 and §20.244 refer to it), and Word's.
     d.widow_control = Some(widows.unwrap_or(true));
+    if number_lines.is_some() {
+        d.suppress_line_numbers = number_lines.map(|n| !n);
+    }
     if let Some(bg) = shading {
         d.shading = bg;
         d.shading_auto = bg.is_none();

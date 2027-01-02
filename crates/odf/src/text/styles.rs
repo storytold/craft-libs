@@ -318,6 +318,9 @@ struct StyleInfo {
     declared_auto: bool,
     /// `style:contextual-spacing` of a paragraph style.
     contextual: Option<bool>,
+    /// `text:number-lines` of a paragraph style: `Some(false)` leaves its lines out of line
+    /// numbering.
+    number_lines: Option<bool>,
     /// `style:writing-mode` of a paragraph style: right to left or not.
     rtl: Option<bool>,
     /// A drop cap (§17.9 `style:drop-cap`): lines it spans and its distance from the text.
@@ -458,6 +461,8 @@ pub(super) struct ParaLook {
     pub(super) tabs: Option<Vec<TabStop>>,
     /// No spacing between paragraphs of one style (`style:contextual-spacing`).
     pub(super) contextual: Option<bool>,
+    /// Whether its lines are numbered when the document numbers lines (`text:number-lines`).
+    pub(super) number_lines: Option<bool>,
     /// Right to left (`style:writing-mode`).
     pub(super) rtl: Option<bool>,
     /// A drop cap: lines it spans (2–10) and its distance from the text, points.
@@ -1003,6 +1008,9 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     if let Some(c) = get(a, "style:contextual-spacing") {
         s.contextual = Some(c.trim() == "true");
     }
+    if let Some(n) = number_lines(a) {
+        s.number_lines = Some(n);
+    }
     // `page` (the page's direction) is left to the section.
     match get(a, "style:writing-mode").map(str::trim) {
         Some("rl-tb" | "rl" | "tb-rl") => s.rtl = Some(true),
@@ -1114,6 +1122,16 @@ fn list_level(local: &str, a: &Attrs) -> ListLevel {
     }
 }
 
+/// `text:number-lines` (ODF 1.3 §20.316): the paragraph's lines count in line numbering unless
+/// this is false.
+fn number_lines(a: &Attrs) -> Option<bool> {
+    match get(a, "text:number-lines").map(str::trim) {
+        Some("false") => Some(false),
+        Some("true") => Some(true),
+        _ => None,
+    }
+}
+
 /// Widow and orphan control as `fo:widows`/`fo:orphans` state it (on with either above 0, off
 /// with both 0); `None` when neither is stated.
 fn widows(a: &Attrs) -> Option<bool> {
@@ -1155,6 +1173,10 @@ pub(super) struct Styles {
     pub(super) default_kern: bool,
     /// Widow and orphan control `style:default-style` for paragraphs states, if it does.
     default_widows: Option<bool>,
+    /// `text:number-lines` of `style:default-style` for paragraphs, if it states it.
+    default_number_lines: Option<bool>,
+    /// The style each paragraph kind takes its look from ([`Self::kind_looks`]), found once.
+    kind_choice: std::sync::OnceLock<Vec<(Kind, String)>>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
@@ -1239,6 +1261,7 @@ impl Styles {
                     // A later one without a usable background keeps the earlier one.
                     self.default_shading = table_background_of(&a).or(self.default_shading);
                     self.default_widows = widows(&a);
+                    self.default_number_lines = number_lines(&a);
                     if let Some(d) = get(&a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));
                     }
@@ -1671,21 +1694,10 @@ impl Styles {
     /// next, over the whole chain but Standard (the document defaults). A style named for the
     /// kind wins over one only displayed so.
     pub(super) fn kind_looks(&self) -> Vec<(Kind, ParaLook)> {
-        let mut found: Vec<(Kind, bool, &str)> = Vec::new();
-        for (n, s) in self.map.iter().filter(|(_, s)| !s.auto) {
-            let own = kind_named(&n.to_ascii_lowercase().replace("_20_", " "));
-            let shown = s.display.as_deref().and_then(|d| kind_named(&d.to_ascii_lowercase()));
-            let Some((kind, canonical)) = own.map(|k| (k, true)).or(shown.map(|k| (k, false))) else { continue };
-            match found.iter_mut().find(|(k, ..)| *k == kind) {
-                Some(slot) if !slot.1 && canonical => *slot = (kind, canonical, n),
-                Some(slot) if slot.1 == canonical && n.as_str() < slot.2 => *slot = (kind, canonical, n),
-                Some(_) => {}
-                None => found.push((kind, canonical, n)),
-            }
-        }
-        found
-            .into_iter()
-            .map(|(kind, _, name)| {
+        self.kind_choices()
+            .iter()
+            .map(|(kind, name)| {
+                let kind = *kind;
                 let chain: Vec<_> = self.chain(name).into_iter().filter(|(n, _)| *n != "Standard").collect();
                 let mut fmt = Fmt::default();
                 let mut spacing = Spacing::default();
@@ -1696,6 +1708,7 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
+                let number_lines = self.chain_number_lines(name).or_else(|| self.against(name, self.document_number_lines()));
                 let shading = chain.iter().find_map(|(_, s)| s.para_shading).or_else(|| {
                     // A parentless kind inherits the default style rather than Standard.
                     chain
@@ -1712,6 +1725,7 @@ impl Styles {
                         fmt,
                         spacing,
                         contextual,
+                        number_lines,
                         shading: shading.flatten(),
                         shading_auto: shading == Some(None),
                         ..Default::default()
@@ -1719,6 +1733,71 @@ impl Styles {
                 )
             })
             .collect()
+    }
+
+    /// The style each paragraph kind takes its look from: the one named for the kind, else one
+    /// displayed so; of several alike, the first by name.
+    fn kind_choices(&self) -> &[(Kind, String)] {
+        self.kind_choice.get_or_init(|| {
+            let mut found: Vec<(Kind, bool, &str)> = Vec::new();
+            for (n, s) in self.map.iter().filter(|(_, s)| !s.auto) {
+                let own = kind_named(&n.to_ascii_lowercase().replace("_20_", " "));
+                let shown = s.display.as_deref().and_then(|d| kind_named(&d.to_ascii_lowercase()));
+                let Some((kind, canonical)) = own.map(|k| (k, true)).or(shown.map(|k| (k, false))) else { continue };
+                match found.iter_mut().find(|(k, ..)| *k == kind) {
+                    Some(slot) if !slot.1 && canonical => *slot = (kind, canonical, n),
+                    Some(slot) if slot.1 == canonical && n.as_str() < slot.2 => *slot = (kind, canonical, n),
+                    Some(_) => {}
+                    None => found.push((kind, canonical, n)),
+                }
+            }
+            found.into_iter().map(|(kind, _, n)| (kind, n.to_string())).collect()
+        })
+    }
+
+    /// `text:number-lines` over style `name`'s chain up to Standard (the document's).
+    fn chain_number_lines(&self, name: &str) -> Option<bool> {
+        self.chain(name).into_iter().take_while(|(n, _)| *n != "Standard").find_map(|(_, s)| s.number_lines)
+    }
+
+    /// Whether style `name`'s chain ends in a style with no parent other than Standard: it then
+    /// inherits the default style, not Standard.
+    fn ends_parentless(&self, name: &str) -> bool {
+        self.chain(name).last().is_some_and(|(n, s)| *n != "Standard" && s.parent.is_none())
+    }
+
+    /// `text:number-lines` that style `name`'s chain takes where none of it says: Standard's
+    /// (the document's), or the default style's for a chain with no parent.
+    fn inherited_number_lines(&self, name: &str) -> Option<bool> {
+        if self.ends_parentless(name) { self.default_number_lines } else { self.stated_number_lines() }
+    }
+
+    /// Whether style `name`'s lines are numbered in the file: the first `text:number-lines` over
+    /// its whole chain (Standard and Standard's parents included), else what the chain inherits.
+    fn effective_number_lines(&self, name: &str) -> bool {
+        self.chain(name).iter().find_map(|(_, s)| s.number_lines).or_else(|| self.inherited_number_lines(name)).unwrap_or(true)
+    }
+
+    /// Whether the document numbers a paragraph whose styles say nothing (Standard's, else the
+    /// default style's): what the model's paragraph default holds.
+    fn document_number_lines(&self) -> bool {
+        self.stated_number_lines().unwrap_or(true)
+    }
+
+    /// Whether the model numbers a paragraph of kind `kind` that states nothing itself: as the
+    /// style the kind's look comes from, else as the document.
+    fn kind_number_lines(&self, kind: Kind) -> bool {
+        match self.kind_choices().iter().find(|(k, _)| *k == kind) {
+            Some((_, chosen)) if kind != Kind::Normal => self.effective_number_lines(chosen),
+            _ => self.document_number_lines(),
+        }
+    }
+
+    /// `text:number-lines` style `name` must state so the model, which would otherwise give it
+    /// `model`, numbers it as the file does; `None` where the two agree.
+    fn against(&self, name: &str, model: bool) -> Option<bool> {
+        let file = self.effective_number_lines(name);
+        (file != model).then_some(file)
     }
 
     /// The custom style `odt` names (a common paragraph style other than Standard and the
@@ -1737,6 +1816,19 @@ impl Styles {
     /// else in Standard; `None` when neither says.
     pub(super) fn stated_widows(&self) -> Option<bool> {
         self.default_widows.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.widow_control))
+    }
+
+    /// Whether the document numbers every paragraph's lines, as Standard, else its default
+    /// style, says (`text:number-lines`); `None` when neither says. Standard is left out of each
+    /// paragraph's own look, so its value is the document's, and the styles under it keep it;
+    /// a style with no parent takes the default style's instead ([`Self::named_style`]).
+    pub(super) fn stated_number_lines(&self) -> Option<bool> {
+        // Standard's own, else that of a parent it names.
+        self.map
+            .get("Standard")
+            .filter(|s| !s.auto)
+            .and_then(|_| self.chain("Standard").iter().find_map(|(_, s)| s.number_lines))
+            .or(self.default_number_lines)
     }
 
     pub(super) fn named_style(&self, odt: &str) -> Option<NamedStyle> {
@@ -1796,6 +1888,18 @@ impl Styles {
                 fmt.extra.get_or_insert_with(Default::default).lang_bidi = Some(l);
             }
         }
+        // And whether its lines are numbered: its own value, else the file's where the parent
+        // it has in the model (the document's defaults, a kind's style or a custom style, each
+        // numbered as in the file) would say otherwise: a style with no parent inherits the
+        // default style, not Standard; one under a second Heading 1 that heading's.
+        let number_lines = s.number_lines.or_else(|| {
+            let model = match &parent {
+                Parent::Normal => self.document_number_lines(),
+                Parent::Kind(k) => self.kind_number_lines(*k),
+                Parent::Named(p) => self.effective_number_lines(p),
+            };
+            self.against(odt, model)
+        });
         let look = ParaLook {
             align: s.align,
             keep_next: s.keep_next == Some(true),
@@ -1806,6 +1910,7 @@ impl Styles {
             shading: shading.flatten(),
             shading_auto: shading == Some(None),
             contextual: s.contextual,
+            number_lines,
             rtl: s.rtl,
             ..Default::default()
         };
@@ -1881,6 +1986,21 @@ impl Styles {
                 .map(|_| self.default_shading.flatten())
         });
         let contextual = own().find_map(|(_, s)| s.contextual);
+        // Whether its lines are numbered: as the file numbers them over the whole chain, stated
+        // on the paragraph where the style it has in the model (its custom style, its kind's,
+        // or the document's defaults) would say otherwise. A chain with no parent inherits the
+        // default style, not Standard; a second Heading 1 or an outline level keeps its own
+        // numbering against the kind's; Standard's own value holds over its parent's.
+        let model = match named.as_deref() {
+            Some(n) if self.is_named(n) => self.effective_number_lines(n),
+            Some(_) => self.document_number_lines(),
+            None => self.kind_number_lines(kind),
+        };
+        let file = self.effective_number_lines(name);
+        let number_lines = match own().find_map(|(_, s)| s.number_lines) {
+            Some(stated) if stated == file => Some(stated),
+            _ => (file != model).then_some(file),
+        };
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);
@@ -1906,6 +2026,7 @@ impl Styles {
             shading_auto: shading == Some(None),
             named,
             contextual,
+            number_lines,
             rtl,
             tab_origin,
             drop_cap,
