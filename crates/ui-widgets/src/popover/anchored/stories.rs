@@ -107,6 +107,24 @@ fn popover_titled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     popover_with(ui, data, |popover| popover.header(title_row), body)
 }
 
+/// What the strip story's popover holds: one row of controls; whether one was clicked.
+fn strip(ui: &mut Ui) -> bool {
+    Row::new()
+        .show(ui, |ui, _| {
+            let snap = Button::new("Snap to grid").show(ui);
+            let rulers = Button::new("Show rulers").show(ui);
+            crate::contract::clicked(&snap) || crate::contract::clicked(&rulers)
+        })
+        .inner
+        .unwrap_or(false)
+}
+
+/// A one-row popover with a move grip at the start of its line in place of a header; dragging the grip moves it.
+#[story(Popover<'static>, covers = [], drive = Drive::Never)]
+fn popover_with_a_move_grip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    popover_with(ui, data, |popover| popover.move_grip("Move"), strip)
+}
+
 #[story(Popover<'static>, covers = [], drive = Drive::Never)]
 fn popover_bar_on_the_canvas(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     popover_with(ui, data, |popover| popover.content_surface(), floating_bar)

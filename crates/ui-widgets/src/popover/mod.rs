@@ -5,6 +5,6 @@ pub(crate) mod drop_veil;
 pub(crate) mod popup_list;
 mod words;
 
-pub use anchored::{Popover, PopoverOutput, PopoverStyle};
+pub use anchored::{MoveGripStyle, Popover, PopoverOutput, PopoverStyle};
 pub use drop_veil::{DropVeil, DropVeilOutput, DropVeilStyle, WholeWindow};
 pub use popup_list::{PopupList, PopupListKind, PopupListStyle};
