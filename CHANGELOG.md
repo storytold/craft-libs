@@ -5232,6 +5232,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `dtd::parse` reads a `<!--` in a quoted string as text. It took it for the start of a comment.
 - `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
   entity is referenced. A referenced value that held the string's quote ended the string early.
+- `dtd::parse` leaves out the declarations in an ignored conditional section (`<![IGNORE[…]]>`), and reads all
+  declarations in an included one. It lost the first one. The keyword may be given by parameter entities that are
+  declared before the section. A section that does not end, or whose keyword is neither `INCLUDE` nor `IGNORE`, is an
+  error.
+- `dtd::parse` reads a parameter entity whose name is given by a reference to another one (`<!ENTITY % %name; "…">`).
+- `dtd::parse` returns an error for a parameter entity whose value follows its name without white space. It left the
+  entity out.
 
 ### craft-xml: a limit on the problems that validation lists
 
