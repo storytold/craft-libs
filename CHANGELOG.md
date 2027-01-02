@@ -1878,6 +1878,13 @@ Each is off, or as before, unless the app sets it.
 - New `is_source_address` tells whether an address can be added, and `same_source_address` whether two are one source.
   `craft-font-manager`'s `FakeStore` uses both, so it refuses a bad port or percent escape too.
 
+### craft-captions: automatic captions from YouTube keep their text
+
+- A line that holds only spaces no longer ends a WebVTT or SubRip cue. YouTube's automatic captions have such a line
+  before the words of the first caption and of each caption after a pause, and those captions came in empty. The line
+  itself is left out of the text. Between two cues it still separates them.
+- An empty line before the text of a SubRip cue, as ffmpeg writes it for such captions, no longer hides the text.
+
 ### craft-menu: the shortcut summary names a command's submenus
 
 - `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the

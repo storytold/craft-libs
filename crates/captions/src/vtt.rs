@@ -117,12 +117,26 @@ pub fn parse(text: &str) -> Result<Document> {
     // blocks
     let mut block: Vec<&str> = Vec::new();
     let mut blocks: Vec<Vec<&str>> = Vec::new();
-    for l in lines {
-        if l.trim().is_empty() {
-            if !block.is_empty() {
-                blocks.push(std::mem::take(&mut block));
-            }
-        } else {
+    // `in_cue`: the block has its timing line. `spaces`: the line before held only spaces.
+    let (mut in_cue, mut spaces) = (false, false);
+    while let Some(l) = lines.next() {
+        let blank = l.trim().is_empty();
+        // Only an empty line ends a cue. YouTube's automatic captions write a line without words as one space, often
+        // before the line that has the words. Such a line is dropped from the text, as `write` does.
+        if in_cue && blank && !l.is_empty() {
+            spaces = true;
+            continue;
+        }
+        let timing = parse_timing_line(l).is_some();
+        // Before the next cue, with or without an identifier, a line of spaces still separates.
+        let next_cue = spaces && (timing || lines.peek().is_some_and(|next| parse_timing_line(next).is_some()));
+        spaces = false;
+        if (blank || next_cue) && !block.is_empty() {
+            blocks.push(std::mem::take(&mut block));
+            in_cue = false;
+        }
+        if !blank {
+            in_cue |= timing;
             block.push(l);
         }
     }
@@ -217,6 +231,35 @@ mod tests {
         let d = parse("\u{feff}00:00:01.000 --> 00:00:02.000\nHi\n\n00:00:03.000 --> 00:00:04.000\nYo\n").unwrap();
         assert_eq!(d.cues.len(), 2);
         assert_eq!(d.cues[0].text, "Hi");
+    }
+
+    /// The layout of YouTube's automatic captions: a line that is still empty holds one space.
+    #[test]
+    fn a_line_of_spaces_does_not_end_a_cue() {
+        let src = "WEBVTT\nKind: captions\nLanguage: en\n\n\
+            00:00:00.320 --> 00:00:03.790 align:start position:0%\n \n[Music]\n\n\
+            00:00:03.790 --> 00:00:03.800 align:start position:0%\n \n \n\n\
+            00:00:03.800 --> 00:00:06.790 align:start position:0%\n \nso<00:00:04.039><c> this</c><00:00:04.359><c> is</c>\n\n\
+            00:00:06.790 --> 00:00:06.800 align:start position:0%\nso this is\n \n\n\
+            00:00:06.800 --> 00:00:09.000 align:start position:0%\nso this is\nthe<00:00:07.000><c> end</c>\n";
+        for src in [src.to_string(), src.replace('\n', "\r\n")] {
+            let d = parse(&src).unwrap();
+            let texts: Vec<&str> = d.cues.iter().map(|c| c.text.as_str()).collect();
+            let expected =
+                ["[Music]", "", "so<00:00:04.039><c> this</c><00:00:04.359><c> is</c>", "so this is", "so this is\nthe<00:00:07.000><c> end</c>"];
+            assert_eq!(texts, expected);
+            assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+            assert_eq!(parse(&write(&d)).unwrap().cues, d.cues);
+        }
+    }
+
+    /// Files edited by hand can have spaces in the line between two cues.
+    #[test]
+    fn a_line_of_spaces_before_a_timing_line_still_separates_cues() {
+        let d =
+            parse("WEBVTT\n\n00:01.000 --> 00:02.000\none\n \n00:02.000 --> 00:03.000\ntwo\n \n\t\nlast\n00:03.000 --> 00:04.000\nthree\n").unwrap();
+        let cues: Vec<_> = d.cues.iter().map(|c| (c.id.as_deref(), c.text.as_str())).collect();
+        assert_eq!(cues, [(None, "one"), (None, "two"), (Some("last"), "three")]);
     }
 
     #[test]
