@@ -1,5 +1,9 @@
 //! [`HostedLayerStyle`]: the Layer Style dialog on the dialog host, framed with its buttons and Preview box.
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "new_style_tooltip_tests.rs"]
+pub(crate) mod new_style_tooltip_tests;
+
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -500,7 +504,8 @@ impl StackDialog for HostedLayerStyle {
             facts,
             ..
         } = self;
-        let new_style = Env::of(ui).words::<LayerStyleWords>().new_style.clone();
+        let words = Env::of(ui).words::<LayerStyleWords>();
+        let new_style = FooterButton::new(words.new_style.clone(), DialogRole::Other).tooltip(words.new_style_tip.clone()).stays_open(true);
         // The footer paints beside the form's `&mut` draft, so it reads a copy taken at the start of the pass.
         let snapshot = preview_thumb.as_ref().map(|_| draft.clone());
         let swatch_label = label.clone();
@@ -512,7 +517,7 @@ impl StackDialog for HostedLayerStyle {
             .opened(Bind::bound(open))
             .preview(Some(Bind::bound(&mut preview)))
             .button_place(ButtonPlace::Side)
-            .extra_buttons([FooterButton::new(new_style, DialogRole::Other).stays_open(true)])
+            .extra_buttons([new_style])
             .footer_extra(|ui| {
                 if let (Some(paint), Some(draft)) = (preview_thumb.as_deref(), snapshot.as_ref()) {
                     PreviewSwatch::new(swatch_label.clone(), paint, draft).show(ui);
