@@ -479,8 +479,9 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                     out.range_alert = Some(alert);
                 }
                 let dial = if wide { dial } else { dial_from_stored(ui, dial, dial_binding, value) };
-                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
+                // The dial's edit follows the field's, so an angle from the dial stays when the typing ends in the same pass.
                 push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
+                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
                 // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
                 // writes nothing, not even the default into a sparse instance.

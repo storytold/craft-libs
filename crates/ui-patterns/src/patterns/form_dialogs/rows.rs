@@ -515,7 +515,8 @@ impl<'a> ParamRows<'a> {
 }
 
 /// What the rows keep between passes in the group's session slot: the armed eyedropper row, the last number of each
-/// optional row while it is switched off, and the Random sequence when the caller gives no seed.
+/// optional row while it is switched off, the values that a canceled edit puts back, and the Random sequence when the
+/// caller gives no seed.
 #[derive(Clone, Default)]
 struct Memo {
     /// The one armed eyedropper row: turning a toggle on replaces it, as Photoshop's droppers exclude each other.
@@ -524,6 +525,10 @@ struct Memo {
     /// disarm a row.
     declared: BTreeMap<String, bool>,
     last: BTreeMap<String, f64>,
+    /// The value of each row with a number field from before the field's running edit.
+    edited: BTreeMap<String, EditedPart<FieldValue>>,
+    /// The integer that each range row held when its latest gesture began, or `None` when it held no integer.
+    range_starts: BTreeMap<String, Option<i64>>,
     sequence: Option<u64>,
     /// The selected file of each files row: the selection belongs to the list's view, not to the row's values.
     selected: BTreeMap<String, PathBuf>,
@@ -1511,40 +1516,54 @@ impl<'p> Pass<'p> {
         }
     }
 
-    /// Notes the events of a control that edits one value, as edits of the whole values once the row has written it, and
-    /// returns them. The edit of a number field that is left empty is noted as canceled.
-    fn note<T: Clone>(&mut self, events: &EditEvents<T>, to: impl Fn(T) -> Option<FieldValue>) -> EditEvents<FieldValue> {
-        let noted = events.clone().filter_map_or_cancel(to);
-        self.pending.extend(noted.clone());
-        noted
+    /// Notes the events of a control that edits one value, as edits of the whole values once the row has written it.
+    fn note<T: Clone>(&mut self, events: &EditEvents<T>, to: impl Fn(T) -> Option<FieldValue>) {
+        self.pending.extend(events.clone().filter_map_or_cancel(to));
     }
 
     /// Notes the events of a range row's control and returns them. `stored` gives the value that the row stores for a new
-    /// number. The number from before an edit keeps every digit, including when an empty field (`empty`) restores it.
+    /// number. The number from before an edit keeps every digit, including when an empty field (`empty`) restores it. An
+    /// integer that the row `key` held before the edit comes back as that integer, because an `f64` cannot hold every `i64`.
     fn note_range(
         &mut self,
+        key: &str,
         events: EditEvents<Option<f64>>,
         places: Option<u32>,
         empty: bool,
         stored: impl Fn(f64) -> FieldValue,
     ) -> EditEvents<FieldValue> {
+        let held = self.work.int(key);
         let noted: EditEvents<FieldValue> = events
             .into_iter()
             .filter_map(|event| {
                 let began = number_before(&event);
-                event.filter_map_or_cancel(|number| number.map(|v| if empty || began == Some(v) { range_number(v, places) } else { stored(v) }))
+                let start = match &event {
+                    EditEvent::Begin { .. } => {
+                        self.memo.range_starts.insert(key.to_owned(), held);
+                        held
+                    }
+                    EditEvent::Set { .. } => held,
+                    _ => self.memo.range_starts.get(key).copied().flatten(),
+                };
+                let before = |v: f64| start.filter(|int| *int as f64 == v).map_or_else(|| range_number(v, places), FieldValue::Int);
+                event.filter_map_or_cancel(|number| number.map(|v| if empty || began == Some(v) { before(v) } else { stored(v) }))
             })
             .collect();
         self.pending.extend(noted.clone());
         noted
     }
 
-    /// Notes the events of the number field of the row `key` and writes the number that the row has after them.
-    fn note_number(&mut self, key: &str, events: &EditEvents<Option<f64>>, to: impl Fn(Option<f64>) -> Option<FieldValue>) {
-        let noted = self.note(events, to);
-        if let Some(number) = noted.landed() {
-            self.work.set(key, number.clone());
+    /// Notes the events of the number field of the row `key` and writes the value that the row has after them. `to` gives
+    /// the value of a new number, and `empty` is true while the field's text is deleted. An edit that is canceled or left
+    /// empty puts back exactly the value from before it, or `shown` for a row that had none.
+    fn note_number<T: Copy>(&mut self, key: &str, events: &EditEvents<Option<T>>, empty: bool, shown: FieldValue, to: impl Fn(T) -> FieldValue) {
+        let mut value = self.work.get(key).cloned().unwrap_or(shown);
+        let edited = self.memo.edited.entry(key.to_owned()).or_default();
+        let noted = edited.lift(events, empty, &mut value, |value| value, |value, number| *value = to(number));
+        if noted.landed().is_some() {
+            self.work.set(key, value);
         }
+        self.pending.extend(noted);
     }
 
     /// Lifts the events the row's control noted to edits of the whole values: each carries the values around the
@@ -1713,8 +1732,8 @@ impl<'p> Pass<'p> {
             let mut events = shown.edit.events.into_iter().map(|event| event.map(Some));
             let typed: EditEvents<Option<f64>> = events.by_ref().take(typed_events).collect();
             let slid: EditEvents<Option<f64>> = events.collect();
-            let typed = self.note_range(typed, places, shown.empty_draft, |v| line.param.range_value_at(v, places));
-            let slid = self.note_range(slid, places, false, |v| line.param.slid_value_at(v, places));
+            let typed = self.note_range(line.key, typed, places, shown.empty_draft, |v| line.param.range_value_at(v, places));
+            let slid = self.note_range(line.key, slid, places, false, |v| line.param.slid_value_at(v, places));
             self.alert(shown.out_of_range);
             self.note_emptied(line, shown.emptied);
             if let Some(value) = slid.landed().or_else(|| typed.landed()) {
@@ -1877,7 +1896,7 @@ impl<'p> Pass<'p> {
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
                 let slid = shown.slid || shown.arrow_dragged;
                 let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
-                let noted = self.note_range(shown.edit.events, places, shown.empty_draft, stored);
+                let noted = self.note_range(line.key, shown.edit.events, places, shown.empty_draft, stored);
                 if let Some(value) = noted.landed() {
                     self.work.set(line.key, value.clone());
                 }
@@ -1971,7 +1990,7 @@ impl<'p> Pass<'p> {
                 self.invalid_entry = Some(worded(alert));
             }
             self.unparsed |= shown.edit.unparsed;
-            self.note_number(line.key, &shown.edit.events, |v| v.map(FieldValue::Number));
+            self.note_number(line.key, &shown.edit.events, shown.empty_draft, FieldValue::Number(value), FieldValue::Number);
             if let (Some(key), Some(unit)) = (option.typed_unit_key(line.key), shown.typed_unit.and_then(unit_value)) {
                 self.work.set(key, unit);
             }
@@ -2018,7 +2037,8 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note_number(line.key, &shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
+                let stored = |v: f64| FieldValue::Number(v * factor);
+                self.note_number(line.key, &shown.edit.events, shown.empty_draft, FieldValue::Number(base), stored);
             });
             return;
         }
@@ -2041,7 +2061,8 @@ impl<'p> Pass<'p> {
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
-            self.note_number(line.key, &shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
+            let stored = |v: f64| FieldValue::Number(v * factor);
+            self.note_number(line.key, &shown.edit.events, shown.empty_draft, FieldValue::Number(base), stored);
             let picked = shown.unit.value().copied();
             if let Some(unit) = picked.and_then(|kind| choices.list().iter().find(|unit| unit.kind == kind)) {
                 self.work.set(choices.key(), FieldValue::Text(unit.id.clone()));
@@ -2070,7 +2091,7 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note_number(line.key, &shown.edit.events, |v| whole(v).map(FieldValue::Int));
+                self.note_number(line.key, &shown.edit.events.map(whole), shown.empty_draft, FieldValue::Int(value), FieldValue::Int);
                 if random && clicked(&Button::new(self.words.randomize.clone()).id_salt("random").show(ui)) {
                     let mut state = self.seed.unwrap_or(self.start);
                     let drawn = random_in(&mut state, min.unwrap_or(0), max.unwrap_or(RANDOM_HIGH));
@@ -2496,9 +2517,9 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
+                self.note_number(line.key, &shown.edit.events, shown.empty_draft, FieldValue::Number(value), FieldValue::Number);
+                // The angle of the dial replaces one that the field gives in the same pass, in the values and in the events.
                 self.note(&dial.events, |v| Some(FieldValue::Number(v)));
-                self.note_number(line.key, &shown.edit.events, |v| v.map(FieldValue::Number));
-                // The angle of the dial replaces one that the field gives in the same pass.
                 if let Some(v) = dial.value().cloned() {
                     self.work.set(line.key, FieldValue::Number(v));
                 }
@@ -2595,7 +2616,7 @@ impl<'p> Pass<'p> {
         line.show(ui, |ui| {
             Stack::new().show(ui, |ui, _| {
                 for row in 0..count.div_ceil(side) {
-                    Row::new().id_salt(row).show(ui, |ui, _| {
+                    Row::new().id_salt(row).show(ui, |ui, cx| {
                         for column in 0..side.min(count - row * side) {
                             let at = row * side + column;
                             let name = self.words.grid_cell.fill(&[
@@ -2606,9 +2627,9 @@ impl<'p> Pass<'p> {
                             let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
                             let shown = number_after_undo(ui, cell).show(ui);
                             self.unparsed |= shown.edit.unparsed;
-                            if let Some(v) = shown.edit.events.landed_number() {
-                                next[at] = v.round() as i64;
-                            }
+                            // The field shows an `f64`, which cannot hold every `i64`, so a canceled edit puts back the cell itself.
+                            let edited = cx.memory_at::<EditedPart<i64>>(at);
+                            edited.land(&shown.edit.events, shown.empty_draft, &mut next[at], |cell, v: f64| *cell = v.round() as i64);
                         }
                     });
                 }

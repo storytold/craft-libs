@@ -624,7 +624,7 @@ impl TabStopsDialog {
     }
 
     /// An in-place position edit: rows keep their order until the edit ends. Escape restores the position the edit
-    /// began from.
+    /// began from. An edit that ends because something else changed the position leaves the position as it is.
     pub fn apply_position(&mut self, at: usize, event: EditEvent<Option<f32>>) {
         let Some(current) = self.stops.get(at).map(|stop| stop.position) else { return };
         match event {
@@ -638,9 +638,11 @@ impl TabStopsDialog {
                 self.edit_position(at, position);
                 self.normalize();
             }
-            EditEvent::Cancel { .. } => {
+            EditEvent::Cancel { reason, .. } => {
                 if let Some((row, start)) = self.draft.take() {
-                    self.edit_position(row, start);
+                    if !reason.document_moved() {
+                        self.edit_position(row, start);
+                    }
                     self.normalize();
                 }
             }

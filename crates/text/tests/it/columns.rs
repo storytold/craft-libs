@@ -98,6 +98,33 @@ fn a_canceled_width_keeps_the_limited_spacing_set_in_the_meantime() {
     assert_eq!(dialog.borrow().edited().widths, [(100.0, 98.0), (38.0, 36.0), (196.0, 0.0)], "only the width is taken back");
 }
 
+/// A spacing that assistive technology sets takes its room from the next column and ends the typing in that column's width.
+/// Both numbers stay as the spacing left them, also after Escape.
+#[trial]
+fn a_spacing_that_changes_a_typed_width_keeps_both_numbers() {
+    let widths = vec![(100.0, 36.0), (100.0, 36.0), (196.0, 0.0)];
+    let columns = TextColumns { count: Some(3), spacing: Some(36.0), widths, equal_width: Some(false), ..TextColumns::default() };
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns).word(468.0)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    // Number, then the width and the spacing of each column.
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let (spacing, width) = (fields[2], fields[3]);
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("120pt").settle();
+    assert_eq!(dialog.borrow().edited().widths, [(100.0, 36.0), (120.0, 36.0), (176.0, 0.0)], "the typed width applies");
+    // Setting the spacing moves the focus to it. The focus returns in the same frame.
+    let set = access_request_on(AccessActionKind::SetValue(50.0), &spacing);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &width)]).settle();
+    let taken = [(100.0, 50.0), (106.0, 36.0), (176.0, 0.0)];
+    assert_eq!(dialog.borrow().edited().widths, taken, "the width gives the spacing its room");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(dialog.borrow().edited().widths, taken, "Escape has no typing to take back");
+}
+
 /// Escape in the Spacing of text boxes with different spacings leaves the spacings different, also when assistive
 /// technology sets the number of columns in the same frame.
 #[trial]

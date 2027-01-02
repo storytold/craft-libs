@@ -14,7 +14,8 @@ use craft_imaging::ui::layer_style::LayerStyleDialog;
 use craft_ui::contract::Role;
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::testing::access::{NodeKey, is_interactive, name};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -170,6 +171,31 @@ fn pattern_overlay_dial_edits_keep_the_stored_start() {
     let session = host.borrow();
     assert!(session.edits.iter().any(|event| matches!(event, EditEvent::Cancel { before: None, .. })), "{:?}", session.edits);
     assert_eq!(angle(&session.draft.style), Some(replacement), "the host's replacement survived cancellation");
+}
+
+/// An angle that assistive technology sets in the dial stays when Escape ends the typing in the field beside it in the
+/// same frame: the page's last edit gives that angle.
+#[trial]
+fn an_angle_from_the_dial_stays_when_the_typing_in_its_field_is_canceled() {
+    for kind in [EffectKind::PatternOverlay, EffectKind::Satin] {
+        let mut effect = instance(1, kind, true);
+        effect.params.set("angle", StyleValue::Number(72.0));
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+        let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+        let (dial, field) = (one(&fixture, Role::SLIDER, "Angle"), one(&fixture, Role::SPIN_BUTTON, "Angle"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        assert_eq!(angle(&host.borrow().draft.style), Some(7.0), "{kind:?}: the typed angle applies");
+
+        // Setting the dial moves the focus to it. The focus returns in the same frame, so Escape ends the typing.
+        let set = access_request_on(AccessActionKind::SetValue(30.0), &dial);
+        let focus = access_request_on(AccessActionKind::Focus, &field);
+        fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+        let given = host.borrow().edits.iter().rev().find_map(EditEvent::landed).and_then(angle);
+        assert_eq!(given, Some(30.0), "{kind:?}");
+    }
 }
 
 #[trial]

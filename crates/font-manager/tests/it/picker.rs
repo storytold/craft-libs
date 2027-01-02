@@ -376,7 +376,7 @@ fn picking_the_current_family_over_a_query_shows_its_name_again() {
 }
 
 /// A style row of another family picked over a typed query, in a field that shows a mixed selection or one other
-/// family, closes the list and shows the picked family's name in place of the query.
+/// family, closes the list and shows the picked family's name in place of the query. Undo does not bring the query back.
 #[trial]
 fn picking_another_family_over_a_query_shows_its_name() {
     for mixed in [true, false] {
@@ -391,7 +391,9 @@ fn picking_another_family_over_a_query_shows_its_name() {
         fx.click(&field);
         fx.settle();
         fx.type_text("Int");
-        fx.settle();
+        // The query rests, so the field's Undo history holds it.
+        fx.settle().advance(2.0).settle();
+        let typing = fx.focused().expect("the field has the focus");
         let expand = fx.by_label("Expand Inter").expect("Inter's disclosure");
         fx.click(&expand);
         fx.settle();
@@ -402,6 +404,9 @@ fn picking_another_family_over_a_query_shows_its_name() {
         assert!(!present(&fx, "Int"), "the query is gone from the field (mixed: {mixed})");
         let field = fx.by_role(craft_ui::runtime::access::Role::COMBO_BOX).into_iter().next().expect("the family field");
         assert_eq!(fx.tree().value_of(field.node), Some("Inter"), "the field shows the picked family (mixed: {mixed})");
+        assert_eq!(fx.focused(), Some(typing), "the field keeps the focus (mixed: {mixed})");
+        fx.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(fx.tree().value_of(field.node), Some("Inter"), "Undo does not restore the query (mixed: {mixed})");
     }
 }
 
