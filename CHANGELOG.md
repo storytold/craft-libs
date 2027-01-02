@@ -2236,6 +2236,12 @@ Each is off, or as before, unless the app sets it.
 - An invalid HTTPS address is refused before it can replace a source or clear its cached index.
 - A download that ends after its address left the list is left out of the result and the cache.
 
+### craft-ui-contract: a layer smaller than its least size does not jump to it when resized
+
+- A dialog or another resizable layer that its content opens below its least size is resized from the size it has, by its
+  grips and by the keyboard's Size mode. Before, the first step made it as large as the least size, 240x120 for a dialog.
+- Its remembered placement can carry a new optional field, `under`. Placements saved before still load.
+
 ### craft-ui: `Link::spoken`
 
 - `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.

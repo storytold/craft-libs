@@ -300,7 +300,7 @@ impl Host for LayerHost {
             let max = (Pos2::from(pos) + Vec2::from(size)).min(screen.max);
             // A least size larger than the room left from there moves the shown rect inward, within the screen; one
             // larger than the screen gives way to it.
-            let size = (max - min).max(overlay.size_limits.min).min(screen.size());
+            let size = (max - min).max(placement.least_size(&overlay)).min(screen.size());
             placement.pos = Some(min.min(screen.max - size).max(screen.min).into());
             placement.size = Some(size.into());
         }

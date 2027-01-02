@@ -180,6 +180,8 @@ enum WindowModeKind {
 pub(super) struct WindowMode {
     kind: Option<WindowModeKind>,
     restore: Placement,
+    /// `Placement::under_from` when the gesture began: a least size raised during the gesture is not recorded.
+    under: [f32; 2],
     began: Option<Rect>,
     /// The rect the layer had when a press went down on its move band or a grip, until the press ends: a drag that
     /// starts from the press runs from it.
@@ -336,8 +338,9 @@ impl Limits {
 
     /// `rect` with the edges `dx` and `dy` (-1: low edge, 1: high edge, 0: none) moved by `delta`, within the size
     /// limits and the bounds. The opposite edge stays. Where the bounds leave less than the least size from the edge
-    /// that stays, the bounds win. Without bounds the room limits the edges, but a rect that already hangs past it
-    /// keeps the part that hangs.
+    /// that stays, the bounds win. A rect already smaller than the least size, as a layer its content opens below it is,
+    /// gets no smaller but does not jump to that size either. Without bounds the room limits the edges, but a rect that
+    /// already hangs past it keeps the part that hangs.
     fn resized(&self, rect: Rect, dx: i8, dy: i8, delta: Vec2) -> Rect {
         let axis = |low: f32, high: f32, edge: i8, delta: f32, min: f32, max: f32, bounds: Option<(f32, f32)>| {
             let (bounds_low, bounds_high) = bounds.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
@@ -350,8 +353,9 @@ impl Limits {
         // The room only stops an edge from going further out: a layer that hangs past it (`DragBounds::TitleVisible`)
         // keeps the part that hangs, so the room is taken to include the rect.
         let bounds = self.bounds.or(self.room.map(|room| room.union(rect)));
-        let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, self.min.x, self.max.x, bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
-        let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
+        let min = self.min.min(rect.size());
+        let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, min.x, self.max.x, bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
+        let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, min.y, self.max.y, bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
         Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
     }
 }
@@ -574,7 +578,13 @@ impl BodyHooks<'_> {
                 mode = WindowMode::default();
             } else {
                 let began = mode_rect(kind, &current);
-                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
+                mode = WindowMode {
+                    kind: Some(kind),
+                    restore: current.clone(),
+                    under: current.under_from(overlay),
+                    began: Some(began),
+                    ..WindowMode::default()
+                };
                 self.reports.push(step(kind, began, GesturePhase::Begin));
             }
         }
@@ -587,9 +597,14 @@ impl BodyHooks<'_> {
         }
         if let Some(kind) = mode.kind {
             let unit = self.nudge;
+            // Size takes a layer that was smaller than its least size when the mode started back to that size, as a drag does.
+            let mut limits = limits;
+            if let Some(began) = mode.began.filter(|_| kind == WindowModeKind::Size) {
+                limits.min = limits.min.min(began.size());
+            }
             // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
-            let remembered_size = current.size;
+            let remembered = (current.size, current.under);
             let mut placement = current;
             // A room change can clamp an already materialized keyboard resize on a later pass. Keep
             // using the displayed rectangle as the next step's baseline whenever the saved position or size is
@@ -617,9 +632,9 @@ impl BodyHooks<'_> {
                         };
                         if next != before {
                             placement = if kind == WindowModeKind::Move && fit_saved_size {
-                                Placement { pos: Some(next.min.into()), size: remembered_size }
+                                Placement { pos: Some(next.min.into()), size: remembered.0, under: remembered.1 }
                             } else {
-                                Placement::at(next)
+                                Placement::resized(next, mode.under)
                             };
                             if kind == WindowModeKind::Move && fit_saved_size {
                                 fitted_move = Some(next);
@@ -720,6 +735,7 @@ impl BodyHooks<'_> {
                 // the layer stood at the press.
                 self.mode.began = Some(self.mode.pressed.unwrap_or(shown));
                 self.mode.restore = current.clone();
+                self.mode.under = current.under_from(overlay);
                 self.mode.held = grip;
                 (start, Some(pos), GesturePhase::Begin)
             }
@@ -754,8 +770,8 @@ impl BodyHooks<'_> {
         slot.write(match (gesture, grip) {
             (GesturePhase::Cancel, _) => self.mode.restore.clone(),
             (_, Some(_)) if fit_saved_size && next == began && current == self.mode.restore => current,
-            (_, Some(_)) => Placement::at(next),
-            (_, None) => Placement { pos: Some(next.min.into()), size: current.size },
+            (_, Some(_)) => Placement::resized(next, self.mode.under),
+            (_, None) => Placement { pos: Some(next.min.into()), ..current },
         });
         if matches!(gesture, GesturePhase::Commit | GesturePhase::Cancel) {
             self.mode.began = None;

@@ -4,7 +4,7 @@ use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
+use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, OverlayFit, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
@@ -15,7 +15,7 @@ use craft_ui::dialog::{
 use craft_ui::display::{IconExtent, Text};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
+use craft_ui::runtime::commands::{self, CommandSet as _, CommandState, Commands as _, EditCommands, FireSource, WindowCommand};
 use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
@@ -23,7 +23,7 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::{Fixture, Frames, Story, StoryData, StoryOutput, pointer, trial};
 use craft_ui::text::TextField;
-use egui::{Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportId, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportId, vec2};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -2635,6 +2635,273 @@ fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
     assert!(least.width() >= 240.0 - 0.5 && least.height() >= 120.0 - 0.5, "it stops at the default least size of 240x120: {least:?}");
     let ok = fixture.by_label("OK").expect("OK at the least size").rect;
     assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
+}
+
+/// A dialog its content opens below the default least size of 240x120 does not jump to it when a grip is dragged: the edge
+/// follows the pointer outward, stays where it opened inward, and the other axis keeps its size
+/// (storytold/craft-libs#12087).
+#[trial]
+fn a_small_dialog_does_not_jump_to_its_least_size_when_a_grip_is_dragged() {
+    let open = || {
+        let mut fixture = Fixture::new(|ui| {
+            let mut open = true;
+            Dialog::new("Note").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                Text::new("Option 1").show(ui);
+            });
+        });
+        fixture.room(Vec2::new(1920.0, 1080.0));
+        fixture.settle();
+        let rect = dialog_and_body(&fixture).0;
+        (fixture, rect)
+    };
+    let (_, opened) = open();
+    assert!(opened.height() < 120.0 - 4.0, "the content opens the dialog below the least height: {opened:?}");
+    let bottom = Pos2::new(opened.center().x, opened.bottom() - 2.0);
+    let right = Pos2::new(opened.right() - 2.0, opened.center().y);
+    for (from, by, grown) in [
+        (bottom, Vec2::new(0.0, -20.0), Vec2::ZERO),
+        (bottom, Vec2::new(0.0, 5.0), Vec2::new(0.0, 5.0)),
+        (bottom, Vec2::new(0.0, 60.0), Vec2::new(0.0, 60.0)),
+        (right, Vec2::new(40.0, 0.0), Vec2::new(40.0, 0.0)),
+    ] {
+        let (mut fixture, before) = open();
+        fixture.drag_at(from, by).settle();
+        let after = dialog_and_body(&fixture).0;
+        assert!((after.size() - before.size() - grown).abs().max_elem() < 1.0, "a drag by {by:?}: {before:?} became {after:?}");
+    }
+}
+
+/// A small dialog the user resized below its least size keeps that size through the next resize, and takes a least size
+/// raised afterwards.
+#[trial]
+fn a_small_dialog_the_user_resized_grows_only_when_its_least_size_is_raised() {
+    let least = std::rc::Rc::new(std::cell::Cell::new(Vec2::new(240.0, 120.0)));
+    let given = least.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let least = given.get();
+        Dialog::new("Note")
+            .overlay(|overlay| overlay.min_size(least))
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                Text::new("Option 1").show(ui);
+            });
+    });
+    fixture.room(Vec2::new(1920.0, 1080.0));
+    fixture.settle();
+    let opened = dialog_and_body(&fixture).0;
+    for by in [40.0, 30.0] {
+        let before = dialog_and_body(&fixture).0;
+        fixture.drag_at(Pos2::new(before.right() - 2.0, before.center().y), Vec2::new(by, 0.0)).settle();
+        let after = dialog_and_body(&fixture).0;
+        assert!((after.size() - before.size() - Vec2::new(by, 0.0)).abs().max_elem() < 1.0, "a drag by {by}: {before:?} became {after:?}");
+    }
+    assert!(opened.height() < 120.0 - 4.0, "the dialog stands below its least height: {opened:?}");
+    least.set(Vec2::new(240.0, 200.0));
+    fixture.settle();
+    let raised = dialog_and_body(&fixture).0;
+    assert!((raised.height() - 200.0).abs() < 1.0, "the raised least height applies: {raised:?}");
+}
+
+/// Each axis of a small dialog the user resized has its own least size: one raised for the width, or lowered for the
+/// height, leaves the height the user has.
+#[trial]
+fn a_small_dialog_the_user_resized_keeps_its_height_when_only_the_least_width_is_raised() {
+    let least = std::rc::Rc::new(std::cell::Cell::new(Vec2::new(240.0, 120.0)));
+    let given = least.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let least = given.get();
+        Dialog::new("Note")
+            .overlay(|overlay| overlay.min_size(least))
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                Text::new("Option 1").show(ui);
+            });
+    });
+    fixture.room(Vec2::new(1920.0, 1080.0));
+    fixture.settle();
+    let opened = dialog_and_body(&fixture).0;
+    fixture.drag_at(Pos2::new(opened.right() - 2.0, opened.center().y), Vec2::new(40.0, 0.0)).settle();
+    let sized = dialog_and_body(&fixture).0;
+    assert!(sized.height() < 120.0 - 4.0, "the dialog stands below its least height: {sized:?}");
+    let wider = sized.width() + 50.0;
+    for (given, size) in [
+        (Vec2::new(240.0, 118.0), sized.size()),
+        (Vec2::new(wider, 120.0), Vec2::new(wider, sized.height())),
+        (Vec2::new(wider, 200.0), Vec2::new(wider, 200.0)),
+    ] {
+        least.set(given);
+        fixture.settle();
+        let shown = dialog_and_body(&fixture).0;
+        assert!((shown.size() - size).abs().max_elem() < 1.0, "a least size of {given:?}: {sized:?} became {shown:?}");
+    }
+}
+
+/// The keyboard's Size mode takes a small dialog back to the size it had when the mode started, and no smaller.
+#[trial]
+fn a_small_dialog_grown_by_the_keyboard_shrinks_back_to_where_it_started() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Note").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Option 1").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(1920.0, 1080.0));
+    fixture.settle();
+    let opened = dialog_and_body(&fixture).0;
+    assert!(opened.height() < 120.0 - 4.0, "the content opens the dialog below the least height: {opened:?}");
+    assert!(commands::fire(fixture.ctx(), WindowCommand::Size, FireSource::Menu), "the dialog resizes by the keyboard");
+    fixture.settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let grown = dialog_and_body(&fixture).0;
+    assert!(grown.height() > opened.height() + 2.0, "Down grows it: {opened:?} became {grown:?}");
+    for _ in 0..2 {
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let back = dialog_and_body(&fixture).0;
+        assert!((back.size() - opened.size()).abs().max_elem() < 1.0, "Up takes it back: {opened:?} became {back:?}");
+    }
+}
+
+/// A least height raised while the user still widens a small dialog, by a drag or in the keyboard's Size mode, applies
+/// to it as one raised afterwards does, also when its saved size is fitted to the room only then.
+#[trial]
+fn a_small_dialog_grows_when_its_least_height_is_raised_during_a_resize() {
+    for (keyboard, fitted) in [(false, true), (true, true), (false, false), (true, false)] {
+        let given = std::rc::Rc::new(std::cell::Cell::new((120.0, fitted)));
+        let shown = given.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let (least, fits) = shown.get();
+            Dialog::new("Note")
+                .overlay(|overlay| overlay.min_size(Vec2::new(240.0, least)).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(fits))
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    Text::new("Option 1").show(ui);
+                });
+        });
+        fixture.room(Vec2::new(1920.0, 1080.0));
+        fixture.settle();
+        let opened = dialog_and_body(&fixture).0;
+        assert!(opened.height() < 120.0 - 4.0, "the content opens the dialog below the least height: {opened:?}");
+        let edge = Pos2::new(opened.right() - 2.0, opened.center().y);
+        let widen = |fixture: &mut Fixture, by: f32| {
+            if keyboard {
+                fixture.key(Key::ArrowRight, Modifiers::NONE);
+            } else {
+                fixture.frame(vec![pointer::moved(edge + Vec2::new(by, 0.0))]);
+            }
+            fixture.idle(2);
+        };
+        if keyboard {
+            assert!(commands::fire(fixture.ctx(), WindowCommand::Size, FireSource::Menu), "the dialog resizes by the keyboard");
+            fixture.settle();
+        } else {
+            fixture.frame(vec![pointer::moved(edge)]).frame(vec![pointer::press(edge)]);
+        }
+        widen(&mut fixture, 20.0);
+        let started = dialog_and_body(&fixture).0;
+        assert!(started.width() > opened.width() + 2.0, "keyboard={keyboard} fitted={fitted}: the resize runs: {opened:?} became {started:?}");
+        assert!(
+            (started.height() - opened.height()).abs() < 1.0,
+            "keyboard={keyboard} fitted={fitted}: its height stays: {opened:?} became {started:?}"
+        );
+        given.set((130.0, fitted));
+        widen(&mut fixture, 40.0);
+        if keyboard {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        } else {
+            fixture.frame(vec![pointer::release(edge + Vec2::new(40.0, 0.0))]).settle();
+        }
+        // A saved size takes a raised least size only while it is fitted to the room.
+        given.set((130.0, true));
+        fixture.settle();
+        let ended = dialog_and_body(&fixture).0;
+        assert!(ended.width() > started.width() + 2.0, "keyboard={keyboard} fitted={fitted}: the resize went on: {started:?} became {ended:?}");
+        assert!((ended.height() - 130.0).abs() < 1.0, "keyboard={keyboard} fitted={fitted}: the raised least height applies: {ended:?}");
+    }
+}
+
+/// A move by the keyboard and a resize of the width leave a small dialog's height as the user left it: one resized, then
+/// moved or widened while its least height is lowered a little, keeps its height once that least height is back. It does
+/// so too when its saved size is fitted to the room only afterwards.
+#[trial]
+fn a_small_dialog_moved_or_widened_keeps_its_height_when_its_least_height_comes_back() {
+    for (fitted, moved) in [(true, false), (false, true), (true, true), (false, false)] {
+        let given = std::rc::Rc::new(std::cell::Cell::new((120.0, fitted)));
+        let shown = given.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let (least, fits) = shown.get();
+            Dialog::new("Note")
+                .overlay(|overlay| overlay.min_size(Vec2::new(240.0, least)).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(fits))
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    Text::new("Option 1").show(ui);
+                });
+        });
+        fixture.room(Vec2::new(1920.0, 1080.0));
+        fixture.settle();
+        let opened = dialog_and_body(&fixture).0;
+        fixture.drag_at(Pos2::new(opened.right() - 2.0, opened.center().y), Vec2::new(40.0, 0.0)).settle();
+        given.set((119.0, fitted));
+        fixture.settle();
+        let before = dialog_and_body(&fixture).0;
+        assert!(before.height() < 119.0 - 4.0, "fitted={fitted}: the dialog stands below its least height: {before:?}");
+        if moved {
+            assert!(commands::fire(fixture.ctx(), WindowCommand::Move, FireSource::Menu), "the dialog moves by the keyboard");
+            fixture.settle();
+            fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        } else {
+            fixture.drag_at(Pos2::new(before.right() - 2.0, before.center().y), Vec2::new(40.0, 0.0)).settle();
+        }
+        given.set((120.0, true));
+        fixture.settle();
+        let after = dialog_and_body(&fixture).0;
+        assert!(after.right() > before.right() + 0.5, "fitted={fitted} moved={moved}: its right edge follows: {before:?} became {after:?}");
+        assert!((after.height() - before.height()).abs() < 1.0, "fitted={fitted} moved={moved}: it keeps its height: {before:?} became {after:?}");
+    }
+}
+
+/// A dialog below its least height keeps its height record when a window too low for it shortens it and the user drags
+/// its width there, whatever the least height is meanwhile: back in the large window with its first least height, it does
+/// not grow to that height.
+#[trial]
+fn a_small_dialog_widened_in_a_low_window_does_not_grow_to_its_least_height_afterwards() {
+    for least in [100.0, 119.0, 120.0, 130.0] {
+        let given = std::rc::Rc::new(std::cell::Cell::new(120.0));
+        let shown = given.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            Dialog::new("Note")
+                .overlay(|overlay| overlay.min_size(Vec2::new(240.0, shown.get())).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true))
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    Text::new("Option 1").show(ui);
+                });
+        });
+        let large = Vec2::new(1920.0, 1080.0);
+        fixture.window(large).settle();
+        let opened = dialog_and_body(&fixture).0;
+        fixture.drag_at(Pos2::new(opened.right() - 2.0, opened.center().y), Vec2::new(40.0, 0.0)).settle();
+        given.set(least);
+        fixture.window(Vec2::new(1920.0, 100.0)).settle();
+        let low = dialog_and_body(&fixture).0;
+        assert!(low.height() < opened.height() - 4.0, "{least}: the window shortens the dialog: {opened:?} became {low:?}");
+        fixture.drag_at(Pos2::new(low.right() - 2.0, low.center().y), Vec2::new(40.0, 0.0)).settle();
+        let wide = dialog_and_body(&fixture).0;
+        assert!(wide.width() > low.width() + 20.0, "{least}: the drag widens it: {low:?} became {wide:?}");
+        given.set(120.0);
+        fixture.window(large).settle();
+        let after = dialog_and_body(&fixture).0;
+        assert!((after.height() - wide.height()).abs() < 1.0, "{least}: it keeps its height: {wide:?} became {after:?}");
+    }
 }
 
 /// A `Dialog::new` the user resized keeps its `DragBounds::TitleVisible` rule: dragged by its title past the window's
