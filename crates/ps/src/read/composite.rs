@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::read::gstate::M;
 use crate::read::interp::{Interp, R, err, matrix_obj};
 use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
-use crate::read::type1::Glyph;
+use crate::read::type1::Made;
 
 /// A CMap: code space ranges, code → CID ranges (single codes are ranges of one), a parent.
 #[derive(Debug, Default)]
@@ -472,8 +472,9 @@ fn font_matrix(d: &PDict) -> M {
     }
 }
 
-/// A CID's glyph in a CIDFont: CFF (CIDFontType 0) or TrueType (CIDFontType 2, through CIDMap).
-pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Rc<Glyph>> {
+/// A CID's glyph in a CIDFont: CFF (CIDFontType 0) or TrueType (CIDFontType 2, through CIDMap). `None` when the font has
+/// no such glyph.
+pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Made> {
     if let Some((set, k)) = cff_of(ip, cidfont) {
         let gid = set.gid_of_cid(k, cid).unwrap_or(0);
         return Some(ip.made(set.glyph(k, gid)?));
@@ -491,7 +492,7 @@ pub fn cid_glyph(ip: &mut Interp, cidfont: &PDict, cid: u32) -> Option<Rc<Glyph>
             _ => cid,
         };
         let face = crate::read::type42::face(ip, cidfont)?;
-        return crate::read::type42::glyph(ip, &face, gid);
+        return crate::read::type42::glyph(ip, &face, gid).map(Some);
     }
     None
 }

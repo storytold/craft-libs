@@ -2,7 +2,7 @@
 //! CID-keyed fonts, as `StartData` defines them.
 
 use crate::read::gstate::Seg;
-use crate::read::type1::Glyph;
+use crate::read::type1::{Failed, Glyph};
 
 /// The most glyphs, subroutines or INDEX entries read.
 const MAX_ENTRIES: usize = 200_000;
@@ -526,8 +526,7 @@ impl FontSet {
                     let n = run.stack.pop()? as i64;
                     let (list, bias) = if b == 10 { (local, bias(local.len())) } else { (&self.gsubrs[..], bias(self.gsubrs.len())) };
                     let sub = *list.get(usize::try_from(n + bias).ok()?)?;
-                    let sub = self.bytes(sub).to_vec();
-                    self.exec(&sub, local, run, depth + 1)?;
+                    self.exec(self.bytes(sub), local, run, depth + 1)?;
                 }
                 11 => return Some(()),
                 14 => {
@@ -575,15 +574,18 @@ impl FontSet {
         Some(())
     }
 
-    /// Glyph `gid` of font `k` in glyph space (multiplied out by its FontMatrix later).
-    pub fn glyph(&self, k: usize, gid: u32) -> Option<Glyph> {
+    /// Glyph `gid` of font `k` in glyph space (multiplied out by its FontMatrix later), `None` when the font has no such
+    /// glyph.
+    pub fn glyph(&self, k: usize, gid: u32) -> Option<Result<Glyph, Failed>> {
         let font = self.fonts.get(k)?;
         let cs = *font.charstrings.get(gid as usize)?;
         let fd = usize::from(font.fd_select.get(gid as usize).copied().unwrap_or(0));
-        let private = font.privates.get(fd).or_else(|| font.privates.first()).cloned().unwrap_or_default();
+        let none = Private::default();
+        let private = font.privates.get(fd).or_else(|| font.privates.first()).unwrap_or(&none);
         let mut run = Run { path: Vec::new(), x: 0.0, y: 0.0, open: false, stack: Vec::new(), hints: 0, width: None, ops: 0, done: false };
-        let code = self.bytes(cs).to_vec();
-        self.exec(&code, &private.subrs, &mut run, 0)?;
+        if self.exec(self.bytes(cs), &private.subrs, &mut run, 0).is_none() {
+            return Some(Err(Failed { cost: run.ops + run.path.len() }));
+        }
         if run.open {
             run.path.push(Seg::Close);
         }
@@ -591,7 +593,26 @@ impl FontSet {
             Some(w) if w.is_finite() => private.nominal_width + w,
             _ => private.default_width,
         };
-        Some(Glyph { cost: run.ops + run.path.len(), path: run.path, width: (w, 0.0) })
+        Some(Ok(Glyph { cost: run.ops + run.path.len(), path: run.path, width: (w, 0.0) }))
+    }
+
+    /// A font set with one font, whose only glyph has this charstring.
+    #[cfg(test)]
+    pub fn with_glyph(charstring: Vec<u8>) -> Self {
+        let font = Font {
+            name: Vec::new(),
+            matrix: [0.001, 0.0, 0.0, 0.001, 0.0, 0.0],
+            bbox: [0.0; 4],
+            names: Vec::new(),
+            encoding: Vec::new(),
+            cids: None,
+            ros: None,
+            by_cid: std::cell::OnceCell::new(),
+            charstrings: vec![(0, charstring.len())],
+            privates: Vec::new(),
+            fd_select: Vec::new(),
+        };
+        Self { data: charstring, gsubrs: Vec::new(), fonts: vec![font] }
     }
 
     /// The glyph index of a CID in font `k`.

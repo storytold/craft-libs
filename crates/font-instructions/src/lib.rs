@@ -66,6 +66,42 @@ impl PartialEq for FontPrograms {
     }
 }
 
+/// The work that TrueType programs may still do, for a caller that limits what a document may cost. One unit is about
+/// the time of one instruction. An instruction that visits many points or values counts as more than one, and so does the
+/// memory that each program gets.
+#[derive(Debug)]
+pub struct WorkLimit {
+    left: Cell<u64>,
+    reached: Cell<bool>,
+}
+
+impl WorkLimit {
+    /// A limit of `work` units.
+    pub fn new(work: u64) -> Self {
+        Self { left: Cell::new(work), reached: Cell::new(false) }
+    }
+
+    /// The units that are left. 0 once programs needed more than that.
+    pub fn left(&self) -> u64 {
+        self.left.get()
+    }
+
+    /// Whether a font or a glyph was drawn from its stored points because its programs needed more than was left.
+    pub fn is_reached(&self) -> bool {
+        self.reached.get()
+    }
+
+    /// Take `work`. False when less is left, and nothing is left then.
+    fn take(&self, work: u64) -> bool {
+        let after = self.left().checked_sub(work);
+        self.left.set(after.unwrap_or(0));
+        if after.is_none() {
+            self.reached.set(true);
+        }
+        after.is_some()
+    }
+}
+
 impl<'a> FaceOutlines<'a> {
     /// The outlines of `font` at `location`. Nothing is read until a glyph is drawn.
     pub fn new(font: FontRef<'a>, location: Location) -> Self {
@@ -116,48 +152,106 @@ impl<'a> FaceOutlines<'a> {
     /// more than 128 parts or more than 2,048 [program points](Self::program_points). An error in a glyph's program ends
     /// that program and keeps the points it has already moved.
     pub fn draw(&self, glyph: GlyphId, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
-        self.draw_if(glyph, |_| true, pen)
+        self.draw_if(glyph, None, pen)
     }
 
-    /// Draw `glyph` as [`Self::draw`] does and take its [program points](Self::program_points) from `left`. When fewer
-    /// are left, `left` becomes 0 and the stored points are drawn.
-    pub fn draw_within(&self, glyph: GlyphId, left: &Cell<usize>, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
-        let pay = |points| {
-            let after = left.get().checked_sub(points);
-            left.set(after.unwrap_or(0));
-            after.is_some()
-        };
-        self.draw_if(glyph, pay, pen)
+    /// Draw `glyph` as [`Self::draw`] does and take the work of its programs from `limit`. When they need more than is
+    /// left, they are stopped and the stored points are drawn.
+    ///
+    /// The font's own programs run without a limit when they have not run before, and their work is not taken. Call
+    /// [`Self::start_within`] first to limit them too.
+    pub fn draw_within(&self, glyph: GlyphId, limit: &WorkLimit, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
+        self.draw_if(glyph, Some(limit), pen)
     }
 
-    /// Draw `glyph`, with its instructions if `run` allows its number of program points.
-    fn draw_if(&self, glyph: GlyphId, run: impl FnOnce(usize) -> bool, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
+    /// Run the font's own programs, unless they have run in this process before, and take their work from `limit` in
+    /// both cases. False when `limit` has nothing left for them or less than they need, and the font is then to be drawn
+    /// with the default [`FontPrograms`], from its stored points. Programs that `limit` stops run again for the next
+    /// caller. A font that needs no programs takes no work.
+    pub fn start_within(&self, limit: &WorkLimit) -> bool {
+        let Some(shared) = self.programs().0.as_ref() else { return true };
+        if limit.left() == 0 {
+            limit.reached.set(true);
+            return false;
+        }
+        if let Some(started) = shared.get() {
+            return limit.take(started.work);
+        }
+        let started = start(&self.font, &self.location, limit.left());
+        if matches!(started.instance, Err(NotInstructed::Stopped)) {
+            limit.left.set(0);
+            limit.reached.set(true);
+            return false;
+        }
+        // Another caller may have run them at the same time, with the same result.
+        limit.take(shared.get_or_init(|| started).work)
+    }
+
+    /// The outlines of `font` at `location`, whose own programs are [started](Self::start_within) within `limit`. When
+    /// they need more than is left, every glyph is drawn from its stored points.
+    pub fn new_within(font: FontRef<'a>, location: Location, limit: &WorkLimit) -> Self {
+        let outlines = Self::new(font, location);
+        if outlines.start_within(limit) { outlines } else { Self { programs: FontPrograms::default().into(), ..outlines } }
+    }
+
+    /// Draw `glyph`, with its instructions if `limit` allows their work.
+    fn draw_if(&self, glyph: GlyphId, limit: Option<&WorkLimit>, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
         let outline = self.font.outline_glyphs().get(glyph)?;
-        Some(match self.interpreter().filter(|_| self.count(glyph).is_some_and(run)) {
-            Some(instance) => draw_instructed(&self.font, instance, glyph, pen),
-            None => outline.draw(DrawSettings::unhinted(Size::unscaled(), &self.location), pen).map(|_| ()),
-        })
+        if let Some(instance) = self.interpreter()
+            && let Some(points) = self.count(glyph)
+        {
+            // A glyph without programs takes no work.
+            if (points == 0 || limit.is_none_or(|limit| limit.left() > 0))
+                && let Some(drawn) = draw_instructed(&self.font, instance, glyph, limit, pen)
+            {
+                return Some(drawn);
+            }
+            if let Some(limit) = limit {
+                limit.reached.set(true);
+            }
+        }
+        Some(outline.draw(DrawSettings::unhinted(Size::unscaled(), &self.location), pen).map(|_| ()))
     }
 
     fn interpreter(&self) -> Option<&HintingInstance> {
-        self.started()?.as_ref().ok()
+        self.started()?.instance.as_ref().ok()
     }
 
     /// The font's programs once they have run. `None` when the font does not need them.
-    fn started(&self) -> Option<&Result<HintingInstance, NotInstructed>> {
-        Some(self.programs().0.as_ref()?.get_or_init(|| start(&self.font, &self.location)))
+    fn started(&self) -> Option<&Started> {
+        Some(self.programs().0.as_ref()?.get_or_init(|| start(&self.font, &self.location, u64::MAX)))
     }
 
     /// Whether the font needs its instructions but every glyph is drawn without them, because the font's own programs
     /// fail or go over a limit. False for a font whose programs turn the instructions off.
     pub fn programs_failed(&self) -> bool {
-        matches!(self.started(), Some(Err(NotInstructed::Failed)))
+        self.started().is_some_and(|started| matches!(started.instance, Err(NotInstructed::Failed)))
     }
 
-    /// How long drawing `glyph` may take, for a caller that limits what a document may cost: the points that each of
-    /// the glyph's programs can reach, added up, with 16 more for each program. Every program may run a million
-    /// instructions, and one instruction can visit all the points. `None` when the glyph is drawn from its stored
-    /// points.
+    /// The number of references to parts that drawing `glyph` follows: the length of each composite glyph's list of
+    /// parts, as often as that glyph is part of the outline. 0 for a glyph without parts, and `None` for more than `most`,
+    /// as in a glyph that contains itself. Empty parts count too, which the limits of drawing leave out.
+    pub fn parts_within(&self, glyph: GlyphId, most: usize) -> Option<usize> {
+        let (Ok(loca), Ok(glyf)) = (self.font.loca(None), self.font.glyf()) else { return Some(0) };
+        let (mut parts, mut unread) = (0, vec![glyph]);
+        while let Some(glyph) = unread.pop() {
+            if let Some(Glyph::Composite(composite)) = loca.get(glyph, &glyf).and_then(|glyph| glyph.into_glyph()) {
+                for (part, _) in composite.component_glyphs_and_flags() {
+                    if parts == most {
+                        return None;
+                    }
+                    parts += 1;
+                    unread.push(part.into());
+                }
+            }
+        }
+        Some(parts)
+    }
+
+    /// How long drawing `glyph` may take at most: the points that each of the glyph's programs can reach, added up, with
+    /// 16 more for each program. Every program may run a million instructions, and one instruction can visit all the
+    /// points. Most programs run far fewer, and [`Self::draw_within`] limits the work that they do. `None` when the glyph
+    /// is drawn from its stored points.
     pub fn program_points(&self, glyph: GlyphId) -> Option<usize> {
         self.interpreter()?;
         self.count(glyph)
@@ -291,10 +385,25 @@ enum NotInstructed {
     TurnedOff,
     /// Its own programs fail or go over a limit.
     Failed,
+    /// The work limit of the caller stopped its own programs. This is never shared with other callers.
+    Stopped,
 }
 
-/// Run the font program and the control value program of `font` at one pixel per font unit.
-fn start(font: &FontRef<'_>, location: &Location) -> Result<HintingInstance, NotInstructed> {
+/// A font whose own programs have run.
+struct Started {
+    instance: Result<HintingInstance, NotInstructed>,
+    /// The work they did, in the units of [`WorkLimit`], also when they failed.
+    work: u64,
+}
+
+/// Run the font program and the control value program of `font` at one pixel per font unit, for at most `work` units.
+fn start(font: &FontRef<'_>, location: &Location, work: u64) -> Started {
+    let left = Cell::new(work);
+    let instance = start_instance(font, location, &left);
+    Started { instance, work: work - left.get() }
+}
+
+fn start_instance(font: &FontRef<'_>, location: &Location, left: &Cell<u64>) -> Result<HintingInstance, NotInstructed> {
     let units_per_em = font.head().map_err(|_| NotInstructed::Failed)?.units_per_em();
     let twilight_points = font.maxp().map_err(|_| NotInstructed::Failed)?.max_twilight_points().unwrap_or_default();
     if units_per_em == 0 || twilight_points > MAX_TWILIGHT_POINTS {
@@ -303,16 +412,30 @@ fn start(font: &FontRef<'_>, location: &Location) -> Result<HintingInstance, Not
     // The engine and target skrifa's `require_interpreter` asks for.
     let options = HintingOptions { engine: Engine::Interpreter, target: Target::Mono };
     let outlines = craft_skrifa::MetadataProvider::outline_glyphs(font);
-    let instance = HintingInstance::new(&outlines, InterpreterSize::new(f32::from(units_per_em)), LocationRef::new(location.coords()), options)
-        .map_err(|_| NotInstructed::Failed)?;
+    let size = InterpreterSize::new(f32::from(units_per_em));
+    let instance = HintingInstance::new_within(&outlines, size, LocationRef::new(location.coords()), options, left).map_err(|error| match error {
+        InterpreterError::HintingFailed(error) if error.is_over_work_limit() => NotInstructed::Stopped,
+        _ => NotInstructed::Failed,
+    })?;
     if instance.is_enabled() { Ok(instance) } else { Err(NotInstructed::TurnedOff) }
 }
 
-/// Draw `glyph` with its instructions. An error in them ends them and is not an error here.
-fn draw_instructed(font: &FontRef<'_>, instance: &HintingInstance, glyph: GlyphId, pen: &mut impl OutlinePen) -> Result<(), DrawError> {
-    let outline = craft_skrifa::MetadataProvider::outline_glyphs(font).get(glyph).ok_or(DrawError::GlyphNotFound(glyph))?;
-    match outline.draw(InterpreterSettings::hinted(instance, false), pen) {
+/// Draw `glyph` with its instructions. An error in them ends them and is not an error here. `None` when `limit` stopped
+/// them, and nothing was sent to the pen then.
+fn draw_instructed(
+    font: &FontRef<'_>,
+    instance: &HintingInstance,
+    glyph: GlyphId,
+    limit: Option<&WorkLimit>,
+    pen: &mut impl OutlinePen,
+) -> Option<Result<(), DrawError>> {
+    let Some(outline) = craft_skrifa::MetadataProvider::outline_glyphs(font).get(glyph) else {
+        return Some(Err(DrawError::GlyphNotFound(glyph)));
+    };
+    let settings = InterpreterSettings::hinted(instance, false).with_work(limit.map(|limit| &limit.left));
+    Some(match outline.draw(settings, pen) {
         Ok(_) => Ok(()),
+        Err(InterpreterError::HintingFailed(error)) if error.is_over_work_limit() => return None,
         Err(error) => Err(match error {
             InterpreterError::GlyphNotFound(glyph) => DrawError::GlyphNotFound(glyph),
             InterpreterError::InsufficientMemory => DrawError::InsufficientMemory,
@@ -321,7 +444,7 @@ fn draw_instructed(font: &FontRef<'_>, instance: &HintingInstance, glyph: GlyphI
             InterpreterError::InvalidAnchorPoint(glyph, point) => DrawError::InvalidAnchorPoint(glyph, point),
             _ => DrawError::Malformed,
         }),
-    }
+    })
 }
 
 /// What the interpreter state of a font is made from: the tables its programs read, and the variation location.
@@ -349,7 +472,7 @@ impl<'a> Key<'a> {
 }
 
 /// The interpreter state of one font, started by the first caller that draws with it.
-type Shared = Arc<OnceLock<Result<HintingInstance, NotInstructed>>>;
+type Shared = Arc<OnceLock<Started>>;
 
 struct Entry {
     tables: [Box<[u8]>; 7],

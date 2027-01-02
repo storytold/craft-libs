@@ -209,19 +209,100 @@ fn program_points_count_what_each_program_can_reach() -> Result<(), ReadError> {
 }
 
 #[test]
-fn a_caller_can_limit_the_program_points_of_many_glyphs() -> Result<(), ReadError> {
-    let bytes = stroke_font(INSTRUCTED_FAMILY);
+fn a_caller_can_limit_the_work_of_many_glyphs() -> Result<(), ReadError> {
+    // The program goes on after it has moved the square.
+    let bytes = instructed(&[], &[move_second_square(), vec![0x01; 100]].concat());
     let face = FaceOutlines::new(FontRef::new(&bytes)?, Location::default());
-    let left = Cell::new(2 * (PROGRAM_POINTS + 8) + 1);
-    let draw = || {
+    let draw = |glyph, limit: &WorkLimit| {
         let mut pen = LeftEdges::default();
-        assert!(matches!(face.draw_within(GlyphId::new(MOVED_GLYPH), &left, &mut pen), Some(Ok(()))));
+        assert!(matches!(face.draw_within(GlyphId::new(glyph), limit, &mut pen), Some(Ok(()))));
         pen.0
     };
-    assert_eq!([draw(), draw()], [moved(), moved()]);
-    assert_eq!(left.get(), 1);
-    assert_eq!(draw(), STORED);
-    assert_eq!(left.get(), 0);
+    let limit = WorkLimit::new(1_000_000);
+    assert_eq!(draw(MOVED_GLYPH, &limit), moved());
+    let work = 1_000_000 - limit.left();
+    assert!((100..1_000).contains(&work), "the instructions that ran, and not those that may run: {work}");
+
+    for (units, first, second, why) in [
+        (2 * work, moved(), moved(), "enough for two"),
+        (2 * work - 1, moved(), STORED, "the second is stopped at its last instruction"),
+        (work + work / 2, moved(), STORED, "the second is stopped in the middle"),
+        (work, moved(), STORED, "nothing for the second"),
+        (1, STORED, STORED, "the first is stopped"),
+    ] {
+        let limit = WorkLimit::new(units);
+        assert_eq!([draw(MOVED_GLYPH, &limit), draw(MOVED_GLYPH, &limit)], [first, second], "{why}");
+        assert_eq!(limit.left(), 0, "{why}");
+        assert_eq!(limit.is_reached(), second == STORED, "{why}");
+    }
+
+    let nothing = WorkLimit::new(0);
+    assert_eq!(draw(1, &nothing), [0.0], "the square has no program");
+    assert!(!nothing.is_reached());
+    Ok(())
+}
+
+#[test]
+fn the_work_of_the_font_programs_is_taken_from_the_limit() -> Result<(), ReadError> {
+    let start =
+        |bytes: &[u8], limit: &WorkLimit| Ok::<_, ReadError>(FaceOutlines::new(FontRef::new(bytes)?, Location::default()).start_within(limit));
+    let long = instructed(&[0x01; 500], &move_second_square());
+    for (bytes, why) in [(&long, "the programs end"), (&instructed(&endless(), &move_second_square()), "they fail")] {
+        let limit = WorkLimit::new(1_000_000);
+        assert!(start(bytes, &limit)?, "{why}");
+        let work = 1_000_000 - limit.left();
+        assert!(work >= 100, "{why}: {work}");
+        for (units, starts) in [(work, true), (work - 1, false), (0, false)] {
+            let limit = WorkLimit::new(units);
+            assert_eq!(start(bytes, &limit)?, starts, "{why}, {units} of {work} units");
+            assert_eq!((limit.left(), limit.is_reached()), (0, !starts), "{why}, {units} of {work} units");
+        }
+    }
+    // The limit of one caller does not keep another from drawing with the programs.
+    assert_eq!(left_edges(&long, MOVED_GLYPH)?, moved());
+    let limit = WorkLimit::new(1_000_000);
+    assert!(FaceOutlines::new_within(FontRef::new(&long)?, Location::default(), &limit).is_instructed());
+    assert!(limit.left() <= 999_500, "the work is taken: {} units are left", limit.left());
+
+    // No other test draws these fonts, so their programs have not run before.
+    let endless = [&[0x01; 333][..], &endless()].concat();
+    for (prep, draws, why) in [(&[0x01; 444][..], moved(), "the programs end"), (&endless[..], STORED, "they fail")] {
+        let bytes = instructed(prep, &move_second_square());
+        let face = FaceOutlines::new(FontRef::new(&bytes)?, Location::default());
+        let limit = WorkLimit::new(100);
+        assert!(!face.start_within(&limit), "{why}");
+        assert_eq!((limit.left(), limit.is_reached()), (0, true), "{why}");
+        let shared = face.programs().0.as_ref().ok_or(ReadError::OutOfBounds)?;
+        assert!(shared.get().is_none(), "{why}: the limit stopped them, and that is not kept");
+        let stopped = FaceOutlines::new_within(FontRef::new(&bytes)?, Location::default(), &WorkLimit::new(100));
+        assert!(!stopped.programs().are_needed(), "{why}: the glyphs are drawn from their stored points");
+        assert_eq!(left_edges(&bytes, MOVED_GLYPH)?, draws, "{why}");
+        assert!(face.start_within(&WorkLimit::new(u64::MAX)) && shared.get().is_some(), "{why}");
+    }
+
+    let nothing = WorkLimit::new(0);
+    assert!(start(&stroke_font("Ordinary"), &nothing)?, "no programs");
+    assert!(!nothing.is_reached());
+    Ok(())
+}
+
+#[test]
+fn references_to_parts_are_counted_up_to_a_limit() -> Result<(), ReadError> {
+    // Glyph 0 is empty. Glyph 4 leads to glyph 3 twice, and that to three parts each time.
+    let glyphs = [Vec::new(), square(), composite(&[2], &[]), composite(&[0, 0, 1], &[]), composite(&[3, 3], &[])];
+    let bytes = font("Ordinary", &[], &glyphs);
+    let face = FaceOutlines::new(FontRef::new(&bytes)?, Location::default());
+    for (glyph, most, parts, why) in [
+        (0, 0, Some(0), "an empty glyph"),
+        (1, 0, Some(0), "a simple glyph"),
+        (9, 0, Some(0), "a glyph that the font lacks"),
+        (3, 3, Some(3), "empty parts count"),
+        (4, 8, Some(8), "a list counts for each reference to it"),
+        (4, 7, None, "one part over the limit"),
+        (2, 1_000, None, "a glyph that contains itself"),
+    ] {
+        assert_eq!(face.parts_within(GlyphId::new(glyph), most), parts, "{why}");
+    }
     Ok(())
 }
 
