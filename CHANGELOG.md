@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui: a press stays in place while the pointer is outside the window
+
+- A pass without a pointer position leaves an open press where the pointer last was. Such a pass used to report the press
+  at (0, 0), so a dragged value jumped until the pointer moved again.
+- The `delta` of a drag covers the way the pointer made while it was away, in the pass that brings it back.
+- `PassInput::unplaced` is new.
+
 ### craft-behavior, craft-ui: number fields can drag by a handle, in steps
 
 - `ScrubDrags::Handle` is a new value of the root setting. Number fields then drag by their side label
