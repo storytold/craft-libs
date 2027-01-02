@@ -192,11 +192,13 @@ fn a_pointer_fired_command_whose_key_the_tool_claims_runs_as_a_command() {
     assert!(fired.iter().any(|fired| fired.command.id == EditCommands::Delete.id()), "the app's Delete ran: {fired:?}");
 }
 
-/// A tool that takes every key the host offers it, and the lone Alt tap while `taps`.
+/// A tool that takes every key the host offers it, except the arrow to the left while `declines_left`, and the lone Alt tap
+/// while `taps`.
 #[derive(Default)]
 struct Taker {
     seen: Vec<ToolKey>,
     taps: bool,
+    declines_left: bool,
 }
 
 impl CanvasTool for Taker {
@@ -215,8 +217,11 @@ impl CanvasTool for Taker {
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
 
     fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
-        self.seen.push(key.clone());
-        true
+        let declined = self.declines_left && matches!(key, ToolKey::Nudge { direction, .. } if direction.x < 0.0);
+        if !declined {
+            self.seen.push(key.clone());
+        }
+        !declined
     }
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
@@ -496,6 +501,62 @@ fn a_crop_frame_moves_by_every_arrow_of_a_frame_before_enter_applies_it() {
     }
     assert_eq!(reports.get(), (true, false), "Enter applies");
     assert_eq!(crop.borrow().rect, start + craft_behavior::kurbo::Vec2::new(10.0, 2.0), "both moves came before it");
+}
+
+/// The auto-repeat of an arrow behind an Enter in one frame moves the crop frame after the Enter has applied it.
+#[trial]
+fn an_arrows_repeat_behind_enter_moves_after_enter_applies() {
+    let (mut canvas, crop, reports) = session(true);
+    let start = crop.borrow().rect;
+    canvas.fixture().settle();
+    canvas.fixture().frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)]).settle();
+    let mut events = tap(Key::Enter).to_vec();
+    events.push(key_repeat(Key::ArrowRight, Modifiers::NONE));
+    for _ in 0..5 {
+        canvas.fixture().frame(std::mem::take(&mut events));
+        if reports.get().0 {
+            break;
+        }
+    }
+    assert_eq!(reports.get(), (true, false), "Enter applies");
+    assert_eq!(crop.borrow().rect, start + craft_behavior::kurbo::Vec2::new(1.0, 0.0), "Enter applies the frame of the first press");
+    canvas.fixture().frame(vec![key_release(Key::ArrowRight, Modifiers::NONE)]).settle();
+    assert_eq!(crop.borrow().rect, start + craft_behavior::kurbo::Vec2::new(2.0, 0.0), "the repeat moves the frame after it");
+}
+
+/// The tool is offered every arrow of a frame, also behind one that it declines. The declined arrows stay for the canvas's
+/// body, in their order.
+#[trial]
+fn arrows_behind_a_declined_one_are_still_the_tools() {
+    for focused in [false, true] {
+        let tool = Rc::new(RefCell::new(Taker { declines_left: true, ..Taker::default() }));
+        let left: Rc<RefCell<Vec<egui::Vec2>>> = Rc::default();
+        let (run, kept) = (Rc::clone(&tool), Rc::clone(&left));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
+            let _ = Canvas::new("Document").document(Size::new(400.0, 300.0)).view(view).show_at(ui, room, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let _ = ToolHost::new().run(ui, &pass, &mut *run.borrow_mut());
+                    let space = pass.space.as_ref().expect("a canvas with a view has a space");
+                    kept.borrow_mut().extend(space.take_nudges(ui.ctx()).into_iter().map(|(direction, _)| direction));
+                }
+            });
+        });
+        fixture.settle();
+        if focused {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            assert!(fixture.focused().is_some(), "Tab focuses the canvas");
+        }
+        fixture.frame([Key::ArrowLeft, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight].into_iter().flat_map(tap).collect()).settle();
+        let direction = |key: &ToolKey| match key {
+            ToolKey::Nudge { direction, .. } => Some(*direction),
+            _ => None,
+        };
+        let taken: Vec<egui::Vec2> = tool.borrow().seen.iter().filter_map(direction).collect();
+        assert_eq!(taken, [-egui::Vec2::Y, egui::Vec2::X], "focused: {focused}");
+        assert_eq!(*left.borrow(), [-egui::Vec2::X; 2], "focused: {focused}");
+    }
 }
 
 /// A nudge carries the keys held when its arrow went down, in the order of the frame's events: a key let go after the

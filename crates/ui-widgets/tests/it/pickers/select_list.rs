@@ -614,11 +614,12 @@ fn a_wheel_turn_and_typed_text_in_one_pass_preview_the_entry_enter_picks() {
 }
 
 /// The letters typed right behind the key that opens a searchable list in the same window are all in its search field, one in
-/// a frame or all in the frame of the key.
+/// a frame or all in the frame of the key. So is text that arrives without a press of its own.
 #[trial]
 fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
     use std::cell::RefCell;
-    for together in [false, true] {
+    for (together, pressed) in [(false, true), (true, true), (true, false)] {
+        let case = format!("together: {together}, with presses: {pressed}");
         let value = Rc::new(RefCell::new(1u8));
         let held = value.clone();
         let mut fixture = Fixture::new(move |ui| {
@@ -629,7 +630,8 @@ fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
         fixture.key(Key::Tab, Modifiers::NONE).settle();
         let mut frames = vec![vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]];
         for (key, typed) in [(Key::C, "c"), (Key::A, "a"), (Key::T, "t")] {
-            frames.push(vec![key_press(key, Modifiers::NONE), text(typed), key_release(key, Modifiers::NONE)]);
+            let strokes = [key_press(key, Modifiers::NONE), text(typed), key_release(key, Modifiers::NONE)];
+            frames.push(if pressed { strokes.to_vec() } else { vec![text(typed)] });
         }
         if together {
             frames = vec![frames.concat()];
@@ -638,11 +640,11 @@ fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
             fixture.frame(events);
         }
         fixture.settle();
-        assert!(list_open(&mut fixture), "together: {together}: Enter opens the list");
+        assert!(list_open(&mut fixture), "{case}: Enter opens the list");
         let shown = fixture.texts().iter().filter(|shown| shown.text == "cat").count();
-        assert_eq!(shown, 1, "together: {together}: the search field shows every letter");
+        assert_eq!(shown, 1, "{case}: the search field shows every letter");
         fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
-        assert_eq!(*value.borrow(), 3, "together: {together}: the list picks the match");
+        assert_eq!(*value.borrow(), 3, "{case}: the list picks the match");
     }
 }
 

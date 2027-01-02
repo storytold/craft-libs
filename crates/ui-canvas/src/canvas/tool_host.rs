@@ -1392,12 +1392,6 @@ fn report_access(ctx: &Context, canvas: &ToolPass, (rect, clip): (Rect, Rect), t
     }
 }
 
-/// The arrow nudge of `intents` as a tool key, with the keys held at its press.
-fn take_nudge(intents: &mut keys::Intents) -> Option<ToolKey> {
-    let held = intents.nudge_held().to_vec();
-    intents.take_nudge().map(|(direction, mods)| ToolKey::Nudge { direction, mods, held })
-}
-
 /// An AccessKit Increment or Decrement on the tool's node.
 fn is_tool_step(request: &AccessRequest) -> bool {
     matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && request.target == Some(TOOL_NODE.into())
@@ -2381,13 +2375,19 @@ impl<'a, 't: 'a> Run<'a, 't> {
         true
     }
 
-    /// Offers the arrow nudges to the tool one by one, in the order of their presses, up to the first one it leaves.
+    /// Offers each arrow nudge to the tool, in the order of the presses. The ones it declines stay with the canvas.
     fn offer_nudges(&mut self, intents: &mut keys::Intents) -> bool {
-        let mut taken = false;
-        while self.offer(intents, take_nudge) {
-            taken = true;
-        }
-        taken
+        let mut any = false;
+        intents.offer_nudges(|direction, mods, held| {
+            let key = ToolKey::Nudge { direction, mods, held: held.to_vec() };
+            let taken = self.key(&key);
+            if taken {
+                self.response.took_key = Some(key);
+                any = true;
+            }
+            taken
+        });
+        any
     }
 
     /// The keys the canvas holds: intents routed to it while it has focus, the arrows, Enter and Escape while nothing

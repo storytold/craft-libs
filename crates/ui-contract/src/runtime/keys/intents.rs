@@ -382,6 +382,13 @@ impl Intents {
         self.nudges.pop_front().map(|nudge| (nudge.direction, nudge.mods))
     }
 
+    /// Offers every nudge to `take` in the order of the presses: its direction, its modifiers and the keys that were down
+    /// when its arrow went down. The ones for which `take` returns `false` stay for the next reader.
+    #[doc(hidden)]
+    pub fn offer_nudges(&mut self, mut take: impl FnMut(Vec2, Mods, &[Key]) -> bool) {
+        self.nudges.retain(|nudge| !take(nudge.direction, nudge.mods, &nudge.held));
+    }
+
     /// The keys that were down when the arrow of the nudge not yet taken went down, the arrow not among them; empty
     /// without one. Of several nudges it is the one that [`take_nudge`](Self::take_nudge) takes next. Unlike
     /// `keys::held`, which is the state after the frame's input, it keeps the order of the frame's events: a key let go
@@ -823,9 +830,7 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         });
         let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
         routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
-        // Nudges are taken from the front.
-        let read = routed.nudges.len().saturating_sub(intents.nudges.len());
-        routed.nudges.drain(..read);
+        routed.nudges.retain(|nudge| intents.nudges.iter().any(|left| left.place == nudge.place));
         if intents.chords.is_empty() {
             routed.chords.clear();
         }

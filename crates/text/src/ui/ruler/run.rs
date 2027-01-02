@@ -80,23 +80,24 @@ pub fn nudge_size(step: f32, fine: bool, large: bool) -> f32 {
     }
 }
 
-/// The moves and nudges taken from the focused part this pass: how far they move it, in points (positive: further
-/// from the start edge).
-fn take_steps(cx: &mut Cx<'_, TextRuler<'_>>, g: &super::Geometry, step: f32) -> f32 {
-    let mut by = 0.0;
+/// The moves and nudges taken from the focused part this pass, in their order: how far each moves it, in points (positive:
+/// further from the start edge).
+fn take_steps(cx: &mut Cx<'_, TextRuler<'_>>, g: &super::Geometry, step: f32) -> Vec<f32> {
+    let mut steps = Vec::new();
     while let Some((mv, mods)) = cx.intents().take_move() {
         let size = nudge_size(step, mods.fine, mods.extend);
         match mv {
-            NavMove::Forward | NavMove::Up => by += size * g.sign(),
-            NavMove::Back | NavMove::Down => by -= size * g.sign(),
+            NavMove::Forward | NavMove::Up => steps.push(size * g.sign()),
+            NavMove::Back | NavMove::Down => steps.push(-size * g.sign()),
             _ => {}
         }
     }
     while let Some((direction, mods)) = cx.intents().take_nudge() {
         let size = nudge_size(step, mods.alt, mods.shift);
-        by += direction.x * size * g.sign();
+        steps.push(direction.x * size * g.sign());
     }
-    by
+    steps.retain(|by| *by != 0.0);
+    steps
 }
 
 impl TextRuler<'_> {
@@ -396,18 +397,25 @@ impl TextRuler<'_> {
         }
         let Some(part) = cx.active_part() else { return };
         if part.key == COLUMN {
-            let by = take_steps(cx, g, step);
-            if let (Some(index), true) = (part.index, by != 0.0)
-                && let Some(position) = self.columns.get(index as usize).copied()
+            let steps = take_steps(cx, g, step);
+            if let Some(index) = part.index
+                && let Some(from) = self.columns.get(index as usize).copied()
             {
-                self.step_column(cx, g, index as usize, position + by);
+                let to = steps.iter().fold(from, |at, by| snap_within(at + by, 0.0, g.span(), true));
+                if (to - from).abs() > 0.0 {
+                    self.step_column(cx, g, index as usize, to);
+                }
             }
             return;
         }
         let Some(item) = RulerItem::of_part(part) else { return };
-        let by = take_steps(cx, g, step);
-        if by != 0.0 {
-            let (value, now) = moved(&values, item, item.position(&values, g.width) + by, g.width, span);
+        let steps = take_steps(cx, g, step);
+        // Each step starts where the one before it left the item.
+        let (value, now) = steps.iter().fold((values.clone(), item), |(at, item), by| {
+            let to = item.position(&at, g.width) + by;
+            moved(&at, item, to, g.width, span)
+        });
+        if !steps.is_empty() && value != values {
             cx.set(value);
             cx.focus_part(now.part());
         }

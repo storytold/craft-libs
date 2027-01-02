@@ -288,26 +288,30 @@ impl Component for VerticalRuler<'_> {
             && let Some(index) = part.index.map(|index| index as usize)
             && let Some(position) = self.rows.get(index).copied()
         {
-            let mut by = 0.0;
+            let mut to = position;
+            let mut step_by = |by: f32| {
+                if by != 0.0 {
+                    to = (to + by).clamp(0.0, height);
+                }
+            };
             let mut mods = Mods::NONE;
             while let Some((mv, moved)) = cx.intents().take_move() {
                 mods.alt |= moved.fine;
                 mods.shift |= moved.extend && !moved.fine;
                 let size = nudge_size(step, moved.fine, moved.extend);
                 match mv {
-                    NavMove::Forward | NavMove::Down => by += size,
-                    NavMove::Back | NavMove::Up => by -= size,
+                    NavMove::Forward | NavMove::Down => step_by(size),
+                    NavMove::Back | NavMove::Up => step_by(-size),
                     _ => {}
                 }
             }
             while let Some((direction, nudge)) = cx.intents().take_nudge() {
                 let size = nudge_size(step, nudge.alt, nudge.shift);
                 mods = nudge;
-                by += direction.y * size;
+                step_by(direction.y * size);
             }
-            if by != 0.0 {
-                let position = (position + by).clamp(0.0, height);
-                self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position, mods });
+            if (to - position).abs() > 0.0 {
+                self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position: to, mods });
             }
         }
         // An assistive technology `SetValue` request moves its border at once. One during a drag is dropped.

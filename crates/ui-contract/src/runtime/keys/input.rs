@@ -762,27 +762,35 @@ impl Strip<'_> {
         takes && is_arrow(key) && !((mods.cmd || mods.ctrl || mods.alt) && (self.bound)(&Chord::new(mods, key)))
     }
 
-    /// Whether a nudge with `mods`, an auto-repeat when `repeats`, waits for the keys in `batch`: for a nudge with other
-    /// modifiers, and, when it is no auto-repeat, for a key that acts at the component that reads the nudges (a claimed
-    /// chord, an Escape, an edit command, or an Enter, a Delete or a Backspace that is no auto-repeat).
-    fn nudge_waits(&self, batch: &Batch, mods: Mods, repeats: bool) -> bool {
+    /// Whether a nudge with `mods` waits for the keys in `batch`: for a nudge with other modifiers, and for a key that acts
+    /// at the component that reads the nudges (a claimed chord, an Escape, an edit command, or an Enter, a Delete or a
+    /// Backspace that is no auto-repeat).
+    fn nudge_waits(&self, batch: &Batch, mods: Mods) -> bool {
         let acts = |press: &Press| !press.repeat && matches!(press.key, Key::Enter | Key::Delete | Key::Backspace);
         batch.presses.iter().any(|press| press.mods != mods && self.is_nudge(press.key, press.mods))
-            || (!repeats && (!batch.claimed.is_empty() || !batch.escapes.is_empty() || !batch.clips.is_empty() || batch.presses.iter().any(acts)))
+            || !batch.claimed.is_empty()
+            || !batch.escapes.is_empty()
+            || !batch.clips.is_empty()
+            || batch.presses.iter().any(acts)
     }
 
-    /// Whether `chord` types text behind a key of `batch` that can open a list with a search field from the focused control:
-    /// Enter, Space, or Up or Down with Alt. The field takes the focus after the pass that opens the list, so the text waits
-    /// for it. In a text field the text belongs to that field.
-    fn follows_opening(&self, batch: &Batch, chord: Chord) -> bool {
+    /// Whether `batch` has a key that can open a list with a search field from the focused control: Enter, Space, or Up or
+    /// Down with Alt. The field takes the focus after the pass that opens the list, so text behind the key waits for it. In
+    /// a text field the text belongs to that field.
+    fn opens_list(&self, batch: &Batch) -> bool {
         let opens = |press: &Press| match press.key {
             Key::Enter | Key::Space => !(press.mods.cmd || press.mods.ctrl || press.mods.alt),
             Key::ArrowDown | Key::ArrowUp => press.mods.alt,
             _ => false,
         };
-        self.stop_keys.is_some_and(|keys| keys.owner != OwnerClass::Text)
-            && types_text(chord)
-            && batch.presses.iter().any(|press| !press.repeat && opens(press))
+        self.stop_keys.is_some_and(|keys| keys.owner != OwnerClass::Text) && batch.presses.iter().any(|press| !press.repeat && opens(press))
+    }
+
+    /// Whether `text` is typed behind a key that can open a list (`opens_list`). The space that a press of Space types is
+    /// part of that press.
+    fn text_follows_opening(&self, batch: &Batch, text: &str) -> bool {
+        let of_space = text == " " && batch.presses.last().is_some_and(|press| press.key == Key::Space);
+        !of_space && self.opens_list(batch)
     }
 
     /// Where the input behind a press of `key` with `mods` at `place` starts to wait for the next frame, when the press takes
@@ -802,8 +810,8 @@ impl Strip<'_> {
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
     /// press of it for the first one's step (`repeats_step`). Another key, a claimed chord, an Escape or a clipboard event
     /// waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before it that a component reads apart from
-    /// its nudges (`nudge_waits`), so a move, an undo and a move run in that order. A key that types text waits for a key
-    /// before it that can open a list (`follows_opening`). Nudges with the same modifiers do not
+    /// its nudges (`nudge_waits`), so a move, an undo and a move run in that order. Text and a key that types text wait for
+    /// a key before them that can open a list (`opens_list`, `text_follows_opening`). Nudges with the same modifiers do not
     /// wait for one another. The auto-repeats of a held key do not wait for one another either: they run in one pass, so
     /// the key does not go on after its release when frames are slow.
     /// `down` are the keys held before `event`.
@@ -842,11 +850,11 @@ impl Strip<'_> {
                 let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
                 let held = match self.use_of(*key, input) {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
-                    PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods, repeats),
+                    PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods),
                     PressUse::Press => {
                         !repeats
                             && (nudged()
-                                || self.follows_opening(batch, Chord::new(input.mods, *key))
+                                || (types_text(Chord::new(input.mods, *key)) && self.opens_list(batch))
                                 || ((typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods)))
                     }
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
@@ -860,7 +868,7 @@ impl Strip<'_> {
                 };
                 after_move || held || waits_for_access() || waits_for_leave()
             }
-            KeyEvent::Text(_) => waits_for_access() || waits_for_leave(),
+            KeyEvent::Text(text) => self.text_follows_opening(batch, text) || waits_for_access() || waits_for_leave(),
             KeyEvent::Clip { .. } => nudged() || waits_for_access() || waits_for_leave(),
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))

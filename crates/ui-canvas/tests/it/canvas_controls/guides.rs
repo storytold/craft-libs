@@ -10,7 +10,8 @@ use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, ShowContaine
 use craft_ui::primitives::{Draw, StrokeWidth};
 use craft_ui::style::{DataColor, StyleColor};
 use craft_ui::testing::access::Declared;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -135,6 +136,16 @@ fn a_set_value_request_moves_a_guide_that_can_move() {
 
     fixture.access(AccessActionKind::SetValue(260.0), &target).settle();
     assert_eq!(positions(), [260.0, 400.0]);
+
+    // Each arrow of a frame stops at the bounds: one past the edge and one back are a step back from the edge.
+    fixture.access(AccessActionKind::SetValue(BOUNDS.x1), &target).settle().key(Key::ArrowLeft, Modifiers::NONE).settle();
+    let one_back = positions();
+    assert!(one_back[0] < BOUNDS.x1, "the arrow moves the guide: {one_back:?}");
+    fixture.access(AccessActionKind::SetValue(BOUNDS.x1), &target).settle();
+    let taps = [Key::ArrowRight, Key::ArrowLeft].into_iter();
+    fixture.frame(taps.flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()).settle();
+    assert_eq!(positions(), one_back);
+    fixture.access(AccessActionKind::SetValue(260.0), &target).settle();
 
     fixture.drag_hold_at(pos2(260.0, 300.0), vec2(40.0, 0.0));
     let dragged = positions();
