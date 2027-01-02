@@ -1,0 +1,85 @@
+config_version = 1
+
+[[exception]]
+name = "widgets-status-bar-api-non-exhaustive"
+kind = "marker"
+rule = "api/non-exhaustive"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-contract-access"
+kind = "marker"
+rule = "contract/access"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-contract-allocate"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-contract-entry"
+kind = "marker"
+rule = "contract/entry"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-contract-layers"
+kind = "marker"
+rule = "contract/layers"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-literal-size-corner-radius"
+kind = "marker"
+rule = "literal-size/corner-radius"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-literal-size-stroke"
+kind = "marker"
+rule = "literal-size/stroke"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-literal-size-vec2"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-style-mutation"
+kind = "marker"
+rule = "style-mutation"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-test-cfg-test"
+kind = "marker"
+rule = "test/cfg-test"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-test-literal-size"
+kind = "marker"
+rule = "test/literal-size"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-status-bar-tooltip-stock"
+kind = "marker"
+rule = "tooltip/stock"
+path = "crates/ui-widgets/src/status_bar/mod.rs"
+reason = "StatusBar is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"

@@ -1,0 +1,127 @@
+config_version = 1
+
+[[exception]]
+name = "widgets-ribbon-fit-api-non-exhaustive"
+kind = "marker"
+rule = "api/non-exhaustive"
+path = "crates/ui-widgets/src/ribbon/fit.rs"
+reason = "the ribbon fitting model is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-api-non-exhaustive"
+kind = "marker"
+rule = "api/non-exhaustive"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-access"
+kind = "marker"
+rule = "contract/access"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-allocate"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-containers"
+kind = "marker"
+rule = "contract/containers"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-entry"
+kind = "marker"
+rule = "contract/entry"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-layers"
+kind = "marker"
+rule = "contract/layers"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-memory"
+kind = "marker"
+rule = "contract/memory"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-platform"
+kind = "marker"
+rule = "contract/platform"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-contract-pointer"
+kind = "marker"
+rule = "contract/pointer"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-literal-size-corner-radius"
+kind = "marker"
+rule = "literal-size/corner-radius"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-literal-size-font-id"
+kind = "marker"
+rule = "literal-size/font-id"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-literal-size-stroke"
+kind = "marker"
+rule = "literal-size/stroke"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-literal-size-vec2"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-style-mutation"
+kind = "marker"
+rule = "style-mutation"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-style-states-field"
+kind = "marker"
+rule = "style/states-field"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-test-cfg-test"
+kind = "marker"
+rule = "test/cfg-test"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
+
+[[exception]]
+name = "widgets-ribbon-mod-tooltip-stock"
+kind = "marker"
+rule = "tooltip/stock"
+path = "crates/ui-widgets/src/ribbon/mod.rs"
+reason = "Ribbon and RibbonGroup is ported Office-style chrome that predates the contract framework; it draws its own egui parts, state, sizes and colours until it is migrated"
