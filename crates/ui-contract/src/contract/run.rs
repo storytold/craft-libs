@@ -2179,9 +2179,9 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
     Room { room, in_flow, fill_body, shrink, cap, dropped }
 }
 
+// Keep locals off the recursive caller's stack at opt-level 2
 /// Step 5's extent: a sizing pass measures the shape from its content; in a real pass a body or item shape takes
 /// what its measuring run found. A body's children run here, in its measuring run.
-// Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
 #[inline(never)]
 fn extent_step(
     t: &mut dyn Erased,
@@ -2191,15 +2191,22 @@ fn extent_step(
     stage: &mut MemoryStage,
 ) -> Vec2 {
     let (ctx, facts, shape, sizing, id) = (&begun.ctx, &begun.facts, begun.shape, begun.sizing, begun.id);
+
+    // A leaf has no child extent to measure before measure_step
+    if sizing && shape == ShapeKind::Leaf {
+        return Vec2::ZERO;
+    }
+
     let env = begun.env();
-    // A body root with parts steps its press machine before its measuring run, so the body reads this pass's part
-    // presses in both runs (`BodyCx::part_press`) and its host reads them before it places the body. Step 8 finds the
-    // outcome. A member of another arena senses at step 8. A root its host shows on a layer of its own (not in flow)
-    // senses in its own arena: its steps 6 to 16 run in the layer's env, which is outside its opener's arena.
+
+    // A layer has its own arena outside its opener
     let own_arena = t.arena() || facts.text() || env.arena.is_none() || !t.in_flow();
+
+    // Both runs must read the same part presses
     if !sizing && shape == ShapeKind::Body && (facts.parts || t.declares_parts()) && own_arena {
         sensing::sense_early(ctx, id, resolved.enabled);
     }
+
     let scx = steps::style_cx(ctx, &begun.env, &begun.step1);
     if sizing || matches!(shape, ShapeKind::Body | ShapeKind::Item) {
         let measuring = Measuring { ui, at, width: None, place: &begun.place, env, scx: &scx, resolved, command: begun.step1.command.clone(), mixed };

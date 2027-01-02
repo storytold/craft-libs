@@ -184,6 +184,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.dialog.side_button" Num 24.0..=240.0 => s.dialog.side_button;
         "base.size.dialog.button_height" Num 16.0..=64.0 => s.dialog.button_height;
         "base.size.dialog.message_button" Num 16.0..=64.0 => s.dialog.message_button;
+        "base.size.dialog.message_icon" Num 16.0..=96.0 => s.dialog.message_icon;
         "base.size.page.column" Num 240.0..=2048.0 => s.page.column;
         "base.size.page.margin" Num 0.0..=240.0 => s.page.margin;
         "base.size.page.action" Num 16.0..=96.0 => s.page.action;

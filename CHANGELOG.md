@@ -61,6 +61,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
   earlier one.
 - `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
 
+### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
+
+- A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
+  held, the Done button reads "Remember" (new word `saveForWeb.remember`). Picking it reports the current settings and
+  keeps the dialog open; it writes no file. Hosts that do not opt in see no change: Done keeps its label and Alt + Done
+  closes the dialog as before.
+- `HostedSaveForWeb::take_remembered` hands the reported settings to the host once, and `SaveForWebOutput::remembered`
+  carries them for a host that shows `SaveForWebDialog` itself. Both are a `SaveForWebResult` with no path, so the host
+  stores them as it does Done's result.
+- After Remember, Reset returns to the remembered settings instead of the opening ones, and is enabled only while the
+  settings differ from them.
+- New `FormDialog::edited_with` lets the body's owner decide whether the values count as edited, in place of the
+  comparison with the opening values. Without it nothing changes.
+- The automation field `remember` (`true`) does what the button does; a dialog without `remember_button` refuses it as an
+  unknown field.
+
+### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
+
+- `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on
+  `Prompt`, draws it large. `Icon::extent` takes the same value.
+- The side is the new token `size.dialog.message_icon`: 36 points in the comfortable size set and 32 in compact. A size
+  set file without it loads with 36.
+- `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
+  name it. No consumer that could be searched uses `DialogSizes`.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
