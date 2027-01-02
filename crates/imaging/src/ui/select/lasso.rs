@@ -12,9 +12,11 @@ use super::drag::{InsideDrag, PressRule, SelectSnap, cmd_move_cursor, cursor_ove
 use super::{DragKind, Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectWords, SelectionProbe, SelectionShape};
 
 /// The reach of an outline's closing presses in this pass: a press within the slop of the first vertex or of the last
-/// closes.
-pub(super) fn reach(cx: &ToolContext<'_>) -> DraftReach {
-    DraftReach::new(f64::from(cx.slop), f64::from(cx.slop))
+/// closes. Without `double_click_closes` only the first vertex closes: the reach of the last is zero, which no press
+/// is inside, so a second press there is the next vertex.
+pub(super) fn reach(cx: &ToolContext<'_>, double_click_closes: bool) -> DraftReach {
+    let slop = f64::from(cx.slop);
+    DraftReach::new(slop, if double_click_closes { slop } else { 0.0 })
 }
 
 /// Turns a draft's answer into the tool's events: `Started` latches the operation from the press's intent, `Closed`
@@ -210,6 +212,10 @@ pub(super) fn draft_key(
 /// context menu then. With the button held the deletes are claimed too and ignored: the drag goes on. Escape cancels. The outline is dropped when the document changes
 /// ([`SelectionProbe::document`]) and on [`reset`](Self::reset).
 ///
+/// With [`double_click_closes`](Self::double_click_closes) off, a double-click and a click at the last point add
+/// points like any other click between straight segments; a click near the first point, Enter and releasing Alt
+/// still close.
+///
 /// A press inside the selection drags it (module docs) instead of drawing; a Cmd press outside it is
 /// `ToolAction::Ignored`. The closed outline is [`SelectEvent::Commit`] with a `SelectionShape::Polygon` and the
 /// operation latched at the first press.
@@ -225,6 +231,8 @@ pub struct LassoTool {
     report: Report,
     /// What a dragged selection snaps to.
     snap: SelectSnap,
+    /// A double-click, and a click at the last point, close the outline.
+    double_click_closes: bool,
 }
 
 impl Default for LassoTool {
@@ -245,7 +253,17 @@ impl LassoTool {
             inside: None,
             report: Report::default(),
             snap: SelectSnap::ALL,
+            double_click_closes: true,
         }
+    }
+
+    /// Whether a double-click closes the outline between straight segments, and with it a click at the last point
+    /// (the second click of a double-click lands there); on by default. Off, both add points as any other click
+    /// does, however fast and close together, and the outline closes on a click near its first point, on Enter and
+    /// when Alt is released. An app sets it from a preference, in every pass or when the preference changes.
+    pub fn double_click_closes(&mut self, closes: bool) -> &mut Self {
+        self.double_click_closes = closes;
+        self
     }
 
     /// The options bar's operation for outlines begun from now on.
@@ -302,7 +320,7 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     /// while the draft takes retract.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
-        tool.draft.set_reach(reach(cx));
+        tool.draft.set_reach(reach(cx, tool.double_click_closes));
         if tool.draft.for_document(probe.document()).is_some() {
             tool.inside = None;
         }
@@ -358,7 +376,7 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     /// outline with no event). With no outline open: a selection drag inside the selection, `Ignored` for Cmd
     /// outside, else the outline begins (`OutlineDraft::press`; the operation resolves from the `Started` intent).
     /// With one open: the press goes to the draft (a vertex, or a close). A second click of a run closes
-    /// (`OutlineDraft::close`).
+    /// (`OutlineDraft::close`) unless [`double_click_closes`](LassoTool::double_click_closes) is off.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         if pointer.button == PointerButton::Secondary {
@@ -376,7 +394,11 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
                 return ToolAction::Ignored;
             }
         }
-        let event = if open && pointer.clicks >= 2 { tool.draft.close() } else { tool.draft.press(sample(pointer, &place), probe.has_selection()) };
+        let event = if open && tool.double_click_closes && pointer.clicks >= 2 {
+            tool.draft.close()
+        } else {
+            tool.draft.press(sample(pointer, &place), probe.has_selection())
+        };
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
         ToolAction::Claimed
     }
