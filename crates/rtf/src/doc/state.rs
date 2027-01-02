@@ -1,4 +1,6 @@
 use super::{Align, Cell, FBlock, Fmt, Para, Rgb, VAlign};
+use craft_wordmodel::para::Anchor;
+use craft_wordmodel::props::TableFloat;
 
 /// Most characters kept of one list level's `\leveltext` (a length, then up to 255 characters).
 pub(super) const MAX_LEVEL_TEXT: usize = 256;
@@ -204,8 +206,31 @@ pub(super) struct Output {
     pub(super) row_header: bool,
     pub(super) row_rtl: bool,
     pub(super) table_rtl: bool,
+    pub(super) row_place: RowPlace,
+    pub(super) table_float: Option<TableFloat>,
     pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
+}
+
+/// Where a row definition places its table: `\tposx` and the words around it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RowPlace {
+    /// A word gave a position: distances from the text alone don't make a table float.
+    pub(super) placed: bool,
+    pub(super) float: TableFloat,
+}
+
+impl Default for RowPlace {
+    /// RTF measures from the column and the top margin until a word says otherwise.
+    fn default() -> Self {
+        RowPlace { placed: false, float: TableFloat { h_rel: Anchor::Column, v_rel: Anchor::Margin, overlap: true, ..Default::default() } }
+    }
+}
+
+impl RowPlace {
+    pub(super) fn float(&self) -> Option<TableFloat> {
+        self.placed.then_some(self.float)
+    }
 }
 
 #[derive(Clone, Debug)]
