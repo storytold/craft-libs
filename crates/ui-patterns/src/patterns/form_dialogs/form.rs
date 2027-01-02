@@ -194,8 +194,8 @@ pub struct FormOutput<V> {
     /// The value accepted by OK or a closing extra button, including a settled held answer.
     pub accepted: Option<V>,
     /// The value after the pass when it differs from the bind's at the start of the pass, the dialog opened in this pass or
-    /// Reset was picked in it: a bind that does not write through applies it. After Reset it is the value the bind's check
-    /// accepted (its `Fix` in place of the reset value); a reset the check refuses reports none.
+    /// Reset was picked in it: a bind that does not write through applies it. It is the value the bind's check accepted (its
+    /// `Fix` in place of the edited or the reset value); an edit or a reset the check refuses reports none.
     pub value: Option<V>,
     /// The bind's check refuses the values that the body left in this pass: a bind that writes through keeps its own. With
     /// [`FormDialog::whole_values`] also when the check puts the values before them in their place. Values that the body did
@@ -916,15 +916,18 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             };
             ResetFooter::report_reset(cx, changed_since_open, resets, can_accept);
             let changes = values != before || first;
-            if (changes || checks) && taken_value(&mut held, values.clone(), &before, whole_values).is_none() {
-                values_refused.set(true);
-                if let Some(restore) = on_refused.as_mut() {
-                    restore(cx);
+            if changes || checks {
+                let taken = taken_value(&mut held, values.clone(), &before, whole_values);
+                if taken.is_none() {
+                    values_refused.set(true);
+                    if let Some(restore) = on_refused.as_mut() {
+                        restore(cx);
+                    }
                 }
-            }
-            if changes {
-                let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
-                *changed.borrow_mut() = Some(values.clone());
+                if changes {
+                    let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
+                    *changed.borrow_mut() = taken;
+                }
             }
             if let Some((reason, refused, blocks)) = &refusal
                 && (*blocks || *refused == values)

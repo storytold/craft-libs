@@ -576,6 +576,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PdfExportOutput::custom_flattener_replaced` is set.
 - A preset or a standard that the bind's check refuses leaves the chosen preset, the password check boxes and the bleed
   link of Save PDF as they are. Before, the dialog named the refused preset, and the check boxes were cleared.
+- `FormOutput::value` is the value that the bind's check accepts, its `Fix` in place of the edited one, and `None` for an
+  edit that the check refuses; `PdfExportOutput::settings` with it. Before, an app that keeps the value itself
+  (`Bind::given`) was handed the refused one.
 - `HostedPdfExport::summary_text` and the text of Save Summary… have the Summary's headings, Options, Differences from the
   preset and Warnings, with their lines under them and an empty line between two groups. Before, the text listed only the
   differences and the warnings, and was empty without any.

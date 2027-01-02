@@ -2144,6 +2144,47 @@ fn a_reset_reports_the_value_the_check_accepts() {
     }
 }
 
+/// An edit in the body reports the value the binding's check accepts, for a binding the form writes and for a given one: a
+/// replaced value is reported as the check leaves it, and a refused one is not reported.
+#[trial]
+fn an_edit_reports_the_value_the_check_accepts() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for given in [false, true] {
+        for (edit, expected, left) in [(50, &[40][..], 40), (7, &[][..], 1), (20, &[20][..], 20)] {
+            let (value, reports) = (Rc::new(Cell::new(1_i32)), Rc::new(RefCell::new(Vec::new())));
+            let (held, seen) = (value.clone(), reports.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut number = held.get();
+                let bind = if given { Bind::given(number) } else { Bind::bound(&mut number) };
+                let bind = bind.check(|value| match *value {
+                    7 => Validity::Refuse(Message::new("Not seven")),
+                    over if over > 40 => Validity::Fix(40),
+                    _ => Validity::Ok,
+                });
+                let out = FormDialog::new("Checked", bind).show(ui, |ui, _, value| {
+                    if clicked(&Button::new("Edit").show(ui)) {
+                        *value = edit;
+                    }
+                    true
+                });
+                if let Some(reported) = out.value.filter(|_| given) {
+                    number = reported;
+                }
+                held.set(number);
+                seen.borrow_mut().extend(out.value);
+            });
+            fixture.settle();
+            reports.borrow_mut().clear();
+            let button = fixture.by_label("Edit").expect("the button of the body");
+            fixture.click(&button).settle();
+            assert_eq!(reports.borrow().as_slice(), expected, "given {given}: the report of an edit to {edit}");
+            assert_eq!(value.get(), left, "given {given}: the value after an edit to {edit}");
+        }
+    }
+}
+
 /// Alt's Reset requires an accepted target and a change to the bound value or the body's own state.
 #[trial]
 fn alts_reset_is_disabled_while_the_check_keeps_the_value() {
