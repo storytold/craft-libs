@@ -6022,6 +6022,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A right-click in the text of a field inside a `MemoView` shows the edit menu. The view used to replay instead of
   running, so no menu came up.
 
+### craft-ui-widgets: the wheel over a tab strip with no hidden tabs scrolls the page
+
+- A `TabStrip` with `wheel_browse` takes a turn of the wheel only while a tab is hidden in its direction. With every tab
+  in sight, or at its first or last tab, a new turn scrolls the region around the strip (storytold/craft-libs#7314).
+- The wheel now reaches the last tabs of a strip whose tabs keep their whole titles.
+- craft-ui-contract: `Collection::wheel_room` states how far a collection that takes the wheel itself can still move.
+
 ### craft-ui-contract: a shortcut on Cmd or Ctrl+Enter runs with the document canvas focused
 
 - Cmd or Ctrl+Enter that the keymap binds to an enabled command runs it while the document canvas has the focus, as it
