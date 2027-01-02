@@ -745,7 +745,8 @@ fn divided_panels() -> Vec<(String, Panel)> {
             }
             panel.set(|sequence| {
                 sequence.height = (!video_look).then_some(TALLEST);
-                sequence.scroll = Some([TALLEST, 0.0]);
+                // The video pane's scroll is from its end, where V1 is.
+                sequence.scroll = Some([0.0, 0.0]);
             });
             panels.push((format!("{videos} video, video look {video_look}"), panel));
         }
