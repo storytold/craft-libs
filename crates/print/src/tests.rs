@@ -3,6 +3,7 @@ use crate as spool;
 use craft_ui::testing::trial;
 
 pub(crate) mod driver_settings;
+// Its print-ready test PDFs serve the CUPS tests as well.
 pub(crate) mod windows_native;
 
 #[trial]
@@ -331,6 +332,75 @@ fn codes_in_a_ppd_name_are_read() {
         assert_eq!(names(latin, as_written), as_written);
     }
     assert_eq!(names("*LanguageEncoding: JIS83-RKSJ\n", "<8E86> 1<2F>2"), "<8E86> 1/2");
+}
+
+#[trial]
+fn landscape_sheets_ask_apples_cups_to_turn_them_onto_the_paper() {
+    // storytold/photocraft#7860, storytold/pdfcraft#2713: Apple's filter put a landscape sheet on
+    // the job's portrait paper unturned, and its far side was cut off.
+    use windows_native::{LETTER, LETTER_LANDSCAPE, TestPage, test_pdf};
+    let turned =
+        |pdf: &[u8], job: &Job, apple: bool| spool::lp_args_with_pdf(job, pdf, apple).windows(2).any(|a| a == ["-o", "orientation-requested=4"]);
+    let job = Job::default();
+    let quarter = |page: TestPage| TestPage { rotate: Some(90), ..page };
+    for compressed in [false, true] {
+        let pdf = |pages: &[TestPage]| test_pdf(pages, compressed);
+        assert!(turned(&pdf(&[LETTER_LANDSCAPE, LETTER_LANDSCAPE]), &job, true), "every sheet landscape");
+        assert!(!turned(&pdf(&[LETTER]), &job, true), "portrait");
+        assert!(!turned(&pdf(&[LETTER_LANDSCAPE, LETTER]), &job, true), "the option is the whole job's: a mix gets none");
+        // A sheet turned by `/Rotate` is left as it was, whichever way its box runs.
+        assert!(!turned(&pdf(&[quarter(LETTER)]), &job, true));
+        assert!(!turned(&pdf(&[quarter(LETTER_LANDSCAPE)]), &job, true));
+    }
+    // A PDF that can't be read prints as before.
+    assert_eq!(spool::lp_args_with_pdf(&job, b"%PDF-1.7 not a print-ready PDF", true), spool::lp_args_for(&job, true));
+    // An orientation the job already names stands, in any case, and lp isn't given another.
+    let landscape = test_pdf(&[LETTER_LANDSCAPE], false);
+    for key in ["orientation-requested", "Orientation-Requested", "landscape"] {
+        let own = Job { options: vec![(key.into(), "5".into())], ..Job::default() };
+        assert!(!turned(&landscape, &own, true), "{key}");
+        assert!(spool::lp_args_with_pdf(&own, &landscape, true).contains(&format!("{key}=5")), "{key}");
+    }
+}
+
+#[trial]
+fn a_job_cancelled_while_its_pdf_is_read_is_not_sent() {
+    let cancel = Cancel::new();
+    let sent = spool::prepare_then_send(&cancel, || assert!(cancel.cancel(), "nothing is being sent yet"));
+    assert!(sent.is_err());
+
+    let cancel = Cancel::new();
+    assert_eq!(spool::prepare_then_send(&cancel, || 7).ok(), Some(7));
+    assert!(!cancel.cancel(), "the job is being sent");
+}
+
+#[trial]
+fn landscape_sheets_name_their_paper_and_orientation_on_other_cups_builds() {
+    // storytold/photocraft#17928: cups-filters left a landscape sheet unturned and cut off unless
+    // the job named both.
+    use windows_native::{LETTER, LETTER_LANDSCAPE, TestPage, test_pdf};
+    let added = |pages: &[TestPage], job: &Job| {
+        let args = spool::lp_args_with_pdf(job, &test_pdf(pages, false), false);
+        let plain = spool::lp_args_for(job, false);
+        assert_eq!(args[..plain.len()], plain);
+        args[plain.len()..].iter().filter(|a| *a != "-o").cloned().collect::<Vec<_>>()
+    };
+    let job = Job::default();
+    let wide = |w, h| TestPage { media: Some([0.0, 0.0, w, h]), ..LETTER };
+    // The names carry the upright sheet's size, which CUPS matches to the queue's paper.
+    assert_eq!(added(&[LETTER_LANDSCAPE, LETTER_LANDSCAPE], &job), ["media=custom_215.9x279.4mm_215.9x279.4mm", "orientation-requested=4"]);
+    assert_eq!(added(&[wide(595.28, 419.53)], &job), ["media=custom_148x210mm_148x210mm", "orientation-requested=4"]);
+    // Upright sheets name no paper: that would undo a queue's borderless default.
+    let none: [&str; 0] = [];
+    assert_eq!(added(&[LETTER], &job), none);
+    assert_eq!(added(&[LETTER_LANDSCAPE, LETTER], &job), none, "the options are the whole job's");
+    assert_eq!(added(&[LETTER_LANDSCAPE, wide(595.28, 419.53)], &job), none, "one paper can't name two sizes");
+    assert_eq!(added(&[TestPage { rotate: Some(90), ..LETTER_LANDSCAPE }], &job), none);
+    assert_eq!(added(&[LETTER_LANDSCAPE], &Job { scaling: Scaling::ShrinkToFit, ..Job::default() }), none, "fitted to the queue's paper");
+    for key in ["Media", "orientation-requested"] {
+        let own = Job { options: vec![(key.into(), "4".into())], ..Job::default() };
+        assert_eq!(added(&[LETTER_LANDSCAPE], &own), none, "{key}");
+    }
 }
 
 #[trial]

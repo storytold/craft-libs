@@ -39,7 +39,8 @@ pub use drawn::{DrawnSheet, MAX_DRAWN_PAGES, SheetPainter, draw_refused, submit_
 pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
-#[cfg(any(test, windows))]
+// Windows evens out the sheets' paper shape; CUPS reads which way they run (`turns_landscape`).
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) mod sheets;
 #[cfg(test)]
 pub(crate) mod spool_tests;
@@ -498,6 +499,78 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
         a.extend(["-o".to_string(), format!("{APPLE_TRAY}=")]);
     }
     a
+}
+
+/// [`lp_args_for`] for the print-ready `pdf` it sends: with `orientation-requested=4` when
+/// [`turns_landscape`] says so on Apple's CUPS, and with the sheet's paper as well on other CUPS
+/// builds ([`landscape_media`]).
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+pub(crate) fn lp_args_with_pdf(job: &Job, pdf: &[u8], apple: bool) -> Vec<String> {
+    let mut a = lp_args_for(job, apple);
+    let media = if apple { None } else { landscape_media(pdf, job) };
+    if media.is_some() || turns_landscape(pdf, job, apple) {
+        a.extend(media.into_iter().flat_map(|media| ["-o".to_string(), format!("media={media}")]));
+        a.extend(["-o".to_string(), "orientation-requested=4".to_string()]);
+    }
+    a
+}
+
+/// The paper that turns a job's landscape sheets on CUPS builds other than Apple's, as a PWG
+/// 5101.1 name of the upright sheet. With `print-scaling=none`, cups-filters leaves a landscape
+/// sheet unturned and cut off unless the job names both its paper and its orientation; either
+/// alone changes nothing. CUPS matches the name to the queue's own paper by its size, either way
+/// round, so stock the driver lists wide (labels) still prints as listed.
+///
+/// `None` unless every sheet is landscape and of one size; when the job names its own paper; and
+/// for shrink-to-fit, where the filter turns the sheet itself and fits it to the queue's paper.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn landscape_media(pdf: &[u8], job: &Job) -> Option<String> {
+    if job.scaling != Scaling::Exact || job.options.iter().any(|(key, _)| key.eq_ignore_ascii_case("media")) {
+        return None;
+    }
+    let sizes = landscape_sheets(pdf, job)?;
+    let (long, short) = *sizes.first()?;
+    if sizes.iter().any(|(w, h)| (w - long).abs() > sheets::SAME || (h - short).abs() > sheets::SAME) {
+        return None;
+    }
+    let mm = |points: f64| (points * 2540.0 / 72.0).round() / 100.0;
+    let size = format!("{}x{}mm", mm(short), mm(long));
+    Some(format!("custom_{size}_{size}"))
+}
+
+/// Whether a job asks Apple's CUPS to turn its sheets a quarter turn onto the paper
+/// (`orientation-requested` 4, landscape): when every sheet of the print-ready PDF is wider than
+/// it is tall. A job's paper is named portrait (`Letter`), and Apple's PDF filter puts a sheet on
+/// it as the sheet's own box runs, so without this a landscape sheet prints unturned on portrait
+/// paper with its far side cut off (storytold/photocraft#7860, storytold/pdfcraft#2713).
+///
+/// The option is the whole job's, so a job that mixes orientations gets none. Apple's filter
+/// places a sheet by its visible box (the CropBox) and ignores `/Rotate`; a job with a
+/// quarter-turned sheet is left as it was rather than judged either way. So is a job whose
+/// `options` already name an orientation (a driver choice, or the caller's own; CUPS reads option
+/// names without regard to case), and a PDF that can't be read. Other CUPS builds need the paper
+/// named too: [`landscape_media`].
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub(crate) fn turns_landscape(pdf: &[u8], job: &Job, apple: bool) -> bool {
+    apple && landscape_sheets(pdf, job).is_some()
+}
+
+/// The width and height of each sheet, in points, when every one is landscape and the job's
+/// options name no orientation.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn landscape_sheets(pdf: &[u8], job: &Job) -> Option<Vec<(f64, f64)>> {
+    let named = |key: &str| key.eq_ignore_ascii_case("orientation-requested") || key.eq_ignore_ascii_case("landscape");
+    if job.options.iter().any(|(key, _)| named(key)) {
+        return None;
+    }
+    let read = sheets::read(pdf).ok()?;
+    read.sheets
+        .iter()
+        .map(|sheet| {
+            let (width, height) = sheet.size();
+            (sheet.rotate % 180 == 0 && width > height + sheets::SAME).then_some((width, height))
+        })
+        .collect()
 }
 
 /// One of the printer driver's job options (a PPD `OpenUI` or `JCLOpenUI` entry), such as the paper tray.
@@ -1358,6 +1431,15 @@ pub(crate) fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(us
     }
 }
 
+/// Prepares a job, then closes its cancellation: reading a large PDF takes time, and a job
+/// cancelled meanwhile is never sent.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+pub(crate) fn prepare_then_send<T>(cancel: &Cancel, prepare: impl FnOnce() -> T) -> Result<T, submission::Failure> {
+    let prepared = prepare();
+    cancel.start_sending().map_err(|e| submission::Failure::not_submitted(e.to_string()))?;
+    Ok(prepared)
+}
+
 /// [`submit`] with the spooler command given, so tests can stand in for `lp`.
 ///
 /// The job goes to `lp` on stdin, never through a file: a predictable job folder in a shared
@@ -1374,9 +1456,9 @@ pub(crate) fn submit_via_with_receipt(mut lp: std::process::Command, pdf: &[u8],
     use std::process::Stdio;
     use submission::{Failure, NativeStatus, Receipt};
 
-    cancel.start_sending().map_err(|e| Failure::not_submitted(e.to_string()))?;
+    let args = prepare_then_send(cancel, || lp_args_with_pdf(job, pdf, cfg!(target_os = "macos")))?;
     let mut child = lp
-        .args(lp_args(job))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1508,7 +1590,8 @@ pub const fn backend() -> Option<Backend> {
 /// A diagnostic command preview; creates no job file and starts no process.
 /// On Windows, where no program is started, it describes the in-process job instead: `xps-print`,
 /// then the printer and the PrintTicket's options as `key=value`. Submit with [`submit`],
-/// rather than executing this preview. PDF bytes are supplied separately.
+/// rather than executing this preview. PDF bytes are supplied separately, so what a job takes
+/// from its PDF (`orientation-requested` and, off macOS, `media` for landscape sheets) is not shown.
 pub fn command_preview(job: &Job) -> Result<Vec<String>, Error> {
     match backend() {
         Some(Backend::Cups) => Ok(std::iter::once("lp".to_string()).chain(lp_args(job)).collect()),
