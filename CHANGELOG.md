@@ -4687,6 +4687,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DockConfig::flyout_collapse_button` (off by default) puts a double arrow before the panel menu button of a collapsed
   dock column's flyout. It points to the column; a press closes the flyout and focuses the icon of the panel it showed.
 
+### craft-docx: the empty line below a table of contents from Word stays
+
+- Word often ends a table of contents' field in a paragraph of its own, which shows as an empty line. Reading a file
+  took that paragraph out, so everything below moved up a line. It now stays, without the field's end.
+
 ### craft-docx: the dates of a chart are worked out with jiff instead of chrono
 
 - `read` turns the serial days of a chart's categories and axes into dates with jiff, because chrono is unmaintained

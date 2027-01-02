@@ -61,7 +61,7 @@ pub(super) fn toc_control_to_toc(body: &mut Blocks) {
     }
     // TOCs the writer rebuilds in the same paragraphs once Update Table has turned them into the
     // engine's TOC (`range_toc_to_field`) are handed over as the range read, as without the control:
-    // - Word's layout, the field's end alone in a paragraph after the entries (it goes with them);
+    // - Word's layout, the field's end alone in a paragraph after the entries (the end goes with them);
     // - ours with a heading that isn't a `TOCHeading`, written empty and the field opening in the
     //   first entry. Kept in the control, that paragraph wouldn't be empty and each save and update
     //   would add a blank line above the entries (#2182).
@@ -74,7 +74,11 @@ pub(super) fn toc_control_to_toc(body: &mut Blocks) {
         only.then(|| (l, p.props_of_char(0).clone()))
     });
     if let Some((l, props)) = end_only {
-        engine.remove(e);
+        // Word shows that paragraph as an empty line, so it stays below the entries without the
+        // field's end: taken out, all the text after it moved up a line.
+        if let Some(Block::Para(p)) = engine.get_mut(e).map(Arc::make_mut) {
+            let _ = p.delete(0, OBJ.len_utf8());
+        }
         last = l;
         if let Some(Block::Para(p)) = engine.get_mut(l).map(Arc::make_mut) {
             let len = p.len();
