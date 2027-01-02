@@ -3933,6 +3933,61 @@ fn native_ink_keeps_alternate_content_and_preview_with_renamed_prefixes() {
     }
 }
 
+/// The picture of ink takes in its pen, so it is larger than the ink's own frame. It keeps that
+/// size, also on saving, and a size the pen can't explain is left out.
+#[test]
+fn the_picture_of_native_ink_is_larger_than_the_ink_by_its_pen() {
+    let ink = |size: u32, picture: f32| {
+        format!(
+            r#"<w:p><w:r><mc:AlternateContent><mc:Choice xmlns:wpi="{INK_NS}" Requires="wpi"><w:drawing><wp:inline><wp:extent cx="{size}" cy="{size}"/><wp:effectExtent l="57150" t="57150" r="57150" b="57150"/><wp:docPr id="1" name="Ink"/><a:graphic><a:graphicData uri="{INK_NS}"><w14:contentPart xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" r:id="rInk"><w14:xfrm><a:off x="0" y="0"/><a:ext cx="{size}" cy="{size}"/></w14:xfrm></w14:contentPart></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape style="width:{picture}pt;height:{picture}pt"><v:imagedata r:id="rPreview"/></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"#
+        )
+    };
+    // Ink of 40 points at (20, 20) in a group, its picture 3 points larger on each side.
+    let group = format!(
+        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="4" name="Group"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/><a:chOff x="0" y="0"/><a:chExt cx="1270000" cy="1270000"/></a:xfrm></wpg:grpSpPr><mc:AlternateContent><mc:Choice xmlns:wpi="{INK_NS}" Requires="wpi"><w14:contentPart xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" r:id="rInk"><w14:nvContentPartPr><w14:cNvPr id="5" name="Ink"/><w14:cNvContentPartPr/></w14:nvContentPartPr><w14:xfrm><a:off x="254000" y="254000"/><a:ext cx="508000" cy="508000"/></w14:xfrm></w14:contentPart></mc:Choice><mc:Fallback><pic:pic><pic:nvPicPr><pic:cNvPr id="5" name="Ink"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rPreview"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="215900" y="215900"/><a:ext cx="584200" cy="584200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></mc:Fallback></mc:AlternateContent></wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    // A dot, a drawing, and ink whose picture is of an unlikely size.
+    let body = [ink(360, 6.03), ink(1_270_000, 104.0), ink(1_270_000, 9000.0), group].concat();
+    let bytes = docx(
+        &body,
+        &[("rInk", "customXml", "ink/ink1.xml"), ("rPreview", "image", "media/preview.png")],
+        &[("[Content_Types].xml", INK_TYPES), ("word/ink/ink1.xml", INK_XML), ("word/media/preview.png", "original preview bytes")],
+    );
+    // How much larger than each piece of ink its picture is, on each side.
+    fn pens(o: &InlineObject, out: &mut Vec<[f32; 4]>) {
+        match o {
+            InlineObject::Graphic { w, h, graphic, .. } => {
+                let [craft_wordmodel::graphic::GraphicItem::Image { rect: [x, y, pw, ph], media }] = &graphic.items[..] else {
+                    panic!("ink without its picture")
+                };
+                assert!(!media.is_empty());
+                out.push([-x, -y, x + pw - w, y + ph - h]);
+            }
+            InlineObject::Group { children, .. } => children.iter().for_each(|c| pens(&c.obj, out)),
+            _ => {}
+        }
+    }
+    let mut d = craft_docx::read(&bytes).unwrap();
+    for save in 0..3 {
+        let mut found = Vec::new();
+        paras(&d).iter().flat_map(|p| p.objects.iter()).for_each(|o| pens(o, &mut found));
+        assert_eq!(found.len(), 4);
+        for (sides, pen) in found.iter().zip([3.0, 2.0, 0.0, 3.0]) {
+            assert!(sides.iter().all(|s| (s - pen).abs() < 0.05), "save {save}: {sides:?} instead of {pen}");
+        }
+        d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    }
+
+    // Made three times as large, the ink's pen grows with it, past the room the file kept.
+    d.para_mut(craft_wordmodel::StoryRef::Body, &craft_wordmodel::Path::top(1)).unwrap().objects[0].set_size(300.0, 300.0);
+    for _ in 0..2 {
+        d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let mut found = Vec::new();
+        pens(&paras(&d)[1].objects[0], &mut found);
+        assert!(found[0].iter().all(|s| (s - 6.0).abs() < 0.05), "{found:?}");
+    }
+}
+
 #[test]
 fn native_ink_missing_part_uses_available_fallback() {
     let bytes = ink_docx(true, true);

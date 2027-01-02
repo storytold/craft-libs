@@ -215,7 +215,10 @@ impl Writer<'_> {
         let direct_ink = ink && root.name == "w:contentPart";
         if ink && !direct_ink {
             Self::ink_transform(&mut root, (graphic.w, graphic.h), (*gw, *gh), float, 0);
+            Self::ink_preview(&mut root, ink_picture(graphic, *gw, *gh), float, 0);
         }
+        let widened = if ink { ink_room(ink_picture(graphic, *gw, *gh), (*gw, *gh), float) } else { None };
+        let float = widened.as_ref().unwrap_or(float);
         // Native ink, or an Office 2016 chart (`cx:chart`) with its fallback picture.
         let alternate = (root.name == "mc:AlternateContent").then_some(&root);
         let fallback = alternate.and_then(|e| e.child("mc:Fallback"));
@@ -686,7 +689,10 @@ impl Writer<'_> {
                     if let Some(src) = graphic.source.as_deref()
                         && let Some(mut root) = self.embedded_tree(src, rels, None)
                     {
-                        Self::place_member(&mut root, [c.x, c.y, *iw, *ih], float, 0);
+                        let frame = [c.x, c.y, *iw, *ih];
+                        let [x, y, pw, ph] = ink_picture(graphic, *iw, *ih);
+                        let picture = [c.x + x, c.y + y, pw, ph];
+                        Self::place_member(&mut root, frame, picture, float, 0);
                         w.raw(&root.to_xml());
                     }
                 }
@@ -723,6 +729,33 @@ impl Writer<'_> {
 /// external hyperlink relationship. Top-level drawings retain `drawing_link`'s policy.
 fn member_link(target: Option<&str>, rels: &mut PartRels) -> Option<String> {
     target.filter(|url| !url.is_empty()).map(|url| rels.add(rt::HYPERLINK, url, true))
+}
+
+/// The frame of the picture of ink drawn `w` × `h` points, from the ink's top left corner: its
+/// pen can make it larger than the ink.
+fn ink_picture(graphic: &craft_wordmodel::graphic::Graphic, w: f32, h: f32) -> [f32; 4] {
+    let scale = |now: f32, read: f32| if read > 0.0 { now / read } else { 1.0 };
+    let (sx, sy) = (scale(w, graphic.w), scale(h, graphic.h));
+    match graphic.items.first() {
+        Some(craft_wordmodel::graphic::GraphicItem::Image { rect: [x, y, pw, ph], .. }) => [x * sx, y * sy, pw * sx, ph * sy],
+        _ => [0.0, 0.0, w, h],
+    }
+}
+
+/// `float` with room for the pen of ink made larger, whose `picture` ([`ink_picture`]) grew with
+/// it: past the room the drawing keeps, the picture's size wouldn't count when read again.
+/// `None` when there is room.
+fn ink_room(picture: [f32; 4], (w, h): (f32, f32), float: &Float) -> Option<Float> {
+    let [_, _, pw, ph] = picture;
+    let (dx, dy) = (pw - w, ph - h);
+    let [l, t, r, b] = float.effect_extent();
+    if dx <= l + r + 0.05 && dy <= t + b + 0.05 {
+        return None;
+    }
+    let mut float = float.clone();
+    let [l, t, r, b] = float.effect;
+    float.effect = [l.max(dx / 2.0), t.max(dy / 2.0), r.max(dx / 2.0), b.max(dy / 2.0)];
+    Some(float)
 }
 
 /// The VML element that draws a shape kind, for the kinds VML has one for.

@@ -179,10 +179,13 @@ impl Reader<'_> {
             return preview.map(|(object, target)| (object, target.and_then(|target| self.keep_drawing_link(target))));
         };
         let (preview, preview_link) = preview.map(|(object, link)| (Some(object), link)).unwrap_or_default();
-        if let InlineObject::Graphic { w, h, graphic, .. } = &mut object {
+        if let InlineObject::Graphic { w, h, float, graphic, .. } = &mut object {
             let graphic = Arc::make_mut(graphic);
-            if let Some(InlineObject::Image { media, .. }) = preview {
-                graphic.items = vec![GraphicItem::Image { rect: [0.0, 0.0, *w, *h], media }];
+            if let Some(InlineObject::Image { media, w: pw, h: ph, .. }) = preview {
+                // The picture is as large as the ink and its pen: half the pen on each side.
+                let [l, t, r, b] = float.effect_extent();
+                let (dx, dy) = (pen_room(pw - *w, l + r), pen_room(ph - *h, t + b));
+                graphic.items = vec![GraphicItem::Image { rect: [-dx, -dy, *w + 2.0 * dx, *h + 2.0 * dy], media }];
             }
             if let Some(fallback) = fallback {
                 let kept =
@@ -245,9 +248,9 @@ impl Reader<'_> {
 
     /// A group or canvas member that is native ink (`content`, a `w14:contentPart`, inside
     /// `alternate` when it has a picture fallback): what to write back (the whole alternate when
-    /// it can be kept, else the ink alone) and its fallback picture (a `Document::media` key).
-    /// `None` when the ink's part is missing or isn't InkML.
-    fn ink_member(&mut self, content: &El, alternate: Option<&El>, rels: &Rels) -> Option<(Arc<Embedded>, Option<String>)> {
+    /// it can be kept, else the ink alone) and its fallback picture (a `Document::media` key)
+    /// with that picture's frame. `None` when the ink's part is missing or isn't InkML.
+    fn ink_member(&mut self, content: &El, alternate: Option<&El>, rels: &Rels) -> Option<(Arc<Embedded>, Option<(String, Xfrm)>)> {
         let InlineObject::Graphic { graphic, .. } = self.read_ink_content_part(content, rels)? else { return None };
         let mut source = graphic.source.clone()?;
         let mut preview = None;
@@ -257,8 +260,9 @@ impl Reader<'_> {
             // A malformed or over-budget fallback must not discard a valid native part.
             if let Some(whole) = self.keep_embedded(&kept, rels, &[]) {
                 source = whole;
-                preview = match fallback.child("pic:pic").and_then(|p| self.read_pic(p, rels, 0.0, 0.0, String::new(), Float::default())) {
-                    Some(InlineObject::Image { media, .. }) => Some(media),
+                let pic = fallback.child("pic:pic");
+                preview = match pic.and_then(|p| self.read_pic(p, rels, 0.0, 0.0, String::new(), Float::default())) {
+                    Some(InlineObject::Image { media, .. }) => Some((media, group_xfrm(pic.and_then(|p| p.child("pic:spPr"))))),
                     _ => None,
                 };
             }
@@ -462,7 +466,17 @@ impl Reader<'_> {
                 let mut float = float;
                 float.set_spin(xfrm_spin(e.child("w14:xfrm")));
                 // As drawing-level ink: its fallback picture, else the missing-picture box.
-                let items = vec![GraphicItem::Image { rect: [0.0, 0.0, w, h], media: preview.unwrap_or_default() }];
+                let (media, rect) = match preview {
+                    // The picture has its own frame, larger than the ink's by its pen.
+                    Some((media, p)) => {
+                        let grown =
+                            [(ox - p.off.0) * sx, (oy - p.off.1) * sy, (p.off.0 + p.ext.0 - ox - ew) * sx, (p.off.1 + p.ext.1 - oy - eh) * sy];
+                        let [l, t, r, b] = if grown.iter().all(|g| (-0.05..=MAX_PEN_PT).contains(g)) { grown.map(|g| g.max(0.0)) } else { [0.0; 4] };
+                        (media, [-l, -t, w + l + r, h + t + b])
+                    }
+                    None => (String::new(), [0.0, 0.0, w, h]),
+                };
+                let items = vec![GraphicItem::Image { rect, media }];
                 let graphic = Arc::new(Graphic { kind: GraphicKind::Ink, items, w, h, source: Some(source), ..Default::default() });
                 Some(InlineObject::Graphic { w, h, alt: alt.clone(), float, graphic })
             } else if e.name == "pic:pic" {
@@ -957,6 +971,16 @@ fn xfrm_spin(sppr: Option<&El>) -> craft_wordmodel::geom::Spin {
     };
     let rot = x.attr("rot").and_then(int).map(|v| v.rem_euclid(21_600_000) as f32 / 60_000.0).unwrap_or(0.0);
     craft_wordmodel::geom::Spin::new(rot, on_off_attr(x, "flipH"), on_off_attr(x, "flipV"))
+}
+
+/// The most room on a side that a pen's width can add to a picture of ink, in points.
+const MAX_PEN_PT: f32 = 48.0;
+
+/// What the pen adds on each side of ink whose picture is `more` points longer than its strokes'
+/// frame. Nothing when that is more than the drawing's effect extents, together `room`, leave
+/// for it: then the picture's size says nothing about the pen. Sizes in a file are rounded.
+fn pen_room(more: f32, room: f32) -> f32 {
+    if more > 0.0 && more <= room.min(2.0 * MAX_PEN_PT) + 0.05 { more / 2.0 } else { 0.0 }
 }
 
 /// The `a:xfrm` in shape properties `sppr` (zeros when missing).

@@ -3568,6 +3568,11 @@ Each is off, or as before, unless the app sets it.
   `Warning::UnsupportedObjects`. It opened as one column from the top without a warning, and still opens that way.
 - New `synth::txsm16_framed` writes a test drawing's text with the members of the frame's own style.
 
+### craft-docx: ink drawn in Word keeps its size
+
+- The fallback picture of Word ink is larger than the ink's frame by the width of the pen. It was squeezed into the
+  frame, so dots disappeared, and saved at that size. It now keeps its own size and place, in a group too.
+
 ### craft-material-document: a shared model for procedural materials
 
 - New crate with the packages, graphs, nodes, connections, exposed inputs and typed parameters of a procedural material,
