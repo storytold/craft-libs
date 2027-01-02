@@ -75,8 +75,9 @@ pub enum TextStyleKind {
 }
 
 /// Where Redefine is on offer while the text at the type target overrides nothing of its style
-/// ([`TextStylesPanel::redefine_unchanged`]). With overrides it is always on offer. The menu of a row redefines that
-/// row's style, which need not be the one at the target, so this never greys it there.
+/// ([`TextStylesPanel::redefine_unchanged`]). With overrides it is on offer, save for a base style that
+/// [`TextStylesPanel::keep_base`] keeps. The menu of a row redefines that row's style, which need not be the one at the
+/// target, so this never greys it there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RedefineUnchanged {
@@ -375,6 +376,8 @@ struct Facts {
     target: bool,
     overridden: bool,
     redefine_unchanged: RedefineUnchanged,
+    /// [`TextStylesPanel::keep_base`]: the base style is never redefined.
+    keep_base: bool,
     current: Option<u64>,
     /// The row the footer acts on: the lead of the selection, else the current style.
     picked: Option<u64>,
@@ -426,7 +429,9 @@ impl Facts {
             }
             TextStyleCommand::ClearOverride => (self.target && self.overridden).then_some(TextStyleAction::ClearOverride),
             TextStyleCommand::Redefine if !self.overridden && self.redefine_unchanged == RedefineUnchanged::Nowhere => None,
-            TextStyleCommand::Redefine => self.current.filter(|id| self.target && (*id != 0 || self.base)).map(TextStyleAction::Redefine),
+            TextStyleCommand::Redefine => {
+                self.current.filter(|id| self.target && (*id != 0 || (self.base && !self.keep_base))).map(TextStyleAction::Redefine)
+            }
             TextStyleCommand::New => Some(TextStyleAction::new_style(self.target, false)),
             TextStyleCommand::Duplicate if several => Some(TextStyleAction::DuplicateHighlighted),
             TextStyleCommand::Delete if several => Some(TextStyleAction::DeleteHighlighted),
@@ -746,6 +751,10 @@ pub struct TextStylesPanel<'a> {
     /// Where Redefine is on offer while the text overrides nothing of its style.
     #[prop]
     redefine_unchanged: RedefineUnchanged,
+    /// Redefine is never on offer for the base style (style 0), with or without overrides: not on the footer button, in
+    /// the panel menu or in its row's menu. Its other commands stay as they are.
+    #[prop]
+    keep_base: bool,
     /// The list's text with no rows, passed to the collection's `empty` prop.
     #[prop(into)]
     empty: Option<Label>,
@@ -808,6 +817,7 @@ impl<'a> TextStylesPanel<'a> {
             alt_click_keeps: false,
             alt_click_tip: true,
             redefine_unchanged: RedefineUnchanged::default(),
+            keep_base: false,
             empty: None,
             reveal: None,
         }
@@ -843,6 +853,7 @@ impl<'a> TextStylesPanel<'a> {
             alt_click_keeps,
             alt_click_tip,
             redefine_unchanged,
+            keep_base,
             empty,
             reveal,
         } = self;
@@ -931,6 +942,7 @@ impl<'a> TextStylesPanel<'a> {
                     target,
                     overridden,
                     redefine_unchanged,
+                    keep_base,
                     current,
                     picked,
                     selected: held.items.clone(),

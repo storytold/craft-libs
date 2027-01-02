@@ -4993,6 +4993,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Two Undo or two Redo presses in one frame take two steps; only the first one counted before. When the first press takes
   the last step of an editor's own history, the second one goes on to the app.
 
+### craft-text: a styles panel can keep its base style from being redefined
+
+- `TextStylesPanel::keep_base(true)` takes Redefine away for the base style (style 0), with and without overrides: on the
+  footer button, in the panel menu and in its row's menu. Style Options and Duplicate stay. Off by default.
+
 ### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
 
 - With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
