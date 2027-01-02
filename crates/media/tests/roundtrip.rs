@@ -30,6 +30,32 @@ fn entry(kind: u8) -> SampleEntry {
     }
 }
 
+/// The Fujifilm X-T20 writes the size of one channel in `stsz`, but counts interleaved
+/// frames in `stsc` and `stts`. Reading half of each chunk leaves a gap before the next.
+#[test]
+fn quicktime_pcm_returns_whole_frames_when_stsz_counts_bytes_per_channel() {
+    for big_endian in [false, true] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+        let pcm = PcmConfig { bits: 16, channels: 2, sample_rate: 48_000.0, signed: true, big_endian, float: false };
+        let audio = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+        let video = w.add_track(TrackConfig::new(SampleEntry::jpeg(64, 64), 25)).unwrap();
+        let chunks = [payload(audio, 0, 12), payload(audio, 1, 20)];
+        for data in &chunks {
+            w.write_sample(audio, WriteSample { data, duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+            w.write_sample(video, WriteSample { data: &[7; 8], duration: 1, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let mut movie = w.finish().unwrap().into_inner();
+        // First track: replace the writer's four bytes per frame with two bytes per channel.
+        let size = movie.windows(4).position(|w| w == b"stsz").unwrap() + 8;
+        movie[size..size + 4].copy_from_slice(&2u32.to_be_bytes());
+        let file = open(movie.as_slice()).unwrap();
+        for (i, data) in chunks.iter().enumerate() {
+            assert_eq!(file.read_sample(movie.as_slice(), audio, i).unwrap(), *data);
+            assert_eq!(file.tracks[audio].samples[i].duration as usize, data.len() / 4);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
