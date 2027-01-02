@@ -1189,6 +1189,6 @@ impl Component for CommentRow<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {
-        RowOut { response: cx.response.clone(), events: self.events }
+        RowOut { response: cx.response.clone(), events: self.events, replies: self.replies }
     }
 }

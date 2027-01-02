@@ -286,8 +286,10 @@ impl<'a> CommentBalloons<'a> {
             let mut events = Vec::new();
             let mut pressed = Vec::new();
             let mut cards = Vec::new();
+            let mut replies = Vec::new();
             for (at, (row, thread, rect)) in rows.into_iter().enumerate() {
-                let out = show_item(ui, rect, row, SetPosition::new(at).of(count));
+                let mut out = show_item(ui, rect, row, SetPosition::new(at).of(count));
+                let answers = std::mem::take(&mut out.replies);
                 let (placed, hit) = (Outcome::response(&out).rect, clicked(Outcome::response(&out)));
                 events.extend(ItemOutput::<Vec<CardEvent>>::into_event(out).unwrap_or_default());
                 if let Some(thread) = thread {
@@ -295,11 +297,12 @@ impl<'a> CommentBalloons<'a> {
                         pressed.push(thread);
                     }
                     cards.push((thread.id, placed));
+                    replies.extend(answers.into_iter().map(|(index, rect)| (thread.id, index, rect)));
                 }
             }
-            (response, events, pressed, cards)
+            (response, events, pressed, cards, replies)
         });
-        let (response, card_events, pressed, cards) = shown.inner;
+        let (response, card_events, pressed, cards, replies) = shown.inner;
         let mut edits = Vec::new();
         for event in card_events {
             apply(event, state, &mut edits);
@@ -310,7 +313,7 @@ impl<'a> CommentBalloons<'a> {
                 edits.push(CommentEdit::Select(vec![thread.id]));
             }
         }
-        CommentBalloonsOutput { response, edits, cards }
+        CommentBalloonsOutput { response, edits, cards, replies }
     }
 }
 
@@ -366,6 +369,9 @@ pub struct CommentBalloonsOutput {
     pub edits: Vec<CommentEdit>,
     /// Each thread's card and the rect it took this pass.
     pub cards: Vec<(ThreadId, Rect)>,
+    /// Each reply shown: its thread, its message index and the rect it took this pass, from its author line to the
+    /// bottom of its text. A point of a card in none of them belongs to the thread's first message or the buttons.
+    pub replies: Vec<(ThreadId, usize, Rect)>,
 }
 
 impl Outcome for CommentBalloonsOutput {

@@ -9534,6 +9534,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-review: comment balloons report where each reply is
+
+- New `CommentBalloonsOutput::replies` lists the thread, the message index and the rect of each reply shown, so an app
+  can tell which message of a card a click is on. `cards` still has only the whole card.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

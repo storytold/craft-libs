@@ -109,6 +109,35 @@ fn cards_stack_down_a_page_in_anchor_order_without_overlap_and_a_late_anchor_kee
     assert!((late.top() - 420.0).abs() < 0.5, "a card whose anchor lies below the card before keeps its anchor: {late:?}");
 }
 
+/// The replies of a card are reported by message index, in order, inside the card, so a host can tell which message a
+/// click is on.
+#[trial]
+fn each_reply_reports_where_it_is_in_its_card() {
+    let mut answered = thread(7, "Comment");
+    for text in ["First answer", "Second answer"] {
+        let mut reply = answered.messages[0].clone();
+        reply.text = text.into();
+        answered.messages.push(reply);
+    }
+    let replies = Rc::new(RefCell::new(Vec::new()));
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let (shown_replies, shown_cards) = (replies.clone(), cards.clone());
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let items = [BalloonItem::thread(&answered, 0, Pos2::new(30.0, 100.0))];
+        let mut state = selecting(7);
+        let out = CommentBalloons::new("Comments", &pages, &items, &mut state).now(Some(3_600)).show(ui);
+        *shown_replies.borrow_mut() = out.replies;
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).settle();
+    let (replies, card) = (replies.borrow(), cards.borrow()[0].1);
+    assert_eq!(replies.iter().map(|(id, index, _)| (id.0, *index)).collect::<Vec<_>>(), [(7, 1), (7, 2)]);
+    let (first, second) = (replies[0].2, replies[1].2);
+    assert!(card.contains_rect(first) && card.contains_rect(second), "{card:?} {first:?} {second:?}");
+    assert!(first.top() > card.top() && second.top() >= first.bottom(), "the comment, then its replies: {first:?} {second:?}");
+}
+
 /// Cards near the foot of a short page run past it; the next page's card, anchored near its top, goes below them in
 /// the shared column rather than over them, and every card stays at or below its anchor.
 #[trial]
