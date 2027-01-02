@@ -170,6 +170,19 @@ fn set_auto_color(e: &mut El, shared: Option<Rgb>, level: usize) {
         }
         return;
     }
+    // Tracked `m:ctrlPr` has a `w:ins` or `w:del` in place of its `w:rPr` (EG_RPrMath), and the
+    // properties in there. Deleted ones stay as they are.
+    if e.name == "m:ctrlPr" && (e.child("w:ins").is_some() || e.child("w:del").is_some()) {
+        if let Some(ins) = e.child_mut("w:ins").filter(|i| i.child("w:del").is_none()) {
+            auto_color_props(ins, shared);
+        }
+        return;
+    }
+    auto_color_props(e, shared);
+}
+
+/// [`set_auto_color`] in the `w:rPr` of `e`, which gets one without it.
+fn auto_color_props(e: &mut El, shared: Option<Rgb>) {
     let own = e.child("w:rPr").and_then(|p| p.child("w:color")).and_then(|c| c.attr_or_plain("w:val")).and_then(Rgb::parse);
     if own.is_some() && own != shared {
         return;

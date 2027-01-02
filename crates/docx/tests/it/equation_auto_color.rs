@@ -148,3 +148,21 @@ fn the_lines_of_a_fraction_change_with_its_runs() {
         assert_eq!(save(math, Some(TextColor::Auto)).0, fraction(&after, AUTO), "{line}");
     }
 }
+
+#[test]
+fn tracked_control_properties_get_no_second_element() {
+    let run = |color: &str| format!("<m:r><w:rPr>{color}</w:rPr><m:t>x</m:t></m:r>");
+    let fraction = |ctrl: &str, color: &str| {
+        let run = run(color);
+        format!("<m:oMath><m:f><m:fPr><m:ctrlPr>{ctrl}</m:ctrlPr></m:fPr><m:num>{run}</m:num><m:den>{run}</m:den></m:f></m:oMath>")
+    };
+    let red = r#"<w:color w:val="FF0000"/>"#;
+    let tracked = |name: &str, props: &str| format!(r#"<w:{name} w:id="1" w:author="A">{props}</w:{name}>"#);
+    let inserted = |color: &str| tracked("ins", &format!("<w:rPr>{color}</w:rPr>"));
+    let deleted = tracked("del", &format!("<w:rPr>{red}</w:rPr>"));
+    for (before, after) in [(inserted(red), inserted(AUTO)), (deleted.clone(), deleted.clone()), (tracked("ins", &deleted), tracked("ins", &deleted))]
+    {
+        let math = Math { omml: fraction(&before, red), ..source(&[""]) };
+        assert_eq!(save(math, Some(TextColor::Auto)).0, fraction(&after, AUTO), "{before}");
+    }
+}
