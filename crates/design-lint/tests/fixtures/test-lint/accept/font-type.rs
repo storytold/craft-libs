@@ -137,6 +137,11 @@ mod covered {
 pub use covered::*;
 pub fn measured() {}
 
+// The caller gets bytes, whose number comes from a type of the font crate.
+pub fn bytes() -> [u8; size_of::<skrifa::GlyphId>()] {
+    todo!()
+}
+
 // A constructor, a constant and an imported function cover a function too.
 mod built {
     pub fn tuple(font: &skrifa::FontRef) {}

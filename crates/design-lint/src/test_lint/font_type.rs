@@ -677,6 +677,9 @@ impl<'ast> Visit<'ast> for Types<'_> {
     }
 
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    // The length of an array and a constant argument are numbers to the caller, whatever they are computed from.
+    fn visit_expr(&mut self, _: &'ast syn::Expr) {}
 }
 
 #[cfg(test)]

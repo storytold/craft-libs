@@ -115,11 +115,12 @@ impl<'ast> Visit<'ast> for Enums {
     }
 }
 
-/// The enums that a module or a block declares, and what its `use` items bring in.
+/// The enums and functions that a module or a block declares, and what its `use` items bring in.
 struct Scope {
     /// The path of the module; `None` for a block too.
     module: ModulePath,
     enums: HashMap<String, Definition>,
+    functions: HashSet<String>,
     imports: Imports,
 }
 
@@ -159,8 +160,9 @@ impl Functions<'_, '_> {
     fn scope<'i>(&self, module: ModulePath, items: impl Iterator<Item = &'i Item>) -> Rc<Scope> {
         let items: Vec<&Item> = items.filter(|item| !self.skipped(item_attrs(item))).collect();
         let enums = items.iter().copied().filter_map(enum_of).collect();
+        let functions = items.iter().filter_map(|item| if let Item::Fn(item) = item { Some(item.sig.ident.to_string()) } else { None }).collect();
         let imports = items.into_iter().filter_map(|item| if let Item::Use(import) = item { Some(imported(import)) } else { None });
-        Rc::new(Scope { module, enums, imports: imports.flatten().collect() })
+        Rc::new(Scope { module, enums, functions, imports: imports.flatten().collect() })
     }
 
     /// Reads code that sees `items`, those of the module at `module` or of a block, before those around it.
@@ -350,6 +352,17 @@ impl Place<'_, '_> {
             }
         }
         at == *here
+    }
+
+    /// Whether a block in the function `name` declares another function of that name or imports one.
+    fn hides_function(&self, name: &str) -> bool {
+        let mut inside = self.scopes.iter().skip(self.functions.scopes.len()).rev();
+        let hides = inside.find_map(|scope| {
+            let imported = scope.imports.get(name).and_then(|path| path.split_last());
+            let other = imported.map(|(last, of)| last != name || !self.is_own_module(of));
+            other.or_else(|| scope.functions.contains(name).then_some(true))
+        });
+        hides.unwrap_or(false)
     }
 
     /// Whether `path` leads to the type of the `impl`.
@@ -724,6 +737,11 @@ impl<'a> Calls<'a, '_> {
                     "get" => at_index(&held, call.args.first()?).map(Held::each),
                     "iter" | "iter_mut" | "into_iter" | "rev" | "skip" | "take" | "filter" | "first" | "last" | "next" | "as_slice" | "to_vec"
                     | "ok" => held.item().map(Held::each),
+                    "keys" | "into_keys" | "values" | "values_mut" | "into_values" => {
+                        let Held::Map(key, value) = held else { return None };
+                        let side = if call.method.to_string().ends_with("keys") { key } else { value };
+                        side.map(Held::Each)
+                    }
                     "err" => held.error().map(Held::each),
                     "unwrap" | "expect" => held.item(),
                     "unwrap_err" | "expect_err" => held.error(),
@@ -820,7 +838,7 @@ impl<'ast> Visit<'ast> for Calls<'_, '_> {
         let path = segments(&e.path);
         self.found |= match path.split_last() {
             Some((name, of)) if *self.name == *name => match (of, &self.place.functions.owner) {
-                ([], None) => self.local(self.name).is_none(),
+                ([], None) => self.local(self.name).is_none() && !self.place.hides_function(name),
                 ([_, ..], None) => self.place.is_own_module(of),
                 ([_, ..], Some(_)) => self.place.is_owner(of),
                 _ => false,

@@ -869,6 +869,32 @@ fn outer(row: &Row) -> usize {
     }
 }
 
+fn imported(row: &Row) -> usize {
+    use crate::other::imported;
+    match row {
+        Row::Group(rows) => rows.iter().map(imported).sum(),
+        _ => 0,
+    }
+}
+
+fn imported_itself(row: &Row) -> usize {
+    use self::imported_itself;
+    match row {
+        Row::Group(rows) => rows.iter().map(imported_itself).sum(),
+        _ => 0, // reported
+    }
+}
+
+fn declared(row: &Row) -> usize {
+    fn declared(row: &Row) -> usize {
+        1
+    }
+    match row {
+        Row::Group(rows) => rows.iter().map(declared).sum(),
+        _ => 0,
+    }
+}
+
 fn passed(row: &Row) -> usize {
     {
         let passed = 3;
@@ -906,6 +932,8 @@ fn a_recursive_match_follows_each_part_of_a_field_on_its_own() {
         ("Self::Pair(pair) => pair.2.count_ones()", 0),
         ("Self::Named(rows) => rows.iter().map(|entry| entry.1.count_ones()).sum()", 1),
         ("Self::Named(rows) => rows.iter().map(|entry| entry.0.count_ones()).sum()", 0),
+        ("Self::Named(rows) => rows.values().map(|row| row.count_ones()).sum()", 1),
+        ("Self::Named(rows) => rows.keys().map(|code| code.count_ones()).sum()", 0),
         ("Self::Named(rows) => rows.iter().map(|(code, _)| code.count_ones()).sum()", 0),
         ("Self::Named(rows) => rows.iter().map(|(_, row)| row.count_ones()).sum()", 1),
         ("Self::Named(rows) => rows[&1].count_ones()", 1),
