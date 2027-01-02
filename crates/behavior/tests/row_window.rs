@@ -1020,6 +1020,51 @@ fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
     }
 }
 
+/// A list that stopped following its end for what the person opened follows it again once that is closed, if nothing is left
+/// below the view then. Where less is closed, or rows came meanwhile, the person is not at the end and stays.
+#[test]
+fn what_is_opened_at_the_end_and_closed_again_leaves_the_list_following() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Closes,
+        ClosesPartly,
+        ClosesAfterOthersCame,
+    }
+    for (then, is_held) in [Then::Closes, Then::ClosesPartly, Then::ClosesAfterOthersCame].into_iter().flat_map(|then| [(then, false), (then, true)])
+    {
+        let context = format!("{then:?}, held by the app: {is_held}");
+        let mut rows = Rows::new(500).in_frame();
+        let mut window = window();
+        window.list_mut().follow_end();
+        let last = 499;
+        painted_with(&mut window, &rows, 1, 0.0);
+        let press = |window: &mut RowWindow<u64>, now: f64| {
+            window.act_on(&last, now);
+            if is_held {
+                window.list_mut().hold(&last);
+            }
+        };
+        press(&mut window, 0.0);
+        (rows.write(last), rows.write(last));
+        painted_with(&mut window, &rows, 1, FRAME);
+        painted_with(&mut window, &rows, 1, 5.0);
+        assert!(!window.list().follows_end() && !window.list().at_end(), "{context}");
+        if then == Then::ClosesAfterOthersCame {
+            rows.keys.extend(1_000..1_010);
+            painted_with(&mut window, &rows, 1, 6.0);
+        }
+        press(&mut window, 9.0);
+        rows.edits.borrow_mut().insert(last, u32::from(then == Then::ClosesPartly));
+        painted_with(&mut window, &rows, 1, 9.0 + FRAME);
+        painted_with(&mut window, &rows, 1, 9.0 + 2.0 * FRAME);
+        // What comes next is followed, or not.
+        rows.keys.push(2_000);
+        painted_with(&mut window, &rows, 1, 12.0);
+        let follows = then == Then::Closes;
+        assert_eq!((window.list().follows_end(), window.list().at_end()), (follows, follows), "{context}");
+    }
+}
+
 /// A press that opens nothing, as on "Copy", beside an answer that is being written or on it, does not keep the list from
 /// following, however long the answer takes: nor does what ends it, which is a lasting key for it, a state line that goes away or
 /// a row that comes between. What the person opens beside it stays in place.

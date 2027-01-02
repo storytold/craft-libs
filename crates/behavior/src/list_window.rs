@@ -613,8 +613,9 @@ struct Hold {
 /// when the person scrolls to the end or drags the thumb to the end of its way. Any move of the person away from the end
 /// stops it, but none does while all the content is in view. So does a row in view that the app [holds](Self::hold), and one
 /// that the person acts on once that changes it ([`RowWindow::act_on`](crate::RowWindow::act_on)). A scroll toward the end
-/// starts it again, also where the end is in view already. No other thing does: not a change of the list or the view, not a
-/// reveal, even where they leave the view at the end.
+/// starts it again, also where the end is in view already. So does closing what the person opened, if nothing is left below
+/// the view. No other thing does: not another change of the list or the view, not a reveal, even where they leave the view at
+/// the end.
 ///
 /// Every other list starts at its start and stays there, showing rows added above, until the person moves away from it
 /// ([`start_attached`](Self::start_attached)). A [`start_anchored`](Self::start_anchored) list does so again when the person
@@ -650,6 +651,9 @@ pub struct ListWindow<K> {
     sought: Option<Sought<K>>,
     /// The row that is held in place of the one that covers most of the view.
     acting: Option<Acting<K>>,
+    /// Whether the end was out of view since the list stopped following it for a row that the person acts on, `None` if it did
+    /// not.
+    off_end: Option<bool>,
     /// When the last pass was, in a list that is told the time.
     clock: Option<f64>,
     /// The rows that changed on screen lately, not by what the person did to them, and when.
@@ -692,6 +696,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             aim: None,
             sought: None,
             acting: None,
+            off_end: None,
             clock: None,
             written: Vec::new(),
             view: length(view),
@@ -993,11 +998,31 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             if self.acting.as_mut().is_some_and(Acting::is_done) {
                 (self.acting, self.origin) = (None, None);
             }
+            if let Some(acting) = &mut self.acting {
+                // The pass that this is the paint of was told the time.
+                acting.left_end = None;
+            }
             self.commit();
+            self.off_end = self.off_end.filter(|_| !self.follows_end()).map(|was_off| was_off || !self.at_end());
+            self.come_back_to_end();
         }
         self.note_written(&shown);
         (self.shown, self.moved) = (shown, false);
         true
+    }
+
+    /// Follows the end again where what the person opened is closed: the list stopped following for it, the end went out of view
+    /// and is back in it. A row that the app holds stays in place until that is over. Another one can be opened again.
+    fn come_back_to_end(&mut self) {
+        let is_held = self.hold.is_some() || self.acting.as_ref().is_some_and(|acting| acting.is_certain);
+        if is_held || self.off_end != Some(true) || !self.at_end() {
+            return;
+        }
+        (self.place, self.origin, self.off_end) = (Place::Rest(Rest::End), None, None);
+        let is_last = self.held_row().and_then(|key| self.index_of(key)).is_some_and(|at| self.extents.distance(at + 1, self.len()) <= 0.0);
+        if let Some(acting) = &mut self.acting {
+            acting.follows = is_last;
+        }
     }
 
     /// `shown` is painted now: keeps which rows changed since the last paint, but for the one that the person acts on.
@@ -1027,7 +1052,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.place = Place::Rest(if self.end_anchored { Rest::End } else { Rest::Start });
         (self.origin, self.aim, self.sought, self.hold) = (None, None, None, None);
         (self.toward, self.was, self.backward, self.moved) = (None, None, false, true);
-        self.acting = None;
+        (self.acting, self.off_end) = (None, None);
         self.written.clear();
         self.shown.clear();
     }
@@ -1037,8 +1062,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// most of the view, and the rows after it make room. Nothing moves by the call. False if the row is not in the list.
     ///
     /// A list that follows its end does so no more from then on, if the row is in view: what the person acts on is stronger than
-    /// what comes at the end. It follows again when the person scrolls to the end, or the app calls
-    /// [`follow_end`](Self::follow_end). The row stays where it was painted last, also if the list grew since.
+    /// what comes at the end. It follows again when the person scrolls to the end, when what was opened is closed and nothing is
+    /// left below the view, or when the app calls [`follow_end`](Self::follow_end). The row stays where it was painted last, also
+    /// if the list grew since.
     ///
     /// The change is one of the row's extent, its key or the rows next to it, however many paints it takes: an animated fold, a
     /// row that is written in steps, or rows that come before they are measured. It is done, and the row that covers most of
@@ -1106,13 +1132,14 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             spot.rows.sort_by(|a, b| covers(&b.0).total_cmp(&covers(&a.0)));
             self.origin = None;
         }
+        self.come_back_to_end();
     }
 
     /// Stops following the end for the row `key` at `at`, which stays where it was painted. False if the list does not follow
     /// its end, or the row is out of view.
     fn leave_end(&mut self, key: &K, at: usize) -> bool {
         let Some(spot) = self.follows_end().then(|| self.spot_off_end(key, at)).flatten() else { return false };
-        (self.place, self.origin) = (Place::At(spot), None);
+        (self.place, self.origin, self.off_end) = (Place::At(spot), None, Some(false));
         true
     }
 
@@ -1505,7 +1532,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// The list of a [`RowWindow`](crate::RowWindow) does not know the keys of all its rows. One it does not know is looked up
     /// in the source when the rows are arranged next, and nothing moves if it is not there either.
     pub fn reveal(&mut self, key: &K, align: RevealAlign) -> bool {
-        self.sought = None;
+        (self.sought, self.off_end) = (None, None);
         let (Some(row), Some(placed)) = (self.index_of(key), self.placed()) else {
             self.sought = self.has_unread().then(|| Sought::Reveal(key.clone(), align));
             return self.sought.is_some();
@@ -1530,6 +1557,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// Stops following the end, without moving, until the person scrolls to it again. [`hold`](Self::hold) does this too, for a
     /// row in view that the person opens.
     pub fn stop_following(&mut self) {
+        self.off_end = None;
         if self.follows_end()
             && let Some(spot) = self.spot()
         {
@@ -1542,7 +1570,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// False if the row is not in the list and the position does not follow the end; a key that the list of a
     /// [`RowWindow`](crate::RowWindow) does not know is looked up as for [`reveal`](Self::reveal).
     pub fn restore(&mut self, position: &SavedPosition<K>) -> bool {
-        self.sought = None;
+        (self.sought, self.off_end) = (None, None);
         if position.following {
             self.follow_end();
             return true;

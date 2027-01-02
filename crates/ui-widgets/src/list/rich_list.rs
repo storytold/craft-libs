@@ -234,8 +234,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
     /// comes from elsewhere, as from a menu or a command, for rows that come later, as from a server, and for a row that is
     /// opened while it is being written: call it before the change.
     ///
-    /// A list that follows its end stops that with it, if the row is in view, until the person scrolls to the end or the app
-    /// calls [`follow_end`](Self::follow_end).
+    /// A list that follows its end stops that with it, if the row is in view, until the person scrolls to the end, closes what was
+    /// opened so that nothing is left below the view, or the app calls [`follow_end`](Self::follow_end).
     pub fn hold(&mut self, key: &K) -> bool {
         self.window.list_mut().hold(key)
     }

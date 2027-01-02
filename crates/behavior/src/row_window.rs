@@ -309,7 +309,8 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     ///
     /// Where the row changes its height within a second, or other rows come directly after it, it stays where it was painted
     /// while it goes on changing, as by [`ListWindow::hold`], and a list that follows its end follows it no more. So it is with
-    /// the last row too, where that gets higher.
+    /// the last row too, where that gets higher. Once what was opened is closed again and nothing is left below the view, the
+    /// list goes on following its end.
     ///
     /// What comes without the person ends the following never: later changes, rows that come after the last one, a last row
     /// that goes away or gets another key, and the changes of a row that was being written before, as an answer is. One counts
