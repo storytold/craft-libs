@@ -7,8 +7,9 @@ use crate::color::{
 use crate::context::Context;
 use crate::device::Device;
 use crate::function::{Function, interpolate};
-use crate::interpret::path::{get_shape_paint, set_overprint};
+use crate::interpret::path::{get_shape_paint, get_unreported_paint, set_overprint};
 use crate::interpret::state::ActiveTransferFunction;
+use crate::util::is_flat;
 use crate::{BlendMode, CacheKey, ClipPath, Image, Paint, RasterImage, StencilImage};
 use crate::{ExtendedWarning, ExtendedWarningSinkFn, FillRule, InterpreterWarning, WarningSinkFn, interpret};
 use crate::{ImageData, InkImage, LumaData, RgbData};
@@ -141,6 +142,12 @@ pub(crate) fn outside_view(dict: &Dict<'_>, context: &Context<'_>) -> bool {
             || device.x0 > view.x1
             || device.y1 < view.y0
             || device.y0 > view.y1)
+}
+
+/// Whether an image drawn now can show: the clip has an area, and so does the unit square that the
+/// image covers.
+pub(crate) fn image_shows(context: &Context<'_>) -> bool {
+    !context.clip_is_empty() && !is_flat(&context.get().ctm)
 }
 
 pub(crate) fn draw_xobject<'a>(
@@ -393,7 +400,8 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     }
     let x_object = on_plate.as_ref().unwrap_or(x_object);
     // Craft patch (image color spaces)
-    if x_object.unread_space {
+    let shows = image_shows(context);
+    if x_object.unread_space && shows {
         crate::color::note_color_fallback();
     }
     // Craft patch (XObject groups): tell the device an image with a group of its own begins.
@@ -462,9 +470,15 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     context.get_mut().graphics_state.non_stroke_alpha = 1.0;
 
     let image = if x_object.is_mask {
+        // Craft patch (external streams): a missing pattern is reported for a stencil that can show.
+        let paint = if shows {
+            get_shape_paint(context, false)
+        } else {
+            get_unreported_paint(context, false)
+        };
         Image::Stencil(StencilImage {
             // A pattern paint keeps the opacity it was set with: drop it too (patch 46).
-            paint: match get_shape_paint(context, false) {
+            paint: match paint {
                 Paint::Pattern(pattern) => Paint::Pattern(Box::new(pattern.without_opacity())),
                 paint => paint,
             },

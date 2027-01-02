@@ -133,9 +133,55 @@ fn artwork_in_another_file_that_would_not_show_is_not_reported() {
         // Two clips that have nothing in common.
         ("0 0 5 5 re W n 30 30 5 5 re W n q 40 0 0 40 0 0 cm /X Do Q", image.clone()),
         ("0 0 5 5 re W n 30 30 5 5 re W n /X Do", form.to_owned()),
+        // An image collapsed to a point and to lines, one of them slanted.
+        ("q 0 0 0 0 20 20 cm /X Do Q", image.clone()),
+        ("q 40 0 0 0 0 20 cm /X Do Q", image.clone()),
+        ("q 20 20 10 10 0 0 cm /X Do Q", image.clone()),
     ] {
         let drawn = render(content, (&dict, b""), ("", b""));
         assert_eq!((drawn.image_failed, drawn.content_truncated), (false, false), "{content} {dict}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_pattern_in_another_file_is_reported_only_where_it_would_show() {
+    let pattern = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 40 40] /XStep 40 /YStep 40 /Resources << >> /F (art.bin)";
+    let stencil = "BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 00> EI";
+    let select = "/Pattern cs /P scn /Pattern CS /P SCN";
+    let text = "BT /T3 40 Tf (a) Tj ET";
+    let truncated = |content: &str, glyph: &str, font_bbox: &str| {
+        render_with_font_bbox(content, (pattern, b""), ("", glyph.as_bytes()), font_bbox).content_truncated
+    };
+    let page_clip = "0 0 5 5 re W n 30 30 5 5 re W n";
+    for (ops, collapsed) in [
+        ("0 0 40 40 re f".to_owned(), false),
+        ("4 w 0 20 m 40 20 l S".to_owned(), false),
+        ("4 w 10 10 20 20 re B".to_owned(), false),
+        (format!("q 40 0 0 40 0 0 cm {stencil} Q"), false),
+        (format!("q 0 0 0 0 20 20 cm {stencil} Q"), true),
+    ] {
+        assert_eq!(truncated(&format!("{select} {ops}"), "", "0 0 1 1"), !collapsed, "{ops}");
+        assert!(!truncated(&format!("{select} {page_clip} {ops}"), "", "0 0 1 1"), "{ops}");
+        assert_eq!(truncated(&format!("{select} q {page_clip} Q {ops}"), "", "0 0 1 1"), !collapsed, "{ops}");
+    }
+
+    // In an uncolored glyph, whose shapes have the pattern of the text.
+    let glyph_clip = "0 0 .25 .25 re W n .5 .5 .25 .25 re W n";
+    for font_bbox in ["0 0 1 1", "0 0 0 0", "0 0 0 1"] {
+        for (ops, collapsed) in [
+            ("0 0 1 1 re f".to_owned(), false),
+            (".5 w 0 .5 m 1 .5 l S".to_owned(), false),
+            (stencil.to_owned(), false),
+            (format!("q 0 0 0 0 .5 .5 cm {stencil} Q"), true),
+        ] {
+            let shown = format!("{select} {text}");
+            let glyph = format!("1 0 0 0 1 1 d1 {ops}");
+            assert_eq!(truncated(&shown, &glyph, font_bbox), !collapsed, "{glyph} [{font_bbox}]");
+            let clipped_glyph = format!("1 0 0 0 1 1 d1 {glyph_clip} {ops}");
+            assert!(!truncated(&shown, &clipped_glyph, font_bbox), "{clipped_glyph} [{font_bbox}]");
+            assert!(!truncated(&format!("{select} {page_clip} {text}"), &glyph, font_bbox), "{glyph} [{font_bbox}]");
+        }
     }
 }
 
@@ -184,16 +230,19 @@ fn zero_type3_font_bbox_does_not_clip_external_xobjects() {
     let glyph = b"1 0 d0 /X Do";
     for (dict, data, reports_image) in [(image.as_str(), &RED[..], true), (form, &b"1 0 0 rg 0 0 1 1 re f"[..], false)] {
         let external = format!("{dict} /F (art.bin)");
-        let here = render_with_font_bbox(show, (dict, data), ("", glyph), "0 0 0 0");
-        assert_eq!(here.middle, RED, "{dict}");
-        let drawn = render_with_font_bbox(show, (&external, b""), ("", glyph), "0 0 0 0");
-        assert_eq!((drawn.image_failed, drawn.content_truncated), (reports_image, !reports_image), "{dict}");
+        // A box without width has no area either, and the last box holds the whole glyph.
+        for font_bbox in ["0 0 0 0", "0 0 0 1", "0 0 1 1"] {
+            let here = render_with_font_bbox(show, (dict, data), ("", glyph), font_bbox);
+            assert_eq!(here.middle, RED, "{dict} [{font_bbox}]");
+            let drawn = render_with_font_bbox(show, (&external, b""), ("", glyph), font_bbox);
+            assert_eq!((drawn.image_failed, drawn.content_truncated), (reports_image, !reports_image), "{dict} [{font_bbox}]");
 
-        let clipped_show = format!("0 0 10 10 re W n 20 20 10 10 re W n {show}");
-        let local_clip = b"1 0 d0 0 0 0.25 0.25 re W n 0.5 0.5 0.25 0.25 re W n /X Do";
-        for (content, proc) in [(clipped_show.as_str(), &glyph[..]), (show, &local_clip[..])] {
-            let clipped = render_with_font_bbox(content, (&external, b""), ("", proc), "0 0 0 0");
-            assert_eq!((clipped.image_failed, clipped.content_truncated), (false, false), "{content} {dict}");
+            let clipped_show = format!("0 0 10 10 re W n 20 20 10 10 re W n {show}");
+            let local_clip = b"1 0 d0 0 0 0.25 0.25 re W n 0.5 0.5 0.25 0.25 re W n /X Do";
+            for (content, proc) in [(clipped_show.as_str(), &glyph[..]), (show, &local_clip[..])] {
+                let clipped = render_with_font_bbox(content, (&external, b""), ("", proc), font_bbox);
+                assert_eq!((clipped.image_failed, clipped.content_truncated), (false, false), "{content} {dict} [{font_bbox}]");
+            }
         }
     }
 }
@@ -240,6 +289,8 @@ fn an_image_is_drawn_and_reported_without_a_mask_in_another_file() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn an_image_whose_color_space_cannot_be_read_is_reported() {
     let inline = |space: &str| format!("q 40 0 0 40 0 0 cm BI /W 1 /H 1 /BPC 8 /CS {space} /F /AHx ID FF0000> EI Q");
+    let flat_inline = format!("q 0 0 0 0 20 20 cm {} Q", inline("/Missing"));
+    let clipped = format!("0 0 5 5 re W n 30 30 5 5 re W n {DRAW}");
     let none = (String::new(), &b""[..]);
     let image = |keys: &str| (format!("{IMAGE} {keys}"), &RED[..]);
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << /XObject << /X 7 0 R >> /ColorSpace << /CS0 /DeviceRGB >> >>";
@@ -256,6 +307,11 @@ fn an_image_whose_color_space_cannot_be_read_is_reported() {
         // Not drawn.
         ("/OC /Off BDC q 40 0 0 40 0 0 cm /X Do Q EMC", image("/ColorSpace /CS0"), none.clone(), false),
         (DRAW, image("/ColorSpace /CS0 /OC 5 0 R"), none.clone(), false),
+        // Collapsed to a point or a line, and in two clips that have nothing in common.
+        ("q 0 0 0 0 20 20 cm /X Do Q", image("/ColorSpace /Missing"), none.clone(), false),
+        ("q 20 20 10 10 0 0 cm /X Do Q", image("/ColorSpace /Missing"), none.clone(), false),
+        (flat_inline.as_str(), none.clone(), none.clone(), false),
+        (clipped.as_str(), image("/ColorSpace /Missing"), none.clone(), false),
         // A mask has one component whatever its color space.
         (DRAW, image("/ColorSpace /DeviceRGB /SMask 7 0 R"), image("/ColorSpace /CS0"), false),
         (DRAW, (format!("{STENCIL} /ColorSpace /CS0"), &[0][..]), none.clone(), false),

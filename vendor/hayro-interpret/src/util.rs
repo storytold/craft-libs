@@ -158,6 +158,17 @@ impl BezPathExt for BezPath {
     }
 }
 
+/// Craft patch (skipped images): whether `transform` collapses an image to a line or a point. The
+/// interpreter divides an image's matrix by the image's size, and the rounding can leave a matrix
+/// with parallel axes a determinant a few units in the last place of its two products away from 0.
+/// An image with less area than that is far thinner than a pixel can show, unless its sides are
+/// some 10^14 pixels long, where the rasterizer's `f32` coordinates lie millions of pixels apart.
+pub fn is_flat(transform: &kurbo::Affine) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (ad, bc) = (a * d, b * c);
+    (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
+}
+
 /// Extension methods for converting a [`hayro_syntax::transform::Transform`] to a [`kurbo::Affine`].
 pub trait TransformExt {
     /// Convert to a `kurbo::Affine`.

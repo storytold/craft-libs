@@ -503,20 +503,28 @@ fn degenerate_point(sub: &[PathEl]) -> Option<Point> {
         });
     degenerate.then_some(*start)
 }
+
+/// The paint for a fill or a stroke. Craft patch (external streams): a pattern that is missing because
+/// its cell is in another file is reported, unless the clip is empty, so that nothing would show.
 pub(crate) fn get_paint<'a>(context: &Context<'a>, is_stroke: bool) -> Paint<'a> {
-    if has_missing_pattern(&context.get().graphics_state, is_stroke) {
-        crate::context::note_content_left_out();
-    }
+    report_missing_pattern(context, has_missing_pattern(&context.get().graphics_state, is_stroke));
     get_unreported_paint(context, is_stroke)
 }
 
-/// Paths and stencils in an uncolored Type 3 glyph use the text's paint. The glyph device reports
-/// a missing pattern on that paint when it draws the shape.
+/// [`get_paint`] for a path or a stencil. In an uncolored Type 3 glyph the device paints it with the
+/// paint of the text, so a missing pattern of the text is reported in place of the glyph's own.
 pub(crate) fn get_shape_paint<'a>(context: &Context<'a>, is_stroke: bool) -> Paint<'a> {
     if context.in_uncolored_type3_glyph {
+        report_missing_pattern(context, context.text_pattern_missing);
         get_unreported_paint(context, is_stroke)
     } else {
         get_paint(context, is_stroke)
+    }
+}
+
+fn report_missing_pattern(context: &Context<'_>, is_missing: bool) {
+    if is_missing && !context.clip_is_empty() {
+        crate::context::note_content_left_out();
     }
 }
 
@@ -531,8 +539,8 @@ pub(crate) fn has_missing_pattern(gs: &GraphicsState<'_>, is_stroke: bool) -> bo
 }
 
 /// Craft patch (external streams): [`get_paint`] without the report of a missing pattern, for what may
-/// not be painted with it: invisible text and Type 3 text, whose uncolored glyph device reports
-/// the inherited pattern when drawing with it.
+/// not be painted with it: invisible text, an image that covers no area, and Type 3 text, whose
+/// uncolored glyphs report the pattern when they paint a shape (see [`get_shape_paint`]).
 pub(crate) fn get_unreported_paint<'a>(context: &Context<'a>, is_stroke: bool) -> Paint<'a> {
     let data = if is_stroke {
         context.get().stroke_data()

@@ -1,7 +1,7 @@
 use crate::CMapResolverFn;
 use crate::context::{
-    Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, hold_content,
-    note_content_left_out,
+    Context, HeldContent, MAX_CACHED_TYPE3_PROCS, Type3Procs, content_left, has_no_area,
+    hold_content,
 };
 use crate::device::{Device, TextShow};
 use crate::font::glyph_simulator::GlyphSimulator;
@@ -309,8 +309,11 @@ impl<'a> Type3<'a> {
         // PdfCraft patch: context clips and shading bounds are in device space; FontBBox is in glyph space.
         // Craft patch (glyph bounds): "If all four elements of the rectangle are zero, no assumptions
         // shall be made about glyph sizes based on the font bounding box" (ISO 32000-2 Table 110), so
-        // such a glyph has the bounds of the clip where it was shown, moved to where it is drawn.
-        let bounds = if self.font_bbox == Rect::ZERO {
+        // such a glyph has the bounds of the clip where it was shown, moved to where it is drawn. So has
+        // one whose box has no area for another reason. Where that clip is empty, no glyph shows.
+        let bounds = if has_no_area(glyph.clip_bounds) {
+            Rect::ZERO
+        } else if self.font_bbox.area() == 0.0 {
             (transform * glyph.state.ctm.inverse()).transform_rect_bbox(glyph.clip_bounds)
         } else {
             root_transform.transform_rect_bbox(self.font_bbox)
@@ -334,8 +337,8 @@ impl<'a> Type3<'a> {
 
         if is_shape_glyph {
             context.in_uncolored_type3_glyph = true;
-            let missing_pattern = has_missing_pattern(&glyph.state.graphics_state, false);
-            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone(), text, missing_pattern);
+            context.text_pattern_missing = has_missing_pattern(&glyph.state.graphics_state, false);
+            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone(), text);
             interpret(iter, &resources, &mut context, &mut device);
         } else {
             interpret(iter, &resources, &mut context, device);
@@ -364,9 +367,6 @@ struct TextLook<'a> {
 struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
     inner: &'b mut T,
     paint: Paint<'a>,
-    /// Craft patch (external streams): whether the text has no paint because the cell of its pattern
-    /// is in another file, which is reported when a shape is painted.
-    missing_pattern: bool,
     text: TextLook<'a>,
     group_fill_stroke: bool,
     /// Whether a fill-and-stroke group, which has the soft mask, is open.
@@ -378,25 +378,18 @@ struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
 }
 
 impl<'a, 'b, T: Device<'a>> Type3ShapeGlyphDevice<'a, 'b, T> {
-    fn new(device: &'b mut T, paint: Paint<'a>, text: TextLook<'a>, missing_pattern: bool) -> Self {
+    fn new(device: &'b mut T, paint: Paint<'a>, text: TextLook<'a>) -> Self {
         let group_fill_stroke = !text.alpha_is_shape
             && !device.collects_type3_glyph_shapes()
             && !device.in_knockout_group();
         Self {
             inner: device,
             paint,
-            missing_pattern,
             text,
             group_fill_stroke,
             in_fill_stroke_group: false,
             groups: vec![],
             group_paint: None,
-        }
-    }
-
-    fn report_missing_pattern(&self) {
-        if self.missing_pattern {
-            note_content_left_out();
         }
     }
 
@@ -430,7 +423,6 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
         _: &Paint<'_>,
         draw_mode: &PathDrawMode,
     ) {
-        self.report_missing_pattern();
         let paint = self.group_paint.as_ref().unwrap_or(&self.paint);
         self.inner.draw_path(path, transform, paint, draw_mode);
     }
@@ -525,7 +517,6 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
         if let Image::Stencil(mut s) = image {
-            self.report_missing_pattern();
             s.paint = self.group_paint.as_ref().unwrap_or(&self.paint).clone();
             self.inner.draw_image(Image::Stencil(s), transform);
         }

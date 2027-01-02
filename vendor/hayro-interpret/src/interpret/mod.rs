@@ -15,7 +15,7 @@ use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
-    outside_view, xobject_oc,
+    image_shows, outside_view, xobject_oc,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -600,7 +600,7 @@ fn named_pattern<'a>(
 /// Craft patch (external streams): reports the X object `name`, which could not be read, if it keeps
 /// its data in another file: an image as one that failed to decode, a form as content left out. One
 /// that would not show, because of its `/OC` entry, an empty clip or, with `cull`, its place, is not
-/// reported.
+/// reported, nor is an image that covers no area.
 fn report_external_x_object(
     name: &hayro_syntax::object::Name<'_>,
     resources: &Resources<'_>,
@@ -620,7 +620,9 @@ fn report_external_x_object(
         return;
     }
     match dict.get::<hayro_syntax::object::Name<'_>>(SUBTYPE).as_deref() {
-        Some(b"Image") => (context.settings.warning_sink)(InterpreterWarning::ImageDecodeFailure),
+        Some(b"Image") if image_shows(context) => {
+            (context.settings.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+        }
         Some(b"Form") => crate::context::note_content_left_out(),
         _ => {}
     }
