@@ -18,6 +18,8 @@ mod commands;
 pub(crate) mod controls;
 pub(crate) mod filmstrip;
 mod grid;
+#[cfg(test)]
+pub(crate) mod histogram_drag_tests;
 mod mixer;
 mod preview;
 mod save_images;

@@ -27,6 +27,13 @@ pub struct RawScopeStripOutput {
     pub edit: EditResponse<RawDevelopSettings>,
 }
 
+/// The change a zone's slider makes for each point its drag travels, as storytold/photocraft#28715 measured it: 1 for
+/// the sliders in whole numbers.
+const DRAG_PER_POINT: f32 = 1.0;
+
+/// The same for Exposure, in stops: 0.01.
+const EXPOSURE_PER_POINT: f32 = 0.01;
+
 /// The slider row a tone zone edits: the zone's key is the settings field's name.
 fn zone_slider(key: &str) -> Option<&'static Slider> {
     LIGHT.iter().find(|row| row.key == key)
@@ -38,22 +45,22 @@ fn zone_text(row: &Slider, settings: &RawDevelopSettings) -> String {
     if row.step < 1.0 { format!("{value:.2}") } else { format!("{value:.0}") }
 }
 
-/// How a zone's slider row moves: its range and step, its default as the reset, and a drag across the plot's width
-/// that spans twice the range's end (PhotoCraft's tone-zone drag).
+/// How a zone's slider row moves: its range and step, its default as the reset, and a drag that changes it by the
+/// same amount for each point it travels, whatever the width of the plot.
 fn zone_scale(row: &Slider) -> ZoneScale {
-    let limit = row.max as f32;
-    ZoneScale::new(row.min as f32..=limit, limit * 2.0, row.step as f32, (row.get)(&RawDevelopSettings::default()))
+    let per_point = if row.key == "exposure" { EXPOSURE_PER_POINT } else { DRAG_PER_POINT };
+    ZoneScale::by_point(row.min as f32..=row.max as f32, per_point, row.step as f32, (row.get)(&RawDevelopSettings::default()))
 }
 
 /// The values of the zones' fields in `settings`, in the zones' order.
 fn zone_values(settings: &RawDevelopSettings) -> ZoneValues {
-    ZoneValues(ToneZone::CAMERA_RAW.iter().map(|zone| zone_slider(zone.key).map_or(0.0, |row| (row.get)(settings))).collect())
+    ZoneValues(ToneZone::RAW_DEVELOP.iter().map(|zone| zone_slider(zone.key).map_or(0.0, |row| (row.get)(settings))).collect())
 }
 
 /// `base` with each zone's field set to its value in `values`.
 fn with_zones(base: &RawDevelopSettings, values: &ZoneValues) -> RawDevelopSettings {
     let mut settings = base.clone();
-    for (zone, value) in ToneZone::CAMERA_RAW.iter().zip(&values.0) {
+    for (zone, value) in ToneZone::RAW_DEVELOP.iter().zip(&values.0) {
         if let Some(row) = zone_slider(zone.key) {
             (row.set)(&mut settings, *value);
         }
@@ -61,7 +68,8 @@ fn with_zones(base: &RawDevelopSettings, values: &ZoneValues) -> RawDevelopSetti
     settings
 }
 
-/// The scope panel with Camera Raw's tone zones over the bound settings, and the zone edits written back to them.
+/// The scope panel with RAW Develop's tone zones over the bound settings, the line under the plot that names the zone
+/// under the pointer, and the zone edits written back to the settings.
 fn zone_panel(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
@@ -71,7 +79,7 @@ fn zone_panel(
     has_selection: bool,
 ) -> RawScopeStripOutput {
     let base = settings.reborrow().read(cx).and_then(|held| held.same().cloned());
-    let rows: Vec<Option<&Slider>> = ToneZone::CAMERA_RAW.iter().map(|zone| zone_slider(zone.key)).collect();
+    let rows: Vec<Option<&Slider>> = ToneZone::RAW_DEVELOP.iter().map(|zone| zone_slider(zone.key)).collect();
     // A zone without a row keeps a range of one value, so it never moves.
     let scales: Vec<ZoneScale> = rows.iter().map(|row| row.map_or(ZoneScale::new(0.0..=0.0, 0.0, 0.0, 0.0), zone_scale)).collect();
     let texts: Vec<Label> = rows
@@ -88,7 +96,7 @@ fn zone_panel(
         Some(frame) => panel.frame(frame),
         None => panel,
     };
-    let panel = panel.zones(&ToneZone::CAMERA_RAW, &scales, &texts, Bind::given(values)).has_selection(has_selection).show(ui);
+    let panel = panel.zones(&ToneZone::RAW_DEVELOP, &scales, &texts, Bind::given(values)).zone_line().has_selection(has_selection).show(ui);
     // The zones' values in the settings around them; nothing edits a mixed value.
     let events = base.as_ref().map(|base| panel.zone.clone().map(|values| with_zones(base, &values))).unwrap_or_default();
     for event in &events {
@@ -103,7 +111,7 @@ fn unshown(response: &egui::Response) -> RawScopeStripOutput {
     RawScopeStripOutput { panel: None, edit: EditResponse::lifted(response.clone(), EditEvents::new(), None) }
 }
 
-/// The docked scope above the controls: a `ScopePanel` with Camera Raw's tone zones and typical histogram scale, its
+/// The docked scope above the controls: a `ScopePanel` with RAW Develop's tone zones and typical histogram scale, its
 /// context menu and a Float action in the section header.
 #[must_use = "show the strip with `show`"]
 #[derive(Pattern, Props)]

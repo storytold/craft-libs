@@ -16,6 +16,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Rect, Vec2};
+use std::cell::Cell;
 use std::ops::RangeInclusive;
 
 /// One zone's slider node and part; the index names the zone.
@@ -30,41 +31,62 @@ const LARGE_STEP: i32 = 10;
 /// The alpha of the hovered zone's band over `text.normal`.
 const BAND_ALPHA: f32 = 0.055;
 
-/// One tone zone over the plot: a range of the plot's width (0..=1) that edits one of the host's controls. Zones are
-/// data: PhotoCraft's Camera Raw and LightCraft's Basic panel disagree, so each app passes its own set.
+/// The share of the plot's height that RAW Develop's Contrast strip takes from the top. storytold/photocraft#28715
+/// measured "about 40 %".
+const RAW_DEVELOP_STRIP: f32 = 0.40;
+
+/// One tone zone over the plot: a range of the plot's width (0..=1), over its whole height or a part of it, that edits
+/// one of the host's controls. Zones are data: PhotoCraft's Camera Raw and LightCraft's Basic panel disagree, so each
+/// app passes its own set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ToneZone {
-    /// A stable key the host maps to its control ("blacks", "shadows", "exposure", "highlights", "whites").
+    /// A stable key the host maps to its control ("blacks", "shadows", "exposure", "highlights", "whites", "contrast").
     pub key: &'static str,
     /// Where the zone starts, as a share of the plot width.
     pub from: f32,
     /// Where it ends.
     pub to: f32,
+    /// Where the zone starts down the plot, as a share of the plot height: 0 at the plot's top.
+    pub top: f32,
+    /// Where it ends down the plot: 1 at the plot's bottom.
+    pub bottom: f32,
 }
 
 impl ToneZone {
     /// Camera Raw's five zones: Blacks 0-0.10, Shadows 0.10-0.25, Exposure 0.25-0.75, Highlights 0.75-0.90, Whites
     /// 0.90-1.
     pub const CAMERA_RAW: [ToneZone; 5] = [
-        ToneZone { key: "blacks", from: 0.0, to: 0.10 },
-        ToneZone { key: "shadows", from: 0.10, to: 0.25 },
-        ToneZone { key: "exposure", from: 0.25, to: 0.75 },
-        ToneZone { key: "highlights", from: 0.75, to: 0.90 },
-        ToneZone { key: "whites", from: 0.90, to: 1.0 },
+        ToneZone { key: "blacks", from: 0.0, to: 0.10, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "shadows", from: 0.10, to: 0.25, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "exposure", from: 0.25, to: 0.75, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "highlights", from: 0.75, to: 0.90, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "whites", from: 0.90, to: 1.0, top: 0.0, bottom: 1.0 },
     ];
 
     /// Lightroom's five zones: Blacks 0-0.15, Shadows 0.15-0.35, Exposure 0.35-0.65, Highlights 0.65-0.85, Whites
     /// 0.85-1.
     pub const LIGHTROOM: [ToneZone; 5] = [
-        ToneZone { key: "blacks", from: 0.0, to: 0.15 },
-        ToneZone { key: "shadows", from: 0.15, to: 0.35 },
-        ToneZone { key: "exposure", from: 0.35, to: 0.65 },
-        ToneZone { key: "highlights", from: 0.65, to: 0.85 },
-        ToneZone { key: "whites", from: 0.85, to: 1.0 },
+        ToneZone { key: "blacks", from: 0.0, to: 0.15, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "shadows", from: 0.15, to: 0.35, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "exposure", from: 0.35, to: 0.65, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "highlights", from: 0.65, to: 0.85, top: 0.0, bottom: 1.0 },
+        ToneZone { key: "whites", from: 0.85, to: 1.0, top: 0.0, bottom: 1.0 },
     ];
 
-    /// The zone's name: the [`ScopeWords`] word for the five standard keys, else the key.
+    /// RAW Develop's six zones, as storytold/photocraft#28715 measured them: Contrast over the whole width in the
+    /// upper strip of the plot, and under it Blacks 0-0.10, Shadows 0.10-0.33, Exposure 0.33-0.67, Highlights
+    /// 0.67-0.90 and Whites 0.90-1. Contrast comes last, so the five beside each other keep their order for the keys.
+    pub const RAW_DEVELOP: [ToneZone; 6] = [
+        ToneZone { key: "blacks", from: 0.0, to: 0.10, top: RAW_DEVELOP_STRIP, bottom: 1.0 },
+        ToneZone { key: "shadows", from: 0.10, to: 0.33, top: RAW_DEVELOP_STRIP, bottom: 1.0 },
+        ToneZone { key: "exposure", from: 0.33, to: 0.67, top: RAW_DEVELOP_STRIP, bottom: 1.0 },
+        ToneZone { key: "highlights", from: 0.67, to: 0.90, top: RAW_DEVELOP_STRIP, bottom: 1.0 },
+        ToneZone { key: "whites", from: 0.90, to: 1.0, top: RAW_DEVELOP_STRIP, bottom: 1.0 },
+        ToneZone { key: "contrast", from: 0.0, to: 1.0, top: 0.0, bottom: RAW_DEVELOP_STRIP },
+    ];
+
+    /// The zone's name: the [`ScopeWords`] word for the six standard keys, else the key.
     pub fn label<'l>(&self, words: &'l ScopeWords) -> &'l str {
         match self.key {
             "blacks" => words.blacks.as_str(),
@@ -72,15 +94,22 @@ impl ToneZone {
             "exposure" => words.exposure.as_str(),
             "highlights" => words.highlights.as_str(),
             "whites" => words.whites.as_str(),
+            "contrast" => words.contrast.as_str(),
             other => other,
         }
     }
 
-    /// The zone at `x`, a share of the plot width (clamped to 0..=1): the first zone whose `to` lies past `x`, the
-    /// last one at 1.
+    /// Whether the zone takes the plot's whole height.
+    fn whole_height(&self) -> bool {
+        self.top <= 0.0 && self.bottom >= 1.0
+    }
+
+    /// The zone at `x`, a share of the plot width (clamped to 0..=1), of those that reach the plot's bottom: the first
+    /// one whose `to` lies past `x`, the last one at 1.
     pub fn at(zones: &[ToneZone], x: f32) -> Option<usize> {
         let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
-        zones.iter().position(|zone| zone.to > x).or(zones.len().checked_sub(1))
+        let low = |zone: &ToneZone| zone.bottom >= 1.0;
+        zones.iter().position(|zone| low(zone) && zone.to > x).or_else(|| zones.iter().rposition(low))
     }
 }
 
@@ -93,19 +122,29 @@ pub struct ZoneScale {
     /// The highest value.
     pub max: f32,
     /// The change a drag across the plot's full width makes (PhotoCraft: twice the range's end, so 10 stops for
-    /// Exposure and 200 for the others). Shift drags a tenth as far.
+    /// Exposure and 200 for the others). Shift drags a tenth as far. Not read while [`per_point`](Self::per_point) is
+    /// set.
     pub drag: f32,
     /// The change of one arrow key press or screen reader Increment.
     pub step: f32,
     /// The value a double click on the zone restores.
     pub reset: f32,
+    /// The change a drag makes for each point the pointer travels, whatever the plot's width; `None` moves by
+    /// [`drag`](Self::drag) over the plot's width. Shift drags a tenth as far.
+    pub per_point: Option<f32>,
 }
 
 impl ZoneScale {
     /// A control over `range` that a drag across the plot's width moves by `drag`, an arrow key by `step`, and a
     /// double click resets to `reset`.
     pub fn new(range: RangeInclusive<f32>, drag: f32, step: f32, reset: f32) -> Self {
-        ZoneScale { min: *range.start(), max: *range.end(), drag, step, reset }
+        ZoneScale { min: *range.start(), max: *range.end(), drag, step, reset, per_point: None }
+    }
+
+    /// A control over `range` that a drag moves by `per_point` for each point the pointer travels, in a plot of any
+    /// width, an arrow key by `step`, and a double click resets to `reset`.
+    pub fn by_point(range: RangeInclusive<f32>, per_point: f32, step: f32, reset: f32) -> Self {
+        ZoneScale { per_point: Some(per_point), ..ZoneScale::new(range, 0.0, step, reset) }
     }
 
     /// `value` held to the range.
@@ -150,7 +189,7 @@ pub struct ToneZonesStyle {
     pub focus: FocusLook,
     /// The band over the zone the pointer or the focus is on.
     pub band: StyleColor,
-    /// The height of the strip along the plot's top where a press takes no zone.
+    /// The height of the strip along the plot's top where a press takes no zone that is as high as the plot.
     #[style(closed = "it is the height of the clipping warnings, which `ClipWarningStyle` sets")]
     strip: f32,
     /// The corners of the band: square.
@@ -168,11 +207,16 @@ struct Held {
 /// press locks the zone under it for the whole drag; the hovered or pressed zone shows its band; Page Up and Page Down
 /// move the focused zone, the arrows step it and a double click resets it.
 ///
+/// A zone as high as the plot starts under the strip of the clipping warnings. One with a part of the height
+/// ([`ToneZone::top`], [`ToneZone::bottom`]) lies where it says, also under a warning, which is shown over the zones
+/// and keeps its own presses.
+///
 /// The value is the [`ZoneValues`] of the controls the zones edit, each moved as its [`ZoneScale`] says: a drag sets
 /// the pressed zone's value to its value at the press plus the travel's share of the plot width times
-/// [`ZoneScale::drag`], one gesture; each arrow press, Increment, Decrement, SetValue and double
-/// click is a one-shot change. An app maps the values to its controls. AccessKit: a group named
-/// [`ScopeWords::tone_zones`] holding one slider per zone, named by its label, with the zone's value and range.
+/// [`ZoneScale::drag`], or the travel in points times [`ZoneScale::per_point`], one gesture; each arrow press,
+/// Increment, Decrement, SetValue and double click is a one-shot change. An app maps the values to its controls.
+/// AccessKit: a group named [`ScopeWords::tone_zones`] holding one slider per zone, named by its label, with the
+/// zone's value and range.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub struct ToneZones<'a> {
     #[common]
@@ -183,26 +227,43 @@ pub struct ToneZones<'a> {
     zones: &'a [ToneZone],
     scales: &'a [ZoneScale],
     texts: &'a [Label],
+    /// The cell that takes the zone that shows its band in this pass: the scope panel reads it for its line under the
+    /// plot.
+    #[prop(vis = "pub(super)", name = "lit_into")]
+    lit: Option<&'a Cell<Option<usize>>>,
 }
 
 impl<'a> ToneZones<'a> {
     /// The zones over the plot, with each zone's scale and value text in the same order (the text is the tooltip's
     /// and the slider's value).
     pub fn new(label: impl Into<Label>, zones: &'a [ToneZone], scales: &'a [ZoneScale], texts: &'a [Label]) -> Self {
-        ToneZones { common: Common::new(), value: Bind::kept(), zones, scales, texts }.label(label).ltr_axis()
+        ToneZones { common: Common::new(), value: Bind::kept(), zones, scales, texts, lit: None }.label(label).ltr_axis()
     }
 
     fn value_text(&self, zone: usize) -> &str {
         self.texts.get(zone).map_or("", Label::as_str)
     }
 
-    /// The rect of a zone below the strip.
+    /// The rect of a zone: its share of the plot's width and height. A zone as high as the plot starts `strip` under
+    /// the plot's top.
     fn zone_rect(&self, rect: Rect, strip: f32, zone: &ToneZone) -> Rect {
         let width = rect.width();
-        Rect::from_min_max(
-            egui::pos2(rect.left() + zone.from * width, (rect.top() + strip).min(rect.bottom())),
-            egui::pos2(rect.left() + zone.to * width, rect.bottom()),
-        )
+        let down = |share: f32| egui::lerp(rect.top()..=rect.bottom(), share);
+        let (top, bottom) =
+            if zone.whole_height() { ((rect.top() + strip).min(rect.bottom()), rect.bottom()) } else { (down(zone.top), down(zone.bottom)) };
+        Rect::from_min_max(egui::pos2(rect.left() + zone.from * width, top), egui::pos2(rect.left() + zone.to * width, bottom))
+    }
+
+    /// The zone that shows its band: the pressed one, else the one under the pointer, else the one the keys are on
+    /// while the zones hold the focus.
+    fn lit_zone(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let held = cx.recall::<Held>();
+        let over = |at: &usize| {
+            let phase = cx.part(ZONE.at(*at as u64)).press.phase;
+            matches!(phase, PressPhase::Hover) || phase.button_down()
+        };
+        let hovered = (0..self.zones.len()).find(over);
+        held.pressed.or(hovered).or(cx.is_focused().then_some(held.focused).flatten())
     }
 }
 
@@ -267,7 +328,11 @@ impl Component for ToneZones<'_> {
             let fine = if press.mods.shift { FINE } else { 1.0 };
             // The gesture's start with the zone moved by the travel since the press.
             let dragged = |cx: &Cx<'_, Self>, origin: egui::Pos2, pos: egui::Pos2| {
-                let moved = |value: f32, scale: &ZoneScale| value + (pos.x - origin.x) / width * fine * scale.drag;
+                let travel = pos.x - origin.x;
+                let moved = |value: f32, scale: &ZoneScale| match scale.per_point {
+                    Some(per_point) => value + travel * fine * per_point,
+                    None => value + travel / width * fine * scale.drag,
+                };
                 match cx.gesture_before()? {
                     Mixed::Same(start) => start.with(scales, at, moved),
                     Mixed::Mixed => resets.with(scales, at, moved),
@@ -385,19 +450,15 @@ impl Component for ToneZones<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let held = cx.recall::<Held>();
-        let over = |at: &usize| {
-            let phase = cx.part(ZONE.at(*at as u64)).press.phase;
-            matches!(phase, PressPhase::Hover) || phase.button_down()
-        };
-        let hovered = (0..self.zones.len()).find(over);
-        let shown = held.pressed.or(hovered).or(cx.is_focused().then_some(held.focused).flatten());
-        let Some(zone) = shown.and_then(|at| self.zones.get(at)) else { return };
+        let Some(zone) = self.lit_zone(cx).and_then(|at| self.zones.get(at)) else { return };
         let band = PaintShape::Rect(self.zone_rect(cx.rect, 0.0, zone), cx.style.radius);
         ui.draw().fill(&band, cx.style.band);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<ZoneValues> {
+        if let Some(lit) = self.lit {
+            lit.set(self.lit_zone(&cx));
+        }
         cx.edit_response()
     }
 }
