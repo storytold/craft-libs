@@ -203,6 +203,27 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
     assert!(!selected.items.contains(&2), "a tile outside the rectangle is not: {:?}", selected.items);
 }
 
+/// A drag in the List view begun in the empty space below the last row selects the rows its rectangle sweeps, and only
+/// those.
+#[trial]
+fn a_drag_from_the_space_below_the_rows_selects_with_a_marquee() {
+    let selection: Rc<RefCell<Selection<u32>>> = Rc::default();
+    let held = selection.clone();
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::List;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut selected = held.borrow_mut();
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).selection(Bind::bound(&mut *selected)).show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let last = fixture.by_label("Beach.mov").expect("the last row").rect;
+    let from = last.center_bottom() + vec2(0.0, 40.0);
+    fixture.drag_at(from, last.center() - from).settle();
+    let selected = selection.borrow();
+    assert!(selected.items.contains(&10), "the swept row is selected: {:?}", selected.items);
+    assert!(!selected.items.contains(&3), "a row outside the rectangle is not: {:?}", selected.items);
+}
+
 /// The count line counts items, as its total does: a selected bin (a new one, named in place) leaves it at the item
 /// count, while a selected item reads as one of them.
 #[trial]

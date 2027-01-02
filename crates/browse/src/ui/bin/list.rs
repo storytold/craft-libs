@@ -88,7 +88,7 @@ fn stamp_of<K: Hash>(shown: Option<&K>, search: &str, sort: Option<&ColumnSort>)
 }
 
 /// Draws the List view: a `Table` over the rows in display order (bins before items, sorted by the
-/// header's sort, open bins' children under them, a group for every bin). The table owns selection,
+/// header's sort, open bins' children under them, a group for every bin). The table owns selection, the marquee,
 /// the double click, the context-menu request, the row drag and the rename; this view maps its events to
 /// `BinEvent`s and turns a drag onto a bin row, from this table or another, into `Drop`.
 pub(super) fn list_view<K, M>(ui: &mut Ui, input: ViewIn<'_, K, M>) -> ViewOut<K>
@@ -146,6 +146,7 @@ where
         .id(id)
         .tree(true)
         .select(SelectMode::Multi)
+        .marquee(true)
         .selection(selection)
         .sort(sort)
         .rename(true)
