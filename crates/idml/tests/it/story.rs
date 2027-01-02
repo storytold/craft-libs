@@ -154,3 +154,20 @@ fn deeply_nested_containers_are_read() {
     let s = Story::from_el(&parse_part(xml.as_bytes()).unwrap());
     assert_eq!(s.text(|_| None), "x");
 }
+
+/// An object style's Story Options can leave direction and orientation unset; that reads back
+/// as unknown, not as left-to-right or horizontal, and writes back the same way.
+#[test]
+fn story_preference_keeps_an_unset_direction_apart_from_left_to_right() {
+    use craft_idml::model::{StoryDirection, StoryOrientation, StoryPreferenceValues};
+    let xml = r#"<StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="12" FrameType="TextFrameType" StoryOrientation="Unknown" StoryDirection="UnknownDirection" />"#;
+    let unset = StoryPreferenceValues::from_el(&parse_part(xml.as_bytes()).unwrap());
+    assert_eq!(unset.direction, Some(StoryDirection::Unknown));
+    assert_eq!(unset.orientation, Some(StoryOrientation::Unknown));
+    assert_eq!(StoryPreferenceValues::from_el(&unset.to_el()), unset);
+
+    let rtl = StoryPreferenceValues::new(Some(true), Some(18.0), Some(StoryOrientation::Horizontal), Some(StoryDirection::RightToLeft));
+    let back = StoryPreferenceValues::from_el(&rtl.to_el());
+    assert_eq!(back, rtl);
+    assert_ne!(back.direction, unset.direction);
+}

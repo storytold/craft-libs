@@ -139,6 +139,122 @@ impl StoryPreference {
     }
 }
 
+/// `StoryDirection` of a `StoryPreference`. An object style's Story Options may leave it
+/// unset, which IDML writes as `UnknownDirection`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoryDirection {
+    #[default]
+    LeftToRight,
+    RightToLeft,
+    Unknown,
+}
+
+impl StoryDirection {
+    /// The IDML value; `None` for a value this enum does not name.
+    pub fn parse(value: &str) -> Option<StoryDirection> {
+        match value {
+            "LeftToRightDirection" => Some(StoryDirection::LeftToRight),
+            "RightToLeftDirection" => Some(StoryDirection::RightToLeft),
+            "UnknownDirection" => Some(StoryDirection::Unknown),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StoryDirection::LeftToRight => "LeftToRightDirection",
+            StoryDirection::RightToLeft => "RightToLeftDirection",
+            StoryDirection::Unknown => "UnknownDirection",
+        }
+    }
+}
+
+/// `StoryOrientation` of a `StoryPreference`; `Unknown` when a style leaves it unset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoryOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+    Unknown,
+}
+
+impl StoryOrientation {
+    /// The IDML value; `None` for a value this enum does not name.
+    pub fn parse(value: &str) -> Option<StoryOrientation> {
+        match value {
+            "Horizontal" => Some(StoryOrientation::Horizontal),
+            "Vertical" => Some(StoryOrientation::Vertical),
+            "Unknown" => Some(StoryOrientation::Unknown),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StoryOrientation::Horizontal => "Horizontal",
+            StoryOrientation::Vertical => "Vertical",
+            StoryOrientation::Unknown => "Unknown",
+        }
+    }
+}
+
+/// A `StoryPreference` element as a story or an object style's Story Options writes it,
+/// keeping an unset direction or orientation distinct from left-to-right and horizontal.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct StoryPreferenceValues {
+    /// `OpticalMarginAlignment`; `None` when absent.
+    pub optical_margin_alignment: Option<bool>,
+    /// `OpticalMarginSize`; `None` when absent or not finite.
+    pub optical_margin_size: Option<f64>,
+    /// `StoryOrientation`; `None` when absent or not a known value.
+    pub orientation: Option<StoryOrientation>,
+    /// `StoryDirection`; `None` when absent or not a known value.
+    pub direction: Option<StoryDirection>,
+}
+
+impl StoryPreferenceValues {
+    pub fn new(
+        optical_margin_alignment: Option<bool>,
+        optical_margin_size: Option<f64>,
+        orientation: Option<StoryOrientation>,
+        direction: Option<StoryDirection>,
+    ) -> StoryPreferenceValues {
+        StoryPreferenceValues { optical_margin_alignment, optical_margin_size, orientation, direction }
+    }
+
+    pub fn from_el(el: &El) -> StoryPreferenceValues {
+        let values = Values::of(el);
+        StoryPreferenceValues {
+            optical_margin_alignment: values.boolean("OpticalMarginAlignment"),
+            optical_margin_size: values.num("OpticalMarginSize"),
+            orientation: values.get("StoryOrientation").and_then(StoryOrientation::parse),
+            direction: values.get("StoryDirection").and_then(StoryDirection::parse),
+        }
+    }
+
+    /// The element, with `FrameType="TextFrameType"`; absent values are left out.
+    pub fn to_el(&self) -> El {
+        let mut el = El::new("StoryPreference");
+        if let Some(on) = self.optical_margin_alignment {
+            el = el.with_attr("OpticalMarginAlignment", on);
+        }
+        if let Some(size) = self.optical_margin_size.filter(|size| size.is_finite()) {
+            el = el.with_attr("OpticalMarginSize", size);
+        }
+        el = el.with_attr("FrameType", "TextFrameType");
+        if let Some(orientation) = self.orientation {
+            el = el.with_attr("StoryOrientation", orientation.as_str());
+        }
+        if let Some(direction) = self.direction {
+            el = el.with_attr("StoryDirection", direction.as_str());
+        }
+        el
+    }
+}
+
 /// One node of a story's text, in document order. IDML nests freely (an `XMLElement` or a
 /// `HyperlinkTextSource` can hold paragraph ranges or content), so every container holds these.
 #[derive(Clone, Debug, PartialEq)]
