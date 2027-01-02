@@ -209,6 +209,10 @@ impl Adornment {
 
     /// [`paint`](Self::paint) beside a text set at `scale` times its role's size, whose baseline a text adornment shares.
     pub(crate) fn paint_at(&self, ui: &mut PaintUi<'_>, rect: Rect, color: StyleColor, line: TypeRole, scale: f32) {
+        self.paint_in_field(ui, rect, color, line, scale, false);
+    }
+
+    pub(super) fn paint_in_field(&self, ui: &mut PaintUi<'_>, rect: Rect, color: StyleColor, line: TypeRole, scale: f32, centre_prefix: bool) {
         match &self.kind {
             Kind::Glyph(icon) => ui.draw().icon(rect, &Self::spec(icon, Some(color))),
             Kind::Button(part, icon, name) => {
@@ -219,9 +223,13 @@ impl Adornment {
                     ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
                 }
             }
-            Kind::Text { .. } => {
+            Kind::Text { mono, apart, .. } => {
                 if let Some(run) = self.run() {
-                    ui.draw().text_on_line_at(rect, &run.color(color), line, scale);
+                    if centre_prefix && *mono && !*apart {
+                        ui.draw().text(rect, &run.color(color));
+                    } else {
+                        ui.draw().text_on_line_at(rect, &run.color(color), line, scale);
+                    }
                 }
             }
         }

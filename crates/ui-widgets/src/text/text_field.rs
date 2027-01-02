@@ -58,7 +58,7 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     options: TextOptions,
     /// How much smaller than the monospace role a compact monospace field draws its text; `1.0` for any other field.
     /// Set by `measure` and `parts` from the tokens, which a compact monospace field's adornments share.
-    mono_scale: f32,
+    mono_scale: Option<f32>,
     limit: Limit,
     /// The value of an empty field, for a codec whose values have no natural empty: the start a mixed field's typing
     /// parses against (a mixed field shows no text) and what the clear part of a search field sets.
@@ -158,7 +158,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             face: options.role,
             size_role: options.role,
             options,
-            mono_scale: 1.0,
+            mono_scale: None,
             limit: Limit::Default,
             empty: None,
             search: false,
@@ -534,8 +534,8 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
     /// text's role and size, whichever of `prefix` and `compact` came first, the others in the role they were given.
     fn settle_look(&mut self, look: &TextLook, tokens: &crate::style::UiTokens) {
         self.options.set_look(look);
-        self.mono_scale = self.compact_mono(tokens).map_or(1.0, |(_, scale)| scale);
-        let (role, compact, scale, given) = (self.options.role, self.compact, self.mono_scale, self.size_role);
+        self.mono_scale = self.compact_mono(tokens).map(|(_, scale)| scale);
+        let (role, compact, scale, given) = (self.options.role, self.compact, self.mono_scale.unwrap_or(1.0), self.size_role);
         self.leading = std::mem::take(&mut self.leading)
             .into_iter()
             .map(|a| if compact { a.in_role(role).scaled(scale) } else { a })
@@ -546,7 +546,11 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
     /// `text` as the field draws it: in its look but as written, in the monospace face for a [`mono`](Self::mono) field,
     /// which a mono run sets at its role's size.
     fn run<'t>(&self, look: &TextLook, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
-        let run = if self.options.mono { TextRun::spans(vec![Span::new(text).mono()]).size_scale(self.mono_scale) } else { TextRun::new(text) };
+        let run = if self.options.mono {
+            TextRun::spans(vec![Span::new(text).mono()]).size_scale(self.mono_scale.unwrap_or(1.0))
+        } else {
+            TextRun::new(text)
+        };
         run.look(&look.as_written())
     }
 
@@ -813,8 +817,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let trailing = self.trailing(clear, cx.env.get());
         let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
+        let centre_prefix = self.mono_scale.is_some();
         for (adornment, rect) in self.leading.iter().chain(&trailing).zip(placed.leading.iter().chain(&placed.trailing)) {
-            adornment.paint_at(ui, *rect, color, self.options.role, self.options.scale);
+            adornment.paint_in_field(ui, *rect, color, self.options.role, self.options.scale, centre_prefix);
         }
     }
 
