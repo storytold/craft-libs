@@ -146,7 +146,8 @@ fn a_recent_row_that_leaves_hands_its_preview_to_the_pointer() {
 
 /// A search lists no recent rows. The preview that the pointer proposed on a recent row goes to the result that stands
 /// under the pointer, also when the results show the recent family further down. That result is not the first one, and a
-/// pointer that stays still on it for the delay reports it as rested, once. The time on the recent row does not count.
+/// pointer that stays still on it for the delay reports it as rested, once. The time on the recent row does not count. The
+/// first result previews when the pointer then moves to it.
 #[trial]
 fn a_search_hands_the_preview_of_a_recent_row_to_the_result_under_the_pointer() {
     let mut settings = FontPickerSettings::default();
@@ -172,5 +173,11 @@ fn a_search_hands_the_preview_of_a_recent_row_to_the_result_under_the_pointer() 
     for _ in 0..2 {
         fx.advance(DELAY).settle();
         assert_eq!(seen.borrow().rested, [under.as_str()], "the still pointer rested on the result, which is reported once");
+    }
+    let (first, row) = results.first().expect("the first result");
+    for (family, to) in [(first, row.center()), (under, at)] {
+        fx.frame(vec![moved(to)]);
+        fx.settle();
+        assert_eq!(seen.borrow().preview.as_ref(), Some(family), "the result the pointer moves to previews, the list's lead too");
     }
 }

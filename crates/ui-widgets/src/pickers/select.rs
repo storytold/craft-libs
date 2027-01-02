@@ -822,7 +822,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // While a query narrows the list the lead starts nowhere, so Down lands on the first match and Enter picks it.
             let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
             // With the preview on, the entry the lead comes to is proposed however the lead came there, as Enter picks it.
-            let settled = if self.preview { SettledLead::Reported } else { SettledLead::Silent };
+            // A proposed entry that left the list, such as one the wheel reached, gives way to the one in its place.
+            let proposing = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+            let settled = if self.preview || (proposing && held.is_none()) { SettledLead::Reported } else { SettledLead::Silent };
             let options = List::options(name.clone())
                 .id(list)
                 .tree_leaves(TreeLeaves::NoDisclosure)

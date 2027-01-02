@@ -18,6 +18,7 @@ use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, LeastHeight, LeastWidth, Overlay, OverlayUi, Overlays as _, Props as _,
     Remember as _, SaveKey, SettledLead, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
+    lead_position,
 };
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::measure_slot;
@@ -1388,14 +1389,23 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
 /// Brings the live preview in line with the rows `slots` and the pointer. A preview the pointer proposed ends when the
 /// pointer leaves the rows, and when the row it was on leaves the list, also where another row shows the same family (a
 /// recent one among all families). The collection keeps its lead on the row, so the pointer coming back to that row
-/// reports no move: the row under it proposes again. A preview the keys led ends when no row shows its family (new results
-/// or a pending read left it out). The row under the pointer proposes in the pass that ends a preview, and its family is
-/// reported as rested after the tooltip delay, also while the pointer stays still.
-fn settle_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, slots: &[Slot], over_rows: bool, under_pointer: Option<SlotKey>) {
+/// reports no move: the row under it proposes again. Nor does it report one when the pointer comes to its lead `lead_slot`
+/// from a row that proposed under a still pointer, so the preview of that row ends there too. A preview the keys led ends
+/// when no row shows its family (new results or a pending read left it out). The row under the pointer proposes in the pass
+/// that ends a preview, and its family is reported as rested after the tooltip delay, also while the pointer stays still.
+fn settle_preview<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    slots: &[Slot],
+    over_rows: bool,
+    under_pointer: Option<SlotKey>,
+    lead_slot: Option<usize>,
+) {
     let typing = cx.memory::<Typing>();
     let led = typing.lead.is_some();
+    let on_lead = under_pointer.as_ref().filter(|row| lead_slot.and_then(|at| slots.get(at)).is_some_and(|slot| slot.matches_key(row)));
     let ends = match (&typing.lead_row, typing.lead.as_deref()) {
-        (Some(row), _) => !over_rows || slot_of(slots, row).is_none(),
+        (Some(row), _) => !over_rows || slot_of(slots, row).is_none() || on_lead.is_some_and(|lead| lead != row),
         (None, Some(family)) => !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))),
         (None, None) => false,
     };
@@ -1611,6 +1621,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
     let mut under_pointer: Option<SlotKey> = None;
+    let mut lead_slot: Option<usize> = None;
     let mut row_clicked = false;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
@@ -1840,6 +1851,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     // A menu over the rows takes the pointer, as a layer of this window or in a popup window of its own.
                     over_rows = pointer.is_some() && rows.response.contains_pointer();
                     under_pointer = pointer.and_then(|at| rows.shown.iter().find(|row| row.rect.contains(at)).map(|row| row.key.clone()));
+                    lead_slot = lead_position(ui.ctx(), rows.response.id);
                     events = rows.events;
                 };
                 // Whatever stands here, the rows or the text of an empty list, has the same room. The exact width wraps
@@ -1921,7 +1933,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
-    settle_preview(picker, cx, &slots, over_rows, under_pointer);
+    settle_preview(picker, cx, &slots, over_rows, under_pointer, lead_slot);
     write_popup_settings(picker, cx, settings.as_ref(), &stars, preview_size, sample_key);
     if has_filters
         && filters != Some(narrowing)
