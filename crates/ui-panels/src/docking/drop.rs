@@ -520,7 +520,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             let (spot, applies) = (&landing.spot, landing.applies);
             let room = DockTargets::<P>::room(self.ctx, self.dock);
             let laid = room.zip(self.placing.as_ref()).map(|(room, placing)| Laid { room, placing, rtl: self.rtl });
-            if let Some((action, after)) = action_for(self.layout, spot, &unit, self.permissions, laid) {
+            if let Some((action, after)) = self.shown_action(spot, &unit, laid) {
                 let mark = self.mark_of(&landing, &unit, &after, laid)?;
                 // The column's edge band reaches past its icons, so keep the name off them and the pointer there too.
                 let beside = if matches!(spot, DockSpot::Column { .. }) && DockTargets::<P>::icons_at(self.ctx, self.dock, at).is_none() {
@@ -538,6 +538,23 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             return None;
         }
         self.float_marked(&unit, at, drag)
+    }
+
+    /// The action and resulting layout of a drop of `unit` on `spot`. While a frame is maximized the area shows that frame
+    /// and the floating windows alone, so a floating window's panels dropped beside the frame or elsewhere in the docked
+    /// area, where they would not show until the frame is restored, take nothing.
+    fn shown_action(&self, spot: &DockSpot<P>, unit: &DragUnit<P>, laid: Option<Laid<'_, P>>) -> Option<(Action<P>, Layout<P>)> {
+        let (action, after) = action_for(self.layout, spot, unit, self.permissions, laid)?;
+        if let Some(placing) = self.placing.as_ref().filter(|placing| placing.maximized.is_some()) {
+            let moved = moving_panels(self.layout, unit);
+            let floating = moved.iter().all(|panel| matches!(self.layout.place(panel), Some(PanelPlace::Floating { .. })));
+            let view = maximize(&after, placing.maximized, placing.hide, placing.protected);
+            let shown = view.layout.panels();
+            if floating && !moved.iter().all(|panel| shown.contains(&panel)) {
+                return None;
+            }
+        }
+        Some((action, after))
     }
 
     /// The mark of a drop of `unit` on `landing`, which leaves the layout `after` ([`DockDropTarget`] tells which it is);
@@ -577,7 +594,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let group = members(self.layout, anchor);
         let in_group = |panel: &P| group.contains(panel);
         let (zones, view) = DockTargets::<P>::zones_of(self.ctx, self.dock, in_group)?;
-        let takes = |side| action_for(self.layout, &DockSpot::group(anchor.clone(), side), unit, self.permissions, laid).is_some();
+        let takes = |side| self.shown_action(&DockSpot::group(anchor.clone(), side), unit, laid).is_some();
         let strip = DockTargets::<P>::strip_rect(self.ctx, self.dock, in_group);
         Some(DropZones::new(zones, hit, takes).strip(strip).view(view))
     }
