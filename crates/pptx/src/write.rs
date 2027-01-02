@@ -1430,12 +1430,17 @@ fn app_xml(p: &Presentation, application: &str) -> Vec<u8> {
         .attr("xmlns", "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties")
         .attr("xmlns:vt", "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes")
         .open();
-    w.leaf("Application", &[], application);
+    // Charts kept as Office 2007 wrote them are still its charts.
+    let office_2007 = p.kept_parts.iter().find(|k| k.name == crate::read::APP_PART).and_then(|k| k.xml.split_once(' '));
+    w.leaf("Application", &[], office_2007.map_or(application, |(_, name)| name));
     w.leaf("Slides", &[], &p.slides.len().to_string());
     w.leaf("Notes", &[], &p.slides.iter().filter(|s| !s.notes.is_empty() || s.has_notes_slide).count().to_string());
     w.leaf("HiddenSlides", &[], &p.slides.iter().filter(|s| s.hidden).count().to_string());
     if !p.props.company.is_empty() {
         w.leaf("Company", &[], &p.props.company);
+    }
+    if let Some((version, _)) = office_2007 {
+        w.leaf("AppVersion", &[], version);
     }
     w.close();
     w.into_bytes()
