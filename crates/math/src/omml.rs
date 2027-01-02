@@ -16,9 +16,11 @@ use craft_xml::{Canonical, El, Options};
 use crate::math::{MNode, Math, MathJc};
 use crate::rgb::Rgb;
 
+mod notes;
 mod read;
 mod write;
 
+pub use notes::{NoteCite, has_notes, map_notes, note_ids};
 pub use read::{lift_color, para_jc, read_math_pr, read_omath};
 pub use write::{math_pr, resolve_numbers, write_equation};
 

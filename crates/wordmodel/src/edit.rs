@@ -507,6 +507,10 @@ impl Relink<'_> {
             // Imported drawings retain a root plus eight nested groups; their leaf is at depth nine.
             InlineObject::Group { children, .. } if depth <= MAX_BOX_DEPTH => children.iter_mut().for_each(|c| self.object(&mut c.obj, depth + 1)),
             InlineObject::NoteRef { id, .. } => map(self.notes, id),
+            InlineObject::Equation { math, .. } if craft_math::omml::has_notes(&math.omml) => {
+                math.omml =
+                    craft_math::omml::map_notes(&math.omml, &mut |note| Some((note.foot, self.notes.get(&note.id.parse().ok()?)?.to_string())));
+            }
             InlineObject::CommentStart { id } | InlineObject::CommentEnd { id } => map(self.comments, id),
             InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } => *id = id.saturating_add(self.perms),
             _ => {}
@@ -566,7 +570,16 @@ impl Document {
             };
             *s = Some(to.to_string());
         };
-        let refers = |p: &Paragraph| p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { id, .. } if flips.contains(id)));
+        // An equation's own references count too: its hidden ones may be in another paragraph by now.
+        let refers = |p: &Paragraph| {
+            p.objects.iter().any(|o| match o {
+                InlineObject::NoteRef { id, .. } => flips.contains(id),
+                InlineObject::Equation { math, .. } => {
+                    craft_math::omml::note_ids(&math.omml).any(|id| id.parse().is_ok_and(|id| flips.contains(&id)))
+                }
+                _ => false,
+            })
+        };
         // In a paragraph: flip the converted notes' marks and their runs' reference style; in a
         // converted note's own story also the paragraph style.
         let convert = |p: &mut Paragraph, in_note: bool| {
@@ -576,6 +589,14 @@ impl Document {
             let offs = p.object_offsets();
             let mut at = Vec::new();
             for (k, o) in p.objects.iter_mut().enumerate() {
+                if let InlineObject::Equation { math, .. } = o
+                    && craft_math::omml::has_notes(&math.omml)
+                {
+                    math.omml = craft_math::omml::map_notes(&math.omml, &mut |note| {
+                        let flip = note.id.parse().is_ok_and(|id| flips.contains(&id));
+                        Some((note.foot != flip, note.id.to_string()))
+                    });
+                }
                 if let InlineObject::NoteRef { kind, id, .. } = o
                     && flips.contains(id)
                 {

@@ -259,6 +259,7 @@ impl Writer<'_> {
                     i += 1;
                 }
                 _ => {
+                    self.after_edited_equation = false;
                     // Gather simple pieces sharing these props into one run.
                     let mut j = i;
                     while let Some((pc, pr)) = pieces.get(j) {

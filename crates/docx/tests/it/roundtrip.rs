@@ -91,6 +91,8 @@ fn every_char_prop_round_trips() {
         small_caps: Some(false),
         hidden: Some(true),
         web_hidden: Some(true),
+        // Not in the file: the reader sets it on the notes of an equation.
+        in_equation: None,
         snap_to_grid: Some(false),
         spacing: Some(1.5),
         scale: Some(150.0),
