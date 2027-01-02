@@ -22,6 +22,12 @@ impl Writer<'_> {
                         r.props.font = Some(f.clone());
                     }
                 }
+                // The paragraph's mark, with any tracked change, ends the text; the letter's frame
+                // has one like the letter.
+                tail.mark = std::mem::take(&mut head.mark);
+                if let Some(letter) = head.runs.first() {
+                    head.mark = letter.props.unlinked();
+                }
                 head.section = None;
                 self.para_inner(w, &head, rels, false, depth, true);
                 tail.props.drop_cap = None;
