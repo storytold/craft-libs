@@ -3,11 +3,12 @@
 
 use craft_pages::ui::reading::MAX_COLUMNS;
 use craft_pages::ui::{ColumnBar, PageSetupDialog};
-use craft_pages::{DocumentGrid, GridKind, MAX_GRID_COUNT, PageSetup};
+use craft_pages::{DocumentGrid, GridKind, MAX_GRID_COUNT, Margins, Orientation, PageSetup};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::dialog::HeldAnswer;
 use craft_ui::runtime::env::Label;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -184,6 +185,39 @@ fn mirror_margins_checked_during_a_width_edit_stays_when_the_field_is_left_empty
     fixture.access(AccessActionKind::Click, &mirror).settle();
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(*state.borrow(), PageSetup { mirrored: true, ..start }, "the width stays and the margins are mirrored");
+}
+
+/// A change by another control during an edit stays when the edited field is left empty: a bottom margin set while Top is
+/// typed, and a page turned while Width is typed. The number of the edited field is the one from before the typing, and
+/// the whole page is turned.
+#[trial]
+fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
+    let margins = Margins { top: 50.0, bottom: 60.0, left: 70.0, right: 80.0 };
+    let start = PageSetup { width: 600.123_456, height: 800.0, margins, ..PageSetup::default() };
+    let mut turned = start.clone();
+    turned.set_orientation(Orientation::Landscape);
+    // The bottom margin is set to 2 inches.
+    let set = PageSetup { margins: Margins { bottom: 144.0, ..margins }, ..start.clone() };
+    for (label, other, action, want) in
+        [("Top", "Bottom", AccessActionKind::SetValue(2.0), set), ("Width", "Landscape", AccessActionKind::Click, turned)]
+    {
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut setup = seen.borrow_mut();
+            PageSetupDialog::new(Bind::bound(&mut *setup)).opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let [field, other] = [label, other].map(|name| fixture.by_label(name).expect("the control"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+        assert_ne!(*state.borrow(), start, "{label}: the typed number applies");
+        // The other control takes the focus. It returns in the same frame, so the typing stays open.
+        fixture.frame(vec![access_request_on(action, &other), access_request_on(AccessActionKind::Focus, &field)]).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        assert_eq!(*state.borrow(), want, "{label}");
+    }
 }
 
 /// Page Setup lays its rows out two to a line, as WordCraft's dialog did: Top beside Bottom, Left beside Right, Width

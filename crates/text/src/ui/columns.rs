@@ -414,12 +414,15 @@ impl TextColumnsDialog {
         }
     }
 
-    /// Takes back what the gesture `run` changed. Columns that nothing else changed are again exactly the ones from before
-    /// it. After a change by another field, only the number of the gesture's own field goes back, unless the other change
-    /// wrote that number too.
+    /// Takes back what the gesture `run` changed. Columns whose count, spacing and widths nothing else changed are again
+    /// exactly the ones from before it, and Line between and Apply to stay as they are now. After a change by another
+    /// number field, only the number of the gesture's own field goes back, unless the other change wrote that number too.
     fn put_back(&mut self, run: &FieldRun, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, f64)) {
-        if self.edited == run.left.0 {
-            self.edited = run.before.0.clone();
+        // `columns` with the choices that no number field edits.
+        let with_choices =
+            |columns: &TextColumns| TextColumns { line_between: self.edited.line_between, apply: self.edited.apply, ..columns.clone() };
+        if self.edited == with_choices(&run.left.0) {
+            self.edited = with_choices(&run.before.0);
         } else if get(self) == run.left.1
             && let Some(number) = run.before.1
         {

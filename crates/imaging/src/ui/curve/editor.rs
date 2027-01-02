@@ -78,11 +78,22 @@ struct Coordinate {
 }
 
 impl Coordinate {
-    /// `curve` with this level on the `axis` of the point, and everything else as it is.
+    /// `curve` with this level on the `axis` of the point, and everything else as it is. An input that no longer lies
+    /// between the inputs of the two neighbors becomes the nearest whole level that does, and the point keeps its input
+    /// when there is none.
     fn put_back(self, curve: &Curve, axis: usize) -> Curve {
         let mut points = curve.points().map(<[[f32; 2]]>::to_vec).unwrap_or_default();
-        let Some(point) = points.get_mut(self.point) else { return curve.clone() };
-        point[axis] = self.level;
+        let Some(own) = points.get(self.point).map(|point| point[axis]) else { return curve.clone() };
+        let mut level = self.level;
+        if axis == 0 {
+            let before = self.point.checked_sub(1).and_then(|at| points.get(at)).map_or(f32::NEG_INFINITY, |point| point[0]);
+            let after = points.get(self.point + 1).map_or(f32::INFINITY, |point| point[0]);
+            if level <= before || level >= after {
+                let (low, high) = ((before + 1.0).ceil(), (after - 1.0).floor());
+                level = if low <= high { level.clamp(low, high) } else { own };
+            }
+        }
+        points[self.point][axis] = level;
         Curve::from_parts(points, curve.corner_flags())
     }
 }

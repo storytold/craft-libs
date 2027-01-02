@@ -92,6 +92,35 @@ fn a_number_field_left_empty_keeps_the_columns() {
     assert_eq!(dialog.borrow().edited().widths, widths, "and so are the widths");
 }
 
+/// Line between checked while a typed number is open stays when the field is left empty, and the columns have their own
+/// widths again.
+#[trial]
+fn a_line_between_checked_during_a_number_edit_stays() {
+    let columns = TextColumns {
+        count: Some(2),
+        spacing: Some(36.0),
+        widths: vec![(100.0, 36.0), (332.0, 0.0)],
+        equal_width: Some(false),
+        line_between: Some(false),
+        ..TextColumns::default()
+    };
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns.clone()).word(468.0)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    let number = fixture.by_role(Role::SPIN_BUTTON)[0];
+    let line = fixture.by_label("Line between").expect("the Line between check box");
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_eq!(dialog.borrow().edited().count, Some(3), "the typed number applies");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &line), access_request_on(AccessActionKind::Focus, &number)]).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!(*dialog.borrow().edited(), TextColumns { line_between: Some(true), ..columns });
+}
+
 /// Tab reaches a preset thumbnail and draws a focus ring on it.
 #[trial]
 fn a_focused_preset_thumbnail_draws_a_focus_ring() {

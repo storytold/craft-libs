@@ -224,19 +224,34 @@ fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, fi
 }
 
 /// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
-/// setup `now`, with the lengths and counts from the `start` of the edit where the other control left them alone. The
-/// size, the orientation and the margins are one group, because a width typed past the height turns all three.
+/// setup `now`, with each length and count from the `start` of the edit where the other control left it alone. After a
+/// click on the other orientation, the size and the margins of `start` are turned the same way. In every other case the
+/// orientation follows the merged size.
 fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup) -> PageSetup {
-    let mut next = now.clone();
-    if left.width == now.width && left.height == now.height && left.orientation == now.orientation && left.margins == now.margins {
-        next.width = start.width;
-        next.height = start.height;
+    let (mut start, mut left, mut next) = (start.clone(), left.clone(), now.clone());
+    if left.orientation != now.orientation {
+        let mut turned = left.clone();
+        turned.set_orientation(now.orientation);
+        if turned.width == now.width && turned.height == now.height {
+            start.set_orientation(now.orientation);
+            left = turned;
+        }
+    }
+    let kept = |start: f64, left: f64, now: f64| if left == now { start } else { now };
+    next.width = kept(start.width, left.width, now.width);
+    next.height = kept(start.height, left.height, now.height);
+    if next.width == start.width && next.height == start.height {
         next.orientation = start.orientation;
-        next.margins = start.margins;
+    } else if next.width > next.height {
+        next.orientation = Orientation::Landscape;
+    } else if next.width < next.height {
+        next.orientation = Orientation::Portrait;
     }
-    if left.gutter == now.gutter {
-        next.gutter = start.gutter;
-    }
+    next.margins.top = kept(start.margins.top, left.margins.top, now.margins.top);
+    next.margins.bottom = kept(start.margins.bottom, left.margins.bottom, now.margins.bottom);
+    next.margins.left = kept(start.margins.left, left.margins.left, now.margins.left);
+    next.margins.right = kept(start.margins.right, left.margins.right, now.margins.right);
+    next.gutter = kept(start.gutter, left.gutter, now.gutter);
     if left.pages == now.pages {
         next.pages = start.pages;
     }

@@ -411,6 +411,17 @@ fn an_output_set_while_the_input_is_typed_stays() {
     assert_eq!(curve.borrow().points().map(|points| points[1]), Some([63.0, 204.0]));
 }
 
+/// Escape in Input puts the point right of its left neighbor when the app moved that neighbor past the point's old input
+/// during the typing.
+#[trial]
+fn a_point_goes_back_only_as_far_as_its_neighbor_allows() {
+    let (mut fixture, curve) = typed_percent();
+    *curve.borrow_mut() = Curve::smooth(vec![[80.0, 0.0], [102.0, 63.0], [255.0, 255.0]]);
+    fixture.settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(curve.borrow().points().map(<[_]>::to_vec), Some(vec![[80.0, 0.0], [81.0, 63.0], [255.0, 255.0]]));
+}
+
 /// Hue points can all be removed and the sampled curve joins at the periodic seam.
 #[trial]
 fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {

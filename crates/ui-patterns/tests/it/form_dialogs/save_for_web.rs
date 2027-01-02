@@ -11,7 +11,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::{Declared, NodeKey};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
@@ -132,6 +132,26 @@ fn a_web_size_field_left_empty_keeps_the_exact_size() {
         fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
         assert_eq!((current(&host).size, current(&host).percent), (exact, 75.0), "{label}: the size and the percent are back");
     }
+}
+
+/// Constrain proportions checked while a typed width is open still holds when the width is left empty: the height follows
+/// the restored width.
+#[trial]
+fn a_web_size_linked_during_a_width_edit_keeps_its_proportions() {
+    let mut options = SaveForWebOptions::default();
+    options.constrain_proportions = false;
+    options.size = Some(PixelSize::new(150, 50));
+    options.percent = 75.0;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let [constrain, width] = ["Constrain proportions", "Width"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.click(&width).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("60").idle(4);
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &width)]).idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(60, 30)), "the height follows the typed width");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+    let now = current(&host);
+    assert_eq!((now.size, now.percent, now.constrain_proportions), (Some(PixelSize::new(150, 75)), 75.0, true));
 }
 
 #[trial]

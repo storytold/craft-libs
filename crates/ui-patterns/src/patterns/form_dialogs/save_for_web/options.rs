@@ -1237,11 +1237,13 @@ pub(super) struct WebSize {
     size: Option<PixelSize>,
     percent: f64,
     link: SizePart,
+    /// Whether the sides are linked. Constrain proportions sets it, and a restored size leaves it as it is.
+    linked: bool,
 }
 
 impl WebSize {
     fn of(options: &SaveForWebOptions, link: &LinkedSize) -> Self {
-        WebSize { size: options.size, percent: options.percent, link: link.part() }
+        WebSize { size: options.size, percent: options.percent, link: link.part(), linked: link.is_linked() }
     }
 
     fn put(self, options: &mut SaveForWebOptions, link: &mut LinkedSize) {
@@ -1251,8 +1253,10 @@ impl WebSize {
     }
 
     /// The size `start` with what another control changed since the edit `left` the size, where `now` is the current size
-    /// of a document of `original` pixels.
-    fn merged(start: &Self, left: &Self, now: &Self, original: PixelSize) -> Self {
+    /// and `sides` the current linked size. When the sides were linked in the meantime, the height of an exact size
+    /// follows its width.
+    fn merged(start: &Self, left: &Self, now: &Self, sides: &LinkedSize) -> Self {
+        let original = sides.original();
         let link = SizePart::merged(&start.link, &left.link, &now.link);
         let pixels = link.pixels();
         let (size, percent) = if pixels == now.link.pixels() {
@@ -1262,7 +1266,17 @@ impl WebSize {
         } else {
             (Some(pixels), percent_of(pixels, original))
         };
-        WebSize { size, percent, link }
+        if now.linked && !left.linked && size.is_some() && pixels != now.link.pixels() {
+            let mut sides = sides.clone();
+            sides.put(link);
+            let unit = sides.unit();
+            sides.set_unit(UnitKind::Pixels);
+            sides.set_width(f64::from(pixels.width));
+            sides.set_unit(unit);
+            let pixels = sides.pixels();
+            return WebSize { size: Some(pixels), percent: percent_of(pixels, original), link: sides.part(), linked: true };
+        }
+        WebSize { size, percent, link, linked: now.linked }
     }
 }
 
@@ -1275,9 +1289,8 @@ fn land_size(
     (events, empty): (&EditEvents<Option<f64>>, bool),
     set: impl Fn(&mut SaveForWebOptions, &mut LinkedSize, f64),
 ) {
-    let original = link.original();
     let mut now = WebSize::of(options, link);
-    edited.take_in(&now, |start, left, now| WebSize::merged(start, left, now, original));
+    edited.take_in(&now, |start, left, now| WebSize::merged(start, left, now, link));
     if events.is_empty() {
         return;
     }
