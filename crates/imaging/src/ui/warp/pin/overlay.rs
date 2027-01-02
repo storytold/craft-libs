@@ -165,7 +165,7 @@ impl<'a> PinWarp<'a> {
 #[derive(Clone, Debug)]
 enum Kind {
     /// Moves these pins by the pointer's movement.
-    Move(Vec<usize>),
+    Move { pins: Vec<usize>, deselect_on_click: Option<usize> },
     /// Moves the placed pin, the last one; Escape restores the selection the press found.
     Place { before: Vec<usize> },
     /// Turns this pin about its position: its turn when pressed and the pointer's angle about it then, in degrees.
@@ -191,7 +191,7 @@ impl Drag {
         let mut pins = self.base.clone();
         let by = pointer - self.origin;
         match &self.kind {
-            Kind::Move(moved) => {
+            Kind::Move { pins: moved, .. } => {
                 for &i in moved {
                     if let Some(pin) = pins.get_mut(i) {
                         pin.at += by;
@@ -254,28 +254,17 @@ impl PinWarp<'_> {
             return;
         }
         let mut now = self.selection().to_vec();
-        let moved = if shift {
-            match now.iter().position(|&k| k == i) {
-                Some(at) => {
-                    now.remove(at);
-                    None
-                }
-                None => {
-                    now.push(i);
-                    Some(now.clone())
-                }
+        // Removing an already selected pin on press would leave nothing to drag.
+        let deselect_on_click = (shift && now.contains(&i)).then_some(i);
+        if !now.contains(&i) {
+            if !shift {
+                now.clear();
             }
-        } else if now.contains(&i) {
-            Some(now.clone())
-        } else {
-            now = vec![i];
-            Some(vec![i])
-        };
-        if now != self.selection() {
-            self.report.select = Some(now);
+            now.push(i);
+            self.report.select = Some(now.clone());
         }
-        *cx.press_slot::<Drag>() = moved.map(|moved| Drag {
-            kind: Kind::Move(moved),
+        *cx.press_slot::<Drag>() = Some(Drag {
+            kind: Kind::Move { pins: now, deselect_on_click },
             origin: space.view.to_doc(origin),
             base: pins.to_vec(),
             began: false,
@@ -324,8 +313,15 @@ impl PinWarp<'_> {
     /// Follows or ends the drag of a press.
     fn track(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, phase: PressPhase) {
         match phase {
-            PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
+            PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
                 let Some(mut drag) = cx.press_slot::<Drag>().clone() else { return };
+                if !drag.began && matches!(drag.kind, Kind::Move { deselect_on_click: Some(_), .. }) {
+                    // A drag before the timeout crossed slop, even if the pointer already moved back.
+                    let frame = craft_ui::runtime::pointer::frame(&cx.ctx);
+                    if frame.time - start.time > craft_behavior::press::MAX_CLICK_TIME && pos.distance(start.origin) <= frame.slop {
+                        return;
+                    }
+                }
                 if !drag.began {
                     cx.begin();
                     drag.began = true;
@@ -334,7 +330,19 @@ impl PinWarp<'_> {
                 cx.propose(drag.value_at(drag.latest));
                 *cx.press_slot::<Drag>() = Some(drag);
             }
-            PressPhase::Release { pos, .. } => {
+            PressPhase::Release { start, pos, .. } => {
+                let slop = craft_ui::runtime::pointer::frame(&cx.ctx).slop;
+                if let Some(Drag { began, kind: Kind::Move { deselect_on_click: Some(pin), .. }, .. }) = cx.press_slot::<Drag>()
+                    && !*began
+                {
+                    if pos.distance(start.origin) <= slop {
+                        self.report.select = Some(self.selection().iter().copied().filter(|i| *i != *pin).collect());
+                    } else {
+                        // After a stationary hold, movement and release can arrive together.
+                        *began = true;
+                        cx.begin();
+                    }
+                }
                 Self::finish_drag(cx, Some(space.view.to_doc(pos)));
             }
             PressPhase::Cancel { .. } => {
