@@ -89,12 +89,41 @@ impl Default for Options {
 /// Progress callback: `(fraction 0..1, status)`; return `false` to cancel.
 pub type ProgressFn<'a> = &'a mut dyn FnMut(f32, &str) -> bool;
 
+/// What a transcription did besides finding the words, for an app to tell its user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Report {
+    /// How speakers were labelled ([`Options::diarize`]): `None` when the transcriber did not
+    /// label them. Its `degraded` says why every word went to one speaker without comparing
+    /// voices, which the transcript alone cannot tell from a recording with one real speaker.
+    pub labelling: Option<diarize::Labelling>,
+}
+
 /// A speech recogniser.
 pub trait Transcriber: Send + Sync {
     /// Stable id of the model (`"whisper-base"`), stored in the transcript's `source`.
     fn id(&self) -> String;
     /// Transcribe mono 16 kHz `audio`. Word times are relative to the first sample.
     fn transcribe(&self, audio: &[f32], opts: &Options, progress: ProgressFn) -> Result<Transcript, SpeechError>;
+    /// [`Transcriber::transcribe`], with a [`Report`] of what it did. A transcriber that labels
+    /// speakers returns the [`diarize::Labelling`] here; the default reports nothing.
+    fn transcribe_reported(&self, audio: &[f32], opts: &Options, progress: ProgressFn) -> Result<(Transcript, Report), SpeechError> {
+        self.transcribe(audio, opts, progress).map(|t| (t, Report::default()))
+    }
+}
+
+/// Label the speakers of `t` when `opts` asks for it and there are words, reporting progress at
+/// 0.96 as a transcriber's last step. Returns the [`diarize::Labelling`], `None` when nothing was
+/// labelled.
+pub fn label_speakers(audio: &[f32], t: &mut Transcript, opts: &Options, progress: ProgressFn) -> Result<Option<diarize::Labelling>, SpeechError> {
+    if !opts.diarize || t.words.is_empty() {
+        return Ok(None);
+    }
+    if !progress(0.96, "Labelling speakers") {
+        return Err(SpeechError::Cancelled);
+    }
+    let p = diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
+    diarize::diarize_cancellable(audio, t, &p, progress).map(Some)
 }
 
 /// A transcriber that returns a fixed transcript (tests, demos and agents that bring their own
@@ -204,6 +233,32 @@ pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recording with more turns than labelling compares falls back to one speaker, and the
+    /// caller learns why from the labelling rather than seeing a plain "Speaker 1" (#7076).
+    #[test]
+    fn label_speakers_reports_a_fall_back_to_one_speaker() {
+        let second = |s: f64| seconds_tick(s);
+        // Words of 1 s, 0.5 s apart: each is a turn of its own, more than diarization compares.
+        let words = (0..8_193).map(|i| Word::new("word", second(i as f64 * 1.5), second(i as f64 * 1.5 + 1.0))).collect();
+        let transcript = Transcript { language: "en".into(), source: "test".into(), speakers: Vec::new(), words };
+        let mut t = transcript.clone();
+        let labelling = label_speakers(&[], &mut t, &Options::default(), &mut |_, _| true).unwrap();
+        assert_eq!(labelling.map(|l| l.degraded), Some(Some(diarize::Degraded::TooManyTurns)));
+        assert!(t.words.iter().all(|w| w.speaker == Some(0)));
+        // Not asked to label: nothing labelled, nothing reported.
+        let mut t = transcript;
+        let off = Options { diarize: false, ..Options::default() };
+        assert_eq!(label_speakers(&[], &mut t, &off, &mut |_, _| true).unwrap(), None);
+        assert!(t.words.iter().all(|w| w.speaker.is_none()));
+    }
+
+    #[test]
+    fn a_transcriber_that_labels_nothing_reports_no_labelling() {
+        let fixed = FixedTranscriber { transcript: Transcript::default(), id: "fixed".into() };
+        let (_, report) = fixed.transcribe_reported(&[0.0; 16], &Options::default(), &mut |_, _| true).unwrap();
+        assert_eq!(report.labelling, None);
+    }
 
     #[test]
     fn sample_ticks_are_exact() {
