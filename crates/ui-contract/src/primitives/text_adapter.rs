@@ -537,31 +537,90 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
     }
 }
 
-/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count, or `None`
-/// with `text` unchanged when nothing of `insert` fits.
-fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> Option<(usize, usize)> {
+/// What text may enter a draft: the limits of the part, and the filter that every draft of it goes through.
+pub(crate) struct Room<'a> {
+    limit: Option<usize>,
+    max_utf16_units: Option<usize>,
+    filter_draft: &'a dyn Fn(&str) -> String,
+}
+
+impl<'a> Room<'a> {
+    pub(crate) fn new(options: &TextOptions, filter_draft: &'a dyn Fn(&str) -> String) -> Self {
+        Self { limit: options.limit, max_utf16_units: options.max_utf16_units, filter_draft }
+    }
+
+    /// The part of `insert` that enters `text` in the place of `range` (characters). Where the limit has no room for all
+    /// of it, the characters the filter drops count neither in `text` nor in `insert`, and the text around `range` stays
+    /// whole. `None` when nothing fits: the text and its selection then stay as they are.
+    fn accept<'t>(&self, ctx: &Context, text: &str, range: std::ops::Range<usize>, insert: &'t str) -> Option<Cow<'t, str>> {
+        let insert = utf16_insert(text, range.clone(), insert, self.max_utf16_units)?;
+        let around = text.chars().count() - range.len();
+        let Some(limit) = self.limit.filter(|&limit| !insert.is_empty() && around + insert.chars().count() > limit) else {
+            return Some(Cow::Borrowed(insert));
+        };
+        let (start, stop) = (byte_of(text, range.start), byte_of(text, range.end));
+        let mut draft = text.to_owned();
+        draft.replace_range(start..stop, insert);
+        let filtered = (self.filter_draft)(&draft);
+        if filtered.len() < draft.len() {
+            crate::runtime::frame::refuse(ctx);
+        }
+        let span = inserted_span(&filtered, &text[..start], &text[stop..]);
+        let inserted = &filtered[span.clone()];
+        let fits = &inserted[..byte_of(inserted, room_beside(&filtered, &span, limit))];
+        (inserted.is_empty() || !fits.is_empty()).then(|| Cow::Owned(fits.to_owned()))
+    }
+}
+
+/// The bytes of `filtered` that come from an insertion between `before` and `after`. The filter only drops characters.
+/// The surrounding text is matched from both ends, so recognized affixes count as surrounding text, and so do characters
+/// that the insertion shares with it.
+fn inserted_span(filtered: &str, before: &str, after: &str) -> std::ops::Range<usize> {
+    let mut middle = filtered.chars();
+    for c in before.chars() {
+        if middle.clone().next() == Some(c) {
+            let _ = middle.next();
+        }
+    }
+    let start = filtered.len() - middle.as_str().len();
+    for c in after.chars().rev() {
+        if middle.clone().next_back() == Some(c) {
+            let _ = middle.next_back();
+        }
+    }
+    start..start + middle.as_str().len()
+}
+
+/// How many characters `limit` leaves for the bytes `span` of `text` beside the text around them.
+fn room_beside(text: &str, span: &std::ops::Range<usize>, limit: usize) -> usize {
+    limit.saturating_sub(text[..span.start].chars().count() + text[span.end..].chars().count())
+}
+
+/// Puts the whole of `insert` in the place of `selection` and moves the widget's caret after it.
+fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str) {
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
-    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units)?;
-    let inserted = insert.chars().count();
     text.replace_range(start..end, insert);
-    Some((lo + inserted, inserted))
-}
-
-/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count. When
-/// nothing of `insert` fits, the text and the widget's selection stay.
-fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> usize {
-    let Some((caret, inserted)) = replace(text, selection, insert, max_utf16_units) else { return 0 };
+    let caret = lo + insert.chars().count();
     text_edit::select(ctx, widget, caret, caret);
-    inserted
 }
 
-/// Replaces the widget's selection (or inserts at the end) with the accepted prefix of `insert`.
-pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str, max_utf16_units: Option<usize>) -> String {
+/// Puts what `room` accepts of `insert` in the place of `selection` and moves the widget's caret after it. When nothing
+/// fits, the text and the widget's selection stay.
+fn enter_over(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, room: &Room<'_>) {
+    let len = text.chars().count();
+    let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
+    if let Some(accepted) = room.accept(ctx, text, lo..hi, insert) {
+        replace_selection(ctx, widget, text, (lo, hi), &accepted);
+    }
+}
+
+/// Replaces the widget's selection (or inserts at the end) with the whole of `insert`.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
     let end = text.chars().count();
     let mut text = text.to_owned();
-    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert, max_utf16_units);
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
     text
 }
 
@@ -574,7 +633,7 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     let Some(pasted) = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units) else { return };
     let inserted = pasted.chars().count();
     let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
-        replace_selection(input.ctx, widget, text, (lo, hi), pasted, input.options.max_utf16_units);
+        replace_selection(input.ctx, widget, text, (lo, hi), pasted);
         record_access_edits(input.ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
         return;
     };
@@ -587,31 +646,17 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
         crate::runtime::frame::refuse(input.ctx);
     }
 
-    // The filter only drops characters. Match the surrounding text from both ends, so recognized affixes
-    // count toward the limit and any shared characters are attributed to the surrounding text first.
-    let mut middle = filtered.chars();
-    for c in before[..start].chars() {
-        if middle.clone().next() == Some(c) {
-            let _ = middle.next();
-        }
-    }
-    let head = filtered.len() - middle.as_str().len();
-    for c in before[stop..].chars().rev() {
-        if middle.clone().next_back() == Some(c) {
-            let _ = middle.next_back();
-        }
-    }
-    let tail = head + middle.as_str().len();
-    let leading = filtered[..head].chars().count();
-    let room = limit.saturating_sub(leading + filtered[tail..].chars().count());
-    let kept = &middle.as_str()[..byte_of(middle.as_str(), room)];
-    let kept_end = head + kept.len();
+    let span = inserted_span(&filtered, &before[..start], &before[stop..]);
+    let leading = filtered[..span.start].chars().count();
+    let middle = &filtered[span.clone()];
+    let kept = &middle[..byte_of(middle, room_beside(&filtered, &span, limit))];
+    let kept_end = span.start + kept.len();
     let inserted = kept.chars().count();
 
     // Keep the selection replacement in the edit history. Map any cleanup on the clipped draft, where the
     // clipboard overflow is already gone.
     text.replace_range(start..stop, kept);
-    filtered.replace_range(kept_end..tail, "");
+    filtered.replace_range(kept_end..span.end, "");
     filtered.truncate(byte_of(&filtered, limit));
     let mut changes = vec![(lo, hi - lo, inserted)];
     changes.extend(Splice::diff(text, &filtered).into_iter().map(|edit| (edit.start, edit.removed, edit.inserted)));
@@ -622,15 +667,15 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
 }
 
 /// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
-/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much. The changes
-/// already in `changes` stay as they are: callers slice it at the length it had.
+/// takes only what `room` accepts beside the text around it, and its change records that much. The changes already in
+/// `changes` stay as they are: callers slice it at the length it had.
 pub(crate) fn apply_ime(
     ctx: &Context,
     state: &mut TextState,
     text: &mut String,
     widget: Id,
     edits: Vec<EditorInput>,
-    max_utf16_units: Option<usize>,
+    room: &Room<'_>,
     changes: &mut Vec<Splice>,
 ) -> bool {
     let mut changed = false;
@@ -703,17 +748,19 @@ pub(crate) fn apply_ime(
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
                 let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
                 let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
-                if let Some(accepted) = utf16_insert(text, lo..hi, &typed, max_utf16_units) {
+                if let Some(accepted) = room.accept(ctx, text, lo..hi, &typed) {
                     let inserted = accepted.chars().count();
                     match preedit.as_ref().map(|p| p.text.as_str()) {
                         // The composing text shown is committed as it stands.
-                        Some(marked) if marked == accepted => {}
-                        // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+                        Some(marked) if marked == &*accepted => {}
+                        // An identical commit cut by a limit keeps its displayed prefix. Only the removed suffix shifts
                         // reported selections, including selections inside that retained prefix.
-                        Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
+                        Some(marked) if marked == &*typed && marked.starts_with(&*accepted) => {
+                            changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0));
+                        }
                         _ => changes.push(Splice::replacement(lo, removed, inserted)),
                     }
-                    replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
+                    replace_selection(ctx, widget, text, (lo, hi), &accepted);
                 } else if let Some(preedit) = &preedit {
                     let (caret, anchor) = if preedit.backwards { (lo, hi) } else { (hi, lo) };
                     text_edit::select(ctx, widget, anchor, caret);
@@ -818,7 +865,7 @@ fn apply_reported_ime(input: &AdapterIn<'_>, state: &mut TextState, text: &mut S
     let report = crate::runtime::access::text::reported(input.ctx, crate::runtime::egui::access::node_key(input.id));
     let before = report.as_ref().map(|_| displayed_text(text, state.preedit.as_ref()));
     let mut splices = Vec::new();
-    let changed = apply_ime(input.ctx, state, text, widget, edits, input.options.max_utf16_units, &mut splices);
+    let changed = apply_ime(input.ctx, state, text, widget, edits, &Room::new(input.options, input.filter_draft), &mut splices);
     if let (Some(report), Some(before)) = (report, before)
         && !splices.is_empty()
     {
@@ -862,7 +909,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty() && !input.read_only) {
         let end = text.chars().count();
         let at = state.preedit.take().map_or(end..end, |p| p.replaced(text));
-        replace_selection(ctx, widget, text, (at.start, at.end), &preedit, input.options.max_utf16_units);
+        enter_over(ctx, widget, text, (at.start, at.end), &preedit, &Room::new(input.options, input.filter_draft));
         changed = true;
     }
     let mut edits = ime::take(ctx, widget, input.read_only);
@@ -877,11 +924,16 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             apply_reported_ime(input, state, text, widget, std::mem::take(&mut edits));
             settle_composition(input, state, text, widget);
         }
-        replace_selection(ctx, widget, text, selection(text), insert, input.options.max_utf16_units);
+        let over = selection(text);
+        enter_over(ctx, widget, text, over, insert, &Room::new(input.options, input.filter_draft));
         changed = true;
     }
     // The part had the focus when these arrived, also where a press of the pass has moved it on since.
     changed |= apply_reported_ime(input, state, text, widget, edits);
+    if ime::take_typed_twice(ctx, widget) {
+        // The commit has entered this text, or the field has refused it.
+        let _ = egui_input::take_typed(ctx);
+    }
     if !input.focused {
         return changed;
     }
@@ -917,7 +969,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
                     let before = text.clone();
-                    replace_selection(ctx, widget, text, (lo, hi), "", input.options.max_utf16_units);
+                    replace_selection(ctx, widget, text, (lo, hi), "");
                     record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
@@ -925,7 +977,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             EditCommand::Delete => {
                 let (a, b) = selection(text);
                 if a != b {
-                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "", input.options.max_utf16_units);
+                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "");
                     changed = true;
                 }
             }
@@ -1282,13 +1334,13 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     if let Some((range, insert)) = state.completions.take(&base) {
         let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
         let selection = (chars(range.start), chars(range.end));
-        replace_selection(ctx, widget, &mut base, selection, &insert, input.options.max_utf16_units);
+        enter_over(ctx, widget, &mut base, selection, &insert, &Room::new(input.options, input.filter_draft));
         edited = true;
     }
     match state.change.take() {
         Some(DraftChange::Text(text)) => {
             let all = (0, base.chars().count());
-            replace_selection(ctx, widget, &mut base, all, &text, input.options.max_utf16_units);
+            enter_over(ctx, widget, &mut base, all, &text, &Room::new(input.options, input.filter_draft));
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),

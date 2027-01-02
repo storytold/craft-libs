@@ -558,7 +558,8 @@ pub enum WarpSplit {
 
 /// A warp drag or nudge, in document units. A drag's `by` is the whole move from its press, which
 /// the host applies to the mesh it had at the press; a nudge's (a `Set`) is
-/// the move from the mesh it has by all arrow presses of the frame that changed the mesh.
+/// the move from the mesh it has. [`WarpGridOutput::edits`](super::WarpGridOutput::edits) has one nudge for each arrow
+/// press of the frame that changed the mesh, and [`WarpGridOutput::edit`](super::WarpGridOutput::edit) their sum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WarpEdit {

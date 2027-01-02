@@ -723,7 +723,7 @@ fn insert_access(
     let insert: String = filtered.chars().take(room).collect();
     let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) else { return false };
     edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
+    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert));
     state.dirty = true;
     state.end = Some(End::Blur);
     true
@@ -755,7 +755,8 @@ fn apply_ime_before(
         crate::runtime::ime::take_before(ctx, widget, place)
     };
     let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
-    if adapter::apply_ime(ctx, state, &mut text, widget, edits, decl.options.max_utf16_units, changes) {
+    let room = adapter::Room::new(&decl.options, &*decl.filter_draft);
+    if adapter::apply_ime(ctx, state, &mut text, widget, edits, &room, changes) {
         state.draft = Some(text);
         state.dirty = true;
     }

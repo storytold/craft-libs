@@ -11,10 +11,12 @@ pub(crate) enum Raw {
         cursor_chars: Option<std::ops::Range<usize>>,
     },
     /// `waited` is whether the key stage held the event from an earlier frame (`Arrived::past_ime`), so the keys of the
-    /// frame after it arrived come no later than this event does.
+    /// frame after it arrived come no later than this event does. `typed` is whether the host also sent the text as typed
+    /// text before this event of the same frame (`ime::split_after_typed`).
     Commit {
         text: String,
         waited: bool,
+        typed: bool,
     },
     /// The input method deletes characters around the caret or the marked text.
     DeleteSurrounding {
@@ -73,7 +75,7 @@ fn raw_of(arrived: &Arrived) -> Option<Option<Raw>> {
     let raw = match &arrived.event {
         Event::Ime(ime) => match ime {
             ImeEvent::Preedit { text, active_range_chars } => Some(Raw::Preedit { text: text.clone(), cursor_chars: active_range_chars.clone() }),
-            ImeEvent::Commit(text) => Some(Raw::Commit { text: text.clone(), waited: arrived.past_ime }),
+            ImeEvent::Commit(text) => Some(Raw::Commit { text: text.clone(), waited: arrived.past_ime, typed: false }),
             ImeEvent::DeleteSurrounding { before_chars, after_chars } => Some(Raw::DeleteSurrounding { before: *before_chars, after: *after_chars }),
             ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes } => {
                 Some(Raw::DeleteSurroundingBytes { before: *before_bytes, after: *after_bytes })

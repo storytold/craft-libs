@@ -2702,6 +2702,123 @@ fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
     }
 }
 
+/// Text an input method commits at the character limit is cut to the room beside the text around the selection, which
+/// stays whole. A full field takes none of it.
+#[trial]
+fn an_ime_commit_at_the_character_limit_keeps_the_text_around_it() {
+    let preedit = |composing: &str| Event::Ime(egui::ImeEvent::Preedit { text: composing.into(), active_range_chars: None });
+    let commit = || Event::Ime(egui::ImeEvent::Commit("XYZW".into()));
+    let cases: [(&str, fn(Id) -> Vec<Event>); _] =
+        [("alone", |_| Vec::new()), ("before a replacement", |id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Q")))];
+    for (name, behind) in cases {
+        for (limit, (anchor, focus), expected) in [(7, (1, 3), "BXYZore"), (7, (3, 1), "BXYZore"), (7, (1, 1), "BXefore"), (6, (1, 1), "Before")] {
+            for composed in [vec![], vec![vec![preedit("XY")]], vec![vec![preedit("XYZW")]]] {
+                let wanted = format!("{name}, limit {limit}, {anchor}..{focus}, composed before: {composed:?}");
+                let (mut fixture, value, id) = field(TextOptions { limit: Some(limit), ..TextOptions::default() }, false);
+                fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+                fixture.frame(select(&fixture, id, anchor, focus)).settle();
+                for events in composed {
+                    fixture.frame(events).settle();
+                }
+                let mut events = vec![commit()];
+                events.extend(behind(id));
+                fixture.frame(events).settle();
+                assert_eq!(&*value.borrow(), expected, "{wanted}");
+            }
+        }
+    }
+}
+
+/// Text typed over a composition's marked text takes only the room the character limit leaves, and the text behind the
+/// caret stays.
+#[trial]
+fn text_typed_over_marked_text_at_the_character_limit_keeps_the_text_around_it() {
+    for (limit, typed, expected) in [(4, "8", "1234"), (5, "8", "18234"), (5, "89", "18234")] {
+        for same_frame in [false, true] {
+            let options = TextOptions { limit: Some(limit), ..TextOptions::default() };
+            let (mut fixture, value, id, _) = field_with_codec(options, false, "1234", FieldCodec::default());
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, 1, 1)).settle();
+            let mut events = vec![Event::Ime(egui::ImeEvent::Preedit { text: "7".into(), active_range_chars: None })];
+            if !same_frame {
+                fixture.frame(std::mem::take(&mut events)).settle();
+            }
+            events.push(Event::Text(typed.into()));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "limit {limit}, {typed} typed, same frame {same_frame}");
+        }
+    }
+}
+
+/// A composition that is still shown when the focus leaves the field is committed within the character limit.
+#[trial]
+fn a_composition_left_at_the_character_limit_keeps_the_text_around_it() {
+    for ((anchor, focus), expected) in [((1, 3), "BXYZore"), ((1, 1), "BXefore")] {
+        let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
+        let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+        let (held, seen) = (values.clone(), ids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+                let out = Field {
+                    common: Common::new(),
+                    value: Bind::bound(&mut *value.borrow_mut()),
+                    options: TextOptions { limit: Some(7), ..TextOptions::default() },
+                    codec: FieldCodec::default(),
+                    debug: None,
+                }
+                .label(label)
+                .show(ui);
+                id.set(out.response.id);
+            }
+        });
+        fixture.settle();
+        let (first, second) = (ids[0].get(), ids[1].get());
+        fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, first, anchor, focus)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XYZW".into(), active_range_chars: None })]).settle();
+        fixture.frame(request(second.accesskit_id(), AccessAction::Focus, None)).settle();
+        assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "the second field has the focus");
+        assert_eq!(&*values[0].borrow(), expected, "{anchor}..{focus}");
+        assert_eq!(&*values[1].borrow(), "");
+    }
+}
+
+/// A character the field rejects uses none of the room for committed text, and a suffix the field keeps counts as text
+/// around it.
+#[trial]
+fn an_ime_commit_at_the_character_limit_counts_only_what_the_field_keeps() {
+    let bang = FieldCodec { reject_bang: true, ..FieldCodec::default() };
+    let suffix = FieldCodec { suffix: Some(" m2"), ..FieldCodec::default() };
+    for (limit, initial, codec, caret, committed, expected) in [(7, "Before", bang, 1, "!éZ", "Béefore"), (5, "1 m2", suffix, 1, "3456", "13 m2")] {
+        let options = TextOptions { limit: Some(limit), ..TextOptions::default() };
+        let (mut fixture, value, id, _) = field_with_codec(options, false, initial, codec);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, caret, caret)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit(committed.into()))]).settle();
+        assert_eq!(&*value.borrow(), expected, "{committed} in {initial}");
+    }
+}
+
+/// Some hosts send composed text as typed text and as a commit in one frame. It enters once over the selection the
+/// composition was shown in place of. Where the budget has no room for it, the selected text stays selected.
+#[trial]
+fn composed_text_that_also_arrives_as_typed_text_enters_once_or_leaves_the_selection() {
+    let long = format!("abcde{}", "o".repeat(300));
+    for (selected, expected) in [(5, long.clone()), (100, format!("XY{}", &long[100..]))] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+        *value.borrow_mut() = long.clone();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 0, selected)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XY".into(), active_range_chars: None })]).settle();
+        fixture.frame(vec![Event::Text("XY".into()), Event::Ime(egui::ImeEvent::Commit("XY".into()))]).settle();
+        assert_eq!(&*value.borrow(), &expected, "{selected} characters selected");
+        let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+        let wanted = if selected == 5 { (0, 5) } else { (2, 2) };
+        assert_eq!(selection, Some(wanted), "{selected} characters selected");
+    }
+}
+
 /// The 240-code-unit boundary accepts a whole-character prefix through the actual paste route.
 #[trial]
 fn a_240_unit_paste_preserves_complete_characters_and_the_caret() {

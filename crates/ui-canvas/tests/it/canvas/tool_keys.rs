@@ -904,17 +904,49 @@ enum SideKeys {
     Show,
 }
 
+/// A canvas with the `Taker` tool and a panel in the scope of `SideKeys`.
+fn beside_a_panel() -> ToolFixture<Taker> {
+    ToolFixture::with_body("Document", Taker::default(), |ui, _| {
+        Stack::new().command_scope(SideKeys::SCOPE).show(ui, |ui, panel| {
+            while panel.take_command::<SideKeys>().is_some() {}
+            Text::new("Rows").show(ui);
+        });
+    })
+}
+
+/// An arrow that only another panel binds is the focused canvas's nudge, so a command's key behind it in the same frame
+/// runs after the move.
+#[trial]
+fn an_arrow_another_panel_binds_moves_before_the_command_behind_it() {
+    let mut canvas = beside_a_panel();
+    let chord = |text: &str| Binding::parse(text).expect("the trial's chord parses");
+    let step = CommandRef::new("canvasTrial.step");
+    let def = CommandDef::new(step.clone(), "Step", Scope::app()).with_default(chord("G"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the catalog is valid").replace_defaults(SideKeys::Show.id(), vec![chord("Shift+Alt+Right")]);
+    canvas.fixture().commands(CommandInput::new().catalog(catalog));
+    canvas.fixture().settle();
+    canvas.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(canvas.fixture().focused(), Some(canvas.canvas_id()), "Tab focuses the canvas");
+    take_output(canvas.fixture().ctx());
+    let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+    let arrow = vec![key_press(Key::ArrowRight, shift_alt), key_release(Key::ArrowRight, shift_alt)];
+    let mut ran = Vec::new();
+    // Within a frame the commands run before the tool gets its keys.
+    for events in [[arrow, tap(Key::G).to_vec()].concat(), Vec::new(), Vec::new(), Vec::new()] {
+        let before = nudges(&canvas).len();
+        canvas.fixture().frame(events);
+        ran.extend(take_output(canvas.fixture().ctx()).fired.iter().filter(|fired| fired.command.id == step.id).map(|_| "command"));
+        ran.extend(vec!["move"; nudges(&canvas).len() - before]);
+    }
+    assert_eq!(ran, ["move", "command"]);
+}
+
 /// An arrow with modifiers that only another panel binds stays the focused canvas's nudge, though the panel's command is
 /// enabled and would run through panel fallthrough. One bound to an app command is that command's also while the command
 /// is disabled, or when the app handles its keys itself: it nudges nothing.
 #[trial]
 fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
-    let mut canvas = ToolFixture::with_body("Document", Taker::default(), |ui, _| {
-        Stack::new().command_scope(SideKeys::SCOPE).show(ui, |ui, panel| {
-            while panel.take_command::<SideKeys>().is_some() {}
-            Text::new("Rows").show(ui);
-        });
-    });
+    let mut canvas = beside_a_panel();
     let chord = |text: &str| Binding::parse(text).expect("the trial's chord parses");
     let app = CommandRef::new("canvasTrial.zoomOut");
     let zoom_out = CommandDef::new(app.clone(), "Zoom Out", Scope::app()).with_default(chord("Ctrl+Left"));

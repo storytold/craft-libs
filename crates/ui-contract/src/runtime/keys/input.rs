@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::{is_arrow, layout_of, leaves_field, types_text, undeclared_arrow};
+use super::route::{self, is_arrow, layout_of, leaves_field, types_text, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -95,9 +95,11 @@ struct Strip<'a> {
     hold_bound: &'a dyn Fn(&Layout, &KeyInput) -> bool,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
-    /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input, or a request made between
-    /// passes waits to move focus to another component at the next begin hook: focus is elsewhere when the presses are routed, so the chords a capture
-    /// releases then (`Claims::unless_tabbed`) are not claimed.
+    /// Whether an arrow chord is a command's and no nudge of the document canvas it goes to (`route::canvas_arrow_runs`).
+    canvas_arrow_runs: &'a dyn Fn(&Chord) -> bool,
+    /// A press that moves the focus (Tab, Ctrl+Tab, a pane key) came earlier in this input, or the next begin hook moves
+    /// focus to another component (`focus::move_waits_in`): focus is elsewhere when the presses are routed, so the chords
+    /// a capture releases then (`Claims::unless_tabbed`) are not claimed, and any arrow may be a nudge (`is_nudge`).
     focus_moved: std::cell::Cell<bool>,
 }
 
@@ -750,16 +752,24 @@ impl Strip<'_> {
             && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
     }
 
-    /// Whether a press of `key` with `mods` is a nudge: an arrow on a focused stop that takes nudges, or, with nothing
-    /// focused, an arrow the window's document canvas acts on, or any arrow in a window without one. An arrow with Cmd,
-    /// Ctrl or Alt that an enabled command is bound to is that command's.
+    /// Whether the router makes a nudge of a press of `key` with `mods`: an arrow on a focused stop that takes nudges, or,
+    /// with nothing focused, an arrow the window's document canvas acts on, or any arrow in a window without one. An arrow
+    /// that belongs to a command bound on the document canvas is none (`route::canvas_arrow_runs`), and another stop takes
+    /// its nudge whatever the keymap binds the arrow to. Where the focus moves before the press is routed (`focus_moved`),
+    /// the next stop may take nudges, so every arrow counts as one.
     fn is_nudge(&self, key: Key, mods: Mods) -> bool {
+        if !is_arrow(key) {
+            return false;
+        }
+        if self.focus_moved.get() {
+            return true;
+        }
         let takes = match (&self.stop_keys, &self.canvas_keys) {
             (Some(_), _) => self.nudges,
             (None, Some(canvas)) => canvas.nudge_mods.contains(mods),
             (None, None) => !self.foreign,
         };
-        takes && is_arrow(key) && !((mods.cmd || mods.ctrl || mods.alt) && (self.bound)(&Chord::new(mods, key)))
+        takes && !(self.canvas_arrow_runs)(&Chord::new(mods, key))
     }
 
     /// A nudge with `mods` waits for an earlier nudge with other modifiers or a key that acts on the component.
@@ -863,14 +873,15 @@ impl Strip<'_> {
                 // before it moves, as does a request made between passes, which the next pass's begin hook applies. The
                 // press as reported decides, not its reading by the focus before the move.
                 let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
+                let leaves = || !repeats && (typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods);
                 let held = match self.use_of(*key, input) {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
-                    PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods),
+                    PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods) || leaves(),
                     PressUse::Press => {
                         nudged()
                             || (types_text(Chord::new(input.mods, *key))
                                 && ((!repeats && self.opens_list(batch)) || self.edited_beside_marked(ctx, viewport, batch)))
-                            || (!repeats && (typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods))
+                            || leaves()
                     }
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
                         edited
@@ -1242,7 +1253,12 @@ pub(crate) fn input_hook(
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     // A request made between passes moves focus at the next pass's begin hook, before any press of this input is routed.
     // One for the component that has the focus moves nothing, so a held key's claim stays.
-    let focus_pending = focus::request_moves_in(ctx, viewport);
+    let focus_pending = focus::move_waits_in(ctx, viewport);
+    // The canvas the arrows go to, with its key use: the focused stop, or with nothing focused the window's document
+    // canvas (`target_canvas`).
+    let arrow_canvas = record.focused.zip(keys).or_else(|| target_canvas.as_ref().map(|stop| (stop.id, stop.keys)));
+    let canvas_arrow_runs =
+        |chord: &Chord| arrow_canvas.as_ref().is_some_and(|(canvas, keys)| route::canvas_arrow_runs(ctx, viewport, *canvas, keys, chord));
     let tab = Chord::plain(Key::Tab);
     let tab_shows_panels = !record.tab_in_egui
         && focus::canvas_empty(ctx, viewport)
@@ -1295,6 +1311,7 @@ pub(crate) fn input_hook(
             bound_any: &bound_any,
             hold_bound: &hold_bound,
             app_bound: &app_bound,
+            canvas_arrow_runs: &canvas_arrow_runs,
             focus_moved: std::cell::Cell::new(focus_pending),
         };
         let mut batch = Batch { previous_holds: stage.down.iter().map(|(key, _)| (*key, None)).collect(), ..Batch::default() };

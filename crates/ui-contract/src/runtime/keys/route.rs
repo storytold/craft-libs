@@ -536,11 +536,18 @@ fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     match press.key {
         Key::PageUp | Key::PageDown | Key::Home | Key::End => commands::runs_now(ctx, viewport, &chord),
         Key::Enter if press.mods.cmd || press.mods.ctrl => commands::runs_now(ctx, viewport, &chord),
-        key if is_arrow(key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt) => {
-            commands::binds_on_canvas(ctx, viewport, canvas.stop.id, &chord)
-        }
-        _ => false,
+        _ => canvas_arrow_runs(ctx, viewport, canvas.stop.id, keys, &chord),
     }
+}
+
+/// The arrows of `canvas_key_runs`: whether `chord`, an arrow with Cmd, Ctrl or Alt, belongs to a command bound on the
+/// document canvas `canvas` of `viewport` with the key use `keys`. The input hook asks it too, before the pass.
+pub(super) fn canvas_arrow_runs(ctx: &Context, viewport: ViewportId, canvas: Id, keys: &focus::KeyUse, chord: &Chord) -> bool {
+    keys.chrome_key
+        && !keys.is_document_editor()
+        && is_arrow(chord.key)
+        && (chord.mods.cmd || chord.mods.ctrl || chord.mods.alt)
+        && commands::binds_on_canvas(ctx, viewport, canvas, chord)
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
