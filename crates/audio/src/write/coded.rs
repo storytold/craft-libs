@@ -1,7 +1,8 @@
 //! The coded formats of [`FileEncoder`](crate::FileEncoder): AAC-LC and ALAC in M4A (through
-//! craft-media's MP4 muxer) and MP3, AC-3 and E-AC-3 as raw streams. [`Writer`] drives a
-//! [`PacketEncoder`], which maps the caller's WAV-order channels onto the codec's order, and for
-//! M4A records the encoder's priming and the exact length in the edit list.
+//! craft-media's MP4 muxer), MP3, AC-3 and E-AC-3 as raw streams, and Opus in Ogg (through
+//! craft-media's Ogg page writer). [`Writer`] drives a [`PacketEncoder`], which maps the caller's
+//! WAV-order channels onto the codec's order, and records the encoder's priming and the exact
+//! length: for M4A in the edit list, for Ogg Opus as the pre-skip and the last granule position.
 
 // Each codec is its own feature, and so are the two sinks: with only some of them built, the
 // other halves of the shared code are unused.
@@ -128,10 +129,78 @@ impl<W: Write + Seek> M4a<W> {
     }
 }
 
+/// Serial number of the Ogg Opus stream: fixed, so the same audio always gives the same file.
+#[cfg(feature = "opus-encode")]
+const OGG_SERIAL: u32 = 0x4C43_5246;
+
+/// The granule position of a page ending at `end` samples (48 kHz, pre-skip included).
+#[cfg(feature = "opus-encode")]
+fn granule_position(end: u64) -> Result<i64> {
+    i64::try_from(end).map_err(|_| AudioError::Encode("the Ogg Opus stream is too long".into()))
+}
+
+/// One 20 ms Opus packet of silence in the encoder's channel count and bit rate.
+#[cfg(feature = "opus-encode")]
+fn silent_packet(enc: &PacketEncoder) -> Result<Vec<u8>> {
+    use crate::opus::encoder::Encoder;
+    let channels = enc.channels();
+    let mut encoder = Encoder::new(channels as u8, enc.bitrate().unwrap_or(64_000))?;
+    Ok(encoder.encode_float(&vec![0.0; Encoder::FRAME_SIZE * usize::from(channels)])?)
+}
+
+/// An Ogg Opus file being written (RFC 7845): the `OpusHead` and `OpusTags` header pages, then
+/// the packets, each page's granule position the 48 kHz samples decoded by its last packet's
+/// end, pre-skip included.
+///
+/// The page writer keeps the last packet pending, so `finish` puts it on the last page, whose
+/// granule position is cut to the pre-skip plus the audio's length: the end trimming of §4.4.
+#[cfg(feature = "opus-encode")]
+struct OggOpus<W: Write> {
+    out: W,
+    pages: craft_media::ogg::PageWriter,
+    /// Packets written so far.
+    packets: u64,
+}
+
+#[cfg(feature = "opus-encode")]
+impl<W: Write> OggOpus<W> {
+    fn new(mut out: W, enc: &PacketEncoder) -> Result<Self> {
+        let mut pages = craft_media::ogg::PageWriter::new(OGG_SERIAL);
+        let mut head = pages.header(&enc.extradata());
+        head.extend(pages.header(&craft_media::ogg::opus_tags("craft-audio", &[])));
+        out.write_all(&head)?;
+        Ok(OggOpus { out, pages, packets: 0 })
+    }
+
+    fn write(&mut self, packet: &EncodedPacket) -> Result<()> {
+        let granule = granule_position(packet.pts + u64::from(packet.duration))?;
+        let pages = self.pages.packet(&packet.data, granule);
+        self.out.write_all(&pages)?;
+        self.packets += 1;
+        Ok(())
+    }
+
+    fn finish(mut self, enc: &PacketEncoder) -> Result<W> {
+        let granule = granule_position(u64::from(enc.priming()) + enc.frames())?;
+        if self.packets == 0 {
+            // No audio: one packet of silence, all of it trimmed (the granule position is the
+            // pre-skip). Players such as ffmpeg and opusdec refuse a stream with no audio page.
+            let pages = self.pages.packet(&silent_packet(enc)?, granule);
+            self.out.write_all(&pages)?;
+        }
+        let last = self.pages.finish(Some(granule));
+        self.out.write_all(&last)?;
+        self.out.flush()?;
+        Ok(self.out)
+    }
+}
+
 /// Where the packets go.
 enum Sink<W: Write + Seek> {
     #[cfg(any(feature = "aac-encode", feature = "alac-encode"))]
     M4a(Box<M4a<W>>),
+    #[cfg(feature = "opus-encode")]
+    Ogg(OggOpus<W>),
     /// The packets in a row are the file.
     Raw(W),
 }
@@ -152,6 +221,8 @@ impl<W: Write + Seek> Writer<W> {
         let sink = match opts.format {
             #[cfg(any(feature = "aac-encode", feature = "alac-encode"))]
             EncodeFormat::Aac | EncodeFormat::Alac => Sink::M4a(Box::new(M4a::new(out, &enc)?)),
+            #[cfg(feature = "opus-encode")]
+            EncodeFormat::Opus => Sink::Ogg(OggOpus::new(out, &enc)?),
             _ => Sink::Raw(out),
         };
         Ok(Writer { enc, sink, failed: false })
@@ -167,6 +238,8 @@ impl<W: Write + Seek> Writer<W> {
             match &mut self.sink {
                 #[cfg(any(feature = "aac-encode", feature = "alac-encode"))]
                 Sink::M4a(m4a) => m4a.write(packet)?,
+                #[cfg(feature = "opus-encode")]
+                Sink::Ogg(ogg) => ogg.write(&packet)?,
                 Sink::Raw(out) => out.write_all(&packet.data)?,
             }
         }
@@ -200,6 +273,8 @@ impl<W: Write + Seek> Writer<W> {
         match self.sink {
             #[cfg(any(feature = "aac-encode", feature = "alac-encode"))]
             Sink::M4a(m4a) => m4a.finish(&self.enc),
+            #[cfg(feature = "opus-encode")]
+            Sink::Ogg(ogg) => ogg.finish(&self.enc),
             Sink::Raw(mut out) => {
                 out.flush()?;
                 Ok(out)
