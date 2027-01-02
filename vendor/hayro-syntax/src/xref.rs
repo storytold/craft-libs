@@ -19,7 +19,7 @@ use crate::object::{Object, ObjectLike};
 use crate::pdf::PdfVersion;
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt};
-use crate::sync::{Arc, FxHashMap, Mutex, RwLock, RwLockExt};
+use crate::sync::{Arc, FxHashMap, FxHashSet, Mutex, RwLock, RwLockExt};
 use crate::trivia::{is_eol_character, is_regular_character, is_white_space_character};
 use crate::util::findr_needle;
 use crate::{DecodeLimits, PdfData, object};
@@ -187,7 +187,7 @@ fn fallback_xref_map_inner<'a>(
     // PdfCraft patch: the generation-0 keys below that stand in for a header with another
     // generation, so a later header can replace one while a real `N 0 obj` is never displaced
     // (noted in review of #5580).
-    let mut aliases: rustc_hash::FxHashSet<ObjectIdentifier> = rustc_hash::FxHashSet::default();
+    let mut aliases: FxHashSet<ObjectIdentifier> = FxHashSet::default();
     let mut trailer_dicts = vec![];
     let mut root_ref = None;
     let max_entries = dummy_ctx.decode_limits().max_xref_entries();

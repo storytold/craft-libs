@@ -34,6 +34,8 @@ mod exr_stream;
 mod fidelity;
 mod gif_frames;
 mod heif;
+#[cfg(feature = "jp2")]
+mod jp2_codestream;
 mod jp2_feature;
 #[cfg(feature = "jp2")]
 mod jp2_memory;

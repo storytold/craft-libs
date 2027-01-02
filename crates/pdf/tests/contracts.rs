@@ -177,13 +177,12 @@ fn a_soft_mask_drawing_the_form_it_masks_draws_it_whole() {
     assert!(blue > r.bytes().len() / 4 / 2, "the white mask shows the blue cover");
 }
 
-/// A JPEG 2000 image on which the decoder panics is left out and reported, and what the page draws
-/// after it is there.
-#[cfg(panic = "unwind")]
-#[test]
-fn a_page_is_drawn_without_a_jpeg_2000_image_that_makes_the_decoder_panic() {
-    // Two components have one decomposition level and the third has none. In the bytes after the five
-    // packets, the decoder looks for a packet of the level that isn't there.
+/// A JPEG 2000 image whose components have different numbers of decomposition levels is drawn. One that
+/// cannot be decoded is left out and reported, and what the page draws after it is there.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_page_is_drawn_without_a_jpeg_2000_image_that_cannot_be_decoded() {
+    // Two components have one decomposition level and the third has none.
     let header = concat!(
         "ff4f",
         // SIZ: 64x64 samples in one tile, three 8-bit components.
@@ -193,12 +192,13 @@ fn a_page_is_drawn_without_a_jpeg_2000_image_that_makes_the_decoder_panic() {
         "ff53000902000004040001",
         // QCD: four subbands without quantization.
         "ff5c00074040484850",
-        // SOT with a length of zero, for a tile part that goes on to the end of the data. SOD.
-        "ff90000a0000000000000001ff93",
+        // SOT with a length of zero, for a tile part that goes on to the end of the data.
+        "ff90000a0000000000000001",
     );
     let content = "q 20 0 0 20 0 0 cm /Im Do Q 0 0 1 rg 20 0 20 20 re f";
-    for (extra, failed) in [("", false), ("0000000000", true)] {
-        let data = format!("{header}0000000000{extra}>");
+    // SOD and the five packets, the same with five more bytes, and an unknown marker before them.
+    for (tile_part, failed) in [("ff930000000000", false), ("ff9300000000000000000000", false), ("ff7fff930000000000", true)] {
+        let data = format!("{header}{tile_part}>");
         let bytes = assemble(&[
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -211,8 +211,8 @@ fn a_page_is_drawn_without_a_jpeg_2000_image_that_makes_the_decoder_panic() {
         ]);
         let (r, _) = render_with_coverage_budget(bytes, None);
         let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
-        assert_eq!(r.diagnostics.image_decode_failed, failed);
-        assert_eq!(pixel(10) == [255; 4], failed, "{:?}", pixel(10));
-        assert_eq!(pixel(30), [0, 0, 255, 255]);
+        assert_eq!(r.diagnostics.image_decode_failed, failed, "{tile_part}");
+        assert_eq!(pixel(10), if failed { [255; 4] } else { [128, 128, 128, 255] }, "{tile_part}");
+        assert_eq!(pixel(30), [0, 0, 255, 255], "{tile_part}");
     }
 }
