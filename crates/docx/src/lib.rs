@@ -19,6 +19,7 @@ mod crypt;
 mod custom;
 mod flat;
 mod fonts;
+mod linked;
 mod package;
 mod page_border_art;
 

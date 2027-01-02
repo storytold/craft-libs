@@ -158,8 +158,8 @@ pub(crate) fn read_opened(pkg: &Package, chunks: Option<ChunkImporter>) -> Resul
 }
 
 /// [`read_opened`] with what chunks may still bring in; also gives the chunks, chunk bytes,
-/// graphic work and XML elements left of that.
-fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize, u64, usize, usize), DocxError> {
+/// linked pictures' addresses, graphic work and XML elements left of that.
+fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize, u64, usize, usize, usize), DocxError> {
     // The budget is per read, so a package read twice (tests, a Flat OPC conversion) starts over.
     pkg.reset_budget();
     let root_rels = pkg.rels("");
@@ -378,11 +378,11 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     if r.shape_ids {
         keep_glued_ids(&mut r.doc, &r.glued);
     }
-    let (left, bytes, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.graphic, pkg.elements_left());
+    let (left, bytes, linked, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.linked, r.chunks.graphic, pkg.elements_left());
     let mut doc = r.doc;
     doc.skipped_parts.extend(pkg.skipped().iter().cloned());
     doc.ensure_nonempty();
-    Ok((doc, left, bytes, graphic, elements))
+    Ok((doc, left, bytes, linked, graphic, elements))
 }
 
 /// Most move ranges open at once, and most move names tracked, per file.

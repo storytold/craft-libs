@@ -3082,6 +3082,14 @@ Each is off, or as before, unless the app sets it.
   popovers opened from a bar, a bar over a picture and the high contrast setting keep it too.
 - `style::bar_rule_look` gives the same line for a component of an app.
 
+### craft-docx: a picture that links to a file outside the document is kept
+
+- Opening a document left out every picture stored outside it (`r:link`, an external `r:embed` target or VML `r:href`), so
+  saving it deleted them. They now keep their place and are saved with their link, as `r:link`, unless its address is
+  longer than 8 KiB or the document's addresses, with those of the documents its
+  `altChunk`s bring in, together take more than 64 MiB. The link is still never followed, and
+  the pictures are still listed in `Document::missing_pictures`.
+
 ### craft-pathops: a path of many copies of one shape is normalized in parts
 
 - `normalize`, `try_normalize` and the unions unite neighboring contours of a non-zero path first, and then those

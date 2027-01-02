@@ -2,6 +2,7 @@ use super::{
     Arc, Blocks, ContentTypes, DocxError, El, MAX_FONT_NAME, MAX_HF_DEPTH, MAX_PARTS, MAX_TABLE_FONTS, MAX_VBA_RELATED, MissingPicture,
     MissingPictureReason, PartKind, Reader, Rels, Revision, RevisionKind, Rgb, StoryCtx, VBA_PROJECT_PART, VBA_RELATED, props, shape_style,
 };
+use crate::package::{rel_is, rt};
 
 impl Reader<'_> {
     /// Keep the parts the VBA project at `project` relates to, with their relationship types and
@@ -130,7 +131,26 @@ impl Reader<'_> {
         Some(key)
     }
 
-    /// Remember a picture that was dropped at open, in the story being read.
+    /// Media key for a picture's relationship. A picture outside the file is never fetched, but
+    /// its key says where it is ([`crate::linked`]), so it keeps its place and is saved again.
+    /// It is still reported, as `reason`, and so is one whose relationship isn't a picture's, which
+    /// is not kept.
+    pub fn picture_for(&mut self, rels: &Rels, id: &str, reason: MissingPictureReason) -> Option<String> {
+        let rel = rels.by_id(id);
+        if reason != MissingPictureReason::LinkOnly && !rel.is_some_and(|r| r.external) {
+            return self.media_for(rels, id);
+        }
+        self.note_missing_picture(rel.map_or(id, |r| &r.target), reason);
+        rel.filter(|r| r.external && rel_is(&r.kind, rt::IMAGE)).and_then(|r| {
+            crate::linked::key(&r.target, |bytes| {
+                let left = self.chunks.linked.checked_sub(bytes);
+                self.chunks.linked = left.unwrap_or(self.chunks.linked);
+                left.is_some()
+            })
+        })
+    }
+
+    /// Remember a picture the file does not hold, in the story being read.
     pub(super) fn note_missing_picture(&mut self, part: &str, reason: MissingPictureReason) {
         let part: String = part.chars().take(1024).collect();
         let story = self.story.to_string();

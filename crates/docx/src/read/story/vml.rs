@@ -266,15 +266,12 @@ impl Reader<'_> {
             None => vml_float(shape, style, sc.in_hf),
         };
         if let Some(img) = shape.find("v:imagedata") {
-            let Some(id) = img.attr("r:id").or_else(|| img.attr("r:pict")) else {
-                // `r:href` names a file outside the package: never fetched.
-                if let Some(href) = img.attr("r:href") {
-                    let target = rels.by_id(href).map_or_else(|| href.to_string(), |r| r.target.clone());
-                    self.note_missing_picture(&target, craft_wordmodel::MissingPictureReason::LinkOnly);
-                }
-                return None;
+            // `r:href` names a file outside the package: kept, but never fetched.
+            let media = match (img.attr("r:id").or_else(|| img.attr("r:pict")), img.attr("r:href")) {
+                (Some(id), _) => self.picture_for(rels, id, craft_wordmodel::MissingPictureReason::ExternalTarget)?,
+                (None, Some(href)) => self.picture_for(rels, href, craft_wordmodel::MissingPictureReason::LinkOnly)?,
+                (None, None) => return None,
             };
-            let media = self.media_for(rels, id)?;
             let alt = shape.attr("alt").or_else(|| img.attr("o:title")).unwrap_or("").to_string();
             // Brightness and contrast (Word's picture watermark "Washout" sets them, #1711).
             let frac = |k: &str| img.attr(k).and_then(crate::units::vml_number);

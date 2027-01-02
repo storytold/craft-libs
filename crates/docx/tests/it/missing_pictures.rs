@@ -68,7 +68,7 @@ fn pictures(d: &Document) -> usize {
 }
 
 #[test]
-fn external_missing_and_link_only_pictures_are_recorded_and_still_dropped() {
+fn external_missing_and_link_only_pictures_are_recorded() {
     let body = [blip(r#"r:embed="rIdExt""#), blip(r#"r:embed="rIdGone""#), blip(r#"r:link="rIdLink""#), blip(r#"r:embed="rIdNone""#)].concat();
     let rels = [
         image_rel("rIdExt", "http://127.0.0.1:9/never-fetched.png", true),
@@ -77,7 +77,8 @@ fn external_missing_and_link_only_pictures_are_recorded_and_still_dropped() {
     ]
     .concat();
     let d = craft_docx::read(&package(&body, &rels, None, &[])).unwrap();
-    assert_eq!(pictures(&d), 0, "nothing is drawn for them, as before");
+    assert_eq!(pictures(&d), 2, "the two outside the file keep their place");
+    assert!(d.media.is_empty(), "nothing is fetched");
     assert_eq!(
         missing(&d),
         [
@@ -160,4 +161,84 @@ fn the_notes_of_a_part_share_one_copy_of_its_name() {
     assert!(names.len() >= 3, "{names:?}");
     assert!(names.iter().all(|n| &***n == "word/footnotes.xml"));
     assert!(names.windows(2).all(|w| std::sync::Arc::ptr_eq(w[0], w[1])), "each note holds its own copy of the part name");
+}
+
+/// A picture outside the file used to be left out at open, so the next save lost it.
+#[test]
+fn pictures_outside_the_file_are_saved_with_their_link() {
+    let vml = r#"<w:r><w:pict><v:shape id="s" style="width:50pt;height:50pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
+    let body = [blip(r#"r:link="rIdLink""#).as_str(), &blip(r#"r:embed="rIdExt""#), vml].concat();
+    let links = ["file:///C:/pics/a%20b.png", "https://example.invalid/b.png?x=1&amp;y=2", "https://example.invalid/c.png"];
+    let rels = [image_rel("rIdLink", links[0], true), image_rel("rIdExt", links[1], true), image_rel("rIdHref", links[2], true)].concat();
+    let mut d = craft_docx::read(&package(&body, &rels, None, &[])).unwrap();
+    for _ in 0..2 {
+        assert_eq!(pictures(&d), 3);
+        assert!(d.media.is_empty(), "nothing is fetched");
+        let saved = craft_docx::write(&d).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+        let mut part = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+        let (xml, rels) = (part("word/document.xml"), part("word/_rels/document.xml.rels"));
+        assert_eq!(xml.matches("r:link=").count(), 3, "{xml}");
+        assert!(!xml.contains("r:embed="), "{xml}");
+        for link in links {
+            let rel = rels.split('<').find(|r| r.contains(&format!("Target=\"{link}\""))).unwrap_or_else(|| panic!("{link}: {rels}"));
+            assert!(rel.contains(r#"TargetMode="External""#), "{rel}");
+        }
+        d = craft_docx::read(&saved).unwrap();
+    }
+}
+
+/// Any number of pictures can link to one address, and each keeps a copy: together they take no
+/// more than 64 MiB.
+#[test]
+fn the_addresses_of_linked_pictures_are_bounded_together() {
+    let n = 9000;
+    let target = format!("https://example.invalid/{}", "a".repeat(8000));
+    let vml = r#"<w:r><w:pict><v:shape style="width:5pt;height:5pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
+    let d = craft_docx::read(&package(&vml.repeat(n), &image_rel("rIdHref", &target, true), None, &[])).unwrap();
+    let kept = pictures(&d);
+    assert!(kept > 8000 && kept * ("linked:".len() + target.len()) <= 64 << 20, "{kept} pictures");
+}
+
+/// The bytes a document holds are saved, whatever the name an application gave them.
+#[test]
+fn a_picture_the_document_holds_is_embedded_whatever_its_key() {
+    let mut d =
+        craft_docx::read(&package(&blip(r#"r:embed="rIdOk""#), &image_rel("rIdOk", "media/ok.png", false), None, &[("word/media/ok.png", png())]))
+            .unwrap();
+    let bytes = d.media.values().next().unwrap().clone();
+    d.media.clear();
+    d.media.insert("linked:scan.png".into(), bytes);
+    let p = std::sync::Arc::make_mut(&mut d.body[0]);
+    let craft_wordmodel::Block::Para(p) = p else { panic!() };
+    for o in &mut p.objects {
+        if let InlineObject::Image { media, .. } = o {
+            *media = "linked:scan.png".into();
+        }
+    }
+    let back = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    assert_eq!((pictures(&back), back.media.len()), (1, 1));
+    assert!(missing(&back).is_empty());
+}
+
+/// Only a picture's relationship makes a linked picture: another's address was never one.
+#[test]
+fn a_link_that_is_not_a_picture_is_not_made_one() {
+    let rel = image_rel("rIdL", "https://example.invalid/page", true).replace("relationships/image", "relationships/hyperlink");
+    let d = craft_docx::read(&package(&blip(r#"r:link="rIdL""#), &rel, None, &[])).unwrap();
+    assert_eq!((pictures(&d), missing(&d).len()), (0, 1));
+}
+
+/// The documents brought in as chunks share the room of the document that names them.
+#[test]
+fn the_addresses_in_nested_documents_count_against_the_same_room() {
+    let target = format!("https://example.invalid/{}", "a".repeat(8000));
+    let vml = r#"<w:r><w:pict><v:shape style="width:5pt;height:5pt"><v:imagedata r:href="rIdHref"/></v:shape></w:pict></w:r>"#;
+    let inner = package(&vml.repeat(5000), &image_rel("rIdHref", &target, true), None, &[]);
+    let chunk = |i: usize| format!(r#"<Relationship Id="rIdC{i}" Type="{REL}/aFChunk" Target="chunk.docx"/>"#);
+    let body = r#"</w:p><w:altChunk r:id="rIdC0"/><w:altChunk r:id="rIdC1"/><w:p>"#;
+    let d = craft_docx::read(&package(body, &(chunk(0) + &chunk(1)), None, &[("word/chunk.docx", inner)])).unwrap();
+    let images = |b: &craft_wordmodel::Block| b.as_para().map_or(0, |p| p.objects.iter().filter(|o| matches!(o, InlineObject::Image { .. })).count());
+    let kept: usize = d.body.iter().map(|b| images(b)).sum();
+    assert!(kept > 5000 && kept * ("linked:".len() + target.len()) <= 64 << 20, "{kept} pictures");
 }
