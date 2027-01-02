@@ -4305,10 +4305,13 @@ fn a_queued_canvas_press_orders_its_window_using_space_at_the_press() {
                     assert!(WindowHost::of(ui.ctx()).act(tool, WindowAction::Raise), "the tool is raised");
                 }
             });
+        };
+        // The tool is listed from the second frame on, so the order is read only after the first frames.
+        let root_in_front = || {
             let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, at);
-            let root = under.iter().position(|window| *window == ViewportId::ROOT).expect("the root is under the point");
-            let tool = under.iter().position(|window| *window == tool).expect("the tool is under the point");
-            root < tool
+            let place = |window| under.iter().position(|listed| *listed == window);
+            let (root, tool) = (place(ViewportId::ROOT), place(tool));
+            root.expect("the root is under the point") < tool.expect("the tool is under the point")
         };
         for _ in 0..4 {
             frame(vec![], false);
@@ -4317,8 +4320,10 @@ fn a_queued_canvas_press_orders_its_window_using_space_at_the_press() {
             frame(vec![Event::PointerMoved(at), space_down()], false);
         }
         let middle = |pressed| Event::PointerButton { pos: beside, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
-        assert!(!frame(vec![middle(true), middle(false), middle(true), middle(false)], true), "{case}: the tool starts in front");
-        assert_eq!(frame(queued, false), brings_forward, "{case}");
+        frame(vec![middle(true), middle(false), middle(true), middle(false)], true);
+        assert!(!root_in_front(), "{case}: the tool starts in front");
+        frame(queued, false);
+        assert_eq!(root_in_front(), brings_forward, "{case}");
     }
 }
 
