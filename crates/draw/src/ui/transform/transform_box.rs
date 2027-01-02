@@ -464,6 +464,8 @@ pub struct LineLook {
     pub ends: LineEnds,
     /// The handles that change the line's thickness, left and right looking from the start to the end.
     pub sides: Option<[Point; 2]>,
+    /// Whether the decorative round midpoint widget is drawn. It never takes input. True by default.
+    pub midpoint: bool,
 }
 
 impl LineEnd {
@@ -479,7 +481,7 @@ impl LineEnd {
 impl LineLook {
     /// The controls of the line from `from` to `to`, with no outline, each end a box handle.
     pub fn new(from: Point, to: Point) -> Self {
-        LineLook { from, to, outline: None, ends: LineEnds::Box, sides: None }
+        LineLook { from, to, outline: None, ends: LineEnds::Box, sides: None, midpoint: true }
     }
 
     /// These controls with the segment-aligned box `outline`.
@@ -493,6 +495,13 @@ impl LineLook {
     #[must_use]
     pub fn ends(mut self, ends: LineEnds) -> Self {
         self.ends = ends;
+        self
+    }
+
+    /// Shows or hides only the decorative midpoint widget, keeping both end controls and any arrowhead outline.
+    #[must_use]
+    pub fn midpoint(mut self, shown: bool) -> Self {
+        self.midpoint = shown;
         self
     }
 
@@ -2092,7 +2101,7 @@ impl TransformBox<'_> {
                 Some(control.part()),
             );
         }
-        if line.sides.is_none() {
+        if line.midpoint && line.sides.is_none() {
             paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
         }
     }
