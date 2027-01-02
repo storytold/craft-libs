@@ -1,6 +1,6 @@
 //! The in-cell editor of the grid: the draft, its modes and formula point mode.
 
-use craft_behavior::{EditorInput, Granularity, MoveMods, NavMove, TextPos};
+use craft_behavior::{CellSpace, EditorInput, Granularity, MoveMods, NavMove, TextPos};
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -312,5 +312,17 @@ impl EditState {
         let range = CellRange::cells(anchor, to);
         let from = self.draft.point_at(self.point.as_ref().map(|point| point.from), &absolute_range_reference(range.clone()));
         self.point = Some(Point { anchor, range, from });
+    }
+
+    /// Before an arrow moves the reference, brings any ends past the last row or column of `space` to the nearest
+    /// cells and updates the draft.
+    pub(super) fn fit_point(&mut self, space: &CellSpace<'_, u32>) {
+        let Some(point) = &mut self.point else { return };
+        let to = CellAt::new(point.range.last, point.range.lead_column);
+        let (Some(anchor), Some(end)) = (space.nearest(point.anchor), space.nearest(to)) else { return };
+        if (anchor, end) != (point.anchor, to) {
+            point.anchor = anchor;
+            self.point_to(end, true);
+        }
     }
 }

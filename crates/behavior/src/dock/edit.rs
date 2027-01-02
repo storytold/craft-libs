@@ -81,22 +81,33 @@ pub fn tree_panels<P>(root: &Node<P>) -> Vec<&P> {
 /// The shown panel of a tree's first group.
 pub fn first_active<P>(root: &Node<P>) -> Option<&P> {
     match leaves(root).into_iter().next()?.0 {
-        Node::Tabs { panels, active } => panels.get(*active),
+        Node::Tabs { panels, active, .. } => panels.get(*active),
         Node::Stack { entries } => entries.first().map(|e| &e.panel),
         Node::Split { .. } | Node::Dock { .. } => None,
     }
 }
 
 /// Put `new` on the `zone` side of the frame at `path`: the frame splits into two halves and
-/// every other frame keeps its size.
+/// every other frame keeps its size. A minimized row split side by side opens ([`open_beside`]).
 pub(super) fn split_frame<P>(root: &mut Node<P>, path: &[bool], new: Node<P>, zone: DockSide) -> bool {
     let axis = if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X };
     let new_first = matches!(zone, DockSide::Top | DockSide::Start);
     let Some(node) = node_at_mut(root, path) else { return false };
-    let old = std::mem::replace(node, Node::Tabs { panels: Vec::new(), active: 0 });
+    let mut old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
+    open_beside(&mut old, axis);
     let (first, second) = if new_first { (new, old) } else { (old, new) };
     *node = Node::Split { axis, size: SplitSize::Ratio(0.5), first: Box::new(first), second: Box::new(second) };
     true
+}
+
+/// Opens `node` when it is a minimized tab group about to be split along `axis` = X: beside another node it is no row
+/// under a canvas, which [`Layout::open_former_rows`] cannot tell in a layout without a canvas.
+pub(super) fn open_beside<P>(node: &mut Node<P>, axis: Axis) {
+    if axis == Axis::X
+        && let Node::Tabs { minimized, .. } = node
+    {
+        *minimized = false;
+    }
 }
 
 /// The depth along the frame `path` of the split whose size a [`DockPlacement::SplitSized`] on
@@ -277,6 +288,21 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     pub fn opens_in_flyout(&self, panel: &P) -> bool {
         self.place(panel).is_some_and(|place| self.column(&place).is_some_and(|column| column.iconic))
     }
+
+    /// The stored tab strip state of the group that holds `panel`
+    /// ([`Action::SetTabsHidden`](super::Action::SetTabsHidden)). A minimized group shows its strip while minimized.
+    /// Returns `None` for an accordion entry, a panel that opens in a flyout ([`Self::opens_in_flyout`]), or an absent panel.
+    pub fn tabs_hidden(&self, panel: &P) -> Option<bool> {
+        let place = self.place(panel)?;
+        match self.column(&place) {
+            Some(column) if column.iconic => None,
+            Some(_) => self.group(&place).map(|group| group.tabs_hidden),
+            None => match self.node_of(&place)? {
+                Node::Tabs { tabs_hidden, .. } => Some(*tabs_hidden),
+                _ => None,
+            },
+        }
+    }
 }
 
 /// A column without its sizes: its groups and their state, and whether it is collapsed.
@@ -314,7 +340,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     let mut members = Vec::new();
                     run(n, *axis, &mut members);
                     let mut shaped = members.into_iter().rev().map(node);
-                    let last = shaped.next().unwrap_or(Node::Tabs { panels: Vec::new(), active: 0 });
+                    let last = shaped.next().unwrap_or(Node::tabs(Vec::new(), 0));
                     shaped.fold(last, |second, first| Node::Split {
                         axis: *axis,
                         size: SplitSize::Ratio(0.5),
@@ -322,7 +348,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                         second: Box::new(second),
                     })
                 }
-                Node::Tabs { panels, active } => Node::Tabs { panels: panels.clone(), active: *active },
+                leaf @ Node::Tabs { .. } => leaf.clone(),
                 Node::Stack { entries } => Node::Stack { entries: entries.iter().map(|e| StackEntry { height: None, ..e.clone() }).collect() },
                 Node::Dock { side, columns } => Node::Dock { side: *side, columns: columns.iter().map(column_shape).collect() },
             }
@@ -402,7 +428,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         if !matches!(parent, Node::Split { .. }) {
             return None;
         }
-        match std::mem::replace(parent, Node::Tabs { panels: Vec::new(), active: 0 }) {
+        match std::mem::replace(parent, Node::tabs(Vec::new(), 0)) {
             Node::Split { first, second, .. } => {
                 let (taken, kept) = if *second_child { (second, first) } else { (first, second) };
                 *parent = *kept;
@@ -464,7 +490,9 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             return Ok(Moving::group(entries.remove(index).into_group()));
         }
         match self.take_node(path) {
-            Some(Node::Tabs { panels, active }) => Ok(Moving::group(Group::new(panels, active))),
+            Some(Node::Tabs { panels, active, minimized, tabs_hidden }) => {
+                Ok(Moving { row: true, ..Moving::group(Group { minimized, tabs_hidden, ..Group::new(panels, active) }) })
+            }
             Some(Node::Stack { mut entries }) if entries.len() == 1 => Ok(Moving::group(entries.remove(0).into_group())),
             _ => Err(DockError::MissingPanel),
         }
@@ -483,14 +511,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 if columns.is_empty() {
                     self.take_node(&path);
                 }
-                Ok(Moving { column: taken, id: None, part: false })
+                Ok(Moving { column: taken, id: None, part: false, row: false })
             }
             Some(PanelPlace::Floating { window, .. }) => {
                 if window >= self.floating.len() {
                     return Err(DockError::MissingPanel);
                 }
                 let taken = self.floating.remove(window);
-                Ok(Moving { column: Column { width: Some(taken.rect.width()), ..taken.column }, id: Some(taken.id), part: false })
+                Ok(Moving { column: Column { width: Some(taken.rect.width()), ..taken.column }, id: Some(taken.id), part: false, row: false })
             }
             Some(PanelPlace::Node(_)) | None => Err(DockError::InvalidPlacement),
         }
@@ -511,6 +539,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     /// makes a dock column of panels with [`Permissions::side_edge_columns`].
     pub(super) fn insert_moving(&mut self, moving: Moving<P>, to: Target<P>, policy: &dyn Fn(&P) -> Permissions) -> Result<(), DockError> {
         let mut moving = moving;
+        let canvas = &|p: &P| policy(p).is_protected();
         if moving.column.groups.is_empty() || moving.column.groups.iter().any(|g| g.panels.is_empty()) {
             return Err(DockError::MissingPanel);
         }
@@ -563,19 +592,15 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     }
                     DockPlacement::Split(zone) => {
                         let path = place.tree_path().ok_or(DockError::InvalidPlacement)?;
-                        let (panels, active) = flatten(moving.column.groups);
                         let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
-                        if split_frame(root, path, Node::Tabs { panels, active }, zone) { Ok(()) } else { Err(DockError::MissingTarget) }
+                        let new = tabs_of(moving, root, canvas);
+                        if split_frame(root, path, new, zone) { Ok(()) } else { Err(DockError::MissingTarget) }
                     }
                     DockPlacement::SplitSized { zone, size, outer } => {
                         let path = place.tree_path().ok_or(DockError::InvalidPlacement)?;
-                        let (panels, active) = flatten(moving.column.groups);
                         let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
-                        if split_frame_sized(root, path, Node::Tabs { panels, active }, zone, size, outer) {
-                            Ok(())
-                        } else {
-                            Err(DockError::InvalidPlacement)
-                        }
+                        let new = tabs_of(moving, root, canvas);
+                        if split_frame_sized(root, path, new, zone, size, outer) { Ok(()) } else { Err(DockError::InvalidPlacement) }
                     }
                     DockPlacement::Group { below, height } => {
                         if !valid_height(height) {
@@ -605,22 +630,22 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                             return Err(DockError::InvalidPlacement);
                         }
                         // A protected anchor narrows the edge to the canvas column.
-                        let canvas = |p: &P| policy(p).is_protected();
-                        let path = if canvas(&anchor) { self.edge_path(zone, &canvas) } else { self.edge_path(zone, &|_| false) };
+                        let path = if canvas(&anchor) { self.edge_path(zone, canvas) } else { self.edge_path(zone, &|_| false) };
                         if moving.column.panels().all(|p| policy(p).side_edge_columns)
                             && let Some(side) = self.edge_dock(zone, &path)
                         {
                             self.add_inner_column(side, moving);
                             return Ok(());
                         }
-                        let node = self.root.as_mut().and_then(|root| node_at_mut(root, &path)).ok_or(DockError::MissingTarget)?;
+                        let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
+                        let new = tabs_of(moving, root, canvas);
+                        let node = node_at_mut(root, &path).ok_or(DockError::MissingTarget)?;
                         if matches!(node, Node::Dock { .. }) {
                             return Err(DockError::InvalidPlacement);
                         }
-                        let (panels, active) = flatten(moving.column.groups);
-                        let new = Node::Tabs { panels, active };
-                        let old = std::mem::replace(node, Node::Tabs { panels: Vec::new(), active: 0 });
+                        let mut old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
                         let axis = if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X };
+                        open_beside(&mut old, axis);
                         let (first, second, size) = if matches!(zone, DockSide::Top | DockSide::Start) { (new, old, 0.25) } else { (old, new, 0.75) };
                         *node = Node::Split { axis, size: SplitSize::Ratio(size), first: Box::new(first), second: Box::new(second) };
                         Ok(())
@@ -703,7 +728,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         let (panels, selected) = flatten(moving.column.groups);
         match place {
             PanelPlace::Node(_) => match self.node_of_mut(place) {
-                Some(Node::Tabs { panels: target, active }) => {
+                Some(Node::Tabs { panels: target, active, .. }) => {
                     splice(target, active, index.unwrap_or(target.len()), panels, selected);
                     Ok(())
                 }
@@ -736,6 +761,17 @@ pub(super) fn leaf_holds<P: PartialEq>(leaf: &Node<P>, panel: &P) -> bool {
 pub(super) fn flatten<P>(groups: Vec<Group<P>>) -> (Vec<P>, usize) {
     let selected = groups.first().map_or(0, |g| g.active.min(g.panels.len().saturating_sub(1)));
     (groups.into_iter().flat_map(|g| g.panels).collect(), selected)
+}
+
+/// The tab group of the moving groups, as [`flatten`] orders it, for a frame of the tree `root`. A minimized row of the
+/// tree stays minimized where `root` has a canvas, so it keeps its state wherever it lands as a row
+/// ([`Layout::open_former_rows`] opens it elsewhere). Groups from a column or window land open, as every group does in a
+/// layout without a canvas. The one group it came from keeps its tabs hidden when it had them hidden.
+fn tabs_of<P>(moving: Moving<P>, root: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> Node<P> {
+    let minimized = moving.row && moving.column.groups.first().is_some_and(|group| group.minimized) && tree_panels(root).into_iter().any(canvas);
+    let tabs_hidden = matches!(moving.column.groups.as_slice(), [group] if group.tabs_hidden);
+    let (panels, active) = flatten(moving.column.groups);
+    Node::Tabs { panels, active, minimized, tabs_hidden }
 }
 
 pub(super) fn valid_column<P>(column: &Column<P>) -> bool {

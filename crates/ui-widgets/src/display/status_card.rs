@@ -19,14 +19,17 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct StatusCardStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text. The texts the card keeps room for ([`StatusCard::reserve`]) take it in their own roles.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The factor on the `Title` role's size the card sets its title words at ([`StatusCardTitleSize`]).
-    title_scale: f32,
+    pub title_scale: f32,
 }
 
 /// How large a status card sets the words it says in the `Title` role (a recording's phase words), as a percentage of
@@ -131,11 +134,11 @@ impl Component for StatusCard {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let scale = cx.style.title_scale;
+        let (look, scale) = (&cx.style.text, cx.style.title_scale);
         // The most `of` gives for the card's own text and the ones it reserves room for.
         let most = |of: &dyn Fn(&TextRun<'_>) -> Vec2| {
-            let own = of(&run(cx.resolved.label, self.role, scale));
-            self.reserve.iter().fold(own, |most, (text, role)| most.max(of(&run(cx.env.resolve(text).as_str(), *role, scale))))
+            let own = of(&run(cx.resolved.label, look, scale));
+            self.reserve.iter().fold(own, |most, (text, role)| most.max(of(&run(cx.env.resolve(text).as_str(), &look.in_role(*role), scale))))
         };
         // At its least the card is as wide as the widest word of its texts. A bar is one line tall, and it keeps its line
         // there.
@@ -170,7 +173,7 @@ impl Component for StatusCard {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().text(cx.content_rect, &run(cx.resolved.label, self.role, cx.style.title_scale).color(cx.resolve(&cx.style.text.color)));
+        ui.draw().text(cx.content_rect, &run(cx.resolved.label, &cx.style.text, cx.style.title_scale).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -178,13 +181,16 @@ impl Component for StatusCard {
     }
 }
 
-/// The card's centred, wrapping run of `text` in `role`; words in the `Title` role at the card's title scale.
-fn run(text: &str, role: TypeRole, title_scale: f32) -> TextRun<'_> {
-    let run = TextRun::new(text).role(role).wrap(Wrap::Wrap).align(HAlign::Center);
-    if role == TypeRole::Title { run.size_scale(title_scale) } else { run }
+/// The card's centred, wrapping run of `text` in `look`; words in the `Title` role at the card's title scale too.
+fn run<'t>(text: &'t str, look: &TextLook, title_scale: f32) -> TextRun<'t> {
+    let run = TextRun::new(text).look(look).wrap(Wrap::Wrap).align(HAlign::Center);
+    // design: allow[style/text-role](the title scale is the `Title` role's; the run has the look)
+    if look.role == TypeRole::Title { run.size_scale(title_scale) } else { run }
 }
 
+/// The style of the layer a card shown over a body sits in.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(closed = "a wrapper that only places the card, whose look is `StatusCardStyle`")]
 struct StatusHostStyle {
     #[style(metrics)]
     metrics: Metrics,

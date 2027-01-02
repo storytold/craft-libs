@@ -10,7 +10,7 @@ use super::common::*;
 /// ffmpeg, if it has the AudioToolbox AAC encoder.
 fn ffmpeg_with_aac_at() -> Option<std::path::PathBuf> {
     let ff = ffmpeg()?;
-    let out = Command::new(&ff).args(["-hide_banner", "-encoders"]).output().ok()?;
+    let out = Command::new(&ff).args(["-hide_banner", "-encoders"]).output().unwrap();
     if !String::from_utf8_lossy(&out.stdout).contains("aac_at") {
         eprintln!("SKIPPED: ffmpeg has no aac_at encoder");
         return None;

@@ -2,10 +2,10 @@
 
 use super::background::background_cells;
 use super::bar::SIDE;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries};
 use craft_behavior::EditEvents;
-use craft_behavior::kurbo::Rect;
-use craft_ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Show as _, ShowContainer as _, SideLabel};
+use craft_behavior::kurbo::{Rect, Size};
+use craft_ui::contract::{Bind, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Remember as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
@@ -25,14 +25,17 @@ const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 pub struct ArtboardPropertiesOutput {
     /// The section's response.
     pub response: Response,
-    /// The board's new rects, in order, from the preset, W, H, X or Y (a `Set`, or a caption scrub's gesture).
+    /// The board's new rects, in order, from the preset, W, H, X or Y (a `Set`, or a caption scrub's gesture). A preset
+    /// picked by keys or the wheel is a gesture: Escape or a blur is a `Cancel` whose `before` is the rect the pick
+    /// began at.
     pub rect: EditEvents<Rect>,
     /// A background picked from the select (White, Black or Transparent).
     pub background: Option<ArtboardBackground>,
     /// Other… was chosen, or the swatch of the custom colour was clicked: the app opens its colour picker with this
     /// request (titled "Artboard Background Color") and sets `Custom(color)` from the answer.
     pub pick_color: Option<ColorRequest>,
-    /// The index of the size preset picked from the Size select this pass.
+    /// The index of the size preset picked from the Size select this pass. Only a committed pick is reported: a
+    /// preset the keys or the wheel preview, which Escape may still cancel, is not.
     pub preset: Option<usize>,
 }
 
@@ -44,7 +47,8 @@ impl Outcome for ArtboardPropertiesOutput {
     }
 }
 
-/// The Artboard section: Size preset, W and H (1 to 300,000 px), X and Y (±300,000 px, all four in pixels) and
+/// The Artboard section: Size preset (Custom, then the app's presets, a separator before each preset that starts a
+/// group), W and H (1 to 300,000 px), X and Y (±300,000 px, all four in pixels) and
 /// Background (White, Black, Transparent, Other… with a swatch of the custom colour). Every field is a Tab stop in
 /// reading order.
 #[must_use = "show the section with `show`"]
@@ -52,12 +56,20 @@ impl Outcome for ArtboardPropertiesOutput {
 pub struct ArtboardProperties<'a> {
     board: &'a ArtboardItem,
     presets: &'a [ArtboardPreset],
+    preset: Option<&'a str>,
 }
 
 impl<'a> ArtboardProperties<'a> {
     /// The section of `board`, with the app's `presets`.
     pub fn new(board: &'a ArtboardItem, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardProperties { board, presets }
+        ArtboardProperties { board, presets, preset: None }
+    }
+
+    /// The name of the board's stored preset. When that preset has the board's size, Size shows it; otherwise Size
+    /// shows the first preset of that size, so two presets of one size stay apart.
+    pub fn preset(mut self, name: Option<&'a str>) -> Self {
+        self.preset = name;
+        self
     }
 
     /// Shows the section.
@@ -70,20 +82,17 @@ impl<'a> ArtboardProperties<'a> {
         let mut picked = None;
         let mut pick_color = None;
         let mut preset_picked = None;
-        let mut presets = vec![Entry::new(None, words.custom.clone())];
-        presets.extend(self.presets.iter().enumerate().map(|(i, preset)| Entry::new(Some(i), preset.name.clone())));
+        let presets = preset_entries(words.custom.clone(), self.presets);
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                let current = self.presets.iter().position(|preset| preset.size.width == width && preset.size.height == height);
-                Field::new(words.size.clone()).show(ui, |ui, _| {
+                Field::new(words.size.clone()).show(ui, |ui, cx| {
+                    let current = cx.memory::<PreviewedPreset>().shown(self.presets, Size::new(width, height), self.preset);
                     let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
-                    if let Some(Some(i)) = pick.value().copied()
-                        && let Some(preset) = self.presets.get(i)
-                    {
-                        let moved = Rect::new(rect.x0, rect.y0, rect.x0 + preset.size.width, rect.y0 + preset.size.height);
-                        rect_events.extend(pick.events.map(|_| moved));
-                        preset_picked = Some(i);
-                    }
+                    // Only a committed pick names the board; a preview the user may still cancel does not. The pick's
+                    // events reach `rect` whole: a cancel too, with the rect the pick began at.
+                    let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, Size::new(width, height), self.preset);
+                    preset_picked = picked.preset;
+                    rect_events.extend(picked.size.map(|size| Rect::new(rect.x0, rect.y0, rect.x0 + size.width, rect.y0 + size.height)));
                 });
                 // A glyph-labelled number field; the pairs share a row, as W and H in the shape panel.
                 let field = |ui: &mut Ui, glyph: &Label, name: &Label, value: f64, range: &RangeInclusive<f64>| {

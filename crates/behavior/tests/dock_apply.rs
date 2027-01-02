@@ -105,6 +105,32 @@ fn reconcile_drops_unknown_panels_and_places_missing_registered_ones() {
     assert_eq!(broken.layout(), default.layout());
 }
 
+/// Panels that only the default layout has go behind the tabs that the loaded one shows, in a frame, a dock column
+/// and a floating window. One that cannot close shows, and so does one with a group of its own. In a window that is
+/// new as a whole, the default's tab shows.
+#[test]
+fn reconcile_keeps_the_selected_tabs_in_front_of_new_panels() {
+    let default = Workspace::new(docked());
+    let shown = |new: &[u32], permissions: &dyn Fn(&u32) -> Permissions| {
+        let mut old = docked();
+        for panel in new {
+            old.apply(Action::close(*panel)).unwrap();
+        }
+        let mut workspace = Workspace::from_parts(old, Vec::new(), Vec::new());
+        workspace.reconcile(|_| true, permissions, &default);
+        workspace.validate().unwrap();
+        let layout = workspace.layout();
+        for tabs in [[2, 3], [6, 7], [11, 12]] {
+            assert_eq!(group_members(layout, tabs[0]), tabs);
+        }
+        ALL.into_iter().filter(|p| layout.panel_state(p) == PanelState::Front).collect::<Vec<_>>()
+    };
+    let fixed = |p: &u32| Permissions::ALL.closable(![3, 7, 12].contains(p));
+    assert_eq!(shown(&[3, 5, 7, 12], &allow), [1, 2, 4, 5, 6, 8, 11]);
+    assert_eq!(shown(&[3, 5, 7, 12], &fixed), [1, 3, 4, 5, 7, 8, 12]);
+    assert_eq!(shown(&[6, 7, 8], &allow), [1, 3, 4, 5, 7, 8, 12]);
+}
+
 #[test]
 fn a_workspace_set_with_a_floating_group_round_trips_through_json() {
     let layout = Layout::new(Some(Node::tabs(vec![1u32, 2], 0)), vec![Floating::single(5, vec![3u32], 0, rect(1.0, 2.0, 300.0, 200.0))]);
@@ -1247,6 +1273,142 @@ fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
     assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }
 
+/// A canvas (9) with the rows 1 and 2 under it, and what makes 9 the canvas.
+fn rows_under_canvas() -> (Layout<u32>, impl Fn(&u32) -> Permissions + Copy) {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![1, 3], 0), Node::tabs(vec![2], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![9], 0), rows);
+    (Layout::new(Some(root), Vec::new()), |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL })
+}
+
+/// A row under the canvas with another row below it minimizes, is saved so and opens again as it was. The lowest row
+/// and the canvas have no minimized state (storytold/photocraft#28302).
+#[test]
+fn a_row_under_the_canvas_minimizes_over_another_row() {
+    let (mut layout, rights) = rows_under_canvas();
+    let open = layout.clone();
+    for panel in [2, 9] {
+        assert_eq!(layout.apply_with_permissions(Action::set_minimized(panel, true), rights), Err(DockError::InvalidPlacement));
+    }
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    assert!(layout.minimized(&1));
+    assert_eq!(layout.panel_state(&1), PanelState::Open, "only its tab shows");
+    let saved = serde_json::to_string(&layout).unwrap();
+    assert_eq!(serde_json::from_str::<Layout<u32>>(&saved).unwrap(), layout);
+    // Without the row below it, it stays minimized and still opens.
+    let mut alone = layout.clone();
+    alone.apply_with_permissions(Action::close(2), rights).unwrap();
+    assert!(alone.minimized(&1));
+    alone.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
+    assert!(!alone.minimized(&1));
+    // A panel dropped beside it leaves no row to minimize.
+    let mut beside = layout.clone();
+    beside.apply_with_permissions(Action::move_beside(3, 1, DockPlacement::Split(DockSide::End)), rights).unwrap();
+    assert!(!beside.minimized(&1));
+    layout.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
+    assert_eq!(layout, open);
+}
+
+/// A minimized row dropped at another row position under the canvas stays minimized; one dropped beside another panel
+/// opens.
+#[test]
+fn a_minimized_row_moved_to_another_row_position_keeps_its_state() {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[1], 0), Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0)));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.3), tabs(&[9], 0), rows);
+    let rights = |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    for placement in [DockPlacement::Split(DockSide::Top), DockPlacement::Split(DockSide::Bottom)] {
+        let mut moved = layout.clone();
+        moved.apply_with_permissions(Action::move_group(1, Target::at(3, placement)), rights).unwrap();
+        assert!(moved.minimized(&1), "the row keeps its state at its new place");
+    }
+    let mut beside = layout.clone();
+    beside.apply_with_permissions(Action::move_group(1, Target::at(3, DockPlacement::Split(DockSide::End))), rights).unwrap();
+    assert!(!beside.minimized(&1), "beside another panel it is no row");
+}
+
+/// A hidden panel that comes back beside a minimized row opens the row, as a drop beside it does.
+#[test]
+fn a_panel_reopened_beside_a_minimized_row_opens_it() {
+    let upper = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[3], 0));
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), upper, tabs(&[2], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[9], 0), rows);
+    let rights = |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    workspace.set_visible(3, false, None, false, rights).unwrap();
+    workspace.apply(Action::set_minimized(1, true), false, rights).unwrap();
+    assert!(workspace.layout().minimized(&1));
+    workspace.set_visible(3, true, None, false, rights).unwrap();
+    assert!(workspace.layout().contains(&3));
+    assert!(!workspace.layout().minimized(&1), "the row has a panel beside it again");
+}
+
+/// A panel that shares no column, saved as a tab of a minimized row, goes beside the row when reconcile gives it a
+/// frame of its own: the row opens, as after a drop there.
+#[test]
+fn a_row_that_reconcile_puts_a_panel_beside_opens() {
+    let (mut layout, rights) = rows_under_canvas();
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    let alone = |panel: &u32| if *panel == 3 { Permissions::ALL.shares_column(false) } else { rights(panel) };
+    let mut saved = Workspace::new(layout.clone());
+    saved.reconcile(|_| true, alone, &Workspace::new(layout));
+    assert_ne!(saved.layout().place(&3), saved.layout().place(&1), "the panel has a frame of its own");
+    assert!(!saved.layout().minimized(&1), "beside it the group is no row under the canvas");
+}
+
+/// A lock takes rights away without making a canvas of a panel: with a row that takes no tabs, the upper one or the one
+/// below it, the upper row still minimizes while the workspace is locked and stays minimized through a resize, and
+/// through a panel reopening in the row below.
+#[test]
+fn a_lock_makes_no_canvas_of_a_row_that_takes_no_tabs() {
+    assert!(!Permissions::ALL.accepts_tabs(false).locked().locked().is_protected());
+    assert!(Permissions::PROTECTED.locked().is_protected());
+    for tabless in [1, 2] {
+        let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2, 3], 0));
+        let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[9], 0), rows);
+        let rights = move |panel: &u32| match *panel {
+            9 => Permissions::PROTECTED,
+            panel if panel == tabless => Permissions::ALL.accepts_tabs(false),
+            _ => Permissions::ALL,
+        };
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        workspace.set_visible(3, false, None, false, rights).unwrap();
+        workspace.apply(Action::set_minimized(1, true), true, rights).expect("the row minimizes while locked");
+        workspace.apply(Action::resize_split(vec![], SplitSize::Ratio(0.5)), true, rights).unwrap();
+        assert!(workspace.layout().minimized(&1), "a resize keeps the row minimized: {tabless}");
+        workspace.set_visible(3, true, None, true, rights).unwrap();
+        assert!(workspace.layout().contains(&3));
+        assert!(workspace.layout().minimized(&1), "a panel reopening elsewhere keeps the row minimized: {tabless}");
+    }
+}
+
+/// A frame made of a group from a column lands open, and so does one made of a minimized row where no panel is a canvas
+/// that could tell a row from any other frame; a minimized row split side by side opens there too.
+#[test]
+fn a_minimized_group_lands_open_where_it_is_no_row() {
+    let column = Column::new(vec![Group::new(vec![4], 0)]);
+    let (mut layout, rights) = rows_under_canvas();
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    let rows = layout.root.take().unwrap();
+    layout.root = Some(Node::split(Axis::X, SplitSize::Ratio(0.8), rows, Node::dock(DockEdge::End, vec![column])));
+    layout.apply_with_permissions(Action::set_minimized(4, true), rights).unwrap();
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Split(DockSide::Bottom), DockPlacement::Edge(DockSide::Bottom)] {
+        let to = || Action::move_group(4, Target::at(2, placement.clone()));
+        let (mut plain, mut under) = (layout.clone(), layout.clone());
+        plain.apply(to()).unwrap();
+        under.apply_with_permissions(to(), rights).unwrap();
+        assert!(!plain.minimized(&4) && !under.minimized(&4), "a column's group lands open: {placement:?}");
+    }
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Split(DockSide::Bottom), DockPlacement::Edge(DockSide::Bottom)] {
+        let mut moved = layout.clone();
+        moved.apply(Action::move_group(1, Target::at(2, placement.clone()))).unwrap();
+        assert!(!moved.minimized(&1), "a moved row lands open without a canvas: {placement:?}");
+    }
+    let mut beside = layout.clone();
+    beside.apply(Action::move_beside(2, 1, DockPlacement::Split(DockSide::End))).unwrap();
+    assert!(!beside.minimized(&1), "a panel put beside the row leaves it no row");
+}
+
 /// Canvas 1 over the rows 2 and 3, nested either way, with a share beside a length: closing a row leaves the other at
 /// its height, and reopening brings the arrangement back (photocraft#28303).
 #[test]
@@ -1781,4 +1943,142 @@ fn an_edit_keeps_the_heights_of_two_areas_apart() {
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         assert_heights(&workspace, &[(1, canvas), (third, 800.0 - canvas)], name);
     }
+}
+
+/// Whether the tree group showing `panel` has its tabs hidden.
+fn tabs_hidden(layout: &Layout<u32>, panel: u32) -> bool {
+    let place = layout.place(&panel).expect("the panel is placed");
+    let path = place.tree_path().expect("the panel is in the tree");
+    match node_at(layout.root.as_ref().expect("a root"), path) {
+        Some(Node::Tabs { tabs_hidden, .. }) => *tabs_hidden,
+        node => panic!("{node:?}"),
+    }
+}
+
+/// A group whose tabs are hidden keeps them hidden when it moves to a split or to an edge of the tree.
+#[test]
+fn a_group_with_hidden_tabs_keeps_them_hidden_when_it_moves_to_a_split_or_an_edge() {
+    let start = || {
+        let column = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0));
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), column);
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+        layout
+    };
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Edge(DockSide::Bottom)] {
+        let mut layout = start();
+        layout.apply(Action::move_group(3, Target::at(1, placement.clone()))).unwrap();
+        assert!(tabs_hidden(&layout, 3), "{placement:?}: the moved group keeps its tabs hidden");
+        assert!(!tabs_hidden(&layout, 1), "{placement:?}: the anchor's tabs stay shown");
+    }
+}
+
+#[test]
+fn hiding_tabs_requires_a_tab_group() {
+    let mut layout = Layout::new(Some(Node::stack(vec![StackEntry::new(1)])), Vec::new());
+    let before = layout.clone();
+    for (panel, error) in [(2, DockError::MissingPanel), (1, DockError::InvalidPlacement)] {
+        assert_eq!(layout.apply(Action::set_tabs_hidden(panel, true)), Err(error));
+        assert_eq!(layout, before, "a refused action leaves the layout unchanged");
+    }
+}
+
+#[test]
+fn a_sized_split_drop_keeps_hidden_tabs_only_for_a_single_group() {
+    for multiple in [false, true] {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2], 0));
+        let mut groups = vec![g(&[3, 4], 0)];
+        if multiple {
+            groups.push(g(&[5], 0));
+        }
+        let mut layout = Layout::new(Some(root), vec![Floating::stack(1, groups, window()).unwrap()]);
+        layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+        let placement = DockPlacement::split_sized(DockSide::Start, SplitSize::Ratio(0.5), SplitSize::Ratio(0.25));
+        layout.apply(Action::move_window(3, Target::at(2, placement))).unwrap();
+        assert!(layout.floating.is_empty(), "the window docked");
+        let place = layout.place(&3).expect("the moved tabs are in the split");
+        assert_eq!(layout.place(&4), Some(place.clone()), "the original group stays together");
+        if multiple {
+            assert_eq!(layout.place(&5), Some(place), "both groups merge into one tab strip");
+        }
+        assert_eq!(tabs_hidden(&layout, 3), !multiple, "only the original group keeps its hidden strip");
+        assert!(!tabs_hidden(&layout, 2), "the anchor's strip stays visible");
+    }
+}
+
+/// A split of the shown group of 1 and the group of 2 and 3, whose tabs are hidden.
+fn hidden_beside_shown() -> Layout<u32> {
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2, 3], 0))), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    layout
+}
+
+/// A tree group whose tabs are hidden keeps them hidden when its last panel closes and comes back, alone in the tree
+/// too; a panel that joins a group takes the group's strip as it is.
+#[test]
+fn a_restored_tree_group_keeps_its_tabs_hidden() {
+    let mut layout = hidden_beside_shown();
+    layout.apply(Action::close(3)).unwrap();
+    let original = layout.clone();
+    let location = layout.location(&2).unwrap();
+    layout.apply(Action::close(2)).unwrap();
+    layout.restore(2, &location).unwrap();
+    assert_eq!(layout, original, "the group comes back with its tabs hidden");
+    assert!(layout.location(&1).unwrap().group.is_none(), "a tree group that shows its tabs saves no group state");
+
+    let mut alone = Layout::new(Some(tabs(&[2], 0)), Vec::new());
+    alone.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let location = alone.location(&2).unwrap();
+    let mut empty = Layout::new(None, Vec::new());
+    empty.restore(2, &location).unwrap();
+    assert_eq!(empty, alone, "the only group comes back with its tabs hidden");
+
+    let mut joined = hidden_beside_shown();
+    let location = joined.location(&3).unwrap();
+    joined.apply(Action::close(3)).unwrap();
+    joined.apply(Action::set_tabs_hidden(2, false)).unwrap();
+    joined.restore(3, &location).unwrap();
+    assert!(!tabs_hidden(&joined, 2), "the group shown meanwhile stays shown when the panel joins it");
+}
+
+/// Closed panels that come back through a hidden neighbour's place bring their own strip: the hidden group comes back
+/// hidden, and a group that showed its tabs does not take the neighbour's hidden ones.
+#[test]
+fn a_panel_restored_at_a_hidden_neighbours_place_keeps_its_own_tabs_state() {
+    let mut workspace = Workspace::new(hidden_beside_shown());
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(tabs_hidden(workspace.layout(), 2), "the hidden group comes back hidden");
+
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0));
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), right)), Vec::new());
+    layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+    let mut workspace = Workspace::new(layout);
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(!tabs_hidden(workspace.layout(), 2), "the shown group does not take its neighbour's hidden tabs");
+    workspace.set_visible(3, true, None, false, allow).unwrap();
+    assert!(tabs_hidden(workspace.layout(), 3), "the neighbour comes back with its own");
+}
+
+#[test]
+fn a_hidden_tab_group_reopens_through_a_closed_accordion_neighbor() {
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), Node::stack(vec![StackEntry::new(3)]));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), right);
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let mut workspace = Workspace::new(layout);
+
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert_eq!(workspace.layout().tabs_hidden(&2), Some(true));
+
+    workspace.set_visible(3, true, None, false, allow).unwrap();
+    let layout = workspace.layout();
+    assert_eq!(layout.tabs_hidden(&2), Some(true));
+    let place = layout.place(&3).expect("the accordion entry reopened");
+    assert!(matches!(layout.node_of(&place), Some(Node::Stack { .. })));
 }

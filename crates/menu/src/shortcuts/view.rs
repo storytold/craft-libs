@@ -41,6 +41,11 @@ const PANES: [ColumnWidth; 2] = [ColumnWidth::fill(TABLE_SHARE), ColumnWidth::fi
 
 /// One frame of the dialog body.
 pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
+    if !env.options.editable || env.sets.is_none() || env.options.layout == Layout::CommandLists {
+        // Drop unavailable forms so they cannot take Escape.
+        state.set_form = None;
+    }
+    state.check_set_targets(env);
     let now = cx.now();
     state.tick(env, now);
     if let Some(at) = state.wake() {
@@ -71,19 +76,17 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     }
 }
 
-/// The Keyboard Shortcuts page: the set row and the app's controls under it, the header, the table beside the detail
-/// pane (or the import review in place of them, or the command lists), and the bars under them.
+/// The Keyboard Shortcuts page: the table and its controls, the command lists, or the import review, with bars below.
 fn column(ui: &mut Ui, cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
-    if env.options.layout == Layout::CommandLists {
-        lists::show(ui, cx, env, state);
-        // The Reset All prompt and the messages are the bars'.
-        bars::show(ui, cx, env, state);
-        return;
+    let lists = env.options.layout == Layout::CommandLists;
+    if !lists {
+        sets::show(ui, env, state);
     }
-    sets::show(ui, env, state);
     if state.review.is_some() {
         // The review takes the header's room too: a short window keeps the review's buttons in view.
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| review::show(ui, cx, env, state));
+    } else if lists {
+        lists::show(ui, cx, env, state);
     } else {
         if let Some(draw) = env.under_sets.as_deref_mut() {
             draw(ui);

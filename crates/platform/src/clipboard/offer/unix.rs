@@ -23,7 +23,7 @@ use wl_clipboard_rs::utils::is_text;
 
 use super::{Content, Plan};
 use crate::clipboard::backend::{SystemPaste, system_error, unix_copied_files};
-use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
+use crate::clipboard::convert::{file_list_bytes, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT, Reopen};
 use crate::clipboard::types::{
@@ -129,7 +129,7 @@ impl X11Content {
     fn matches(&self, cache: &mut Reopen<x11::Reader>) -> bool {
         let (target, limit) = match self {
             Self::Bytes { target, limit, .. } => (target.as_str(), *limit),
-            Self::Files(paths) => (URI_LIST, FILE_LIST_BYTES.max(x11_write::serialize(paths).len() as u64)),
+            Self::Files(paths) => (URI_LIST, file_list_bytes(paths.len()).max(x11_write::serialize(paths).len() as u64)),
             Self::Image { limit, .. } => (PNG, limit.saturating_mul(2).saturating_add(4096)),
         };
         let Ok(Some(bytes)) = x11::read(cache, target, limit, x11::SYNC_PIECES_WAIT) else { return false };
@@ -160,9 +160,13 @@ fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
+/// Checks the PNG palette, then decodes with allocation limits and compares the dimensions, RGBA byte count, and pixel hash.
+pub(super) fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
     use image::ImageDecoder;
 
+    if craft_png::check_palette(bytes).is_err() {
+        return false;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
@@ -418,6 +422,11 @@ impl State {
     /// one, [`State::pieces_wait`] from now.
     pub(super) fn read_deadline(&self) -> Instant {
         self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait())
+    }
+
+    /// Whether the end that [`State::begin_read`] set is past, so nothing more is requested from the owner.
+    fn is_read_over(&self) -> bool {
+        self.read_end.is_some_and(|end| Instant::now() >= end)
     }
 
     /// [`State::read_deadline`] of a deferred read, which arboard's part of it shares; `None` in any other read.
@@ -745,8 +754,8 @@ impl WaylandOffer {
         let files = unix_copied_files(
             &mut (),
             limit,
-            |_| self.read(URI_LIST, FILE_LIST_BYTES, end),
-            |_| self.read(GNOME_COPIED_FILES, FILE_LIST_BYTES, end),
+            |_| self.read(URI_LIST, file_list_bytes(limit), end),
+            |_| self.read(GNOME_COPIED_FILES, file_list_bytes(limit), end),
             |_| {
                 let key = self.read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES, end)?.as_deref().and_then(parse_portal_key);
                 key.map(|key| portal_retrieve_files(&key, limit)).transpose()
@@ -854,10 +863,11 @@ fn x11_text(state: &mut State, formats: &[String], cut: bool, order: &[&str], li
 /// The text of an X11 owner by a name it lists, and `None` where arboard reads it: when `UTF8_STRING` is listed, and when
 /// no listed name gives text but the list is cut or has `TEXT`, whose encoding the owner picks. arboard requests
 /// `UTF8_STRING` first, whatever the owner lists, and fails when the owner answers with another type instead of
-/// refusing, as `xclip` does.
+/// refusing, as `xclip` does. It also reads the text when the read's time is over before any name is requested, since it
+/// waits on its own.
 pub(super) fn read_x11_text(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
     let (formats, whole) = state.x11_list(offered)?;
-    if formats.iter().any(|name| name == "UTF8_STRING") {
+    if formats.iter().any(|name| name == "UTF8_STRING") || state.is_read_over() {
         return None;
     }
     match state.read_as_text(|state| x11_text(state, formats, false, &["UTF8_STRING", UTF8_TEXT, "STRING", "text/plain"], limit)) {
@@ -867,10 +877,11 @@ pub(super) fn read_x11_text(state: &mut State, limit: u64, offered: &mut Option<
 }
 
 /// The HTML of an X11 owner by a name it lists, and `None` where arboard, which requests only `text/html`, reads it: when
-/// that name is listed, and when no listed name gives HTML but the list is cut.
+/// that name is listed, when no listed name gives HTML but the list is cut, and when the read's time is over before any
+/// name is requested.
 pub(super) fn read_x11_html(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
     let (formats, whole) = state.x11_list(offered)?;
-    if formats.iter().any(|name| name == HTML) {
+    if formats.iter().any(|name| name == HTML) || state.is_read_over() {
         return None;
     }
     match state.read_as_text(|state| x11_text(state, formats, false, &HTML_ALIASES, limit)) {
@@ -885,7 +896,7 @@ pub(super) fn x11_lacks_image(state: &mut State, offered: &mut Option<Offered>) 
 }
 
 fn x11_files(state: &mut State, formats: &[String], cut: bool, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-    let read = |state: &mut State, mime| read_x11_format(state, formats, cut, mime, FILE_LIST_BYTES);
+    let read = |state: &mut State, mime| read_x11_format(state, formats, cut, mime, file_list_bytes(limit));
     let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None))?;
     bounded_files(files, limit)
 }
@@ -1601,6 +1612,7 @@ pub(super) fn read_deferred_image(state: &mut State, limit: u64) -> Option<Resul
 }
 
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
+    craft_png::check_palette(bytes).map_err(|_| ClipboardError::Undecodable)?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(limit.max(64 * 1024));
@@ -1751,12 +1763,16 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64, offered: &mut O
 
 /// The bytes of the app type `mime`, read by the name the source offers it under, as [`encoded`] reads a type. On
 /// X11 it is also requested when the owner's `TARGETS` list is longer than the part that was read, as [`file_list`]
-/// requests a list; on Wayland [`limit_types`] keeps the registered app types of the whole offer.
+/// requests a list; on Wayland [`limit_types`] keeps the registered app types of the whole offer. The owner is asked for
+/// its list again only when the read has none yet, or an empty one, which may be one the owner didn't give.
 pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     if wayland_types(state).is_some() {
         return encoded(state, mime, limit, offered);
     }
-    let (targets, cut) = state.content_targets();
+    let (targets, cut) = match offered {
+        Some(list) if !list.wayland && !list.formats.is_empty() => (list.formats.clone(), !list.whole),
+        _ => state.content_targets(),
+    };
     match x11_target(&targets, cut, mime) {
         Some(target) => state.read_content(target, limit),
         None => Ok(None),

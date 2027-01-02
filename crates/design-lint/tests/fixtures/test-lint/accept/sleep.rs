@@ -62,7 +62,7 @@ fn a_slow_peer_is_waited_for() {
         std::thread::sleep(Duration::from_millis(50));
         answer();
     });
-    assert!(client.read().is_ok());
+    client.read().unwrap();
     peer.join().unwrap();
 }
 
@@ -74,5 +74,5 @@ fn slow_peer() {
 fn a_connection_idle_for_longer_than_the_poll_still_answers() {
     // test/sleep: allow(the idle time is real time that the server measures)
     std::thread::sleep(Duration::from_millis(900));
-    assert!(client.call("engine.commands").is_ok());
+    client.call("engine.commands").unwrap();
 }

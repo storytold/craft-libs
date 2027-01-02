@@ -173,14 +173,21 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
+    decode_beside(bytes, 0)
+}
+
+/// [`decode_compressed`] while another image takes `beside` bytes.
+pub(crate) fn decode_beside(bytes: &[u8], beside: usize) -> Option<Rgba> {
     let file = image_file(bytes)?;
     let bytes = file.as_ref();
     if let Some(packed) = packed_tiff(bytes) {
         let (cost, memory) = packed.work()?;
         charge_decode(cost)?;
         let (w, h) = packed.size();
-        return if limits::may_add((w * h * 4).saturating_add(memory)) { packed.decode() } else { None };
+        let bytes = (w * h * 4).saturating_add(memory).saturating_add(beside);
+        return if limits::may_add(bytes) { packed.decode() } else { None };
     }
+    craft_png::check_palette(bytes).ok()?;
     let reader = |left| {
         let data = Metered { data: std::io::Cursor::new(bytes), left };
         let mut r = image::ImageReader::new(data).with_guessed_format().ok()?;
@@ -200,7 +207,7 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     // budgeted as a whole: an image past the budget is left out before it is decoded.
     let (cost, read, kept) = decode_work(bytes, w, h)?;
     charge_decode(cost)?;
-    if !limits::may_add(kept * 4) {
+    if !limits::may_add((kept * 4).saturating_add(beside)) {
         return None;
     }
     let img = reader(read)?.decode().ok()?.to_rgba8();
@@ -775,6 +782,14 @@ fn swap_rows(px: &mut [u8], a: usize, b: usize, len: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_with_a_cut_palette_is_not_decoded() {
+        use craft_png::test_support::{cut_palette_png, indexed_png};
+        let whole = decode_compressed(&indexed_png(1, 1, &[10, 20, 30]).unwrap()).unwrap();
+        assert_eq!(whole.px, [10, 20, 30, 128]);
+        assert!(decode_compressed(&cut_palette_png(1, 1).unwrap()).is_none());
+    }
 
     /// The pipeline before `decode_clip`: decode the whole bitmap, then copy the clipped part out.
     fn decode_whole(info: Bytes, bits: Bytes, keep_alpha: bool) -> Option<Rgba> {

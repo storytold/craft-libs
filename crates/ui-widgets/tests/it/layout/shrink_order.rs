@@ -14,6 +14,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{DocRun, Wrap};
+use craft_ui::runtime::env::Env;
 use craft_ui::style::{DataColor, TypeRole};
 use craft_ui::testing::{Fixture, last_pass_measuring_runs, shrink_least_runs, trial};
 use craft_ui::text::{DetailText, RunWord, SelectableText, TextField, WordRun, WordState};
@@ -246,7 +247,7 @@ fn a_card_that_reserves_a_tall_text_gives_way_before_the_button_beside_it() {
         assert!(card.width() > 0.0 && whole.width() > 0.0, "{align:?}: both show in a wide row: {card:?} {whole:?}");
         let (short, button) = shown(card.width() + whole.width() - 8.0);
         assert!((short.height() - card.height()).abs() <= SLACK, "{align:?}: the reserved text sets the height: {short:?} {card:?}");
-        assert!(short.width() < card.width(), "{align:?}: the card keeps its width: {short:?} {card:?}");
+        assert!(short.width() > 0.0 && short.width() < card.width(), "{align:?}: the card keeps its width: {short:?} {card:?}");
         assert!((button.width() - whole.width()).abs() <= SLACK, "{align:?}: the button is cut: {button:?} {whole:?}");
     }
 }
@@ -285,6 +286,27 @@ fn a_wrapping_text_that_fills_a_column_leaves_room_for_the_button_under_it() {
         assert!(member.is_positive() && button.is_positive(), "{name}: both show: {member:?} {button:?}");
         assert!(member.bottom() <= button.top() + SLACK && button.bottom() <= room.bottom() + SLACK, "{name}: {member:?} {button:?} in {room:?}");
     }
+}
+
+/// A word longer than the line length of a wide column does not make a run that fills the column wider than that line.
+#[trial]
+fn a_word_run_that_fills_a_wide_column_is_no_wider_at_its_least_than_a_line() {
+    let seen = Rc::new(Cell::new((0.0, 0.0)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let line = WrapWidth::Column.points(&Env::of(ui).tokens);
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(line * 2.0, 130.0));
+        // The inner stack has its own width and inherits the line length of the one around it.
+        Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
+            Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+                let words = [RunWord { key: 0, text: "Folder".repeat(100), state: WordState::Normal }];
+                out.set((line, WordRun::new("Folders", &words, Bind::given(None)).sizing(Sizing::Fill).measure_in(ui, Proposal::Min).x));
+            });
+        });
+    });
+    fixture.room(Vec2::new(1600.0, ROOM.y)).settle();
+    let (line, least) = seen.get();
+    assert!(least > 0.0 && least <= line + SLACK, "the least width {least} is past the line length {line}");
 }
 
 /// A wrapping text with a sample fills a column at the height of its lines without overlapping the button below it.
@@ -660,7 +682,8 @@ fn a_field_gives_its_blank_length_to_an_elided_line_spread_from_it() {
     assert!(field.width() > 0.0 && line.width() > 0.0 && !cut, "both show whole in a wide row: {field:?} {line:?}");
     let width = field.width() + line.width();
     let (short, (line, cut)) = shown(width);
-    assert!(short.width() < field.width() - SLACK && !cut, "the line {line:?} is cut beside the field {short:?} in a row {width} wide");
+    assert!(short.width() > 0.0 && short.width() < field.width() - SLACK, "the field keeps its length or is gone: {short:?}");
+    assert!(!cut, "the line {line:?} is cut beside the field {short:?} in a row {width} wide");
 }
 
 #[trial]
@@ -793,7 +816,7 @@ fn a_path_that_elides_gives_way_before_a_select_beside_it() {
     // The select's whole width is missing: more than its blank length.
     let width = path.right() - select.width();
     let (short, cut, label_cut) = select_and_path(width);
-    assert!(short.width() < select.width() - SLACK, "the select keeps its blank length {short:?}");
+    assert!(short.width() > 0.0 && short.width() < select.width() - SLACK, "the select gives its blank length alone: {short:?}");
     assert!(!label_cut, "the select's label is cut");
     assert!(cut.right() <= width + SLACK && cut.width() < path.width(), "the path elides inside the room {width}: {cut:?}");
 }
@@ -822,7 +845,7 @@ fn a_field_gives_its_blank_length_before_a_readout_beside_it_wraps() {
     assert!(field.width() > 0.0 && count.width() > 0.0, "both measure: {field:?}, {count:?}");
     let width = count.right() - count.width() / 2.0;
     let (short, line, measured) = field_and_count(width);
-    assert!(short.width() < field.width() - SLACK, "the field keeps its length {short:?}");
+    assert!(short.width() > 0.0 && short.width() < field.width() - SLACK, "the field gives its blank length alone: {short:?}");
     assert!((line.height() - count.height()).abs() <= SLACK && line.width() >= count.width() - SLACK, "the count {line:?} wraps");
     assert!(line.right() <= width + SLACK, "the count ends at {} past the room {width}", line.right());
     assert!(!measured, "a settled frame measures");

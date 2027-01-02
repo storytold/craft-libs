@@ -5,7 +5,8 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
-use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
+use crate::runtime::memory::Resting;
+use craft_behavior::{Axis, CellAt, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         flags: crate::style::Flags::empty(),
         position: at,
         columns: Vec::new(),
+        column_row: None,
         toggles: Vec::new(),
         toggle_keys: Vec::new(),
         closed_toggles: Vec::new(),
@@ -44,11 +46,26 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
 }
 
 /// Measures `item` as the item at `at` of a set, under the id and the item facts [`show_item`] shows it with.
+///
+/// The item is measured as it is. One built for this call goes to [`measure_built_item`], which runs an app's
+/// `Change`s on it, as showing it does. One its owner shows afterwards takes them from
+/// [`Props::with_changes`](super::Props::with_changes) before it is measured. An item that took neither is measured
+/// without the changes it is shown with, and a debug build stops there; where no scope changes its type nothing differs.
 pub fn measure_item<C>(ui: &mut Ui, item: &mut C, at: crate::runtime::access::SetPosition, proposal: craft_behavior::Proposal) -> Vec2
 where
     C: super::Component + super::Props + super::Show,
 {
     with_item_facts(ui, at, |ui, id| super::run::measure_under(item, ui, Some(id), proposal, None))
+}
+
+/// [`measure_item`] for an item built for this call: it is measured with the changes the app makes to it (`Change`), as
+/// [`show_item`] shows it.
+pub fn measure_built_item<C>(ui: &mut Ui, item: C, at: crate::runtime::access::SetPosition, proposal: craft_behavior::Proposal) -> Vec2
+where
+    C: super::Component + super::Props + super::Show,
+{
+    let mut item = super::Props::with_changes(item, ui);
+    measure_item(ui, &mut item, at, proposal)
 }
 
 /// Shows `item` in `rect` as the item at `at` of a set, with the item facts a collection installs.
@@ -75,8 +92,9 @@ mod marquee;
 mod request;
 
 pub use drag::{SweepApply, SweepStep};
-pub use header::ColumnCommands;
+pub use empty_text::EmptyTextStyle;
 pub(crate) use header::HeaderFacts;
+pub use header::{ColumnCommands, HeaderTextStyle};
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
@@ -159,6 +177,9 @@ struct Lead<K> {
     at: usize,
     /// A sheet's lead cell column.
     column: usize,
+    /// Where the active cell of a sheet's selection was when the lead last went with it; `None` while the sheet does not
+    /// show its row.
+    active: Option<CellAt<K>>,
     /// The `CollectionProps.rows_stamp` of the pass that last set the lead.
     stamp: Option<u64>,
     /// The lead `CollectionEvent::Rested` was reported for: one report per lead change.
@@ -167,7 +188,7 @@ struct Lead<K> {
 
 impl<K> Default for Lead<K> {
     fn default() -> Self {
-        Lead { key: None, at: 0, column: 0, stamp: None, rested: None }
+        Lead { key: None, at: 0, column: 0, active: None, stamp: None, rested: None }
     }
 }
 
@@ -222,7 +243,52 @@ impl<K> Renaming<K> {
 #[derive(Clone, Default)]
 struct Typing(TypeAhead);
 
-/// The full-width item layout of the last pass, kept per collection in session memory.
+impl Resting for Scrolled {
+    fn at_rest(&self) -> bool {
+        self.x == 0.0 && self.y == 0.0 && self.anchor.is_none()
+    }
+}
+
+impl Resting for LeftEnd {
+    fn at_rest(&self) -> bool {
+        !self.left && self.end.is_none()
+    }
+}
+
+impl<K> Resting for Lead<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, here and below, so a new one has to say when it is at rest.
+        let Lead { key, at, column, active, stamp, rested } = self;
+        key.is_none() && *at == 0 && *column == 0 && active.is_none() && stamp.is_none() && rested.is_none()
+    }
+}
+
+impl<K> Resting for Renaming<K> {
+    fn at_rest(&self) -> bool {
+        let Renaming { key, draft, original, gesture, focused, held, proposed, label, unbegun, ring } = self;
+        key.is_none()
+            && draft.is_empty()
+            && original.is_none()
+            && *gesture == GestureId::default()
+            && !(*focused || *held || *proposed || *unbegun)
+            && label.is_empty()
+            && ring.is_none()
+    }
+}
+
+impl<S: Default + PartialEq> Resting for Held<S> {
+    fn at_rest(&self) -> bool {
+        self.0 == S::default()
+    }
+}
+
+impl Resting for craft_behavior::MiddleScroll {
+    fn at_rest(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The full-width item layout of the last pass, kept in the collection's shown memory: the next pass reuses its room.
 #[derive(Clone)]
 struct LastLayout<L>(Option<Arc<L>>);
 
@@ -316,7 +382,7 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
-    /// One step of a tree's indent: the icon side at the collection's size, as its rows indent.
+    /// One level of a sub-row's indent (`Collection::sub_row_indent`).
     indent_step: f32,
     /// The axes (x, y) the collection takes from its content under a body sized from its content: the height in every
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows
@@ -333,6 +399,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The room the style's padding takes around the header and rows, less what the collection counts itself
+    /// (`Collection::padding_in_layout`). `inner_room` takes it off, and step 5 adds the style's padding back.
+    style_pad: Insets,
     /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
     least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
@@ -342,10 +411,17 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The collection is one row it scrolls along (`Collection::scrolls_along_row`).
     along_row: bool,
     selection: C::Selection,
+    /// The selection as step 4 read it, which the rows were measured with.
     selection_at_read: C::Selection,
+    /// The selection that the component's own keys wrote to the bind after the read. `None` while they wrote none.
+    own_selection: Option<C::Selection>,
     events: Vec<CollectionEvent<C::Key, C::ItemEvent>>,
     /// The click count of the press behind this pass's pointer activation, 0 when no pointer activated.
     activation_clicks: u8,
+    /// The row a primary press went down on this pass, and the press.
+    row_press: Option<(C::Key, craft_behavior::PressStart)>,
+    /// The press whose release picked a row this pass.
+    row_pick: Option<craft_behavior::PressStart>,
     /// The row the activation key activated this pass, which reads it as `RowState::activated_by_key`.
     keyed_activation: Option<C::Key>,
     visible: Range<usize>,
@@ -366,6 +442,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     measured_bar: f32,
     /// Height reserved below the rows when table columns overflow.
     horizontal_bar: f32,
+    /// The scroll bars and edge marks, from step 2 (`ShapeHooks::shared_looks`).
+    scroll_look: Option<std::sync::Arc<crate::style::ScrollStyle>>,
     /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
@@ -475,14 +553,18 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            style_pad: Insets::default(),
             least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
             along_row: false,
             selection: C::Selection::default(),
             selection_at_read: C::Selection::default(),
+            own_selection: None,
             events: Vec::new(),
             activation_clicks: 0,
+            row_press: None,
+            row_pick: None,
             keyed_activation: None,
             visible: 0..0,
             shown: Vec::new(),
@@ -495,6 +577,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             bar_zooms: false,
             measured_bar: 0.0,
             horizontal_bar: 0.0,
+            scroll_look: None,
             end_anchor: false,
             end_align: false,
             from_end: None,
@@ -536,8 +619,9 @@ impl crate::style::StyleCx<'_> {
     /// The size `face` has, measured from the `Ui` the collection hook fills this context from, so a collection's
     /// `item_layout` measures a button's label and icon in the pass it lays out in. Zero in a context no collection
     /// filled, which has nothing to measure in.
-    pub fn face<S: crate::contract::Show>(&self, mut face: S) -> egui::Vec2 {
+    pub fn face<S: crate::contract::Show>(&self, face: S) -> egui::Vec2 {
         let Some(ui) = self.measuring else { return egui::Vec2::ZERO };
+        let mut face = crate::contract::Props::with_changes(face, ui);
         crate::contract::measure_under(&mut face, ui, None, craft_behavior::Proposal::Ideal, None)
     }
 }

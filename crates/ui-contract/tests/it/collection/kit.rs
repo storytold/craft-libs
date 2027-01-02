@@ -128,11 +128,12 @@ pub struct Row {
     common: Common,
     seen: Option<&'static Cell<Rect>>,
     scroll_owner: Option<&'static Cell<Option<Id>>>,
+    toggles: Option<fn(&egui::Context, Id, Rect)>,
 }
 
 impl Row {
     pub fn new() -> Self {
-        Row { common: Common::new(), seen: None, scroll_owner: None }
+        Row { common: Common::new(), seen: None, scroll_owner: None, toggles: None }
     }
 
     /// The row records its rect in `seen` each run.
@@ -145,6 +146,11 @@ impl Row {
         self.scroll_owner = Some(owner);
         self
     }
+
+    pub fn record_toggles(mut self, record: fn(&egui::Context, Id, Rect)) -> Self {
+        self.toggles = Some(record);
+        self
+    }
 }
 
 impl Component for Row {
@@ -154,6 +160,12 @@ impl Component for Row {
 
     fn style(_: &StyleCx<'_>, _: RowStyleKey) -> PlainStyle {
         PlainStyle::min(Vec2::new(10.0, 10.0))
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        if let Some(record) = self.toggles {
+            record(cx.ui.ctx(), cx.resolved.id, rect);
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
