@@ -308,7 +308,7 @@ pub fn prepare_update_with_options(
             #[cfg(windows)]
             Install::Portable(exe) | Install::Standalone(exe) => {
                 exe.parent().ok_or_else(|| format!("{} isn't in a folder", app.name))?;
-                windows_helper(app, paths, release, pid, exe, &portable_finish(&checked, paths))
+                windows_helper(app, paths, release, pid, exe, &portable_finish(app, &checked, paths, release)?)
             }
             #[cfg(unix)]
             Install::Standalone(exe) => {

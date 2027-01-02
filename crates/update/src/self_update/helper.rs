@@ -6,9 +6,9 @@ use super::detect::{clear_pretend_version, detect, exe_after_msi, msi_step, rest
 use super::replace::is_plain_file;
 #[cfg(windows)]
 use super::replace::{mark_installed, unmark_unless_scheduled};
-use super::{App, OsString, Path, PathBuf, Paths, Version, install, version};
+use super::{App, OsString, Path, PathBuf, Paths, Release, Version, install, version};
 #[cfg(windows)]
-use super::{Install, Release, Restart, process};
+use super::{Install, Restart, process};
 
 /// The first argument of the Windows update helper: a copy of this program that finishes an
 /// update once the launcher has exited (see [`finish`]).
@@ -23,8 +23,8 @@ pub(super) enum Finish {
     /// copy that stays where it is.
     Msi { msi: PathBuf, sha256: String, quiet: bool },
     /// Unpack the new portable zip into `tmp` if its SHA-256 is still `sha256`, and copy it over the
-    /// launcher's folder.
-    Portable { zip: PathBuf, sha256: String, tmp: PathBuf },
+    /// launcher's folder if its executable reports `version`, the release's.
+    Portable { zip: PathBuf, sha256: String, tmp: PathBuf, version: Version },
 }
 
 /// The helper's arguments: [`FINISH_FLAG`], the process id to wait for, the exe to start
@@ -34,7 +34,9 @@ pub(super) fn helper_args(pid: u32, exe: &Path, finish: &Finish) -> Vec<OsString
     let mut args: Vec<OsString> = vec![FINISH_FLAG.into(), pid.to_string().into(), exe.into()];
     match finish {
         Finish::Msi { msi, sha256, quiet } => args.extend([if *quiet { "msi-quiet" } else { "msi" }.into(), msi.into(), sha256.into()]),
-        Finish::Portable { zip, sha256, tmp } => args.extend(["portable".into(), zip.into(), sha256.into(), tmp.into()]),
+        Finish::Portable { zip, sha256, tmp, version } => {
+            args.extend(["portable".into(), zip.into(), sha256.into(), tmp.into(), version.to_string().into()]);
+        }
     }
     args
 }
@@ -52,7 +54,9 @@ pub(super) fn parse_helper_args(args: &[OsString]) -> Option<(u32, PathBuf, Fini
         [kind, msi, sha256] if kind == "msi" || kind == "msi-quiet" => {
             Finish::Msi { msi: msi.into(), sha256: checksum(sha256)?, quiet: kind == "msi-quiet" }
         }
-        [kind, zip, sha256, tmp] if kind == "portable" => Finish::Portable { zip: zip.into(), sha256: checksum(sha256)?, tmp: tmp.into() },
+        [kind, zip, sha256, tmp, release] if kind == "portable" => {
+            Finish::Portable { zip: zip.into(), sha256: checksum(sha256)?, tmp: tmp.into(), version: version::parse(release.to_str()?)? }
+        }
         _ => return None,
     };
     Some((pid, exe.into(), finish))
@@ -64,10 +68,14 @@ pub(super) fn msi_finish(download: &install::Checked, quiet: bool) -> Result<Fin
     Ok(Finish::Msi { msi: install::msi_path(&download.file)?, sha256: download.sha256.clone(), quiet })
 }
 
-/// The step that unpacks the portable zip `download` and copies it over the launcher's folder.
+/// The step that unpacks the portable zip `download` and copies it over the launcher's folder
+/// when its executable reports `release`'s version. The filename, the tag and the checksum are
+/// labels the release supplies, so only the signed executable's own version says which build the
+/// zip holds: a release without a version has nothing to compare it with and is refused.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn portable_finish(download: &install::Checked, paths: &Paths) -> Finish {
-    Finish::Portable { zip: download.file.clone(), sha256: download.sha256.clone(), tmp: paths.cache.join(PORTABLE_STAGING) }
+pub(super) fn portable_finish(app: &App, download: &install::Checked, paths: &Paths, release: &Release) -> Result<Finish, String> {
+    let version = release.version.clone().ok_or_else(|| format!("{} {} has no version to check the update against", app.name, release.tag))?;
+    Ok(Finish::Portable { zip: download.file.clone(), sha256: download.sha256.clone(), tmp: paths.cache.join(PORTABLE_STAGING), version })
 }
 
 /// The cache folder the update helper is copied into.
@@ -128,7 +136,7 @@ pub fn finish(app: &App, args: &[OsString]) -> Option<Result<(), String>> {
         signed_like(app, &me, exe)
             .and_then(|()| process::spawn_detached(std::process::Command::new(exe)).map_err(|e| format!("couldn't start {} ({e})", exe.display())))
     };
-    Some(finish_step(app, &me, &paths, pid, exe, &step, registered, &wait, &start))
+    Some(finish_step(app, &me, &paths, pid, exe, &step, registered, &wait, &start, &crate::detect::windows::executable_version))
 }
 
 /// The helper's work once its checks have passed: waits for `pid` with `wait`, does `step`, and
@@ -146,9 +154,10 @@ pub(super) fn finish_step(
     registered: bool,
     wait: &dyn Fn(u32) -> bool,
     start: &dyn Fn(&Path) -> Result<(), String>,
+    version_of: &dyn Fn(&Path) -> Option<Version>,
 ) -> Result<(), String> {
     let portable_before = has_portable_marker(&exe);
-    let stepped = step_after_wait(app, reference, pid, &exe, step, wait);
+    let stepped = step_after_wait(app, reference, pid, &exe, step, wait, version_of);
     let done = stepped.result;
     if let Err(e) = &done {
         record_failure(paths, e);
@@ -421,6 +430,16 @@ pub(super) fn signed_like(app: &App, reference: &Path, file: &Path) -> Result<()
     if ours == theirs { Ok(()) } else { Err(format!("{} isn't signed by {}'s publisher", file.display(), app.name)) }
 }
 
+/// Accepts the unpacked executable when the version it reports, `found`, is the release's.
+#[cfg(windows)]
+pub(super) fn is_release(app: &App, release: &Version, found: Option<&Version>) -> Result<(), String> {
+    match found {
+        Some(found) if found == release => Ok(()),
+        Some(found) => Err(format!("the update holds {} {found}, not {release}, so it wasn't installed", app.name)),
+        None => Err(format!("the update's copy of {} doesn't say which version it is, so it wasn't installed", app.name)),
+    }
+}
+
 /// Whether `file` is a Windows program or library (it starts with the `MZ` header), whatever its
 /// name.
 #[cfg(windows)]
@@ -463,8 +482,16 @@ pub(super) fn check_helper(app: &App, me: &Path, paths: &Paths, exe: &Path, step
 
 /// [`step_after_wait`], waiting up to `wait` for `pid` to exit.
 #[cfg(all(windows, test))]
-pub(super) fn run_step(app: &App, reference: &Path, pid: u32, exe: &Path, step: &Finish, wait: std::time::Duration) -> Result<(), String> {
-    step_after_wait(app, reference, pid, exe, step, &|pid| process::wait_for_exit(pid, wait)).result
+pub(super) fn run_step(
+    app: &App,
+    reference: &Path,
+    pid: u32,
+    exe: &Path,
+    step: &Finish,
+    wait: std::time::Duration,
+    version_of: &dyn Fn(&Path) -> Option<Version>,
+) -> Result<(), String> {
+    step_after_wait(app, reference, pid, exe, step, &|pid| process::wait_for_exit(pid, wait), version_of).result
 }
 
 /// What [`step_after_wait`] came to.
@@ -478,9 +505,19 @@ pub(super) struct Stepped {
 /// Calls `wait`, which says whether `pid` exited in time, does `step` once it has, and removes
 /// the download either way, unless another program keeps it open. The MSI, and every program in the portable zip, must be signed like
 /// `reference`. The download must also have the SHA-256 in `step`, and it can't be changed from that
-/// check until the installer has ended or the zip is unpacked.
+/// check until the installer has ended or the zip is unpacked. The zip's copy of `exe` must report
+/// the version in `step`, read with `version_of`: an older build signed by the same publisher is
+/// not the update, whatever the release calls it.
 #[cfg(windows)]
-pub(super) fn step_after_wait(app: &App, reference: &Path, pid: u32, exe: &Path, step: &Finish, wait: &dyn Fn(u32) -> bool) -> Stepped {
+pub(super) fn step_after_wait(
+    app: &App,
+    reference: &Path,
+    pid: u32,
+    exe: &Path,
+    step: &Finish,
+    wait: &dyn Fn(u32) -> bool,
+    version_of: &dyn Fn(&Path) -> Option<Version>,
+) -> Stepped {
     let waited = wait(pid);
     let result = if waited {
         match step {
@@ -488,10 +525,14 @@ pub(super) fn step_after_wait(app: &App, reference: &Path, pid: u32, exe: &Path,
                 signed_like(app, reference, msi.path())?;
                 crate::msi_migrate::windows::run_with_ui(&msi, &msi_step(app, exe)?, *quiet)
             }),
-            Finish::Portable { zip, sha256, tmp } => match (exe.parent(), exe.file_name()) {
+            Finish::Portable { zip, sha256, tmp, version } => match (exe.parent(), exe.file_name()) {
                 (Some(dir), Some(executable)) => crate::portable::unpack_over(zip, sha256, tmp, dir, executable, &|file| {
+                    let own = file.file_name() == Some(executable);
                     // The expected executable must be signed even when its contents aren't a PE file.
-                    if file.file_name() == Some(executable) || is_program(file) { signed_like(app, reference, file) } else { Ok(()) }
+                    if own || is_program(file) {
+                        signed_like(app, reference, file)?;
+                    }
+                    if own { is_release(app, version, version_of(file).as_ref()) } else { Ok(()) }
                 }),
                 _ => Err(format!("{} isn't in a folder", app.name)),
             },
