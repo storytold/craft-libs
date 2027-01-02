@@ -21,7 +21,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that treats a focus it has only for its open list differently.
 - New `focus::resting`, for an app whose own widget takes the focus and gives it back later: it names the stop the focus
   belongs to, where egui's `Memory::focused` names the field that has it on loan. New `focus::on_loan`. A key held since
-  before the press on the arrow types nothing in the field, and a dock's current panel stays as it was.
+  before the press on the arrow types nothing in the field, and a dock's current panel stays as it was:
+  `DockAreaOutput::focused` is `None` for a focus on loan.
 - A popover with such a field in it does not close when the field gives the focus back: for `Dismiss::focus_left`, a
   borrowed focus counts as where its lender is. A dialog, popover, panel or menu bar that takes the focus meanwhile gives
   it back to the lender, or to the field while that holds typed text. A text field that lends its focus applies its typed

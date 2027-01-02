@@ -116,7 +116,8 @@ pub struct DockAreaOutput<P> {
     pub requested: Vec<Action<P>>,
     /// Requests for host state and reports of where things ended up.
     pub events: Vec<DockEvent<P>>,
-    /// The shown panel of the group that holds key focus: focus is on the group or on a control inside it.
+    /// The shown panel of the group that holds key focus: focus is on the group or on a control inside it. None while a
+    /// field has the focus only for the list its arrow opened (`focus::on_loan`).
     pub focused: Option<P>,
     /// The shown panel of the group whose body the primary press of this pass went down in, whatever took the press: a
     /// framework control, the group's empty body or the app's own egui widget in a host body
@@ -2743,10 +2744,12 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             let id = group.id.filter(|id| focus_within(ctx, *id))?;
             Some(report.picks.iter().find(|(picked, _)| *picked == id).map_or(&group.panel, |(_, panel)| panel).clone())
         })
-        .last();
-    // Key focus that leaves every group (a dialog, the menu bar) leaves the last group current, and so does one that a
-    // field in another group has only while its list is open.
-    if focused.is_some() && !on_loan(ctx) {
+        .last()
+        // A field that has the focus only while its list is open makes its group neither the current one here nor the
+        // host's.
+        .filter(|_| !on_loan(ctx));
+    // Key focus that leaves every group (a dialog, the menu bar) leaves the last group current.
+    if focused.is_some() {
         memory.focused = focused.clone();
     }
     *body.memory::<AreaMemory<P>>() = memory;

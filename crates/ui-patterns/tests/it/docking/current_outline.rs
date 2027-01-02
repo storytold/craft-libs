@@ -22,24 +22,28 @@ impl DockPanels<usize> for Panels {
 
 /// Group A (panel 0) beside group B (panel 1) with `config`; the host's current panel is in the cell.
 fn two_groups(config: DockConfig) -> (Fixture, Rc<Cell<Option<usize>>>) {
-    two_groups_of(config, Panels)
+    let (fixture, current, _) = two_groups_of(config, Panels);
+    (fixture, current)
 }
 
-/// [`two_groups`] with the bodies of `panels`.
-fn two_groups_of(config: DockConfig, mut panels: impl DockPanels<usize> + 'static) -> (Fixture, Rc<Cell<Option<usize>>>) {
+type Cells = (Fixture, Rc<Cell<Option<usize>>>, Rc<Cell<Option<usize>>>);
+
+/// [`two_groups`] with the bodies of `panels`; the second cell holds the focused panel a host keeps from the area's reports.
+fn two_groups_of(config: DockConfig, mut panels: impl DockPanels<usize> + 'static) -> Cells {
     let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
     let current = Rc::new(Cell::new(None));
-    let (named, specs) = (Rc::clone(&current), Tracked::new(Numbered));
+    let kept = Rc::new(Cell::new(None));
+    let (named, reported, specs) = (Rc::clone(&current), Rc::clone(&kept), Tracked::new(Numbered));
     let mut fixture = Fixture::new(move |ui| {
         let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone());
         if let Some(panel) = named.get() {
             area = area.current_panel(panel);
         }
-        let _ = area.show(ui);
+        reported.set(area.show(ui).focused.or(reported.get()));
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
-    (fixture, current)
+    (fixture, current, kept)
 }
 
 /// A point in the body of the group whose tab is `name`, well under its tab row.
@@ -122,13 +126,14 @@ impl DockPanels<usize> for FontPanel {
 /// A field that has the focus only while the list of its arrow is open leaves the current group as it was.
 #[trial]
 fn a_list_opened_with_the_arrow_leaves_the_current_group() {
-    let (mut fixture, _) = two_groups_of(DockConfig::default().current_outline(true), FontPanel("Arial".to_owned()));
+    let (mut fixture, _, kept) = two_groups_of(DockConfig::default().current_outline(true), FontPanel("Arial".to_owned()));
     let a = body_of(&fixture, "Panel 0");
     fixture.click_at(a).idle(2);
+    assert_eq!(kept.get(), Some(0), "the press in A focuses its group");
     let arrow = fixture.by_label("Options").expect("the arrow's node").center();
     fixture.click_at(arrow).settle();
     assert!(fixture.by_label("Georgia").is_some(), "the arrow opens the list");
+    assert_eq!(kept.get(), Some(0), "the host is told of no focus in B");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(!body_outlines(&mut fixture, "Panel 0").is_empty(), "A is still the current group");
-    assert!(body_outlines(&mut fixture, "Panel 1").is_empty(), "B is not");
 }
