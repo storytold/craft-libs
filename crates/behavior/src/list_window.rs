@@ -318,6 +318,18 @@ const WRITTEN: f64 = 2.0;
 /// seconds. Later ones are by whoever writes.
 const AT_ONCE: f64 = 0.1;
 
+/// Where the end is in a list that stopped following it for a row that the person acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftEnd {
+    /// In view still, as since then.
+    InView,
+    /// It was out of view since: what the person opened is open.
+    OutOfView,
+    /// It came back into view while the app held a row: what was opened is closed. The list follows it again once that is over,
+    /// however much came at the end meanwhile.
+    Back,
+}
+
 /// The row that the person acts on ([`ListWindow::hold`], [`ListWindow::act_on`]).
 #[derive(Clone, Debug)]
 struct Acting<K> {
@@ -652,9 +664,8 @@ pub struct ListWindow<K> {
     sought: Option<Sought<K>>,
     /// The row that is held in place of the one that covers most of the view.
     acting: Option<Acting<K>>,
-    /// Whether the end was out of view since the list stopped following it for a row that the person acts on, `None` if it did
-    /// not.
-    off_end: Option<bool>,
+    /// Where the end is since the list stopped following it for a row that the person acts on, `None` if it did not.
+    off_end: Option<LeftEnd>,
     /// When the last pass was, in a list that is told the time.
     clock: Option<f64>,
     /// The rows that changed on screen lately, not by what the person did to them, and when.
@@ -1007,8 +1018,12 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
                 acting.left_end = None;
             }
             self.commit();
-            self.off_end = self.off_end.filter(|_| !self.follows_end()).map(|was_off| was_off || !self.at_end());
-            self.come_back_to_end();
+            if self.follows_end() {
+                self.off_end = None;
+            } else if self.off_end == Some(LeftEnd::InView) && !self.at_end() {
+                self.off_end = Some(LeftEnd::OutOfView);
+            }
+            self.come_back_to_end(false);
         }
         self.note_written(&shown);
         (self.shown, self.moved) = (shown, false);
@@ -1016,10 +1031,19 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     }
 
     /// Follows the end again where what the person opened is closed: the list stopped following for it, the end went out of view
-    /// and is back in it. A row that the app holds stays in place until that is over. Another one can be opened again.
-    fn come_back_to_end(&mut self) {
-        let is_held = self.hold.is_some() || self.acting.as_ref().is_some_and(|acting| acting.is_certain);
-        if is_held || self.off_end != Some(true) || !self.at_end() {
+    /// and is back in it. A row that the app holds stays in place until that is over, and then a pass that `starts` goes to what
+    /// came at the end meanwhile. Another one can be opened again.
+    fn come_back_to_end(&mut self, starts: bool) {
+        let is_back = match self.off_end {
+            Some(LeftEnd::Back) => starts || self.at_end(),
+            Some(LeftEnd::OutOfView) => self.at_end(),
+            _ => false,
+        };
+        if self.hold.is_some() || !is_back {
+            return;
+        }
+        if self.acting.as_ref().is_some_and(|acting| acting.is_certain) {
+            self.off_end = Some(LeftEnd::Back);
             return;
         }
         (self.place, self.origin, self.off_end) = (Place::Rest(Rest::End), None, None);
@@ -1104,8 +1128,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     ///
     /// A list that follows its end does so no more from then on, if the row is in view: what the person acts on is stronger than
     /// what comes at the end. It follows again when the person scrolls to the end, when what was opened is closed and nothing is
-    /// left below the view, or when the app calls [`follow_end`](Self::follow_end). The row stays where it was painted last, also
-    /// if the list grew since.
+    /// left below the view, or when the app calls [`follow_end`](Self::follow_end). Where the app calls this for the closing too,
+    /// the row stays until that is over, and then the list follows its end, also if more came there meanwhile. The row stays where
+    /// it was painted last, also if the list grew since.
     ///
     /// The change is one of the row's extent, its key or the rows next to it, however many paints it takes: an animated fold, a
     /// row that is written in steps, or rows that come before they are measured. It is done, and the row that covers most of
@@ -1124,7 +1149,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     ///   lower end, shows from its top at the view's top edge.
     pub fn hold(&mut self, key: &K) -> bool {
         let Some(at) = self.index_of(key) else { return false };
-        self.acting = Some(Acting::of(key.clone(), true));
+        self.acting = Some(Acting { is_written: self.is_written(key), ..Acting::of(key.clone(), true) });
         if !self.leave_end(key, at) {
             self.count_from(key, at);
         }
@@ -1153,7 +1178,12 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     pub(crate) fn pass_at(&mut self, now: f64) {
         self.clock = Some(now);
         let follows_end = self.follows_end();
-        let Some(acting) = self.acting.as_mut() else { return };
+        let Some(acting) = self.acting.as_mut() else {
+            if self.off_end == Some(LeftEnd::Back) {
+                self.come_back_to_end(true);
+            }
+            return;
+        };
         // The app can change rows before the pass that tells how late that was.
         let is_too_late = acting.left_end.take().is_some_and(|until| now > until);
         if !acting.is_over(now, follows_end) && !is_too_late {
@@ -1174,14 +1204,33 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             spot.rows.sort_by(|a, b| covers(&b.0).total_cmp(&covers(&a.0)));
             self.origin = None;
         }
-        self.come_back_to_end();
+        self.come_back_to_end(true);
+    }
+
+    /// When the list goes on to what came at its end while a row was held as it closed, `None` if none did: that needs a pass
+    /// then.
+    pub(crate) fn goes_on_at(&self) -> Option<f64> {
+        if self.off_end != Some(LeftEnd::Back) || self.at_end() {
+            return None;
+        }
+        self.acting.as_ref().map_or(self.clock, |acting| acting.since.or(acting.now)).map(|since| since + NOTHING_CAME)
+    }
+
+    /// The person moves the view, `toward_start` or the other way. Toward the start they leave the end themselves, so that the
+    /// list follows it again by a move to it only. Toward the end they see what came there.
+    fn leave_by_person(&mut self, toward_start: bool) {
+        if toward_start {
+            self.off_end = None;
+        } else if self.off_end == Some(LeftEnd::Back) {
+            self.off_end = Some(LeftEnd::OutOfView);
+        }
     }
 
     /// Stops following the end for the row `key` at `at`, which stays where it was painted. False if the list does not follow
     /// its end, or the row is out of view.
     fn leave_end(&mut self, key: &K, at: usize) -> bool {
         let Some(spot) = self.follows_end().then(|| self.spot_off_end(key, at)).flatten() else { return false };
-        (self.place, self.origin, self.off_end) = (Place::At(spot), None, Some(false));
+        (self.place, self.origin, self.off_end) = (Place::At(spot), None, Some(LeftEnd::InView));
         true
     }
 
@@ -1243,11 +1292,22 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     }
 
     /// Something changed in the list: the row acted on itself (`is_own`), or it or one next to it (`is_near`). A row that the
-    /// app holds is held on by all that comes after the first change near it, any other one by its own changes only.
+    /// app holds is held on by all that comes after the first change near it, any other one by its own changes only, and one
+    /// whose closing brought the end back into view not by what goes on by itself.
     fn note_change(&mut self, is_own: bool, is_near: bool) {
+        let is_back = self.off_end == Some(LeftEnd::Back);
         if let Some(acting) = &mut self.acting {
-            acting.is_changed |= if acting.is_certain { is_near } else { is_own && !acting.is_written };
-            acting.is_changing |= acting.is_changed && (acting.is_certain || is_own);
+            let is_by_person = is_own && !acting.is_written;
+            acting.is_changed |= if acting.is_certain { is_near } else { is_by_person };
+            acting.is_changing |= acting.is_changed && if is_back { is_by_person } else { acting.is_certain || is_own };
+        }
+    }
+
+    /// The row acted on, or a group after it, is opened again, if the end was back in view: it is out of view for that.
+    fn reopen(&mut self) {
+        if self.off_end == Some(LeftEnd::Back) {
+            self.off_end = Some(LeftEnd::OutOfView);
+            self.await_change();
         }
     }
 
@@ -1255,6 +1315,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// it for that row. A last row that closes ends where it ended.
     fn change_acted_on(&mut self, grows: bool) {
         if self.acting.as_ref().is_some_and(|acting| !acting.is_written && (grows || !acting.follows)) {
+            if grows {
+                self.reopen();
+            }
             self.leave_for_acted_on(NOTHING_CAME);
         }
     }
@@ -1268,6 +1331,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
         // A last row that is gone was replaced, or is there no more, without the person.
         let is_there = self.index_of(before).is_some();
+        if is_there && !is_written {
+            self.reopen();
+        }
         if is_there || !(was_last || is_written) {
             self.leave_for_acted_on(if is_written { AT_ONCE } else { NOTHING_CAME });
         }
@@ -1492,6 +1558,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             return;
         }
         self.backward = delta < 0.0;
+        self.leave_by_person(self.backward);
         (self.sought, self.acting) = (None, None);
         if self.aim.is_some() {
             self.take_aim();
@@ -1680,6 +1747,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             return;
         }
         self.backward = share < from;
+        self.leave_by_person(self.backward);
         if share >= 1.0 && self.end_anchored {
             self.stay(Rest::End);
         } else if share <= 0.0 && self.start_anchored {

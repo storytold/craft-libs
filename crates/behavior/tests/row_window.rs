@@ -1072,6 +1072,127 @@ fn what_is_opened_at_the_end_and_closed_again_leaves_the_list_following() {
     }
 }
 
+/// Once the person scrolled up from what they opened, the list follows its end again only as they go there: not as the end comes
+/// into view by a taller view, by a state line that goes away, or as what was opened is closed.
+#[test]
+fn a_list_that_was_scrolled_up_follows_its_end_by_the_person_only() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        TallerView,
+        LastRowsGo,
+        Closes,
+    }
+    for then in [Then::TallerView, Then::LastRowsGo, Then::Closes] {
+        for by_thumb in [false, true] {
+            let context = format!("{then:?}, by the thumb: {by_thumb}");
+            let mut rows = Rows::new(100).in_frame();
+            rows.write(97);
+            let mut window = window();
+            window.list_mut().follow_end();
+            painted_with(&mut window, &rows, 1, 0.0);
+            window.act_on(&97, 0.0);
+            rows.write(97);
+            painted_with(&mut window, &rows, 1, FRAME);
+            painted_with(&mut window, &rows, 1, 5.0);
+            assert!(!window.list().follows_end() && !window.list().at_end(), "{context}");
+            if by_thumb {
+                window.press_thumb();
+                window.drag_thumb(-0.0001);
+                window.release_thumb(false);
+            } else {
+                window.list_mut().scroll_by(-2.0);
+            }
+            painted_with(&mut window, &rows, 1, 6.0);
+            let mut view = VIEW;
+            match then {
+                Then::TallerView => view += 400.0,
+                Then::LastRowsGo => rows.keys.truncate(98),
+                Then::Closes => _ = rows.edits.borrow_mut().remove(&97),
+            }
+            for now in [7.0, 7.1] {
+                let shown = window.arrange(&rows, wide(400.0).faces(FacesNow::new(0, 0, 1)), view, now);
+                assert!(window.painted(&shown));
+            }
+            assert!(window.list().at_end() && !window.list().follows_end(), "{context}");
+        }
+    }
+}
+
+/// What the app holds as the person closes it stays where it is for that time, and then the list follows its end again, though
+/// more came there since: once, or without an end. Not where the row is opened again meanwhile, or the person scrolled.
+#[test]
+fn what_is_held_as_it_closes_leaves_the_list_following_what_came_since() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        RowComes(f64),
+        LastGrows(f64),
+        Streams,
+        OpensAgain,
+        OpensGroupAgain,
+        ScrollsUp,
+        ScrollsDown,
+    }
+    let times = [0.02, 0.1, 0.5, 0.9];
+    let goes_on = times.into_iter().flat_map(|after| [Then::RowComes(after), Then::LastGrows(after)]);
+    let others = [Then::Streams, Then::OpensAgain, Then::OpensGroupAgain, Then::ScrollsUp, Then::ScrollsDown];
+    for then in goes_on.chain(others) {
+        // The source says which row is live, or the window has to guess.
+        for is_said in [false, true] {
+            let context = format!("{then:?}, live rows are said: {is_said}");
+            let mut rows = Rows::new(500).in_frame();
+            rows.live = is_said.then(|| vec![499]);
+            let mut window = window();
+            window.list_mut().follow_end();
+            painted_with(&mut window, &rows, 1, 0.0);
+            for (written, now) in [(3, 1.0), (0, 9.0)] {
+                window.list_mut().hold(&498);
+                window.act_on(&498, now);
+                rows.edits.borrow_mut().insert(498, written);
+                painted_with(&mut window, &rows, 1, now + FRAME);
+                assert_eq!(window.list().at_end(), written == 0, "{context}");
+            }
+            let top = |shown: &Arranged<u64>, rows: &Rows| seen(shown, rows).iter().find(|row| row.0 == 498).map(|row| row.1);
+            let was = top(&painted_with(&mut window, &rows, 1, 9.0 + 2.0 * FRAME), &rows);
+            let mut next = 1_001;
+            for frame in 3..180 {
+                let (after, is_new) = (f64::from(frame) * FRAME, |at: f64| f64::from(frame - 1) * FRAME < at && at <= f64::from(frame) * FRAME);
+                match then {
+                    Then::RowComes(at) if is_new(at.max(0.04)) => rows.keys.push(next),
+                    Then::LastGrows(at) if is_new(at.max(0.04)) => rows.write(499),
+                    Then::Streams if frame % 40 == 0 => {
+                        rows.keys.push(next);
+                        next += 1;
+                    }
+                    Then::Streams if frame % 4 == 0 => rows.write(499),
+                    Then::OpensAgain if frame == 20 => rows.write(498),
+                    Then::OpensGroupAgain if frame == 20 => {
+                        rows.live = is_said.then(Vec::new);
+                        painted_with(&mut window, &rows, 1, 9.0 + after);
+                        rows.keys.insert(499, next);
+                    }
+                    Then::ScrollsUp if frame == 20 => window.list_mut().scroll_by(-5.0),
+                    Then::ScrollsDown if frame == 20 => {
+                        rows.write(499);
+                        painted_with(&mut window, &rows, 1, 9.0 + after);
+                        window.list_mut().scroll_by(5.0);
+                    }
+                    _ => {}
+                }
+                let shown = painted_with(&mut window, &rows, 1, 9.0 + after);
+                if after < 0.95 && !matches!(then, Then::ScrollsUp | Then::ScrollsDown) {
+                    assert_eq!(top(&shown, &rows), was, "{context}, frame {frame}: it is held");
+                }
+                if matches!(then, Then::RowComes(_) | Then::LastGrows(_)) && !window.list().at_end() {
+                    assert!(shown.wake.is_some_and(|wake| wake < 10.2), "{context}: an idle list goes on by itself");
+                }
+            }
+            let follows = matches!(then, Then::RowComes(_) | Then::LastGrows(_) | Then::Streams);
+            assert_eq!(window.list().follows_end(), follows, "{context}");
+            assert!(!follows || window.list().at_end(), "{context}");
+        }
+    }
+}
+
 /// A press that opens nothing, as on "Copy", beside an answer that is being written or on it, does not keep the list from
 /// following, however long the answer takes: nor does what ends it, which is a lasting key for it, a state line that goes away or
 /// a row that comes between. What the person opens beside it stays in place.

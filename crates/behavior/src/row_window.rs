@@ -490,7 +490,8 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K> {
         self.list.pass_at(now);
         self.look_for_live(source);
-        let arranged = self.arranged(source, key, view, now);
+        let mut arranged = self.arranged(source, key, view, now);
+        arranged.wake = arranged.wake.into_iter().chain(self.list.goes_on_at()).reduce(f64::min);
         self.note_live(source, &arranged);
         arranged
     }
