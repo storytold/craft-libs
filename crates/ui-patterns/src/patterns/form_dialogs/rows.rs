@@ -1647,6 +1647,10 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 slider = slider.refuse_typed_decimal();
             }
+            // The field's keys step from the value as it is; the slider's own keys keep their steps.
+            if option.step_keeps_decimals_inline_range() {
+                slider = slider.step_keeps_decimals();
+            }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }

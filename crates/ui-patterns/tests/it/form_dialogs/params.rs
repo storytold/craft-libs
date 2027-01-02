@@ -2424,6 +2424,24 @@ fn a_number_row_steps_from_the_value_as_it_is_when_it_opts_in() {
     }
 }
 
+/// An inline range row steps from the value as it is only when it opts in (photocraft#27391): by hundredths, Up takes
+/// 0 to 0.01 and Shift+Up then to 0.11, where a row that does not opt in goes to the next tenth.
+#[trial]
+fn an_inline_range_row_steps_from_the_value_as_it_is_when_it_opts_in() {
+    let after_up_and_shift_up = |opted_in: bool| {
+        let row = Param::new("exposure", "Exposure", ParamKind::range(-20.0, 20.0, 0.0, SliderScale::Linear)).decimals(2);
+        let row = if opted_in { row.step_keeps_decimals_inline_range() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("exposure", FieldValue::Number(0.0))])));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's number field");
+        fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowUp, Modifiers::SHIFT).settle();
+        values.borrow().number("exposure")
+    };
+    assert_eq!(after_up_and_shift_up(true), Some(0.11), "Shift+Up adds ten steps to 0.01 as it is");
+    assert_eq!(after_up_and_shift_up(false), Some(0.1), "a row that does not opt in goes to the next tenth");
+}
+
 // A length row reads typed text with the row's codec when it has one, as a plain number row does.
 #[trial]
 fn a_length_row_reads_with_its_codec() {
