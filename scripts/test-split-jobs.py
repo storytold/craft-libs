@@ -88,10 +88,11 @@ class SplitJobs(unittest.TestCase):
         commands = [re.sub(r' --config patch\.crates-io\.[\w-]+\.path="[^"]*"', "", command) for command in self.pdf("hayro")]
         manifest = f"--manifest-path {self.folder}/copy/hayro-syntax/Cargo.toml"
         without_std = f"{manifest} --no-default-features --features images"
+        only_msrv = "-- -A warnings -D clippy::incompatible_msrv"
         checks = [f"build {without_std}",
-                  f"clippy {without_std} -- -D clippy::incompatible_msrv",
-                  f"clippy {manifest} --no-default-features --features std -- -D clippy::incompatible_msrv",
-                  f"clippy {manifest} --all-features -- -D clippy::incompatible_msrv"]
+                  f"clippy {without_std} {only_msrv}",
+                  f"clippy {manifest} --no-default-features --features std {only_msrv}",
+                  f"clippy {manifest} --all-features {only_msrv}"]
         self.assertEqual([command for command in commands if not command.startswith("test ")], checks)
         # Without this line Clippy has no version to compare with and reports nothing.
         self.assertRegex((ROOT / "vendor/hayro-syntax/Cargo.toml").read_text(encoding="utf-8"), r'(?m)^rust-version = "\d')

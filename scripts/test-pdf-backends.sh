@@ -72,14 +72,14 @@ test_locked() {
 }
 # Build hayro-syntax without its `std` feature, which no crate of the workspace does, and fail on a function of the
 # standard library that is newer than the `rust-version` in its manifest. Clippy sees only the code of the chosen
-# features, so it runs without `std`, without `images` and with every feature.
+# features, so it runs without `std`, without `images` and with every feature. Its other warnings are not shown.
 check_hayro_syntax() {
-  local manifest="$test_root/hayro-syntax/Cargo.toml" used
+  local manifest="$test_root/hayro-syntax/Cargo.toml" used only_msrv=(-A warnings -D clippy::incompatible_msrv)
   find_patches hayro-syntax
   cargo build --manifest-path "$manifest" --no-default-features --features images "${used[@]}"
-  cargo clippy --manifest-path "$manifest" --no-default-features --features images "${used[@]}" -- -D clippy::incompatible_msrv
-  cargo clippy --manifest-path "$manifest" --no-default-features --features std "${used[@]}" -- -D clippy::incompatible_msrv
-  cargo clippy --manifest-path "$manifest" --all-features "${used[@]}" -- -D clippy::incompatible_msrv
+  cargo clippy --manifest-path "$manifest" --no-default-features --features images "${used[@]}" -- "${only_msrv[@]}"
+  cargo clippy --manifest-path "$manifest" --no-default-features --features std "${used[@]}" -- "${only_msrv[@]}"
+  cargo clippy --manifest-path "$manifest" --all-features "${used[@]}" -- "${only_msrv[@]}"
 }
 run_hayro() {
   local backend
