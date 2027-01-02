@@ -172,7 +172,7 @@ pub(in crate::text) fn chart_xml(spec: &ChartSpec, w: f32, h: f32, accents: &[Rg
 /// Chart object `o` (as read) still reads as chart `spec`: the chart hasn't been edited.
 fn unchanged(o: &model::OdfObject, spec: &ChartSpec) -> bool {
     let Some((_, content)) = o.files.iter().find(|(p, _)| p == "content.xml") else { return false };
-    let Some(mut read) = super::super::chart::read_chart(content) else { return false };
+    let Some(mut read) = super::super::chart::read_chart(&craft_xml::to_utf8(content)) else { return false };
     read.sanitize();
     let mut spec = spec.clone();
     spec.sanitize();

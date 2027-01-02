@@ -224,11 +224,14 @@ fn decrypt_file(data: &[u8], p: &Params, size: Option<usize>, password: &str, li
     match inflate(deflated, declared.unwrap_or(limit)) {
         Ok(Some(out)) => Ok(out),
         Ok(None) if declared.is_none() && limit < max_entry => Err(too_large_together(limits)),
-        Ok(None) if declared.is_none() => {
-            Err(CryptError::Unsupported(format!("a file of the package is larger than the limit of {max_entry} bytes")))
-        }
+        Ok(None) if declared.is_none() => Err(too_large_alone(limits)),
         _ => Err(CryptError::WrongPassword),
     }
+}
+
+/// The refusal of a package with a plain file larger than `max_entry`.
+fn too_large_alone(limits: &Limits) -> CryptError {
+    CryptError::Unsupported(format!("a file of the package is larger than the limit of {} bytes", limits.max_entry))
 }
 
 /// The refusal of a package whose plain files are larger than `max_total` together.
@@ -296,7 +299,14 @@ pub fn decrypt_with(bytes: &[u8], password: &str, limits: &Limits) -> Result<Vec
                 checked = true;
                 plain
             }
-            None if name == MANIFEST_PATH => plain_manifest(&String::from_utf8_lossy(&data)).into_bytes(),
+            None if name == MANIFEST_PATH => {
+                let plain = plain_manifest(&String::from_utf8_lossy(&crate::utf8_xml(data))).into_bytes();
+                // UTF-16 can take more bytes as UTF-8.
+                if plain.len() as u64 > limits.max_entry {
+                    return Err(too_large_alone(limits));
+                }
+                plain
+            }
             None => data,
         };
         written = written.saturating_add(data.len() as u64);

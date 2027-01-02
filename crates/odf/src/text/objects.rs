@@ -22,6 +22,8 @@ fn inside(href: &str) -> Option<&str> {
 
 /// The media type a sub-document's `content.xml` says it is, by its body's content.
 fn guess_mime(content: &[u8]) -> &'static str {
+    // UTF-16 takes up to twice the bytes of UTF-8, after a two-byte mark.
+    let content = craft_xml::to_utf8(content.get(..content.len().min(2 * 64 * 1024 + 2)).unwrap_or_default());
     let head = String::from_utf8_lossy(content.get(..content.len().min(64 * 1024)).unwrap_or_default());
     for (el, mime) in [
         ("<office:spreadsheet", "application/vnd.oasis.opendocument.spreadsheet"),

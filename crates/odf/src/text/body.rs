@@ -1842,7 +1842,7 @@ impl Body<'_> {
         {
             if !ole {
                 let path = format!("{}/content.xml", href.trim_start_matches("./").trim_end_matches('/'));
-                if let Some(xml) = (self.zip)(&path) {
+                if let Some(xml) = (self.zip)(&path).map(crate::utf8_xml) {
                     fr.4 = read_formula(&xml);
                     if fr.4.is_none() {
                         fr.5 = super::chart::read_chart(&xml);

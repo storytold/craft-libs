@@ -9,6 +9,12 @@ pub(super) fn read_entry(z: &mut crate::Package<'_>, name: &str) -> Option<Vec<u
     z.read(name).ok().flatten()
 }
 
+/// [`read_entry`] of an XML file, as UTF-8: what the readers here take, and the kept markup's spans
+/// point into.
+fn read_xml(z: &mut crate::Package<'_>, name: &str) -> Option<Vec<u8>> {
+    read_entry(z, name).map(crate::utf8_xml)
+}
+
 /// How the reader opens a package: as [`crate::Limits::DEFAULT`], each file at most [`MAX_ENTRY`].
 pub(super) const LIMITS: crate::Limits = crate::Limits { max_entry: MAX_ENTRY, ..crate::Limits::DEFAULT };
 
@@ -873,10 +879,12 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
             return Err(if shown { format!("ODT: not a text document ({mt})") } else { "ODT: not a text document".to_string() });
         }
     }
-    let styles_xml = read_entry(&mut z, "styles.xml");
+    let styles_xml = read_xml(&mut z, "styles.xml");
     // A template of styles only (LibreOffice's style templates) has no content: an empty text.
-    let content = match read_entry(&mut z, "content.xml") {
-        Some(c) => c,
+    // Content that is there and can't be read is an error, or the document would open empty.
+    let content = match z.read("content.xml").map_err(|e| format!("ODT: {e}"))? {
+        Some(c) => crate::utf8_xml(c),
+        None if z.contains("content.xml") => return Err("ODT: content.xml cannot be read".into()),
         None if styles_xml.is_some() => EMPTY_CONTENT.as_bytes().to_vec(),
         None => return Err("ODT: content.xml is missing".into()),
     };
@@ -898,14 +906,14 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     }
     styles.read(&content, true);
     styles.resolve_relative_sizes();
-    let settings = read_entry(&mut z, "settings.xml");
+    let settings = read_xml(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
     styles.tabs_from_indent = settings.as_deref().and_then(|s| setting(s, "TabsRelativeToIndent")).unwrap_or(false);
     // How the space between two paragraphs adds up: as LibreOffice's `AddParaTableSpacing` says
     // (false: the larger of the two, as Word), else the larger (the standard doesn't say).
     let sum_spacing = settings.as_deref().and_then(|s| setting(s, "AddParaTableSpacing")).unwrap_or(false);
-    let meta_xml = read_entry(&mut z, "meta.xml");
+    let meta_xml = read_xml(&mut z, "meta.xml");
     let meta = meta_xml.as_deref().map(read_meta).unwrap_or_default();
     let changes = meta_xml.as_deref().map(read_changes).unwrap_or_default();
     // Custom document properties, then the user fields not among them.
@@ -916,7 +924,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         }
     }
     let entries: Vec<String> = z.names().take(100_000).map(str::to_string).collect();
-    let manifest = read_entry(&mut z, "META-INF/manifest.xml").map(|m| super::objects::manifest(&m)).unwrap_or_default();
+    let manifest = read_xml(&mut z, "META-INF/manifest.xml").map(|m| super::objects::manifest(&m)).unwrap_or_default();
     let kept = super::parts::read(&mut z, &entries, &manifest);
     let mut pictures = Pictures::new(MAX_ENTRY);
     let mut fetch = |path: &str| -> Option<Vec<u8>> {

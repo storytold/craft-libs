@@ -347,7 +347,7 @@ fn a_flat_document_of_another_kind_keeps_its_media_type() {
 
 #[test]
 fn hostile_flat_documents_do_not_panic() {
-    assert_eq!(flat::split(b"\xff\xfe", &Limits::DEFAULT), Err(Error::Flat("not UTF-8 text")));
+    assert_eq!(flat::split(b"<office:document>\xff", &Limits::DEFAULT), Err(Error::Flat("not UTF-8 text")));
     assert_eq!(flat::split(b"<html/>", &Limits::DEFAULT), Err(Error::Flat("no office:document")));
     assert!(flat::split(b"<office:document-content/>", &Limits::DEFAULT).is_err());
     for xml in [

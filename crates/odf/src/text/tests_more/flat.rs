@@ -9,7 +9,7 @@ use craft_wordmodel::para::InlineObject;
 /// A 1×1 PNG, base64.
 const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-fn flat() -> String {
+pub(super) fn flat() -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:math="http://www.w3.org/1998/Math/MathML" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
@@ -34,7 +34,7 @@ fn flat() -> String {
 /// What a flat document holds: (its title, page width, body text, bold text, the paragraph
 /// style, its footer's text, its pictures' sizes in bytes, its equations).
 #[allow(clippy::type_complexity)]
-fn summary(d: &Document) -> (String, f32, Vec<String>, Vec<String>, Option<String>, String, Vec<usize>, Vec<String>) {
+pub(super) fn summary(d: &Document) -> (String, f32, Vec<String>, Vec<String>, Option<String>, String, Vec<usize>, Vec<String>) {
     let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
     let text = paras.iter().map(|p| p.text.replace(craft_wordmodel::para::OBJ, "#")).collect();
     let bold = paras
