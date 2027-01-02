@@ -486,18 +486,25 @@ impl Writer {
     }
 
     fn run_plain(&mut self, t: &str, f: &Fmt, out: &mut String) {
-        let mut ctl = String::new();
-        if let Some(c) = &f.fmt_change {
-            // RTF 1.9.1, as Word writes it: the properties the change altered, as they were,
-            // then who changed it and when, all in the group. The group goes first so a control
-            // word, not the group, ends the run's properties.
+        // RTF 1.9.1: who changed the run's formatting and when are properties of the run, and
+        // Word reads no change without them there (storytold/wordcraft#7205). The group holds
+        // the properties the change altered, as they were, and, as Word writes it, the same two
+        // words.
+        let change = f.fmt_change.as_ref().map(|c| {
             let old = self.char_diff(&c.old, f);
-            let words = self.rev_words("\\crauth", "\\crdate", &c.mark);
-            ctl.push_str(&format!("{{\\*\\oldcprops {old}{words}}}"));
-        }
-        ctl.push_str(&self.rev_ctl(f.ins.as_ref(), f.del.as_ref()));
+            (old, self.rev_words("\\crauth", "\\crdate", &c.mark))
+        });
+        let mut ctl = self.rev_ctl(f.ins.as_ref(), f.del.as_ref());
         ctl.push_str(&self.char_ctl(f));
-        let body = if ctl.is_empty() { esc(t) } else { format!("{{{ctl} {}}}", esc(t)) };
+        let body = if let Some((old, words)) = change {
+            // The group follows the run's own properties, which it is the difference from; its
+            // brace ends them, so no space does.
+            format!("{{{ctl}{words}{{\\*\\oldcprops {old}{words}}}{}}}", esc(t))
+        } else if ctl.is_empty() {
+            esc(t)
+        } else {
+            format!("{{{ctl} {}}}", esc(t))
+        };
         // A script, `file:`, UNC or other non-web target is written as plain text, as the HTML and
         // Markdown exporters do: Word follows a HYPERLINK field's target on click, and a UNC one
         // leaks the reader's NTLM credentials.
