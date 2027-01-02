@@ -84,6 +84,8 @@ struct Sequence {
     sizes_tracks: bool,
     /// The track that receives a source track.
     source_patch: Option<TrackId>,
+    /// Every track has a sync lock switch, switched on.
+    sync_locks: bool,
     /// The host buttons in each track's header.
     actions: Vec<(TrackId, &'static [TrackAction<'static>])>,
     /// The saved vertical scroll of the video and the audio pane; the panes are bound to it with `Some`.
@@ -177,7 +179,7 @@ impl TimelineModel for Sequence {
                 label: None,
                 locked: Some(self.locked.contains(id)),
                 targeted: Some(true),
-                sync_lock: None,
+                sync_lock: self.sync_locks.then_some(true),
                 enabled: Some(true),
                 muted: (*kind == TrackKind::Audio).then_some(false),
                 solo: (*kind == TrackKind::Audio).then_some(false),
@@ -335,6 +337,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         heights: Vec::new(),
         sizes_tracks: false,
         source_patch: None,
+        sync_locks: false,
         actions: Vec::new(),
         scroll: None,
         refused: Vec::new(),
@@ -941,18 +944,27 @@ fn a_click_on_a_switch_of_a_two_line_row_toggles_it() {
     panel.set(|sequence| {
         sequence.height = Some(60.0);
         sequence.detail = Some("Video 1");
+        sequence.sync_locks = true;
     });
     panel.fixture.settle();
     let (v1, a1) = (panel.row("V1"), panel.row("A1"));
-    let line = [(v1, "Toggle track targeting"), (v1, "Toggle Track Lock"), (v1, "Toggle Track Output"), (a1, "Mute Track"), (a1, "Solo Track")];
+    let line = [
+        (v1, "Toggle track targeting"),
+        (v1, "Toggle Track Lock"),
+        (v1, "Toggle Sync Lock"),
+        (v1, "Toggle Track Output"),
+        (a1, "Mute Track"),
+        (a1, "Solo Track"),
+    ];
     for (row, switch) in line {
         let cell = panel.in_row(switch, row);
-        panel.clear();
-        // targeting and lock stand the row's height; the others are drawn on the upper line
-        let upper = !matches!(switch, "Toggle track targeting" | "Toggle Track Lock");
-        let at = if upper { Pos2::new(cell.center().x, cell.center().y - 8.0) } else { cell.center() };
-        panel.fixture.click_at(at);
-        assert_eq!(panel.switches(), 1, "a click on {switch} at {at:?} toggles it");
+        // on the upper line, where the switches beside the name are drawn, and on the centre of the switch's node, which
+        // a click by automation or assistive technology aims at: the detail line starts there
+        for at in [Pos2::new(cell.center().x, cell.center().y - 8.0), cell.center()] {
+            panel.clear();
+            panel.fixture.click_at(at);
+            assert_eq!(panel.switches(), 1, "a click on {switch} at {at:?} toggles it");
+        }
     }
 }
 
