@@ -86,7 +86,7 @@ fn a_stacked_queue_rows_buttons_report_their_item_in_order() {
         RenderQueueStyle::Queue,
         RenderQueueLook::Stacked,
     );
-    for key in ["k.item.1.up", "k.item.2.up", "k.item.3.down", "k.item.2.remove"] {
+    for key in ["k.item.1.up", "k.item.2.up", "k.item.2.down", "k.item.3.down", "k.item.2.remove"] {
         assert!(fixture.tree().is_disabled_key(target(&fixture, key).node), "{key} is disabled");
     }
     let positions: Vec<_> =
@@ -112,6 +112,32 @@ fn a_stacked_queue_rows_buttons_report_their_item_in_order() {
     assert!(matches!(actions[2], RenderQueueEvent::Cancel(id) if *id == RenderItemId::new(2)));
     assert!(matches!(actions[3], RenderQueueEvent::Retry(id) if *id == RenderItemId::new(3)));
     assert!(matches!(actions[4], RenderQueueEvent::Remove(id) if *id == RenderItemId::new(1)));
+}
+
+/// An ended row says what the app says of it, in either look, and one that made a file has the button for it.
+#[trial]
+fn an_ended_row_says_its_result_and_reveals_its_file() {
+    for look in [RenderQueueLook::Stacked, RenderQueueLook::Standard] {
+        let (mut fixture, seen) = fixture(
+            vec![
+                item(1, RenderStatus::Done).with_result("Check the file").needing_attention(true).revealable(true),
+                item(2, RenderStatus::failed("error", None)),
+                item(3, RenderStatus::Ready).with_result("Not yet").revealable(true),
+            ],
+            RenderQueueStyle::Queue,
+            look,
+        );
+        let painted: String = fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>().join(" | ");
+        assert!(painted.contains("Check the file"), "{look:?}: {painted}");
+        assert!(!painted.contains("Not yet"), "a waiting item has no result: {painted}");
+        for key in ["k.item.2.reveal", "k.item.3.reveal"] {
+            assert!(fixture.tree().find_key(key).is_empty(), "{look:?}: no file, no {key}");
+        }
+        click(&mut fixture, "k.item.1.reveal");
+        let moves = fixture.tree().find_key("k.item.1.up").len() + fixture.tree().find_key("k.item.1.down").len();
+        assert_eq!(moves, 0, "{look:?}: the row's room goes to its file");
+        assert!(seen.borrow().events.iter().any(|event| matches!(event, RenderQueueEvent::Reveal(id) if *id == RenderItemId::new(1))), "{look:?}");
+    }
 }
 
 /// A queue started from its Start button whose items then finish settles: every frame after runs one pass. A row's
@@ -331,4 +357,122 @@ fn a_large_job_cancel_glyph_is_larger_than_the_controls() {
     use craft_timeline::ui::JobCancelGlyph;
     let (control, large) = (cancel_glyph_side(JobCancelGlyph::Control), cancel_glyph_side(JobCancelGlyph::Large));
     assert!(large > control, "the large cross ({large}) is larger than the control glyph ({control})");
+}
+
+fn why(fixture: &Fixture, key: &str) -> (bool, String) {
+    let node = target(fixture, key).node;
+    let tree = fixture.tree();
+    (tree.is_disabled_key(node), tree.description_of(node).unwrap_or_default().to_owned())
+}
+
+/// A button that is off says why.
+#[trial]
+fn a_queue_button_that_is_off_says_why() {
+    let (fixture, _) = fixture(
+        vec![item(1, RenderStatus::encoding(0.4, None)), item(2, RenderStatus::cancelled(None))],
+        RenderQueueStyle::Queue,
+        RenderQueueLook::Stacked,
+    );
+    for (key, reason) in [
+        ("k.item.1.up", "Not while it is running."),
+        ("k.item.1.down", "Not while it is running."),
+        ("k.item.1.remove", "Not while it is running."),
+        ("k.item.2.down", "Already last."),
+        ("k.start", "Nothing is waiting."),
+        ("k.stop", "The queue is not running."),
+    ] {
+        assert_eq!(why(&fixture, key), (true, reason.to_owned()), "{key}");
+    }
+    let (fixture, _) = self::fixture(vec![item(1, RenderStatus::Ready)], RenderQueueStyle::Queue, RenderQueueLook::Stacked);
+    assert_eq!(why(&fixture, "k.item.1.up"), (true, "Already first.".to_owned()));
+    assert_eq!(why(&fixture, "k.clear"), (true, "Nothing has finished.".to_owned()));
+}
+
+/// While the app says why nothing can start, Start Queue and Retry are off and say it.
+#[trial]
+fn a_blocked_queue_starts_nothing_and_says_why() {
+    let items = vec![item(1, RenderStatus::Ready), item(2, RenderStatus::cancelled(None))];
+    let mut selection = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection)).blocked("An export is running.").automation_key("k").show(ui);
+    });
+    fixture.root_value(RenderQueueLook::Stacked);
+    fixture.room(vec2(400.0, 800.0)).settle();
+    for key in ["k.start", "k.item.2.retry"] {
+        assert_eq!(why(&fixture, key), (true, "An export is running.".to_owned()), "{key}");
+    }
+}
+
+/// In the narrow stacked column the state is read first, and a failure's reason is not cut off.
+#[trial]
+fn a_narrow_row_keeps_its_state_and_its_failure() {
+    let long = "The disk that holds the folder ran out of room";
+    let (mut fixture, _) = fixture(
+        vec![item(1, RenderStatus::encoding(0.4, Some(std::time::Duration::from_secs(15)))), item(2, RenderStatus::failed(long, None))],
+        RenderQueueStyle::Queue,
+        RenderQueueLook::Stacked,
+    );
+    fixture.room(vec2(300.0, 800.0)).settle();
+    let texts = fixture.texts();
+    let run = |start: &str| texts.iter().find(|run| run.text.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {texts:?}"));
+    let state = run("Encoding 40%");
+    assert!(!state.elided && state.text.contains("15 s left"), "{texts:?}");
+    let failed = run("Failed: ");
+    assert!(!failed.elided && failed.text.contains(long), "{texts:?}");
+}
+
+/// A column too narrow for the three queue buttons puts them on further lines; none loses its words.
+#[trial]
+fn a_narrow_queue_keeps_its_buttons_words() {
+    let (mut fixture, _) = fixture(vec![item(1, RenderStatus::encoding(0.4, None))], RenderQueueStyle::Queue, RenderQueueLook::Stacked);
+    fixture.room(vec2(170.0, 500.0)).settle();
+    let texts = fixture.texts();
+    for words in ["Start Queue", "Stop", "Clear Finished"] {
+        let run = texts.iter().find(|run| run.text == words).unwrap_or_else(|| panic!("no {words}: {texts:?}"));
+        assert!(!run.elided, "{texts:?}");
+    }
+}
+
+/// A queue told to stop keeps Stop off while its export is still being written, and says so.
+#[trial]
+fn a_stopping_queue_has_stop_off_and_says_why() {
+    let items = vec![item(1, RenderStatus::encoding(0.4, None))];
+    let mut selection = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection)).running(true).stopping(true).automation_key("k").show(ui);
+    });
+    fixture.root_value(RenderQueueLook::Stacked);
+    fixture.room(vec2(400.0, 800.0)).settle();
+    assert_eq!(why(&fixture, "k.stop"), (true, "The queue is already stopping.".to_owned()));
+}
+
+/// An item that wants a look has its status in another ink, in the standard rows and in a job list as in the narrow ones.
+#[trial]
+fn an_item_that_wants_a_look_is_toned_in_every_layout() {
+    for style in [RenderQueueStyle::Queue, RenderQueueStyle::Jobs] {
+        let ink = |attention: bool| {
+            let items = vec![item(1, RenderStatus::Done).with_result("Check the file").needing_attention(attention)];
+            let (mut selection, mut finished) = (Selection::default(), true);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = RenderQueueList::new("Queue", &items, Bind::bound(&mut selection))
+                    .style(style)
+                    .show_finished(Bind::bound(&mut finished))
+                    .show(ui);
+            });
+            fixture.root_value(RenderQueueLook::Standard);
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            fixture
+                .frame_shapes()
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(run) if run.galley.text().contains("Check the file") => {
+                        let ink = run.override_text_color.or_else(|| run.galley.job.sections.first().map(|s| s.format.color));
+                        Some(ink.filter(|color| *color != egui::Color32::PLACEHOLDER).unwrap_or(run.fallback_color))
+                    }
+                    _ => None,
+                })
+                .expect("the result is painted")
+        };
+        assert_ne!(ink(true), ink(false), "{style:?}");
+    }
 }
