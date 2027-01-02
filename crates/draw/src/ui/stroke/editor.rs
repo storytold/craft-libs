@@ -46,11 +46,22 @@ pub struct StrokeEditorOutput {
     /// The editor's whole area.
     pub response: Response,
     /// The valid changes, in order, each the whole new style: a preset row, a select, a segmented button and the check
-    /// are `Set`s; a number field's typed value is a `Set` and its scrub a gesture (Escape cancels). A style that fails
+    /// are `Set`s; a number field's typed value is a `Set` and its scrub a gesture (Escape cancels). A number field left
+    /// empty keeps its value, except that a dash or gap field after the first ends the pattern there. A style that fails
     /// [`StrokeStyle::validate`] is never reported. A binding that writes through has them already.
     pub events: EditEvents<StrokeStyle>,
-    /// The control the events came from, so the host coalesces one field's edits into one undo step.
+    /// The control the first event came from, so the host coalesces one field's edits into one undo step.
+    /// [`event_fields`](Self::event_fields) has the control of every event.
     pub field: Option<StrokeField>,
+    /// The control each of the [`events`](Self::events) came from, in the same order and as many. Several controls can
+    /// report in one pass, for example when an assistive tool sets one while another is edited. Each edit then starts
+    /// from the style that the edit before it leaves.
+    pub event_fields: Vec<StrokeField>,
+    /// The number field whose text the user deleted or Enter refused, until a number is typed in its place or the edit ends
+    /// ([`NumberOutput::empty_draft`](craft_ui::text::NumberOutput::empty_draft)). An `Update` from that field
+    /// ([`event_fields`](Self::event_fields)) then has the number from before the typing. A host that edits several
+    /// strokes gives each stroke its own number back instead of writing this one to all of them.
+    pub empty_draft: Option<StrokeField>,
     /// A pick in a [`StrokeChoiceRow`]: the row's id and the choice's id.
     pub choice: Option<(String, String)>,
 }
@@ -228,7 +239,14 @@ impl<'a> StrokeEditor<'a> {
                 *cx.memory::<Pending>() = Pending(Some((edit_target, held, draft)));
             }
         });
-        StrokeEditorOutput { response: shown.output, events: found.events, field: found.field, choice: found.choice }
+        StrokeEditorOutput {
+            response: shown.output,
+            events: found.events,
+            field: found.fields.first().copied(),
+            event_fields: found.fields,
+            empty_draft: found.empty_draft,
+            choice: found.choice,
+        }
     }
 }
 
@@ -237,31 +255,55 @@ impl<'a> StrokeEditor<'a> {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Pending(Option<(Option<egui::IdSalt>, StrokeStyle, StrokeStyle)>);
 
-/// What one pass found: the events of the first control that reported, the field they came from, a choice pick and the
-/// last invalid edit.
+/// What one pass found: the events of the controls, the field of each event, the number field whose text is deleted, a
+/// choice pick and the last invalid edit.
 #[derive(Default)]
 struct Found {
     events: EditEvents<StrokeStyle>,
-    field: Option<StrokeField>,
+    fields: Vec<StrokeField>,
+    empty_draft: Option<StrokeField>,
     choice: Option<(String, String)>,
     invalid: Option<StrokeStyle>,
 }
 
 impl Found {
-    /// Takes the events of the first control that reports in the pass; a field's gesture is the only thing that
-    /// reports more than once.
+    /// The style that the controls so far leave: `style` while none reported a valid one.
+    fn left(&self, style: &StrokeStyle) -> StrokeStyle {
+        self.events.landed().unwrap_or(style).clone()
+    }
+
+    /// Takes the events of the control `field`.
     fn push(&mut self, field: StrokeField, events: impl Into<EditEvents<StrokeStyle>>) {
         for event in events.into() {
-            if self.field.is_some_and(|first| first != field) {
-                return;
-            }
             if let Some(style) = event.value().filter(|style| style.validate().is_err()) {
                 self.invalid = Some(style.clone());
             }
             if let Some(event) = checked(event) {
+                // `push` can fold the event with the one before, which came from the same control.
                 self.events.push(event);
-                self.field = Some(field);
+                self.fields.resize(self.events.len(), field);
             }
+        }
+    }
+
+    /// Takes the events of the control `field`: each value set by `set` in the style that the controls before it leave.
+    fn edit<T>(&mut self, field: StrokeField, style: &StrokeStyle, events: EditEvents<T>, set: impl Fn(&mut StrokeStyle, T)) {
+        if events.is_empty() {
+            return;
+        }
+        let base = self.left(style);
+        let edits = events.map(|value| {
+            let mut next = base.clone();
+            set(&mut next, value);
+            next
+        });
+        self.push(field, edits);
+    }
+
+    /// Notes that the text of the number field `field` is deleted, when `is_empty`.
+    fn note_empty(&mut self, field: StrokeField, is_empty: bool) {
+        if is_empty {
+            self.empty_draft = Some(field);
         }
     }
 }
@@ -337,10 +379,11 @@ impl Body<'_> {
         }
     }
 
-    /// Reports the one-step change to `next`.
-    fn set(&self, found: &mut Found, field: StrokeField, next: StrokeStyle) {
-        let event = EditEvent::set(Mixed::Same(self.style.clone()), next, self.name.clone(), None);
-        found.push(field, event);
+    /// Reports the one-step change to the line style `preset`.
+    fn set_line_style(&self, found: &mut Found, field: StrokeField, preset: LineStyle) {
+        let before = found.left(self.style);
+        let next = before.with_line_style(preset);
+        found.push(field, EditEvent::set(Mixed::Same(before), next, self.name.clone(), None));
     }
 
     fn show(&self, ui: &mut Ui, found: &mut Found) {
@@ -397,7 +440,7 @@ impl Body<'_> {
             });
         let picked = selection.items.first().copied().filter(|at| Some(*at) != current);
         if let Some(at) = picked {
-            self.set(found, StrokeField::Preset, self.style.with_line_style(PRESETS[at]));
+            self.set_line_style(found, StrokeField::Preset, PRESETS[at]);
         }
     }
 
@@ -422,14 +465,14 @@ impl Body<'_> {
                 (LineJoin::Bevel, "stroke_join_bevel", &words.bevel),
             ];
             let event = choice(ui, &words.alignment, "align", held(mixed.align, style.align), &align, self.closed, icons);
-            found.push(StrokeField::Align, event.map(|align| StrokeStyle { align, ..style.clone() }));
+            found.edit(StrokeField::Align, style, event, |next, align| next.align = align);
             let event = choice(ui, &words.caps, "cap", held(mixed.cap, style.cap), &cap, !solid_closed, icons);
-            found.push(StrokeField::Cap, event.map(|cap| StrokeStyle { cap, ..style.clone() }));
+            found.edit(StrokeField::Cap, style, event, |next, cap| next.cap = cap);
             let event = choice(ui, &words.corners, "join", held(mixed.join, style.join), &join, self.corners, icons);
-            found.push(StrokeField::Join, event.map(|join| StrokeStyle { join, ..style.clone() }));
+            found.edit(StrokeField::Join, style, event, |next, join| next.join = join);
             self.app_rows(ui, found);
             let miter = self.corners && (mixed.join || style.join == LineJoin::Miter);
-            let event = number(
+            let (event, is_empty) = number(
                 ui,
                 &words.miter_limit,
                 "miter-limit",
@@ -440,11 +483,14 @@ impl Body<'_> {
                 miter,
                 self.edit_target,
             );
-            found.push(StrokeField::MiterLimit, event.map(|v| StrokeStyle { miter_limit: v as f32, ..style.clone() }));
+            found.note_empty(StrokeField::MiterLimit, is_empty);
+            found.edit(StrokeField::MiterLimit, style, event, |next, v| next.miter_limit = v as f32);
             if self.sections.contains(StrokeSections::OPACITY) {
                 let opacity = f64::from(style.opacity) * 100.0;
-                let event = number(ui, &words.opacity, "opacity", opacity, mixed.opacity, 0.0..=100.0, UnitKind::Percent, true, self.edit_target);
-                found.push(StrokeField::Opacity, event.map(|v| StrokeStyle { opacity: v as f32 / 100.0, ..style.clone() }));
+                let (event, is_empty) =
+                    number(ui, &words.opacity, "opacity", opacity, mixed.opacity, 0.0..=100.0, UnitKind::Percent, true, self.edit_target);
+                found.note_empty(StrokeField::Opacity, is_empty);
+                found.edit(StrokeField::Opacity, style, event, |next, v| next.opacity = (v / 100.0) as f32);
             }
         });
     }
@@ -468,7 +514,7 @@ impl Body<'_> {
                         }
                     });
                 }
-                picked = select.show(ui).value().cloned();
+                picked = select.show(ui).landed().cloned();
             });
             if let Some(id) = picked
                 && found.choice.is_none()
@@ -490,7 +536,7 @@ impl Body<'_> {
         let state = if self.mixed.dashes { Mixed::Mixed } else { Mixed::Same(!style.dashes.is_empty()) };
         if let Some(on) = Checkbox::new(Bind::given(state)).label(words.dashed_line.clone()).id_salt("dashed").show(ui).value().cloned() {
             let preset = if on { LineStyle::Dashed } else { LineStyle::Solid };
-            self.set(found, StrokeField::Dashed, style.with_line_style(preset));
+            self.set_line_style(found, StrokeField::Dashed, preset);
         }
         if self.mixed.dashes || style.dashes.is_empty() {
             return;
@@ -517,8 +563,11 @@ impl Body<'_> {
                             .enabled(index <= style.dashes.len() && index < StrokeStyle::MAX_DASHES)
                             .sizing(Sizing::Content);
                         let out = targeted(field, self.edit_target).show(ui);
-                        let with = |v: Option<f64>| StrokeStyle { dashes: dashes_with(&style.dashes, index, v), ..style.clone() };
-                        found.push(StrokeField::Dash(index), out.edit.events.map(with));
+                        let lengths: EditEvents<Option<f64>> = out.edit.events.into_iter().filter_map(still_blank).collect();
+                        // The first field left empty keeps its length.
+                        let events = lengths.filter_map_or_cancel(|v| (v.is_some() || index > 0).then_some(v));
+                        found.note_empty(StrokeField::Dash(index), out.empty_draft);
+                        found.edit(StrokeField::Dash(index), style, events, |next, v| next.dashes = dashes_with(&next.dashes, index, v));
                         Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     });
                 }
@@ -527,15 +576,28 @@ impl Body<'_> {
         self.group(ui, &words.dash_offset, Some("offset"), |ui| {
             let range = -f64::from(StrokeStyle::DASH_OFFSET_MAX)..=f64::from(StrokeStyle::DASH_OFFSET_MAX);
             let (offset, mixed, unit) = (f64::from(style.dash_offset), self.mixed.dash_offset, self.dash_unit());
-            let event = number(ui, &words.dash_offset, "dash-offset", offset, mixed, range, unit, true, self.edit_target);
-            found.push(StrokeField::DashOffset, event.map(|v| StrokeStyle { dash_offset: v as f32, ..style.clone() }));
+            let (event, is_empty) = number(ui, &words.dash_offset, "dash-offset", offset, mixed, range, unit, true, self.edit_target);
+            found.note_empty(StrokeField::DashOffset, is_empty);
+            found.edit(StrokeField::DashOffset, style, event, |next, v| next.dash_offset = v as f32);
         });
         if self.sections.contains(StrokeSections::DASH_ALIGN) {
             let align = [(DashAlign::Exact, "dash_align_exact", &words.dash_exact), (DashAlign::Corners, "dash_align_corners", &words.dash_corners)];
             let icons = self.sections.contains(StrokeSections::ICONS);
             let event = choice(ui, &words.dash_align, "dash-align", held(self.mixed.dash_align, style.dash_align), &align, true, icons);
-            found.push(StrokeField::DashAlign, event.map(|dash_align| StrokeStyle { dash_align, ..style.clone() }));
+            found.edit(StrokeField::DashAlign, style, event, |next, dash_align| next.dash_align = dash_align);
         }
+    }
+}
+
+/// The event of a dash or gap field. The edit of a blank field that is left blank ends as a cancel: it neither adds a
+/// length nor ends the pattern.
+fn still_blank(event: EditEvent<Option<f64>>) -> Option<EditEvent<Option<f64>>> {
+    match event {
+        EditEvent::Commit { id, before: before @ Mixed::Same(None), after: None, .. } => {
+            Some(EditEvent::cancel(id, CancelReason::Unchanged, Some(before)))
+        }
+        EditEvent::Set { before: Mixed::Same(None), after: None, .. } => None,
+        event => Some(event),
     }
 }
 
@@ -553,7 +615,8 @@ fn dash_tip(words: &StrokeWords, index: usize, style: &StrokeStyle) -> String {
 }
 
 /// `dashes` with dash field `index` set to `value`: a number sets that entry, or adds it after the last; a cleared field
-/// after the first ends the pattern there; the first field never clears (the "Dashed line" check turns dashes off).
+/// after the first ends the pattern there. A first field without a number leaves `dashes` as they are: it never clears
+/// (the "Dashed line" check turns dashes off).
 pub(super) fn dashes_with(dashes: &[f32], index: usize, value: Option<f64>) -> Vec<f32> {
     let mut next = dashes.to_vec();
     match value {
@@ -611,8 +674,9 @@ fn targeted(field: NumberField<'_>, target: Option<egui::IdSalt>) -> NumberField
     }
 }
 
-/// A number row; the event of an edit, in the field's own units. A mixed field shows the mixed state. `target` is the
-/// editor's edit target.
+/// A number row; the event of an edit, in the field's own units, and whether the field's text is deleted
+/// ([`NumberOutput::empty_draft`](craft_ui::text::NumberOutput::empty_draft)). A field left empty keeps its value. A mixed
+/// field shows the mixed state. `target` is the editor's edit target.
 #[expect(clippy::too_many_arguments, reason = "one call per field")]
 fn number(
     ui: &mut Ui,
@@ -624,13 +688,13 @@ fn number(
     kind: UnitKind,
     enabled: bool,
     target: Option<egui::IdSalt>,
-) -> EditEvents<f64> {
-    let mut event = EditEvents::new();
+) -> (EditEvents<f64>, bool) {
+    let mut edit = (EditEvents::new(), false);
     Field::new(label.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
         let bind = if mixed { Bind::<Option<f64>>::given(Mixed::Mixed) } else { Bind::<Option<f64>>::given(Some(value)) };
         let field = NumberField::new(label.clone(), bind).id_salt("field").range(range.clone()).unit_kind(kind);
         let out = targeted(field, target).show(ui);
-        event = out.edit.events.map(|v| v.unwrap_or(value));
+        edit = (out.edit.events.filter_map_or_cancel(|number| number), out.empty_draft);
     });
-    event
+    edit
 }

@@ -176,7 +176,7 @@ impl<'a> AgentsPage<'a> {
             let mut picked = None;
             setting_row(ui, &closed_key, |ui| {
                 Field::new(label.clone()).id_salt("closed").show(ui, |ui, _| {
-                    picked = Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).value().copied();
+                    picked = Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).landed().copied();
                 });
             });
             if let Some(picked) = picked.filter(|picked| *picked != current) {

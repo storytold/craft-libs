@@ -12,7 +12,7 @@ use super::session::Interpolation;
 use super::session_bar::TransformBarWords;
 use craft_behavior::geometry::quad::{BoxState, Parts};
 use craft_behavior::kurbo::Rect;
-use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed};
+use craft_behavior::{Anchor9, ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::CanvasRulers;
 use craft_ui::choice::Checkbox;
@@ -188,6 +188,16 @@ impl TransformRow {
         Self { state, skew_v, typed: false, half_turn_scales: false, flat: None }
     }
 
+    /// Returns the pivot's anchor, using the open box while a side is flat.
+    pub(super) fn reference(&self) -> Option<Anchor9> {
+        self.flat.map_or(self.state, |flat| flat.open).anchor_of_pivot()
+    }
+
+    /// Returns the carried flat row with its pivot at the picked anchor.
+    pub(super) fn flat_at_reference(&self, picked: Anchor9, start: Rect) -> Option<TransformRow> {
+        Some(OpenRow::carried(self, start)?.at_reference(picked).row())
+    }
+
     /// The open box the row carries, at the place of `state`; `None` when it is not the one behind `state`. `start` is the
     /// box before the transform.
     pub(super) fn carried_flat_box(&self, start: Rect) -> Option<FlatBox> {
@@ -296,6 +306,18 @@ impl OpenRow {
         let TransformRow { state, skew_v, typed, half_turn_scales, .. } = open;
         let carried = FlatBox { open: state, skew_v, typed, half_turn_scales, fold, held, aside, flat, together };
         TransformRow { state: held, flat: self.is_flat().then_some(carried), ..open }
+    }
+
+    /// Places the pivot at the picked anchor.
+    /// The open box moves so that its picked point is on the flat one, which stays where it is.
+    fn at_reference(self, picked: Anchor9) -> Self {
+        let (open, shown) = (self.open.state, self.held);
+        let (from, pivot) = (open.point_at(picked), shown.point_at(picked));
+        let state = BoxState::new(open.quad, from).moved(pivot - from);
+        let fold = if self.is_flat() { BoxState::new(self.fold.quad, pivot) } else { state };
+        let aside = [0, 1].map(|axis| self.aside[axis] || self.flat[axis].is_some());
+        let held = BoxState::new(shown.quad, pivot);
+        Self { open: TransformRow { state, ..self.open }, fold, held, aside, ..self }
     }
 
     /// The row with [`held`](Self::held) made from its boxes again, after an edit of them.
@@ -1034,7 +1056,8 @@ impl Cells<'_> {
                 number = number.edit_target(target);
             }
             let shown = number.show(ui);
-            events = shown.edit.events.clone();
+            // A field left empty keeps its value.
+            events = shown.edit.events.clone().filter_map_or_cancel(|number| number);
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
             stepped = shown.stepped;
@@ -1067,14 +1090,14 @@ impl Cells<'_> {
         let (mut held, mut row) = (current, pass.open);
         for event in events {
             match event {
-                EditEvent::Set { after: Some(value), .. } => {
+                EditEvent::Set { after: value, .. } => {
                     let least = if steps_to(value) { rounding * STEP_NOISE } else { rounding };
                     if (value - held).abs() < least {
                         continue;
                     }
                     held = value;
                 }
-                EditEvent::Commit { after: Some(value), .. } | EditEvent::Cancel { before: Some(Mixed::Same(Some(value))), .. } => held = value,
+                EditEvent::Commit { after: value, .. } | EditEvent::Cancel { before: Some(Mixed::Same(value)), .. } => held = value,
                 _ => {}
             }
             let Some((lifted, left)) = lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event) else { continue };
@@ -1101,14 +1124,7 @@ impl Cells<'_> {
         let shown = picker.show(ui);
         let Some(picked) = shown.value().copied().flatten() else { return };
         let before = pass.open;
-        // The open box moves so that its picked point is on the flat one, which stays where it is.
-        let (open, shown) = (before.open.state, before.row().state);
-        let (from, pivot) = (open.point_at(picked), shown.point_at(picked));
-        let state = BoxState::new(open.quad, from).moved(pivot - from);
-        let fold = if before.is_flat() { BoxState::new(before.fold.quad, pivot) } else { state };
-        let aside = [0, 1].map(|axis| before.aside[axis] || before.flat[axis].is_some());
-        let held = BoxState::new(shown.quad, pivot);
-        let left = OpenRow { open: TransformRow { state, ..before.open }, fold, held, aside, ..before };
+        let left = before.at_reference(picked);
         pass.bases.remember(Some(before));
         pass.bases.keep(left, true);
         let event = EditEvent::set(Mixed::Same(before.row()), left.row(), self.name.clone(), None);
@@ -1362,7 +1378,7 @@ fn lift(
     given: &OpenRow,
     conversion: &Conversion,
     field: TransformField,
-    event: EditEvent<Option<f64>>,
+    event: EditEvent<f64>,
 ) -> Option<(EditEvent<TransformRow>, Option<OpenRow>)> {
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
@@ -1371,12 +1387,12 @@ fn lift(
             bases.running[field as usize] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect });
             Some((EditEvent::begin(id, Mixed::Same(before.row()), label, doc_key), None))
         }
-        EditEvent::Update { id, value: Some(value), .. } => {
+        EditEvent::Update { id, value, .. } => {
             let from = bases.of(field, id).map_or(*from, |base| base.from);
             let left = conversion.edit_open(&from, field, value);
             Some((EditEvent::update(id, left.row()), Some(left)))
         }
-        EditEvent::Commit { id, after: Some(value), .. } => {
+        EditEvent::Commit { id, after: value, .. } => {
             let (began, from) = bases.end(field, id, true).map_or((*before, *from), |base| (base.began, base.from));
             let left = conversion.edit_open(&from, field, value);
             Some((EditEvent::commit(id, Mixed::Same(began.row()), left.row()), Some(left)))
@@ -1385,7 +1401,7 @@ fn lift(
             let began = bases.end(field, id, restored.is_some()).filter(|_| restored.is_some()).map(|base| base.began);
             Some((EditEvent::cancel(id, reason, began.map(|began| Mixed::Same(began.row()))), began))
         }
-        EditEvent::Set { after: Some(value), label, doc_key, .. } => {
+        EditEvent::Set { after: value, label, doc_key, .. } => {
             bases.remember(Some(*before));
             let left = conversion.edit_open(from, field, value);
             Some((EditEvent::set(Mixed::Same(before.row()), left.row(), label, doc_key), Some(left)))

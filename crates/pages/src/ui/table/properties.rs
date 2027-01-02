@@ -3,7 +3,7 @@
 //! insert and delete rows and columns, the table's direction, alternating row fills, header and footer rows. Every
 //! change goes out as one [`TableChange`]; the table stays the app's.
 
-use craft_behavior::{Mixed, Value};
+use craft_behavior::{EditEvents, Mixed, Value};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
@@ -182,8 +182,58 @@ pub struct TablePropertiesOutput {
     /// The panel's response.
     pub response: Response,
     /// The change the user made this pass: a value a field proposed, committed or set, or a button pressed. A field's
-    /// scrub or typing run reports a change on every step; the app applies each to the table.
+    /// scrub or typing run reports a change on every step; the app applies each to the table. When several controls
+    /// report in one pass, this is the first of [`changes`](Self::changes).
     pub change: Option<TableChange>,
+    /// Every change of this pass, in the order of the controls. An app that applies these does not read
+    /// [`change`](Self::change).
+    pub changes: Vec<TableChange>,
+    /// The edits of the length fields in this pass, in the order of the fields. [`changes`](Self::changes) has the
+    /// lengths that they write. An app whose selected cells can differ applies these for the lengths, so that it can
+    /// give each cell its own length back. For each length it keeps an [`EditedPart`](craft_behavior::EditedPart) of
+    /// every cell's own value and calls [`EditedPart::land`](craft_behavior::EditedPart::land) with the events and with
+    /// whether [`empty_draft`](Self::empty_draft) is that length. The selected cells are the panel's
+    /// [`edit_target`](TableProperties::edit_target), so that an edit ends when the user selects other cells.
+    pub length_edits: Vec<TableLengthEdit>,
+    /// The length field whose text the user deleted or whose text Enter refused, until a number is typed in its place or
+    /// the edit ends ([`NumberOutput::empty_draft`](craft_ui::text::NumberOutput::empty_draft)). An `Update` of that
+    /// field then has the value from before the typing. An app gives each cell its own length back instead of writing
+    /// this one to all of them.
+    pub empty_draft: Option<TableLength>,
+}
+
+/// A length that a field of the panel edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TableLength {
+    /// The row height.
+    RowHeight,
+    /// The column width.
+    ColumnWidth,
+    /// Inset `index` (top, left, bottom, right).
+    Inset(usize),
+}
+
+impl TableLength {
+    /// The change that sets this length to `points`.
+    fn change(self, points: f64) -> TableChange {
+        match self {
+            TableLength::RowHeight => TableChange::RowHeight(points),
+            TableLength::ColumnWidth => TableChange::ColumnWidth(points),
+            TableLength::Inset(index) => TableChange::Inset(index, points),
+        }
+    }
+}
+
+/// What a length field reported in one pass.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TableLengthEdit {
+    /// The length that the field edits.
+    pub length: TableLength,
+    /// The field's events, in points. The value is `None` for a field without a number: the selected cells differ, or
+    /// the text is deleted.
+    pub events: EditEvents<Option<f64>>,
 }
 
 impl Outcome for TablePropertiesOutput {
@@ -207,12 +257,23 @@ impl Outcome for TablePropertiesOutput {
 pub struct TableProperties<'a> {
     values: &'a TableValues,
     unit: UnitKind,
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a> TableProperties<'a> {
     /// A panel showing `values`, with lengths in `unit`, a length unit.
     pub fn new(values: &'a TableValues, unit: UnitKind) -> Self {
-        TableProperties { values, unit }
+        TableProperties { values, unit, edit_target: None }
+    }
+
+    /// Identifies what the panel edits, such as the table and its selected cells, for a panel reused across selections
+    /// ([`NumberField::edit_target`]). Changing the key ends the edit of a number field and discards its text, even when
+    /// the new cells have the same values, so a later Enter or Escape changes nothing in them. The fields keep their
+    /// identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// `points` in `unit`.
@@ -226,19 +287,21 @@ impl<'a> TableProperties<'a> {
     }
 
     // designcraft: crates/ui-egui/src/panels/table.rs:11 `show`.
-    /// Shows the panel and returns the change the user made.
+    /// Shows the panel and returns the changes the user made.
     pub fn show(self, ui: &mut Ui) -> TablePropertiesOutput {
         let words = Env::of(ui).words::<TablePropertiesWords>();
-        let (v, unit) = (self.values, self.unit);
-        let mut change = None;
+        let v = self.values;
+        let mut changes = Vec::new();
+        let target = self.edit_target;
+        let mut lengths = Lengths { unit: self.unit, target, edits: Vec::new(), empty_draft: None };
         let shown = FieldGroup::new(words.table.clone()).show(ui, |ui, _| {
-            let mut set = |next: Option<TableChange>| change = change.take().or(next);
-            set(count(ui, &words.rows, v.rows, 1, TableChange::Rows));
-            set(count(ui, &words.columns, v.columns, 1, TableChange::Columns));
+            let mut set = |next: Option<TableChange>| changes.extend(next);
+            set(count(ui, &words.rows, v.rows, 1, target, TableChange::Rows));
+            set(count(ui, &words.columns, v.columns, 1, target, TableChange::Columns));
             let modes = [Entry::new(RowHeight::AtLeast, words.at_least.clone()), Entry::new(RowHeight::Exactly, words.exactly.clone())];
             set(choose(ui, &words.row_height_mode, v.row_height_mode, &modes, TableChange::RowHeightMode));
-            set(length(ui, &words.row_height, v.row_height, unit, TableChange::RowHeight));
-            set(length(ui, &words.column_width, v.column_width, unit, TableChange::ColumnWidth));
+            set(lengths.show(ui, &words.row_height, v.row_height, TableLength::RowHeight));
+            set(lengths.show(ui, &words.column_width, v.column_width, TableLength::ColumnWidth));
             let distribute = Button::new(words.distribute_rows.clone()).tooltip(words.distribute_rows_tip.clone()).show(ui);
             set(clicked(&distribute).then_some(TableChange::DistributeRows));
             GroupBox::new(words.cell_text.clone(), None).show(ui, |ui, _| {
@@ -251,7 +314,7 @@ impl<'a> TableProperties<'a> {
                 set(choose(ui, &words.cell_align, v.cell_align, &aligns, TableChange::CellAlign));
                 let insets = [&words.inset_top, &words.inset_left, &words.inset_bottom, &words.inset_right];
                 for (index, caption) in insets.into_iter().enumerate() {
-                    set(length(ui, caption, v.insets[index], unit, move |points| TableChange::Inset(index, points)));
+                    set(lengths.show(ui, caption, v.insets[index], TableLength::Inset(index)));
                 }
             });
             set(button(ui, &words.merge, v.several_cells, TableChange::Merge));
@@ -267,32 +330,69 @@ impl<'a> TableProperties<'a> {
             set(choose(ui, &words.direction, Some(v.direction), &directions, TableChange::Direction));
             set(check(ui, &words.alternating_fills, v.alternating_fills, TableChange::AlternatingFills));
             set(check(ui, &words.repeat_header, v.repeat_header, TableChange::RepeatHeader));
-            set(count(ui, &words.header_rows, v.header_rows, 0, TableChange::HeaderRows));
-            set(count(ui, &words.footer_rows, v.footer_rows, 0, TableChange::FooterRows));
+            set(count(ui, &words.header_rows, v.header_rows, 0, target, TableChange::HeaderRows));
+            set(count(ui, &words.footer_rows, v.footer_rows, 0, target, TableChange::FooterRows));
         });
-        TablePropertiesOutput { response: shown.output, change }
+        let Lengths { edits: length_edits, empty_draft, .. } = lengths;
+        TablePropertiesOutput { response: shown.output, change: changes.first().cloned(), changes, length_edits, empty_draft }
     }
 }
 
-/// A whole-number field from `least`, labelled `caption`.
-fn count(ui: &mut Ui, caption: &Label, value: usize, least: usize, change: fn(usize) -> TableChange) -> Option<TableChange> {
+/// `field` with the panel's edit target, when it has one.
+fn targeted(field: NumberField<'_>, target: Option<egui::IdSalt>) -> NumberField<'_> {
+    match target {
+        Some(target) => field.edit_target(target),
+        None => field,
+    }
+}
+
+/// A whole-number field from `least`, labelled `caption`. `target` is the panel's edit target.
+fn count(
+    ui: &mut Ui,
+    caption: &Label,
+    value: usize,
+    least: usize,
+    target: Option<egui::IdSalt>,
+    change: fn(usize) -> TableChange,
+) -> Option<TableChange> {
     let mut picked = None;
     Field::new(caption.clone()).show(ui, |ui, _| {
-        let edit = NumberField::new(caption.clone(), Bind::given(Some(value as f64))).range(least as f64..=f64::INFINITY).fixed_decimals(0).show(ui);
-        picked = edit.value().copied().flatten().map(|n| change(n.round().max(least as f64) as usize));
+        let field = NumberField::new(caption.clone(), Bind::given(Some(value as f64))).range(least as f64..=f64::INFINITY).fixed_decimals(0);
+        let edit = targeted(field, target).show(ui);
+        picked = edit.edit.events.landed_number().map(|n| change(n.round().max(least as f64) as usize));
     });
     picked
 }
 
-/// A length field: `points` shown in the document's `unit`, empty while the selected cells differ.
-fn length(ui: &mut Ui, caption: &Label, points: Option<f64>, unit: UnitKind, change: impl Fn(f64) -> TableChange) -> Option<TableChange> {
-    let mut picked = None;
-    Field::new(caption.clone()).show(ui, |ui, _| {
-        let shown = points.map(|p| TableProperties::in_unit(p, unit));
-        let edit = NumberField::new(caption.clone(), Bind::given(shown)).unit_kind(unit).range(0.0..=f64::INFINITY).show(ui);
-        picked = edit.value().copied().flatten().map(|value| change(TableProperties::in_points(value, unit)));
-    });
-    picked
+/// The length fields of one pass, shown in the document's `unit`, and what they report. `target` is the panel's edit target.
+struct Lengths {
+    unit: UnitKind,
+    target: Option<egui::IdSalt>,
+    edits: Vec<TableLengthEdit>,
+    empty_draft: Option<TableLength>,
+}
+
+impl Lengths {
+    /// Shows `length` of `points`, empty while the selected cells differ, and keeps its edit.
+    fn show(&mut self, ui: &mut Ui, caption: &Label, points: Option<f64>, length: TableLength) -> Option<TableChange> {
+        let unit = self.unit;
+        Field::new(caption.clone()).show(ui, |ui, _| {
+            let shown = points.map(|p| TableProperties::in_unit(p, unit));
+            let field = NumberField::new(caption.clone(), Bind::given(shown)).unit_kind(unit).range(0.0..=f64::INFINITY);
+            let out = targeted(field, self.target).show(ui);
+            if out.empty_draft {
+                self.empty_draft = Some(length);
+            }
+            if !out.edit.events.is_empty() {
+                let events = out.edit.events.map(|number| number.map(|value| TableProperties::in_points(value, unit)));
+                // The body can run again in one pass. The events of its last run that has some count.
+                self.edits.retain(|edit| edit.length != length);
+                self.edits.push(TableLengthEdit { length, events });
+            }
+        });
+        let edit = self.edits.last().filter(|edit| edit.length == length)?;
+        edit.events.landed_number().map(|points| length.change(*points))
+    }
 }
 
 /// A select over `entries`; mixed while the selected cells differ.
@@ -306,7 +406,7 @@ fn choose<T: Value + Copy>(
     let mut picked = None;
     Field::new(caption.clone()).show(ui, |ui, _| {
         let shown = value.map_or(Mixed::Mixed, Mixed::Same);
-        picked = Select::new(caption.clone(), Bind::given(shown), entries).show(ui).value().copied().map(change);
+        picked = Select::new(caption.clone(), Bind::given(shown), entries).show(ui).landed().copied().map(change);
     });
     picked
 }

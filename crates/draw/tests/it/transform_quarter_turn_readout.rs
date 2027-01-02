@@ -1,7 +1,7 @@
 //! photocraft#19623: command-origin readout, with unchanged transform geometry.
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::Rect;
-use craft_behavior::{EditEvent, Mixed};
+use craft_behavior::{Anchor9, EditEvent, Mixed};
 use craft_draw::ui::transform::{TransformBar, TransformEdit, TransformPreset, TransformSession, TransformSettings};
 use craft_ui::{
     contract::Bind,
@@ -260,6 +260,25 @@ fn a_flat_width_of_an_earlier_undo_step_opens_with_its_own_angle() {
     type_into(&mut h, "Width", "25");
     assert_reads(&h, [25.0, 25.0, 0.0], "opened");
 }
+
+/// A pivot edit on a flat box holds the picked corner in place when the width opens.
+#[trial]
+fn a_pivot_edit_on_a_flat_box_holds_the_corner_when_width_opens() {
+    let mut h = host(false);
+    type_into(&mut h, "Width", "0");
+    let anchor = Anchor9::BottomRight;
+    let flat_x = h.session.borrow().state().point_at(anchor).x;
+    assert!((flat_x - 250.0).abs() < 1e-6, "the flat box is at x = {flat_x}");
+    h.session.borrow_mut().apply(TransformEdit::Pivot(anchor), 0.0);
+    h.session.borrow_mut().settle(0.0, false);
+    h.fixture.settle();
+    type_into(&mut h, "Width", "100");
+    let state = *h.session.borrow().state();
+    let corner = state.point_at(anchor);
+    assert!(state.pivot.distance(corner) < 1e-6, "the pivot is at the bottom-right corner: {state:?}");
+    assert!((corner.x - flat_x).abs() < 1e-6, "the corner stays at x = {flat_x}: {corner:?}");
+}
+
 /// A box that replaced a flat one and is then collapsed elsewhere does not open as the replaced one.
 #[trial]
 fn a_box_collapsed_after_replacing_a_flat_box_stays_collapsed() {

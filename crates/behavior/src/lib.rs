@@ -122,8 +122,8 @@ pub use sense::Sense;
 pub use sizing::{ControlMetrics, Metrics, Proposal};
 pub use typing::{EditRun, Ended, EscapeRule, Escaped, Typed, TypingRun};
 pub use value::{
-    Applied, CancelReason, EditEvent, EditEvents, EditPolicy, Gesture, GestureId, GestureNote, GesturePhase, Mixed, Preview, Validity, Value,
-    same_in_f32, same_in_f32_at,
+    Applied, CancelReason, EditEvent, EditEvents, EditPolicy, EditedPart, Gesture, GestureId, GestureNote, GesturePhase, Mixed, Preview, Validity,
+    Value, newer_or_start, same_in_f32, same_in_f32_at,
 };
 pub use value_drag::{DragModifier, DragModifiers, DragSegments, ValueDrag, wrap_value};
 pub use wheel::{

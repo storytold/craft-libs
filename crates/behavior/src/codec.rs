@@ -526,7 +526,7 @@ impl NumberCodec {
 
     /// [`refuse_letters`](Self::refuse_letters) for a field that answers text it cannot read: `.` and `,` are both
     /// kept, so the mark the reader does not write can still be typed ("4.6" under a decimal comma) and the reader
-    /// decides what it is, a group mark or no number. Parsing is unchanged.
+    /// decides what it is: a decimal mark, a group mark or no number. Parsing is unchanged.
     #[must_use]
     pub fn refuse_letters_but_marks(mut self) -> Self {
         self.refuse_letters = true;
@@ -712,12 +712,11 @@ impl NumberCodec {
         // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
         let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
         // A strict codec reads a share by the same rule as any other text: "12.345%" under a decimal comma is no share.
-        if self.share
-            && !absolute_plus
-            && !self.holds_other_mark(trimmed)
-            && let Some(share_of_start) = self.reader.share(trimmed)
-        {
-            return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
+        if self.share && !absolute_plus && !self.holds_other_mark(trimmed) {
+            let share = if self.strict { self.reader.share_strict(trimmed) } else { self.reader.share(trimmed) };
+            if let Some(share_of_start) = share {
+                return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
+            }
         }
         // The reader's own `leading_plus_absolute` makes the plus a sign too, which a second reader cannot see.
         let signed = absolute_plus || (self.reader.leading_plus_is_absolute() && trimmed.starts_with('+'));
@@ -1335,6 +1334,18 @@ mod tests {
             point.parse("12.5%", &Some(30.0)),
             NumberCodec::new(Reader::new().group(',').unit("%", 1.0), 3).share_of_start().parse("12.5%", &Some(30.0))
         );
+    }
+
+    #[test]
+    fn a_strict_decimal_share_codec_uses_the_arabic_decimal_mark() {
+        let reader = Reader::new().decimal('\u{66b}').group('\u{66c}').unit("%", 1.0);
+        let lenient = NumberCodec::new(reader, 3).share_of_start();
+        let strict = lenient.clone().strict_decimal();
+        let start = Some(200.0);
+        assert!(lenient.parse("18.5%", &start).ok().flatten().is_some_and(|value| (value - 37.0).abs() < 1e-9));
+        assert!(strict.parse("18.5%", &start).is_err());
+        assert!(strict.parse("18,5%", &start).is_err());
+        assert!(strict.parse("18\u{66b}5%", &start).ok().flatten().is_some_and(|value| (value - 37.0).abs() < 1e-9));
     }
 }
 

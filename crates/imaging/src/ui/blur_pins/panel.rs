@@ -9,7 +9,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::style::TypeRole;
 use egui::{Response, Ui};
 
-use super::model::{BlurKind, BlurPins};
+use super::model::{BlurKind, BlurPin, BlurPins};
 use super::words::BlurPinsWords;
 
 /// What [`BlurPinsPanel::show`] reports.
@@ -58,12 +58,15 @@ impl<'a> BlurPinsPanel<'a> {
                 cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
             }
             edit = EditEvents::new();
-            match pins.selected.and_then(|index| pins.pins.get(index).map(|pin| (index, pin.amount))) {
-                Some((index, amount)) => {
+            match pins.selected.and_then(|index| pins.pins.get(index).map(|pin| (index, *pin))) {
+                Some((index, BlurPin { x, y, amount, .. })) => {
                     let (label, unit) = if kind == BlurKind::Spin { (&words.blur_angle, UnitKind::Degrees) } else { (&words.blur, UnitKind::Pixels) };
-                    let row = SliderField::new(label.clone(), Bind::given(amount), 0.0..=kind.max()).step(1.0).unit_kind(unit).show(ui);
+                    let slider = SliderField::new(label.clone(), Bind::given(amount), 0.0..=kind.max()).step(1.0).unit_kind(unit);
+                    // An edit ends without a change when the panel shows another pin. A pin that is removed or replaced can
+                    // leave another pin at the same index, so the position belongs to the target.
+                    let row = slider.edit_target((index, x.to_bits(), y.to_bits())).show(ui);
                     for event in row.edit.events {
-                        if let Some(&value) = event.value() {
+                        if let Some(&value) = event.landed() {
                             pins.pins[index].amount = value.clamp(0.0, kind.max());
                         }
                         edit.push(event.map(|_| pins.clone()));

@@ -6,6 +6,7 @@ use craft_host::{AppInfo, Host};
 use craft_ui::canvas::NavigateBar;
 use craft_ui::contract::Bind;
 use craft_ui::runtime::access::Role;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect};
 use std::cell::Cell;
@@ -71,6 +72,17 @@ fn rotation_angle_entry_keeps_relative_multiplication_and_division() {
         enter(&mut fixture, typed);
         assert_eq!(view.get().rotation, expected, "typed {typed}");
     }
+}
+
+/// An angle typed and then deleted in the same frame in which Enter ends the edit gives the view its exact angle back.
+#[trial]
+fn a_rotation_angle_left_empty_gives_the_exact_angle_back() {
+    let (mut fixture, view) = angle_field(-37.1);
+    let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_eq!(view.get().rotation, 7.0, "the typed angle applies");
+    fixture.frame([Key::Backspace, Key::Enter].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!(view.get().rotation, -37.1, "the angle from before the typing is back");
 }
 
 #[trial]

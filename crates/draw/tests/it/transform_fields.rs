@@ -3,8 +3,10 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
-use craft_behavior::{Anchor9, CancelReason, EditEvent, GESTURE_GAP, Mixed, RulerUnits, Ticks};
-use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
+use craft_behavior::{Anchor9, CancelReason, EditEvent, GESTURE_GAP, GestureId, Mixed, RulerUnits, Ticks};
+use craft_draw::ui::transform::{
+    FieldArrangement, SizeUnit, TransformEdit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSession, TransformSource,
+};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::runtime::env::UnitKind;
@@ -1488,6 +1490,40 @@ fn a_reference_point_picked_on_a_flat_box_keeps_the_way_back() {
     assert_eq!((picked.quad, picked.pivot), (flat.quad, Point::new(100.0, 0.0)), "the pick moves the reference point only");
     h.type_into("Width", "100");
     assert!(close(h.parts().w, 1.0) && h.row().state.quad[0].distance(Point::new(100.0, 0.0)) < 1e-6, "{:?}", h.row());
+}
+
+/// A reference pick on a flat preview survives a width commit or cancel, even when the flat pivot stays in place.
+#[trial]
+fn a_reference_point_picked_on_a_flat_preview_survives_commit_and_cancel() {
+    for initial_anchor in [Anchor9::Centre, Anchor9::BottomLeft] {
+        let mut start = BoxState::from_rect(START);
+        start.pivot = start.point_at(initial_anchor);
+        let row = TransformRow::new(start, 0.0);
+        let mut h = harness_of(row, Config { bar: true, linked: false, keeps_row: true, ..plain() });
+        h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+        h.type_into("Width", "0");
+        let flat = h.row();
+        let grid = h.target("Reference point").rect;
+        h.fixture.click_at(grid.max - grid.size() / 6.0).settle();
+        let picked = h.row();
+        assert_eq!(picked.state.quad, flat.state.quad);
+        assert_eq!(picked.state.pivot == flat.state.pivot, initial_anchor == Anchor9::BottomLeft);
+
+        let id = GestureId::new(1);
+        for end in [EditEvent::commit(id, Mixed::Same(row), row), EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row)))] {
+            let mut session: TransformSession =
+                if initial_anchor == Anchor9::Centre { TransformSession::new(START) } else { TransformSession::with_state(START, start) };
+            for event in [
+                EditEvent::begin(id, Mixed::Same(row), "Width".into(), None),
+                EditEvent::update(id, flat),
+                EditEvent::set(Mixed::Same(flat), picked, "Reference point".into(), None),
+                end,
+            ] {
+                session.apply(TransformEdit::Fields(Box::new(event)), 0.0);
+            }
+            assert_eq!(session.state().pivot, start.point_at(Anchor9::BottomRight), "starting at {initial_anchor:?}");
+        }
+    }
 }
 
 /// A reference point picked while W of a perspective box is 0 leaves the flat box where it is: a perspective box would

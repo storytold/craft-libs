@@ -1,15 +1,18 @@
-//! `LinkedFields`: the ratio and equal rules, a typed edit keeping the gesture's starting ratio, a change of edit
-//! target dropping the typed value, and captions beside the fields joining the label column of the group around.
+//! `LinkedFields`: the ratio and equal rules, a typed edit keeping the gesture's starting ratio, the values while the
+//! text of a field is deleted, a change of edit target dropping the typed value, and captions beside the fields joining
+//! the label column of the group around.
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::buttons::ToggleButtonStyle;
 use craft_ui::contract::{
-    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Message, with_env};
 use craft_ui::style::Adjust;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout};
@@ -219,11 +222,249 @@ fn scales_share_the_current_ratio_gesture_and_restore_both_dimensions_on_cancel(
     let height_scale = fixture.by_label("Scale Height").expect("other percentage field");
     fixture.click(&height_scale).key(Key::A, Modifiers::COMMAND).type_text("150");
     assert_ne!(numbers(values.get()), committed, "the proposed scale previews both dimensions");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE);
+    assert_eq!(numbers(values.get()), committed, "a deleted scale changes neither dimension");
+    fixture.type_text("150");
+    assert_ne!(numbers(values.get()), committed, "the scale typed in its place previews both dimensions");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(numbers(values.get()), committed, "Escape restores the pair the gesture began with");
     let events = events.borrow();
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Cancel { .. })).count(), 1);
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a cancelled scale commits neither dimension");
+}
+
+/// A pair from 0 to 100 that starts at `start` with its link on, the values it writes through to, and whether it last
+/// said that a field is empty. The percentage views have the numbers of their fields.
+fn linked_pair(layout: LinkedLayout, mode: LinkMode, start: Parts) -> (Fixture, Values, Rc<Cell<bool>>) {
+    let (values, is_empty) = (Rc::new(Cell::new(start)), Rc::new(Cell::new(false)));
+    let (shown, said) = (values.clone(), is_empty.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(true))
+            .mode(mode)
+            .layout(layout)
+            .range(0.0..=100.0)
+            .scales([100.0; 2], ["Scale Width".into(), "Scale Height".into()])
+            .show(ui);
+        said.set(out.empty_draft);
+        shown.set(current);
+    });
+    // Wide enough for a row of both fields and both percentage views.
+    fixture.room(egui::vec2(800.0, 300.0)).settle();
+    (fixture, values, is_empty)
+}
+
+/// While the text of a field is deleted, every field has its value from before the typing, and a mixed one is mixed
+/// again. That also holds where the deleted number is the one that the field had: under an equal link it went to both.
+#[trial]
+fn a_pair_has_its_own_values_while_a_field_is_empty() {
+    use LinkedLayout::{Column, Columns, Gutter, Row, Sliders};
+
+    for layout in [Row, Column, Columns, Gutter, Sliders] {
+        for mode in [LinkMode::Equal, LinkMode::Ratio] {
+            for start in [same(50.0, 80.0), [Mixed::Same(Some(50.0)), Mixed::Mixed]] {
+                let (mut fixture, values, is_empty) = linked_pair(layout, mode, start);
+                let fields = fixture.by_role(Role::SPIN_BUTTON);
+                let lines = fields.len() / 2;
+                assert!(lines > 0, "{layout:?}, {mode:?}: a field and its percentage view show");
+                for (i, field) in fields.iter().enumerate() {
+                    let at = i % lines;
+                    // A number typed into a mixed field applies on Enter only.
+                    let Mixed::Same(Some(own)) = start[at] else { continue };
+                    let case = format!("{layout:?}, {mode:?}, field {i}, {start:?}");
+                    // In a row, the caption of a percentage view lies in its field, where a click does not start to type.
+                    fixture.access(AccessActionKind::Focus, field).settle();
+                    fixture.key(Key::A, Modifiers::COMMAND);
+                    for typed in [5.0, own] {
+                        fixture.type_text(&typed.to_string()).settle();
+                        let parts = values.get();
+                        assert_eq!((parts[at], is_empty.get()), (Mixed::Same(Some(typed)), false), "{case}: {typed} applies as typed");
+                        if mode == LinkMode::Equal {
+                            assert_eq!(parts, same(typed, typed), "{case}: an equal link sets both");
+                        }
+                        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).idle(3);
+                        assert_eq!((values.get(), is_empty.get()), (start, true), "{case}: {typed} is deleted");
+                    }
+                    fixture.key(Key::Escape, Modifiers::NONE).settle();
+                    assert_eq!((values.get(), is_empty.get()), (start, false), "{case}: Escape ends the edit");
+                }
+            }
+        }
+    }
+}
+
+/// Enter on an empty field of an equal pair leaves the other field alone. A slider line always has a number, so it
+/// keeps its own.
+#[trial]
+fn a_field_left_empty_leaves_the_other_field_alone() {
+    let start = same(50.0, 80.0);
+    for layout in [LinkedLayout::Row, LinkedLayout::Sliders] {
+        for typed in ["", "5"] {
+            let (mut fixture, values, is_empty) = linked_pair(layout, LinkMode::Equal, start);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the first field");
+            fixture.click(&field);
+            if !typed.is_empty() {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+            }
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+            let first = if layout == LinkedLayout::Sliders { start[0] } else { Mixed::Same(None) };
+            assert_eq!((values.get(), is_empty.get()), ([first, start[1]], false), "{layout:?}, {typed:?} deleted");
+        }
+    }
+}
+
+/// Enter on text that is no number gives every field its value from before the typing, and Escape keeps those values.
+/// The corrected number sets the fields again.
+#[trial]
+fn a_pair_has_its_own_values_after_enter_refuses_a_text() {
+    let start = same(50.0, 80.0);
+    for layout in [LinkedLayout::Row, LinkedLayout::Sliders] {
+        for corrects in [false, true] {
+            let (mut fixture, values, is_empty) = linked_pair(layout, LinkMode::Equal, start);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the first field");
+            let case = format!("{layout:?}, corrected {corrects}");
+            fixture.access(AccessActionKind::Focus, &field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+            fixture.type_text("x").settle();
+            assert_eq!((values.get(), is_empty.get()), (same(5.0, 5.0), false), "{case}: the last number that was read stays");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!((values.get(), is_empty.get()), (start, true), "{case}: Enter refuses the text");
+            let (end, left) = if corrects {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("6").settle();
+                (Key::Enter, same(6.0, 6.0))
+            } else {
+                (Key::Escape, start)
+            };
+            fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!((values.get(), is_empty.get()), (left, false), "{case}: the edit has ended");
+        }
+    }
+}
+
+/// A step of another field sets its value while the text of the first stays empty, and the output of that pass says
+/// that a field has a number.
+#[trial]
+fn a_step_of_another_field_is_not_the_edit_of_the_empty_one() {
+    let values: Values = Rc::new(Cell::new(same(50.0, 80.0)));
+    // What the output says in the passes with an edit, and in the last pass.
+    let (edits, is_empty) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (shown, seen, said) = (values.clone(), edits.clone(), is_empty.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+        if !out.events.is_empty() {
+            seen.borrow_mut().push(out.empty_draft);
+        }
+        said.set(out.empty_draft);
+        shown.set(current);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    fixture.click(&fields[0]).key(Key::A, Modifiers::COMMAND).type_text("5");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(edits.borrow().last(), Some(&true), "the first field is empty");
+
+    // The step moves the focus to the other field. The focus returns in the same frame, so the first text stays empty.
+    let step = access_request_on(AccessActionKind::Increment, &fields[1]);
+    fixture.frame(vec![step, access_request_on(AccessActionKind::Focus, &fields[0])]).settle();
+    assert_eq!(edits.borrow().last(), Some(&false), "the step is the other field's edit");
+    assert!(is_empty.get(), "the first field is still empty after the step");
+    let [first, second] = numbers(values.get());
+    assert!(second > 80.0, "the other field stepped: {second}");
+    assert_eq!(first, 50.0, "the empty field keeps its value");
+}
+
+/// A field that is left empty, or with a number, in the pass in which another field steps keeps what it was left with.
+/// The step keeps its own value too, whether its field comes before the one that is left or after it.
+#[trial]
+fn a_field_left_in_the_pass_of_a_step_keeps_what_it_was_left_with() {
+    for (left, stepped) in [(0, 1), (1, 0)] {
+        for typed in [None, Some(5.0)] {
+            let values: Values = Rc::new(Cell::new(same(50.0, 50.0)));
+            let shown = values.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = shown.get();
+                LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+                shown.set(current);
+            });
+            fixture.settle();
+            let fields = fixture.by_role(Role::SPIN_BUTTON);
+            fixture.click(&fields[left]).key(Key::A, Modifiers::COMMAND);
+            match typed {
+                Some(number) => fixture.type_text(&number.to_string()),
+                None => fixture.key(Key::Backspace, Modifiers::NONE),
+            };
+            let step = access_request_on(AccessActionKind::Increment, &fields[stepped]);
+            fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), step]).settle();
+            let parts = values.get();
+            let case = format!("field {left} left with {typed:?}");
+            assert_eq!(parts[left], Mixed::Same(typed), "{case}");
+            assert!(matches!(parts[stepped], Mixed::Same(Some(number)) if number > 50.0), "{case}: the other field stepped: {parts:?}");
+        }
+    }
+}
+
+/// Escape restores the typed field before a step in another field in the same pass, regardless of field order.
+#[trial]
+fn a_step_in_the_pass_of_a_cancel_starts_from_the_value_before_the_typing() {
+    for (typed, stepped) in [(0, 1), (1, 0)] {
+        let start = same(50.0, 50.0);
+        let values: Values = Rc::new(Cell::new(start));
+        let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+        let (shown, seen) = (values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+            shown.set(current);
+            seen.borrow_mut().extend(out.edit.events.iter().cloned());
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        fixture.click(&fields[typed]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+        assert_eq!(values.get()[typed], Mixed::Same(Some(5.0)), "field {typed} shows the typed value");
+        events.borrow_mut().clear();
+
+        let step = access_request_on(AccessActionKind::Increment, &fields[stepped]);
+        fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE), step]).settle();
+        let parts = values.get();
+        assert_eq!(parts[typed], Mixed::Same(Some(50.0)), "Escape restores field {typed}");
+        assert!(matches!(parts[stepped], Mixed::Same(Some(number)) if number > 50.0), "field {stepped} stepped: {parts:?}");
+        let events = events.borrow();
+        let before = events.iter().rev().find_map(|event| match event {
+            EditEvent::Set { before, .. } | EditEvent::Commit { before, .. } => Some(before),
+            _ => None,
+        });
+        assert_eq!(before, Some(&Mixed::Same(start)), "field {stepped} steps from the values before typing");
+    }
+}
+
+/// A number that the binding's check refuses when its field is left is not in the edit of another field that steps in the
+/// same pass.
+#[trial]
+fn a_step_in_the_pass_of_a_refused_number_keeps_the_value_from_before_the_typing() {
+    /// Refuses 5 in a field while the other one still has 50, so an edit that has both 5 and a stepped value is accepted.
+    fn check(parts: &Parts) -> Validity<Parts> {
+        let both = [parts[0], parts[1]];
+        let refused = both.contains(&Mixed::Same(Some(5.0))) && both.contains(&Mixed::Same(Some(50.0)));
+        if refused { Validity::Refuse(Message::new("5 and 50 do not go together")) } else { Validity::Ok }
+    }
+    for (left, stepped) in [(0, 1), (1, 0)] {
+        let values: Values = Rc::new(Cell::new(same(50.0, 50.0)));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            LinkedFields::new("Size", Bind::bound(&mut current).check(check), Bind::given(false)).range(0.0..=100.0).show(ui);
+            shown.set(current);
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        fixture.click(&fields[left]).key(Key::A, Modifiers::COMMAND).type_text("5");
+        let step = access_request_on(AccessActionKind::Increment, &fields[stepped]);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), step]).settle();
+        let parts = values.get();
+        assert_eq!(parts[left], Mixed::Same(Some(50.0)), "field {left}: the refused number is not stored");
+        assert!(matches!(parts[stepped], Mixed::Same(Some(number)) if number > 50.0), "field {stepped} stepped: {parts:?}");
+    }
 }
 
 /// Fields whose edit target changes drop the value typed for the old target, even when the field has the same value

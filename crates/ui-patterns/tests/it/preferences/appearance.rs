@@ -8,7 +8,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::patterns::preferences::appearance::AppearanceGroup;
 use craft_ui::pickers::Select;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Ui, Vec2};
+use egui::{Key, Modifiers, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -81,6 +81,23 @@ fn all_apps_clears_this_apps_field() {
     let accepted = rig.commit();
     assert_eq!(accepted.suite.mode, Some(ModeChoice::Dark));
     assert_eq!(accepted.entry(&Scope::App(photocraft())), SuiteChoice::default());
+}
+
+/// Escape in an open list of the group leaves the draft as it was: a field that was not set is not set.
+#[trial]
+fn escape_in_a_list_of_the_group_leaves_its_field_unset() {
+    for label in ["Mode", "Size", "UI Font Size", "Contrast", "Motion"] {
+        let mut rig = Rig::new(|_| {});
+        rig.click(label);
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        if *rig.draft.borrow() == AppearanceDraft::default() {
+            // The list stops at its ends, so one of the two keys reaches another entry.
+            rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        assert_ne!(*rig.draft.borrow(), AppearanceDraft::default(), "{label}: an arrow key applies another entry");
+        rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*rig.draft.borrow(), AppearanceDraft::default(), "{label}");
+    }
 }
 
 // Use the Same as All Apps empties PhotoCraft's own choice on commit.

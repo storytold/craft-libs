@@ -50,13 +50,13 @@ impl ReadoutChannel {
 }
 
 /// An edit of one channel of a mixed colour: the host sets that channel of every item and keeps their other channels
-/// and their alpha. The value is `None` while the field holds text that is not a number.
+/// and their alpha. A field left empty ends its edit with a cancel, so its events always have a number.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ChannelEdit {
     /// The channel the field edits.
     pub channel: ReadoutChannel,
-    /// The field's edit, as the field reports it.
+    /// The field's edit.
     pub event: EditEvent<Option<u8>>,
 }
 
@@ -172,16 +172,15 @@ impl<'a> ColorReadout<'a> {
                         };
                         let byte = |number: Option<f64>| number.map(|number| number.round().clamp(0.0, 255.0) as u8);
                         let Some(out) = lettered(name, channels[i].label).show(ui, |ui, _| field().show(ui)).inner else { continue };
-                        for event in &out.events {
+                        // A field left empty keeps its channel.
+                        for event in out.edit.events.filter_map_or_cancel(byte) {
                             match held {
-                                Mixed::Same(base) => events.push(event.clone().map(move |number| {
+                                Mixed::Same(base) => events.push(event.map(|byte| {
                                     let mut mine = base;
-                                    if let Some(byte) = byte(number) {
-                                        mine.0[i] = byte;
-                                    }
+                                    mine.0[i] = byte;
                                     mine
                                 })),
-                                Mixed::Mixed => channel_edits.push(ChannelEdit { channel: CHANNELS[i], event: event.clone().map(byte) }),
+                                Mixed::Mixed => channel_edits.push(ChannelEdit { channel: CHANNELS[i], event: event.map(Some) }),
                             }
                         }
                     }

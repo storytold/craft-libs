@@ -3,14 +3,14 @@
 
 use craft_behavior::{Mixed, Proposal};
 use craft_text::ui::character::{
-    AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
+    AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues, SpecialIndent,
 };
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Ui, Vec2};
+use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -45,6 +45,34 @@ fn a_refused_list_leaves_the_page_and_the_shown_refusal_of_ok() {
     assert_eq!(dialog.borrow_mut().set_json_fields(&ctx, &list[..1]), Ok(()));
     fixture.idle(4);
     assert!(fixture.by_label("Not allowed").is_none(), "a taken list ends the refusal");
+}
+
+/// Escape in the open Special list puts back the indent's kind with its size, and keeps a size that the app set meanwhile.
+#[trial]
+fn a_size_that_the_app_sets_while_the_special_list_is_open_stays() {
+    for app in [None, Some(30.0)] {
+        let format = ParagraphFormat { special: Some(SpecialIndent::None), by: Some(0.0), ..ParagraphFormat::default() };
+        let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format)));
+        let shown = Rc::clone(&dialog);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(30);
+        let mut start = dialog.borrow().json_fields();
+        let lists = fixture.by_role(Role::COMBO_BOX);
+        let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Special")));
+        fixture.click(&list.expect("the Special list")).idle(4);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        assert_ne!(dialog.borrow().json_fields(), start, "the arrow key applies an indent");
+        if let Some(by) = app {
+            let by = serde_json::json!(by);
+            assert_eq!(dialog.borrow_mut().set_json_field(fixture.ctx(), "by", by.clone()), Ok(()));
+            fixture.idle(4);
+            start.as_mut().expect("the dialog lists its fields")["by"] = by;
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(dialog.borrow().json_fields(), start, "the app sets {app:?}");
+    }
 }
 
 #[trial]

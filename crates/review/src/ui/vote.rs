@@ -107,13 +107,14 @@ impl<'a> VotePill<'a> {
                         let mut start = false;
                         Popover::new(words.voting_session.clone(), Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
                             Text::new(words.votes_per_person.clone()).show(ui);
-                            let mut votes = Some(f64::from(per_person));
-                            let field = NumberField::new(words.votes_per_person.clone(), Bind::bound(&mut votes))
+                            let field = NumberField::new(words.votes_per_person.clone(), Bind::given(Some(f64::from(per_person))))
                                 .range(1.0..=f64::from(MAX_VOTES))
                                 .step(1.0)
                                 .commit_decimals(0)
                                 .show(ui);
-                            per_person = votes.map_or(per_person, |v| v.round().clamp(1.0, f64::from(MAX_VOTES)) as u32);
+                            if let Some(votes) = field.edit.events.landed_number() {
+                                per_person = votes.round().clamp(1.0, f64::from(MAX_VOTES)) as u32;
+                            }
                             let mut entries =
                                 vec![Entry::new(VoteScope::All, words.all.clone()), Entry::new(VoteScope::Stickies, words.stickies.clone())];
                             if has_selection {

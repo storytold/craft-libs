@@ -208,7 +208,7 @@ fn themes(suite: &SuiteView) -> Vec<ThemeDef> {
 fn pick<T: craft_behavior::Value + 'static>(ui: &mut Ui, label: &Label, key: &'static str, current: T, entries: &[Entry<T>]) -> Option<T> {
     let mut picked = None;
     Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
-        picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).value().cloned();
+        picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).landed().cloned();
     });
     picked
 }

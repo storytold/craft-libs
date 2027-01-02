@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_text::find::FindOptions;
-use craft_text::ui::find::{FindCheck, FindReplaceDialog, FindRequest, FindTab, ReplaceButtons};
+use craft_text::ui::find::{FindCheck, FindReplaceDialog, FindRequest, FindTab, GoToKind, ReplaceButtons};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Outcome as _, Role, Show as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
@@ -23,6 +23,40 @@ fn press(fixture: &mut Fixture, name: &str) {
         .find(|button| fixture.tree().name_of(button.node) == Some(name))
         .unwrap_or_else(|| panic!("a button named {name}"));
     fixture.click(&button).settle();
+}
+
+/// Another Go To kind clears the target. Escape in the open kind list puts both back. A target that the app set for the
+/// other kind while the list was open goes with that kind.
+#[trial]
+fn escape_in_the_go_to_kind_list_puts_the_target_back() {
+    for app_sets in [false, true] {
+        let kinds = ["Page", "Line", "Section"].map(|kind| GoToKind::typed(kind, "", false)).to_vec();
+        let dialog = Rc::new(RefCell::new(FindReplaceDialog::new("", FindTab::GoTo).go_to_kinds(kinds)));
+        let shown = dialog.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.settle();
+        let ctx = fixture.ctx().clone();
+        let set_target = |target: &str| dialog.borrow_mut().set_json_field(&ctx, "goToTarget", json!(target)).expect("the dialog takes a target");
+        let held = || {
+            let fields = dialog.borrow().json_fields().expect("the dialog lists its fields");
+            (fields["goToKind"].clone(), fields["goToTarget"].clone())
+        };
+        set_target("42");
+        fixture.settle();
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(held(), (json!(1), json!("")), "another kind clears the target");
+        if app_sets {
+            set_target("7");
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let target = if app_sets { "" } else { "42" };
+        assert_eq!(held(), (json!(0), json!(target)), "the app sets a target: {app_sets}");
+    }
 }
 
 #[trial]

@@ -403,22 +403,20 @@ impl NumberCell {
         (out.edit.events, out.out_of_range)
     }
 
-    /// The edit of the field shown in `ui` and the alert of a typed value that was clamped; an emptied field keeps the
-    /// value. For a cell that always has a value.
+    /// The edit of the field shown in `ui` and the alert of a typed value that was clamped; an edit that
+    /// leaves the field empty ends as a cancel. For a cell that always has a value.
     pub fn show(&self, ui: &mut Ui) -> (EditEvents<f64>, Option<RangeAlert>) {
-        let kept = self.value.unwrap_or(*self.range.start());
         let (events, alert) = self.show_optional(ui);
-        (events.map(|value| value.unwrap_or(kept)), alert)
+        (events.filter_map_or_cancel(|number| number), alert)
     }
 
     /// [`show`](Self::show) in an options bar, with what the text's commit reports. With a `menu`, a right click opens it
     /// instead of the field's edit menu, the shown unit checked. The value stays in pixels; the host shows the cell in
     /// the reported unit from then on.
     pub fn show_in_bar(&self, ui: &mut Ui, menu: Option<&[Entry<UnitKind>]>) -> BarCellOutput {
-        let kept = self.value.unwrap_or(*self.range.start());
         let Some(menu) = menu else {
             let out = self.field().scrub_by_label().show(ui);
-            let events = out.edit.events.map(|value| value.unwrap_or(kept));
+            let events = out.edit.events.filter_map_or_cancel(|number| number);
             return BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, emptied: out.emptied, unit: None };
         };
         let shown = self.shown_unit();
@@ -427,7 +425,7 @@ impl NumberCell {
         let typed = out.typed_unit.filter(listed);
         let entries: Vec<Entry<UnitKind>> = menu.iter().map(|entry| entry.clone().checked(entry.value() == Some(&shown))).collect();
         let picked = Menu::context(self.caption.clone(), &out.edit.response).values().pick(ui, &entries).picked.filter(listed);
-        let events = out.edit.events.map(|value| value.unwrap_or(kept));
+        let events = out.edit.events.filter_map_or_cancel(|number| number);
         BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, emptied: out.emptied, unit: picked.or(typed) }
     }
 

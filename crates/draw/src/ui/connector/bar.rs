@@ -1,6 +1,6 @@
 //! [`ConnectorBar`]: the connector part of an options bar.
 
-use craft_behavior::{IconId, Mixed};
+use craft_behavior::{Applied, IconId, Mixed, newer_or_start};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Outcome, Show as _, ShowContainer as _};
 use craft_ui::display::Divider;
@@ -35,6 +35,17 @@ impl ConnectorLine {
     pub const WEIGHTS: [f64; 4] = [1.0, 2.0, 4.0, 6.0];
     /// A dashed connector's dash and gap (FigCraft's `DASHES`).
     pub const DASH: [f64; 2] = [8.0, 6.0];
+}
+
+/// [`newer_or_start`] for a line style, with the dash and the weight each on its own.
+fn merged_line(start: &Mixed<ConnectorLine>, left: &Mixed<ConnectorLine>, now: &Mixed<ConnectorLine>) -> Mixed<ConnectorLine> {
+    match (start, left, now) {
+        (Mixed::Same(start), Mixed::Same(left), Mixed::Same(now)) => Mixed::Same(ConnectorLine {
+            dashed: newer_or_start(&start.dashed, &left.dashed, &now.dashed),
+            weight: newer_or_start(&start.weight, &left.weight, &now.weight),
+        }),
+        _ => newer_or_start(start, left, now),
+    }
 }
 
 impl Default for ConnectorLine {
@@ -144,7 +155,7 @@ impl<'a> ConnectorBar<'a> {
                             })
                             .picture_only();
                     }
-                    if let Some(id) = select.show(ui).value().cloned() {
+                    if let Some(id) = select.show(ui).landed().cloned() {
                         *slot = Some(id);
                     }
                 }
@@ -176,11 +187,17 @@ impl<'a> ConnectorBar<'a> {
                     StrokePreview::new(&sample(weight, dashed), weight as f32).paint(cx, rect);
                 })
                 .picture_only();
-            if let Some(pick) = select.show(ui).value().copied() {
-                line_pick = Some(match pick {
+            let chosen = select.show(ui);
+            let mut next = line;
+            let applied = chosen.apply_to_merged(&mut next, merged_line, |next, pick| {
+                let held = *next.or(&held);
+                *next = Mixed::Same(match *pick {
                     LinePick::Style(dashed) => ConnectorLine { dashed, ..held },
                     LinePick::Weight(index) => ConnectorLine { weight: ConnectorLine::WEIGHTS[index], ..held },
                 });
+            });
+            if chosen.value().is_some() || applied == Applied::Restored {
+                line_pick = next.same().copied();
             }
         });
         ConnectorBarOutput { response: shown.output, routing: routing_pick, start_cap, end_cap, line: line_pick }

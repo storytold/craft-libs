@@ -767,16 +767,18 @@ fn quality_rows(ui: &mut Ui, fields: &mut DialogFields, name: &Label, preset: &L
                     .commit_decimals(0)
                     .id_salt("field")
                     .show(ui);
-                if let Some(Some(value)) = typed.edit.value() {
+                if let Some(value) = typed.edit.events.landed_number() {
                     set = Some(value.round() as u8);
                 }
-                if let Some(picked) = Select::new(preset.clone(), Bind::given(current), &entries).id_salt("preset").show(ui).value() {
-                    set = Some(*picked);
+                let picked = Select::new(preset.clone(), Bind::given(current), &entries).id_salt("preset").show(ui);
+                let mut level = quality;
+                if picked.apply_to(&mut level, |level, picked| *level = *picked) != craft_behavior::Applied::Unchanged {
+                    set = Some(level);
                 }
             });
         });
         let slid = Slider::new(Bind::given(f64::from(quality)), 0.0..=max).step(1.0).label(name.clone()).id_salt("slider").show(ui);
-        if let Some(value) = slid.value() {
+        if let Some(value) = slid.landed() {
             set = Some(value.round() as u8);
         }
     });

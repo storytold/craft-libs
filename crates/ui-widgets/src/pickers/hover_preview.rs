@@ -42,7 +42,7 @@ pub(crate) fn remove<C: Component, V: Value>(cx: &mut Cx<'_, C>) {
     drop(cx.take::<Hover<V>>());
 }
 
-/// The value the binding would accept from a pick, without sending it through the edit pipeline.
+/// The value the binding would accept for `value`, without sending it through the edit pipeline.
 pub(crate) fn accepted<V: Value>(binding: &mut Bind<'_, V>, value: V) -> Option<V> {
     match binding.reborrow().validity(&value) {
         Validity::Fix(value) => Some(value),

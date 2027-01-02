@@ -9,10 +9,10 @@ use std::time::Duration;
 use craft_behavior::{CancelReason, PixelSize};
 use craft_host::{AppInfo, Host, InlineJobs};
 use craft_imaging::trace::MaskSource;
-use craft_imaging::ui::mask_view::MaskViewMode;
+use craft_imaging::ui::mask_view::{MaskViewChange, MaskViewControls, MaskViewMode, MaskViewState};
 use craft_imaging::ui::select_mask::{
-    EditMode, EditPhase, LimitRefused, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp, SelectMaskOpen,
-    SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSource, SelectMaskWorkspace,
+    EditMode, EditPhase, LimitRefused, OutputTo, RefineSettings, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp,
+    SelectMaskOpen, SelectMaskPanel, SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSettings, SelectMaskSource, SelectMaskWorkspace,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
@@ -21,12 +21,51 @@ use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::pending::Job;
-use craft_ui::testing::focus::key_release;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on, key_release};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Vec2};
 
 use super::momentary_zoom::{self, has_marquee};
+
+/// The check box that limits the targets and the list of the targets, both used in one pass: the list goes on from the
+/// target that the check box left, to one that the check box allows.
+#[trial]
+fn a_target_picked_as_decontaminate_turns_on_is_one_that_it_allows() {
+    let held = Rc::new(RefCell::new(RefineSettings::default()));
+    let shown = Rc::clone(&held);
+    let (mut settings, mut view) = (SelectMaskSettings::default(), MaskViewState::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = SelectMaskPanel::new(&mut settings, &mut shown.borrow_mut(), &mut view).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 1600.0)).settle();
+    let list = fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Output To")))
+        .expect("the Output To list");
+    fixture.click(&list).key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*held.borrow(), RefineSettings::default(), "opening and closing the list changes nothing");
+    let check = fixture.by_label("Decontaminate Colors").expect("the check box");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &check), key_press(Key::ArrowDown, Modifiers::NONE)]).settle();
+    let allowed = |case: &str| {
+        let left = held.borrow();
+        assert!(left.decontaminate, "{case}: the check box is on");
+        assert!(left.output.allowed(true), "{case}: {:?} is a target for it", left.output);
+    };
+    allowed("an arrow key in the closed list");
+    // The check box moves the output to New Layer, and the arrow key goes on from there.
+    assert_eq!(held.borrow().output, OutputTo::NewDocument, "the arrow key applies the next allowed target");
+
+    // Escape in the open list as the check box turns on: the target from before, Selection, is none of its targets.
+    *held.borrow_mut() = RefineSettings::default();
+    fixture.settle();
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(held.borrow().output, RefineSettings::default().output, "the arrow key applies another target");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &check), key_press(Key::Escape, Modifiers::NONE)]).settle();
+    allowed("Escape in the open list");
+}
 
 /// The document's size in pixels.
 const DOCUMENT: [u32; 2] = [800, 600];
@@ -261,6 +300,41 @@ fn select_mask_preview_is_asked_for_only_when_it_changes() {
     app.borrow_mut().host.get_mut::<HostedWorkspace<SelectMaskWorkspace>>().expect("the workspace is open").set_source(edited);
     fixture.settle();
     assert_eq!(jobs.load(Ordering::SeqCst), first + 2, "a document edit asks for a new preview of the same request");
+}
+
+/// Escape in the Opacity field puts the view's opacity back with its fraction, in the state and in the change that the app
+/// gets. After the app showed another view with the typed opacity, it leaves that view alone.
+#[trial]
+fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
+    let (edited, other) = (MaskViewMode::Overlay, MaskViewMode::OnBlack);
+    for (app_switches, expected) in [(false, [Some(50.25), Some(70.0)]), (true, [Some(70.0), Some(70.0)])] {
+        let mut start = MaskViewState::default();
+        start.apply(MaskViewChange::Mode(edited));
+        start.apply(MaskViewChange::Opacity(edited, 50.25));
+        start.set_opacity(other, 70.0);
+        let state = Rc::new(RefCell::new(start));
+        let last = Rc::new(RefCell::new(None));
+        let (shown, reported) = (Rc::clone(&state), Rc::clone(&last));
+        let mut fixture = Fixture::new(move |ui| {
+            if let Some(change) = MaskViewControls::new(&mut shown.borrow_mut()).show(ui).changed {
+                *reported.borrow_mut() = Some(change);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
+        assert_eq!(state.borrow().opacity(edited), Some(70.0), "the typed opacity shows at once");
+        if app_switches {
+            state.borrow_mut().apply(MaskViewChange::Mode(other));
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let opacities = [edited, other].map(|mode| state.borrow().opacity(mode));
+        assert_eq!(opacities, expected, "the app shows another view: {app_switches}");
+        let change = expected[0].map(|percent| MaskViewChange::Opacity(edited, percent));
+        assert_eq!(*last.borrow(), change, "the last change that the app gets");
+    }
 }
 
 // The view keys work from inside the workspace with no help from the app: K picks Black & White, X held hides the

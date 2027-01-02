@@ -8,13 +8,13 @@ use super::{NumberField, NumberOutput};
 use crate::buttons::ToggleButton;
 use crate::contract::{
     Bind, BindMut, ColumnLead, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, LabelStyle, MeasureCx, Outcome,
-    PaintUi, Props as _, Remember as _, Role, Show, SideLabel, WordSetCx as _,
+    PaintUi, Props as _, Remember as _, Role, Show, SideLabel, Validity, WordSetCx as _,
 };
 use crate::form::slider_field::grown_caption;
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
-use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{EditEvent, EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
 use craft_i18n::Format;
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
@@ -121,6 +121,12 @@ pub struct LinkedOutput<const N: usize> {
     pub link: EditEvents<bool>,
     /// The field whose caption link was clicked in this pass (`caption_with` with a `Link` press), if any.
     pub caption_link: Option<usize>,
+    /// The user deleted the text of a field, or Enter refused it, and no number is typed in its place
+    /// ([`NumberOutput::empty_draft`]). An
+    /// `Update` of `edit` then gives every field its value from before the typing, and a part that is mixed in it
+    /// stands for each target's own number: a host that wrote a typed number to several targets gives each target its
+    /// own numbers back. False in a pass in which another field is edited.
+    pub empty_draft: bool,
 }
 
 impl<const N: usize> Outcome for LinkedOutput<N> {
@@ -149,7 +155,8 @@ impl<const N: usize> Deref for LinkedOutput<N> {
 /// `LinkMode::Ratio` by its factor, kept inside each field's range; in `LinkMode::Equal` to the same value. The value
 /// is one `[Option<f64>; N]`, so a linked edit is one gesture and one event. Every value a gesture reports is built from
 /// the values at its start, so a scrub or a value typed digit by digit keeps the starting ratio. Unlinked, a field
-/// moves alone.
+/// moves alone. While a field is open with its text deleted or refused, every field has its value from before the typing
+/// ([`LinkedOutput::empty_draft`]).
 ///
 /// Turning the link on in `LinkMode::Equal` sets every field to the first one's value in one step; in
 /// `LinkMode::Ratio` it changes no value. A field that is blank or mixed takes no part in a ratio. A field is blank
@@ -170,6 +177,10 @@ pub struct LinkedFields<'a, const N: usize> {
     caption_link: Option<usize>,
     /// Whether any dimension or percentage child has a draft that cannot be accepted.
     unparsed: bool,
+    /// Whether the text of a dimension or percentage child is deleted, kept from `paint` to `finish`.
+    empty_draft: bool,
+    /// The values after the last edit that a field ended in this pass, kept from `paint` to `finish`.
+    committed: Option<Parts<N>>,
     /// The width of the link's room without its gap, from this pass's measure, which runs before `paint`. Read only
     /// where the layout keeps that room (`link_room`).
     link_side: f32,
@@ -233,6 +244,8 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             link_shown: None,
             caption_link: None,
             unparsed: false,
+            empty_draft: false,
+            committed: None,
             link_side: 0.0,
             sides: std::array::from_fn(|_| None),
             mode: LinkMode::Ratio,
@@ -482,6 +495,38 @@ impl Part {
             Part::Slider(out) => out.edit.unparsed,
         }
     }
+
+    /// Whether the field's text is deleted and no number is typed in its place ([`NumberOutput::empty_draft`]).
+    fn empty_draft(&self) -> bool {
+        match self {
+            Part::Number(out) => out.empty_draft,
+            Part::Slider(out) => out.empty_draft,
+        }
+    }
+
+    /// Whether the field reported an edit in this pass.
+    fn edited(&self) -> bool {
+        match self {
+            Part::Number(out) => !out.edit.events.is_empty(),
+            Part::Slider(out) => !out.edit.events.is_empty(),
+        }
+    }
+
+    /// The value of the field's last edit that ended in this pass with one.
+    fn committed(&self) -> Option<Option<f64>> {
+        match self {
+            Part::Number(out) => out.edit.events.committed().copied(),
+            Part::Slider(out) => out.edit.events.committed().map(|value| Some(*value)),
+        }
+    }
+
+    /// Returns whether the field commits or cancels a gesture of its own in this pass.
+    fn ends_gesture(&self) -> bool {
+        match self {
+            Part::Number(out) => out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+            Part::Slider(out) => out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+        }
+    }
 }
 
 impl<const N: usize> Component for LinkedFields<'_, N> {
@@ -688,25 +733,44 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let linked = self.show_link(ui, place(link_cell), &words);
         self.caption_link = children.iter().take(lines).position(Part::link);
         self.unparsed = children.iter().any(Part::unparsed);
-        for (i, child) in children.iter().enumerate() {
+        // The edit of another field in this pass is not the empty field's.
+        self.empty_draft = children.iter().any(Part::empty_draft) && !children.iter().any(|child| child.edited() && !child.empty_draft());
+        // The group adopts commits and cancels before edits that other fields start in the same pass.
+        // An accepted commit updates the base for those edits. A cancel leaves the base in place.
+        let (ended, others): (Vec<_>, Vec<_>) = children.iter().enumerate().partition(|(_, child)| child.ends_gesture());
+        let mut base = base;
+        for (i, child) in ended.into_iter().chain(others) {
             let (changed, scale) = self.view(lines, i);
             let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
+            // A field whose text is deleted reports its value from before the typing. Every other field goes back with it.
+            let emptied = child.empty_draft();
+            let parts = |value: Option<f64>| {
+                if emptied { base } else { follow(mode, linked, base, changed, value.map(unscaled), &ranges) }
+            };
             match child {
-                Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| {
-                    *mine = follow(mode, linked, base, changed, value.map(unscaled), &ranges);
-                }),
-                Part::Slider(out) => cx.adopt(&out.edit, &base, |value: &f64, mine| {
-                    *mine = follow(mode, linked, base, changed, Some(unscaled(*value)), &ranges);
-                }),
+                Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| *mine = parts(*value)),
+                Part::Slider(out) => cx.adopt(&out.edit, &base, |value: &f64, mine| *mine = parts(Some(*value))),
             }
+            let Some(committed) = child.committed().map(parts) else { continue };
+            // What the binding's check makes of the values: it can replace them, and a refused commit puts `base` back.
+            base = match self.values.reborrow().check_of().validity(&committed) {
+                Validity::Refuse(_) => continue,
+                Validity::Fix(fixed) => fixed,
+                _ => committed,
+            };
+            self.committed = Some(base);
         }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> LinkedOutput<N> {
-        cx.memory::<Memo<N>>().seen = self.link_shown;
+        let memo = cx.memory::<Memo<N>>();
+        memo.seen = self.link_shown;
+        if self.committed.is_some() {
+            memo.base = self.committed;
+        }
         let mut edit = cx.edit_response();
         edit.unparsed |= self.unparsed;
-        LinkedOutput { edit, link: self.link_event, caption_link: self.caption_link }
+        LinkedOutput { edit, link: self.link_event, caption_link: self.caption_link, empty_draft: self.empty_draft }
     }
 }
 

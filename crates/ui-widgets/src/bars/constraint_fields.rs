@@ -234,11 +234,11 @@ impl<'a> ConstraintFields<'a> {
             let styles = if unavailable { &styles[..1] } else { &styles[..] };
             Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
                 let pick = Select::new(words.constraint_style.clone(), Bind::given(StyleChoice::of(before)), styles).show(ui);
-                if let Some(picked) = pick.value().copied()
-                    && picked != StyleChoice::of(before)
-                {
-                    now = picked.constraint();
-                }
+                pick.apply_to(&mut now, |now, picked| {
+                    if *picked != StyleChoice::of(*now) {
+                        *now = picked.constraint();
+                    }
+                });
             });
             let free = !matches!(before, Constraint::Ratio(..) | Constraint::Size(..));
             let (width, height) = match (unavailable, before) {
@@ -377,7 +377,7 @@ impl Cells<'_> {
                 };
             }
             let out = field.show(ui);
-            edited = out.value().copied().flatten();
+            edited = out.edit.events.landed_number().copied();
             if let Some(s) = units {
                 let unit = s.unit_of(cell.first);
                 // Text that names a unit of the menu ("3 in", "50%") switches the field to it, as a pick does.

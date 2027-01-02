@@ -244,11 +244,8 @@ impl ValueOps {
                 }
                 let changed = matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown);
                 if changed {
-                    state.draft = None;
-                    state.start = None;
+                    state.end_run();
                     state.normalised = None;
-                    state.dirty = false;
-                    state.invalid = false;
                 }
                 changed
             },
@@ -258,8 +255,9 @@ impl ValueOps {
 
 enum TextEvent<V> {
     Propose(V),
-    /// The draft was emptied and does not apply as typed: a running gesture goes back to this value, the one from
-    /// before the typing (or to the mixed value it began with), so a host that commits the preview before the field's own commit keeps no deleted number.
+    /// The draft was emptied and does not apply as typed, or Enter refused it: a running gesture goes back to this value,
+    /// the one from before the typing (or to the mixed value it began with), so a host that commits the preview before the
+    /// field's own commit keeps no deleted or refused number.
     PutBack(V),
     Commit(V),
     Cancel(CancelReason),
@@ -321,6 +319,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         if std::mem::take(&mut state.dirty)
             && let Some(draft) = state.draft.clone()
         {
+            state.put_back = false;
             let start = run.start.clone();
             let (typed, dropped) = typing.edit(&mut run, &start, &draft);
             refused |= dropped;
@@ -346,12 +345,6 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             end => end,
         };
         match end {
-            Some(End::Revert) => {
-                if let Escaped::Restore(_) = typing.escape(&mut run) {
-                    state.access_edits = None;
-                    events.push(TextEvent::Cancel(CancelReason::Escape));
-                }
-            }
             Some(End::Escape) if keep_on_escape => {
                 // The text stays: an open run commits once, neither submitted nor cancelled.
                 escaped = true;
@@ -419,6 +412,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                 (Ended::Rejected, _) => {
                     submit_rejected = end == End::Submit;
                     ended_edit = submit_rejected;
+                    // The refused text stays for the user to correct, with the value from before the typing.
+                    if submit_rejected && !keeps_rejected {
+                        state.put_back = true;
+                        events.push(TextEvent::PutBack(run.start.clone()));
+                    }
                 }
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
@@ -445,8 +443,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         state.start = run.is_open().then(|| Arc::new(run.start.clone()) as Arc<dyn Any + Send + Sync>);
         state.invalid = run.error.is_some();
         state.misread = run.draft.as_deref().is_some_and(|draft| typing.codec().misreads(draft, &run.start));
+        state.put_back &= run.is_open();
         let mut outcome = TextOutcome::new(rect);
         outcome.draft = run.draft.clone();
+        outcome.blank = run.draft.as_deref().is_some_and(|draft| typing.codec().is_blank(draft)).then(|| run.start.clone());
+        outcome.put_back = outcome.blank.clone().or_else(|| state.put_back.then(|| run.start.clone()));
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
@@ -864,7 +865,7 @@ fn apply_events<C: Component>(cx: &mut Cx<'_, C>, events: Vec<TextEvent<ValueOf<
             TextEvent::Propose(value) => cx.propose(value),
             // A mixed value cannot be proposed, so the gesture that typed over it is dropped instead.
             TextEvent::PutBack(_) if running && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => cx.cancel(CancelReason::Dismissed),
-            TextEvent::PutBack(start) if running && cx.value() != Some(&start) => cx.propose(start),
+            TextEvent::PutBack(start) if running => cx.put_back(start),
             TextEvent::PutBack(_) => {}
             TextEvent::Commit(value) => {
                 committed |= cx.value() != Some(&value);
@@ -1638,13 +1639,27 @@ impl<C: Component> Cx<'_, C> {
         self.core.paint.borrow().selection_clicks.iter().find(|(clicked, _)| *clicked == part).map(|&(_, click)| click)
     }
 
-    /// Changes the text part's draft in the next pass: `Some(text)` puts `text` in as a change of the typing run (one
-    /// that begins the run when none is under way), the caret at its end; `None` ends the run with the text from
-    /// before it, without the run's Escape reaching the host. A combo box's keys in its open list put the active
-    /// option's text in, and its list's Escape puts the typed text back.
+    /// Changes the text part's draft. `Some(text)` puts `text` in at the start of the next pass, as a change of the typing
+    /// run (one that begins the run when none is under way), the caret at its end. `None` ends the run at once with the
+    /// text from before it, without the run's Escape reaching the host, so text typed in the next pass edits the value's
+    /// own text. The field's Undo history starts again when something other than the typing set the value in this pass, such
+    /// as a pick from a list. A combo box's keys in its open list put the active option's text in, and its list's Escape
+    /// puts the typed text back.
     pub fn set_draft(&mut self, text: Option<String>) {
-        self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.change =
-            Some(text.map_or(adapter::DraftChange::Revert, adapter::DraftChange::Text));
+        let state_id = state_id(self.core.id);
+        let value = self.shown.clone();
+        let TextMemory { text: state, part, .. } = self.core.memory.shown::<TextMemory>(state_id);
+        let ended = text.is_none() && state.end_run();
+        state.change = text;
+        if ended {
+            state.access_edits = None;
+            let seen = state.seen.as_ref().and_then(|seen| seen.downcast_ref::<ValueOf<C>>());
+            if let Some(part) = part.filter(|_| seen != value.as_deref()) {
+                adapter::clear_history(&self.core.ctx, adapter::text_id(self.core.id, part), state);
+            }
+            apply_events(self, vec![TextEvent::Cancel(CancelReason::Escape)]);
+            self.core.memory.shown::<TextMemory>(state_id).text.seen = shown_copy(self);
+        }
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 

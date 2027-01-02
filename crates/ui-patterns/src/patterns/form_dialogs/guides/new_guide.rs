@@ -365,7 +365,7 @@ fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &
                 field = field.automation_key(part_key(key, "position"));
             }
             let field = field.show(ui);
-            if let Some(Some(typed)) = field.value().copied() {
+            if let Some(&typed) = field.edit.events.landed_number() {
                 let scale = 10f64.powi(i32::try_from(places).unwrap_or(0));
                 if (typed * scale).round() != (shown * scale).round() {
                     set_ruler_position(units, values, typed);

@@ -170,7 +170,8 @@ impl AdjustField {
 
     /// Typed text that starts with a number and goes on with text that is not part of it commits as that number, held
     /// in the range: "3abc" is 3. Text that the field reads whole reads as before, and text with no leading number
-    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set. Text that runs on for
+    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set. So is a fraction
+    /// written with the one of `.` and `,` that is not the locale's decimal mark ("12,7" for 12.7). Text that runs on for
     /// more than 64 characters before its first letter that no number takes has no leading number, so a long paste
     /// costs no more to read than a short one and a long number is never read cut short.
     #[must_use]
@@ -205,7 +206,7 @@ impl AdjustField {
 
     /// Typing takes no letters: a typed letter, the product signs `x` and `X` included, never reaches the field's text.
     /// Digits, signs, the operators `+ - * /` and both of "." and "," still type, so a fraction typed with the
-    /// separator the locale does not write is read as before, and so is pasted text.
+    /// separator the locale does not write reads as it does without this option, and so does pasted text.
     #[must_use]
     pub fn refuses_typed_letters(mut self) -> Self {
         self.refuses_typed_letters = true;
@@ -265,10 +266,13 @@ impl AdjustField {
         if self.refuses_typed_letters {
             slider = slider.refuse_every_typed_letter();
         }
-        if self.unreadable.is_some() || self.leading_number || self.plus_is_sign || self.empty.is_some() || self.refuse_letters {
+        let own_decimal_only = self.leading_number || self.invalid.is_some();
+        if own_decimal_only || self.unreadable.is_some() || self.plus_is_sign || self.empty.is_some() || self.refuse_letters {
             // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`,
             // text that starts with a number read as that number, and letters kept out of the text with `refuse_letters`.
+            // A row that answers text it cannot read itself takes a fraction only with the locale's decimal mark.
             let reader = Env::of(ui).units().reader(self.unit_kind);
+            let reader = if own_decimal_only { reader.own_decimal_only() } else { reader };
             let unreadable = self.unreadable;
             let leading = self.leading_number.then(|| reader.clone());
             let codec = NumberCodec::new(reader, decimals_for_step(self.stride())).or_parse_from(move |text, start| {

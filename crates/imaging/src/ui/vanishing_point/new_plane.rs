@@ -49,7 +49,7 @@ pub(super) fn show(ui: &mut Ui, document: [f64; 2], values: Bind<'_, NewPlaneCor
                             .range(-REACH..=REACH)
                             .unit_kind(UnitKind::Pixels)
                             .show(ui);
-                        if let Some(typed) = field.value().copied().flatten() {
+                        if let Some(&typed) = field.edit.events.landed_number() {
                             corner[axis] = typed;
                         }
                     }

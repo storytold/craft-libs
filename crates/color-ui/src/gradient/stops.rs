@@ -205,7 +205,7 @@ fn insert<T: Stop>(list: &mut Vec<T>, stop: T) -> usize {
 
 /// The stops to edit in `row`: the opacity list is written out when it was empty and an opacity
 /// stop is edited.
-fn explicit(stops: &GradientStops, row: StopRow) -> GradientStops {
+pub(crate) fn explicit(stops: &GradientStops, row: StopRow) -> GradientStops {
     match row {
         StopRow::Color => stops.clone(),
         StopRow::Opacity => GradientStops { color: stops.color.clone(), opacity: stops.opacity_stops().into_owned() },
@@ -262,6 +262,19 @@ fn relocate<T: Stop>(list: &mut Vec<T>, i: usize, location: f32) -> usize {
         false if location == from => i,
         false => list.partition_point(|s| s.location() <= location),
     };
+    list.insert(at, stop);
+    at
+}
+
+/// Puts stop `i` of `list` back at `location`, where it was stop `began`. Among stops at that location it takes the
+/// place nearest to `began`. Returns its new index.
+#[cfg(feature = "ui")]
+pub(crate) fn put_back<T: Stop>(list: &mut Vec<T>, i: usize, location: f32, began: usize) -> usize {
+    let mut stop = list.remove(i);
+    stop.set_location(location);
+    let low = list.partition_point(|s| s.location() < location);
+    let high = list.partition_point(|s| s.location() <= location);
+    let at = began.max(low).min(high);
     list.insert(at, stop);
     at
 }

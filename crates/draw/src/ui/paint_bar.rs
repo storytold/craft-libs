@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, Value};
+use craft_behavior::{DocKey, EditEvent, EditEvents, EditedPart, IconId, Mixed, Value, newer_or_start};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
@@ -698,11 +698,8 @@ impl<M: Value> Pass<'_, M> {
         if live.is_some() {
             self.live_out_of_range = live;
         }
-        self.emit(events, move |v, shown: Option<f64>| {
-            if let Some(percent) = shown {
-                set(v, (percent / 100.0).clamp(low, high));
-            }
-        });
+        // A field left empty keeps its value.
+        self.emit(events.filter_map_or_cancel(|percent| percent), move |v, percent| set(v, (percent / 100.0).clamp(low, high)));
     }
 
     /// The brush tip's Angle: whole degrees in [`ANGLE_RANGE`] behind an angle icon, the caption its accessible name.
@@ -739,12 +736,13 @@ impl<M: Value> Pass<'_, M> {
         });
         let AngleCollected { events, alert, invalid, rejected } = collected.into_inner();
         let unparsed_end = checked && rejected;
-        // The Brush's Angle committed empty keeps the angle, with the range alert.
+        // An Angle left empty keeps the angle; the Brush's reports it with the range alert.
         let blank = |event: &EditEvent<Option<f64>>| matches!(event, EditEvent::Commit { after: None, .. } | EditEvent::Set { after: None, .. });
         let committed_blank = checked && events.iter().any(blank);
         // Only a proposed angle is made whole: a `before` keeps the host's angle, so a cancel or an undo restores it.
-        let whole = |shown: Option<f64>| shown.map(|degrees| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()));
-        let events: EditEvents<Option<f64>> = events
+        let whole = |degrees: f64| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
+        let events: EditEvents<f64> = events
+            .filter_map_or_cancel(|degrees| degrees)
             .into_iter()
             .map(|event| match event {
                 EditEvent::Update { id, value, .. } => EditEvent::update(id, whole(value)),
@@ -753,11 +751,7 @@ impl<M: Value> Pass<'_, M> {
                 other => other,
             })
             .collect();
-        self.emit(events, |v, shown: Option<f64>| {
-            if let Some(degrees) = shown {
-                v.angle = degrees;
-            }
-        });
+        self.emit(events, |v, degrees| v.angle = degrees);
         // The alerts the field does not report name the angle kept once the events applied: a refused edit's cancel
         // restores the angle it started from, not a number typed before.
         let alert = alert.or_else(|| committed_blank.then(|| angle_alert(self.values.angle)));
@@ -786,7 +780,7 @@ impl<M: Value> Pass<'_, M> {
         let current = self.values.mode.clone();
         let pick = Field::new(caption.clone())
             .id_salt("mode")
-            .show(ui, |ui, _| Select::new(caption.clone(), Bind::given(current.clone()), entries).show(ui).value().cloned())
+            .show(ui, |ui, _| Select::new(caption.clone(), Bind::given(current.clone()), entries).show(ui).landed().cloned())
             .inner
             .flatten();
         if let Some(mode) = pick {
@@ -805,7 +799,7 @@ impl<M: Value> Pass<'_, M> {
         let current = *mode;
         let pick = Field::new(words.mode.clone())
             .id_salt("mode")
-            .show(ui, |ui, _| Select::new(words.mode.clone(), Bind::given(current), &entries).show(ui).value().copied())
+            .show(ui, |ui, _| Select::new(words.mode.clone(), Bind::given(current), &entries).show(ui).landed().copied())
             .inner
             .flatten();
         if let Some(next) = pick.filter(|next| *next != current) {
@@ -871,20 +865,33 @@ impl<M: Value> Pass<'_, M> {
             }
             entries.push(Entry::new(index, name.clone()));
         }
-        let shown = self.values.mixer.combination.min(MIXER_COMBINATIONS.len() - 1);
-        let pick = Field::new(words.combination.clone())
-            .side(SideLabel::new().kind(LabelKind::Hidden))
-            .id_salt("mixer-combination")
-            .show(ui, |ui, _| Select::new(words.combination.clone(), Bind::given(shown), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(index) = pick {
-            self.set_with(&words.combination, |v| {
-                v.mixer.combination = index;
-                if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(index) {
-                    (v.mixer.wet, v.mixer.load, v.mixer.mix) = (*wet, *load, *mix);
-                }
+        let entry_of = |mixer: &MixerValues| mixer.combination.min(MIXER_COMBINATIONS.len() - 1);
+        // Escape puts back what a combination sets, and keeps each value that the app changed in the meantime.
+        let merged = |start: &MixerValues, left: &MixerValues, now: &MixerValues| MixerValues {
+            combination: newer_or_start(&start.combination, &left.combination, &now.combination),
+            wet: newer_or_start(&start.wet, &left.wet, &now.wet),
+            load: newer_or_start(&start.load, &left.load, &now.load),
+            mix: newer_or_start(&start.mix, &left.mix, &now.mix),
+            ..now.clone()
+        };
+        let set = |mixer: &mut MixerValues, index: usize| {
+            mixer.combination = index;
+            if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(index) {
+                (mixer.wet, mixer.load, mixer.mix) = (*wet, *load, *mix);
+            }
+        };
+        let mut next = self.values.mixer.clone();
+        let shown =
+            Field::new(words.combination.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt("mixer-combination").show(ui, |ui, cx| {
+                let edited = cx.memory::<EditedPart<MixerValues>>();
+                // The Custom entry has no values of its own.
+                let is_custom = |index: &usize| MIXER_COMBINATIONS.get(*index).is_some_and(Option::is_none);
+                let entry = edited.entry(entry_of(&next), entry_of, is_custom);
+                let pick = Select::new(words.combination.clone(), Bind::given(entry), &entries).show(ui);
+                edited.land_entry(&pick.events, &mut next, merged, set);
             });
+        if shown.inner.is_some() {
+            self.set_with(&words.combination, |v| v.mixer = next);
         }
     }
 }

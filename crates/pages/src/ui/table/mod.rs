@@ -10,6 +10,9 @@ pub mod size_picker;
 pub(crate) mod stories;
 
 pub use edges::{BorderEdges, BorderPreset, EdgeKey, EdgeLook, EdgePicker, EdgePickerStyle, EdgePickerWords, EdgeSize, SampleArea};
-pub use properties::{CellAlign, RowHeight, TableChange, TableProperties, TablePropertiesOutput, TablePropertiesWords, TableValues, TextDirection};
+pub use properties::{
+    CellAlign, RowHeight, TableChange, TableLength, TableLengthEdit, TableProperties, TablePropertiesOutput, TablePropertiesWords, TableValues,
+    TextDirection,
+};
 pub use selection::{CellSelectionOverlay, CellSelectionStyle, TableGeometry};
 pub use size_picker::{TableSizePicker, TableSizePickerOutput, TableSizePickerStyle, TableSizePickerWords};

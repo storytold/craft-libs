@@ -90,7 +90,9 @@ pub struct TextOptions {
     /// dialog an Enter also keeps the focus, even with `enter_leaves`, as a plain field's does.
     pub restore_on_escape: bool,
     /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
-    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct
+    /// and the value goes back to the one from before the typing, except with [`keeps_rejected`](Self::keeps_rejected).
+    /// Until Enter, text that the codec does not read leaves the last typed value that applied.
     pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,

@@ -353,9 +353,15 @@ impl<'a> PhotoFilterEditor<'a> {
             if let Some(mut picked) = preset_edit {
                 picked.submitted = false;
                 picked.escaped = false;
+                // Several keys in one pass of the closed list are one edit, to the last entry.
+                let mut sets = picked.events.iter().filter(|event| matches!(event, EditEvent::Set { .. })).count();
                 picked.events = std::mem::take(&mut picked.events)
                     .into_iter()
-                    .filter(|event| !matches!(event, EditEvent::Set { after, .. } if *after == preset))
+                    .filter(|event| {
+                        let EditEvent::Set { after, .. } = event else { return true };
+                        sets -= 1;
+                        sets == 0 && *after != preset
+                    })
                     .map(|mut event| {
                         if let EditEvent::Begin { label, .. } | EditEvent::Set { label, .. } = &mut event {
                             *label = Arc::from(words.filter.as_str());
@@ -364,7 +370,8 @@ impl<'a> PhotoFilterEditor<'a> {
                     })
                     .collect();
                 run.push(cx, picked, |base, entry| PhotoFilter {
-                    color: entry.map_or(base.color, PhotoFilterPreset::color),
+                    // The preset of the color before the edit gives that color with every digit.
+                    color: entry.filter(|entry| Some(*entry) != PhotoFilterPreset::of(base.color)).map_or(base.color, PhotoFilterPreset::color),
                     density: now.density,
                     ..*base
                 });

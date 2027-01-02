@@ -7,7 +7,7 @@ use std::sync::Arc;
 use kurbo::{Point, Rect};
 
 use craft_behavior::edit_history::Step;
-use craft_behavior::{EditEvent, EditHistory, Mixed};
+use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed};
 
 /// One pin: where it attaches on the rest mesh and where it holds that point now, in document
 /// units (PhotoCraft `PuppetPin { src, dst, rotate, depth }`, VectorCraft `rest`, `at`, `angle`).
@@ -416,9 +416,14 @@ impl PinWarpSession {
                 self.replace(after, solver);
                 self.before = None;
             }
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = self.before.take() {
-                    self.replace(before, solver);
+            EditEvent::Cancel { before, reason, .. } => {
+                // Pins that the app changed during the gesture stay as they are. An Undo or a Redo steps the pins only
+                // after the cancel, so it starts from the pins before the gesture. A cancel that gives the pins gives them
+                // with what the app changed beside the number of a field.
+                let moved = before.is_none() && reason == CancelReason::HostChanged;
+                let given = before.and_then(|before| before.same().cloned());
+                if let Some(before) = self.before.take().filter(|_| !moved) {
+                    self.replace(given.unwrap_or(before), solver);
                 }
             }
             EditEvent::Set { after, .. } => self.replace(after, solver),

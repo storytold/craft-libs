@@ -280,7 +280,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             let ((), stops) = focus::stops_in(&ctx, || {
                 Field::new(label.clone()).side(SideLabel::new().access_key('W', None)).show(ui, |ui, _| {
                     let list = Select::new(label.clone(), Bind::given(value.clone()), &entries).enter_submits(true).opens_on_f4();
-                    if let Some(picked) = list.show(ui).value() {
+                    if let Some(picked) = list.show(ui).landed() {
                         value.clone_from(picked);
                     }
                 });

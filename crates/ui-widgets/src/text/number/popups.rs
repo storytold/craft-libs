@@ -84,18 +84,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .and_then(|pick| self.checked_preset_preview(pick));
         self.preset_preview = hover_preview::follow(cx, preview);
         if let Some(pick) = picked {
-            match pick {
-                NumberPick::Number(value) => cx.set(V::of_number(self.settle_stored(value))),
-                NumberPick::Choice(id) => {
-                    if let Some(name) = V::from_name(id) {
-                        cx.set(name);
-                    }
-                }
+            let value = match pick {
+                NumberPick::Number(value) => Some(V::of_number(self.settle_stored(value))),
+                NumberPick::Choice(id) => V::from_name(id),
+            };
+            match value {
+                Some(value) => self.set_over_draft(cx, value),
+                // The host applies a choice that is no value of this field.
+                None => Self::end_draft(cx),
             }
             self.picked = Some(pick);
-            // A field that keeps typed text as a draft ends it with the pick, also where the pick leaves the value as
-            // it is: the draft would otherwise commit over the explicit pick at the next Enter. A pick that changes
-            // the value ended the draft already, and a field applying typed text has no draft held back.
+            // A field that keeps typed text as a draft ends it with the pick also where its binding refuses the picked
+            // value: the draft would otherwise commit over the explicit pick at the next Enter.
             if self.commit_typed {
                 cx.set_draft(None);
             }

@@ -6901,6 +6901,33 @@ fn a_strict_decimal_field_reports_text_with_the_other_mark_on_enter() {
     }
 }
 
+/// A field without the strict option reads a decimal typed with the other mark than its locale's, with a unit, a sign or
+/// an operator too. Three digits after the mark are a digit group, and no number where the locale groups with a space:
+/// the field then has the value from before the typing. A strict field keeps its report.
+#[trial]
+fn a_field_reads_a_decimal_typed_with_the_other_mark() {
+    for (tag, text, kept) in [
+        ("de", "18.5", 18.5),
+        ("de", "18,5", 18.5),
+        ("de", "2*18.5", 37.0),
+        ("de", "18.5+1", 19.5),
+        ("de", "1.234", 1234.0),
+        ("de", "18.5.3", 30.0),
+        ("sv", "18.5", 18.5),
+        ("sv", "1.234", 30.0),
+        ("fr", "18.5", 18.5),
+        ("fr", "1.234", 30.0),
+        ("en", "18,5", 18.5),
+        ("en", "1,234", 1234.0),
+    ] {
+        let (value, reports) = strict_entered(region_host(tag), text, false);
+        assert_eq!(value, Some(kept), "{text} under {tag}");
+        assert!(reports.is_empty(), "{text} under {tag} is in the range: {reports:?}");
+    }
+    let (value, reports) = strict_entered(region_host("de"), "18.5", true);
+    assert_eq!((value, reports.len()), (Some(18.0), 1), "a strict field commits the number in front of the mark and reports it");
+}
+
 /// A strict field that cancels a rejected Enter reports text that is no number as an invalid entry once, over its
 /// range, and keeps its value; without the cancel it reports nothing, as before (PhotoCraft #17865).
 #[trial]

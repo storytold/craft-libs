@@ -274,10 +274,12 @@ pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>,
             ROWS.iter().enumerate().map(|(at, row)| Entry::new(Subset::Row(at), (row.word)(words).clone()).enabled(row.fields().next().is_some())),
         );
         entries.push(Entry::new(Subset::Custom, words.subset_custom.clone()));
-        let picked = Select::new(words.subset.clone(), Bind::given(subset), &entries).show(ui).events;
-        if let Some(fields) = picked.value().and_then(|subset| subset.fields(source)) {
-            picking.chosen = fields;
-        }
+        let picked = Select::new(words.subset.clone(), Bind::given(subset), &entries).show(ui);
+        picked.apply_to(&mut picking.chosen, |chosen, subset| {
+            if let Some(fields) = subset.fields(source) {
+                *chosen = fields;
+            }
+        });
         Stack::new().label(words.groups.clone()).show(ui, |ui, _| {
             for row in ROWS {
                 let fields: Vec<&'static str> = row.fields().collect();

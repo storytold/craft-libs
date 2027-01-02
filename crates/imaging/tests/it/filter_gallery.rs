@@ -16,12 +16,13 @@ use craft_imaging::ui::filter_gallery::{
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_theme::Srgba;
 use craft_ui::canvas::{PixelRect, RasterSource};
-use craft_ui::contract::{Bind, Job};
+use craft_ui::contract::{Bind, Job, Role};
 use craft_ui::dialog::{DrawnColors, FullWindowWorkspace as _, WorkspaceCx};
-use craft_ui::patterns::form_dialogs::{Param, ParamKind};
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
 use craft_ui::primitives::Revision;
 use craft_ui::primitives::textures::{FakeThumbSource, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::requests::{PathKind, PathRequest};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::value_drag::SliderScale;
 use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
@@ -187,6 +188,133 @@ impl Rig {
     fn events(&self) -> Vec<FilterGalleryEvent> {
         self.events.borrow().clone()
     }
+}
+
+/// Opens the Filter list of the settings column.
+fn open_filter_list(rig: &mut Rig) {
+    let list = rig
+        .fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|list| rig.fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Filter")))
+        .expect("the Filter list");
+    rig.fixture.click(&list).settle();
+}
+
+/// Sets `list` on the workspace in one call, as an app does.
+fn set_fields(rig: &Rig, list: &[(&str, serde_json::Value)]) -> Result<(), String> {
+    let list: Vec<_> = list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+    rig.workspace.borrow_mut().set_json_fields(rig.fixture.ctx(), &*rig.source, &list)
+}
+
+/// A filter that the app gives another layer while the Filter list is open keeps its undo step after Escape.
+#[trial]
+fn a_change_of_another_layer_during_the_filter_list_keeps_its_undo_step() {
+    let mut rig = rig(FilterGallerySession::new("sponge", &Catalog), true);
+    assert_eq!(set_fields(&rig, &[("add", serde_json::json!(true))]), Ok(()));
+    rig.fixture.settle();
+    assert_eq!(rig.workspace.borrow().selected(), 1, "the new layer is selected");
+    open_filter_list(&mut rig);
+    rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let applied = filters(rig.workspace.borrow().session())[1].to_owned();
+    assert_ne!(applied, "sponge", "the arrow key applies another filter");
+    let other = [("select", serde_json::json!(0)), ("filter", serde_json::json!("chalk")), ("select", serde_json::json!(1))];
+    assert_eq!(set_fields(&rig, &other), Ok(()));
+    rig.fixture.settle();
+    rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["chalk", "sponge"], "Escape puts back the filter of the list's layer alone");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["chalk", applied.as_str()], "the first Undo takes back what Escape put back");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["sponge", applied.as_str()], "the second one takes back the filter of the other layer");
+}
+
+/// The app selects another layer that has the filter which the open Filter list previews. Escape leaves that layer alone.
+#[trial]
+fn escape_after_the_app_selects_another_layer_leaves_its_filter() {
+    let mut rig = rig(FilterGallerySession::new("sponge", &Catalog), true);
+    assert_eq!(set_fields(&rig, &[("add", serde_json::json!(true))]), Ok(()));
+    rig.fixture.settle();
+    open_filter_list(&mut rig);
+    rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let applied = filters(rig.workspace.borrow().session())[1].to_owned();
+    assert_ne!(applied, "sponge", "the arrow key applies another filter");
+    assert_eq!(set_fields(&rig, &[("select", serde_json::json!(0)), ("filter", serde_json::json!(applied))]), Ok(()));
+    rig.fixture.settle();
+    rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), [applied.as_str(), applied.as_str()]);
+}
+
+/// Escape in the open Filter list puts back the filter with the settings of the user's own, and the undo steps of the
+/// filters that the arrow keys applied go: Undo takes back the edit from before the list opened.
+#[trial]
+fn escape_in_the_filter_list_puts_the_settings_and_the_history_back() {
+    let mut rig = rig(FilterGallerySession::new("sponge", &Catalog), true);
+    let defaults = rig.workspace.borrow().session().clone();
+    let layer = defaults.effects[0].id;
+    assert!(rig.workspace.borrow_mut().set_layer_fields(layer, [("size".to_owned(), FieldValue::Number(31.0))]), "the layer takes the size");
+    rig.fixture.settle();
+    let start = rig.workspace.borrow().session().clone();
+    assert_ne!(start, defaults, "the layer has settings of its own");
+    open_filter_list(&mut rig);
+    for key in [Key::ArrowDown, Key::ArrowUp, Key::ArrowUp] {
+        rig.fixture.key(key, Modifiers::NONE).settle();
+    }
+    assert_ne!(filters(rig.workspace.borrow().session()), ["sponge"], "the arrow keys apply other filters");
+    // A list of fields that is refused changes nothing, so Escape does the same after it.
+    let refused = set_fields(&rig, &[("toggle", serde_json::json!(0)), ("noSuchField", serde_json::json!(true))]);
+    assert!(refused.is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list");
+    rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*rig.workspace.borrow().session(), start, "Escape puts the filter and its settings back");
+    assert!(matches!(rig.events().last(), Some(FilterGalleryEvent::Stack(EffectChange::PutBack { index: 0, .. }))), "{:?}", rig.events());
+
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(*rig.workspace.borrow().session(), defaults, "Undo takes back the edit of the settings");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(*rig.workspace.borrow().session(), defaults, "and there is no step before it");
+}
+
+/// The open Filter list applies the filter from before it again, with its default settings. Escape puts back the settings
+/// from before the list, unless the app changes the settings of the layer before the next pass shows them: then it keeps
+/// those.
+#[trial]
+fn escape_in_the_filter_list_keeps_settings_that_the_app_sets_before_the_next_pass() {
+    for (from_app, left) in [(None, 31.0), (Some(12.0), 12.0)] {
+        let mut rig = rig(FilterGallerySession::new("sponge", &Catalog), true);
+        let defaults = rig.workspace.borrow().session().clone();
+        let layer = defaults.effects[0].id;
+        let set_size = |rig: &Rig, size| rig.workspace.borrow_mut().set_layer_fields(layer, [("size".to_owned(), FieldValue::Number(size))]);
+        assert!(set_size(&rig, 31.0), "the layer takes the size");
+        rig.fixture.settle();
+        open_filter_list(&mut rig);
+        rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(filters(rig.workspace.borrow().session()), ["cutout"], "the arrow key applies another filter");
+        rig.fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE)]);
+        assert_eq!(*rig.workspace.borrow().session(), defaults, "the list applies the first filter with its defaults");
+        if let Some(size) = from_app {
+            assert!(set_size(&rig, size), "the layer takes the size of the app");
+        }
+        rig.fixture.settle();
+        rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let workspace = rig.workspace.borrow();
+        let effect = &workspace.session().effects[0];
+        assert_eq!((effect.filter.as_str(), effect.fields.number("size")), ("sponge", Some(left)), "the app sets {from_app:?}");
+    }
+}
+
+/// A filter put back need not be in the catalog, keeps the eye and the identity of the layer, and changes nothing twice.
+#[trial]
+fn a_filter_put_back_need_not_be_in_the_catalog() {
+    let mut session = FilterGallerySession::new("cutout", &Catalog);
+    let (layer, mut selected) = (session.effects[0].id, 0);
+    assert!(session.apply(EffectChange::set_visible(0, false), &Catalog, &mut selected));
+    let fields = DialogFields::from_pairs([("amount", FieldValue::Number(3.0))]);
+    let change = EffectChange::put_back(0, "gone", fields.clone());
+    assert!(session.apply(change.clone(), &Catalog, &mut selected), "the layer changes");
+    let effect = &session.effects[0];
+    assert_eq!((effect.filter.as_str(), &effect.fields, effect.visible, effect.id), ("gone", &fields, false, layer));
+    assert!(!session.apply(change, &Catalog, &mut selected), "the same again changes nothing");
+    assert!(!session.apply(EffectChange::put_back(1, "cutout", DialogFields::new()), &Catalog, &mut selected), "there is no second layer");
 }
 
 // ⌘Z steps the stack's history: the selection moves onto the layers that remain, and the `Select` event comes from

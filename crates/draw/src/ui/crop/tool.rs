@@ -258,8 +258,20 @@ pub struct CropTool {
     /// The document of the selection's untouched frame that a scrub of a ratio field began over, while the scrub runs, for
     /// [`cancel_refit`](Self::cancel_refit).
     scrub_from: Option<CropDocKey>,
+    /// The selection's untouched frame that the last choice of a ratio or size began from, for
+    /// [`cancel_refit`](Self::cancel_refit).
+    chosen_from: Option<ChosenFrom>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
+}
+
+/// The session over the selection's untouched frame, as it was before a choice in the preset list refitted the frame.
+#[derive(Clone, Debug)]
+struct ChosenFrom {
+    document: CropDocKey,
+    session: CropSession,
+    /// The frame that the choices since then left.
+    left: Option<CropBox>,
 }
 
 impl CropTool {
@@ -525,6 +537,13 @@ impl CropTool {
             self.scrub_from = None;
             // The user's own choice stands, also a free one that leaves the options as the edit cleared them.
             self.forget_cleared();
+            let left = self.session.frame();
+            if self.session.is_default() && self.session.from_selection() {
+                self.chosen_from = Some(ChosenFrom { document: document.key, session: self.session.clone(), left });
+            } else {
+                // A frame that something else changed since is not the choice's any more.
+                self.chosen_from = self.chosen_from.take().filter(|from| from.left == left);
+            }
         }
         if self.selects(settings) {
             if editing && self.scrub_from.is_none() {
@@ -552,6 +571,9 @@ impl CropTool {
             return None;
         }
         let event = self.session.set(next, false, &self.step);
+        if let Some(from) = &mut self.chosen_from {
+            from.left = self.session.frame();
+        }
         self.synced = None;
         Some(CropEvent::Frame(event))
     }
@@ -606,17 +628,42 @@ impl CropTool {
     /// Escape cancelled a scrub of a ratio field that began over the selection's untouched frame
     /// ([`CropRatioChange::cancelled`](super::CropRatioChange::cancelled)); `settings` hold the stored ratio and size the
     /// bar put back. The frame stays the selection's untouched one with its box steps, not fitted to the restored ratio,
-    /// and the list shows Selection again. False, and nothing changed, when no such scrub ran (it began over another
+    /// and the list shows Selection again. Escape in the preset list that opened on Selection is the same: the frame and
+    /// its box steps are again the ones from before the first entry that the list applied, so the frame can change
+    /// ([`frame`](Self::frame)). False, and nothing changed, when no such scrub or choice ran (it began over another
     /// frame or document, or made no change), when the frame was edited since, and while a drag runs.
     pub fn cancel_refit(&mut self, settings: &CropSettings, document: &CropDocument) -> bool {
         self.session.ratio_base(false);
-        let Some(key) = self.scrub_from.take() else { return false };
+        let chosen = self.chosen_from.take();
+        let Some(key) = self.scrub_from.take() else {
+            return chosen.is_some_and(|from| self.cancel_choice(from, settings, document));
+        };
         if self.dragging || key != document.key || self.session.frame_document() != Some(key) || !self.selects(settings) {
             return false;
         }
         // The scrub fitted nothing (half a ratio is none), so the frame, its box history and an armed Straighten stay.
         self.ignored = Some((key, settings.clone()));
         self.size_entered = false;
+        true
+    }
+
+    /// Puts the selection's untouched frame back as `from` has it, with its box steps. False, and nothing changed, for
+    /// another document, a frame edited since and while a drag runs.
+    fn cancel_choice(&mut self, from: ChosenFrom, settings: &CropSettings, document: &CropDocument) -> bool {
+        if self.dragging || from.document != document.key || self.session.frame_document() != Some(document.key) || self.session.frame() != from.left
+        {
+            return false;
+        }
+        // Straighten is the user's own switch: it stays as it is now.
+        let straighten = *self.session.straighten();
+        self.session = from.session;
+        *self.session.straighten_mut() = straighten;
+        self.synced = None;
+        self.swapped = None;
+        if self.selects(settings) {
+            self.ignored = Some((document.key, settings.clone()));
+            self.size_entered = false;
+        }
         true
     }
 
@@ -818,6 +865,7 @@ impl CropTool {
         self.ignored = None;
         self.size_entered = false;
         self.scrub_from = None;
+        self.chosen_from = None;
         if self.dragging {
             self.session.finish_drag();
             self.dragging = false;

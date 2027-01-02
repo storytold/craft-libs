@@ -332,7 +332,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
             alert,
             id: field.edit.response.id,
             left_by_tab: field.edit.left_by_tab.is_some(),
-            edits: percent_events(field.edit.events, value),
+            edits: percent_events(field.edit.events),
         };
     });
     out
@@ -367,7 +367,7 @@ fn percent_base(name: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -
         .tooltip(tooltip)
 }
 
-/// The percent field's edits as values: a cleared field keeps `value`.
-pub(crate) fn percent_events(events: EditEvents<Option<f64>>, value: f64) -> EditEvents<f64> {
-    events.map(|typed| typed.unwrap_or(value))
+/// The percent field's edits as values: a field left empty keeps its value.
+pub(crate) fn percent_events(events: EditEvents<Option<f64>>) -> EditEvents<f64> {
+    events.filter_map_or_cancel(|typed| typed)
 }

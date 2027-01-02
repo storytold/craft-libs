@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::quad::{BoxState, TransformMode};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
-use craft_behavior::{EditEvent, GestureId, Mixed};
+use craft_behavior::{Anchor9, CancelReason, EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession, TransformWarp};
 use craft_ui::testing::trial;
 use std::sync::Arc;
@@ -63,6 +63,199 @@ fn nudge(s: &mut TransformSession<Warp>, state: BoxState, now: f64) {
 
 fn near(a: Point, b: Point) -> bool {
     (a - b).hypot() < 1e-6
+}
+
+/// A canceled gesture leaves the box only when the app changed it since. An Undo that ends the gesture, which gives no
+/// value from before either, puts back the box that the gesture began on.
+#[trial]
+fn a_canceled_gesture_keeps_the_box_only_after_a_change_by_the_app() {
+    let (start, dragged) = (BoxState::from_rect(FRAME), moved(doc(15.0, 5.0)));
+    let cases = [
+        (CancelReason::HostChanged, None, dragged),
+        (CancelReason::UndoDuringGesture, None, start),
+        (CancelReason::Escape, Some(Mixed::Same(start)), start),
+    ];
+    for (reason, before, left) in cases {
+        let case = format!("{reason:?}");
+        let (mut s, id) = (session(), GestureId::new(1));
+        s.apply(TransformEdit::Box(begin(id)), 0.0);
+        s.apply(TransformEdit::Box(update(id, dragged)), 0.1);
+        assert_eq!(s.state(), &dragged, "{case}: the drag moves the box");
+        s.apply(TransformEdit::Box(EditEvent::cancel(id, reason, before)), 0.2);
+        assert_eq!(s.state(), &left, "{case}");
+    }
+}
+
+/// A row of the fields with the box `state`, as the fields report a typed number.
+fn row(state: BoxState) -> TransformRow {
+    TransformRow::new(state, 0.0)
+}
+
+/// A session in which a width of 400 is being typed, and the gesture of the typing.
+fn typing_a_width() -> (TransformSession<Warp>, GestureId) {
+    let (mut s, id) = (session(), GestureId::new(1));
+    s.apply(TransformEdit::Fields(Box::new(begin(id))), 0.0);
+    s.apply(TransformEdit::Fields(Box::new(update(id, row(BoxState::from_rect(FRAME).scaled_about_pivot(2.0, 1.0))))), 0.1);
+    assert!((s.quad()[1] - s.quad()[0]).hypot() > 399.0, "the typed width applies");
+    (s, id)
+}
+
+/// A preset or a reference point that the app sets while a number is typed stays after Escape, and after an Undo that
+/// ends the typing. The cancel takes back only the typed number. The Undo then takes back what the app set.
+#[trial]
+fn a_cancel_keeps_a_preset_or_a_reference_point_set_during_the_typing() {
+    let edits: [fn() -> TransformEdit<Warp>; 3] = [
+        || TransformEdit::Preset(TransformPreset::Rotate90Clockwise),
+        || TransformEdit::Preset(TransformPreset::FlipHorizontal),
+        || TransformEdit::Pivot(Anchor9::TopLeft),
+    ];
+    for edit in edits {
+        let case = format!("{:?}", edit());
+        let mut alone = session();
+        alone.apply(edit(), 0.0);
+        let start = BoxState::from_rect(FRAME);
+        assert_ne!(alone.state(), &start, "{case}: the edit changes the box");
+        for reason in [CancelReason::Escape, CancelReason::UndoDuringGesture] {
+            let (mut s, id) = typing_a_width();
+            s.apply(edit(), 0.2);
+            assert_eq!(s.applied_state(), alone.state(), "{case}, {reason:?}: the box without the typing has the edit");
+            let before = (reason == CancelReason::Escape).then(|| Mixed::Same(row(start)));
+            s.apply(TransformEdit::Fields(Box::new(EditEvent::cancel(id, reason, before))), 0.3);
+            assert_eq!(s.state(), alone.state(), "{case}, {reason:?}: only the typed number is taken back");
+            s.settle(0.4, false);
+            assert!(s.undo(), "{case}, {reason:?}: the edit is a step of its own");
+            assert_eq!(s.state(), &start, "{case}, {reason:?}: Undo takes it back");
+            assert!(!s.can_undo(), "{case}, {reason:?}: the typing left no step");
+        }
+    }
+}
+
+/// A preset or a reference point that the app sets while a number is typed stays when the typing goes on and when Enter
+/// commits the number. The box is the one that the typed number and then the edit make. Each value of the typing is made
+/// from the box it began on, so the edit applies once. Undo takes back the number and the edit together.
+#[trial]
+fn typing_on_keeps_a_preset_or_a_reference_point_set_during_the_typing() {
+    let edits: [fn() -> TransformEdit<Warp>; 3] = [
+        || TransformEdit::Preset(TransformPreset::Rotate90Clockwise),
+        || TransformEdit::Preset(TransformPreset::FlipHorizontal),
+        || TransformEdit::Pivot(Anchor9::TopLeft),
+    ];
+    let start = BoxState::from_rect(FRAME);
+    let typed = |scale: f64| row(start.scaled_about_pivot(scale, 1.0));
+    for edit in edits {
+        // The width typed first and the edit after it, each once.
+        let in_turn = |scale: f64| {
+            let mut s = session();
+            s.apply(TransformEdit::Fields(Box::new(set(typed(scale)))), 0.0);
+            s.apply(edit(), 0.1);
+            *s.state()
+        };
+        let case = format!("{:?}", edit());
+        assert_ne!(in_turn(3.0), typed(3.0).state, "{case}: the edit changes the box");
+
+        let (mut s, id) = typing_a_width();
+        s.apply(edit(), 0.2);
+        assert_eq!(*s.state(), in_turn(2.0), "{case}: the edit applies to the typed box");
+        for scale in [2.5, 3.0] {
+            s.apply(TransformEdit::Fields(Box::new(update(id, typed(scale)))), 0.3);
+            assert_eq!(*s.state(), in_turn(scale), "{case}: the next typed width has the edit");
+        }
+        s.apply(TransformEdit::Fields(Box::new(commit(id, typed(3.0)))), 0.4);
+        assert_eq!(*s.state(), in_turn(3.0), "{case}: so has the committed one");
+        s.settle(0.5, false);
+        assert!(s.undo(), "{case}: the typing and the edit are a step");
+        assert_eq!((*s.state(), s.can_undo()), (start, false), "{case}: one step");
+
+        let (mut s, id) = typing_a_width();
+        s.apply(edit(), 0.2);
+        s.apply(TransformEdit::Fields(Box::new(update(id, typed(3.0)))), 0.3);
+        s.apply(TransformEdit::Fields(Box::new(EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row(start)))))), 0.4);
+        let mut alone = session();
+        alone.apply(edit(), 0.0);
+        assert_eq!(s.state(), alone.state(), "{case}: Escape after more typing takes back the number alone");
+        // The next typing starts afresh.
+        let (from, id) = (*s.state(), GestureId::new(2));
+        s.apply(TransformEdit::Fields(Box::new(begin(id))), 0.5);
+        s.apply(TransformEdit::Fields(Box::new(update(id, row(from.moved(doc(5.0, 0.0)))))), 0.6);
+        assert_eq!(*s.state(), from.moved(doc(5.0, 0.0)), "{case}: the edit of the typing before is not made again");
+    }
+}
+
+/// A reference point picked in the fields while a number is typed stays at its point of the box when the typing goes on,
+/// after Enter and after Escape. The fields report the pick as a row with the same corners and another pivot.
+#[trial]
+fn a_point_picked_in_the_fields_during_the_typing_stays() {
+    let start = BoxState::from_rect(FRAME);
+    let anchor = Anchor9::TopLeft;
+    let start_point = start.point_at(anchor);
+    assert_ne!(start_point, start.pivot);
+
+    let pick_during_typing = || {
+        let (mut s, id) = typing_a_width();
+        let typed = *s.state();
+        let picked = row(BoxState::new(typed.quad, typed.point_at(anchor)));
+        s.apply(TransformEdit::Fields(Box::new(set(picked))), 0.2);
+        (s, id)
+    };
+
+    let (mut s, id) = pick_during_typing();
+    let updated = start.scaled_about_pivot(2.5, 1.0);
+    s.apply(TransformEdit::Fields(Box::new(update(id, row(updated)))), 0.3);
+    assert_eq!(s.state().pivot, updated.point_at(anchor));
+    let committed = start.scaled_about_pivot(3.0, 1.0);
+    s.apply(TransformEdit::Fields(Box::new(commit(id, row(committed)))), 0.4);
+    assert_eq!(s.state().quad, committed.quad);
+    assert_eq!(s.state().pivot, committed.point_at(anchor));
+
+    let (mut s, id) = pick_during_typing();
+    let cancel = EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row(start))));
+    s.apply(TransformEdit::Fields(Box::new(cancel)), 0.3);
+    assert_eq!(s.state().quad, start.quad);
+    assert_eq!(s.state().pivot, start_point);
+}
+
+/// A reference point picked in the fields follows the box changed by a preset in the same pass and stays after Escape cancels typing.
+#[trial]
+fn a_point_picked_in_the_fields_keeps_a_box_the_app_changed_in_the_same_pass() {
+    let anchor = Anchor9::TopLeft;
+    let preset = TransformPreset::Rotate90Clockwise;
+    let pick_after_preset = |s: &mut TransformSession<Warp>| {
+        let typed = *s.state();
+        let picked = row(BoxState::new(typed.quad, typed.point_at(anchor)));
+        let event = EditEvent::set(Mixed::Same(row(typed)), picked, Arc::from(""), None);
+        s.apply(TransformEdit::Preset(preset), 0.2);
+        let rotated = *s.state();
+        s.apply(TransformEdit::Fields(Box::new(event)), 0.2);
+        assert!(s.quad().into_iter().zip(rotated.quad).all(|(actual, expected)| near(actual, expected)));
+        assert!(near(s.state().pivot, rotated.point_at(anchor)));
+    };
+
+    let (mut s, id) = typing_a_width();
+    pick_after_preset(&mut s);
+    let start = BoxState::from_rect(FRAME);
+    let cancel = EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row(start))));
+    s.apply(TransformEdit::Fields(Box::new(cancel)), 0.3);
+    let (_, _, angle) = preset.scale_and_turn();
+    let rotated = start.turned_about_pivot(angle);
+    assert!(s.quad().into_iter().zip(rotated.quad).all(|(actual, expected)| near(actual, expected)));
+    assert!(near(s.state().pivot, rotated.point_at(anchor)));
+
+    pick_after_preset(&mut session());
+}
+
+/// A warp that the app sets while a number is typed ends the typing: the box under the warp stays as it is, a cancel of
+/// the typing takes nothing back, and Undo works.
+#[trial]
+fn a_warp_set_during_the_typing_ends_it() {
+    let (mut s, id) = typing_a_width();
+    let typed = *s.state();
+    s.apply(TransformEdit::Warp(Warp(false)), 0.2);
+    assert!(!s.dragging(), "the typing has ended");
+    s.apply(TransformEdit::Fields(Box::new(EditEvent::cancel(id, CancelReason::Removed, None))), 0.3);
+    assert_eq!((s.warp(), s.state()), (Some(&Warp(false)), &typed), "the warp and its box stay");
+    s.settle(0.4, false);
+    assert!(s.undo(), "the warp and the typed width are a step");
+    assert_eq!((s.warp(), s.state()), (None, &BoxState::from_rect(FRAME)));
 }
 
 // A new session has no result and commits as CloseUntouched; a moved box gives Apply with the

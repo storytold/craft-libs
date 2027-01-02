@@ -3,11 +3,11 @@
 
 use craft_host::{AppInfo, Host, PickId, Picked, ScriptedFiles};
 use craft_theme::Size;
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, FileList, FileListPicker, Param, ParamRows};
 use craft_ui::runtime::requests::ListingRequest;
 use craft_ui::testing::{Fixture, trial};
-use egui::Rect;
+use egui::{Key, Modifiers, Rect};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -23,6 +23,37 @@ fn paths(names: &[&str]) -> Vec<PathBuf> {
 
 fn names(list: &FileList) -> Vec<String> {
     list.files.iter().map(|p| p.file_name().expect("a file name").to_string_lossy().into_owned()).collect()
+}
+
+/// Another entry of Use drops the selected file. Escape in the open list puts the entry and the file back, or keeps the
+/// file that the app selected while the list was open.
+#[trial]
+fn escape_in_the_use_list_puts_the_selected_file_back() {
+    let files = paths(&["a.png", "b.png"]);
+    for app_selects in [false, true] {
+        let mut start = FileList::default();
+        start.files.clone_from(&files);
+        start.selected = Some(files[0].clone());
+        let list = Rc::new(RefCell::new(start.clone()));
+        let held = Rc::clone(&list);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = FileListPicker::new("Files to load", Bind::bound(&mut *held.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        assert_eq!(*list.borrow(), start, "showing the list changes nothing");
+        let select = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&select).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_ne!(list.borrow().mode, start.mode, "the arrow key applies the other entry");
+        assert_eq!(list.borrow().selected, None, "which drops the selected file");
+        if app_selects {
+            list.borrow_mut().selected = Some(files[1].clone());
+            start.selected = Some(files[1].clone());
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*list.borrow(), start, "the app selects a file: {app_selects}");
+    }
 }
 
 /// An answer arriving while the list shows lands in the list once and is written to the binding once: the footer's

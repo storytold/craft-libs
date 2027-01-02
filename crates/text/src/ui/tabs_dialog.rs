@@ -199,9 +199,18 @@ impl TabStopsDialog {
     }
 
     /// Position order after in-place edits, merging stops within [`SAME_POSITION`] (the edited
-    /// row wins), the selection kept on its stop.
+    /// row wins), the selection kept on its stop. A cleared position that a stop ends on is no longer cleared.
     pub fn normalize(&mut self) {
-        let Some(edited) = self.edited.take() else { return };
+        if let Some(edited) = self.edited.take() {
+            self.order_and_merge(edited);
+        }
+        let stops = &self.stops;
+        self.cleared.retain(|gone| !stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
+    }
+
+    /// Puts the stops in position order and merges those within [`SAME_POSITION`]; the row `edited` wins over a row that
+    /// it meets.
+    fn order_and_merge(&mut self, edited: usize) {
         let followed = self.selected.and_then(|at| self.stops.get(at)).copied();
         let mut kept: Vec<(usize, TabStop)> = Vec::with_capacity(self.stops.len());
         for (at, stop) in self.stops.iter().enumerate() {
@@ -220,8 +229,8 @@ impl TabStopsDialog {
         self.selected = followed.and_then(|moved| self.stops.iter().position(|stop| (stop.position - moved.position).abs() < SAME_POSITION));
     }
 
-    /// An in-place edit of the stop at `at`: clamped, and a cleared position it lands on is no
-    /// longer cleared. The rows keep their order until [`normalize`](Self::normalize).
+    /// An in-place edit of the stop at `at`, clamped. The rows keep their order and the cleared positions stay until
+    /// [`normalize`](Self::normalize).
     pub fn edit_position(&mut self, at: usize, position: f32) {
         if !position.is_finite() {
             return;
@@ -229,8 +238,6 @@ impl TabStopsDialog {
         let range = self.position_range();
         let Some(stop) = self.stops.get_mut(at) else { return };
         stop.position = position.clamp(*range.start(), *range.end());
-        let landed = stop.position;
-        self.cleared.retain(|gone| (gone - landed).abs() >= SAME_POSITION);
         self.edited = Some(at);
     }
 
@@ -376,7 +383,6 @@ impl TabStopsDialog {
                 self.draft = None;
                 self.to_edit = false;
                 self.normalize();
-                self.cleared.retain(|gone| !self.stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
             }
             "default_interval" => {
                 if !Self::interval_range().contains(&fields.default_interval) {
@@ -525,13 +531,8 @@ impl TabStopsDialog {
         let edit = Field::new(words.default_stops.clone())
             .show(ui, |ui, _| length_field(unit, words.default_stops.clone(), points, range.clone()).show(ui))
             .inner;
-        for event in edit.into_iter().flat_map(|out| out.edit.events) {
-            if !matches!(event, EditEvent::Update { .. } | EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                continue;
-            }
-            if let Some(Some(points)) = event.value() {
-                self.default_interval = *points as f32;
-            }
+        if let Some(points) = edit.and_then(|out| out.edit.events.landed_number().copied()) {
+            self.default_interval = points as f32;
         }
     }
 
@@ -592,11 +593,11 @@ impl TabStopsDialog {
                         edits.borrow_mut().extend(out.edit.events.into_iter().map(|event| (at, CellEdit::Position(event))));
                     })
                     .cell_field(ALIGNMENT, align, move |out| {
-                        edits.borrow_mut().extend(out.value().copied().map(|align| (at, CellEdit::Align(align))))
+                        edits.borrow_mut().extend(out.landed().copied().map(|align| (at, CellEdit::Align(align))))
                     });
                 if columns.iter().any(|column| column.key == LEADER) {
                     row.cell_field(LEADER, leader, move |out| {
-                        edits.borrow_mut().extend(out.value().copied().map(|leader| (at, CellEdit::Leader(leader))));
+                        edits.borrow_mut().extend(out.landed().copied().map(|leader| (at, CellEdit::Leader(leader))));
                     })
                 } else {
                     row
@@ -629,25 +630,29 @@ impl TabStopsDialog {
     }
 
     /// An in-place position edit: rows keep their order until the edit ends. Escape restores the position the edit
-    /// began from.
+    /// began from, and so does the end of an edit that leaves the field empty. An edit that ends because something else
+    /// changed the position leaves the position as it is.
     pub fn apply_position(&mut self, at: usize, event: EditEvent<Option<f32>>) {
         let Some(current) = self.stops.get(at).map(|stop| stop.position) else { return };
+        let Some(event) = event.filter_map_or_cancel(|position| position) else { return };
         match event {
             EditEvent::Begin { .. } => self.draft = Some((at, current)),
-            EditEvent::Update { value: Some(position), .. } => {
+            EditEvent::Update { value: position, .. } => {
                 self.draft.get_or_insert((at, current));
                 self.edit_position(at, position);
             }
-            EditEvent::Commit { after: Some(position), .. } | EditEvent::Set { after: Some(position), .. } => {
+            EditEvent::Commit { after: position, .. } | EditEvent::Set { after: position, .. } => {
                 self.draft = None;
                 self.edit_position(at, position);
                 self.normalize();
             }
-            EditEvent::Cancel { .. } => {
-                if let Some((row, start)) = self.draft.take() {
+            EditEvent::Cancel { reason, before, .. } => {
+                // The stops changed under the edit, and a revert would take that change back too.
+                let moved = before.is_none() || reason.document_moved();
+                if let Some((row, start)) = self.draft.take().filter(|_| !moved) {
                     self.edit_position(row, start);
-                    self.normalize();
                 }
+                self.normalize();
             }
             _ => {}
         }

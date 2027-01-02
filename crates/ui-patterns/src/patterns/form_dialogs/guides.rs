@@ -42,8 +42,8 @@ use crate::runtime::env::{Env, Label, UnitKind, Units};
 
 use crate::runtime::overlay::CloseReason;
 use crate::sections::GroupBox;
-use crate::text::NumberField;
-use craft_behavior::NumberCodec;
+use crate::text::{NumberField, NumberOutput};
+use craft_behavior::{EditEvent, EditEvents, EditedPart, NumberCodec, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_theme::{Rgba, Srgba};
 
@@ -167,6 +167,19 @@ struct Measure<'a> {
     numbers: &'a Units,
     units: &'a GuideUnits,
     unparsed: Cell<bool>,
+    /// What the number fields of the layout report in this pass; `None` while none is edited.
+    edit: Cell<Option<FieldEdit>>,
+}
+
+/// The edit of a number field in a pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FieldEdit {
+    /// The edit goes on.
+    Running,
+    /// The edit ended, and the field has its value from before it.
+    Canceled,
+    /// The edit ended with a new value.
+    Applied,
 }
 
 impl Measure<'_> {
@@ -177,9 +190,34 @@ impl Measure<'_> {
         }
     }
 
-    /// A number field `label` over the ruler unit showing `shown`, for lengths across `extent` pixels: the value the
-    /// user typed if it differs from the one shown (`Some(None)` is an emptied field).
-    fn input(&self, ui: &mut Ui, label: Label, shown: Option<f64>, extent: f64) -> Option<Option<f64>> {
+    /// Notes the edit in `events`. An applied edit of one field counts more than a canceled one of another.
+    fn note_edit<T>(&self, events: &EditEvents<T>) {
+        let edit = match events.ended() {
+            Some(EditEvent::Cancel { before: Some(_), .. }) => FieldEdit::Canceled,
+            Some(EditEvent::Commit { .. } | EditEvent::Set { .. }) => FieldEdit::Applied,
+            _ if events.is_empty() => return,
+            _ => FieldEdit::Running,
+        };
+        if self.edit.get() != Some(FieldEdit::Applied) {
+            self.edit.set(Some(edit));
+        }
+    }
+
+    /// `length` in the ruler unit, across `extent` pixels.
+    fn in_ruler(&self, length: GuideLength, extent: f64) -> Option<f64> {
+        self.units.to_pixels(length, extent).and_then(|px| self.units.from_pixels(px, self.units.ruler, extent))
+    }
+
+    /// The length that the number `typed` in the ruler unit gives: `now` where the field already shows that number.
+    fn typed(&self, now: GuideLength, typed: f64, extent: f64) -> GuideLength {
+        let ruler = self.units.ruler;
+        let places = *ruler.decimals().end();
+        let is_shown = self.in_ruler(now, extent).is_some_and(|shown| rounded(shown, places) == rounded(typed, places));
+        if is_shown { now } else { GuideLength::new(typed, ruler) }
+    }
+
+    /// A number field `label` over the ruler unit showing `shown`, for lengths across `extent` pixels.
+    fn input(&self, ui: &mut Ui, label: Label, shown: Option<f64>, extent: f64) -> NumberOutput {
         let ruler = self.units.ruler;
         let places = *ruler.decimals().end();
         let high = self.units.from_pixels(MAX_LAYOUT_PX, ruler, extent).filter(|v| v.is_finite()).unwrap_or(MAX_LAYOUT_PX).max(0.0);
@@ -187,22 +225,19 @@ impl Measure<'_> {
         let field = NumberField::new(label, Bind::given(shown)).codec(codec).range(0.0..=high).step(ruler.step()).unit(self.numbers.symbol(ruler));
         let field = field.show(ui);
         self.note(&field);
-        let typed = field.value().copied()?;
-        match (typed, shown) {
-            (Some(new), Some(old)) if rounded(new, places) == rounded(old, places) => None,
-            (None, None) => None,
-            (typed, _) => Some(typed),
-        }
+        field
     }
 
-    /// A required length row in the ruler unit.
+    /// A required length row in the ruler unit. A canceled or empty edit puts the length back in its own unit.
     fn length(&self, ui: &mut Ui, label: Label, length: &mut GuideLength, extent: f64) {
-        let ruler = self.units.ruler;
-        let shown = self.units.to_pixels(*length, extent).and_then(|px| self.units.from_pixels(px, ruler, extent)).unwrap_or(length.value);
-        Field::new(label.clone()).show(ui, |ui, _| {
-            if let Some(Some(value)) = self.input(ui, label.clone(), Some(shown), extent) {
-                *length = GuideLength::new(value, ruler);
-            }
+        let shown = self.in_ruler(*length, extent).unwrap_or(length.value);
+        Field::new(label.clone()).show(ui, |ui, cx| {
+            let field = self.input(ui, label.clone(), Some(shown), extent);
+            // A required field left empty has its length from before the edit.
+            self.note_edit(&field.edit.events.clone().filter_map_or_cancel(|number| number));
+            let edited = cx.memory::<EditedPart<GuideLength>>();
+            // The field compares numbers only. A length that the app set in another unit stays, whatever its number is.
+            edited.land_whole(&field.edit.events, field.empty_draft, length, |length, number| *length = self.typed(*length, number, extent));
         });
     }
 }
@@ -340,7 +375,7 @@ impl<'a> GuideLayoutDialog<'a> {
         }
         let valid = RefCell::new(None::<Vec<Guide>>);
         let last = RefCell::new(None::<Vec<Guide>>);
-        let measure = Measure { words: &words, numbers: &number_units, units: &units, unparsed: Cell::new(false) };
+        let measure = Measure { words: &words, numbers: &number_units, units: &units, unparsed: Cell::new(false), edit: Cell::new(None) };
         let rows = Form { document: &document, artboards: &artboards };
         let shown = dialog.show(ui, |ui, form, values| {
             apply_color_answers(form.take_answers(), GUIDE_LAYOUT_COLOR_KEY, &mut values.color);
@@ -405,7 +440,8 @@ fn layout_rows(ui: &mut Ui, measure: &Measure<'_>, form: &Form<'_>, values: &mut
     let words = measure.words;
     let before = values.options;
     let (across, down) = extents(&values.options, form.document, form.artboards);
-    FieldGroup::new(words.layout_title.clone()).show(ui, |ui, _| {
+    FieldGroup::new(words.layout_title.clone()).show(ui, |ui, cx| {
+        measure.edit.set(None);
         preset_row(ui, words, &mut values.options);
         target_row(ui, words, &mut values.options, !form.artboards.is_empty());
         color_row(ui, words, &mut values.color, GUIDE_LAYOUT_COLOR_KEY, requests);
@@ -420,16 +456,35 @@ fn layout_rows(ui: &mut Ui, measure: &Measure<'_>, form: &Form<'_>, values: &mut
         if let Some(on) = Checkbox::new(Bind::given(clear)).label(words.clear_existing.clone()).show(ui).value().copied() {
             values.options.clear_existing = on;
         }
+        let left = cx.memory::<LeftPreset>();
+        let edit = measure.edit.get();
+        if turn_custom(&mut values.options, &before) && edit == Some(FieldEdit::Running) {
+            left.0 = Some(before);
+        }
+        if edit == Some(FieldEdit::Canceled)
+            && let Some(held) = left.0.take().filter(|held| values.options.same_fields(held))
+        {
+            // The canceled edit was the only change since the preset, so the fields are the preset's again.
+            values.options.preset = held.preset;
+        }
+        if edit == Some(FieldEdit::Applied) || values.options.preset != GuideLayoutPreset::Custom {
+            left.0 = None;
+        }
     });
-    turn_custom(&mut values.options, &before);
 }
 
+/// The options from before the running edit of a field turned the preset to Custom.
+#[derive(Clone, Default)]
+struct LeftPreset(Option<GuideLayoutOptions>);
+
 /// Turns the preset to Custom when a layout field changed from `before` and the preset did not: an edit leaves the
-/// preset, a preset pick does not. Changing target, colour or Preview is no layout field.
-fn turn_custom(options: &mut GuideLayoutOptions, before: &GuideLayoutOptions) {
-    if !options.same_fields(before) && options.preset == before.preset {
+/// preset, a preset pick does not. Changing target, colour or Preview is no layout field. Returns whether it left a preset.
+fn turn_custom(options: &mut GuideLayoutOptions, before: &GuideLayoutOptions) -> bool {
+    let turns = !options.same_fields(before) && options.preset == before.preset && before.preset != GuideLayoutPreset::Custom;
+    if turns {
         options.preset = GuideLayoutPreset::Custom;
     }
+    turns
 }
 
 /// What the layout rows read besides the values.
@@ -441,11 +496,40 @@ struct Form<'a> {
 fn preset_row(ui: &mut Ui, words: &GuideDialogWords, options: &mut GuideLayoutOptions) {
     let entries: Vec<Entry<GuideLayoutPreset>> = GuideLayoutPreset::ALL.into_iter().map(|preset| Entry::new(preset, preset.label(words))).collect();
     let current = options.preset;
-    Field::new(words.preset.clone()).show(ui, |ui, _| {
-        if let Some(picked) = Select::new(words.preset.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).value().copied() {
-            pick_preset(options, picked);
-        }
+    Field::new(words.preset.clone()).show(ui, |ui, cx| {
+        let edited = cx.memory::<EditedPart<GuideLayoutOptions>>();
+        // A layout field that the app changes turns the preset to Custom.
+        let shown = edited.entry(current, |left| left.preset, |preset| *preset == GuideLayoutPreset::Custom);
+        let picked = Select::new(words.preset.clone(), Bind::given(shown), &entries).sizing(Sizing::Content).show(ui);
+        // A preset leaves the target and Clear Existing Guides alone, so a change of these is no part of the edit.
+        let mut layout = GuideLayoutOptions { target: GuideTarget::default(), clear_existing: false, ..*options };
+        edited.land_entry(&picked.events, &mut layout, merged_layout, pick_preset);
+        *options = GuideLayoutOptions { target: options.target, clear_existing: options.clear_existing, ..layout };
     });
+}
+
+/// The layout that Escape in the Preset list puts back: `start` with each setting that the app changed since the list `left`
+/// the layout, where `now` is the current one. A setting of the app turns the preset to Custom.
+fn merged_layout(start: &GuideLayoutOptions, left: &GuideLayoutOptions, now: &GuideLayoutOptions) -> GuideLayoutOptions {
+    let group = |start: &GuideGroup, left: &GuideGroup, now: &GuideGroup| GuideGroup {
+        enabled: newer_or_start(&start.enabled, &left.enabled, &now.enabled),
+        number: newer_or_start(&start.number, &left.number, &now.number),
+        size: newer_or_start(&start.size, &left.size, &now.size),
+        gutter: newer_or_start(&start.gutter, &left.gutter, &now.gutter),
+    };
+    let mut next = GuideLayoutOptions {
+        preset: newer_or_start(&start.preset, &left.preset, &now.preset),
+        columns: group(&start.columns, &left.columns, &now.columns),
+        rows: group(&start.rows, &left.rows, &now.rows),
+        margin_enabled: newer_or_start(&start.margin_enabled, &left.margin_enabled, &now.margin_enabled),
+        margin: [0, 1, 2, 3].map(|side| newer_or_start(&start.margin[side], &left.margin[side], &now.margin[side])),
+        center_columns: newer_or_start(&start.center_columns, &left.center_columns, &now.center_columns),
+        ..*now
+    };
+    if next.preset == start.preset && !next.same_fields(start) {
+        next.preset = GuideLayoutPreset::Custom;
+    }
+    next
 }
 
 /// Applies `preset` to `options` as a pick in the Preset list does.
@@ -531,7 +615,7 @@ fn target_row(ui: &mut Ui, words: &GuideDialogWords, options: &mut GuideLayoutOp
     }
     let current = options.target;
     Field::new(words.target.clone()).show(ui, |ui, _| {
-        if let Some(picked) = Select::new(words.target.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).value().copied() {
+        if let Some(picked) = Select::new(words.target.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).landed().copied() {
             options.target = picked;
         }
     });
@@ -557,16 +641,24 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
             let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0).commit_decimals(0);
             let field = field.show(ui);
             measure.note(&field);
-            if let Some(Some(value)) = field.value().copied() {
+            measure.note_edit(&field.edit.events.clone().filter_map_or_cancel(|number| number));
+            if let Some(value) = field.edit.events.landed_number() {
                 group.number = (value.round() as u32).clamp(1, MAX_COUNT);
             }
         });
-        let ruler = measure.units.ruler;
-        let shown = group.size.and_then(|size| measure.units.to_pixels(size, extent)).and_then(|px| measure.units.from_pixels(px, ruler, extent));
-        Field::new(size_label.clone()).enabled(on).tooltip(words.automatic_size.clone()).show(ui, |ui, _| {
-            if let Some(typed) = measure.input(ui, size_label.clone(), shown, extent) {
-                group.size = typed.map(|value| GuideLength::new(value, ruler));
-            }
+        let shown = group.size.and_then(|size| measure.in_ruler(size, extent));
+        Field::new(size_label.clone()).enabled(on).tooltip(words.automatic_size.clone()).show(ui, |ui, cx| {
+            let field = measure.input(ui, size_label.clone(), shown, extent);
+            measure.note_edit(&field.edit.events);
+            let edited = cx.memory::<EditedPart<Option<GuideLength>>>();
+            // An empty field is a value of its own here: the automatic size.
+            let events = field.edit.events.clone().map(Some);
+            edited.land_whole(&events, false, &mut group.size, |size, typed: Option<f64>| {
+                *size = typed.map(|number| match *size {
+                    Some(now) => measure.typed(now, number, extent),
+                    None => GuideLength::new(number, measure.units.ruler),
+                });
+            });
         });
         let mut gutter = group.gutter;
         measure.length(ui, words.gutter.clone(), &mut gutter, extent);
