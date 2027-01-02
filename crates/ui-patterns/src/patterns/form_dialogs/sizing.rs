@@ -2,8 +2,8 @@
 //! and the `Resample` and `CanvasExtension` choices.
 
 use super::FormDialog;
-use super::size_model::{LinkedSize, MAX_DOCUMENT_SIDE};
-use crate::contract::{Bind, Bracket, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, Sizing};
+use super::size_model::{LinkedSize, MAX_DOCUMENT_SIDE, SizePart};
+use crate::contract::{Bind, Bracket, Entry, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing};
 use crate::dialog::{DialogResult, FieldRefusal, HeldAnswer};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
@@ -13,7 +13,7 @@ use crate::runtime::env::{Env, Label, UnitKind, Units};
 use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
 use crate::text::{LinkMode, LinkedWords, link_toggle};
-use craft_behavior::PixelSize;
+use craft_behavior::{EditedPart, PixelSize};
 use craft_keymap::Key;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -494,7 +494,7 @@ impl Kit {
         if !editable {
             field = field.tooltip(words.resample_off.clone());
         }
-        field.show(ui, |ui, _| {
+        field.show(ui, |ui, cx| {
             let shown = UnitSelect::new(name.clone(), Bind::given(Some(value)), Bind::given(unit), entries)
                 .range(range.clone())
                 .unit_label(unit_name.clone())
@@ -503,13 +503,12 @@ impl Kit {
                 .sizing(Sizing::Content)
                 .id_salt("field")
                 .show(ui);
-            if let Some(&number) = shown.edit.events.landed_number() {
-                match which {
-                    Dimension::Width => size.set_width(number),
-                    Dimension::Height => size.set_height(number),
-                    Dimension::Resolution => size.set_resolution(number),
-                }
-            }
+            let set = |size: &mut LinkedSize, number: f64| match which {
+                Dimension::Width => size.set_width(number),
+                Dimension::Height => size.set_height(number),
+                Dimension::Resolution => size.set_resolution(number),
+            };
+            size.land(cx.memory::<EditedPart<SizePart>>(), &shown.edit.events, shown.empty_draft, set);
             if let Some(kind) = shown.unit.landed().copied() {
                 match which {
                     Dimension::Width => size.set_width_unit(kind),

@@ -36,7 +36,7 @@ use crate::text::{NumberField, NumberPrecision, PopupSliderPlace, RangeAlert, Se
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
-use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, GestureId, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step};
 use craft_host::PickRequest;
 use craft_keymap::{Chord, Key, Mods};
 
@@ -44,7 +44,7 @@ use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -535,9 +535,20 @@ struct Memo {
     /// each once its row shows: the last one that holds the focus moves it there, and one whose row shows with no stop
     /// passes the press on to the next row with the letter. They last that one pass.
     deferred: Vec<Deferred>,
-    /// The other keys that the change rule of a row changed during its running edit, by the row's key.
-    linked: BTreeMap<String, BTreeSet<String>>,
+    /// What the change rule of a row wrote during the running edit of a control, by the control.
+    linked: HashMap<Id, Linked>,
 }
+
+/// The running edit of a row's control, and the keys that the row's change rule changed since it began, each with what
+/// the rule left there.
+#[derive(Clone, Default)]
+struct Linked {
+    gesture: Option<GestureId>,
+    left: BTreeMap<String, Slot>,
+}
+
+/// What a form holds under one key: a value or none, and the mixed mark.
+type Slot = (Option<FieldValue>, bool);
 
 /// A press of an access key that the next pass completes ([`Memo::deferred`]).
 #[derive(Clone)]
@@ -1558,30 +1569,48 @@ impl<'p> Pass<'p> {
 
     /// Writes `events`, the edit by the component `control`, to the row's value and runs the row's change rule for each
     /// value. A cancel puts back what the row had before the edit (every digit of its number, no value or the mixed
-    /// mark) and the other values that the rule changed since.
+    /// mark) and the other values that the rule changed since. One of those that something else changed after the rule
+    /// keeps the newer value.
     fn take(&mut self, ui: &Ui, line: &Line<'_>, control: Id, events: &EditEvents<FieldValue>) {
         if events.is_empty() {
             return;
         }
         let (key, param) = (line.key, line.param);
         let ruled = param.has_change_rule();
-        let mut linked = self.memo.linked.remove(key).unwrap_or_default();
-        let mut row = RowValues { key: key.to_owned(), fields: self.work.clone() };
-        apply_edit(ui.ctx(), control, events, &mut row, |row, value| {
-            let before = row.fields.get(key).cloned();
-            row.fields.set(key, value.clone());
-            if ruled {
-                let set = row.fields.clone();
-                param.changed(before.as_ref(), &mut row.fields);
-                linked.extend(changed_keys(&set, &row.fields));
+        let mut linked = self.memo.linked.remove(&control).unwrap_or_default();
+        for event in events {
+            if let EditEvent::Begin { id, .. } = event {
+                linked = Linked { gesture: Some(*id), left: BTreeMap::new() };
             }
-        });
-        // A cancel gives the whole form as it was at the start of the edit, and other rows can have changed since.
-        for key in linked.iter().map(String::as_str).chain([key]) {
+            let mut row = RowValues { key: key.to_owned(), fields: self.work.clone() };
+            let mut changed = Vec::new();
+            apply_edit(ui.ctx(), control, &EditEvents::from(event.clone()), &mut row, |row, value| {
+                let before = row.fields.get(key).cloned();
+                row.fields.set(key, value.clone());
+                if ruled {
+                    let set = row.fields.clone();
+                    param.changed(before.as_ref(), &mut row.fields);
+                    changed.extend(changed_keys(&set, &row.fields));
+                }
+            });
+            // A cancel gives the whole form as it was at the start of the edit, and other rows can have changed since.
+            for (other, left) in &linked.left {
+                if !changed.contains(other) && slot(&self.work, other) == *left {
+                    copy_key(&row.fields, other, &mut self.work);
+                }
+            }
             copy_key(&row.fields, key, &mut self.work);
+            for other in changed {
+                copy_key(&row.fields, &other, &mut self.work);
+                let left = slot(&self.work, &other);
+                linked.left.insert(other, left);
+            }
+            if matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && linked.gesture == event.id() {
+                linked = Linked::default();
+            }
         }
-        if !linked.is_empty() && matches!(events.last(), Some(EditEvent::Begin { .. } | EditEvent::Update { .. })) {
-            self.memo.linked.insert(key.to_owned(), linked);
+        if linked.gesture.is_some() {
+            self.memo.linked.insert(control, linked);
         }
         self.settled = Some(self.work.get(key).cloned());
     }
@@ -2528,9 +2557,9 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                let turned = self.note(&dial.events, |v| Some(FieldValue::Number(v)));
                 // A press on the dial ends the typing in the field, so the angle of the dial is the later one.
                 self.write(ui, line, &shown.edit, |v| v.map(FieldValue::Number));
+                let turned = self.note(&dial.events, |v| Some(FieldValue::Number(v)));
                 self.take(ui, line, dial.response.id, &turned);
             });
         });
@@ -2566,7 +2595,7 @@ impl<'p> Pass<'p> {
             None => color.map_or(Mixed::Mixed, |rgba| Mixed::Same(Srgba::from_array(rgba))),
         };
         line.show(ui, |ui| {
-            beside(ui, |ui| {
+            Row::new().show(ui, |ui, cx| {
                 let mut swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose");
                 if let (Some(drawn), Mixed::Same(color)) = (self.drawn, shown) {
                     swatch = swatch.drawn(Srgba { a: color.a, ..drawn(color) });
@@ -2587,10 +2616,12 @@ impl<'p> Pass<'p> {
                         .id_salt("opacity");
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
-                    if let Some([r, g, b, _]) = color {
-                        let at = |percent: f64| FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]);
-                        let edits = shown.edit.events.clone().filter_map_or_cancel(|percent| percent.map(at));
-                        self.take(ui, line, shown.edit.response.id, &edits);
+                    // The field shows whole percent, so a canceled edit puts back the alpha itself.
+                    if let Some([r, g, b, mut a]) = color {
+                        let edited = cx.memory::<EditedPart<f32>>();
+                        let set = |a: &mut f32, percent: f64| *a = (percent / 100.0) as f32;
+                        let edits = edited.lift(&shown.edit.events, shown.empty_draft, &mut a, |a| a, set);
+                        self.take(ui, line, shown.edit.response.id, &edits.map(|a| FieldValue::Rgba([r, g, b, a])));
                     }
                 }
                 if option.eyedropper() {
@@ -2923,8 +2954,13 @@ struct RowValues {
 
 impl PartialEq for RowValues {
     fn eq(&self, other: &Self) -> bool {
-        self.fields.get(&self.key) == other.fields.get(&self.key) && self.fields.is_mixed(&self.key) == other.fields.is_mixed(&self.key)
+        slot(&self.fields, &self.key) == slot(&other.fields, &self.key)
     }
+}
+
+/// What `fields` holds under `key`.
+fn slot(fields: &DialogFields, key: &str) -> Slot {
+    (fields.get(key).cloned(), fields.is_mixed(key))
 }
 
 /// Sets `key` in `to` as it stands in `from`: its value, the mixed mark or no value.
@@ -2938,10 +2974,11 @@ fn copy_key(from: &DialogFields, key: &str, to: &mut DialogFields) {
     }
 }
 
-/// The keys whose values differ between `before` and `after`.
+/// The keys whose values or mixed marks differ between `before` and `after`.
 fn changed_keys(before: &DialogFields, after: &DialogFields) -> Vec<String> {
-    let keys = before.iter().chain(after.iter()).map(|(key, _)| key);
-    keys.filter(|key| before.get(key) != after.get(key)).map(str::to_owned).collect()
+    let values = before.iter().chain(after.iter()).map(|(key, _)| key);
+    let keys = values.chain(before.mixed_keys()).chain(after.mixed_keys());
+    keys.filter(|key| before.get(key) != after.get(key) || before.is_mixed(key) != after.is_mixed(key)).map(str::to_owned).collect()
 }
 
 /// The kept typed unit of a row as it stood before the row.

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use craft_behavior::{Mixed, Reader};
+use craft_behavior::{EditedPart, Mixed, Reader};
 use craft_theme::variant::Tone;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _};
@@ -367,19 +367,20 @@ impl CreateShapeDialog {
 }
 
 /// Which size field: `axis` 0 is Width, 1 Height; `zero` where it also takes 0; `reader` reads typed units through
-/// the document, when there is one.
-struct SizeSide {
+/// the document, when there is one; `edited` is the exact side in pixels while the field's gesture runs.
+struct SizeSide<'a> {
     axis: usize,
     zero: bool,
     reader: Option<Reader>,
+    edited: &'a mut EditedPart<f64>,
 }
 
-/// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. The alert of a
-/// typed number past [`CreateShapeOptions::SIZE`] or of text that is no number. With `zero` the field also takes 0,
-/// and a size between 0 and 1 px becomes 1 px as below the range.
+/// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. A canceled edit puts
+/// the exact side back. The alert of a typed number past [`CreateShapeOptions::SIZE`] or of text that is no number. With
+/// `zero` the field also takes 0, and a size between 0 and 1 px becomes 1 px as below the range.
 fn size_field(
     ui: &mut Ui,
-    SizeSide { axis, zero, reader }: SizeSide,
+    SizeSide { axis, zero, reader, edited }: SizeSide<'_>,
     caption: &Label,
     unit: &mut UnitKind,
     size: &mut (f64, f64),
@@ -404,16 +405,24 @@ fn size_field(
     if let Some(kind) = out.unit.landed().copied() {
         *unit = kind;
     }
-    if let Some(&value) = out.edit.events.landed_number()
-        && shown_places(value, *unit) != shown_places(shown, *unit)
-    {
-        set_size(document, axis, *unit, size, value);
-        let side = if axis == 0 { &mut size.0 } else { &mut size.1 };
+    let unit = *unit;
+    let set = |size: &mut (f64, f64), value: f64| {
+        if shown_places(value, unit) == shown_places(shown_size(document, axis, unit, *size), unit) {
+            return;
+        }
+        set_size(document, axis, unit, size, value);
+        let side = side_of(size, axis);
         if zero && *side > 0.0 && *side < *CreateShapeOptions::SIZE.start() {
             *side = *CreateShapeOptions::SIZE.start();
         }
-    }
+    };
+    edited.lift(&out.edit.events, out.empty_draft, size, |size| side_of(size, axis), set);
     out.out_of_range.map(SizeAlert::Range).or(out.invalid_entry.map(SizeAlert::Invalid))
+}
+
+/// The side of `size` that size field `axis` edits.
+fn side_of(size: &mut (f64, f64), axis: usize) -> &mut f64 {
+    if axis == 0 { &mut size.0 } else { &mut size.1 }
 }
 
 /// The pixels a percentage of size field `axis` is of: the document's width or height.
@@ -470,10 +479,10 @@ fn body(
     FieldGroup::new(title_of(kind, words)).show(ui, |ui, _| {
         let (width, height) = (Label::from(words.width.as_str().to_owned()), Label::from(words.height.as_str().to_owned()));
         for (axis, caption) in [(0, &width), (1, &height)] {
-            Field::new(caption.clone()).show(ui, |ui, _| {
+            Field::new(caption.clone()).show(ui, |ui, cx| {
                 let zero = axis == 0 && values.zero_width;
                 let reader = values.units.map(|d| numbers.document_reader(units[axis], extent_of(&d, axis), d.pixels_per_inch, d.points_per_inch));
-                let side = SizeSide { axis, zero, reader };
+                let side = SizeSide { axis, zero, reader, edited: cx.memory::<EditedPart<f64>>() };
                 if let Some(alert) = size_field(ui, side, caption, &mut units[axis], &mut values.size, &document, &entries) {
                     *typed = Some(alert);
                 }
@@ -503,17 +512,19 @@ fn body(
             });
         }
         if kind == ShapeKind::Triangle {
-            Field::new(Label::from(words.radius.as_str().to_owned())).show(ui, |ui, _| {
+            Field::new(Label::from(words.radius.as_str().to_owned())).show(ui, |ui, cx| {
                 let radius = values.radii[0];
                 let field = NumberField::new(words.radius.as_str().to_owned(), Bind::given(Some(radius)))
                     .range(RADIUS_RANGE)
                     .unit(numbers.symbol(UnitKind::Pixels))
                     .commit_decimals(2);
-                if let Some(&value) = field.show(ui).events.landed_number()
-                    && value != radius
-                {
-                    values.radii = [value.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()); 4];
-                }
+                let out = field.show(ui);
+                let set = |radii: &mut [f64; 4], value: f64| {
+                    if value != radii[0] {
+                        *radii = [value.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()); 4];
+                    }
+                };
+                cx.memory::<EditedPart<[f64; 4]>>().land(&out.edit.events, out.empty_draft, &mut values.radii, set);
             });
         }
         if matches!(kind, ShapeKind::Polygon | ShapeKind::Star) {
@@ -526,17 +537,19 @@ fn body(
                     values.sides = value.round().clamp(f64::from(*SIDES.start()), f64::from(*SIDES.end())) as u32;
                 }
             });
-            Field::new(Label::from(words.star_ratio.as_str().to_owned())).show(ui, |ui, _| {
-                let percent = (values.star_ratio * 100.0).clamp(1.0, 100.0);
-                let field = NumberField::new(words.star_ratio.as_str().to_owned(), Bind::given(Some(percent)))
+            Field::new(Label::from(words.star_ratio.as_str().to_owned())).show(ui, |ui, cx| {
+                let percent = |ratio: f64| (ratio * 100.0).clamp(1.0, 100.0);
+                let field = NumberField::new(words.star_ratio.as_str().to_owned(), Bind::given(Some(percent(values.star_ratio))))
                     .range(1.0..=100.0)
                     .unit(numbers.symbol(UnitKind::Percent))
                     .commit_decimals(1);
-                if let Some(&value) = field.show(ui).events.landed_number()
-                    && (value - percent).abs() > f64::EPSILON
-                {
-                    values.star_ratio = (value / 100.0).clamp(0.01, 1.0);
-                }
+                let out = field.show(ui);
+                let set = |ratio: &mut f64, value: f64| {
+                    if (value - percent(*ratio)).abs() > f64::EPSILON {
+                        *ratio = (value / 100.0).clamp(0.01, 1.0);
+                    }
+                };
+                cx.memory::<EditedPart<f64>>().land(&out.edit.events, out.empty_draft, &mut values.star_ratio, set);
             });
         }
         let center = Checkbox::new(Bind::given(values.from_center)).label(words.from_center.as_str().to_owned()).show(ui);

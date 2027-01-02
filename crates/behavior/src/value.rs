@@ -540,6 +540,122 @@ impl<T> EditEvents<Option<T>> {
     }
 }
 
+/// The exact part `P` of a value that a number field edits, as it was when the field's running gesture began. A field can
+/// show a number that is rounded, converted or limited, so that number does not always give the part back.
+///
+/// A field keeps one of these in memory between passes. [`land`](Self::land) and [`lift`](Self::lift) apply the field's
+/// events to the current value. A typed number changes the value. An edit that is canceled, that ends without a number
+/// or whose text is deleted puts the exact part back and leaves the rest of the value as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditedPart<P>(Option<Running<P>>);
+
+/// The running gesture of an [`EditedPart`]: the part as it was at the start, and as the latest event left it.
+#[derive(Clone, Debug, PartialEq)]
+struct Running<P> {
+    id: GestureId,
+    start: P,
+    left: P,
+}
+
+impl<P> Default for EditedPart<P> {
+    fn default() -> Self {
+        EditedPart(None)
+    }
+}
+
+impl<P: Clone + PartialEq> EditedPart<P> {
+    /// Takes in a change that another control made to the part while the field's gesture runs, so that a later cancel keeps
+    /// it. `now` is the current part. When it differs from the part that the gesture's latest event left,
+    /// `merged(start, left, now)` gives the part that a cancel puts back from then on. Call it before
+    /// [`land`](Self::land) where several fields edit the same part.
+    pub fn take_in(&mut self, now: &P, merged: impl FnOnce(&P, &P, &P) -> P) {
+        if let Some(running) = self.0.as_mut().filter(|running| running.left != *now) {
+            running.start = merged(&running.start, &running.left, now);
+            running.left = now.clone();
+        }
+    }
+}
+
+impl<P: Clone> EditedPart<P> {
+    /// Applies the `events` of a number field to `part`, in order.
+    /// Returns true when an event wrote the part. A new number is written with `set`. The flag `empty` is true while the
+    /// field's text is deleted and no number is typed in its place: the last `Update` then puts the exact part back.
+    ///
+    /// A cancel that has no value from before its gesture, as after a change of the document, leaves the part as it is.
+    pub fn land<T: Copy>(&mut self, events: &EditEvents<Option<T>>, empty: bool, part: &mut P, set: impl Fn(&mut P, T)) -> bool {
+        self.lift(events, empty, part, |part| part, set).landed().is_some()
+    }
+
+    /// Applies the `events` of a number field to one part of `whole`, and returns them as the events of the whole value.
+    /// The function `part` gives the part that the field edits. A new number is written with `set`, and `empty` has the
+    /// meaning that it has in [`land`](Self::land).
+    ///
+    /// Each event has the whole value that the events before it left, so a change of another part stays.
+    /// A `Commit` without a number is a cancel with [`CancelReason::Unchanged`], and a `Set` without one is dropped.
+    pub fn lift<W: Clone, T: Copy>(
+        &mut self,
+        events: &EditEvents<Option<T>>,
+        empty: bool,
+        whole: &mut W,
+        part: impl Fn(&mut W) -> &mut P,
+        set: impl Fn(&mut W, T),
+    ) -> EditEvents<W> {
+        let mut lifted = EditEvents::new();
+        for (at, event) in events.iter().enumerate() {
+            match event {
+                EditEvent::Begin { id, label, doc_key, .. } => {
+                    let start = part(whole).clone();
+                    self.0 = Some(Running { id: *id, left: start.clone(), start });
+                    lifted.push(EditEvent::begin(*id, Mixed::Same(whole.clone()), label.clone(), *doc_key));
+                }
+                EditEvent::Update { id, value } => {
+                    let start = self.start_of(*id, part(whole));
+                    let emptied = empty && at + 1 == events.len();
+                    match value {
+                        Some(number) if !emptied => set(whole, *number),
+                        _ => *part(whole) = start.clone(),
+                    }
+                    self.0 = Some(Running { id: *id, start, left: part(whole).clone() });
+                    lifted.push(EditEvent::update(*id, whole.clone()));
+                }
+                EditEvent::Commit { id, after, .. } => {
+                    let start = self.start_of(*id, part(whole));
+                    self.0 = None;
+                    let mut before = whole.clone();
+                    *part(&mut before) = start;
+                    if let Some(number) = after {
+                        set(whole, *number);
+                        lifted.push(EditEvent::commit(*id, Mixed::Same(before), whole.clone()));
+                    } else {
+                        *whole = before.clone();
+                        lifted.push(EditEvent::cancel(*id, CancelReason::Unchanged, Some(Mixed::Same(before))));
+                    }
+                }
+                EditEvent::Cancel { id, reason, before } => {
+                    let start = self.start_of(*id, part(whole));
+                    self.0 = None;
+                    if before.is_some() {
+                        *part(whole) = start;
+                    }
+                    lifted.push(EditEvent::cancel(*id, *reason, before.is_some().then(|| Mixed::Same(whole.clone()))));
+                }
+                EditEvent::Set { after: Some(number), label, doc_key, .. } => {
+                    let before = Mixed::Same(whole.clone());
+                    set(whole, *number);
+                    lifted.push(EditEvent::set(before, whole.clone(), label.clone(), *doc_key));
+                }
+                EditEvent::Set { after: None, .. } => {}
+            }
+        }
+        lifted
+    }
+
+    /// The part from the start of the gesture `id`: `now` when the gesture's `Begin` was not seen.
+    fn start_of(&self, id: GestureId, now: &P) -> P {
+        self.0.as_ref().filter(|running| running.id == id).map_or_else(|| now.clone(), |running| running.start.clone())
+    }
+}
+
 impl<T> From<EditEvent<T>> for EditEvents<T> {
     fn from(event: EditEvent<T>) -> Self {
         EditEvents(smallvec::smallvec![event])
@@ -827,5 +943,94 @@ mod tests {
             assert_eq!(events.landed_number().copied(), number, "{why}");
             assert_eq!(events.filter_map_or_cancel(|number| number).landed().copied(), number, "{why}, as the edit of a number");
         }
+    }
+
+    /// The events of a number field in one pass, and its `empty` flag.
+    type Pass = (Vec<EditEvent<Option<i32>>>, bool);
+
+    /// Runs the `passes` of a field over the first number of `whole`, which shows it in whole tens.
+    fn tens(whole: &mut [i32; 2], passes: Vec<Pass>) -> Vec<EditEvent<[i32; 2]>> {
+        let mut edited = EditedPart::default();
+        let mut lifted = Vec::new();
+        for (events, empty) in passes {
+            let events: EditEvents<_> = events.into_iter().collect();
+            lifted.extend(edited.lift(&events, empty, whole, |whole| &mut whole[0], |whole, tens| whole[0] = tens * 10));
+        }
+        lifted
+    }
+
+    #[test]
+    fn an_edited_part_comes_back_exactly_and_leaves_the_other_parts_alone() {
+        let held = Mixed::Same(Some(4));
+        let begin = |id| EditEvent::begin(id, held, "Gain".into(), None);
+        let started = (vec![begin(ID), EditEvent::update(ID, Some(7))], false);
+        let escape = EditEvent::cancel(ID, CancelReason::Escape, Some(held));
+        for (events, empty, left, why) in [
+            (vec![EditEvent::update(ID, Some(4))], true, 43, "deleted text"),
+            (vec![EditEvent::update(ID, Some(4))], false, 40, "a typed number that equals the shown one"),
+            (vec![EditEvent::commit(ID, held, None)], false, 43, "empty text that ends the edit"),
+            (vec![escape.clone()], false, 43, "Escape"),
+            (vec![EditEvent::commit(ID, held, Some(9))], false, 90, "a number that ends the edit"),
+            (vec![EditEvent::cancel(ID, CancelReason::HostChanged, None)], false, 70, "a changed document"),
+            (vec![escape.clone(), EditEvent::set(held, Some(5), "Gain".into(), None)], false, 50, "a number after Escape"),
+        ] {
+            let mut whole = [43, 1];
+            tens(&mut whole, vec![started.clone(), (events, empty)]);
+            assert_eq!(whole, [left, 1], "{why}");
+        }
+
+        // The other number changes between the two passes of the edit.
+        let mut edited = EditedPart::default();
+        let mut whole = [43, 1];
+        let first = |whole: &mut [i32; 2], tens: i32| whole[0] = tens * 10;
+        edited.lift(&started.0.into_iter().collect(), false, &mut whole, |whole| &mut whole[0], first);
+        whole[1] = 2;
+        let lifted = edited.lift(&escape.into(), false, &mut whole, |whole| &mut whole[0], first);
+        assert_eq!(whole, [43, 2], "the cancel keeps the other number");
+        let cancelled = EditEvent::cancel(ID, CancelReason::Escape, Some(Mixed::Same([43, 2])));
+        assert_eq!(lifted, EditEvents::from(cancelled), "and so does its event");
+    }
+
+    #[test]
+    fn an_edited_part_reports_each_event_over_the_value_that_the_last_one_left() {
+        let held = Mixed::Same(Some(4));
+        let next = GestureId(2);
+        let begin = |id, before| EditEvent::begin(id, before, "Gain".into(), None);
+        let mut whole = [43, 1];
+        let passes = vec![
+            (vec![begin(ID, held), EditEvent::update(ID, Some(7))], false),
+            (vec![EditEvent::commit(ID, held, Some(8)), begin(next, Mixed::Same(Some(8))), EditEvent::update(next, Some(9))], false),
+            (vec![EditEvent::commit(next, Mixed::Same(Some(8)), None)], false),
+        ];
+        let expected = vec![
+            EditEvent::begin(ID, Mixed::Same([43, 1]), "Gain".into(), None),
+            EditEvent::update(ID, [70, 1]),
+            EditEvent::commit(ID, Mixed::Same([43, 1]), [80, 1]),
+            EditEvent::begin(next, Mixed::Same([80, 1]), "Gain".into(), None),
+            EditEvent::update(next, [90, 1]),
+            EditEvent::cancel(next, CancelReason::Unchanged, Some(Mixed::Same([80, 1]))),
+        ];
+        assert_eq!(tens(&mut whole, passes), expected, "each event starts from the value before it");
+        assert_eq!(whole, [80, 1], "the second edit leaves the number of the first");
+
+        // Another field changes the second of two numbers that one part holds.
+        let mut edited = EditedPart::default();
+        let mut pair = [43, 1];
+        let first = |pair: &mut [i32; 2], tens: i32| *pair = [tens * 10, 0];
+        edited.land(&EditEvent::update(ID, Some(7)).into(), false, &mut pair, first);
+        assert_eq!(pair, [70, 0], "the number changes both");
+        let keep = |start: &[i32; 2], left: &[i32; 2], now: &[i32; 2]| [0, 1].map(|at| if now[at] == left[at] { start[at] } else { now[at] });
+        edited.take_in(&pair, keep);
+        pair[1] = 5;
+        edited.take_in(&pair, keep);
+        edited.land(&EditEvent::cancel(ID, CancelReason::Escape, Some(held)).into(), false, &mut pair, first);
+        assert_eq!(pair, [43, 5], "the cancel keeps what the other field changed");
+
+        let mut part = 43;
+        let nothing: EditEvents<Option<i32>> = EditEvents::new();
+        let set = |part: &mut i32, tens: i32| *part = tens * 10;
+        assert!(!EditedPart::default().land(&nothing, true, &mut part, set), "no event writes nothing");
+        assert!(EditedPart::default().land(&EditEvent::update(ID, Some(5)).into(), false, &mut part, set), "a number is written");
+        assert_eq!(part, 50, "as the field's own conversion gives it");
     }
 }

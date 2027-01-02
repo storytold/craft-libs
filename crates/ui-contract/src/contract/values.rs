@@ -6,7 +6,7 @@ use crate::primitives::LineBreak;
 use crate::runtime::env::Message;
 use crate::runtime::memory::{MemoryStage, Savable, SaveKey, StageAccess};
 use crate::runtime::reads::{self, BindKey};
-use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, Mixed, Value};
+use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, GestureId, Mixed, Value};
 use egui::Id;
 use egui::{Response, Ui};
 use std::any::TypeId;
@@ -791,21 +791,17 @@ impl<T> EditResponse<T> {
     }
 }
 
-impl EditResponse<Option<f64>> {
-    /// [`apply_to`](Self::apply_to) for a number whose empty text means nothing to the host: an edit that leaves the
-    /// field empty puts `state` back as a cancel does.
-    pub fn apply_number<S: Clone + PartialEq + Send + Sync + 'static>(&self, state: &mut S, mut apply: impl FnMut(&mut S, f64)) -> Applied {
-        if self.events.is_empty() {
-            return Applied::Unchanged;
-        }
-        let numbers = self.events.clone().filter_map_or_cancel(|number| number);
-        apply_edit(&self.response.ctx, self.response.id, &numbers, state, |state, number| apply(state, *number))
-    }
-}
-
-/// What a running edit keeps of the state it writes: the state it began from and the state its last event left.
+/// What a running edit keeps of the state it writes, until its gesture ends.
 #[derive(Clone)]
-struct EditStart<S>(Option<(S, S)>);
+struct EditStart<S>(Option<Running<S>>);
+
+/// A running gesture, with the state it began from and the state that the last event left.
+#[derive(Clone)]
+struct Running<S> {
+    gesture: GestureId,
+    start: S,
+    left: S,
+}
 
 impl<S> Default for EditStart<S> {
     fn default() -> Self {
@@ -814,10 +810,10 @@ impl<S> Default for EditStart<S> {
 }
 
 /// Writes `events`, the pass's edit by the component `id`, to `state`: `apply` writes each value they carry, in order. The
-/// state from before a gesture is kept until the gesture ends, and a cancel that has a value from before the edit puts
-/// it back. When the app changed the state since the gesture's last event, a cancel applies its value from before the
-/// edit instead. A cancel with no value from before leaves the state as it is. Call it once in a pass for each `id` and
-/// type of state.
+/// state from before a gesture is kept until the gesture ends, also past a value set in one step, and a cancel that has a
+/// value from before the edit puts it back. When the app changed the state since the gesture's last event, a cancel
+/// applies its value from before the edit instead. A cancel with no value from before leaves the state as it is, and so
+/// does one of an earlier gesture while a later one runs. The kept state belongs to the `id` and the type of the state.
 ///
 /// It returns `Restored` when a cancel changed `state` back, `Changed` when a value changed it, else `Unchanged`.
 pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
@@ -834,16 +830,18 @@ pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
     let slot = crate::runtime::memory::sub(id, "edit-start");
     let mut kept = crate::runtime::memory::with_session(ctx, slot, |kept: &mut EditStart<S>| std::mem::take(kept)).0;
     // An app that applies only commits still shows the state the gesture began from.
-    if kept.as_ref().is_some_and(|(start, left)| *state != *left && *state != *start) {
+    if kept.as_ref().is_some_and(|running| *state != running.left && *state != running.start) {
         kept = None;
     }
     let mut restored = false;
     for event in events {
         match event {
-            EditEvent::Begin { .. } => kept = Some((state.clone(), state.clone())),
+            EditEvent::Begin { id, .. } => kept = Some(Running { gesture: *id, start: state.clone(), left: state.clone() }),
+            // The end of an earlier gesture leaves what the running one has written.
+            EditEvent::Cancel { id, .. } if kept.as_ref().is_some_and(|running| running.gesture != *id) => {}
             EditEvent::Cancel { before, .. } => match (kept.take(), before) {
-                (Some((start, _)), Some(_)) => {
-                    *state = start;
+                (Some(running), Some(_)) => {
+                    *state = running.start;
                     restored = true;
                 }
                 (None, Some(Mixed::Same(value))) => {
@@ -852,19 +850,19 @@ pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
                 }
                 _ => {}
             },
-            EditEvent::Update { value, .. } => {
-                apply(state, value);
-                restored = false;
-                if let Some((_, left)) = &mut kept {
-                    *left = state.clone();
-                }
-            }
             event => {
                 if let Some(value) = event.value() {
                     apply(state, value);
                     restored = false;
                 }
-                kept = None;
+                let ended = match event {
+                    EditEvent::Commit { id, .. } => Some(*id),
+                    _ => None,
+                };
+                kept = kept.filter(|running| Some(running.gesture) != ended);
+                if let Some(running) = &mut kept {
+                    running.left = state.clone();
+                }
             }
         }
     }

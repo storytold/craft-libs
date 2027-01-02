@@ -42,8 +42,8 @@ use crate::runtime::env::{Env, Label, UnitKind, Units};
 
 use crate::runtime::overlay::CloseReason;
 use crate::sections::GroupBox;
-use crate::text::NumberField;
-use craft_behavior::NumberCodec;
+use crate::text::{NumberField, NumberOutput};
+use craft_behavior::{EditedPart, NumberCodec};
 use craft_theme::variant::Tone;
 use craft_theme::{Rgba, Srgba};
 
@@ -177,10 +177,21 @@ impl Measure<'_> {
         }
     }
 
-    /// A number field `label` over the ruler unit showing `shown`, for lengths across `extent` pixels: the value this
-    /// pass's edit leaves if it differs from the one shown. Empty text is `Some(None)`; in a `required` field it gives
-    /// the number back.
-    fn input(&self, ui: &mut Ui, label: Label, shown: Option<f64>, extent: f64, required: bool) -> Option<Option<f64>> {
+    /// `length` in the ruler unit, across `extent` pixels.
+    fn in_ruler(&self, length: GuideLength, extent: f64) -> Option<f64> {
+        self.units.to_pixels(length, extent).and_then(|px| self.units.from_pixels(px, self.units.ruler, extent))
+    }
+
+    /// The length that the number `typed` in the ruler unit gives: `now` where the field already shows that number.
+    fn typed(&self, now: GuideLength, typed: f64, extent: f64) -> GuideLength {
+        let ruler = self.units.ruler;
+        let places = *ruler.decimals().end();
+        let is_shown = self.in_ruler(now, extent).is_some_and(|shown| rounded(shown, places) == rounded(typed, places));
+        if is_shown { now } else { GuideLength::new(typed, ruler) }
+    }
+
+    /// A number field `label` over the ruler unit showing `shown`, for lengths across `extent` pixels.
+    fn input(&self, ui: &mut Ui, label: Label, shown: Option<f64>, extent: f64) -> NumberOutput {
         let ruler = self.units.ruler;
         let places = *ruler.decimals().end();
         let high = self.units.from_pixels(MAX_LAYOUT_PX, ruler, extent).filter(|v| v.is_finite()).unwrap_or(MAX_LAYOUT_PX).max(0.0);
@@ -188,23 +199,16 @@ impl Measure<'_> {
         let field = NumberField::new(label, Bind::given(shown)).codec(codec).range(0.0..=high).step(ruler.step()).unit(self.numbers.symbol(ruler));
         let field = field.show(ui);
         self.note(&field);
-        let events = &field.edit.events;
-        let typed = if required { Some(*events.landed_number()?) } else { *events.landed()? };
-        match (typed, shown) {
-            (Some(new), Some(old)) if rounded(new, places) == rounded(old, places) => None,
-            (None, None) => None,
-            (typed, _) => Some(typed),
-        }
+        field
     }
 
-    /// A required length row in the ruler unit.
+    /// A required length row in the ruler unit. A canceled or empty edit puts the length back in its own unit.
     fn length(&self, ui: &mut Ui, label: Label, length: &mut GuideLength, extent: f64) {
-        let ruler = self.units.ruler;
-        let shown = self.units.to_pixels(*length, extent).and_then(|px| self.units.from_pixels(px, ruler, extent)).unwrap_or(length.value);
-        Field::new(label.clone()).show(ui, |ui, _| {
-            if let Some(Some(value)) = self.input(ui, label.clone(), Some(shown), extent, true) {
-                *length = GuideLength::new(value, ruler);
-            }
+        let shown = self.in_ruler(*length, extent).unwrap_or(length.value);
+        Field::new(label.clone()).show(ui, |ui, cx| {
+            let field = self.input(ui, label.clone(), Some(shown), extent);
+            let edited = cx.memory::<EditedPart<GuideLength>>();
+            edited.land(&field.edit.events, field.empty_draft, length, |length, number| *length = self.typed(*length, number, extent));
         });
     }
 }
@@ -562,12 +566,15 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
                 group.number = (value.round() as u32).clamp(1, MAX_COUNT);
             }
         });
-        let ruler = measure.units.ruler;
-        let shown = group.size.and_then(|size| measure.units.to_pixels(size, extent)).and_then(|px| measure.units.from_pixels(px, ruler, extent));
+        let shown = group.size.and_then(|size| measure.in_ruler(size, extent));
         Field::new(size_label.clone()).enabled(on).tooltip(words.automatic_size.clone()).show(ui, |ui, _| {
-            if let Some(typed) = measure.input(ui, size_label.clone(), shown, extent, false) {
-                group.size = typed.map(|value| GuideLength::new(value, ruler));
-            }
+            let field = measure.input(ui, size_label.clone(), shown, extent);
+            field.edit.apply_to(&mut group.size, |size, typed| {
+                *size = typed.map(|number| match *size {
+                    Some(now) => measure.typed(now, number, extent),
+                    None => GuideLength::new(number, measure.units.ruler),
+                });
+            });
         });
         let mut gutter = group.gutter;
         measure.length(ui, words.gutter.clone(), &mut gutter, extent);

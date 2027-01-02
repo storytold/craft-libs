@@ -44,6 +44,10 @@ pub struct UnitSelectOutput {
     /// [`invalid_entries`](UnitSelect::invalid_entries) (the number field's own `invalid_entry`): the number is the
     /// one from before the edit, and the app shows the alert that says so.
     pub invalid_entry: Option<RangeAlert>,
+    /// The user deleted the number's text and has not typed a number in its place, so the number is the one from before
+    /// the typing (the number field's own [`empty_draft`](crate::text::NumberOutput::empty_draft)). A host that keeps the
+    /// number in another unit, or with more digits than the field shows, puts its own value back while this is true.
+    pub empty_draft: bool,
 }
 
 impl Deref for UnitSelectOutput {
@@ -124,6 +128,8 @@ pub struct UnitSelect<'a> {
     out_of_range: Option<RangeAlert>,
     /// The number child's invalid entry of this pass, kept from `paint` to `finish`.
     invalid_entry: Option<RangeAlert>,
+    /// Whether the number child's text is deleted in this pass, kept from `paint` to `finish`.
+    empty_draft: bool,
 }
 
 impl<'a> UnitSelect<'a> {
@@ -147,6 +153,7 @@ impl<'a> UnitSelect<'a> {
             unit_event: EditEvents::new(),
             out_of_range: None,
             invalid_entry: None,
+            empty_draft: false,
         }
         .label(label)
     }
@@ -244,12 +251,19 @@ impl Component for UnitSelect<'_> {
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
         self.invalid_entry = number.invalid_entry;
+        self.empty_draft = number.empty_draft;
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
         self.unit_event = ui.child("unit", place(select_rect), select.tab_last(self.unit_tab_last)).events;
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> UnitSelectOutput {
-        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range, invalid_entry: self.invalid_entry }
+        UnitSelectOutput {
+            edit: cx.edit_response(),
+            unit: self.unit_event,
+            out_of_range: self.out_of_range,
+            invalid_entry: self.invalid_entry,
+            empty_draft: self.empty_draft,
+        }
     }
 }
 

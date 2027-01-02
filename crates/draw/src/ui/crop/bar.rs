@@ -203,13 +203,22 @@ impl<'a> CropBar<'a> {
         let mut invalid_entry = None;
         // The options are the bar's members, spaced as the bar spaces them.
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
+            // The list keeps the stored ratio or size for Escape, so it takes the settings with them. The fields after it
+            // are empty again, unless a choice in the list set them. A later run of the body keeps what an earlier one set.
+            let is_emptied = selection_chosen && same_choice(settings, &emptied);
+            if is_emptied {
+                put_choice(&before, settings);
+            }
             let list = CropPresetList::new(settings, document)
                 .user_presets(user_presets)
                 .selection_entry(selection_entry)
                 .selection_chosen(selection_chosen)
                 .show(ui);
+            if is_emptied && list.ratio.is_none() {
+                settings.clear();
+            }
             report.ratio = list.ratio;
-            picked = list.ratio.is_some();
+            picked |= list.ratio.is_some();
             report.new_preset = list.new_preset;
             report.delete_preset = list.delete_preset;
             report.selection = list.selection;
@@ -273,11 +282,8 @@ impl<'a> CropBar<'a> {
         });
         // The stored ratio, ratio fields and size stay until one is picked, typed or cleared. A swap of the two empty
         // fields changes none of them, though it reports a change.
-        let untouched = settings.ratio == emptied.ratio && settings.ratio_fields == emptied.ratio_fields && settings.size == emptied.size;
-        if selection_chosen && !picked && !clear_pressed && !report.selection && untouched {
-            settings.ratio = before.ratio;
-            settings.ratio_fields = before.ratio_fields;
-            settings.size = before.size.clone();
+        if selection_chosen && !picked && !clear_pressed && !report.selection && same_choice(settings, &emptied) {
+            put_choice(&before, settings);
             report.ratio = None;
         }
         let changed = *settings != before;
@@ -296,6 +302,18 @@ impl<'a> CropBar<'a> {
             selection: report.selection,
         }
     }
+}
+
+/// Whether `a` and `b` have the same ratio, ratio fields and size.
+fn same_choice(a: &CropSettings, b: &CropSettings) -> bool {
+    a.ratio == b.ratio && a.ratio_fields == b.ratio_fields && a.size == b.size
+}
+
+/// Writes the ratio, the ratio fields and the size of `from` to `to`.
+fn put_choice(from: &CropSettings, to: &mut CropSettings) {
+    to.ratio = from.ratio;
+    to.ratio_fields = from.ratio_fields;
+    to.size = from.size.clone();
 }
 
 /// What the cells reported this pass.

@@ -559,6 +559,32 @@ fn escape_in_the_guide_layout_preset_list_puts_the_whole_layout_back() {
     assert_eq!(listed(&host, id), before, "Escape puts the layout back");
 }
 
+/// Escape during a typed width or gutter of New Guide Layout puts back the stored percentage, while the fields show
+/// pixels.
+#[trial]
+fn escape_in_a_guide_layout_length_puts_the_percentage_back() {
+    for label in ["Width", "Gutter"] {
+        let mut values = GuideLayoutValues::default();
+        values.options.columns = GuideGroup::new(true, 3, Some(GuideLength::percent(20.0)), GuideLength::percent(1.5));
+        let dialog =
+            HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(dialog);
+        fixture.settle();
+        let columns = || listed(&host, id)["columns"].clone();
+        let before = columns();
+        assert!(before.is_object(), "the dialog lists its columns");
+        let field = fixture.by_label(label).expect("the length field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        assert_ne!(columns(), before, "{label}: the typed length applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(columns(), before, "{label}: Escape puts the percentage back");
+    }
+}
+
 /// New Guide Layout opened on a preset with rows of the user's own keeps both after a refused list.
 #[trial]
 fn a_refused_list_leaves_the_guide_layout_preset_and_its_rows() {

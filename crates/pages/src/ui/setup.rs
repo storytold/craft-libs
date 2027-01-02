@@ -13,7 +13,7 @@ pub(crate) mod stories;
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{Applied, ColumnWidth, NumberCodec};
+use craft_behavior::{Applied, ColumnWidth, EditedPart, NumberCodec};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
@@ -27,7 +27,7 @@ use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{GroupBox, HeaderStrength, TitleRow};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberOutput};
 use egui::{Response, Ui};
 
 use crate::setup::{
@@ -214,6 +214,58 @@ struct Length {
     range: RangeInclusive<f64>,
 }
 
+/// Runs the events of the number field `key` of the dialog in order: `write` puts their values into the setup. A cancel,
+/// or an edit that ends with the field empty, puts back what the edit changed. What another control changed in the
+/// meantime stays.
+fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, field: &NumberOutput, write: impl Fn(&mut PageSetup, f64)) {
+    let edited = form.memory_at::<EditedPart<PageSetup>>(key);
+    edited.take_in(setup, merged);
+    edited.land(&field.edit.events, field.empty_draft, setup, write);
+}
+
+/// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
+/// setup `now`, with each length and count from the `start` of the edit where the other control left it alone. After a
+/// click on the other orientation, the size and the margins of `start` are turned the same way. In every other case the
+/// orientation follows the merged size.
+fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup) -> PageSetup {
+    let (mut start, mut left, mut next) = (start.clone(), left.clone(), now.clone());
+    if left.orientation != now.orientation {
+        let mut turned = left.clone();
+        turned.set_orientation(now.orientation);
+        if turned.width == now.width && turned.height == now.height {
+            start.set_orientation(now.orientation);
+            left = turned;
+        }
+    }
+    let kept = |start: f64, left: f64, now: f64| if left == now { start } else { now };
+    next.width = kept(start.width, left.width, now.width);
+    next.height = kept(start.height, left.height, now.height);
+    if next.width == start.width && next.height == start.height {
+        next.orientation = start.orientation;
+    } else if next.width > next.height {
+        next.orientation = Orientation::Landscape;
+    } else if next.width < next.height {
+        next.orientation = Orientation::Portrait;
+    }
+    next.margins.top = kept(start.margins.top, left.margins.top, now.margins.top);
+    next.margins.bottom = kept(start.margins.bottom, left.margins.bottom, now.margins.bottom);
+    next.margins.left = kept(start.margins.left, left.margins.left, now.margins.left);
+    next.margins.right = kept(start.margins.right, left.margins.right, now.margins.right);
+    next.gutter = kept(start.gutter, left.gutter, now.gutter);
+    if left.pages == now.pages {
+        next.pages = start.pages;
+    }
+    if let (Some(start), Some(left), Some(next)) = (&start.grid, &left.grid, &mut next.grid) {
+        if left.lines_per_page == next.lines_per_page {
+            next.lines_per_page = start.lines_per_page;
+        }
+        if left.chars_per_line == next.chars_per_line {
+            next.chars_per_line = start.chars_per_line;
+        }
+    }
+    next
+}
+
 impl Rows<'_> {
     /// The caption cell of a grid row: `label` with the language's colon, dimmed while the field is disabled.
     fn caption(&self, ui: &mut Ui, label: &Label, enabled: bool) {
@@ -222,9 +274,8 @@ impl Rows<'_> {
 
     /// A length in the dialog's unit over the setup's value, as two grid cells (its caption and its field), which an
     /// edit changes (clamped to the range). A value that rounds to what the field showed changes nothing, so an
-    /// untouched length keeps its exact value. A canceled edit puts back everything it touched: a width typed past the
-    /// height turns the orientation too. `false` while the field's text is not a number.
-    fn length(&self, ui: &mut Ui, setup: &mut PageSetup, length: Length) -> bool {
+    /// untouched length keeps its exact value. `false` while the field's text is not a number.
+    fn length(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, length: Length) -> bool {
         let Length { key, label, get, set, range } = length;
         let unit = self.unit;
         let places = *unit.decimals().end();
@@ -239,7 +290,7 @@ impl Rows<'_> {
             .step(in_unit(unit, MARGIN_SCRUB_STEP))
             .unit(self.units.symbol(unit))
             .show(ui);
-        field.edit.apply_number(setup, |next, value| {
+        apply(form, key, setup, &field, |next, value| {
             let points = if rounded(value, places) == shown { exact } else { to_points(unit, value).clamp(*range.start(), *range.end()) };
             set(next, points);
         });
@@ -248,7 +299,7 @@ impl Rows<'_> {
 
     /// The Margins section: Top and Bottom, Left and Right, then the gutter, two to a line; the notice under them while
     /// the margins do not fit.
-    fn margins(&self, ui: &mut Ui, setup: &mut PageSetup, document_setup: bool) -> bool {
+    fn margins(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, document_setup: bool) -> bool {
         let words = self.words;
         let (left, right) = if setup.mirrored { (&words.inside, &words.outside) } else { (&words.left, &words.right) };
         let side = 0.0..=MAX_PAGE_SIDE;
@@ -257,7 +308,7 @@ impl Rows<'_> {
             let mut valid = true;
             Grid::new(&PAIRS).show(ui, |ui, _| {
                 let mut side_cells = |ui: &mut Ui, key: &'static str, label: Label, get: fn(&PageSetup) -> f64, set: fn(&mut PageSetup, f64)| {
-                    valid &= self.length(ui, setup, Length { key, label, get, set, range: side.clone() });
+                    valid &= self.length(ui, form, setup, Length { key, label, get, set, range: side.clone() });
                 };
                 side_cells(ui, "top", words.top.clone(), |s| s.margins.top, |s, v| s.margins.top = v);
                 side_cells(ui, "bottom", words.bottom.clone(), |s| s.margins.bottom, |s, v| s.margins.bottom = v);
@@ -320,7 +371,7 @@ impl Rows<'_> {
                         if !document_setup {
                             return self.paper_rows(ui, form, setup, papers);
                         }
-                        self.page_count(ui, setup)
+                        self.page_count(ui, form, setup)
                     })
                     .inner
             })
@@ -330,7 +381,7 @@ impl Rows<'_> {
     }
 
     /// Document Setup's Number of Pages row; `false` while its text is not a number.
-    fn page_count(&self, ui: &mut Ui, setup: &mut PageSetup) -> bool {
+    fn page_count(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup) -> bool {
         let words = self.words;
         let shown = f64::from(setup.pages.unwrap_or(1));
         let codec = NumberCodec::new(self.units.reader(None), 0);
@@ -344,7 +395,7 @@ impl Rows<'_> {
             })
             .inner;
         let Some(field) = field else { return true };
-        field.edit.apply_number(setup, |next, value| {
+        apply(form, "pages", setup, &field, |next, value| {
             if value != shown {
                 next.pages = Some(value.round() as u32);
             }
@@ -390,8 +441,8 @@ impl Rows<'_> {
         let height = Length { key: "height", label: words.height.clone(), get: |s| s.height, set: |s, v| s.set_size(s.width, v), range: sides };
         let mut valid = true;
         Grid::new(&PAIRS).show(ui, |ui, _| {
-            let wide = self.length(ui, setup, width.clone());
-            valid = self.length(ui, setup, height.clone()) && wide;
+            let wide = self.length(ui, form, setup, width.clone());
+            valid = self.length(ui, form, setup, height.clone()) && wide;
         });
         valid
     }
@@ -400,7 +451,7 @@ impl Rows<'_> {
     /// kind enables on one line, then the section direction (with `direction`) and the vertical alignment (with
     /// `layout`). Without a grid, the section direction is a section of its own and the vertical alignment heads the
     /// Headers and footers section. `false` while a count's text is not a number.
-    fn grid(&self, ui: &mut Ui, setup: &mut PageSetup, layout: bool, direction: bool) -> bool {
+    fn grid(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, layout: bool, direction: bool) -> bool {
         let words = self.words;
         let Some(grid) = setup.grid else {
             if direction {
@@ -426,6 +477,7 @@ impl Rows<'_> {
             Grid::new(&PAIRS).show(ui, |ui, _| {
                 let chars = self.count(
                     ui,
+                    form,
                     setup,
                     ("chars", words.chars_per_line.clone(), kind.chars_enabled()),
                     |grid| grid.chars_per_line,
@@ -433,6 +485,7 @@ impl Rows<'_> {
                 );
                 let lines = self.count(
                     ui,
+                    form,
                     setup,
                     ("lines", words.lines_per_page.clone(), kind.lines_enabled()),
                     |grid| grid.lines_per_page,
@@ -457,6 +510,7 @@ impl Rows<'_> {
     fn count(
         &self,
         ui: &mut Ui,
+        form: &mut FormCx<'_, '_>,
         setup: &mut PageSetup,
         (key, label, enabled): (&'static str, Label, bool),
         get: fn(&DocumentGrid) -> u32,
@@ -472,7 +526,7 @@ impl Rows<'_> {
             .range(1.0..=f64::from(MAX_GRID_COUNT))
             .enabled(enabled)
             .show(ui);
-        field.edit.apply_number(setup, |next, value| {
+        apply(form, key, setup, &field, |next, value| {
             if let Some(grid) = next.grid.as_mut() {
                 set(grid, value.round().clamp(1.0, f64::from(MAX_GRID_COUNT)) as u32);
             }
@@ -563,8 +617,9 @@ fn section<R>(ui: &mut Ui, title: &Label, mut body: impl FnMut(&mut Ui) -> R) ->
 ///   and, with [`layout`](PageSetupDialog::layout), Vertical alignment.
 /// - With [`layout`](PageSetupDialog::layout): Headers and footers, Different Odd & Even Pages and Different First
 ///   Page (under Vertical alignment when the setup has no grid; Section direction is then a section of its own).
-/// - A length or count gesture previews in the setup and the cancel of the gesture restores the whole setup from
-///   before it; text no number can come from keeps OK disabled until it is fixed.
+/// - A length or count gesture previews in the setup, and the cancel of the gesture puts back the lengths, the counts and
+///   the orientation from before it. What another control changed in the meantime stays. Text no number can come from
+///   keeps OK disabled until it is fixed.
 /// - Keys: Enter is OK, Escape Cancel, and holding Alt turns Cancel into Reset. The Top field has the focus when the
 ///   dialog opens.
 #[must_use = "show the dialog with `show`"]
@@ -626,13 +681,13 @@ impl<'a> PageSetupDialog<'a> {
             dialog = dialog.held(held);
         }
         dialog.show(ui, |ui, form, setup| {
-            let margins = rows.margins(ui, setup, document_setup);
+            let margins = rows.margins(ui, form, setup, document_setup);
             rows.orientation(ui, setup);
             // Page Setup's Paper rows sit in the Pages section; Document Setup's are a section of their own.
             let pages = rows.pages(ui, form, setup, document_setup, papers);
             let paper = !document_setup || rows.paper(ui, form, setup, papers);
             let gridded = setup.grid.is_some();
-            let grid = rows.grid(ui, setup, layout, direction);
+            let grid = rows.grid(ui, form, setup, layout, direction);
             if layout {
                 rows.layout(ui, setup, !gridded);
             }

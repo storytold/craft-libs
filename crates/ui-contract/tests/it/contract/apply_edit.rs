@@ -102,9 +102,21 @@ fn a_cancel_puts_back_the_whole_state_from_before_the_edit() {
             vec![
                 (None, vec![begin(1, 1), update(2)]),
                 (None, vec![commit(2), begin(2, 2), update(3)]),
-                (None, vec![cancel(CancelReason::Escape, Some(Mixed::Same(2)))]),
+                (None, vec![EditEvent::cancel(GestureId::new(2), CancelReason::Escape, Some(Mixed::Same(2)))]),
             ],
             (2, 20),
+            Applied::Restored,
+        ),
+        (
+            "a cancel of the first gesture while a second one runs",
+            vec![(None, vec![begin(1, 1), update(2)]), (None, vec![commit(2), begin(2, 2), update(3)]), (None, vec![escape()])],
+            (3, 30),
+            Applied::Unchanged,
+        ),
+        (
+            "a set in one step during the gesture, then Escape",
+            vec![(None, vec![begin(1, 1), update(2)]), (None, vec![EditEvent::set(Mixed::Same(2), 4, "Name".into(), None)]), (None, vec![escape()])],
+            START,
             Applied::Restored,
         ),
     ];

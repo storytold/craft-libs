@@ -130,6 +130,52 @@ fn escape_in_the_crop_preset_list_puts_the_settings_and_the_entry_back() {
     }
 }
 
+/// Escape in the preset list of the bar puts back the stored ratio, which the bar shows empty while Selection is chosen.
+#[trial]
+fn escape_in_the_preset_list_of_the_bar_puts_the_stored_ratio_back() {
+    let start = CropSettings { ratio_fields: [3.0, 7.0], ..CropSettings::default() };
+    let held = Rc::new(RefCell::new((start.clone(), true)));
+    let shown = Rc::clone(&held);
+    let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (settings, chosen) = &mut *held;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = CropBar::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
+            if out.selection {
+                *chosen = true;
+            } else if out.ratio.is_some() {
+                *chosen = false;
+            }
+        });
+    });
+    fixture.room(egui::vec2(2400.0, 200.0)).settle();
+    assert_eq!(*held.borrow(), (start.clone(), true), "showing the bar changes nothing");
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(!held.borrow().1, "the arrow key applies the next entry");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*held.borrow(), (start, true));
+}
+
+/// Escape during a typed W or Resolution puts back the stored length, with its unit and every digit, and the resolution.
+#[trial]
+fn escape_in_a_size_field_puts_the_stored_size_back() {
+    let size =
+        CropSizeFields { width: Some(CropLength::new(2.123_456, UnitKind::Inches)), resolution: "300".to_owned(), ..CropSizeFields::default() };
+    let start = CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() };
+    for (label, typed) in [("Width", "5"), ("Width", "5 cm"), ("Resolution", "150")] {
+        let (mut fixture, host) = strict_bar(start.clone(), "en");
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_ne!(host.borrow().settings, start, "{label}: {typed} applies while it is typed");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().settings, start, "{label}: Escape takes {typed} back");
+    }
+}
+
 /// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.
 struct Strict {
     settings: CropSettings,

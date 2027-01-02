@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Codec, EditEvents, GestureId, GesturePhase, NotAValue, NumberCodec};
+use craft_behavior::{Codec, EditEvent, EditEvents, GestureId, GesturePhase, Mixed, NotAValue, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::{
@@ -256,12 +256,27 @@ struct PageRun {
 struct PageEdit(Option<PageRun>);
 
 impl PageEdit {
-    /// Applies the `events` of a field that shows the page `shown` to the current pages `now`. The `set` function applies
-    /// a page to the edit's starting range. `last` is the last page of the document.
-    fn edited(&mut self, events: EditEvents<Option<f64>>, mut now: Ends, shown: usize, last: usize, set: impl Fn(Ends, usize) -> Ends) -> Ends {
+    /// Applies the `events` of a field to the current pages `now`, each event to the pages that the one before it left.
+    /// The function `shown` gives the page that the field shows for a range. The `set` function applies a page to the
+    /// edit's starting range. `last` is the last page of the document.
+    fn edited(
+        &mut self,
+        events: EditEvents<Option<f64>>,
+        mut now: Ends,
+        shown: impl Fn(Ends) -> usize,
+        last: usize,
+        set: impl Fn(Ends, usize) -> Ends,
+    ) -> Ends {
         for event in events.filter_map_or_cancel(|page| page) {
             let id = event.id();
-            let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(PageRun { id, shown, start: now, left: now });
+            // A cancel and deleted text report the page that the field showed when the edit began. The other field can
+            // change the pages in the same pass.
+            let opening = match &event {
+                EditEvent::Begin { before: Mixed::Same(page), .. } => page.round() as usize,
+                _ => shown(now),
+            };
+            let fresh = PageRun { id, shown: opening, start: now, left: now };
+            let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(fresh);
             // A page that another edit changed in the meantime stays.
             if now.from != run.left.from {
                 run.start.from = now.from;
@@ -409,8 +424,8 @@ impl PageRangeOptions {
         let words = env.words::<PageRangeOptionsWords>();
         let numbers = NumberCodec::new(env.units().reader(None), 0);
         let last = count.max(1);
-        let shown_from = range.from.clamp(1, last);
-        let shown_to = range.to.map_or(last, |to| to.clamp(1, last));
+        let shown_from = |ends: Ends| ends.from.clamp(1, last);
+        let shown_to = |ends: Ends| ends.to.map_or(last, |to| to.clamp(1, last));
         let mut next = range;
         let after = SideLabel::new().layout(FieldLayout::After);
         let set_from = |start: Ends, page: usize| Ends { from: page, to: start.to.map(|to| to.max(page)) };
@@ -436,7 +451,8 @@ impl PageRangeOptions {
                 subset = Some(chosen);
             }
         };
-        let mut ends = Ends { from: range.from, to: range.to };
+        let stored = Ends { from: range.from, to: range.to };
+        let mut ends = stored;
         let group = RadioGroup::new(label, Bind::given(range.scope)).show(ui, |ui, cx| {
             let mut body = |ui: &mut Ui| {
                 cx.labelled(ui, "all", words.all_pages.clone(), after.clone(), Radio::new(PageScope::All));
@@ -455,11 +471,11 @@ impl PageRangeOptions {
                             .codec(numbers.clone())
                             .enabled(range.scope == PageScope::Range)
                     };
-                    let typed = field(&words.pages_from, shown_from).show(ui).edit.events;
+                    let typed = field(&words.pages_from, shown_from(stored)).show(ui).edit.events;
                     ends = cx.memory_at::<PageEdit>("from").edited(typed, ends, shown_from, last, set_from);
                     Row::new().show(ui, |ui, _| {
                         Text::new(words.to.clone()).show(ui);
-                        let typed = field(&words.to, shown_to).show(ui).edit.events;
+                        let typed = field(&words.to, shown_to(stored)).show(ui).edit.events;
                         ends = cx.memory_at::<PageEdit>("to").edited(typed, ends, shown_to, last, set_to);
                         if inline && !line {
                             let count = env.format().integer(last as u64);

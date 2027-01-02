@@ -18,6 +18,7 @@ use craft_ui::text::NumberField;
 use egui::{Response, Ui};
 
 use super::{PictureFill, PictureFillWords, PictureMode, TileAlignment, TileMirror};
+use crate::ui::absorb;
 
 /// The key of the picture request Insert… files: the host opens its file dialog for it, reads and stores the picture and
 /// sets [`PictureFill::source`].
@@ -77,6 +78,16 @@ struct TileValues {
     mirror: TileMirror,
 }
 
+impl Modes {
+    /// Keeps the values of `mode` as the last ones of its kind.
+    fn keep(&mut self, mode: &PictureMode) {
+        match *mode {
+            PictureMode::Stretch { offsets } => self.stretch = offsets,
+            PictureMode::Tile { offset, scale, alignment, mirror } => self.tile = TileValues { offset, scale, alignment, mirror },
+        }
+    }
+}
+
 impl Default for Modes {
     fn default() -> Self {
         Modes {
@@ -128,13 +139,10 @@ impl<'a> PictureFillEditor<'a> {
                 _ => PictureFill::default(),
             };
             let mut modes = cx.memory::<Modes>().clone();
-            match fill.mode {
-                PictureMode::Stretch { offsets } => modes.stretch = offsets,
-                PictureMode::Tile { offset, scale, alignment, mirror } => modes.tile = TileValues { offset, scale, alignment, mirror },
-            }
-            *cx.memory::<Modes>() = modes.clone();
-            let mut pass = Pass { fill: &fill, name: name.clone(), events: EditEvents::new() };
-            rows(ui, &words, &mut pass, &modes, &mut requests);
+            modes.keep(&fill.mode);
+            let mut pass = Pass { fill: &fill, now: fill.clone(), name: name.clone(), events: EditEvents::new() };
+            rows(ui, &words, &mut pass, &mut modes, &mut requests);
+            *cx.memory::<Modes>() = modes;
             for event in &pass.events {
                 let _ = value.reborrow().write(cx, event);
             }
@@ -144,40 +152,29 @@ impl<'a> PictureFillEditor<'a> {
     }
 }
 
-/// One pass: the fill the rows edit and the events they raised.
+/// One pass: the fill that the rows show, the fill that their events so far left, and those events.
 struct Pass<'a> {
     fill: &'a PictureFill,
+    now: PictureFill,
     name: Arc<str>,
     events: EditEvents<PictureFill>,
 }
 
 impl Pass<'_> {
-    /// The fill that the rows so far leave.
-    fn left(&self) -> PictureFill {
-        self.events.landed().unwrap_or(self.fill).clone()
-    }
-
-    /// Keeps the row's events as fills: each carries the fill that the rows before it leave, with the value set by
-    /// `set`.
+    /// Keeps the row's events as events of the fill, in which `set` writes the row's part.
     fn take<T>(&mut self, events: EditEvents<T>, set: impl Fn(&mut PictureFill, T)) {
-        let base = self.left();
-        self.events.extend(events.map(|value| {
-            let mut fill = base.clone();
-            set(&mut fill, value);
-            fill
-        }));
+        absorb(&mut self.events, &mut self.now, events, set);
     }
 
-    /// Keeps a one-step `change` of the fill that the rows before it leave.
+    /// Keeps a one-step change.
     fn set(&mut self, change: impl FnOnce(&mut PictureFill)) {
-        let before = self.left();
-        let mut next = before.clone();
-        change(&mut next);
-        self.events.push(EditEvent::set(Mixed::Same(before), next, self.name.clone(), None));
+        let before = Mixed::Same(self.now.clone());
+        change(&mut self.now);
+        self.events.push(EditEvent::set(before, self.now.clone(), self.name.clone(), None));
     }
 }
 
-fn rows(ui: &mut Ui, words: &PictureFillWords, pass: &mut Pass<'_>, modes: &Modes, requests: &mut HostRequests) {
+fn rows(ui: &mut Ui, words: &PictureFillWords, pass: &mut Pass<'_>, modes: &mut Modes, requests: &mut HostRequests) {
     let fill = pass.fill;
     FieldGroup::new(words.source.clone()).show(ui, |ui, _| {
         Field::new(words.source.clone()).id_salt("source").show(ui, |ui, _| {
@@ -190,16 +187,7 @@ fn rows(ui: &mut Ui, words: &PictureFillWords, pass: &mut Pass<'_>, modes: &Mode
             });
         });
         let tile = matches!(fill.mode, PictureMode::Tile { .. });
-        if let Some(on) = Checkbox::new(Bind::given(tile)).label(words.tile.clone()).id_salt("tile").show(ui).value().cloned() {
-            pass.set(|f| {
-                f.mode = if on {
-                    let t = modes.tile;
-                    PictureMode::Tile { offset: t.offset, scale: t.scale, alignment: t.alignment, mirror: t.mirror }
-                } else {
-                    PictureMode::Stretch { offsets: modes.stretch }
-                };
-            });
-        }
+        let toggled = Checkbox::new(Bind::given(tile)).label(words.tile.clone()).id_salt("tile").show(ui).value().cloned();
         match fill.mode {
             PictureMode::Tile { offset, scale, alignment, mirror } => {
                 let at = [
@@ -210,8 +198,8 @@ fn rows(ui: &mut Ui, words: &PictureFillWords, pass: &mut Pass<'_>, modes: &Mode
                 ];
                 for (index, (label, key, value, kind, range)) in at.into_iter().enumerate() {
                     let event = number(ui, label, key, value, kind, range, TILE_DECIMALS);
-                    pass.take(event, |next, v| {
-                        if let PictureMode::Tile { offset, scale, .. } = &mut next.mode {
+                    pass.take(event, |fill, v| {
+                        if let PictureMode::Tile { offset, scale, .. } = &mut fill.mode {
                             if index < 2 {
                                 offset[index] = v;
                             } else {
@@ -257,13 +245,25 @@ fn rows(ui: &mut Ui, words: &PictureFillWords, pass: &mut Pass<'_>, modes: &Mode
                 let labels = [&words.offset_left, &words.offset_top, &words.offset_right, &words.offset_bottom];
                 for (at, label) in labels.into_iter().enumerate() {
                     let event = number(ui, label, ["left", "top", "right", "bottom"][at], offsets[at], UnitKind::Percent, OFFSET, STRETCH_DECIMALS);
-                    pass.take(event, |next, v| {
-                        if let PictureMode::Stretch { offsets } = &mut next.mode {
+                    pass.take(event, |fill, v| {
+                        if let PictureMode::Stretch { offsets } = &mut fill.mode {
                             offsets[at] = v;
                         }
                     });
                 }
             }
+        }
+        if let Some(on) = toggled {
+            // The edits of the shown rows come before the switch, so the mode that is left keeps what they made of it.
+            modes.keep(&pass.now.mode);
+            pass.set(|f| {
+                f.mode = if on {
+                    let t = modes.tile;
+                    PictureMode::Tile { offset: t.offset, scale: t.scale, alignment: t.alignment, mirror: t.mirror }
+                } else {
+                    PictureMode::Stretch { offsets: modes.stretch }
+                };
+            });
         }
         if let Some(on) = Checkbox::new(Bind::given(fill.rotate_with_shape)).label(words.rotate.clone()).id_salt("rotate").show(ui).value().cloned() {
             pass.set(|f| f.rotate_with_shape = on);

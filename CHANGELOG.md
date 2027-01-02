@@ -35,6 +35,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before.
 - `EditEvents::landed_number` gives an app that stores the number of a `NumberField` itself the number to store: the
   latest one, or the one from before an edit that was canceled or that ended without a number.
+- `EditedPart` holds the part of a value that one number field edits. An app keeps one for each field and gives it the
+  field's events. When the edit is canceled, when it ends without a number and while the text is deleted, the part is
+  again exactly as it was before the edit, without the rounding and the limits of a typed number. `land` applies the
+  events to the part. `lift` also gives the events of the whole value. `take_in` adds a change by another control to
+  the part that a cancel gives back.
+- Two or more controls can change the same value while a number is typed, or in the pass in which its edit is canceled.
+  The cancel gives back only what the number field changed, and the changes of the other controls stay. This holds for
+  Export As, Save for Web, New Document, Image Size, the shape size dialog, the text columns dialog, `PageSetupDialog`,
+  `PageRangeOptions`, `CurveEditor`, `GradientFillEditor`, `PatternFillEditor` and `PictureFillEditor`. When the sides
+  of Export As or Save for Web are linked during the edit, the height follows the width that is given back. When
+  another control changes one of two linked sides during the edit, both sides keep that change. When the page of
+  `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
+- A canceled edit gives back the exact value also where the field shows a rounded or limited one: the pixels and the
+  scale of Export As, the size of Save for Web, both sides of a linked size, the alpha of a color row, and the zoom of
+  Content-Aware Fill when the view is outside the range of its field.
 - Number fields of dialogs and bars that store the number themselves give back the number from before the typing when
   the deletion and Enter arrive in the same frame, and after Escape. Before, they kept the typed number. These are the
   fields of Export As, Save for Web, Save PDF, Image Size, New Guide, New Guide Layout, the shape size and slice
@@ -57,10 +72,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the same frame.
 - A canceled drag of a range row of `ParamRows`, and `before` of the row's events, give the number from before the edit
   with every digit. Before, it was rounded to the row's decimals.
-- `empty_draft` of `NumberOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says that the user
-  deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the number from
-  before the typing. An app that writes each `Update` to several items reads the flag and gives each item its own number
-  back.
+- `empty_draft` of `NumberOutput`, `UnitSelectOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says
+  that the user deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the
+  number from before the typing. An app that writes each `Update` to several items reads the flag and gives each item
+  its own number back.
 - Deleting a typed number reports that `Update` also where the typed number was the one from before the typing, and the
   next typed number is reported whatever it is.
 - A step, a picked preset or a number that an assistive tool sets in a `NumberField` ends text that is deleted or waits
@@ -348,6 +363,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
   `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
 - A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
+### craft-platform: a single document opened from Finder reaches the app
+
+- On macOS the `apple-events` listener now accepts a single file sent directly as well as a list of files.
+  The listener is built on `craft-appkit`'s handlers, not on `fmv-macos-events`; its public API is unchanged.
+- The listener no longer registers for GetURL, so it no longer discards links. An app with its own URL schemes
+  registers its own GetURL handler; before, the listener took those links from it.
+- A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
+  file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
+  The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
+- A bookmark also opens only when the file Foundation resolved it to matches the identity recorded in the bookmark.
+  Bookmarks that explicitly record `NSURLFileResourceIdentifierKey` are verified against that identifier; standard
+  Finder, Dock, and LaunchServices bookmarks omit that key and are verified by matching volume UUID, creation date,
+  and refusing stale path fallbacks. A bookmark recording no verifiable identity is refused.
+- An open request naming more than 4096 items is refused whole, with an error (`-50`) in its Apple event reply. Other
+  refusals are silent and send no reply error.
+- A second listener in one process hears nothing and reports no error; the first keeps its events.
+- Dropping the listener removes the process's open-documents and quit handlers even if another handler has since set
+  them. macOS offers no way to check which handler is set, so hold the listener until the event loop returns.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 

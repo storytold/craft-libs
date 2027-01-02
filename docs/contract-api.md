@@ -79,6 +79,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::EditHistory`: re-export of `craft_behavior::edit_history::EditHistory`.
 - `craft_behavior::EditPolicy`: re-export of `craft_behavior::value::EditPolicy`.
 - `craft_behavior::EditRun`: re-export of `craft_behavior::typing::EditRun`.
+- `craft_behavior::EditedPart`: re-export of `craft_behavior::value::EditedPart`.
 - `craft_behavior::EditorInput`: re-export of `craft_behavior::editor::EditorInput`.
 - `craft_behavior::Ended`: re-export of `craft_behavior::typing::Ended`.
 - `craft_behavior::EscapeRule`: re-export of `craft_behavior::typing::EscapeRule`.
@@ -2051,6 +2052,10 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub fn filter_map_or_cancel<U>(self, f: impl Fn(T) -> Option<U>) -> EditEvents<U>`. Maps the carried values of every event with [`EditEvent::filter_map_or_cancel`].
   - `pub fn landed_number(&self) -> Option<&T>`. The number that the binding of a number field holds after the events, when a field left empty keeps its value:
 - `craft_behavior::value::EditPolicy`: `pub enum EditPolicy { WriteThrough, OnCommit }`. When a write-through source is written: on every proposal of a gesture or only on its commit.
+- `craft_behavior::value::EditedPart`: `pub struct EditedPart<P>`. The exact part `P` of a value that a number field edits, as it was when the field's running gesture began.
+  - `pub fn take_in(&mut self, now: &P, merged: impl FnOnce(&P, &P, &P) -> P)`. Takes in a change that another control made to the part while the field's gesture runs, so that a later cancel keeps it.
+  - `pub fn land<T: Copy>(&mut self, events: &EditEvents<Option<T>>, empty: bool, part: &mut P, set: impl Fn(&mut P, T)) -> bool`. Applies the `events` of a number field to `part`, in order.
+  - `pub fn lift<W: Clone, T: Copy>( &mut self, events: &EditEvents<Option<T>>, empty: bool, whole: &mut W, part: impl Fn(&mut W) -> &mut P, set: impl Fn(&mut W, T), ) -> EditEvents<W>`. Applies the `events` of a number field to one part of `whole`, and returns them as the events of the whole value.
 - `craft_behavior::value::Gesture`: `pub struct Gesture<V> { pub id: GestureId, pub before: Option<Mixed<V>>, pub proposal: Option<V>, pub last_given: Option<Mixed<V>>, pub emitted: Option<Mixed<V>>, pub reported: Option<V>, pub dead: bool, pub cancel_seen: u64, pub watched: bool, pub wheel: bool, pub adopted: Option<(GestureId, GestureId)>, pub note: Option<GestureNote> }`. The running gesture of a value component, kept in shown memory under the component.
   - `pub fn ended(&self, dead: bool) -> Gesture<V>`. The gesture after it ended: no value, its id and the record of the adopted child gesture kept, and `dead` while the press that carried it is held.
   - `pub fn is_running(&self) -> bool`. A gesture is running.

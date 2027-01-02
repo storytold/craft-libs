@@ -16,6 +16,7 @@ use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -2072,7 +2073,8 @@ fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
                 let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
                 fixture.click(&field).settle();
                 fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-                assert!(fixture.texts().iter().any(|text| text.text == "7"), "{case}: the field shows the typed text");
+                let typed = fixture.texts().into_iter().find(|text| text.text == "7").map(|text| text.text);
+                assert_eq!(typed.as_deref(), Some("7"), "{case}: the field shows the typed text");
                 assert_eq!(held(), Some(start.clone()), "{case}: the typed number does not apply yet");
 
                 for events in frames {
@@ -2085,6 +2087,28 @@ fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
                 assert!(other.is_none(), "{case}: an event gives another number: {other:?}");
             }
         }
+    }
+}
+
+/// The opacity field of a color row shows whole percent. An edit that is canceled or left empty puts back the alpha with
+/// every digit and keeps a color that the row takes while the field is typed in.
+#[trial]
+fn an_opacity_left_without_a_number_keeps_every_digit_of_the_alpha() {
+    const ALPHA: f32 = 0.12345;
+    let press = |key| key_press(key, Modifiers::NONE);
+    let endings = [("the deletion and Tab in one frame", vec![press(Key::Backspace), press(Key::Tab)]), ("Escape", vec![press(Key::Escape)])];
+    for (case, events) in endings {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("fill", FieldValue::Rgba([1.0, 0.0, 0.0, ALPHA]));
+        let mut fixture = rows(vec![Param::new("fill", "Fill", ParamKind::color_with_alpha(None))], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        assert_eq!(values.borrow().rgba("fill"), Some([1.0, 0.0, 0.0, 0.07]), "{case}: the typed opacity applies");
+        values.borrow_mut().set("fill", FieldValue::Rgba([0.0, 1.0, 0.0, 0.07]));
+        fixture.idle(2);
+        fixture.frame(events).settle();
+        assert_eq!(values.borrow().rgba("fill"), Some([0.0, 1.0, 0.0, ALPHA]), "{case}: the alpha is back under the new color");
     }
 }
 
@@ -3827,6 +3851,59 @@ fn escape_in_a_row_puts_back_its_value_and_what_its_change_rule_set() {
                 assert_eq!(last.landed(), Some(&start), "{case}: the cancel carries the values from before the edit");
             }
         }
+    }
+}
+
+/// Escape in a row leaves a value that the app changed after the row's change rule wrote it.
+#[trial]
+fn escape_in_a_row_keeps_a_newer_value_of_a_linked_key() {
+    let start = DialogFields::from_pairs([("row", FieldValue::Text("a".to_owned())), ("linked", FieldValue::Text("old".to_owned()))]);
+    let values = Rc::new(RefCell::new(start));
+    let (mut fixture, _) = logged_rows(vec![Param::new("row", "Row", ParamKind::text("a")).on_change(link_from_row)], &values, false);
+    let field = fixture.by_label("Row").expect("the text row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").settle();
+    assert_eq!(values.borrow().text("linked"), Some("for typed"), "the rule runs");
+    values.borrow_mut().set("linked", FieldValue::Text("from the app".to_owned()));
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let held = (values.borrow().text("row").map(str::to_owned), values.borrow().text("linked").map(str::to_owned));
+    assert_eq!(held, (Some("a".to_owned()), Some("from the app".to_owned())));
+}
+
+/// When the field and the dial of an angle row report in one pass, the last event carries the angle that the row holds.
+#[trial]
+fn the_last_event_of_an_angle_row_carries_the_angle_it_holds() {
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("turn", FieldValue::Number(10.0))])));
+    let (mut fixture, log) = logged_rows(vec![Param::new("turn", "Turn", ParamKind::angle(0.0))], &values, false);
+    let (dial, field) = (fixture.by_role(Role::SLIDER).remove(0), fixture.by_role(Role::SPIN_BUTTON).remove(0));
+    let set = |to, target| access_request_on(AccessActionKind::SetValue(to), target);
+    fixture.frame(vec![set(90.0, &dial), set(45.0, &field)]).settle();
+    assert_eq!(values.borrow().number("turn"), Some(90.0), "the dial is the later control");
+    let log = log.borrow();
+    let last = log.last().and_then(|event| event.landed()).expect("the last event carries values");
+    assert_eq!(last.number("turn"), Some(90.0));
+}
+
+/// A change rule that only clears the mixed mark of another key, or only sets it, applies, and Escape undoes it.
+#[trial]
+fn a_change_rule_that_only_changes_a_mixed_mark_applies_and_escape_undoes_it() {
+    let clear: fn(&mut DialogFields) = |fields| {
+        fields.remove("linked");
+    };
+    let mark: fn(&mut DialogFields) = |fields| fields.set_mixed("linked");
+    for (rule, was_mixed) in [(clear, true), (mark, false)] {
+        let mut start = DialogFields::from_pairs([("row", FieldValue::Text("a".to_owned()))]);
+        if was_mixed {
+            start.set_mixed("linked");
+        }
+        let values = Rc::new(RefCell::new(start));
+        let (mut fixture, _) = logged_rows(vec![Param::new("row", "Row", ParamKind::text("a")).on_change(rule)], &values, false);
+        let field = fixture.by_label("Row").expect("the text row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").settle();
+        assert_eq!(values.borrow().is_mixed("linked"), !was_mixed, "the rule applies to a key that was mixed: {was_mixed}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().is_mixed("linked"), was_mixed, "Escape puts the mark back");
     }
 }
 

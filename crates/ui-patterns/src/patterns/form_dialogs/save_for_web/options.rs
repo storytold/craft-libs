@@ -4,13 +4,14 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Editing, LEAST_PERCENT, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope,
     OptimizeStart, PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias,
-    WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, shown_percent, web_size_at,
+    WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebPreviewColor, WebSlices, WebView, hex, percent_of, shown_percent,
+    web_size_at,
 };
 use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 
 use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -18,6 +19,7 @@ use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use super::model::set_pixels;
 use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
+use crate::patterns::form_dialogs::size_model::SizePart;
 use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::patterns::presets::{
     NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource, PresetWords,
@@ -31,7 +33,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
 
-use craft_behavior::{CancelReason, EditEvent, IconId, NumberCodec, Selection};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, IconId, NumberCodec, PixelSize, Selection};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
@@ -43,6 +45,19 @@ craft_ui::words! {
     struct TableFileWords {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
+// The preview colour list's words, apart for the same reason.
+craft_ui::words! {
+    /// The preview colour list below Convert to sRGB.
+    struct PreviewColorWords {
+        preview_color: "saveForWeb.previewColor" = "Preview Color";
+        preview_color_tip: "saveForWeb.previewColorTip" = "Choose how to simulate the image display colors in the preview";
+        monitor_color: "saveForWeb.monitorColor" = "Monitor Color";
+        legacy_macintosh: "saveForWeb.legacyMacintosh" = "Legacy Macintosh (No Color Management)";
+        internet_standard_rgb: "saveForWeb.internetStandardRgb" = "Internet Standard RGB (No Color Management)";
+        document_profile: "saveForWeb.documentProfile" = "Use Document Profile";
     }
 }
 
@@ -249,6 +264,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// The preview colour list shows.
+    pub(super) preview_color: bool,
     /// Embed Color Profile is greyed: the document has no profile the host writes.
     pub(super) profile_unavailable: bool,
     /// "Output Settings…" shows.
@@ -319,6 +336,9 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
                 options.convert_srgb = on;
             }
+            if kit.preview_color {
+                preview_color_row(ui, options);
+            }
             metadata_row(ui, words, options);
             if vector {
                 output_row(ui, words, options);
@@ -331,14 +351,15 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
                 asked.output_settings |= clicked(&Button::new(words.open.clone()).id_salt("output-settings").show(ui));
             }
         });
-        size_section(ui, words, sizing, units, &mut live.link, options, document);
+        size_section(ui, words, sizing, units, live, options, document);
     });
 }
 
 /// Sets `options` to what `preset` sets, keeping what belongs to the document: the size and its link, the resample
-/// method, the slices and the artboard.
+/// method, the slices and the artboard; and the preview colour, which is how the previews look, not a setting.
 pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) {
     *options = SaveForWebOptions {
+        preview_color: options.preview_color,
         percent: options.percent,
         size: options.size,
         constrain_proportions: options.constrain_proportions,
@@ -409,7 +430,10 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
-                asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
+                // The preview colour is not a preset setting: a preset stores the default, as `apply_preset` and
+                // `is_set_in` ignore it.
+                let stored = SaveForWebOptions { preview_color: WebPreviewColor::default(), ..options.without_document_fields() };
+                asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, stored)));
             }
             NamedPresetEvent::Rename { key, text, .. } => {
                 if live.picked_preset.as_ref() == Some(&key) {
@@ -500,7 +524,9 @@ fn save_settings_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, l
         cancel |= clicked(&Button::new(menu_words.cancel.clone()).id_salt("settings-cancel").show(ui));
     });
     if save {
-        asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
+        // The preview colour is not a preset setting: a preset stores the default, as the Preset row's Create does.
+        let stored = SaveForWebOptions { preview_color: WebPreviewColor::default(), ..options.without_document_fields() };
+        asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, stored)));
         live.save_settings = None;
     } else if cancel {
         live.save_settings = None;
@@ -519,7 +545,9 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
             live.optimize.open();
             asked.optimize_open = true;
         }
-        if let Some(answer) = live.optimize.answer.as_ref().filter(|answer| answer.options.as_ref().is_none_or(|found| found == options)) {
+        // The preview colour is how the panes look, not what the search found: a pick keeps the line.
+        let found_here = |found: &SaveForWebOptions| *found == SaveForWebOptions { preview_color: found.preview_color, ..options.clone() };
+        if let Some(answer) = live.optimize.answer.as_ref().filter(|answer| answer.options.as_ref().is_none_or(found_here)) {
             let word = if answer.achieved { &words.optimize_reached } else { &words.optimize_missed };
             let line = word.fill(&[("size", units.file_size(answer.bytes).as_str()), ("target", units.file_size(answer.target_bytes).as_str())]);
             Text::new(Label::from(line)).role(TypeRole::Caption).shade(Shade::Faint).id_salt("optimize-result").show(ui);
@@ -744,15 +772,15 @@ fn jpeg_quality_rows(
     if !blur {
         return;
     }
-    row(ui, &jpeg.blur, "blur", |ui| {
+    Field::new(jpeg.blur.clone()).id_salt("blur").show(ui, |ui, cx| {
         let field = NumberField::new(jpeg.blur.clone(), Bind::given(Some(options.blur)))
             .codec(NumberCodec::new(units.reader(None), 2).fixed())
             .step(0.01)
             .commit_decimals(2)
-            .range(BLUR);
-        if let Some(&blur) = field.show(ui).edit.events.landed_number() {
-            options.blur = held_blur(blur);
-        }
+            .range(BLUR)
+            .show(ui);
+        let set = |blur: &mut f64, typed: f64| *blur = held_blur(typed);
+        cx.memory::<EditedPart<f64>>().land(&field.edit.events, field.empty_draft, &mut options.blur, set);
     });
 }
 
@@ -1166,6 +1194,27 @@ fn matte_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, ask: &
     });
 }
 
+/// The preview colour list (photocraft#26492): how the panes simulate display colours. A change asks for new previews,
+/// as any change of the settings does; the app leaves it out of what it writes.
+fn preview_color_row(ui: &mut Ui, options: &mut SaveForWebOptions) {
+    let words = Env::of(ui).words::<PreviewColorWords>();
+    let entries = WebPreviewColor::ALL.map(|color| {
+        let word = match color {
+            WebPreviewColor::MonitorColor => &words.monitor_color,
+            WebPreviewColor::LegacyMacintosh => &words.legacy_macintosh,
+            WebPreviewColor::InternetStandardRgb => &words.internet_standard_rgb,
+            WebPreviewColor::DocumentProfile => &words.document_profile,
+        };
+        Entry::new(color, word.clone())
+    });
+    let select = Select::new(words.preview_color.clone(), Bind::given(options.preview_color), &entries)
+        .tooltip(words.preview_color_tip.clone())
+        .id_salt("preview-color");
+    if let Some(color) = select.show(ui).value().cloned() {
+        options.preview_color = color;
+    }
+}
+
 fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
     let entries = [
         Entry::new(WebMetadata::None, words.metadata_none.clone()),
@@ -1181,6 +1230,85 @@ fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOp
     });
 }
 
+/// The output size as the Width, Height and Percent fields edit it: the exact size or the percent of the settings, with
+/// the fields' own part of the linked size.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct WebSize {
+    size: Option<PixelSize>,
+    percent: f64,
+    link: SizePart,
+    /// Whether the sides are linked. Constrain proportions sets it, and a restored size leaves it as it is.
+    linked: bool,
+}
+
+impl WebSize {
+    fn of(options: &SaveForWebOptions, link: &LinkedSize) -> Self {
+        WebSize { size: options.size, percent: options.percent, link: link.part(), linked: link.is_linked() }
+    }
+
+    fn put(self, options: &mut SaveForWebOptions, link: &mut LinkedSize) {
+        options.size = self.size;
+        options.percent = self.percent;
+        link.put(self.link);
+    }
+
+    /// The size `start` with what another control changed since the edit `left` the size, where `now` is the current size
+    /// and `sides` the current linked size. When the sides were linked in the meantime, the height of an exact size
+    /// follows its width.
+    fn merged(start: &Self, left: &Self, now: &Self, sides: &LinkedSize) -> Self {
+        let original = sides.original();
+        let link = SizePart::merged(&start.link, &left.link, &now.link, left.linked && now.linked);
+        let pixels = link.pixels();
+        // Two percents can give the same pixels, so a stored size that nothing else changed comes back as it was.
+        let (size, percent) = if (now.size, now.percent) == (left.size, left.percent) {
+            (start.size, start.percent)
+        } else if pixels == now.link.pixels() {
+            (now.size, now.percent)
+        } else if pixels == start.link.pixels() {
+            (start.size, start.percent)
+        } else {
+            (Some(pixels), percent_of(pixels, original))
+        };
+        if now.linked && !left.linked && size.is_some() && pixels != now.link.pixels() {
+            let mut sides = sides.clone();
+            sides.put(link);
+            let unit = sides.unit();
+            sides.set_unit(UnitKind::Pixels);
+            sides.set_width(f64::from(pixels.width));
+            sides.set_unit(unit);
+            let pixels = sides.pixels();
+            return WebSize { size: Some(pixels), percent: percent_of(pixels, original), link: sides.part(), linked: true };
+        }
+        WebSize { size, percent, link, linked: now.linked }
+    }
+}
+
+/// Applies the `events` of the size field whose running gesture is in `edited`. A typed number goes through `set`. A
+/// canceled or empty edit puts back the exact size from before it, and keeps what another field changed in the meantime.
+fn land_size(
+    options: &mut SaveForWebOptions,
+    link: &mut LinkedSize,
+    edited: &mut EditedPart<WebSize>,
+    (events, empty): (&EditEvents<Option<f64>>, bool),
+    set: impl Fn(&mut SaveForWebOptions, &mut LinkedSize, f64),
+) {
+    let mut now = WebSize::of(options, link);
+    edited.take_in(&now, |start, left, now| WebSize::merged(start, left, now, link));
+    if events.is_empty() {
+        return;
+    }
+    let (base, base_link) = (options.clone(), link.clone());
+    let wrote = edited.land(events, empty, &mut now, |size, number| {
+        let (mut options, mut link) = (base.clone(), base_link.clone());
+        size.clone().put(&mut options, &mut link);
+        set(&mut options, &mut link, number);
+        *size = WebSize::of(&options, &link);
+    });
+    if wrote {
+        now.put(options, link);
+    }
+}
+
 /// Image Size: Width and Height in pixels or percent, the Percent row and, for a raster document, the Resample method
 /// or, for a vector one, Anti-aliasing, Clip to Artboard and the Artboard.
 fn size_section(
@@ -1188,10 +1316,11 @@ fn size_section(
     words: &SaveForWebWords,
     sizing: &SizingWords,
     units: &Units,
-    link: &mut LinkedSize,
+    live: &mut Live,
     options: &mut SaveForWebOptions,
     document: &WebDocument,
 ) {
+    let Live { link, size_edits: [width_edit, height_edit, percent_edit], .. } = live;
     let kinds = [Entry::new(UnitKind::Pixels, units.name(UnitKind::Pixels)), Entry::new(UnitKind::Percent, units.name(UnitKind::Percent))];
     Section::fixed(words.image_size.clone()).id_salt("size").show(ui, |ui, _| {
         row(ui, &words.width, "width", |ui| {
@@ -1200,10 +1329,10 @@ fn size_section(
                 .unit_label(words.size_unit.clone())
                 .range(range)
                 .show(ui);
-            if let Some(&v) = field.edit.events.landed_number() {
-                link.set_width(v);
+            land_size(options, link, width_edit, (&field.edit.events, field.empty_draft), |options, link, width| {
+                link.set_width(width);
                 options.set_exact_size(link);
-            }
+            });
             if let Some(unit) = field.unit.landed().copied() {
                 link.set_unit(unit);
             }
@@ -1214,10 +1343,10 @@ fn size_section(
                 .unit_label(words.size_unit.clone())
                 .range(range)
                 .show(ui);
-            if let Some(&v) = field.edit.events.landed_number() {
-                link.set_height(v);
+            land_size(options, link, height_edit, (&field.edit.events, field.empty_draft), |options, link, height| {
+                link.set_height(height);
                 options.set_exact_size(link);
-            }
+            });
             if let Some(unit) = field.unit.landed().copied() {
                 link.set_unit(unit);
             }
@@ -1226,13 +1355,14 @@ fn size_section(
             let percent = shown_percent(options, link.pixels(), link.original());
             let field = NumberField::new(words.percent.clone(), Bind::given(Some(percent)))
                 .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), 2))
-                .range(LEAST_PERCENT..=MAX_PERCENT);
-            if let Some(&v) = field.show(ui).edit.events.landed_number() {
-                let v = if v.is_finite() { v.clamp(LEAST_PERCENT, MAX_PERCENT) } else { percent };
-                set_pixels(link, web_size_at(link.original(), v));
-                options.percent = v;
+                .range(LEAST_PERCENT..=MAX_PERCENT)
+                .show(ui);
+            land_size(options, link, percent_edit, (&field.edit.events, field.empty_draft), |options, link, typed| {
+                let typed = if typed.is_finite() { typed.clamp(LEAST_PERCENT, MAX_PERCENT) } else { percent };
+                set_pixels(link, web_size_at(link.original(), typed));
+                options.percent = typed;
                 options.size = None;
-            }
+            });
         });
         if let Some(on) = check(ui, &words.constrain, "constrain", link.is_linked()) {
             options.constrain(link, on);

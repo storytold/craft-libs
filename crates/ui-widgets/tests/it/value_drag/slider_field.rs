@@ -281,8 +281,13 @@ fn a_slider_field_reports_a_deleted_number() {
 
     type_and_delete(&mut fixture);
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
-    // The step moves the focus to the slider. The focus returns in the same frame, so the number field stays in its
-    // edit.
+    // The set and the step move the focus to the slider. The focus returns in the same frame, so the number field stays
+    // in its edit.
+    let set = access_request_on(AccessActionKind::SetValue(0.5), &slider);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &field)]).settle();
+    assert_eq!((value.get(), is_empty.get()), (0.5, false), "the slider is set to the value from before the typing");
+
+    type_and_delete(&mut fixture);
     let step = access_request_on(AccessActionKind::Increment, &slider);
     fixture.frame(vec![step, access_request_on(AccessActionKind::Focus, &field)]).settle();
     assert!(value.get() > 0.5, "the slider steps from the value before the typing: {}", value.get());

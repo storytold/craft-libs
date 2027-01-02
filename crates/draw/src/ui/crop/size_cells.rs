@@ -4,7 +4,7 @@ use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_num
 use super::{CropBarWords, CropDocument, CropSizeFields};
 use craft_behavior::{Applied, EditEvent, IconId, NumberCodec};
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::Field;
 use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
@@ -214,8 +214,7 @@ pub(super) fn show(
 
     let unit = size.resolution_unit;
     let (low, high) = limits.resolution_bounds(unit);
-    let resolution = size.resolution.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
-    let mut typed = None;
+    let resolution = resolution_of(&size.resolution);
     let mut alert = None;
     Field::new(words.resolution.clone()).id_salt("size-resolution").show(ui, |ui, _| {
         let codec = NumberCodec::new(units.reader(None), limits.resolution_decimals);
@@ -226,18 +225,14 @@ pub(super) fn show(
             .automatic(true)
             .label_scrub_only()
             .show(ui);
-        typed = field.value().copied();
+        let applied = field.edit.apply_to(&mut size.resolution, |text, value| {
+            *text = value.filter(|v| *v > 0.0).map_or_else(String::new, |v| trim_number(v.clamp(low, high), limits.resolution_decimals));
+        });
+        changed |= applied != Applied::Unchanged;
         alert = field.out_of_range;
     });
     if alert.is_some() {
         out_of_range = alert;
-    }
-    if let Some(value) = typed {
-        let text = value.filter(|v| *v > 0.0).map_or_else(String::new, |v| trim_number(v.clamp(low, high), limits.resolution_decimals));
-        if text != size.resolution {
-            size.resolution = text;
-            changed = true;
-        }
     }
 
     let unit_entries = [
@@ -251,7 +246,7 @@ pub(super) fn show(
             return;
         }
         // The same resolution in the other unit, as in Photoshop.
-        if let Some(v) = resolution {
+        if let Some(v) = resolution_of(text) {
             let converted = if *next == ResolutionUnit::PixelsPerCentimetre { v / CM_PER_INCH } else { v * CM_PER_INCH };
             let (low, high) = limits.resolution_bounds(*next);
             *text = trim_number(converted.clamp(low, high), limits.resolution_decimals);
@@ -264,6 +259,15 @@ pub(super) fn show(
     }
     SizeCells { changed, swapped, out_of_range, invalid_entry }
 }
+
+/// The number in the text of a resolution, when it is one above 0.
+fn resolution_of(text: &str) -> Option<f64> {
+    text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// The length and the unit of an empty field from before the running edit of W or H, which Escape puts back.
+#[derive(Clone, Default)]
+struct LengthStart(Option<(Option<CropLength>, Option<UnitKind>)>);
 
 /// One of W and H: a length field over a length kept in its own unit.
 struct LengthCell<'a> {
@@ -312,7 +316,8 @@ impl LengthCell<'_> {
         let mut alert = None;
         let mut short = None;
         let mut picked = None;
-        Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, _| {
+        let mut put_back = None;
+        Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, cx| {
             let shown = LengthUnits::new(unit, unit, lengths.pixels_per_inch);
             // An options bar's field: a drag on its body selects the text, it never scrubs (photocraft#16814).
             let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown)
@@ -334,6 +339,16 @@ impl LengthCell<'_> {
                 EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => before.same().copied(),
                 _ => None,
             });
+            let start = cx.memory::<LengthStart>();
+            for event in &field.edit.events {
+                match event {
+                    EditEvent::Begin { .. } => start.0 = Some(put_back.take().unwrap_or((*value, *empty_unit))),
+                    // Without a value from before the edit, the app changed the length and it stays.
+                    EditEvent::Cancel { before, .. } => put_back = start.0.take().filter(|_| before.is_some()),
+                    EditEvent::Commit { .. } | EditEvent::Set { .. } => (start.0, put_back) = (None, None),
+                    _ => {}
+                }
+            }
             typed_unit = field.typed_unit;
             alert = field.out_of_range;
             // A number under the range is not applied while it is typed: it may be the start of a longer one.
@@ -356,6 +371,11 @@ impl LengthCell<'_> {
                 picked = Menu::context(self.caption.clone(), &field.edit.response).values().pick(ui, &entries).picked;
             }
         });
+        if let Some(start) = put_back {
+            let changed = (*value, *empty_unit) != start;
+            (*value, *empty_unit) = start;
+            return changed;
+        }
         let mut held = None;
         // The field checks a length in its own unit. A Columns field has no range of lengths, so one typed there is
         // checked here even where the field let it pass.

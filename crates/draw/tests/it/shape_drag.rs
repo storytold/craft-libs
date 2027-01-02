@@ -14,6 +14,7 @@ use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
 use craft_ui::patterns::form_dialogs::GuideUnits;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use serde_json::{Value, json};
@@ -818,6 +819,35 @@ fn create_triangle_takes_one_corner_radius() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
+}
+
+/// A number typed in Create Shape and then deleted puts back exactly what the field edits, also where the field shows a
+/// rounded or limited number or one number for four radii.
+#[trial]
+fn a_create_shape_field_left_empty_puts_the_exact_value_back() {
+    let at = Point::new(10.0, 20.0);
+    let mut ellipse = CreateShapeOptions::initial(ShapeKind::Ellipse, at).recalled();
+    ellipse.size = (100.123_456, 50.0);
+    let mut triangle = CreateShapeOptions::initial(ShapeKind::Triangle, at).recalled();
+    triangle.radii = [1.234_56, 2.0, 3.0, 4.0];
+    let mut star = CreateShapeOptions::initial(ShapeKind::Star, at).recalled();
+    star.star_ratio = 0.004;
+    for (name, start) in [("Width", ellipse), ("Radius", triangle), ("Star Ratio", star)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::Vec2::new(1200.0, 900.0));
+        host.borrow_mut().open(CreateShapeDialog::new(start));
+        fixture.settle();
+        let now = || host.borrow().get::<CreateShapeDialog>().map(|dialog| *dialog.options());
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name));
+        fixture.click(&field.expect("the number field")).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        assert_ne!(now(), Some(start), "{name}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        assert_eq!(now(), Some(start), "{name}: the exact value is back");
+    }
 }
 
 /// Tab goes from Width to Height, so a typed width, Tab, a typed height and Enter create that ellipse; the unit selects
