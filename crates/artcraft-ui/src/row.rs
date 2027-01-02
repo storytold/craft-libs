@@ -92,7 +92,7 @@ pub(crate) fn balance_row(ui: &mut Ui, signed_in: &SignedIn, step: &Step, focuse
     let row = if step.credits {
         row.wrap(true)
     } else {
-        let refresh = refresh_button(&Env::of(ui).words::<ArtCraftWords>(), IconButtonShape::Glyph).measure_in(ui, Proposal::Ideal);
+        let refresh = refresh_button(&Env::of(ui).words::<ArtCraftWords>(), IconButtonShape::Glyph).with_changes(ui).measure_in(ui, Proposal::Ideal);
         row.least_height(LeastHeight::Points(refresh.y)).center_line()
     };
     row.show(ui, |ui, _| {
@@ -118,7 +118,7 @@ pub(crate) fn credits_line(
     let env = Env::of(ui);
     let words = env.words::<ArtCraftWords>();
     // The line is as high as with a balance while the first reading runs, so what stands under it stays in place.
-    let height = Text::new(credits_text(&env, &words, 0)).role(look.0).measure_in(ui, Proposal::Ideal).y;
+    let height = Text::new(credits_text(&env, &words, 0)).role(look.0).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
     let mut pressed = false;
     let (_, focus) = focus_in_run(&ctx, || {
         Row::new().least_height(LeastHeight::Points(height)).center_line().id_salt("credits").show(ui, |ui, _| {

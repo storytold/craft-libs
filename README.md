@@ -122,6 +122,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   black and white levels and as-shot white balance. The complete derivation record (plan, sources
   log, scripts, verification) is in `crates/crw/clean-room/`. Colour stays in each app.
 - [`craft-csv`](crates/csv/README.md): delimited text (CSV, TSV) and SYLK: encoding detection (UTF-8, UTF-16, Windows-1252 or Windows-1256), delimiter sniffing, a record parser with a cap on fields per record, field quoting for writers, and a SYLK (`.slk`) reader with R1C1 formulas rewritten to A1.
+- [`craft-cutout`](crates/cutout/README.md): an image as flat sheets of cut paper: tone bands traced
+  into regions with shared, simplified, anti-aliased outlines. From PhotoCraft.
 - [`craft-dds`](crates/dds/README.md): DirectDraw Surface (DDS) textures, read and written: the
   top mip level of uncompressed, BC1 to BC3 (DXT1/3/5) and BC4/BC5 (grayscale data and normal
   maps) textures, legacy and DX10 headers, and our own block encoder with optional mip chains. No dependencies (rayon behind `parallel`), so an
@@ -168,14 +170,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   binary DXF as (group code, value) tags, split into sections and entities, with pre-2007 code
   pages and version detection, and written back; and `model`, the drawing above the tags (header
   variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers;
-  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft. Bounded
+  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft;
+  and `parts`, a large file read from any source that can seek, in batches of blocks and entities. Bounded
   on hostile input. Mapping the model onto a document stays in each app.
 - [`craft-deckcraft-format`](crates/deckcraft-format/README.md): the DeckCraft `.deckcraft` package:
   identity and sniffing, the `presentation.json` envelope with the presentation as a type
   parameter, NaN-safe JSON and the reader for older files with `null` numbers, member names and
   compression, and bounded, budgeted member reads. The presentation model and its mapping stay in DeckCraft.
 - [`craft-dwg`](crates/dwg/README.md): bounded byte-level DWG↔DXF conversion with diagnostics,
-  capped output and an optional child-process worker; the `acadrust` dependency remains isolated
+  capped output and an optional child-process worker, and the DXF of a large DWG written out as it
+  is made; the `acadrust` dependency remains isolated
   behind bytes and is unavailable on wasm32 and FreeBSD/aarch64.
 - [`craft-ecproj-format`](crates/ecproj-format/README.md): the envelope of EffectCraft `.ecproj`
   project files: `savedBy`, the schema version and its check, and the file object with the
@@ -224,7 +228,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   pass, behind a safe API.
 - [`craft-font-os-windows`](crates/font-os-windows/src/lib.rs): the Win32 calls `craft-font-store`
   needs on Windows to make a font available to every app of the user (the per-user font
-  registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API.
+  registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the ones `craft-font-catalog` needs to hear
+  that the session's fonts changed, behind a safe API.
 - [`craft-font-store`](crates/font-store/README.md): the suite's font store: the pinned Google
   Fonts and Noto indexes plus indexes the user adds (never curated), exact lookup by family and
   style or PostScript name, and installs from each source's URLs (jsDelivr, then raw GitHub)
@@ -272,6 +277,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-gridcraft-format`](crates/gridcraft-format/README.md): GridCraft's native JSON workbook
   (`.json`, `.scjson`): the extensions, the reader, the pretty writer, and newer entries kept
   unread and written back into a list. The workbook model and what follows a read stay in GridCraft.
+- [`craft-guard`](crates/guard/README.md): keeps a program's memory, time and child processes within limits:
+  a budget for the memory of a job, worker processes that are measured and ended when they go over a limit,
+  and the free space of a disk. Native only.
 - [`craft-hdr`](crates/hdr/src/lib.rs): Radiance HDR (RGBE) picture reader, from FilmCraft: flat,
   old and new run-length scan lines and all eight axis orders, to linear float RGB. Scan lines are
   validated before the picture is allocated.
@@ -369,6 +377,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   with a bounded reader and a writer that keep what they do not know, and the encodings of its
   values (keyframes, ease tangents, bezier paths, gradients, data URIs). From EffectCraft; mapping
   onto an app's document stays in the app.
+- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take, the memory it or another process holds, and the installed memory, on Linux, macOS and Windows.
 - [`craft-menu`](crates/menu/README.md): an app's menus as a macOS menu bar: the Mac layout
   (app menu, Window, Help, system-key clashes), a platform backend trait, and key equivalents
   fed back to egui as the input egui-winit would have made. Commands and their enabled state
@@ -388,9 +397,17 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-model-list`](crates/model-list/README.md): the list of models that a runner can offer for download, with
+  the exact revision, size, SHA-256 and license of each. The reader leaves out a bad entry with a reason. The `check`
+  feature has the program `model-list-check`, which asks the hosts whether the entries are right.
+- [`craft-model-store`](crates/model-store/README.md): the AI models that a program has installed. A worker
+  process downloads the files, goes on after a cut-off, and checks the size and SHA-256 of each one before the
+  model takes its place. The list of models and the program stay in the app. Native only.
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
+- [`craft-native-crash`](crates/native-crash/src/lib.rs): crashes that are not Rust panics (fatal signals, unhandled
+  Windows exceptions), written to the crash log that `craft_platform::logs::crash` writes panics to.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
   box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
   shapes, which rotations and what to do with one that does not fit stay in the apps. From
@@ -403,10 +420,20 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
+- [`craft-material-document`](crates/material-document/README.md): the document model of a procedural
+  material: packages, graphs, nodes, connections, exposed inputs and typed parameters, with
+  cycle-checked editing, output size rules and serde support. It reads no files and evaluates no
+  graphs. From MaterialCraft.
+- [`craft-material-nodes`](crates/material-nodes/README.md): the function graphs of a procedural material,
+  compiled and evaluated on the CPU with limits on repeated calls and steps, and the image sampling
+  and resizing they use. It has no image or pattern nodes. From MaterialCraft.
 - [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
   catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
   with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
   the `net` feature; when to contact the service and where to install a material stay in the app.
+- [`craft-http-log`](crates/http-log/README.md): the log targets under which the HTTP client writes
+  request bytes and whole addresses, whether the app's log records them, and the level a logger gives
+  them. Crates that send a token ask it before each request.
 - [`craft-publish`](crates/publish/README.md): publishing media to video platforms: YouTube uploads
   that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
   for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`
@@ -438,6 +465,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-plotter`](crates/plotter/README.md): cutter and pen-plotter command languages: HP-GL,
   DMPL and GP-GL (plain and the Silhouette dialect, three generations, registration marks) from a
   job in millimetres, plus the Silhouette device queries and reply parsers. No I/O.
+- [`craft-plugin-ui`](crates/plugin-ui/README.md): the panels of plug-ins, which the app draws from the list of items
+  a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
+  installed (`ui` feature).
 - [`craft-ppt-binary`](crates/ppt-binary/README.md): the PowerPoint 97-2003 binary format (`.ppt`, `.pot`, `.pps`;
   [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, on `craft-cfb`. Import only. DeckCraft's reader.
 - [`craft-pptx`](crates/pptx/README.md): PresentationML, the model of a `.pptx` presentation:
@@ -448,6 +478,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   `craft-print`'s RGB transport, application-managed.
 - [`craft-print`](crates/print/README.md): PDF submission to CUPS and Windows, printer discovery,
   duplex/copies/colour and driver preferences. PDF generation stays in each app.
+- [`craft-problem-report`](crates/problem-report/README.md): the text of a problem report for the Help menu:
+  summary, sections, masks for private names, size limits, a filled-in GitHub issue and the report file. It has
+  no interface and sends nothing. Partly from LightCraft.
 - [`craft-proof`](crates/proof/README.md): proofing per language (spelling, suggestions, grammar,
   hyphenation, a Hunspell reader, user words, Language packs). The word lists and patterns are
   craft-i18n's `language-data/`, embedded at build time from `CRAFT_I18N_DIR`: English and the
@@ -464,17 +497,25 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (`CloseGuard`). The prompt and the saving stay in each app.
 - [`craft-raster3d`](crates/raster3d/README.md): a CPU renderer for a prepared 3D scene, from
   EffectCraft: clipping, rasterization with a top-left fill rule, physically based shading,
-  shadow maps, a box resolve of supersampled output and sRGB encoding. Scenes and sizes are
+  shadow maps, a box resolve of supersampled output and sRGB encoding. The `ray-trace` feature adds
+  a ray-traced render of the same scene with soft shadows. Scenes and sizes are
   checked before the target is allocated. `Limits` bounds sizes and coverage work. Preparation can
   allocate clipping and triangle buffers before a work-limit error. Building the scene stays in each app.
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
   (`\uN`, `\'hh`, single-byte and East Asian multibyte pages), escaping and dates, and a reader and writer
   for a small neutral model (paragraphs, character formatting, outline levels, tables).
+- [`craft-runner`](crates/runner/README.md): the apps' side of an optional runner, a program on the same
+  computer that does jobs for the apps, such as finding an object in a picture. It finds the runner or
+  starts it, sends the picture, and gives back a job that the app looks at when it draws. The
+  message types build for `wasm32`; the client is native only. The `testing` feature has a stand-in runner.
 
 - [`craft-review`](crates/review/README.md): review: the comments panel, comment pins, thread
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
+- [`craft-scanner`](crates/scanner/README.md): document acquisition from local eSCL addresses, installed
+  Windows scanners and Linux SANE drivers. On Windows, supply the eSCL address directly.
+  Choosing a device and building the PDF stay in each app. From PdfCraft.
 - [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
   "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
   person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the
@@ -520,7 +561,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
   dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
-  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  test, which can close it and listen on it again. Its `peak_memory` module (Linux only) measures how far a
+  call raises the peak of the memory a process has allocated. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
@@ -609,9 +651,13 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
+- [`craft-owner-only`](crates/owner-only/README.md): files and folders that only their user can use, through access lists
+  on Windows and macOS. `craft-platform` exposes it as `owner_only`.
+- [`craft-unix-connect`](crates/unix-connect/README.md): a connection to a Unix socket that ends at a time limit.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
-  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
+  PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`,
+  `craft-ui-contract-tests`.
 
 Framework docs:
 

@@ -23,7 +23,7 @@ The document model, file formats and the library are described in [docs/suite-th
 | Feature | Adds |
 | --- | --- |
 | `drafts` | Unsaved drafts across runs: the recovery folder, or browser storage on the web, one item per draft (`Drafts::open_browser`, `Drafts::in_items`) |
-| `testing` | `drafts::testing`: a record store that reports each write, removal and wait and can hold a write, for trials of the order of draft writes |
+| `testing` | `drafts::testing`: a record store that reports each write, removal and wait and can hold a write or a removal, for trials of the order of draft writes |
 
 ## Tests
 

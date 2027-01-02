@@ -1,7 +1,9 @@
 //! The tables `craft-fonts-build-consumer`'s build.rs generated from the fixture compile and hold
 //! the selected faces' bytes.
 
-use craft_fonts_build_consumer::{CRAFT_FONTS, CRAFT_FONTS_SERVED};
+use craft_fonts_build_consumer::{CRAFT_FONTS, CRAFT_FONTS_PACKED, CRAFT_FONTS_SERVED, OWN_FONT};
+
+const TINY: &[u8] = include_bytes!("fixture/subset/Tiny-glyf.ttf");
 
 #[test]
 fn generated_table_embeds_the_selected_faces() {
@@ -22,4 +24,18 @@ fn generated_served_table_carries_the_character_map() {
     let face = &CRAFT_FONTS_SERVED[0];
     assert!(face.covers('A') && face.covers('\u{300C}'), "{face:?}");
     assert!(!face.covers('\u{0E01}'), "{face:?}");
+}
+
+#[test]
+fn a_generated_packed_table_unpacks_to_the_font_files() {
+    let [face] = CRAFT_FONTS_PACKED else { panic!("one face: {CRAFT_FONTS_PACKED:?}") };
+    let described = face.described();
+    assert_eq!(
+        (described.name(), described.scripts, described.index, described.bytes),
+        ("Tiny Regular".to_owned(), ["Latn"].as_slice(), 0, [].as_slice())
+    );
+    assert!(!face.font.is_unpacked(), "describing the face unpacks nothing");
+    assert_eq!(face.embedded().unwrap().bytes, TINY);
+    assert!(face.font.is_unpacked() && !OWN_FONT.is_unpacked());
+    assert_eq!((OWN_FONT.bytes(), OWN_FONT.size()), (Ok(TINY), TINY.len()));
 }

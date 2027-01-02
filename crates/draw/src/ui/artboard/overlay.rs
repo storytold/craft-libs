@@ -10,20 +10,20 @@ use craft_behavior::geometry::{Directions, SnapKinds, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
-    Axis, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
-    Sense, resize_cursor,
+    Axis, CancelReason, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton,
+    PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_ui::canvas::{CanvasSpace, Snap, canvas_snap, canvas_space};
+use craft_ui::canvas::{CanvasSpace, Pasteboard, Snap, canvas_snap, canvas_space};
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
-    Styled as _, WordSetCx as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Meta as _, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
+use craft_ui::primitives::{HandleShape, PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 /// Insert on a focused board adds one beside it, on the right.
 const INSERT: Chord = Chord::plain(Key::Insert);
@@ -66,13 +66,16 @@ const HANDLE: PartKey = PartKey::new("handle");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ArtboardOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The active board's eight square resize handles.
+    pub handle: HandleLook,
     /// Between a board's top edge and its name label, as the `Pasteboard` sets it.
+    #[style(closed = "the `Pasteboard` paints the names; an `Adjust` of `PasteboardStyle::name_gap` changes both")]
     name_gap: f32,
     /// The outline of the boards a move lines up, unless the app gives its smart guide colour.
-    smart: StyleColor,
+    pub smart: StyleColor,
 }
 
 /// What the control reports.
@@ -152,8 +155,9 @@ enum Held {
         by: Option<DocVec>,
         lock: ShiftLock,
     },
-    /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
-    Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
+    /// Board `index`, whose rect was `rect` at the press, resized by `handle`; `name` and `count` are its name and the
+    /// number of boards then ([`Held::end_lost_resize`]).
+    Resize { index: usize, name: String, count: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
     New { toggle: usize, run: Run<DocRect>, start: Point },
 }
@@ -164,6 +168,23 @@ impl Held {
         if let Self::Move { lock, .. } = self {
             lock.armed |= on_label && !shift;
         }
+    }
+
+    /// The press is a resize.
+    fn resizes(&self) -> bool {
+        matches!(self, Held::Resize { .. })
+    }
+
+    /// Ends a resize whose board can take it no longer: locked since the press, or `index` may name another board or
+    /// none (the number of boards changed, or the name there did). Returns its `Cancel` when the resize had begun; the
+    /// rest of the press does nothing.
+    fn end_lost_resize(&mut self, items: &[ArtboardItem]) -> Option<ArtboardEvent> {
+        let Held::Resize { index, name, count, .. } = self else { return None };
+        if items.len() == *count && items.get(*index).is_some_and(|item| !item.locked && item.name == *name) {
+            return None;
+        }
+        let Held::Resize { index, run, .. } = std::mem::take(self) else { return None };
+        run.cancel(CancelReason::HostChanged).map(|event| ArtboardEvent::Resize { index, event })
     }
 
     fn began(&self) -> bool {
@@ -281,6 +302,7 @@ impl<'a> ArtboardOverlay<'a> {
         let rules = self.press_rules();
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
+        self.events.extend(held.end_lost_resize(self.items));
         let snapping = |mods: Mods| {
             EdgeSnap::new(
                 move |along: Axis, position: f64, across: (f64, f64)| {
@@ -396,7 +418,7 @@ impl<'a> ArtboardOverlay<'a> {
                             let rect = drawn_rect(start, to);
                             if run.began() && rect.width() >= 1.0 && rect.height() >= 1.0 {
                                 self.events.extend(run.commit(rect).into_iter().map(ArtboardEvent::Draw));
-                            } else if let Some(event) = run.cancel(craft_behavior::CancelReason::Dismissed) {
+                            } else if let Some(event) = run.cancel(CancelReason::Dismissed) {
                                 self.events.push(ArtboardEvent::Draw(event));
                             } else {
                                 let mut indices = self.selected.to_vec();
@@ -426,25 +448,29 @@ impl<'a> ArtboardOverlay<'a> {
                 _ => {}
             }
         }
-        if let Some(active) = self.handles_shown() {
-            let rect = self.items[active].rect;
+        // A resize that began stays followed to its release or cancel when the handles are no longer shown (several
+        // boards selected since): the press still reads its handle's result.
+        let shown = self.handles_shown();
+        if shown.is_some() || held.resizes() {
             for (h, handle) in HANDLES.into_iter().enumerate() {
                 let Some(result) = cx.part_if_declared(HANDLE.at(h as u64)) else { continue };
                 let press = result.press;
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                        let Some(active) = shown else { continue };
+                        let ArtboardItem { ref name, rect, .. } = self.items[active];
                         let run = Run::new(mint(cx), label(&words.resize_board), rect);
-                        held = Held::Resize { index: active, rect, handle, run };
+                        held = Held::Resize { index: active, name: name.clone(), count: self.items.len(), rect, handle, run };
                         live = true;
                     }
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                        if let Held::Resize { index, rect, handle, run } = &mut held {
+                        if let Held::Resize { index, rect, handle, run, .. } = &mut held {
                             let now = resize_to(&space.view, *rect, *handle, pos, press.mods, &snapping(press.mods));
                             self.events.extend(run.follow(now).into_iter().map(|event| ArtboardEvent::Resize { index: *index, event }));
                         }
                     }
                     PressPhase::Release { pos, .. } => {
-                        if let Held::Resize { index, rect, handle, run } = std::mem::take(&mut held)
+                        if let Held::Resize { index, rect, handle, run, .. } = std::mem::take(&mut held)
                             && run.began()
                         {
                             let now = resize_to(&space.view, rect, handle, pos, press.mods, &snapping(press.mods));
@@ -603,10 +629,11 @@ impl Component for ArtboardOverlay<'_> {
     type Output = ArtboardOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: ArtboardOverlayStyleKey) -> ArtboardOverlayStyle {
+        let pasteboard = cx.adjusted_style(Pasteboard::style(cx, Pasteboard::new(Label::default(), &[]).style_key()));
         ArtboardOverlayStyle {
             metrics: Metrics::new(),
             handle: cx.handle(),
-            name_gap: cx.tokens.space.gap.inline,
+            name_gap: pasteboard.name_gap,
             smart: cx.color(cx.tokens.color.data.magenta),
         }
     }
@@ -749,9 +776,9 @@ impl Component for ArtboardOverlay<'_> {
         let look = &cx.style.handle;
         for (h, handle) in HANDLES.into_iter().enumerate() {
             let at = space.view.to_screen(handle_point(self.items[active].rect.abs(), handle));
-            let square = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, at, look.side);
             draw.fill(&square, cx.resolve_part(HANDLE.at(h as u64), &look.fill));
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
     }
 

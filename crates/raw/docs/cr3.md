@@ -51,30 +51,33 @@ only come from the gate named here.
 |---|---|---|---|
 | Version `0x100`, four Bayer planes, encoding 0, wavelet levels 0 (lossless) or 3 (C-RAW, horizontal tiles) | Supported | `supports()` in `vendor/crx.rs` | none |
 | Version `0x200`: single-tile 14-bit three-level C-RAW with adaptive quantization, QP map of any height (an odd height leaves the last QP row without a partner and it is used on its own), QP values 131–175 (169–175: EOS R6 Mark II) | Supported | `supports()`, `qp_map()` | none |
+| Extracted single-frame encoding 3, version `0x200`, unextended descriptor, one 14-bit RGGB tile and three wavelet levels | Supported | `decode()`, `supports()` | none |
+| Encoding 3 track with multiple samples or ambiguous sample tables | Rejected | `decode()` | `Canon CR3 encoding 3 requires a single raw sample` |
+| Encoding 3 with an extended descriptor | Rejected | `decode()` | `Canon CRX extended encoding 3 descriptor` |
+| Encoding 3 with version `0x100`, a non-RGGB pattern or nonzero tile flags | Rejected | `supports()` | `Canon CRX encoding 3 requires version 0x200 and a single RGGB tile` |
 | Version other than `0x100`/`0x200`, or wavelet levels other than 0 and 3 | Rejected | `supports()` | `Canon CRX version {version:#x}, encoding {encoding}, {planes} planes, {levels} wavelet levels` |
 | Bit depth outside 8–16 (the `CMP1` parser only accepts 1–16, so 1–7 is what can arrive) | Rejected | `supports()` | `Canon CRX {bits}-bit samples` |
 | C-RAW with vertical tiles (tile height below the image height, three levels) | Rejected | `supports()` | `Canon CRX C-RAW with vertical tiles` |
 | Version `0x200` that is not a single-tile 14-bit C-RAW | Rejected | `supports()` | `Canon CRX version 0x200 requires a single-tile 14-bit Bayer C-RAW image` |
-| Extended `CMP1` header with a median bit depth (used by type-3 burst coding) | Rejected | `supports()` | `Canon CRX extended median-bit-depth header` |
-| Rounded-plane coding or unexpected plane flags | Rejected | `validate_planes()` | `Canon CRX plane coding flags` |
+| Extended `CMP1` header with a median bit depth for encoding 0 | Rejected | `supports()` | `Canon CRX extended median-bit-depth header` |
+| Rounded-plane coding or unexpected low-frequency prediction | Rejected | `validate_planes()` | `Canon CRX plane coding flags` |
+| Encoding 3 with any of the low 25 plane flag bits set | Rejected | `layout()` | `Canon CRX plane coding flags` |
 | Partial-subband coding | Rejected | `validate_planes()` | `Canon CRX partial subband coding` |
-| Adaptive quantization gain on a low-frequency band (bands 0–3) | Rejected | `validate_planes()` | `Canon CRX adaptive quantization subband parameters` |
+| Encoding 0 with adaptive quantization gain on a low-frequency band (bands 0–3) | Rejected | `validate_planes()` | `Canon CRX adaptive quantization subband parameters` |
 | Uniform quantization value outside 4–44 | Rejected | `quant_step()`, called from `validate_planes()` | `Canon CRX quantization value {value}` |
 | Adaptive QP value outside 131–175 | Rejected | `qp_map()` | `Canon CRX adaptive QP value {value}` |
 | `ff11`/`ff12`/`ff13` markers in a `0x100` stream | Rejected | `layout()` | `Canon CRX ff11/ff12/ff13 marker family` |
 | Marker header of the wrong length (8 bytes expected for `ff01`, `ff02`, `ff03` and `ff12`, 16 for `ff11` and `ff13`) | Rejected | `layout()` | `Canon CRX marker {marker:#x} header length {size}` |
 | `0x200` tile header with a wrong magic, a nonzero reserved field, an empty QP map or QP padding above 7 | Rejected | `layout()` | `Canon CRX adaptive quantization tile header` |
 | `0x200` band header with a nonzero reserved field | Rejected | `layout()` | `Canon CRX adaptive subband reserved field` |
-| Container adapter: a track that is not four planes with encoding 0 | Rejected | `decode()` in `vendor/cr3.rs` | `Canon CR3 encoding {encoding} with {planes} planes` |
+| Container adapter: a track that is not four planes with encoding 0 or 3 | Rejected | `decode()` in `vendor/cr3.rs` | `Canon CR3 encoding {encoding} with {planes} planes` |
 
-`supports()` also rejects encoding other than 0, a plane count other than 4 and a CFA pattern above 3, but
+`supports()` also rejects encoding other than 0 or 3, a plane count other than 4 and a CFA pattern above 3, but
 through a CR3 container the adapter rejects the first two before the CRX layer is reached, and the `CMP1`
 parser rejects the third for four-plane tracks. A descriptor the parser cannot accept at all (a zero
 dimension, a tile larger than the image, a bit depth outside 1–16, a plane count outside 1–4 or a zero
 header size) is reported as `Corrupt` (`CR3 raw track has an invalid CMP1 descriptor`), not as unsupported.
-A gain on a low-frequency band cannot reach `adaptive_step()`, which has its own rejection
-(`Canon CRX adaptive low-frequency quantization`): `validate_planes()` refuses it first. That gate is defence
-in depth and is not tested separately.
+For encoding 3 the decoder reconstructs each RGGB cell from four signed components. On an extracted EOS R6 Mark II frame, all 25,494,560 sensor values matched the output of standalone LibRaw 0.22.3.
 
 ## Verified sensor decoding
 
@@ -184,7 +187,7 @@ it was checked on paired R7 RAW and C-RAW captures of the same scene (ISO 100
 and 6400), whose developed images match visually and whose sensor means agree
 within 0.1% at ISO 6400. Files with even-height maps never reach this rule, so
 the six verified fixtures are unchanged. Partial-subband and
-rounded-plane coding, vertical C-RAW tiling and adaptive low-frequency gains
+rounded-plane coding, vertical C-RAW tiling and encoding 0 adaptive low-frequency gains
 remain unsupported (see the variant table above; `cr3_variants.rs` pins each rejection). The decoder bounds image dimensions, sample count,
 tile count, marker headers and temporary allocations. The full sensor buffer is
 allocated only after every plane has decoded, and plane buffers grow row by row,
@@ -194,7 +197,7 @@ so a small crafted file fails before reserving memory for the image it claims.
 
 All 110 CR3 files on raw.pixls.us (2026-10-12, every one CC0, 31 folders) decode from sensor data; none
 falls back to the preview, so none of them uses a CRX variant the decoder refuses (vertical C-RAW tiles,
-partial-subband or rounded-plane coding, multi-tile 0x200, adaptive low-frequency gains) or a CR3
+partial-subband or rounded-plane coding, multi-tile 0x200, encoding 0 adaptive low-frequency gains) or a CR3
 sRAW / mRAW. HEIF stills are separate `.HIF` files, not CR3. One file per body is pinned in
 `canon_cr3_bodies_decode_like_the_camera_jpeg` (`crates/raw/tests/it/cr3_corpus.rs`; URLs and SHA-256 in
 `RAW_SAMPLES`, `xtask/src/main.rs`): EOS-1D X Mark III, 90D, 250D, 850D, M200, M50 Mark II, M6 Mark II,

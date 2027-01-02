@@ -381,7 +381,7 @@ fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &
 /// axis, the pass a radio is picked.
 fn orientation_radios(ui: &mut Ui, name: Label, along: Axis, orientations: &[Entry<Axis>]) -> Option<Axis> {
     let group = RadioGroup::new(name, Bind::given(along)).show(ui, |ui, _| {
-        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        Row::new().gap(Gap::Item).wrap(true).show(ui, |ui, _| {
             for entry in orientations {
                 let Some(&axis) = entry.value() else { continue };
                 let mut radio = Radio::new(axis).label(entry.label().clone());

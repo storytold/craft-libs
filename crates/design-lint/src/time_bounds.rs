@@ -77,11 +77,14 @@ use syn::ext::IdentExt as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, BinOp, Expr, Item, Member, Meta, Pat, ReturnType, Token, Type, UnOp, UseTree, Visibility};
+use syn::{Attribute, BinOp, Expr, Item, Member, Meta, Pat, ReturnType, Token, Type, UnOp, UseTree, Visibility, parse_quote};
 
+use crate::harness::{Gap, TestTargets, gaps};
 use crate::markers::MIN_REASON;
 use crate::report::{Finding, Report};
-use crate::rules::{PARSE, is_test_attr};
+use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
+use crate::systems::Systems;
+use crate::test_lint::{TestFeatures, own_features};
 use crate::{Baseline, Error};
 
 /// Rule id of a wall-clock bound in test code.
@@ -356,9 +359,9 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
             Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
         }
     }
-    let tests = test_files(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets);
-    for ((modules, src, tree), test) in files.into_iter().zip(tests) {
-        let (findings, markers) = analyze_parsed(&src, &tree, test);
+    let uses = file_uses(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets, Purpose::Test);
+    for ((modules, src, tree), file) in files.into_iter().zip(uses) {
+        let (findings, markers) = analyze_parsed(&src, &tree, file.test);
         report.markers += markers;
         for mut finding in findings {
             finding.path.clone_from(&modules.relative);
@@ -373,10 +376,36 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
 pub(crate) struct Sources {
     /// Each file's path from the root, and its text.
     pub texts: Vec<(PathBuf, String)>,
-    /// The targets that a `Cargo.toml` names by path, and whether each is a test.
-    pub targets: HashMap<PathBuf, bool>,
+    pub targets: Targets,
     /// A `parse` finding for each file that is too large to read.
     pub report: Report,
+}
+
+/// What the `Cargo.toml` files say about targets.
+#[derive(Debug, Default)]
+pub(crate) struct Targets {
+    /// The name of each package, by the folder of its manifest.
+    pub packages: BTreeMap<PathBuf, String>,
+    /// The targets named by path, the build script of each package, and the files that the programs named without a path
+    /// can have when Cargo looks for no others.
+    named: HashMap<PathBuf, Target>,
+    /// The folders of the packages whose `src/lib.rs` is no library unless named: the library has another path, or
+    /// `autolib` is off.
+    no_library: HashSet<PathBuf>,
+    /// The folders of the packages whose `src/main.rs` and `src/bin` are no programs unless named: `autobins` is off.
+    no_programs: HashSet<PathBuf>,
+    /// Which targets the standard test harness runs.
+    pub tests: TestTargets,
+    /// The features that each package turns on for all of its own tests.
+    pub test_features: TestFeatures,
+}
+
+/// What a `Cargo.toml` names a file as.
+#[derive(Clone, Copy, Debug, Default)]
+struct Target {
+    test: bool,
+    /// A library or a program, unlike a build script, an example or a benchmark.
+    ships: bool,
 }
 
 impl Sources {
@@ -407,7 +436,8 @@ impl Sources {
     }
 }
 
-fn read_source(path: &Path, kind: &str) -> io::Result<Result<String, Finding>> {
+/// Reads UTF-8 text up to 16 MiB. A file above the limit yields a finding. Unreadable files and invalid UTF-8 yield errors.
+pub(crate) fn read_source(path: &Path, kind: &str) -> io::Result<Result<String, Finding>> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     if size > MAX_SOURCE_BYTES {
@@ -444,21 +474,49 @@ pub fn analyze_time_bounds(src: &str, test_file: bool) -> Vec<Finding> {
     }
 }
 
-/// What decides whether a file, and the files it declares, are test code.
+/// What a file or a module is for, by its attributes.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Purpose {
+    Product,
+    /// Only tests or a feature for tests turn it on: `#[cfg(any(test, feature = "testing"))]`.
+    TestSupport,
+    /// `#[cfg(test)]`.
+    Test,
+}
+
+impl Purpose {
+    fn of(attrs: &[Attribute]) -> Self {
+        if attrs.iter().any(is_test_attr) {
+            Self::Test
+        } else if attrs.iter().any(is_test_support_attr) {
+            Self::TestSupport
+        } else {
+            Self::Product
+        }
+    }
+}
+
+/// What decides whether a file, and the files it declares, are test code, and which systems compile them.
 pub(crate) struct FileModules {
     /// The file's path from the root.
     pub relative: PathBuf,
-    /// Whether the file has an inner test attribute.
-    test: bool,
+    /// What the file is for, by its inner attributes.
+    pub purpose: Purpose,
+    /// The systems that compile the file, by its inner attributes.
+    systems: Systems,
+    /// The systems whose test build compiles the file, by its inner attributes.
+    test_systems: Systems,
     /// The modules it declares in other files, when a plain declaration loads the file and when `#[path]` does.
-    declared: [Vec<ModDecl>; 2],
+    pub declared: [Vec<ModDecl>; 2],
 }
 
 impl FileModules {
     pub(crate) fn of(relative: &Path, tree: &syn::File) -> Self {
         Self {
             relative: relative.to_owned(),
-            test: tree.attrs.iter().any(is_test_attr),
+            purpose: Purpose::of(&tree.attrs),
+            systems: Systems::ALL.under(&tree.attrs),
+            test_systems: Systems::ALL.under_tests(&tree.attrs),
             declared: [false, true].map(|path_override| declared_modules(relative, tree, path_override)),
         }
     }
@@ -539,8 +597,10 @@ pub(crate) fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
-fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<HashMap<PathBuf, bool>, Error> {
-    let mut targets = HashMap::new();
+fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<Targets, Error> {
+    let mut targets = Targets::default();
+    // The loop reports a manifest that cannot be read.
+    let workspace = read_source(&root.join("Cargo.toml"), "Cargo manifest").ok().and_then(Result::ok).and_then(|source| source.parse().ok());
     for path in manifests {
         let relative = normalize(path.strip_prefix(root).unwrap_or(path));
         let directory = relative.parent().unwrap_or(Path::new(""));
@@ -554,63 +614,246 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
             Err(source) => return Err(Error::Io { path: path.clone(), source }),
         };
         let Ok(manifest) = source.parse::<toml::Table>() else { continue };
-        let lib = manifest.get("lib").into_iter().map(|target| (target, false));
+        targets.tests.read(directory, &manifest);
+        let package = manifest.get("package");
+        let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
+        if let Some(name) = package_name {
+            targets.packages.insert(directory.to_owned(), name.to_owned());
+            targets.test_features.insert(directory.to_owned(), own_features(directory, &manifest, workspace.as_ref()));
+        }
+        // A package in an `examples` folder is an example as a whole.
+        let example = is_developer_source(&relative);
+        let mut add = |path: &str, test: bool, ships: bool| {
+            let target = targets.named.entry(normalize(&directory.join(path))).or_default();
+            target.test |= test;
+            target.ships |= ships && !example;
+        };
+        let off = |key: &str| package.and_then(|package| package.get(key)).and_then(toml::Value::as_bool) == Some(false);
+        let has_path = |target: &toml::Value| target.get("path").is_some();
+        if off("autolib") || manifest.get("lib").is_some_and(has_path) {
+            targets.no_library.insert(directory.to_owned());
+        }
+        if off("autolib") && manifest.get("lib").is_some_and(|lib| !has_path(lib)) {
+            add("src/lib.rs", false, true);
+        }
+        if off("autobins") {
+            targets.no_programs.insert(directory.to_owned());
+            let programs = manifest.get("bin").and_then(toml::Value::as_array).into_iter().flatten().filter(|bin| !has_path(bin));
+            for name in programs.filter_map(|bin| bin.get("name").and_then(toml::Value::as_str)) {
+                add(&format!("src/bin/{name}.rs"), false, true);
+                add(&format!("src/bin/{name}/main.rs"), false, true);
+                if package_name == Some(name) {
+                    add("src/main.rs", false, true);
+                }
+            }
+        }
+        let lib = manifest.get("lib").into_iter().map(|target| ("lib", target));
         let others = ["bin", "test", "bench", "example"]
             .into_iter()
-            .flat_map(|key| manifest.get(key).and_then(toml::Value::as_array).into_iter().flatten().map(move |target| (target, key == "test")));
-        for (target, test) in lib.chain(others) {
+            .flat_map(|key| manifest.get(key).and_then(toml::Value::as_array).into_iter().flatten().map(move |target| (key, target)));
+        for (key, target) in lib.chain(others) {
             if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
-                *targets.entry(normalize(&directory.join(path))).or_insert(false) |= test;
+                add(path, key == "test", matches!(key, "lib" | "bin"));
+            }
+        }
+        if let Some(package) = package {
+            // `build = false` turns the default script off.
+            if let Some(script) = package.get("build").map_or(Some("build.rs"), toml::Value::as_str) {
+                add(script, false, false);
             }
         }
     }
     Ok(targets)
 }
 
-/// Which files are test code by path, by an inner attribute, or by a declaration in test code.
-pub(crate) fn test_files(files: &[&FileModules], targets: &HashMap<PathBuf, bool>) -> Vec<bool> {
+/// Whether the file at `path` (from the workspace root) is a build script or an example by its path. Both run on a
+/// developer's system only. A `build.rs` below `src` is a module like any other, and so is a file of `src/examples`.
+pub(crate) fn is_developer_source(path: &Path) -> bool {
+    let (path, crate_folder) = path.strip_prefix("crates").map_or((path, 0), |inner| (inner, 1));
+    let folder = path.components().skip(crate_folder).find(|part| ["src", "examples"].iter().any(|folder| part.as_os_str() == *folder));
+    folder.map_or_else(|| path.file_name().is_some_and(|name| name == "build.rs"), |folder| folder.as_os_str() == "examples")
+}
+
+/// Whether Cargo takes the file at `path` as a library or a program without an entry in the manifest.
+pub(crate) fn is_default_target(path: &Path, targets: &Targets) -> bool {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let programs =
+        [Some(parent), parent.parent().filter(|_| path.ends_with("main.rs"))].into_iter().flatten().find(|folder| folder.ends_with("src/bin"));
+    let (source_folder, replaced) = match path.file_name().and_then(|name| name.to_str()) {
+        _ if programs.is_some() => (programs.and_then(Path::parent), &targets.no_programs),
+        Some("lib.rs") => (Some(parent), &targets.no_library),
+        Some("main.rs") => (Some(parent), &targets.no_programs),
+        _ => return false,
+    };
+    source_folder.filter(|folder| folder.ends_with("src")).and_then(Path::parent).is_some_and(|package| !replaced.contains(package))
+}
+
+/// Whether a target starts at the file at `path` (from the workspace root).
+pub(crate) fn is_crate_root(path: &Path, targets: &Targets) -> bool {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    targets.named.contains_key(path)
+        || is_default_target(path, targets)
+        || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
+}
+
+/// What the module declarations and the targets make of a file.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FileUse {
+    /// Test code by path, by an inner attribute, or by a declaration in test code.
+    pub test: bool,
+    /// Reached without a declaration in test code, from a target other than a build script, an example or a benchmark.
+    /// A file that a product module and a test both declare is test code and ships.
+    pub ships: bool,
+    /// Whether `crate::` names the items of this file.
+    pub crate_root: bool,
+    /// Whether a `mod` declaration of another file loads this one.
+    pub declared: bool,
+    /// The systems that compile the file where it ships, by the `cfg` attributes of the declarations that lead to it.
+    /// Those of the file itself do not count here.
+    pub systems: Systems,
+    /// The systems whose test build compiles the file, by the same attributes.
+    pub test_systems: Systems,
+    /// Why tests of the file never run.
+    pub gap: Gap,
+}
+
+/// How a walk along the module declarations comes to a file.
+#[derive(Clone, Copy)]
+enum Reach {
+    Shipped,
+    Developer,
+    Test,
+}
+
+/// What each file is for. Attributes count from the purpose `least`: [`Purpose::TestSupport`] adds the files of test
+/// support to those of tests.
+pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpose) -> Vec<FileUse> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
-    let test: Vec<bool> = files.iter().map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.test).collect();
+    let test_path: Vec<bool> =
+        files.iter().map(|f| targets.named.get(&f.relative).is_some_and(|target| target.test) || is_test_source(&f.relative)).collect();
     let referenced: HashSet<&Path> =
         files.iter().flat_map(|f| &f.declared).flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
     let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
-    // Each file can be reached through a plain declaration, a path override, or both.
-    let mut visited = vec![[None; 2]; files.len()];
+    // Each file can be reached through a plain declaration, a path override, or both, and in each way of `Reach`, for the
+    // systems noted here.
+    let mut visited = vec![[[None::<Systems>; 3]; 2]; files.len()];
     for root in roots.chain(0..files.len()) {
         let path = &files[root].relative;
-        let parent = path.parent().unwrap_or(Path::new(""));
-        let crate_root = targets.contains_key(path)
-            || parent.ends_with("src/bin")
-            || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
-            || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))
-            || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
-            || (!referenced.contains(path.as_path()) && (is_test_source(path) || path.ends_with("main.rs")));
-        if if crate_root { visited[root][1].is_some() } else { visited[root].iter().any(Option::is_some) } {
+        let crate_root =
+            is_crate_root(path, targets) || (!referenced.contains(path.as_path()) && (is_test_source(path) || path.ends_with("main.rs")));
+        // An example or a test can share the file of the library or of a program. The walk below takes a test's file for both.
+        let named = targets.named.get(path);
+        let named_product = named.is_some_and(|target| target.ships);
+        let default_product = is_default_target(path, targets) && !is_developer_source(path);
+        let ships = named_product || default_product || named.is_none() && !is_developer_source(path);
+        let test_only = !named_product && (is_test_source(path) || test_path[root] && !default_product);
+        let reach = match (test_only || files[root].purpose >= least, ships) {
+            (true, _) => Reach::Test,
+            (false, true) => Reach::Shipped,
+            (false, false) => Reach::Developer,
+        };
+        // Every system compiles a target, also when a declaration for some systems leads to its file too.
+        if if crate_root { visited[root][1][reach as usize] == Some(Systems::ALL) } else { visited[root].iter().flatten().any(Option::is_some) } {
             continue;
         }
-        let mut pending = vec![(root, crate_root, false)];
-        while let Some((i, path_override, parent_test)) = pending.pop() {
-            let test = test[i] || parent_test;
+        let mut pending = vec![(root, crate_root, reach, Systems::ALL)];
+        while let Some((i, path_override, parent, systems)) = pending.pop() {
+            let reach = if files[i].purpose >= least { Reach::Test } else { parent };
+            // The file of a test that the product uses too is test code and ships.
+            if test_path[i] && !matches!(reach, Reach::Test) {
+                pending.push((i, path_override, Reach::Test, systems));
+            }
             let layout = usize::from(path_override);
-            let seen = &mut visited[i][layout];
-            if seen.is_some_and(|seen| seen || !test) {
+            let visited = &mut visited[i][layout][reach as usize];
+            let seen = visited.map_or(systems, |seen| seen.or(systems));
+            if visited.replace(seen) == Some(seen) {
                 continue;
             }
-            *seen = Some(test);
+            let systems = systems.and(files[i].systems);
             for decl in &files[i].declared[layout] {
+                let reach = if decl.purpose >= least { Reach::Test } else { reach };
                 let children = decl.candidates.iter().filter_map(|candidate| index.get(candidate.as_path()));
-                pending.extend(children.map(|&child| (child, decl.path_override, test || decl.test)));
+                pending.extend(children.map(|&child| (child, decl.path_override, reach, systems.and(decl.systems))));
             }
         }
     }
-    visited.into_iter().map(|layouts| layouts.into_iter().flatten().any(|test| test)).collect()
+    let built = gaps(files, targets).into_iter().zip(test_systems(files, &index, targets));
+    let uses = files.iter().zip(visited).zip(built).map(|((file, layouts), (gap, test_systems))| {
+        let reached = |reach: Reach| layouts.iter().filter_map(|visited| visited[reach as usize]).reduce(Systems::or);
+        let ships = reached(Reach::Shipped);
+        FileUse {
+            test: reached(Reach::Test).is_some(),
+            ships: ships.is_some(),
+            crate_root: is_crate_root(&file.relative, targets),
+            declared: referenced.contains(file.relative.as_path()),
+            systems: ships.unwrap_or_default(),
+            test_systems,
+            gap,
+        }
+    });
+    uses.collect()
 }
 
-/// A `mod name;` declaration: the files it may load, and whether it is under `#[cfg(test)]`.
-struct ModDecl {
-    candidates: Vec<PathBuf>,
-    path_override: bool,
-    test: bool,
+/// The systems whose test build compiles each file, by the `cfg` attributes of the declarations that lead to it. `index`
+/// has the place of each file by its path. A file that nothing declares, or that a target starts at, is for every system.
+fn test_systems(files: &[&FileModules], index: &HashMap<&Path, usize>, targets: &Targets) -> Vec<Systems> {
+    let declarations = files.iter().flat_map(|file| &file.declared).flatten();
+    let declared: HashSet<&Path> = declarations.flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
+    // A file finds its own modules in another folder when a target or a `#[path]` loads it, so each way counts apart.
+    let mut found = vec![[Systems::NONE; 2]; files.len()];
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        let path = file.relative.as_path();
+        let free = !declared.contains(path);
+        let root = is_crate_root(path, targets) || targets.tests.starts_at(path) || free && (is_test_source(path) || path.ends_with("main.rs"));
+        if root || free {
+            found[i][usize::from(root)] = Systems::ALL;
+            pending.push((i, usize::from(root)));
+        }
+    }
+    while let Some((i, layout)) = pending.pop() {
+        let systems = found[i][layout].and(files[i].test_systems);
+        for decl in &files[i].declared[layout] {
+            for &child in decl.candidates.iter().filter_map(|path| index.get(path.as_path())) {
+                let known = &mut found[child][usize::from(decl.path_override)];
+                let joined = known.or(systems.and(decl.test_systems));
+                if joined != *known {
+                    *known = joined;
+                    pending.push((child, usize::from(decl.path_override)));
+                }
+            }
+        }
+    }
+    found.into_iter().map(|[plain, by_path]| plain.or(by_path)).collect()
+}
+
+/// A `mod name;` declaration: the files it may load, and what it is for and which systems compile it, by its attributes
+/// and those of the modules around it.
+pub(crate) struct ModDecl {
+    pub candidates: Vec<PathBuf>,
+    pub path_override: bool,
+    pub purpose: Purpose,
+    systems: Systems,
+    /// The systems whose test build compiles the module.
+    test_systems: Systems,
+}
+
+/// What the modules around an item are for, and the systems that compile them, outside tests and in the test build.
+#[derive(Clone, Copy)]
+struct Around {
+    purpose: Purpose,
+    systems: Systems,
+    test_systems: Systems,
+}
+
+impl Around {
+    fn under(self, attrs: &[Attribute]) -> Self {
+        Self { purpose: self.purpose.max(Purpose::of(attrs)), systems: self.systems.under(attrs), test_systems: self.test_systems.under_tests(attrs) }
+    }
+
+    fn declares(self, candidates: Vec<PathBuf>, path_override: bool) -> ModDecl {
+        ModDecl { candidates, path_override, purpose: self.purpose, systems: self.systems, test_systems: self.test_systems }
+    }
 }
 
 fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> Vec<ModDecl> {
@@ -618,41 +861,75 @@ fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> V
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let dir = if path_override || name == "mod.rs" { file_dir.to_owned() } else { file_dir.join(relative.file_stem().unwrap_or_default()) };
     let mut out = Vec::new();
-    collect_mods(&tree.items, file_dir, &dir, false, false, &mut out);
+    let outer = Around { purpose: Purpose::Product, systems: Systems::ALL, test_systems: Systems::ALL };
+    collect_mods(&tree.items, file_dir, &dir, false, outer, &mut out);
     out
 }
 
-fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, test: bool, out: &mut Vec<ModDecl>) {
+/// `outer` is what the modules around `items` are for, and the systems that compile them.
+fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer: Around, out: &mut Vec<ModDecl>) {
     for item in items {
         let Item::Mod(m) = item else { continue };
-        let test = test || m.attrs.iter().any(is_test_attr);
+        let mut around = outer.under(&m.attrs);
         let name = m.ident.unraw().to_string();
         let path = path_attr(&m.attrs);
         match &m.content {
             Some((_, inner)) => {
                 let sub = path.map_or_else(|| dir.join(&name), |p| dir.join(p));
-                collect_mods(inner, file_dir, &sub, true, test, out);
+                collect_mods(inner, file_dir, &sub, true, around, out);
             }
             None => {
                 let path_override = path.is_some();
+                let at = |p: String| normalize(&if inline { dir.join(p) } else { file_dir.join(p) });
+                // The first path whose condition holds names the file, and the plain one or the default name is for when none does.
+                for ConditionalPath { condition, path: p, others } in conditional_paths(&m.attrs) {
+                    let (when, unless): (Attribute, Attribute) = (parse_quote!(#[cfg(#condition)]), parse_quote!(#[cfg(not(#condition))]));
+                    out.push(around.under(&[when]).under(&others).declares(vec![at(p)], true));
+                    around = around.under(&[unless]);
+                }
                 let candidates = match path {
-                    Some(p) => vec![normalize(&if inline { dir.join(p) } else { file_dir.join(p) })],
+                    Some(p) => vec![at(p)],
                     None => vec![normalize(&dir.join(format!("{name}.rs"))), normalize(&dir.join(&name).join("mod.rs"))],
                 };
-                out.push(ModDecl { candidates, path_override, test });
+                out.push(around.declares(candidates, path_override));
             }
         }
     }
 }
 
 fn path_attr(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find(|a| a.path().is_ident("path")).and_then(|a| match &a.meta {
-        Meta::NameValue(nv) => match &nv.value {
+    attrs.iter().find(|a| a.path().is_ident("path")).and_then(|a| path_value(&a.meta))
+}
+
+/// The value of `path = ".."`.
+fn path_value(meta: &Meta) -> Option<String> {
+    match meta {
+        Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
             Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
             _ => None,
         },
         _ => None,
-    })
+    }
+}
+
+/// A `#[cfg_attr(condition, path = "..")]` of a module.
+struct ConditionalPath {
+    condition: Meta,
+    path: String,
+    /// The other attributes that the same `cfg_attr` gives the module, such as a `cfg`.
+    others: Vec<Attribute>,
+}
+
+/// The conditional paths in `attrs`, up to a plain `#[path]`. One inside another `cfg_attr` is not read.
+fn conditional_paths(attrs: &[Attribute]) -> Vec<ConditionalPath> {
+    let conditional = attrs.iter().take_while(|a| !a.path().is_ident("path")).filter(|a| a.path().is_ident("cfg_attr"));
+    let paths = conditional.filter_map(|a| {
+        let mut metas = a.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?.into_iter();
+        let condition = metas.next()?;
+        let (paths, others): (Vec<Meta>, Vec<Meta>) = metas.partition(|meta| path_value(meta).is_some());
+        Some(ConditionalPath { condition, path: path_value(paths.first()?)?, others: others.iter().map(|meta| parse_quote!(#[#meta])).collect() })
+    });
+    paths.collect()
 }
 
 /// `path` with `.` dropped and `..` applied, without touching the file system.
@@ -1562,7 +1839,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                 return;
             }
             scan.scopes.push(HashMap::new());
-            scan.bind_pattern(&e.pat);
+            scan.bind_pattern(&e.pat, Some(&Value::other()));
             scan.visit_block(&e.body);
             scan.scopes.pop();
         });
@@ -1818,7 +2095,8 @@ impl Scan<'_> {
     }
 
     /// Declares the locals of a `let` or of a parameter. `value` is `None` when the check does not track it.
-    /// Reads through tuples and slices; the names of other patterns keep what an outer local holds.
+    /// Reads through tuples, slices, `Some(..)` and `Ok(..)`; the names of other patterns are not tracked. A local with
+    /// the type of an instant whose value holds no reading is not tracked, as a parameter of that type is not.
     fn bind_let(&mut self, pat: &Pat, value: Option<Value>) {
         let (elems, slice) = match pat {
             Pat::Ident(p) => {
@@ -1830,12 +2108,20 @@ impl Scan<'_> {
                 }
                 return;
             }
-            Pat::Type(p) => return self.bind_let(&p.pat, value),
+            Pat::Type(p) => {
+                let value = value.filter(|value| value.clock != Clocks::OTHER || !is_instant(&p.ty));
+                return self.bind_let(&p.pat, value);
+            }
             Pat::Paren(p) => return self.bind_let(&p.pat, value),
             Pat::Reference(p) => return self.bind_let(&p.pat, value),
+            // The name gets what `unwrap()` would give.
+            Pat::TupleStruct(p) if p.elems.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
+                let held = value.map(|value| value.unwrapped()).filter(Value::tracked);
+                return self.bind_let(&p.elems[0], held);
+            }
             Pat::Tuple(p) => (&p.elems, false),
             Pat::Slice(p) => (&p.elems, true),
-            _ => return,
+            _ => return self.bind_pattern(pat, None),
         };
         let rest = elems.iter().position(is_rest);
         for (i, elem) in elems.iter().enumerate() {
@@ -1844,18 +2130,19 @@ impl Scan<'_> {
         }
     }
 
-    fn bind_pattern(&mut self, pattern: &Pat) {
-        struct Bindings<'a>(&'a mut Scope);
+    /// Declares every name of `pattern` with `value`, which is `None` when the check does not track it.
+    fn bind_pattern(&mut self, pattern: &Pat, value: Option<&Value>) {
+        struct Bindings<'a>(&'a mut Scope, Option<&'a Value>);
         impl<'ast> Visit<'ast> for Bindings<'_> {
             fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.0.insert(pat.ident.to_string(), Some(Value::other()));
+                self.0.insert(pat.ident.to_string(), self.1.cloned());
                 visit::visit_pat_ident(self, pat);
             }
 
             fn visit_expr(&mut self, _: &'ast Expr) {}
         }
         if let Some(scope) = self.scopes.last_mut() {
-            Bindings(scope).visit_pat(pattern);
+            Bindings(scope, value).visit_pat(pattern);
         }
     }
 
@@ -1906,7 +2193,7 @@ impl Scan<'_> {
                 let failed = (self.live && constant_bool(expr) != Some(true)).then(|| self.scopes.clone());
                 self.live &= constant_bool(expr) != Some(false);
                 if let Expr::Let(e) = expr {
-                    self.bind_pattern(&e.pat);
+                    self.bind_pattern(&e.pat, Some(&Value::other()));
                 }
                 failed
             }
@@ -2023,7 +2310,7 @@ impl Scan<'_> {
             self.scopes = before;
             self.live = true;
             self.scopes.push(HashMap::new());
-            self.bind_pattern(&arm.pat);
+            self.bind_pattern(&arm.pat, Some(&Value::other()));
             if let Some((_, guard)) = &arm.guard
                 && let Some(mut failed) = self.visit_condition(guard)
             {
@@ -2480,6 +2767,11 @@ fn is_rest(pat: &Pat) -> bool {
     }
 }
 
+/// Whether `ty` is an instant of a clock, by its name.
+fn is_instant(ty: &Type) -> bool {
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|last| last.ident == "Instant" || last.ident == "SystemTime"))
+}
+
 /// Whether a function with this return type can return a time: an instant, a duration or a number, also inside a
 /// generic type such as `Option`, a tuple or an array. An inferred type (`_`) may be one.
 /// Reads through the type aliases that `frames` declare; `seen` holds the ones it has read.
@@ -2793,33 +3085,63 @@ fn has_cfg(attrs: &[Attribute]) -> bool {
 }
 
 /// The attributes of a statement that can change a local or end a path.
-fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
+pub(crate) fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
     match stmt {
         syn::Stmt::Local(local) => &local.attrs,
         syn::Stmt::Macro(mac) => &mac.attrs,
         syn::Stmt::Item(_) => &[],
-        syn::Stmt::Expr(expr, _) => match expr {
-            Expr::Assign(e) => &e.attrs,
-            Expr::Binary(e) => &e.attrs,
-            Expr::Block(e) => &e.attrs,
-            Expr::Break(e) => &e.attrs,
-            Expr::Call(e) => &e.attrs,
-            Expr::Continue(e) => &e.attrs,
-            Expr::ForLoop(e) => &e.attrs,
-            Expr::If(e) => &e.attrs,
-            Expr::Loop(e) => &e.attrs,
-            Expr::Macro(e) => &e.attrs,
-            Expr::Match(e) => &e.attrs,
-            Expr::MethodCall(e) => &e.attrs,
-            Expr::Return(e) => &e.attrs,
-            Expr::Unsafe(e) => &e.attrs,
-            Expr::While(e) => &e.attrs,
-            _ => &[],
-        },
+        syn::Stmt::Expr(expr, _) => expr_attrs(expr),
     }
 }
 
-fn item_attrs(item: &Item) -> &[Attribute] {
+/// The attributes of an expression. An expression that `syn` keeps as tokens has none.
+pub(crate) fn expr_attrs(expr: &Expr) -> &[Attribute] {
+    match expr {
+        Expr::Array(e) => &e.attrs,
+        Expr::Assign(e) => &e.attrs,
+        Expr::Async(e) => &e.attrs,
+        Expr::Await(e) => &e.attrs,
+        Expr::Binary(e) => &e.attrs,
+        Expr::Block(e) => &e.attrs,
+        Expr::Break(e) => &e.attrs,
+        Expr::Call(e) => &e.attrs,
+        Expr::Cast(e) => &e.attrs,
+        Expr::Closure(e) => &e.attrs,
+        Expr::Const(e) => &e.attrs,
+        Expr::Continue(e) => &e.attrs,
+        Expr::Field(e) => &e.attrs,
+        Expr::ForLoop(e) => &e.attrs,
+        Expr::Group(e) => &e.attrs,
+        Expr::If(e) => &e.attrs,
+        Expr::Index(e) => &e.attrs,
+        Expr::Infer(e) => &e.attrs,
+        Expr::Let(e) => &e.attrs,
+        Expr::Lit(e) => &e.attrs,
+        Expr::Loop(e) => &e.attrs,
+        Expr::Macro(e) => &e.attrs,
+        Expr::Match(e) => &e.attrs,
+        Expr::MethodCall(e) => &e.attrs,
+        Expr::Paren(e) => &e.attrs,
+        Expr::Path(e) => &e.attrs,
+        Expr::Range(e) => &e.attrs,
+        Expr::RawAddr(e) => &e.attrs,
+        Expr::Reference(e) => &e.attrs,
+        Expr::Repeat(e) => &e.attrs,
+        Expr::Return(e) => &e.attrs,
+        Expr::Struct(e) => &e.attrs,
+        Expr::Try(e) => &e.attrs,
+        Expr::TryBlock(e) => &e.attrs,
+        Expr::Tuple(e) => &e.attrs,
+        Expr::Unary(e) => &e.attrs,
+        Expr::Unsafe(e) => &e.attrs,
+        Expr::While(e) => &e.attrs,
+        Expr::Yield(e) => &e.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item. An item that `syn` keeps as tokens has none.
+pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Fn(i) => &i.attrs,
         Item::Mod(i) => &i.attrs,
@@ -2830,6 +3152,45 @@ fn item_attrs(item: &Item) -> &[Attribute] {
         Item::Macro(i) => &i.attrs,
         Item::Struct(i) => &i.attrs,
         Item::Enum(i) => &i.attrs,
+        Item::ExternCrate(i) => &i.attrs,
+        Item::ForeignMod(i) => &i.attrs,
+        Item::TraitAlias(i) => &i.attrs,
+        Item::Type(i) => &i.attrs,
+        Item::Union(i) => &i.attrs,
+        Item::Use(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in an `impl`.
+pub(crate) fn impl_item_attrs(item: &syn::ImplItem) -> &[Attribute] {
+    match item {
+        syn::ImplItem::Const(i) => &i.attrs,
+        syn::ImplItem::Fn(i) => &i.attrs,
+        syn::ImplItem::Type(i) => &i.attrs,
+        syn::ImplItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in a trait.
+pub(crate) fn trait_item_attrs(item: &syn::TraitItem) -> &[Attribute] {
+    match item {
+        syn::TraitItem::Const(i) => &i.attrs,
+        syn::TraitItem::Fn(i) => &i.attrs,
+        syn::TraitItem::Type(i) => &i.attrs,
+        syn::TraitItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in an `extern` block.
+pub(crate) fn foreign_item_attrs(item: &syn::ForeignItem) -> &[Attribute] {
+    match item {
+        syn::ForeignItem::Fn(i) => &i.attrs,
+        syn::ForeignItem::Static(i) => &i.attrs,
+        syn::ForeignItem::Type(i) => &i.attrs,
+        syn::ForeignItem::Macro(i) => &i.attrs,
         _ => &[],
     }
 }
@@ -2850,6 +3211,20 @@ pub(crate) struct FunctionLines {
     keyword: usize,
     end: usize,
     end_column: usize,
+}
+
+impl FunctionLines {
+    /// A function that starts at `start` with its attributes and at `signature` without them, and ends at `end`.
+    pub(crate) fn between(start: Span, signature: Span, keyword: Span, end: Span) -> Self {
+        Self {
+            start: start.start().line,
+            start_column: start.start().column + 1,
+            signature: signature.start().line,
+            keyword: keyword.start().line,
+            end: end.end().line,
+            end_column: end.end().column,
+        }
+    }
 }
 
 pub(crate) fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, span: Span) -> FunctionLines {

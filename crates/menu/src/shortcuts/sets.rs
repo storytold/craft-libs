@@ -5,7 +5,7 @@
 use craft_keymap::profiles::{Profiles, set_name};
 use craft_ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use craft_ui::contract::{Bind, BodyCx, CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger, WrapWidth, clicked};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::Menu;
@@ -15,7 +15,7 @@ use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::text::TextField;
 use egui::Ui;
 
-use super::state::{DialogState, Env, SetForm, SetFormKind};
+use super::state::{DialogState, Env, SetForm, SetFormKind, SetTarget};
 
 /// The set row's actions. They belong to the dialog that shows them: a chord or the palette reaches the dialog
 /// that holds key focus. The dialog is a modal layer, so they fire while a dialog is open (`in_dialogs`).
@@ -122,13 +122,16 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
             None => state.export_set(env),
         }
     }
-    let new_form = || SetForm { kind: SetFormKind::New { based_on: None }, name: copy_name.clone(), focus: true };
+    let new_form = |saves| SetForm { kind: SetFormKind::New { based_on: None, gone: false, saves }, name: copy_name.clone(), focus: true };
     while let Some((command, _)) = cx.take_command::<SetCommand>() {
         match command {
-            SetCommand::New => state.set_form = Some(new_form()),
+            SetCommand::New => state.set_form = Some(new_form(false)),
             // Save on a built-in asks for the name of a new set to hold the edits, as New Set… does; the built-in stays.
-            SetCommand::Save if builtin => state.set_form = Some(new_form()),
-            SetCommand::Rename => state.set_form = Some(SetForm { kind: SetFormKind::Rename, name: active.clone(), focus: true }),
+            SetCommand::Save if builtin => state.set_form = Some(new_form(true)),
+            SetCommand::Rename => {
+                let kind = SetFormKind::Rename { from: active.clone(), gone: false };
+                state.set_form = Some(SetForm { kind, name: active.clone(), focus: true });
+            }
             SetCommand::Delete => state.ask_delete_set(env),
             SetCommand::Save => state.save_set(env),
             SetCommand::Revert => state.revert_set(env),
@@ -204,12 +207,12 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     let (mut submit, mut cancel) = (false, false);
     let ok = match form.kind {
         SetFormKind::New { .. } => words.create.as_str().to_owned(),
-        SetFormKind::Rename => words.rename.as_str().to_owned(),
+        SetFormKind::Rename { .. } => words.rename.as_str().to_owned(),
     };
     let current = words.current_shortcuts_heading.as_str().to_owned();
     let based_label = words.based_on.as_str().to_owned();
     let cancel_label = words.cancel.as_str().to_owned();
-    Row::new().enabled(idle).show(ui, |ui, _| {
+    Row::new().wrap(true).wrap_width(WrapWidth::Room).enabled(idle).show(ui, |ui, _| {
         Text::new(name_label.clone()).show(ui);
         let field = TextField::new(name_label.clone(), Bind::bound(&mut form.name)).show(ui);
         if std::mem::take(&mut form.focus) {
@@ -217,11 +220,17 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
         }
         submit |= field.submitted;
         cancel |= field.escaped;
-        if let SetFormKind::New { based_on } = &mut form.kind {
+        if let SetFormKind::New { based_on, gone, .. } = &mut form.kind {
             Text::new(based_label.clone()).show(ui);
             let mut entries = vec![Entry::new(None, current.clone())];
-            entries.extend(picker_labels(env, names, Some(&current)).into_iter().map(|(name, label)| Entry::new(Some(name), label)));
+            entries.extend(
+                picker_labels(env, names, Some(&current)).into_iter().map(|(name, label)| Entry::new(Some(SetTarget::new(env, name)), label)),
+            );
+            let previous = based_on.clone();
             Select::new(based_label.clone(), Bind::bound(based_on), &entries).show(ui);
+            if *based_on != previous {
+                *gone = false;
+            }
         }
         let valid = set_name(&form.name).is_some();
         submit |= clicked(&Button::new(ok.clone()).enabled(valid).show(ui));
@@ -231,16 +240,17 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
         state.set_form = None;
         return;
     }
+    state.set_form = Some(form.clone());
     if !submit || set_name(&form.name).is_none() {
-        state.set_form = Some(form);
         return;
     }
     state.message = None;
     match &form.kind {
-        SetFormKind::New { based_on } => state.new_set(env, &form.name, based_on.as_deref()),
-        SetFormKind::Rename => state.rename_set(env, &form.name),
+        SetFormKind::New { based_on, gone, saves } => state.new_set(env, &form.name, based_on.as_ref(), *gone, *saves),
+        SetFormKind::Rename { .. } => state.rename_set(env, &form.name),
     }
-    // A refused name keeps the form open for another try.
-    let refused = state.message.as_ref().is_some_and(|m| m.refused);
-    state.set_form = refused.then_some(form);
+    // A refused name keeps the form open for another try, as the action left it.
+    if !state.message.as_ref().is_some_and(|m| m.refused) {
+        state.set_form = None;
+    }
 }

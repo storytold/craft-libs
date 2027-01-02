@@ -4,11 +4,11 @@ use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use craft_behavior::{DisplayOrder, ItemSource, Metrics, PressPhase, PressState, Selection, Sense, SizeHint, TileLayout, TileNav};
+use craft_behavior::{DisplayOrder, ItemSource, Metrics, PressState, Selection, Sense, SizeHint, TileLayout, TileNav};
 use craft_theme::{Flags, Rgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind,
-    LeadSource, MeasureCx, PaintUi, Pointer as _, Props, Role, SelectMode, Sizing, SpaceAction, Styled as _,
+    LeadSource, MeasureCx, PaintUi, Pointer as _, Props, Remember as _, Role, SelectMode, Sizing, SpaceAction, Styled as _,
 };
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
@@ -16,7 +16,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
-use self::momentary::{Momentary, MomentaryEvent};
+use self::momentary::{Momentary, MomentaryEvent, Struck};
 
 pub(crate) mod momentary;
 #[cfg(feature = "suite")]
@@ -29,10 +29,12 @@ const COLUMNS: usize = 4;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PadGridStyle {
+    /// Padding around the pads and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring. The grid rings its lead pad with it.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The pointer press shared by a MIDI pad bank and a keyboard for one pass. Create a fresh value for the bank and
@@ -117,8 +119,8 @@ impl<'a> PadGrid<'a, u8> {
 }
 
 /// The automation key of the pad at `index` in the host's own list of the grid keyed `grid`: `<grid>.pad<index>`. The
-/// host's item closure keys each [`Pad`] with it. `index` is the pad's place in the host's list, not `ItemCx::at`,
-/// which counts screen positions under `PadOrder::BottomUp`.
+/// host's item closure keys each [`Pad`] with it. `index` is the pad's place in the host's list, which `ItemCx::at`
+/// gives, not `ItemCx::row_index`, which counts screen positions under `PadOrder::BottomUp`.
 pub fn pad_key(grid: &str, index: usize) -> Arc<str> {
     part_key(grid, &format!("pad{index}"))
 }
@@ -304,6 +306,10 @@ impl<K> DisplayOrder<K> for BottomUp<'_, K> {
 }
 
 impl<K> ItemSource<K> for BottomUp<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        Some(self.source_at(at))
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         self.source.size_hint(self.source_at(at))
     }
@@ -336,10 +342,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for PadGrid<'_, K> 
         } else {
             *cx.press()
         };
-        let delta = match press.phase {
-            PressPhase::Drag { delta, .. } => delta,
-            _ => Vec2::ZERO,
-        };
         // The rows of a pad grid are all shown in position order, so a position less the first shown one is its row of
         // this pass.
         let row_at = |at: usize| at.checked_sub(response.visible.start).and_then(|row| response.shown.get(row));
@@ -356,7 +358,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for PadGrid<'_, K> 
         let activated = response.activation_clicks == 0 && response.events.iter().any(|event| matches!(event, CollectionEvent::Activate(_)));
         let shown = &response.shown;
         let key_at = |pos: Pos2| shown.iter().find(|row| row.rect.contains(pos)).map(|row| (row.key.clone(), row.rect));
-        struck.extend(momentary.read(&cx.ctx, &press, delta, key_at, lead, activated));
+        let ctx = cx.ctx.clone();
+        struck.extend(momentary.read(&ctx, &press, cx.keep::<Struck<K>>(), key_at, lead, activated));
         response.events.extend(struck.into_iter().map(|event| match event {
             MomentaryEvent::Strike { key, at } => CollectionEvent::Item(key, PadEvent::Strike { at }),
             MomentaryEvent::Release(key) => CollectionEvent::Item(key, PadEvent::Release),
@@ -515,22 +518,27 @@ impl Component for Pad {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PadStyle {
+    /// Padding, the least size and the gap between parts: none.
     #[style(metrics)]
+    #[style(closed = "the grid gives each pad its cell, and the pad fills it")]
     metrics: Metrics,
     /// The pad's face under its state.
-    face: StyleColor,
+    pub face: StyleColor,
     /// The state over the face: hover and press, the selection fill, and the accent face of a held pad.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The text, on whichever fill the pad shows.
-    ink: Stateful<StyleColor>,
+    pub ink: Stateful<StyleColor>,
     /// The quiet boundary between pads, optionally accented while selected.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The text of a [`dim`](Pad::dim) pad that is not lit.
-    dim_ink: StyleColor,
+    pub dim_ink: StyleColor,
     /// A pad's height, which is also its least width.
+    #[style(closed = "the grid lays its pads out by the same tokens; a `TokenAdjust` changes both")]
     height: f32,
     /// The height of a line of the pad's text.
+    #[style(closed = "it is the line of the caption role, which the pad's text is set in; a `TokenAdjust` changes both")]
     line: f32,
     /// The room between the pad's edge and its text.
+    #[style(closed = "the grid keeps the pads' height from the same token; a `TokenAdjust` changes both")]
     inset: f32,
 }

@@ -295,9 +295,11 @@ pub(crate) fn encode<'a>(files: impl IntoIterator<Item = (&'a Path, &'a Identity
     Some((out.0, digest))
 }
 
-/// Whether other users have access to a file by its mode; never on Windows, where a file has its folder's permissions.
+/// Whether other users have access to a file by its mode; never on Windows, where a file has no mode and [`write`] replaces it
+/// with a private one.
 fn is_open_to_others(meta: &Metadata) -> bool {
     #[cfg(unix)]
+    // file/private-mode: allow(both callers ask about the mode alone, and on macOS `read` tries to remove the access control list)
     return std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0;
     #[cfg(not(unix))]
     {
@@ -337,10 +339,18 @@ fn open_list(path: &Path) -> io::Result<std::fs::File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(not_a_file()) }
 }
 
+/// Takes the access control list of `file`, opened at `path`, away. A file that others can still read by its mode keeps it,
+/// since an entry can refuse them that. So does another file that is at `path` by now.
+#[cfg(target_os = "macos")]
+pub(crate) fn remove_access_list(path: &Path, file: &std::fs::File) {
+    let _ = craft_owner_only::remove_access_list_if_private(path, file);
+}
+
 /// The bytes of the list in `dir`; `None` when there is none, one larger than [`MAX_LIST`], or a link in its place.
 pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
-    let file = open_list(&dir.join(LIST_FILE)).ok()?;
+    let path = dir.join(LIST_FILE);
+    let file = open_list(&path).ok()?;
     let limit = MAX_LIST as u64;
     let meta = file.metadata().ok()?;
     if meta.len() > limit {
@@ -351,6 +361,8 @@ pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     if is_open_to_others(&meta) {
         let _ = make_private(&file);
     }
+    #[cfg(target_os = "macos")]
+    remove_access_list(&path, &file);
     let mut bytes = Vec::new();
     // The file can grow after its size was looked at.
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
@@ -377,13 +389,19 @@ fn remove_abandoned(dir: &Path) {
 }
 
 /// Replaces the list in `dir` with `bytes` in one step, so another copy of the app reads the old one or the new one.
-/// Paths can hold the user's name: on Unix only the user can read the file, and a `dir` made here.
+/// Paths can hold the user's name: only the user can read the file, and a `dir` made here, except on a Windows volume
+/// that keeps no access lists.
 pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut folder = std::fs::DirBuilder::new();
-    folder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    folder.create(dir)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    craft_owner_only::create_private_dir_all_where_kept(dir)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut folder = std::fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(dir)?;
+    }
     // `.` for an empty `dir`, the current folder.
     let dir = std::fs::canonicalize(dir.join("."))?;
     let path = dir.join(LIST_FILE);
@@ -409,6 +427,7 @@ pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
         let gives_access = !keeps_no_permissions && std::fs::symlink_metadata(target).is_ok_and(|meta| is_open_to_others(&meta));
         if is_list && !gives_access { Ok(()) } else { Err(io::Error::other("something else was put in the place of the font list")) }
     };
+    // atomic/unflushed: allow(the next scan writes the list again)
     craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write_checked(
         &path,
         |file| io::Write::write_all(file, bytes),
@@ -650,7 +669,7 @@ impl<'a> Reader<'a> {
         };
         let (families, styles, full_names, postscript) = (self.texts()?, self.texts()?, self.texts()?, self.texts()?);
         let legacy = self.list(|r| Some((r.text()?, r.text()?)))?;
-        Some(Face { info, keys: Keys { families, styles, legacy, full_names, postscript }, unlisted: false, partly_read: false })
+        Some(Face { info, keys: Keys { families, styles, legacy, full_names, postscript }, unlisted: false, partly_read: None })
     }
 }
 

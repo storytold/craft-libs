@@ -224,6 +224,15 @@ impl Stored {
         self.source.read_vec(self.offset, self.len)
     }
 
+    /// Reads the first `total` bytes or returns `UnexpectedEof` if the range is shorter.
+    pub(crate) fn read_prefix(&self, total: usize) -> Result<Vec<u8>> {
+        if self.len < total as u64 {
+            let have = self.len as usize;
+            return Err(PsdError::UnexpectedEof { offset: have, needed: total - have });
+        }
+        self.read_part(0, total as u64)
+    }
+
     /// Reads `len` bytes starting `at` bytes into the range.
     pub fn read_part(&self, at: u64, len: u64) -> Result<Vec<u8>> {
         if at.checked_add(len).is_none_or(|end| end > self.len) {

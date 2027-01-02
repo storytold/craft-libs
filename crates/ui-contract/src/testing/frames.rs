@@ -108,10 +108,20 @@ impl Frames {
         self.paint.get_or_insert_with(Recorded::default);
     }
 
-    /// What the frames painted since the last call, as a renderer takes it: the last frame's shapes and every
-    /// texture change since. `None` unless [`Frames::record_paint`] was called.
+    /// The last frame's shapes and the texture changes since the last call, without the images of textures freed before
+    /// the last frame. The ids of all freed textures are kept. `None` unless [`Frames::record_paint`] was called.
     pub fn take_paint(&mut self) -> Option<fixture::FullOutput> {
         self.paint.as_mut().map(|paint| std::mem::take(&mut paint.0))
+    }
+
+    /// What [`take_paint`](Self::take_paint) would give, which stays for it.
+    pub(crate) fn paint(&self) -> Option<&fixture::FullOutput> {
+        self.paint.as_ref().map(|paint| &paint.0)
+    }
+
+    /// Following frames are no longer recorded, and what is recorded goes unrendered.
+    pub(crate) fn stop_recording(&mut self) {
+        self.paint = None;
     }
 
     /// Frames on `ctx`, a context the caller made (an app's own, which its code reads outside the frames), with the
@@ -256,7 +266,20 @@ impl Frames {
     pub fn frame_shapes(&mut self, mut ui: impl FnMut(&mut Ui)) -> Vec<egui::Shape> {
         self.give_input();
         self.tick();
-        fixture::run_frame_shapes(&self.ctx, self.time, self.screen, self.pixels_per_point, &mut ui)
+        let mut output = fixture::run_frame_output(&self.ctx, self.time, self.screen, self.pixels_per_point, &mut ui);
+        let recorded = if self.paint.is_some() { output.shapes.clone() } else { Vec::new() };
+        self.record(std::mem::take(&mut output.textures_delta), recorded, output.pixels_per_point);
+        fixture::flattened(&self.ctx, output.shapes, output.pixels_per_point).into_iter().map(|(shape, _)| shape).collect()
+    }
+
+    /// Keeps what a frame painted for [`take_paint`](Self::take_paint), when the frames are recorded.
+    fn record(&mut self, mut textures: egui::TexturesDelta, shapes: Vec<egui::epaint::ClippedShape>, pixels_per_point: f32) {
+        let Some(Recorded(paint)) = &mut self.paint else { return textures.clear() };
+        // Only the shapes replaced below drew the textures that are freed already.
+        paint.textures_delta.discard_freed();
+        paint.textures_delta.append(textures);
+        paint.shapes = shapes;
+        paint.pixels_per_point = pixels_per_point;
     }
 
     /// The modifiers held in every following frame.
@@ -368,14 +391,7 @@ impl Frames {
             given: std::mem::take(&mut self.files.given),
         };
         let mut result = fixture::run_frame(&self.ctx, self.time, self.screen, self.pixels_per_point, viewport, events, files, ui);
-        match &mut self.paint {
-            Some(Recorded(paint)) => {
-                paint.textures_delta.append(std::mem::take(&mut result.textures));
-                paint.shapes = std::mem::take(&mut result.shapes);
-                paint.pixels_per_point = result.pixels_per_point;
-            }
-            None => result.textures.clear(),
-        }
+        self.record(std::mem::take(&mut result.textures), std::mem::take(&mut result.shapes), result.pixels_per_point);
         self.cursor = result.cursor;
         self.cursor_image = result.cursor_image;
         self.repaint_delay = result.repaint_delay;

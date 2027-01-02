@@ -1,20 +1,25 @@
 //! `ControlChannel` deadlines and the loopback server's limits: connections, request size, authentication.
 
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use craft_automation::client::{ConnectError, ControlClient};
-use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
+use craft_automation::control::{
+    ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error, undrawn_error_after,
+};
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
 use craft_automation::server::{self, ServeOptions, ServerLimits};
 use craft_testkit::port::ReservedPort;
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
-use craft_ui::testing::trial;
+use craft_ui::testing::{Fixture, trial};
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -267,8 +272,8 @@ fn nothing_more_dispatched(rx: &Receiver<ControlRequest>, server: server::Listen
     rx.recv_timeout(HANG).err() == Some(RecvTimeoutError::Disconnected)
 }
 
-/// With `MAX_CONNECTIONS` connections open, the next one is told `connection limit reached` and closed; once one of
-/// the open ones ends, its place serves a new connection.
+/// With `MAX_CONNECTIONS` clients authenticated, the next connection is told `connection limit reached` and closed; once
+/// one of them ends, its place serves a new connection.
 #[trial]
 fn connections_past_the_limit_are_refused_with_the_reason() {
     let (rx, server, ended) = serve_counting_ends();
@@ -278,8 +283,7 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
         let reader = BufReader::new(stream.try_clone().expect("cloned"));
         (stream, reader)
     };
-    // Unauthenticated, so each holds its place until it closes or the authentication deadline passes.
-    let mut open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect().0).collect();
+    let mut open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| authenticated(server.addr).0).collect();
 
     let (mut extra, mut reader) = connect();
     let auth = json!({"id": 1, "method": "auth", "params": {"token": TOKEN}});
@@ -312,8 +316,7 @@ fn silent_refused_peers_do_not_delay_the_next_refusal() {
         stream.set_read_timeout(Some(HANG)).expect("timeout");
         stream
     };
-    // Unauthenticated, so each holds its place until it closes.
-    let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
+    let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| authenticated(server.addr).0).collect();
     // More silent peers than drains may run at once, so the later ones are refused past the cap.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
     // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on.
@@ -346,6 +349,52 @@ fn a_refused_first_frame_closes_the_connection() {
         assert!(is_closed(&mut reader), "{first}: the connection is closed, the second guess unanswered");
     }
     assert!(rx.try_recv().is_err(), "nothing was dispatched");
+}
+
+/// A child process the app starts while a connection is open gets no handle to it, so once the server has closed the
+/// connection its socket is gone and what the client sends next is answered with a reset. A child holding a handle (on
+/// Windows, any child started while the server held an inheritable `try_clone`) would keep the socket open, taking that
+/// input, until the child exited.
+#[trial]
+fn a_child_process_does_not_keep_a_closed_connection_open() {
+    let (_rx, server, ended) = serve_counting_ends();
+    let stream = TcpStream::connect(server.addr).expect("connected");
+    stream.set_read_timeout(Some(HANG)).expect("timeout");
+    let mut out = &stream;
+    let mut reader = BufReader::new(&stream);
+    // A challenge leaves the connection open; its answer shows the server is serving it.
+    let challenge = json!({"id": 1, "method": CHALLENGE_METHOD, "params": {"clientNonce": generate_nonce().expect("a nonce")}});
+    writeln!(out, "{challenge}").expect("written");
+    assert_eq!(read_json(&mut reader).expect("a challenge")["ok"], true);
+    // Started now, as Reveal starts the file manager; it runs until its input closes.
+    let mut child = Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a child process");
+    // A wrong proof is refused, and the server closes the connection.
+    writeln!(out, "{}", json!({"id": 2, "method": "auth", "params": {"proof": "0".repeat(64)}})).expect("written");
+    assert_eq!(read_json(&mut reader).expect("a refusal")["error"], "authentication required");
+    ended.recv_timeout(HANG).expect("the connection ended");
+    let refused = input_is_refused(&stream);
+    assert!(child.try_wait().expect("the child's state").is_none(), "the child process ended first");
+    drop(child.stdin.take());
+    child.wait().expect("the child exited");
+    assert!(refused, "the closed connection still took input while a child process ran");
+    drop(server);
+}
+
+/// Whether the server's socket for `stream` is gone: input sent to a closed socket is answered with a reset, which a
+/// later write reports. A socket that is still open takes input until its buffers are full, and the write then waits
+/// for [`HANG`], even after the server has shut down its side for writing.
+fn input_is_refused(mut stream: &TcpStream) -> bool {
+    stream.set_write_timeout(Some(HANG)).expect("timeout");
+    loop {
+        if let Err(e) = stream.write(&[b'\n'; 64 * 1024]) {
+            return !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+        }
+    }
 }
 
 /// A web page can reach loopback: a browser `POST` whose body is a valid `auth` line is refused at its request line
@@ -444,7 +493,6 @@ fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
 /// (LoopCraft #129: requests fail fast while the window isn't drawn, slow work keeps its time).
 #[trial]
 fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_keeps_its_time() {
-    use craft_automation::control::undrawn_error;
     let pickup = Duration::from_millis(200);
     let (rx, server) =
         server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().pickup_deadline(pickup))
@@ -453,7 +501,7 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
 
     stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
     let undrawn = read_json(&mut reader).expect("a reply while no frame runs");
-    assert_eq!(undrawn, json!({"id": 1, "ok": false, "error": undrawn_error()}), "the reply says the window isn't drawn");
+    assert_eq!(undrawn, json!({"id": 1, "ok": false, "error": undrawn_error_after(pickup)}), "the reply says the window isn't drawn");
     let mut channel = ControlChannel::new(rx);
     assert!(channel.next_request().is_none(), "the withdrawn request never runs when frames come back");
 
@@ -461,7 +509,7 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
     // says, safe to re-send, so the trial re-sends it until a frame picks it up first.
     let slow = loop {
         stream.write_all(b"{\"id\": 2, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
-        if let Some(request) = picked_up_before_withdrawal(&mut channel, &mut reader) {
+        if let Some(request) = picked_up_before_withdrawal(&mut channel, &mut reader, pickup) {
             break request;
         }
     };
@@ -470,17 +518,98 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
     let (mut other, mut other_reader) = authenticated(server.addr);
     other.write_all(b"{\"id\": 3, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
     let withdrawn = read_json(&mut other_reader).expect("the later request expired");
-    assert_eq!(withdrawn, json!({"id": 3, "ok": false, "error": undrawn_error()}));
+    assert_eq!(withdrawn, json!({"id": 3, "ok": false, "error": undrawn_error_after(pickup)}));
     assert!(channel.next_request().is_none(), "the later request was withdrawn");
     slow.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
     let answered = read_json(&mut reader).expect("the reply of the picked-up request");
     assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
 }
 
+/// Sends the test's request on the connection in `unsent`, which it takes; answers whether it did.
+fn send_once(unsent: &RefCell<Option<TcpStream>>) -> bool {
+    let Some(mut stream) = unsent.take() else { return false };
+    stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    true
+}
+
+/// A channel that already holds the first request the server puts in `rx`.
+fn channel_with_its_request(rx: &Receiver<ControlRequest>) -> ControlChannel {
+    let (tx, queued) = channel();
+    tx.send(rx.recv_timeout(HANG).expect("the server queues the request")).expect("the channel is open");
+    ControlChannel::new(queued)
+}
+
+/// What an app does with the requests in one frame, each step in turn.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The UI thread works this many pickup deadlines long and takes no request.
+    Works(u32),
+    /// The app answers the requests that came.
+    Answers,
+}
+
+/// The reply to one request, sent in the first of `frames`: each entry is one frame of a window that is drawn, and none
+/// is drawn after the last.
+fn reply_over_frames(pickup: Duration, frames: &[&'static [Step]]) -> Value {
+    let step = Rc::new(Cell::new(&[] as &'static [Step]));
+    let served = Rc::new(RefCell::new(None::<Receiver<ControlRequest>>));
+    let request = Rc::new(RefCell::new(None::<TcpStream>));
+    let (now, queue, unsent) = (step.clone(), served.clone(), request.clone());
+    let mut channel = None::<ControlChannel>;
+    let mut fx = Fixture::new(move |_| {
+        if send_once(&unsent) {
+            channel = queue.borrow().as_ref().map(channel_with_its_request);
+        }
+        for step in now.get() {
+            match step {
+                Step::Works(deadlines) => std::thread::sleep(pickup * *deadlines),
+                Step::Answers => {
+                    while let Some(request) = channel.as_mut().and_then(ControlChannel::next_request) {
+                        request.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
+                    }
+                }
+            }
+        }
+    });
+    let (rx, server) =
+        server::listen_with(0, TOKEN.into(), WindowHost::of(fx.ctx()), ServerLimits::default().pickup_deadline(pickup)).expect("started");
+    *served.borrow_mut() = Some(rx);
+    let (stream, mut reader) = authenticated(server.addr);
+    *request.borrow_mut() = Some(stream);
+    for steps in frames {
+        step.set(steps);
+        fx.frame(Vec::new());
+    }
+    send_once(&request);
+    read_json(&mut reader).expect("a reply")
+}
+
+/// A drawn window keeps a request however long it is busy or holds the request back, and a request to a window that is
+/// not drawn is withdrawn with the limit in use, also when the window went away after a long frame (#10816).
+#[trial]
+fn a_busy_window_keeps_a_request_and_an_undrawn_one_gives_it_back() {
+    use Step::{Answers, Works};
+    let pickup = Duration::from_millis(400);
+    let answered = json!({"id": 1, "ok": true, "result": "done"});
+    let undrawn = json!({"id": 1, "ok": false, "error": undrawn_error_after(pickup)});
+    let cases: [(&str, &[&'static [Step]], &Value); 5] = [
+        ("one long frame", &[&[Works(4), Answers]], &answered),
+        ("a long frame, then one that answers", &[&[Works(4)], &[Answers]], &answered),
+        ("frames that hold the request back", &[&[Works(1)], &[Works(1)], &[Works(1)], &[Works(1)], &[Answers]], &answered),
+        ("no frame", &[], &undrawn),
+        ("a long frame, then none", &[&[Works(4)]], &undrawn),
+    ];
+    std::thread::scope(|scope| {
+        for (name, frames, expected) in cases {
+            scope.spawn(move || assert_eq!(reply_over_frames(pickup, frames), *expected, "{name}"));
+        }
+    });
+    assert!(undrawn["error"].as_str().is_some_and(|error| error.contains("within 400ms")), "{undrawn}");
+}
+
 /// Polls `channel` for the request just sent: `Some` when a frame picked it up, `None` once the server's withdrawal
 /// reply (read here) came first.
-fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufReader<TcpStream>) -> Option<ControlRequest> {
-    use craft_automation::control::undrawn_error;
+fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufReader<TcpStream>, pickup: Duration) -> Option<ControlRequest> {
     reader.get_ref().set_nonblocking(true).expect("non-blocking");
     let picked = loop {
         if let Some(request) = channel.next_request() {
@@ -494,7 +623,7 @@ fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufRea
     };
     reader.get_ref().set_nonblocking(false).expect("blocking");
     if picked.is_none() {
-        assert_eq!(read_json(reader).expect("the withdrawal")["error"], json!(undrawn_error()), "only a withdrawal answers first");
+        assert_eq!(read_json(reader).expect("the withdrawal")["error"], json!(undrawn_error_after(pickup)), "only a withdrawal answers first");
     }
     picked
 }
@@ -826,35 +955,35 @@ fn a_complete_json_request_at_eof_can_reach_the_app() {
     assert!(nothing_more_dispatched(&rx, server, &ended, 1), "it ran exactly once");
 }
 
-/// Ported from WordCraft (#7317). Connections that never authenticate cannot fill the server: past the limit a new
-/// one is refused, and a slot freed by a closed connection is admitted again.
+/// Connections that never authenticate do not keep a client with the token out: when as many wait as the server lets
+/// wait, a new connection closes the one that has waited longest, and authenticated clients stay connected.
 #[trial]
-fn idle_unauthenticated_connections_are_limited() {
-    use craft_automation::security::MAX_CONNECTIONS;
-    // The server's clock stands still, so only the limit refuses.
+fn a_client_with_the_token_is_served_while_silent_connections_fill_every_waiting_place() {
+    // As many as may wait to authenticate.
+    const WAITING: usize = 16;
+    // The server's clock stands still, so no silent connection reaches the authentication deadline.
     let (rx, server, ended) = serve_counting_ends();
-    let idle: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(server.addr).expect("connected")).collect();
-    // Admission is counted by the accept thread: it is done once the next connection is answered.
-    let refused = |addr| {
-        let stream = TcpStream::connect(addr).expect("connected");
+    let silent_peer = || {
+        let stream = TcpStream::connect(server.addr).expect("connected");
         stream.set_read_timeout(Some(HANG)).expect("timeout");
-        read_json(&mut BufReader::new(stream))
+        stream
     };
-    let reply = refused(server.addr).expect("a refusal");
-    assert_eq!(reply["ok"], false);
-    assert!(reply["error"].as_str().is_some_and(|e| e.contains("limit")), "{reply}");
-    drop(idle);
-    // The freed slots go back as the closed connections are noticed.
-    for _ in 0..MAX_CONNECTIONS {
-        ended.recv_timeout(HANG).expect("a closed connection ended");
-    }
-    let mut stream = TcpStream::connect(server.addr).expect("connected");
-    stream.set_read_timeout(Some(HANG)).expect("timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
-    writeln!(stream, "{}", json!({"id": "auth", "method": "auth", "params": {"token": TOKEN}})).expect("written");
-    assert_eq!(read_json(&mut reader).expect("a reply")["ok"], true, "a freed slot is admitted again");
-    drop((stream, reader));
-    assert!(nothing_more_dispatched(&rx, server, &ended, 1));
+    let mut connections = 0;
+    let silent = craft_testkit::waiting::fill_waiting_places(
+        WAITING,
+        || {
+            connections += 1;
+            silent_peer()
+        },
+        || authenticated(server.addr),
+        |(client, reader)| {
+            writeln!(client, "{}", json!({"id": 2, "method": "auth"})).expect("written");
+            assert_eq!(read_json(reader).expect("a reply")["id"], 2, "the authenticated client is still served");
+        },
+    );
+    drop(silent);
+    // The two clients ended too.
+    assert!(nothing_more_dispatched(&rx, server, &ended, connections + 2), "nothing was dispatched");
 }
 
 /// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer

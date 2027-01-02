@@ -27,6 +27,9 @@ fn every_machine_matches_its_golden_transcript() {
     assert!(DeviceRegistry::builtin_error().is_none());
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    if update {
+        eprintln!("SKIPPED: UPDATE_GOLDEN is set, so the transcripts are written and not compared");
+    }
     let mut mismatches = Vec::new();
     for caps in DeviceRegistry::builtin().machines() {
         let path = dir.join(format!("{}.txt", caps.id));

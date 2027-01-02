@@ -42,6 +42,23 @@ struct Layer {
     /// Bounding box of wide tiles containing geometry.
     /// Starts with inverted bounds, shrinks to actual content during drawing.
     wtile_bbox: WideTilesBbox,
+    /// Craft patch (knockout groups): what the elements of this layer composite with, when it is a
+    /// knockout group ([`Wide::start_knockout_group`]).
+    knockout: Option<InitialBackdrop>,
+    /// Craft patch (knockout groups): whether the layer is an element of a knockout group.
+    element: bool,
+    /// Craft patch (knockout groups): whether `opacity` and `mask` belong to the layer's shape.
+    alpha_is_shape: bool,
+}
+
+/// Craft patch (knockout groups): the initial backdrop of a knockout group, which each of its
+/// elements composites with (ISO 32000-2 §11.4.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitialBackdrop {
+    /// The group starts transparent.
+    Transparent,
+    /// The group starts from what is drawn under it.
+    Underlying,
 }
 
 impl Layer {
@@ -54,6 +71,9 @@ impl Layer {
             || self.mask.is_some()
             || self.filter.is_some()
             || !self.clip
+            // Craft patch (knockout groups): an element replaces what is under its shape, so it can't
+            // be drawn straight into its group.
+            || self.element
     }
 }
 
@@ -169,6 +189,8 @@ pub struct Wide<const MODE: u8 = MODE_CPU> {
     /// Whether at least one of the wide tiles has been mutated and thus they
     /// need to be reset.
     tiles_dirty: bool,
+    /// Craft patch (knockout groups): see [`Wide::set_alpha_is_shape`].
+    alpha_is_shape: bool,
 }
 
 /// A clip region.
@@ -396,12 +418,63 @@ impl<const MODE: u8> Wide<MODE> {
             layers_needing_buf_stack: NeedsBufLayerStack::default(),
             batch_count: 0,
             tiles_dirty: false,
+            alpha_is_shape: false,
         }
     }
 
     /// Whether there are any existing layers that haven't been popped yet.
     pub fn has_layers(&self) -> bool {
         !self.layer_stack.is_empty()
+    }
+
+    /// Craft patch (knockout groups): whether the alpha of the paints drawn and the opacity and mask
+    /// of the layers pushed from now on are part of their shape. Otherwise the shape of a paint is the
+    /// coverage of its path. It matters only in a knockout group ([`Self::start_knockout_group`]).
+    pub fn set_alpha_is_shape(&mut self, alpha_is_shape: bool) {
+        self.alpha_is_shape = alpha_is_shape;
+    }
+
+    /// Craft patch (knockout groups): makes the layer that was just pushed a knockout group. Each
+    /// layer pushed straight into it is an element: it replaces what the group holds by as much as its
+    /// shape covers, and composites with the group's initial backdrop, not with the elements before it
+    /// (ISO 32000-2 §11.4.6). A paint drawn straight into the group composites with what the group
+    /// holds, in its own blend mode.
+    ///
+    /// The initial backdrop is transparent, or with `over_backdrop` what is drawn under the layer. The
+    /// layer must have no clip and no filter, and with `over_backdrop` no opacity, mask or blend mode
+    /// either. In a layer that is an element of a knockout group itself the backdrop is transparent all
+    /// the same.
+    ///
+    /// The clip of an element bounds its shape. The shape of a layer with a filter is the alpha that the
+    /// filter leaves, so there an alpha below 1 is always shape.
+    pub fn start_knockout_group(&mut self, over_backdrop: bool) {
+        let Some(layer) = self.layer_stack.last_mut() else {
+            return;
+        };
+        debug_assert!(
+            !layer.clip && layer.filter.is_none(),
+            "a knockout group has neither a clip nor a filter"
+        );
+        layer.knockout = Some(if over_backdrop && !layer.element {
+            // The buffer is pushed with the first drawing, so its kind can still change.
+            let kind = LayerKind::OverBackdrop(layer.layer_id);
+            let layers = &mut self.layers_needing_buf_stack;
+            let pushed = &mut layers.stack[layers.len - 1];
+            pushed.kind = kind;
+            // In a layer with a clip and a filter it was pushed with the layer, as the last command.
+            for &tile_idx in &pushed.occupied_tiles {
+                let tile = &mut self.tiles[tile_idx];
+                if let (Some(Cmd::PushBuf(command, _)), Some(top)) =
+                    (tile.cmds.last_mut(), tile.layer_ids.last_mut())
+                {
+                    *command = kind;
+                    *top = kind;
+                }
+            }
+            InitialBackdrop::Underlying
+        } else {
+            InitialBackdrop::Transparent
+        });
     }
 
     /// Reset all tiles in the container.
@@ -421,6 +494,7 @@ impl<const MODE: u8> Wide<MODE> {
         self.filter_node_stack.truncate(1);
         self.clipped_filter_layer_depth = 0;
         self.batch_count = 0;
+        self.alpha_is_shape = false;
     }
 
     /// Return the number of horizontal tiles.
@@ -518,6 +592,7 @@ impl<const MODE: u8> Wide<MODE> {
             blend_mode,
             mask,
             alpha_base_idx,
+            alpha_is_shape: self.alpha_is_shape,
         });
 
         // Get current clip bounding box or full viewport if no clip is active
@@ -746,8 +821,17 @@ impl<const MODE: u8> Wide<MODE> {
 
         let has_filter = filter.is_some();
         let has_clip = clip_path.is_some();
-        let layer_kind = if has_filter {
+        // Craft patch (knockout groups): an element of a knockout group keeps its shape.
+        let element = self
+            .layer_stack
+            .last()
+            .is_some_and(|parent| parent.knockout.is_some());
+        let layer_kind = if has_filter && element {
+            LayerKind::ShapedFiltered(layer_id)
+        } else if has_filter {
             LayerKind::Filtered(layer_id)
+        } else if element {
+            LayerKind::Shaped(layer_id)
         } else {
             LayerKind::Regular(layer_id)
         };
@@ -773,6 +857,9 @@ impl<const MODE: u8> Wide<MODE> {
             mask,
             filter,
             wtile_bbox: WideTilesBbox::INVERTED,
+            knockout: None,
+            element,
+            alpha_is_shape: self.alpha_is_shape,
         };
 
         // In case we do blending, masking, opacity, or filtering, push one buffer per wide tile.
@@ -912,6 +999,27 @@ impl<const MODE: u8> Wide<MODE> {
             self.pop_clip();
         }
 
+        // Craft patch (knockout groups): how the layer composites into its parent and whether its
+        // opacity and mask change its shape, which is kept only inside a knockout group.
+        let parent = self.layer_stack.last().and_then(|parent| parent.knockout);
+        let replace = if let Some(backdrop) = parent {
+            debug_assert!(
+                !layer.blend_mode.is_destructive(),
+                "an element of a knockout group replaces what its shape covers"
+            );
+            Some(ShapeCmd::Knockout {
+                blend_mode: layer.blend_mode,
+                over_backdrop: backdrop == InitialBackdrop::Underlying,
+            })
+        } else {
+            (layer.knockout == Some(InitialBackdrop::Underlying)).then_some(ShapeCmd::Replace)
+        };
+        let shape_fades = layer.alpha_is_shape
+            && self
+                .layer_stack
+                .iter()
+                .any(|outer| outer.knockout.is_some());
+
         if layer.needs_buf() {
             for &tile_idx in self
                 .layers_needing_buf_stack
@@ -928,6 +1036,15 @@ impl<const MODE: u8> Wide<MODE> {
                 // currently push layers eagerly.
                 let has_draw_commands = !matches!(tile.cmds.last().unwrap(), &Cmd::PushBuf(..));
                 if has_draw_commands {
+                    if shape_fades {
+                        if let Some(mask) = layer.mask.clone() {
+                            tile.cmds.push(Cmd::Shape(ShapeCmd::Mask(mask)));
+                        }
+                        if layer.opacity != 1.0 {
+                            tile.cmds
+                                .push(Cmd::Shape(ShapeCmd::Opacity(layer.opacity)));
+                        }
+                    }
                     if let Some(mask) = layer.mask.clone() {
                         tile.mask(mask);
                     }
@@ -935,7 +1052,11 @@ impl<const MODE: u8> Wide<MODE> {
                 }
                 // We only need to blend if there are draw commands, unless this is destructive
                 // blending, in which case we always blend.
-                if has_draw_commands || layer.blend_mode.is_destructive() {
+                if let Some(replace) = &replace {
+                    if has_draw_commands {
+                        tile.cmds.push(Cmd::Shape(replace.clone()));
+                    }
+                } else if has_draw_commands || layer.blend_mode.is_destructive() {
                     tile.blend(layer.blend_mode);
                 }
                 tile.pop_buf();
@@ -1696,7 +1817,7 @@ impl<const MODE: u8> WideTile<MODE> {
     #[inline(always)]
     fn push_buf(&mut self, layer_kind: LayerKind) {
         let top_layer = layer_kind.id();
-        if matches!(layer_kind, LayerKind::Filtered(_)) {
+        if matches!(layer_kind, LayerKind::Filtered(_) | LayerKind::ShapedFiltered(_)) {
             self.layer_cmd_ranges.insert(
                 top_layer,
                 LayerCommandRanges {
@@ -1869,6 +1990,15 @@ pub enum LayerKind {
     Filtered(LayerId),
     /// Clip layer for clipping operations.
     Clip(LayerId),
+    /// Craft patch (knockout groups): a regular layer that is an element of a knockout group. It
+    /// and every buffer pushed inside it have a second buffer, for their shape.
+    Shaped(LayerId),
+    /// Craft patch (knockout groups): a layer with filter effects ([`Self::Filtered`]) that is an
+    /// element of a knockout group ([`Self::Shaped`]).
+    ShapedFiltered(LayerId),
+    /// Craft patch (knockout groups): a regular layer that is a knockout group and starts as a copy
+    /// of the buffer below it.
+    OverBackdrop(LayerId),
 }
 
 impl LayerKind {
@@ -1877,9 +2007,36 @@ impl LayerKind {
     /// All layer kinds contain a layer ID that uniquely identifies the layer.
     pub fn id(&self) -> LayerId {
         match self {
-            Self::Regular(id) | Self::Filtered(id) | Self::Clip(id) => *id,
+            Self::Regular(id)
+            | Self::Filtered(id)
+            | Self::Clip(id)
+            | Self::Shaped(id)
+            | Self::ShapedFiltered(id)
+            | Self::OverBackdrop(id) => *id,
         }
     }
+}
+
+/// Craft patch (knockout groups): a command on the shape of the current buffer
+/// ([`LayerKind::Shaped`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeCmd {
+    /// Multiplies the shape with an opacity.
+    Opacity(f32),
+    /// Multiplies the shape with a mask.
+    Mask(Mask),
+    /// Composites the current buffer, an element, into the previous buffer, its knockout group: the
+    /// element, blended over the initial backdrop, replaces what the group holds by as much as the
+    /// shape covers.
+    Knockout {
+        /// How the element blends with the initial backdrop.
+        blend_mode: BlendMode,
+        /// Whether the initial backdrop is the buffer before the group's. Otherwise it is transparent.
+        over_backdrop: bool,
+    },
+    /// Replaces the previous buffer with the current one, a knockout group that started from it
+    /// ([`LayerKind::OverBackdrop`]).
+    Replace,
 }
 
 /// A drawing command for wide tiles.
@@ -1941,6 +2098,8 @@ pub enum Cmd {
     ///
     /// Modulates the alpha channel of the buffer using the provided mask.
     Mask(Mask),
+    /// Craft patch (knockout groups): a command on the shape of the current buffer.
+    Shape(ShapeCmd),
     /// Marks a boundary between rendering fast path strips and coarse rasterized strips.
     ///
     /// Only meaningful in `MODE_HYBRID`.
@@ -1968,6 +2127,9 @@ impl Cmd {
                 (LayerKind::Filtered(_), true) => "PushBuf(Filtered, true)",
                 (LayerKind::Clip(_), false) => "PushBuf(Clip, false)",
                 (LayerKind::Clip(_), true) => "PushBuf(Clip, true)",
+                (LayerKind::Shaped(_), _) => "PushBuf(Shaped)",
+                (LayerKind::ShapedFiltered(_), _) => "PushBuf(ShapedFiltered)",
+                (LayerKind::OverBackdrop(_), _) => "PushBuf(OverBackdrop)",
             },
             Self::PopBuf => "PopBuf",
             Self::ClipFill(_) => "ClipPathFill",
@@ -1978,6 +2140,7 @@ impl Cmd {
             Self::Blend(_) => "Blend",
             Self::Opacity(_) => "Opacity",
             Self::Mask(_) => "Mask",
+            Self::Shape(_) => "Shape",
             Self::BatchEnd => "BatchEnd",
         }
     }
@@ -2065,6 +2228,9 @@ pub struct FillAttrs {
     /// Base index into the alpha buffer for this path's commands.
     /// Commands store a relative offset that is added to this base.
     alpha_base_idx: u32,
+    /// Craft patch (knockout groups): whether the alpha of the paint and the mask are part of the
+    /// shape of the fill ([`Wide::set_alpha_is_shape`]).
+    pub alpha_is_shape: bool,
 }
 
 impl FillAttrs {

@@ -203,6 +203,18 @@ impl State {
         }
     }
 
+    /// Ends a press that moves no focus, since a layer or a request took it in this pass. The stop the press would have
+    /// focused still counts as one a press reached: a menu's button gets the focus back when the menu closes.
+    pub(super) fn pass_over_press(&mut self) {
+        let pressed = self.pressed_stop().and_then(|key| self.find_stop(key));
+        self.press.plan = None;
+        if let Some(rec) = pressed
+            && self.stop_of_focus().is_none_or(|focused| focused.stop.key() != rec.stop.key())
+        {
+            self.note_pressed(&rec);
+        }
+    }
+
     /// Whether the focused stop sits in a scope that traps focus (a dialog or modal): an unclaimed press, such as one on
     /// its scrim, leaves focus inside it.
     fn in_trapping_scope(&self) -> bool {

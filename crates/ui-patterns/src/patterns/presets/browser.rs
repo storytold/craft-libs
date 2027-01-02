@@ -397,7 +397,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   `row_menu_needs_row`).
 /// - **Secondary click.** It selects the preset for the row menu and is no pick, unless `secondary_picks` is on.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
-///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
+///   click or Enter reports `PresetEvent::Action`. They are never dragged or renamed and are no part of the host's
+///   selection; a picker's row for a value that is no preset shows as the chosen row while that selection is empty.
 ///
 /// ```ignore
 /// let out = PresetBrowser::new("Swatches", Bind::bound(&mut state), &source).selection(Bind::given(Selection::single(chosen.clone()))).toolbar(true).show(ui);
@@ -435,6 +436,11 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Scrolls this preset into view once.
     #[prop]
     reveal: Option<K>,
+    /// Another value starts the lead over, as another search does: the list then marks no row for the keys until one is
+    /// selected or the keys reach one, and it stays scrolled where it is with the key focus it has. A host changes it
+    /// when it clears the selection.
+    #[prop]
+    lead_version: u64,
     /// The shape of a grid tile's picture.
     #[prop]
     cell_shape: CellShape,
@@ -554,6 +560,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop]
     drop_zone: Option<DropZone>,
     actions: Vec<Label>,
+    /// Shows the action row at this index of [`actions`](Self::actions) as the chosen row while the host's selection
+    /// is empty: a picker's row for a value that is no preset.
+    #[prop(optional, vis = "pub(super)")]
+    checked_action: Option<usize>,
     /// Paints the tip that shows on hover over a tile or row.
     #[prop(boxed = "Fn(&mut Ui, &K) + 'a")]
     tip: Option<TipFn<'a, K>>,
@@ -639,6 +649,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             select_groups: false,
             toggle_picked_groups: false,
             reveal: None,
+            lead_version: 0,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
             list_style: PresetListStyle::Zoom,
@@ -668,6 +679,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reorder: None,
             drop_zone: None,
             actions: Vec::new(),
+            checked_action: None,
             tip: None,
             after: None,
             drops: Vec::new(),
@@ -917,10 +929,11 @@ fn full_position<K: Eq>(rows: &[PresetRow<K>], shown: &[usize], moved: &[K], to:
     }
 }
 
-/// The rows stamp of a query: another query starts the lead over.
-fn query_stamp(query: &str) -> u64 {
+/// The rows stamp of a query and the host's `lead_version`: another of either starts the lead over.
+fn lead_stamp(query: &str, version: u64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     query.hash(&mut hasher);
+    version.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -950,6 +963,8 @@ struct Pass<K> {
 enum Seen<K> {
     Selection(SelectionChange<K>),
     Select(K),
+    /// A click on a row that the selection already held alone.
+    Picked(K),
     Dropped(DropAt<K>, DropOperation, DropPayload),
     Activate(K),
     Open(OpenChange<K>),
@@ -978,8 +993,8 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
                 out.push(Seen::Selection(change));
                 out.extend(picked.map(Seen::Select));
             }
-            // A click on the sole selected preset picks it again, as `Select` says.
-            CollectionEvent::Picked { key, .. } => out.push(Seen::Select(key)),
+            // A click on the sole selected row: a pick again for a preset, the action for the checked action row.
+            CollectionEvent::Picked { key, .. } => out.push(Seen::Picked(key)),
             CollectionEvent::Activate(key) => out.push(Seen::Activate(key)),
             CollectionEvent::Open(change) => out.push(Seen::Open(change)),
             CollectionEvent::ContextMenu(request) => {
@@ -1127,6 +1142,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             select_groups,
             toggle_picked_groups,
             reveal,
+            lead_version,
             cell_shape,
             tiles: tile_size,
             list_style,
@@ -1157,6 +1173,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reorder,
             drop_zone,
             actions,
+            checked_action,
             tip: tip_painter,
             drops,
             payloads,
@@ -1323,6 +1340,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 select_groups,
                 toggle_picked_groups,
                 reveal: reveal.clone(),
+                lead_version,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
@@ -1336,6 +1354,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 reorder,
                 drop_zone,
                 actions: &actions,
+                checked_action,
                 row_menu,
                 allow_empty_inline_rename,
                 delete_keys,
@@ -1531,6 +1550,7 @@ struct ListProps<'p, 'a, K: 'static> {
     select_groups: bool,
     toggle_picked_groups: bool,
     reveal: Option<K>,
+    lead_version: u64,
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
@@ -1544,6 +1564,8 @@ struct ListProps<'p, 'a, K: 'static> {
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
+    /// The action row shown as chosen while `selection` is empty.
+    checked_action: Option<usize>,
     row_menu: PresetRowMenu,
     allow_empty_inline_rename: bool,
     delete_keys: bool,
@@ -1655,16 +1677,23 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
     let shown = shown_rows(rows, &open_flags, matcher.as_ref(), props.group_search);
     let shown_keys: Vec<K> = if props.view_selection { shown.iter().map(|&at| rows[at].key.clone()).collect() } else { Vec::new() };
+    // A search that matches no preset leaves out a checked action row that is the only action, so the browser says
+    // that nothing matches instead of listing that row alone.
+    let actions =
+        if shown.is_empty() && !query.is_empty() && actions.len() == 1 && props.checked_action == Some(0) { &actions[..0] } else { actions };
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
     let ruled_heads = group_heads == GroupHeads::Rule;
     let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
-    let shown_selection = Selection::new(
-        held.items.iter().cloned().map(BrowserKey::of).collect(),
-        held.lead.clone().map(BrowserKey::of),
-        held.anchor.clone().map(BrowserKey::of),
-    );
+    let shown_selection = match props.checked_action.filter(|at| held.items.is_empty() && *at < actions.len()) {
+        Some(at) => Selection::single(BrowserKey::Action(at)),
+        None => Selection::new(
+            held.items.iter().cloned().map(BrowserKey::of).collect(),
+            held.lead.clone().map(BrowserKey::of),
+            held.anchor.clone().map(BrowserKey::of),
+        ),
+    };
     let payload_drag = reorder.is_some() || drop_zone.is_some() || !drops.is_empty() || !payloads.is_empty() || drags;
-    let stamp = query_stamp(&query);
+    let stamp = lead_stamp(&query, props.lead_version);
 
     let can_drag = |key: &BrowserKey| {
         let key = key.preset::<K>();
@@ -1684,11 +1713,16 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let paint = |row: &PresetRow<K>, selected: bool| {
         let key = row.key.clone();
         let preview = row.preview.clone();
+        let icon = row.icon.clone();
         move |cx: &ContentPainterCx, rect: Rect| {
-            if !source.thumb(cx, rect, ThumbInfo::new(&key, selected, false))
-                && let Some(preview) = &preview
-            {
-                preview.paint.paint(cx, rect);
+            if source.thumb(cx, rect, ThumbInfo::new(&key, selected, false)) {
+                return;
+            }
+            // The row's own picture: its preview, or else its icon in the thumbnail's place.
+            match (&preview, icon) {
+                (Some(preview), _) => preview.paint.paint(cx, rect),
+                (None, Some(icon)) => cx.icon(rect, &IconSpec::svg(icon)),
+                (None, None) => {}
             }
         }
     };
@@ -1812,7 +1846,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 tile = tile.badge(badge.clone());
             }
             let draw = paint(row, icx.row.selected);
-            tile.thumb(row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
+            tile.thumb(row.preview.as_ref().map_or(aspect, |preview| preview.aspect), draw)
         });
         (out.response.response.clone(), map, Pass { seen: seen(out.response.events), grid: out.events })
     } else {
@@ -1963,7 +1997,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             }
             if let Some(size) = thumb_size {
                 let draw = paint(row, icx.row.selected);
-                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect));
+                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), draw);
             }
             line
         });
@@ -2059,7 +2093,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         events.push(PresetEvent::Selection(change));
                     }
                 }
-                Seen::Select(key @ BrowserKey::Preset(_)) => {
+                Seen::Select(key @ BrowserKey::Preset(_)) | Seen::Picked(key @ BrowserKey::Preset(_)) => {
                     if let Some(key) = key.app::<K>()
                         && !secondary
                         && !mods.shift
@@ -2079,6 +2113,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         action(&mut events, at);
                     }
                 }
+                // The checked action row is in the shown selection, so a click on it arrives as a pick again, when
+                // the press ends.
+                Seen::Picked(BrowserKey::Action(at)) => {
+                    if list {
+                        action(&mut events, at);
+                    }
+                }
                 Seen::Activate(key @ BrowserKey::Preset(_)) => {
                     let Some(key) = key.app::<K>() else { continue };
                     match row_of(&key) {
@@ -2092,7 +2133,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         action(&mut events, at);
                     }
                 }
-                Seen::Select(BrowserKey::Separator) | Seen::Activate(BrowserKey::Separator) => {}
+                Seen::Select(BrowserKey::Separator) | Seen::Picked(BrowserKey::Separator) | Seen::Activate(BrowserKey::Separator) => {}
                 Seen::Open(change) => {
                     if !ruled_heads && let Some(key) = change.key.app::<K>() {
                         events.push(PresetEvent::Open(OpenChange { key, open: change.open, all: change.all }));

@@ -86,6 +86,14 @@ impl<'a> Pattern<'a> {
         self
     }
 
+    /// The fill or stroke opacity that the pattern is painted with.
+    pub(crate) fn opacity(&self) -> f32 {
+        match self {
+            Self::Shading(p) => p.opacity,
+            Self::Tiling(p) => p.opacity,
+        }
+    }
+
     /// PdfCraft patch (#3246): set the alpha of the graphics state in effect when the pattern is
     /// painted. A `gs` can come after `scn`/`SCN`, so the alpha must not be captured when the
     /// pattern is selected.
@@ -189,6 +197,9 @@ pub struct TilingPattern<'a> {
     /// PdfCraft patch (89): the forms being drawn where the pattern was set; its cell is drawn
     /// nested in them, not in the forms that paint with it.
     forms_drawing: Vec<ObjectIdentifier>,
+    /// Craft patch (alpha is shape): the `AIS` its cell starts with, that at the start of the
+    /// content that set the pattern.
+    alpha_is_shape: bool,
 }
 
 impl TilingPattern<'_> {
@@ -287,6 +298,7 @@ impl<'a> TilingPattern<'a> {
             nesting_depth,
             opacity: 1.0,
             forms_drawing: forms_drawing(),
+            alpha_is_shape: ctx.stream_alpha_is_shape,
         })
     }
 
@@ -318,7 +330,9 @@ impl<'a> TilingPattern<'a> {
             warn!("tiling pattern nesting depth or paint budget exceeded");
             return None;
         }
-        let state = State::new(initial_transform);
+        let mut state = State::new(initial_transform);
+        // Craft patch (alpha is shape)
+        state.graphics_state.alpha_is_shape = self.alpha_is_shape;
 
         let mut context = Context::new_with(
             state.ctm,
@@ -430,11 +444,12 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         g: &Glyph<'a>,
         transform: Affine,
         glyph_transform: Affine,
-        p: &Paint<'a>,
+        _: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        // Craft patch (uncolored cells): text takes the paint of the pattern too (§8.7.3.3).
         self.inner
-            .draw_glyph(g, transform, glyph_transform, p, draw_mode);
+            .draw_glyph(g, transform, glyph_transform, &self.paint, draw_mode);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {

@@ -574,6 +574,12 @@ impl ColorSpace {
         matches!(self.0.as_ref(), ColorSpaceType::Pattern(_))
     }
 
+    /// Craft patch (text operators): whether a color of the space leaves the page as it is (the
+    /// `None` colorant).
+    pub(crate) fn paints_nothing(&self) -> bool {
+        self.is_none()
+    }
+
     /// Return `true` if the current color space is an indexed color space.
     pub(crate) fn is_indexed(&self) -> bool {
         match self.0.as_ref() {
@@ -1015,6 +1021,8 @@ impl ToRgb for ColorSpace {
             ColorSpaceType::Separation(s) => s.is_none(),
             ColorSpaceType::DeviceN(d) => d.is_none(),
             ColorSpaceType::Plate(p) => p.inner.is_none(),
+            // Craft patch (text operators): the entries of a palette are colors of its base.
+            ColorSpaceType::Indexed(i) => i.base.is_none(),
             _ => false,
         }
     }
@@ -1991,6 +1999,12 @@ pub struct Color {
 }
 
 impl Color {
+    /// Craft patch (text operators): whether the color leaves the page as it is, as one of the `None`
+    /// colorant does (ISO 32000-2 §8.6.6.4).
+    pub fn paints_nothing(&self) -> bool {
+        self.color_space.paints_nothing()
+    }
+
     /// PdfCraft patch (46): the same color, fully opaque (see `Pattern::without_opacity`). A
     /// fully transparent color stays so: on a plate it is the paint that leaves the plate as it
     /// is (`for_plate`), and making it opaque would knock the plate out.
@@ -1999,6 +2013,11 @@ impl Color {
             self.opacity = 1.0;
         }
         self
+    }
+
+    /// The same color with `opacity`.
+    pub(crate) fn with_opacity(self, opacity: f32) -> Self {
+        Self { opacity, ..self }
     }
 
     pub(crate) fn new(color_space: ColorSpace, components: ColorComponents, opacity: f32) -> Self {

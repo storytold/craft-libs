@@ -28,7 +28,7 @@ pub(crate) struct Heads<'b> {
     /// The `arrw` and `arrx` chunks not yet looked at, in file order, and those looked at by id.
     /// They are looked at only as far as an arrowhead that a line names.
     pub(crate) list: std::vec::IntoIter<&'b Chunk>,
-    pub(crate) chunks: HashMap<u32, HeadChunk<'b>>,
+    pub(crate) chunks: HashMap<u32, &'b Chunk>,
     /// The arrowheads decoded on first use; `None` for one that draws nothing, that can't be read
     /// or that the file does not hold.
     pub(crate) read: HashMap<u32, Option<Arc<Arrowhead>>>,

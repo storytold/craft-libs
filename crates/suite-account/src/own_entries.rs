@@ -24,11 +24,9 @@
 //! window, the earlier one is copied again.
 
 use std::collections::BTreeSet;
-use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::accounts::{self, Accounts};
 use crate::error::Error;
@@ -40,7 +38,7 @@ pub(crate) const FILE: &str = "keychain-entries.json";
 /// The format this code writes. A file with another number is left alone.
 const FORMAT: u32 = 1;
 
-/// How many bytes of the digest an id holds. It is written as twice as many hexadecimal digits.
+/// How many random bytes an id holds. It is written as twice as many hexadecimal digits.
 const ID_BYTES: usize = 12;
 
 /// What an entry holds in place of a token when the account has none on this computer.
@@ -65,23 +63,24 @@ pub(crate) struct OwnEntries {
 }
 
 impl OwnEntries {
-    /// A new id for the folder `dir`, not on disk yet. The accounts on `list` are from earlier builds.
-    pub(crate) fn new(dir: &Path, list: &Accounts) -> OwnEntries {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let mut hash = Sha256::new();
-        // The standard library seeds this from the operating system's random numbers.
-        hash.update(RandomState::new().hash_one(now).to_le_bytes());
-        hash.update(now.to_le_bytes());
-        hash.update(std::process::id().to_le_bytes());
-        hash.update(dir.as_os_str().as_encoded_bytes());
-        let id = hash.finalize().iter().take(ID_BYTES).map(|b| format!("{b:02x}")).collect();
+    /// A new random id for a folder, not on disk yet. The accounts on `list` are from earlier builds.
+    pub(crate) fn new(list: &Accounts) -> Result<OwnEntries, Error> {
+        Self::new_with(list, getrandom::fill)
+    }
+
+    /// [`OwnEntries::new`] with the random bytes that `fill` writes.
+    pub(crate) fn new_with(list: &Accounts, fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> Result<OwnEntries, Error> {
+        let mut id = [0; ID_BYTES];
+        fill(&mut id).map_err(|e| Error::Io(format!("the system gave no random numbers for the folder's id ({e})")))?;
+        let id = id.iter().map(|b| format!("{b:02x}")).collect();
         let earlier = list.accounts.iter().map(|account| account.id.clone()).collect();
-        OwnEntries { format: FORMAT, id, earlier, saved: false }
+        Ok(OwnEntries { format: FORMAT, id, earlier, saved: false })
     }
 
     /// Reads the file in `dir`. `Ok(None)` when there is none.
     pub(crate) fn read(dir: &Path) -> Result<Option<OwnEntries>, Error> {
-        let Some(bytes) = accounts::read_capped(&dir.join(FILE), "a list of keychain entries")? else { return Ok(None) };
+        let path = dir.join(FILE);
+        let Some((file, bytes)) = accounts::open_capped(&path, "a list of keychain entries")? else { return Ok(None) };
         let own: OwnEntries = serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{FILE} didn't parse ({e})")))?;
         if own.format != FORMAT {
             return Err(Error::Malformed(format!("{FILE} declares format {}. This build writes and reads only format {FORMAT}.", own.format)));
@@ -89,6 +88,7 @@ impl OwnEntries {
         if own.id.len() != ID_BYTES * 2 || !own.id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Malformed(format!("{FILE} holds no usable id")));
         }
+        let _ = accounts::drop_access_list(&path, &file);
         Ok(Some(OwnEntries { saved: true, ..own }))
     }
 

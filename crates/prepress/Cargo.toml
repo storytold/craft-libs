@@ -15,6 +15,7 @@ workspace = true
 craft-pdf = { workspace = true, features = ["raster", "write"] }
 craft-cms = { workspace = true }
 thiserror = { workspace = true }
+craft-geom = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
 linesweeper = { version = "0.5", optional = true }
 ttf-parser = { workspace = true, optional = true }
@@ -26,4 +27,4 @@ ttf-parser = { workspace = true }
 
 [features]
 # The transparency flattener.
-flatten = ["craft-pdf/write-pdf", "dep:kurbo", "dep:linesweeper", "dep:ttf-parser"]
+flatten = ["craft-pdf/write-pdf", "dep:craft-geom", "dep:kurbo", "dep:linesweeper", "dep:ttf-parser"]

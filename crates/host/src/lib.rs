@@ -14,7 +14,8 @@ use std::sync::Arc;
 use craft_i18n::{I18n, Lang, Words};
 
 pub use files::{
-    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
+    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAction, PickAnswer, PickId, PickKind, PickRequest, Picked, PickedAction,
+    ScriptedFiles, WriteIntent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
@@ -326,6 +327,31 @@ mod tests {
         assert!(files.file(&path).is_none());
     }
 
+    /// A scripted press reports only what a picker can: a press that names no button of the pick is refused and leaves
+    /// the pick open, so an app test cannot pass on a press no user could make.
+    #[test]
+    fn a_scripted_press_names_one_of_the_picks_actions() {
+        let files = ScriptedFiles::held();
+        let id = files.pick(PickRequest::save("document").action(PickAction::new("Save a Copy")));
+        assert_eq!(files.press_action(PickedAction::new(1, "art", None)), None, "the pick has one action");
+        assert_eq!((files.open(), files.take_answer(id)), (1, None), "the pick is still open");
+        assert_eq!(files.press_action(PickedAction::new(0, "art", None)), Some(id));
+        assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
+        assert_eq!(files.take_action(id).map(|pressed| pressed.index), Some(0));
+    }
+
+    /// A note with no text is no reason to leave the system's dialog: only buttons, a note with text or `fallback` ask for
+    /// the in-app chooser.
+    #[test]
+    fn a_request_with_a_blank_note_and_no_buttons_keeps_the_system_dialog() {
+        assert!(!PickRequest::open("import").wants_chooser());
+        assert!(!PickRequest::open("import").info("").wants_chooser());
+        assert!(!PickRequest::open("import").info("  ").wants_chooser());
+        assert!(PickRequest::open("import").info("Note").wants_chooser());
+        assert!(PickRequest::open("import").info("").action(PickAction::new("Copy")).wants_chooser());
+        assert!(PickRequest::open("import").fallback(true).wants_chooser());
+    }
+
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every
     /// other path writes: a refusal that wrote anyway, or that refused every path, would test a failed save on the
     /// wrong path.
@@ -464,5 +490,21 @@ mod tests {
         let id = files.pick(PickRequest::open("import").by_reference());
         assert_eq!(files.take_handles(id), None);
         assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
+    }
+
+    /// A Save answer counts as one nobody was asked about when the test says so; a canceled one never does.
+    #[test]
+    fn a_scripted_save_can_be_one_nobody_was_asked_about() {
+        let saved = Picked::Saved { path: "out.png".into(), file_type: None };
+        for unasked in [false, true] {
+            let files = ScriptedFiles::answering([saved.clone(), Picked::Cancelled, saved.clone()]);
+            let files = if unasked { files.saving_unasked() } else { files };
+            let (first, second) = (files.pick(PickRequest::save("export")), files.pick(PickRequest::save("export")));
+            let written = files.save(PickRequest::save("export"), b"ours".to_vec());
+            assert_eq!(files.take_answer_unasked(first), Some((saved.clone(), unasked)));
+            assert_eq!(files.take_answer_unasked(second), Some((Picked::Cancelled, false)));
+            assert_eq!(files.take_answer(first), None, "the answer was taken");
+            assert_eq!(files.take_answer_unasked(written), Some((saved.clone(), false)), "the service wrote the file");
+        }
     }
 }

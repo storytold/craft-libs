@@ -634,7 +634,7 @@ fn bind(locals: &mut Locals, local: &syn::Local) {
 }
 
 /// The names that a pattern binds.
-fn bound_names(pat: &Pat) -> HashSet<String> {
+pub(super) fn bound_names(pat: &Pat) -> HashSet<String> {
     struct Names(HashSet<String>);
     impl<'ast> Visit<'ast> for Names {
         fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {

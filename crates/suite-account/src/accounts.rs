@@ -222,7 +222,13 @@ impl Accounts {
         let service = base(service);
         let here = |account: &&Account| base(&account.service) == service;
         let chosen = self.active_by_service.get(service).and_then(|id| self.get(id)).filter(here);
-        chosen.or_else(|| self.current().filter(here)).or_else(|| self.accounts.iter().rev().filter(here).max_by_key(|a| a.last_used))
+        chosen.or_else(|| self.current().filter(here)).or_else(|| self.last_used_at(service))
+    }
+
+    /// The most recently used account at a service, the first on the list among equals. `service` is as
+    /// [`base`] gives it.
+    fn last_used_at(&self, service: &str) -> Option<&Account> {
+        self.accounts.iter().rev().filter(|a| base(&a.service) == service).max_by_key(|a| a.last_used)
     }
 
     /// Records the account each service uses now, so that a change to one service's rows leaves
@@ -390,6 +396,40 @@ impl Accounts {
         }
         Ok(())
     }
+
+    /// The list for a write that has no room for the `last_used` of `id`, with that time at 0.
+    ///
+    /// The accounts of its service that were used before it have no time either then, and the order of
+    /// their rows says which one was used last. The service's accounts so keep their order, which decides
+    /// the account it uses, and the next one after [`Accounts::remove_with_tombstone`]. That holds too when
+    /// `active` or [`Accounts::active_by_service`] names the account in use, because an earlier build can
+    /// change the one and drop the other; see [`Accounts::place_first`]. No row takes more room than it did.
+    fn without_last_use(&self, id: &str) -> Accounts {
+        let mut list = self.clone();
+        let Some(row) = list.accounts.iter_mut().find(|a| a.id == id) else { return list };
+        row.last_used = 0;
+        let service = normalise(&row.service);
+        let before = self.latest_first(&service);
+        if list.latest_first(&service).iter().map(|(at, _)| at).eq(before.iter().map(|(at, _)| at)) {
+            return list;
+        }
+        // A time before 0 would come after the ones that are 0 now.
+        let earlier: Vec<(usize, &Account)> = before.into_iter().skip_while(|(_, a)| a.id != id && a.last_used > 0).collect();
+        let places: BTreeSet<usize> = earlier.iter().map(|(at, _)| *at).collect();
+        let rows = list.accounts.iter_mut().enumerate().filter(|(at, _)| places.contains(at));
+        for ((_, row), (_, account)) in rows.zip(earlier) {
+            *row = Account { last_used: 0, ..account.clone() };
+        }
+        list
+    }
+
+    /// The accounts at a service with their places on the list, the most recently used one first, in the
+    /// order of the list among equals. `service` is as [`base`] gives it.
+    fn latest_first(&self, service: &str) -> Vec<(usize, &Account)> {
+        let mut accounts: Vec<(usize, &Account)> = self.accounts.iter().enumerate().filter(|(_, a)| base(&a.service) == service).collect();
+        accounts.sort_by_key(|(_, a)| std::cmp::Reverse(a.last_used));
+        accounts
+    }
 }
 
 /// The handle for an account at a deployment.
@@ -484,8 +524,11 @@ fn named(path: &Path) -> &str {
 /// happens to parse into this permissive shape (every other field here defaults) could be read
 /// as an empty account list and then overwritten outright by the next sign-in, a format this
 /// reader never actually established.
+///
+/// On macOS an account list loses its access control list, unless the file's mode lets other
+/// accounts use it or the list can't be removed.
 pub fn read(path: &Path) -> Result<Accounts, Error> {
-    let Some(bytes) = read_capped(path, "an account list")? else { return Ok(Accounts::default()) };
+    let Some((file, bytes)) = open_capped(path, "an account list")? else { return Ok(Accounts::default()) };
     let parsed: Accounts = serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{} didn't parse ({e})", named(path))))?;
     if parsed.format != FORMAT {
         return Err(Error::Malformed(format!(
@@ -494,6 +537,7 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
             parsed.format
         )));
     }
+    let _ = drop_access_list(path, &file);
     Ok(parsed)
 }
 
@@ -501,6 +545,11 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
 /// is refused unread, and the error says it is too large to be `what`. A file that grows past it
 /// while it is read is refused too.
 pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Error> {
+    Ok(open_capped(path, what)?.map(|(_, bytes)| bytes))
+}
+
+/// [`read_capped`], with the open file that the bytes came from.
+pub(crate) fn open_capped(path: &Path, what: &str) -> Result<Option<(std::fs::File, Vec<u8>)>, Error> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_BYTES => {
             return Err(Error::Malformed(format!("{} is {} bytes, too large to be {what}", named(path), meta.len())));
@@ -510,11 +559,21 @@ pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Er
         Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
     }
     let mut bytes = Vec::new();
-    match std::fs::File::open(path).and_then(|file| read_up_to(file, MAX_BYTES, &mut bytes)) {
-        Ok(true) => Ok(Some(bytes)),
-        Ok(false) => Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be {what}", named(path)))),
+    match std::fs::File::open(path).and_then(|file| Ok((read_up_to(&file, MAX_BYTES, &mut bytes)?, file))) {
+        Ok((true, file)) => Ok(Some((file, bytes))),
+        Ok((false, _)) => Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be {what}", named(path)))),
         Err(e) => Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
     }
+}
+
+/// Removes the access control list that an earlier version could leave on the open `file` at `path` on macOS. A file
+/// whose mode lets others use it keeps its list.
+pub(crate) fn drop_access_list(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_if_private(path, file)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (path, file);
+    Ok(())
 }
 
 /// Reads `source` to its end into `bytes`, and answers `false` when it has more than `max` bytes. It
@@ -559,15 +618,30 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
 
 /// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
 /// that was read. When it is too large, the line breaks go. When it is too large without them too, the
-/// row goes in without [`DETAILS`].
+/// row goes in without [`DETAILS`]. Its service goes on using the same account; see
+/// [`Accounts::without_last_use`].
 ///
 /// Without them a list that this crate wrote always fits. `None` takes a file whose rows did not have
 /// all their fields and that is full to the last bytes.
 pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
-    encode(path, accounts)
-        .or_else(|_| capped(path, serde_json::to_vec(accounts)))
-        .or_else(|_| capped(path, without_details(accounts, id).and_then(|list| serde_json::to_vec(&list))))
-        .ok()
+    encode_whole(path, accounts).or_else(|| encode_without(path, &accounts.without_last_use(id), id, &DETAILS))
+}
+
+/// The list without the fields of the row of `id` that only a user interface shows, and without line
+/// breaks. For a list whose token of `id` is cleared, when [`encode_whole`] has no room for it. The row
+/// keeps its `last_used`, which can decide the account its service uses.
+pub(crate) fn encode_forgotten(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode_without(path, accounts, id, &["display", "email", "added", "linked"])
+}
+
+/// [`encode`], or the list without line breaks when only that fits.
+pub(crate) fn encode_whole(path: &Path, accounts: &Accounts) -> Option<Vec<u8>> {
+    encode(path, accounts).or_else(|_| capped(path, serde_json::to_vec(accounts))).ok()
+}
+
+/// The list without line breaks and without these `fields` in the row of `id`, when that fits.
+fn encode_without(path: &Path, accounts: &Accounts, id: &str, fields: &[&str]) -> Option<Vec<u8>> {
+    capped(path, without_fields(accounts, id, fields).and_then(|list| serde_json::to_vec(&list))).ok()
 }
 
 /// The fields of a row that finding its token, checking its address and refusing a refresh do not need.
@@ -575,14 +649,14 @@ pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Opti
 /// adds at most 59: a tombstone of 58 with its comma, and a digit of the row's generation.
 const DETAILS: [&str; 5] = ["display", "email", "added", "last_used", "linked"];
 
-/// The list as JSON, with the row of `id` without its [`DETAILS`].
-fn without_details(accounts: &Accounts, id: &str) -> serde_json::Result<serde_json::Value> {
+/// The list as JSON, with the row of `id` without these `fields`.
+fn without_fields(accounts: &Accounts, id: &str, fields: &[&str]) -> serde_json::Result<serde_json::Value> {
     use serde_json::Value;
     let mut list = serde_json::to_value(accounts)?;
     let rows = list.get_mut("accounts").and_then(Value::as_array_mut).into_iter().flatten();
     for row in rows.filter_map(Value::as_object_mut).filter(|row| row.get("id").and_then(Value::as_str) == Some(id)) {
-        for field in DETAILS {
-            row.remove(field);
+        for field in fields {
+            row.remove(*field);
         }
     }
     Ok(list)
@@ -615,15 +689,16 @@ pub(crate) fn write_encoded(path: &Path, json: &[u8]) -> Result<(), Error> {
     let tmp = dir.join(&tmp_name);
     #[cfg(unix)]
     {
-        use std::fs::OpenOptions;
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
+        // On macOS a folder can give new files an access control list, which counts besides the mode.
+        #[cfg(target_os = "macos")]
+        let created = craft_owner_only::open_new_file_without_list(&tmp);
+        #[cfg(not(target_os = "macos"))]
+        let created = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+        };
+        let mut file = created.map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
         file.write_all(json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
         file.sync_all().map_err(|e| Error::Io(format!("couldn't flush {} ({e})", tmp.display())))?;
     }

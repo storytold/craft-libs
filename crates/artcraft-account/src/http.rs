@@ -5,11 +5,14 @@ use crate::last_look::LastLook;
 use crate::{
     clock::CancelToken,
     config::AccountConfig,
+    craft_id::CraftId,
     error::{Error, ErrorKind},
-    session::Session,
+    session::{Kind, Session},
 };
+use craft_suite_account::Secret;
+use jiff::{Timestamp, fmt::rfc2822::DateTimeParser};
 use serde_json::Value;
-use std::{io::Read, time::Duration};
+use std::{io::Read, sync::Arc, time::Duration};
 #[cfg(feature = "generate")]
 use ureq::unversioned::{
     resolver::DefaultResolver,
@@ -28,11 +31,6 @@ const MAX_REPLY: u64 = 64 * 1024;
 const MAX_LIST: u64 = 4 * 1024 * 1024;
 /// How much of a picture is read between two looks at the cancel token.
 const PIECE: u64 = 64 * 1024;
-/// Where the HTTP client writes the raw bytes of every request and answer at trace level.
-const RAW_LOG: &str = "ureq_proto::util";
-/// Where the HTTP client decides whether to write a whole address. It does so while this target is
-/// on at trace level, and hides the path otherwise.
-const ADDRESS_LOG: &str = "ureq::util";
 
 /// A call that gave no usable answer.
 pub(crate) struct Fail {
@@ -61,8 +59,7 @@ impl Fail {
         Self { error, status: None, again: false, lost: false }
     }
 
-    /// This crate did not send it.
-    #[cfg(feature = "generate")]
+    /// This crate did not send it, or the answer is final.
     pub fn refused_here(error: Error) -> Self {
         Self { error, status: None, again: false, lost: false }
     }
@@ -89,8 +86,22 @@ pub(crate) struct Reply {
     pub date: Option<String>,
 }
 
+/// The time a `Date` header gives.
+pub(crate) fn server_time(date: Option<&str>) -> Option<Timestamp> {
+    DateTimeParser::new().parse_timestamp(date?).ok()
+}
+
+/// An answer of the Craft ID service, which has no field that says whether it succeeded.
+pub(crate) struct CraftIdReply {
+    pub status: u16,
+    /// The answer to a revocation is empty, so this can be an error there.
+    pub body: Result<Value, Fail>,
+    pub date: Option<String>,
+}
+
 pub(crate) struct Http {
     base: String,
+    craft_id: Option<CraftId>,
     settings: Config,
     download_timeout: Duration,
     #[cfg(feature = "generate")]
@@ -139,6 +150,7 @@ impl Http {
             .build();
         Self {
             base: config.base.clone(),
+            craft_id: config.craft_id.clone().map(|client| CraftId::new(client, Arc::clone(&config.clock))),
             settings,
             download_timeout: config.download_timeout,
             #[cfg(feature = "generate")]
@@ -154,6 +166,41 @@ impl Http {
         Agent::new_with_config(self.settings.clone())
     }
 
+    /// Craft ID, when the app is registered there.
+    pub fn craft_id(&self) -> Result<&CraftId, Fail> {
+        let message = "this app is not set up for a sign-in with Craft ID";
+        self.craft_id.as_ref().ok_or_else(|| Fail::refused_here(Error::new(ErrorKind::Internal, message)))
+    }
+
+    /// The header that shows the session to ArtCraft. Renews the access token of a Craft ID session
+    /// that is about to end.
+    fn signed_by(&self, session: &Session) -> Result<(&'static str, Secret), Fail> {
+        match session.kind() {
+            Kind::Website(session) => Ok(("session", session.clone())),
+            Kind::CraftId(grant) => {
+                let access = self.craft_id()?.access(self, grant)?;
+                Ok(("authorization", Secret::new(format!("Bearer {}", access.expose()))))
+            }
+        }
+    }
+
+    /// Asks the Craft ID service, with `form` as a POST. An answer that says to try later is an error.
+    pub fn craft_id_request(&self, address: &str, form: Option<&str>) -> Result<CraftIdReply, Fail> {
+        log_is_safe()?;
+        let reply = match form {
+            Some(form) => self.agent().post(address).content_type("application/x-www-form-urlencoded").send(form.as_bytes()),
+            None => self.agent().get(address).call(),
+        };
+        let mut response = reply.map_err(|e| Fail::no_answer("could not reach Craft ID", may_have_arrived(&e)))?;
+        let status = response.status().as_u16();
+        let header = |name: &str| Some(response.headers().get(name)?.to_str().ok()?.to_owned());
+        if matches!(status, 408 | 429 | 500..=599) {
+            return Err(Fail::refused(status, false, header("retry-after").and_then(|s| s.parse().ok())));
+        }
+        let date = header("date");
+        Ok(CraftIdReply { status, body: read(&mut response, MAX_REPLY), date })
+    }
+
     pub fn get(&self, path: &str, session: &Session) -> Result<Reply, Fail> {
         self.get_up_to(MAX_REPLY, path, session)
     }
@@ -165,7 +212,8 @@ impl Http {
 
     fn get_up_to(&self, limit: u64, path: &str, session: &Session) -> Result<Reply, Fail> {
         log_is_safe()?;
-        decode(self.agent().get(format!("{}{path}", self.base)).header("session", session.expose()).call(), limit)
+        let (name, value) = self.signed_by(session)?;
+        decode(self.agent().get(format!("{}{path}", self.base)).header(name, value.expose()).call(), limit)
     }
 
     /// Downloads a picture of up to `limit` bytes. The picture host gets no session.
@@ -200,7 +248,8 @@ impl Http {
         log_is_safe()?;
         let mut request = self.agent().post(format!("{}{path}", self.base)).content_type("application/json");
         if let Some(session) = session {
-            request = request.header("session", session.expose());
+            let (name, value) = self.signed_by(session)?;
+            request = request.header(name, value.expose());
         }
         decode(request.send(body.to_string().as_bytes()), MAX_REPLY)
     }
@@ -222,10 +271,14 @@ impl Http {
         if let Err(error) = picture_log_is_safe() {
             return Ok(Once::NotSent(error));
         }
+        let (name, value) = match self.signed_by(session) {
+            Ok(header) => header,
+            Err(fail) => return Ok(Once::NotSent(fail.error)),
+        };
         // An agent of its own, as in `agent`.
         let connector = DefaultConnector::new().chain(LastLook(last_look));
         let agent = Agent::with_parts(self.settings.clone(), connector, DefaultResolver::default());
-        let request = agent.post(format!("{}{path}", self.base)).content_type("application/json").header("session", session.expose());
+        let request = agent.post(format!("{}{path}", self.base)).content_type("application/json").header(name, value.expose());
         let request = request.config().timeout_global(Some(self.generate_timeout)).build();
         let mut response = match request.send(body.to_string().as_bytes()) {
             Ok(response) => response,
@@ -278,7 +331,7 @@ fn read_picture(mut from: impl Read, limit: u64, cancel: &CancelToken) -> Result
 /// Refuses to send while the program's log would record a whole address.
 pub(crate) fn picture_log_is_safe() -> Result<(), Error> {
     log_is_safe().map_err(|fail| fail.error)?;
-    if log::log_enabled!(target: ADDRESS_LOG, log::Level::Trace) {
+    if craft_http_log::records_addresses() {
         let message = "ArtCraft pictures are off while the log records web addresses; turn off trace logging";
         return Err(Error::new(ErrorKind::Internal, message));
     }
@@ -287,7 +340,7 @@ pub(crate) fn picture_log_is_safe() -> Result<(), Error> {
 
 /// Refuses to send while the program's log would record the raw bytes of a request.
 fn log_is_safe() -> Result<(), Fail> {
-    if log::log_enabled!(target: RAW_LOG, log::Level::Trace) {
+    if craft_http_log::records_bytes() {
         let message = "the ArtCraft account is off while the log records network data; turn off trace logging";
         return Err(Fail { error: Error::new(ErrorKind::Internal, message), status: None, again: false, lost: false });
     }
@@ -380,7 +433,7 @@ mod tests {
     fn no_picture_is_asked_for_while_the_log_records_its_address() {
         log::set_logger(&OneTarget).unwrap();
         log::set_max_level(LevelFilter::Trace);
-        for target in [RAW_LOG, ADDRESS_LOG] {
+        for target in [craft_http_log::RAW_TARGET, craft_http_log::ADDRESS_TARGET] {
             TRACED.set(Some(target));
             assert_eq!(picture_log_is_safe().unwrap_err().kind, ErrorKind::Internal, "{target}");
         }

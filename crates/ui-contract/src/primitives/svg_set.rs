@@ -4,12 +4,13 @@ use craft_svg::tree::draw::{self as svg_draw, tiny_skia};
 use egui::{Color32, ColorImage};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use super::svg_tree;
 use crate::contract::{Revision, Tracked};
-use crate::style::{IconPack, IconPacks, Icons, PackIcon};
+pub(crate) use crate::style::IconClass as Class;
+use crate::style::{AddedDrawing, AddedIcon, IconPack, IconPacks, Icons, PackIcon};
 use craft_theme::IconPackId;
 use craft_theme::icon_pack::IconPackDef;
 
@@ -226,6 +227,7 @@ impl Registry {
     }
 }
 
+/// An icon's drawing split into runs of consecutive parts of one ink class.
 struct IconRuns {
     documents: Vec<Arc<[u8]>>,
     order: Arc<[(u16, Class)]>,
@@ -242,6 +244,7 @@ pub(crate) fn icons_split(name: &str) -> usize {
     registry.runs[set].iter().filter(|runs| runs.get().is_some()).count()
 }
 
+/// The runs of the drawing `svg`, or why it is refused.
 fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
     let documents = svg_tree::classified_runs(svg)?;
     let mut order = Vec::with_capacity(documents.len());
@@ -378,13 +381,27 @@ pub(crate) enum Entry {
     App { set: usize, icon: usize },
     /// The drawing `icon` of the library pack whose content key is `key`.
     Pack { key: u64, icon: u32 },
+    /// The drawing of an icon the app added while it runs, by the drawing's content key.
+    Added { key: u64 },
 }
 
 /// The longest name, in bytes, whose lookup [`RESOLVED`] keeps.
 const MAX_CACHED_NAME_BYTES: usize = 64;
 
+/// Whether the icons the theme names have a drawing of their own of the icon called `name`: its library pack, or a
+/// built-in set other than the default one. A set that falls back to the base set for the icon has none.
+pub(crate) fn theme_draws(name: &str, icons: &Icons) -> bool {
+    icons.pack.as_ref().is_some_and(|pack| pack.find(name).is_some())
+        || (icons.set != IconSet::default() && find(name).is_some_and(|index| draws(index, icons.set)))
+}
+
 /// The icon called `name` under `icons`: the library pack first, then the built-in catalog, then the registered app
-/// sets.
+/// sets, then the icons the app added while it runs, which a later set may no longer hold and so are never cached.
+pub(crate) fn lookup(name: &str, icons: &Icons) -> Option<Entry> {
+    lookup_shipped(name, icons).or_else(|| icons.added_drawing(name).map(|drawing| Entry::Added { key: drawing.key }))
+}
+
+/// [`lookup`] without the added icons.
 ///
 /// Each thread caches successful catalog and app set lookups of names up to [`MAX_CACHED_NAME_BYTES`]. A hit skips the
 /// name searches and the registry lock that name resolution takes; painting an app icon still reads the registry for its
@@ -392,7 +409,7 @@ const MAX_CACHED_NAME_BYTES: usize = 64;
 /// may carry a different pack. Longer names bypass the cache, and misses are searched again. Cached entries survive
 /// registration because catalog positions and app set/icon pairs are stable, and registration refuses names that already
 /// resolve.
-pub(crate) fn lookup(name: &str, icons: &Icons) -> Option<Entry> {
+fn lookup_shipped(name: &str, icons: &Icons) -> Option<Entry> {
     if let Some(pack) = &icons.pack
         && let Some(icon) = pack.find(name)
     {
@@ -489,10 +506,9 @@ pub(crate) fn fill_of(entry: Entry) -> Option<(&'static [u8], [u8; 4])> {
     set.fills.iter().find(|(fill, ..)| *fill == name).map(|&(_, svg, color)| (svg, color))
 }
 
-/// A fill document in white at `px` x `px` physical pixels, drawn as drawn and never mirrored: no app icon is
-/// directional.
-pub(crate) fn rasterise_fill(svg: &[u8], px: u32) -> ColorImage {
-    image(draw(svg, None, None, px, 0.0, false), px, Layer::Silhouette, || "app icon fill".to_owned())
+/// A fill document in white at `px` x `px` physical pixels, flipped with the icon over it when `mirrored`.
+pub(crate) fn rasterise_fill(svg: &[u8], px: u32, mirrored: bool) -> ColorImage {
+    image(draw(svg, None, None, px, 0.0, mirrored), px, Layer::Silhouette, || "app icon fill".to_owned())
 }
 
 /// The position of the icon called `name` in the catalog.
@@ -506,11 +522,11 @@ pub(crate) fn names() -> &'static [&'static str] {
 }
 
 /// Whether `entry`, found under `icons`, flips under right-to-left: a catalog icon the catalog marks, and a pack's
-/// drawing of such an id; no app icon does.
+/// drawing of such an id; no app icon or added icon does.
 pub(crate) fn directional(entry: Entry, icons: &Icons) -> bool {
     match entry {
         Entry::Catalog(index) => DIRECTIONAL[index],
-        Entry::App { .. } => false,
+        Entry::App { .. } | Entry::Added { .. } => false,
         Entry::Pack { icon, .. } => icons.pack.as_ref().and_then(|pack| pack.icons.get(icon as usize)).is_some_and(|drawing| drawing.directional),
     }
 }
@@ -522,18 +538,31 @@ pub(crate) fn entry_stroke_width(entry: Entry, set: IconSet, pack: Option<&IconP
         Entry::Catalog(index) => stroke_width(index, set),
         Entry::App { set: s, icon } => app_icon(s, icon).2,
         Entry::Pack { .. } => pack.and_then(|pack| pack.stroke_width),
+        Entry::Added { .. } => None,
     }
 }
 
-/// The ink class of a run of consecutive icon parts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Class {
-    /// Unclassed parts take the icon's ink.
-    Ink,
-    /// Accent parts take the accent ink.
-    Accent,
-    /// Fixed parts retain their drawn colours.
-    Fixed,
+impl AddedIcon {
+    /// Creates the icon `name` from the SVG documents `dark` and `light` for the respective theme modes.
+    ///
+    /// Returns an error if either drawing fails to parse or violates the drawing rules in [`AddedIcon`].
+    pub fn new(name: impl Into<Arc<str>>, dark: &str, light: &str) -> Result<AddedIcon, String> {
+        Ok(AddedIcon::of(name.into(), Arc::new(added_drawing(dark)?), Arc::new(added_drawing(light)?)))
+    }
+}
+
+/// Checks the added icon, including whether its silhouette paints at 64 pixels, and splits it into color runs.
+fn added_drawing(svg: &str) -> Result<AddedDrawing, String> {
+    svg_tree::check_added(svg)?;
+    let bytes = svg.as_bytes();
+    let silhouette = draw(bytes, Layer::Silhouette.style_sheet_for(bytes), None, 64, 0.0, false)?;
+    if silhouette.pixels().iter().all(|pixel| pixel.alpha() == 0) {
+        return Err("an added icon must contain a visible shape".to_owned());
+    }
+    let IconRuns { documents, order, .. } = icon_runs(bytes)?;
+    let mut hasher = DefaultHasher::new();
+    svg.hash(&mut hasher);
+    Ok(AddedDrawing { svg: Arc::from(svg), key: hasher.finish(), documents, order })
 }
 
 impl Class {
@@ -560,7 +589,12 @@ impl Class {
     }
 }
 
-/// The paint order of an icon's runs, split once, at the first lookup of its name.
+/// The paint order of the runs of an added icon's `drawing`.
+pub(crate) fn runs_of_added(drawing: &AddedDrawing) -> Arc<[(u16, Class)]> {
+    Arc::clone(&drawing.order)
+}
+
+/// The paint order of an app icon's runs, split once, at the first lookup of its name; no runs for any other entry.
 pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
     let Entry::App { set, icon } = entry else { return Arc::from([]) };
     let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
@@ -568,10 +602,11 @@ pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
 }
 
 /// The [`Layer::Marks`] a pointer draws apart from the white parts of `entry`, found once for each drawing; `None` for an
-/// icon it draws whole. Catalog drawings are in one ink. `pack` is the pack a pack entry was found in.
+/// icon it draws whole. Catalog drawings are in one ink, and a pointer draws an added icon whole. `pack` is the pack a
+/// pack entry was found in.
 pub(crate) fn marks_of(entry: Entry, pack: Option<&IconPack>) -> Option<Layer> {
     let ink = match entry {
-        Entry::Catalog(_) => None,
+        Entry::Catalog(_) | Entry::Added { .. } => None,
         Entry::App { set, icon } => {
             let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
             let svg = registry.sets[set].icons[icon].1;
@@ -632,11 +667,11 @@ fn share_of(part: u8, whole: u8) -> u8 {
 }
 
 /// The working point of `entry` in `set` (a pen's nib), in the 24-unit icon box as drawn unmirrored; `None` for an
-/// app icon, a library pack's icon and a catalog icon the manifest names no tip for.
+/// app icon, a library pack's icon, an added icon and a catalog icon the manifest names no tip for.
 pub(crate) fn entry_tip(entry: Entry, set: IconSet) -> Option<[f32; 2]> {
     match entry {
         Entry::Catalog(index) => tip(index, set),
-        Entry::App { .. } | Entry::Pack { .. } => None,
+        Entry::App { .. } | Entry::Pack { .. } | Entry::Added { .. } => None,
     }
 }
 
@@ -720,7 +755,7 @@ fn svg_may_match_class(svg: &[u8], class: &[u8]) -> bool {
 /// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. Catalog and
 /// pack entries have only a silhouette and its marks, drawn with their set's or pack's stroke width; their run layers
 /// are transparent. An app entry is drawn with its set's stroke width, the layer's parts only. `pack` is the pack a pack
-/// entry was found in.
+/// entry was found in. [`rasterise_added`] draws an added icon, which is transparent here.
 pub(crate) fn rasterise_entry(
     entry: Entry,
     set: IconSet,
@@ -742,7 +777,7 @@ pub(crate) fn rasterise_entry(
                 None => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
             }
         }
-        (Entry::Catalog(_) | Entry::Pack { .. }, _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
+        (Entry::Catalog(_) | Entry::Pack { .. } | Entry::Added { .. }, _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
         (Entry::App { set: s, icon }, layer) => {
             let (name, svg, own) = app_icon(s, icon);
             let run = match layer {
@@ -761,6 +796,20 @@ pub(crate) fn rasterise_entry(
             image(drawn, px, layer, || format!("app icon {name}"))
         }
     }
+}
+
+/// The `layer` of an added icon's `drawing` at `px` x `px` physical pixels, with its strokes as drawn: in white or, for a
+/// [`Class::Fixed`] run, in its own colors. `mirrored` flips it, for one that takes the place of an icon that flips.
+pub(crate) fn rasterise_added(drawing: &AddedDrawing, px: u32, mirrored: bool, layer: Layer) -> ColorImage {
+    let document = match layer {
+        Layer::Run { run, .. } => drawing.documents.get(usize::from(run)).map(|document| &**document),
+        Layer::Silhouette | Layer::Marks { .. } => Some(drawing.svg.as_bytes()),
+    };
+    let drawn = match document {
+        Some(document) => draw(document, layer.style_sheet_for(document), None, px, 0.0, mirrored),
+        None => Err("unknown icon run".to_owned()),
+    };
+    image(drawn, px, layer, || "added icon".to_owned())
 }
 
 /// The image of a drawn pixmap as `layer` keeps it ([`Layer::texel`]); a failed drawing gives a transparent image and a
@@ -793,8 +842,7 @@ fn draw(svg: &[u8], style_sheet: Option<&str>, own: Option<f32>, px: u32, stroke
     if let Some(own) = own {
         // Every `stroke-width` scales by the same factor, so a set's thinner details stay thinner.
         let units = stroke_px * view.width() / px as f32;
-        let text = svg_tree::icon_text(svg)?;
-        tree = svg_tree::parse_styled(scale_stroke_widths(&text, units / own).as_bytes(), style_sheet)?;
+        tree = svg_tree::parse_scaled(svg, style_sheet, units / own)?;
     }
     let (sx, sy) = (px as f32 / view.width(), px as f32 / view.height());
     let transform =
@@ -805,87 +853,11 @@ fn draw(svg: &[u8], style_sheet: Option<&str>, own: Option<f32>, px: u32, stroke
 /// Bytes drawing one icon may allocate, its target included.
 const ICON_DRAW_BUDGET: u64 = 64 << 20;
 
-/// `svg` with the value of each `stroke-width` attribute multiplied by `factor`.
-///
-/// Only attributes of start tags count. The value may be in double or single quotes, with white space around the
-/// `=`. Other attributes, such as `data-stroke-width`, and the text of comments, CDATA sections, processing
-/// instructions and character data are copied as they are.
-fn scale_stroke_widths(svg: &str, factor: f32) -> String {
-    /// Markup that holds no attributes: its opening and its closing.
-    const OTHER_MARKUP: [(&str, &str); 4] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">")];
-    let mut out = String::with_capacity(svg.len());
-    let mut rest = svg;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        rest = &rest[open..];
-        let other = OTHER_MARKUP.iter().find(|(opening, _)| rest.starts_with(opening));
-        rest = match other {
-            Some((opening, closing)) => {
-                let end = rest[opening.len()..].find(closing).map_or(rest.len(), |at| opening.len() + at + closing.len());
-                out.push_str(&rest[..end]);
-                &rest[end..]
-            }
-            None => scale_tag_stroke_width(rest, factor, &mut out),
-        };
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Copies the tag at the start of `rest`, which starts with `<`, to `out` with its `stroke-width` value multiplied
-/// by `factor`, and gives what follows the tag.
-fn scale_tag_stroke_width<'a>(rest: &'a str, factor: f32, out: &mut String) -> &'a str {
-    let is_space = |c: char| c.is_ascii_whitespace();
-    let name_end = rest[1..].find(|c: char| is_space(c) || c == '/' || c == '>').map_or(rest.len(), |at| 1 + at);
-    out.push_str(&rest[..name_end]);
-    let mut rest = &rest[name_end..];
-    loop {
-        let trimmed = rest.trim_start_matches(is_space);
-        out.push_str(&rest[..rest.len() - trimmed.len()]);
-        rest = trimmed;
-        let Some(first) = rest.chars().next() else { return rest };
-        if first == '>' {
-            out.push(first);
-            return &rest[1..];
-        }
-        let name_len = rest.find(|c: char| is_space(c) || c == '=' || c == '/' || c == '>').unwrap_or(rest.len());
-        if name_len == 0 {
-            // A `/` or a stray `=` or quote: copied, and the tag goes on after it.
-            out.push(first);
-            rest = &rest[first.len_utf8()..];
-            continue;
-        }
-        let name = &rest[..name_len];
-        let after_name = rest[name_len..].trim_start_matches(is_space);
-        let Some(after_equals) = after_name.strip_prefix('=') else {
-            out.push_str(name);
-            rest = &rest[name_len..];
-            continue;
-        };
-        let value = after_equals.trim_start_matches(is_space);
-        out.push_str(&rest[..rest.len() - value.len()]);
-        rest = value;
-        let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else { continue };
-        let body = &rest[1..];
-        let Some(end) = body.find(quote) else {
-            out.push_str(rest);
-            return "";
-        };
-        out.push(quote);
-        match body[..end].trim().parse::<f32>() {
-            Ok(width) if name == "stroke-width" => out.push_str(&format!("{:.3}", width * factor)),
-            _ => out.push_str(&body[..end]),
-        }
-        out.push(quote);
-        rest = &body[end + 1..];
-    }
-}
-
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod trials {
     use super::{
         APPS, AppIcons, Class, ColorImage, Entry, IconSet, Icons, Layer, PoisonError, app_icon, draw, image, lookup, rasterise_entry,
-        register_app_icons, runs_of, scale_stroke_widths,
+        register_app_icons, runs_of,
     };
     use crate::testing::trial;
 
@@ -953,30 +925,22 @@ pub(crate) mod trials {
     }
 
     #[trial]
-    fn scale_stroke_widths_scales_both_quote_styles_and_leaves_other_attributes() {
-        assert_eq!(scale_stroke_widths(r#"<path stroke-width="2"/>"#, 1.5), r#"<path stroke-width="3.000"/>"#);
-        assert_eq!(scale_stroke_widths("<path stroke-width='2'/>", 1.5), "<path stroke-width='3.000'/>");
-        assert_eq!(
-            scale_stroke_widths("<path\tstroke-width = '2'/><path\nstroke-width=\"4\"/>", 0.5),
-            "<path\tstroke-width = '1.000'/><path\nstroke-width=\"2.000\"/>"
-        );
+    fn draw_matches_an_icon_s_style_rules_against_its_own_stroke_widths() {
+        /// The width a rule names is the first line's own, and also what the second line scales to at half the size.
+        const RULED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>path[stroke-width='2'] { stroke: none }</style><path d="M4 6 H20" fill="none" stroke="black" stroke-width="2"/><path d="M4 18 H20" fill="none" stroke="black" stroke-width="4"/></svg>"#;
+        let drawn = image(draw(RULED, None, Some(2.0), 24, 1.0, false), 24, Layer::Silhouette, || String::from("style rule test"));
+        assert_eq!(texel_alpha(&drawn, 12, 5), 0, "the rule hides the line of width 2");
+        assert_ne!(texel_alpha(&drawn, 12, 17), 0, "the rule leaves the line of width 4");
+    }
 
-        let others = r#"<path stroke-linejoin="round" stroke-dashoffset='2' width="12" data-stroke-width='2' data-stroke-width="2"/>"#;
-        assert_eq!(scale_stroke_widths(others, 1.5), others);
-        assert_eq!(scale_stroke_widths("<path stroke-width='wide'/>", 1.5), "<path stroke-width='wide'/>");
-
-        // Text that only looks like the attribute is copied, and the real attribute after it still scales.
-        assert_eq!(
-            scale_stroke_widths(r#"<path data-note="Set stroke-width='2" stroke-width="2"/>"#, 1.5),
-            r#"<path data-note="Set stroke-width='2" stroke-width="3.000"/>"#
-        );
-        assert_eq!(
-            scale_stroke_widths(
-                "<svg><!-- stroke-width='2 --><![CDATA[ stroke-width='2 ]]><g> stroke-width='2 </g><path stroke-width='2'/></svg>",
-                1.5
-            ),
-            "<svg><!-- stroke-width='2 --><![CDATA[ stroke-width='2 ]]><g> stroke-width='2 </g><path stroke-width='3.000'/></svg>"
-        );
+    #[trial]
+    fn draw_scales_the_strokes_of_an_icon_at_the_size_limit() {
+        const LINE: &str =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12 H20" fill="none" stroke="black" stroke-width="2"/>"#;
+        const END: &str = "</svg>";
+        let padding = (1 << 20) - LINE.len() - END.len();
+        let full = [LINE, &" ".repeat(padding), END].concat();
+        assert!(draw(full.as_bytes(), None, Some(2.0), 24, 1.5, false).is_ok());
     }
 
     #[trial]

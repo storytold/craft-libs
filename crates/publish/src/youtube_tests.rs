@@ -30,7 +30,7 @@ fn google(status: u16, reason: &str, message: &str) -> Result<Response, Transpor
 }
 
 fn dropped() -> Result<Response, TransportError> {
-    Err(TransportError("connection reset".into()))
+    Err(TransportError::new("connection reset"))
 }
 
 /// Records progress and waits; never sleeps.

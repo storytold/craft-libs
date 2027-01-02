@@ -72,7 +72,7 @@
     {
       "path": "src/chunk_container.rs",
       "upstream_sha256": "7317162f659d7c756ee170146d360e2c757cef953dc5a2a62f32daea90fc0c3f",
-      "sha256": "b6ddeb3cb612feedb9b4b869a421bb3f9a56a8407f3294c3401485df65357af6"
+      "sha256": "2de2ea331a3b95e2ffd3f05b15ad3e0e7cb8942ec9fff1e5f4acefa42055a770"
     },
     {
       "path": "src/configure/PDF_A1.md",
@@ -122,7 +122,7 @@
     {
       "path": "src/content.rs",
       "upstream_sha256": "9e59b2c77b73b36caedacfe80894d1cce7fd6fe6f7438ea24fda2019391a980c",
-      "sha256": "0329a47416f19cd36f8711149027d97c07a393b0025f02ff7e646d303ac384cd"
+      "sha256": "8b1651c9df3270a003796976c606c9dc9d22929370136206b8e27a4934cdaa09"
     },
     {
       "path": "src/data.rs",
@@ -137,7 +137,7 @@
     {
       "path": "src/error.rs",
       "upstream_sha256": "656b260bd99d250535099f17f2db8e6e6135e72c74fb6dff304371db9f646be5",
-      "sha256": "8d06efd85136668d1a491f2f04ba2d69e82347a89f275d9299998445f28172ac"
+      "sha256": "c395f29bc2329b9c3c1093c774524291cbc1ca213c538b4a00007b489f7fa297"
     },
     {
       "path": "src/geom.rs",
@@ -152,12 +152,12 @@
     {
       "path": "src/graphics/color.rs",
       "upstream_sha256": "e5843d33ef184ab5c458025d1b1dc53df6ee6aaf085595ea14604d080b98f8a4",
-      "sha256": "e052d835a4f113ec3730f32c1708e80ee4a284978110f58c77d88c48f3cd15ae"
+      "sha256": "68bd2ec30d9ac4f1e972b66b5776479ee59e0e5cd3b0c6b2f51d106e841e7316"
     },
     {
       "path": "src/graphics/device_n.rs",
       "upstream_sha256": null,
-      "sha256": "02f4d1ad8d5e72ddcf633c8d9255632386bd73f19aacf84941746409e0823bed"
+      "sha256": "28720855afeeee52bb6443b79c74b4dc07fa281213a9697780fa4589ca6f0119"
     },
     {
       "path": "src/graphics/graphic.rs",
@@ -177,7 +177,7 @@
     {
       "path": "src/graphics/image.rs",
       "upstream_sha256": "61324d6426ac79aa5322d0d33a95532934cd1e41797a9dad6302210a2b799d5d",
-      "sha256": "e0ebcf400814ddda62d0f7ced0fa03437bf499aeaaf352605a2c3899a87ca026"
+      "sha256": "2eecc37b94329c2aab5fd031dc06da21dd81f31588beb4bb41fdb6e0664535b8"
     },
     {
       "path": "src/graphics/mask.rs",
@@ -192,7 +192,7 @@
     {
       "path": "src/graphics/optional_content.rs",
       "upstream_sha256": null,
-      "sha256": "6ac9d9276434a8e6189dc8947a557303feea15353588b86ee09b4e97cadeddc5"
+      "sha256": "aa603a4825cb2471de4e4b5f8a4f69e6a8c09e7e234cd34be0cfc12bcc3fca2c"
     },
     {
       "path": "src/graphics/paint.rs",
@@ -207,7 +207,7 @@
     {
       "path": "src/graphics/shading_function.rs",
       "upstream_sha256": "0e0fc8bb1a32272457ef560fa80933972d0f5ef5fb7046424c6de48093cfd978",
-      "sha256": "502571de1a0d1f1d32310d3801ae70250c7ac129506fdf4dd99e786c24268d12"
+      "sha256": "d7f64d48e8edbd963bcf25a36e6e5d3a3cb2e2981ec82e2677f23b9f305953ce"
     },
     {
       "path": "src/graphics/shading_pattern.rs",
@@ -307,7 +307,7 @@
     {
       "path": "src/pdf.rs",
       "upstream_sha256": "de10d523ecf07ec9c9d17a17f5616786cb179168d0356d8182ffcf047b473db1",
-      "sha256": "1118c950577aecabf1bdf6e4bdd892114488bbf96e0dd7475b7e273ff45459f7"
+      "sha256": "c20328608ccd93e82fb4bab98cb90240c945250590330feed19cc2423fb313e1"
     },
     {
       "path": "src/resource.rs",
@@ -327,7 +327,7 @@
     {
       "path": "src/surface.rs",
       "upstream_sha256": "94de0a0384fc69c9785c6595b3f2c7ed8319635c901b8dc12894e252ab3ef8da",
-      "sha256": "67e0f7db850084692132271364259fc42597f4a0f699ffad5d74c59834976040"
+      "sha256": "402272d61632539c80349b538d64a1475887d38f3c6ce1b7176e9f9912c31498"
     },
     {
       "path": "src/text/cid.rs",
@@ -367,7 +367,7 @@
     {
       "path": "src/text/group.rs",
       "upstream_sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05",
-      "sha256": "25fd23beda859efbe2de7f2089442c69933c6113d04498e39af70dd2959e1d64"
+      "sha256": "504fdf9d6bf2a3c77f94eb76985657bb9b885b855f9388d15798d3a1a4cb27a9"
     },
     {
       "path": "src/text/mod.rs",
