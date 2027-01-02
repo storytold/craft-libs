@@ -148,6 +148,21 @@ fn format0(mappings: &[(u8, u8)]) -> Vec<u8> {
 
 /// A minimal TrueType font with the given `cmap` subtables and `glyphs` square outlines.
 fn synthetic_font(symbol: Option<&[(u16, u16)]>, unicode: Option<&[(u16, u16)]>, mac_roman: Option<&[(u8, u8)]>) -> Vec<u8> {
+    let mut records: Vec<(u16, u16, Vec<u8>)> = Vec::new();
+    if let Some(mappings) = mac_roman {
+        records.push((1, 0, format0(mappings)));
+    }
+    if let Some(mappings) = symbol {
+        records.push((3, 0, format4(mappings)));
+    }
+    if let Some(mappings) = unicode {
+        records.push((3, 1, format4(mappings)));
+    }
+    font_with_cmap(records)
+}
+
+/// [`synthetic_font`] with `cmap` subtables given as platform id, encoding id and data.
+fn font_with_cmap(mut records: Vec<(u16, u16, Vec<u8>)>) -> Vec<u8> {
     // One square glyph, 32 bytes, repeated for every glyph id so each id draws its outline.
     let mut square = Vec::new();
     for n in [1i16, 0, 0, 1000, 1000] {
@@ -189,16 +204,6 @@ fn synthetic_font(symbol: Option<&[(u16, u16)]>, unicode: Option<&[(u16, u16)]>,
     be16(&mut maxp, GLYPH_COUNT);
     maxp.resize(32, 0);
 
-    let mut records: Vec<(u16, u16, Vec<u8>)> = Vec::new();
-    if let Some(mappings) = mac_roman {
-        records.push((1, 0, format0(mappings)));
-    }
-    if let Some(mappings) = symbol {
-        records.push((3, 0, format4(mappings)));
-    }
-    if let Some(mappings) = unicode {
-        records.push((3, 1, format4(mappings)));
-    }
     records.sort_unstable_by_key(|(platform, encoding, _)| (*platform, *encoding));
     let mut cmap = Vec::new();
     be16(&mut cmap, 0);
@@ -243,8 +248,8 @@ fn base_font() -> Vec<u8> {
     synthetic_font(None, Some(UNICODE), Some(MAC_ROMAN))
 }
 
-/// A page drawing one byte `code` in an embedded `face` with `flags` and `encoding`.
-fn pdf(face: &[u8], flags: u32, encoding: &str, code: u8) -> Vec<u8> {
+/// A page drawing one byte `code` in an embedded `face` named `name`, with `flags` and `encoding`.
+fn pdf(name: &str, face: &[u8], flags: u32, encoding: &str, code: u8) -> Vec<u8> {
     let content = format!("BT /F1 40 Tf 20 60 Td <{code:02X}> Tj ET");
     let mut out = format!(
         "%PDF-1.7
@@ -254,7 +259,7 @@ fn pdf(face: &[u8], flags: u32, encoding: &str, code: u8) -> Vec<u8> {
 4 0 obj << /Length {} >> stream
 {content}
 endstream endobj
-5 0 obj << /Type /Font /Subtype /TrueType /BaseFont /Synthetic /FirstChar 0 /LastChar 255 /Encoding {encoding} /Widths [",
+5 0 obj << /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 0 /LastChar 255 /Encoding {encoding} /Widths [",
         content.len()
     )
     .into_bytes();
@@ -264,7 +269,7 @@ endstream endobj
     out.extend_from_slice(
         format!(
             "] /FontDescriptor 6 0 R >> endobj
-6 0 obj << /Type /FontDescriptor /FontName /Synthetic /Flags {flags} /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >> endobj
+6 0 obj << /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >> endobj
 7 0 obj << /Length {} /Length1 {} >> stream
 ",
             face.len(),
@@ -277,9 +282,14 @@ endstream endobj
     out
 }
 
-/// The glyphs drawn for `code` on [`pdf`]'s page.
+/// The glyphs drawn for `code` on [`pdf`]'s page, by a font whose name says nothing about it.
 fn glyphs(face: &[u8], flags: u32, encoding: &str, code: u8) -> Vec<u32> {
-    let bytes = pdf(face, flags, encoding, code);
+    glyphs_named("Synthetic", face, flags, encoding, code)
+}
+
+/// The glyphs drawn for `code` on [`pdf`]'s page.
+fn glyphs_named(name: &str, face: &[u8], flags: u32, encoding: &str, code: u8) -> Vec<u32> {
+    let bytes = pdf(name, face, flags, encoding, code);
     let pdf = craft_pdf::open_slice(&bytes, None).unwrap();
     let page = &pdf.pages()[0];
     let cache = InterpreterCache::new();
@@ -383,4 +393,70 @@ fn case6_symbolic_missing_unicode_glyph_falls_back_to_raw_cmap() {
     assert_eq!(actual, glyph_ids(&[ADIERESIS]), "a missing Unicode glyph falls back to the raw (1, 0) path");
     assert_ne!(actual, glyph_ids(&[EURO]), "0x80 must not resolve through the Macintosh 0xDB Euro entry");
     assert_ne!(actual, glyph_ids(&[NOTDEF]), "the fallback must not draw .notdef instead");
+}
+
+/// Case 7: a Symbol or Dingbats font with a Unicode cmap and a (1, 0) subtable but no (3, 0) one
+/// draws code 0x41 through (1, 0) (Symbol's own Alpha, ISO 32000-2 Annex D.5), not as the Latin
+/// letter its Unicode cmap has at U+0041, whatever the kind of Unicode subtable and the encoding.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn case7_symbol_font_reads_its_own_codes_before_a_latin_encoding() {
+    let face = |platform, encoding| font_with_cmap(vec![(1, 0, format0(&[(0x41, SYMBOL_GLYPH as u8)])), (platform, encoding, format4(UNICODE))]);
+    let windows = face(3, 1);
+    assert_eq!(glyphs(&windows, 4, "/WinAnsiEncoding", 0x41), glyph_ids(&[A_GLYPH]), "another font draws the Latin letter");
+
+    for (platform, encoding_id) in [(3, 1), (3, 10), (0, 0), (0, 3)] {
+        let face = face(platform, encoding_id);
+        for encoding in ["/WinAnsiEncoding", "/MacRomanEncoding", "<< >>"] {
+            assert_eq!(
+                glyphs_named("Symbol", &face, 4, encoding, 0x41),
+                glyph_ids(&[SYMBOL_GLYPH]),
+                "Symbol with {encoding} and a ({platform}, {encoding_id}) subtable"
+            );
+        }
+    }
+    for name in ["ABCDEF+SymbolMT", "Symbol,Bold", "Symbol#20MT", "SYMBOL", "ZapfDingbats", "ABCDEF+ITCZapfDingbats-Medium"] {
+        assert_eq!(glyphs_named(name, &windows, 4, "/WinAnsiEncoding", 0x41), glyph_ids(&[SYMBOL_GLYPH]), "{name}");
+    }
+
+    let with_symbol_cmap = synthetic_font(Some(&[(0xF041, SYMBOL_GLYPH)]), Some(UNICODE), Some(&[(0x41, IACUTE as u8)]));
+    assert_eq!(
+        glyphs_named("Symbol", &with_symbol_cmap, 4, "/WinAnsiEncoding", 0x41),
+        glyph_ids(&[SYMBOL_GLYPH]),
+        "the (3, 0) subtable comes before (1, 0)"
+    );
+    let without_the_code = synthetic_font(Some(&[(0xF042, SYMBOL_GLYPH)]), Some(UNICODE), Some(&[(0x41, IACUTE as u8)]));
+    assert_eq!(
+        glyphs_named("Symbol", &without_the_code, 4, "/WinAnsiEncoding", 0x41),
+        glyph_ids(&[A_GLYPH]),
+        "with a (3, 0) subtable that leaves the code out, (3, 1) still comes before (1, 0)"
+    );
+}
+
+/// Case 8: a code that a Symbol font's (1, 0) subtable leaves out, or a font without one, is still
+/// read through the named encoding and the Unicode cmap, and then as a raw Unicode byte.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn case8_symbol_font_falls_back_to_the_unicode_cmap() {
+    let partial = synthetic_font(None, Some(UNICODE), Some(&[(0x41, SYMBOL_GLYPH as u8)]));
+    let unicode_only = synthetic_font(None, Some(UNICODE), None);
+    for face in [&partial, &unicode_only] {
+        for (encoding, code, expected) in [("/WinAnsiEncoding", 0x80, EURO), ("/MacRomanEncoding", 0xDB, CURRENCY), ("<< >>", 0xDB, UCIRCUMFLEX)] {
+            assert_eq!(glyphs_named("Symbol", face, 4, encoding, code), glyph_ids(&[expected]), "0x{code:02X} with {encoding}");
+        }
+    }
+
+    let two_unicode =
+        font_with_cmap(vec![(0, 0, format4(&[(0x41, IACUTE)])), (1, 0, format0(&[(0x42, SYMBOL_GLYPH as u8)])), (3, 1, format4(UNICODE))]);
+    assert_eq!(glyphs_named("Symbol", &two_unicode, 4, "<< >>", 0x41), glyph_ids(&[A_GLYPH]), "the raw (3, 1) subtable comes before (0, 0)");
+}
+
+/// Case 9: a font whose name only contains a word such as Symbol, Zapf or Dingbat keeps the named encoding.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn case9_font_with_a_similar_name_keeps_the_named_encoding() {
+    let face = base_font();
+    for name in ["SegoeUISymbol", "ABCDEF+Symbola", "ZapfChancery-MediumItalic", "DingbatSans", "ZapfDingbatsSans"] {
+        assert_eq!(glyphs_named(name, &face, 4, "/WinAnsiEncoding", 0x80), glyph_ids(&[EURO]), "{name}");
+    }
 }
