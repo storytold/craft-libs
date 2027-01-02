@@ -39,6 +39,8 @@ const MAX_FIELD_BITS: u32 = 32;
 const MAX_REPORT_BITS: u32 = 8 * 512;
 /// Stops pathological descriptors from growing our state.
 const MAX_COLLECTION_DEPTH: usize = 32;
+/// The deepest Push nesting honoured before the descriptor is rejected.
+const MAX_GLOBAL_STACK: usize = 32;
 const MAX_LOCAL_USAGES: usize = 256;
 
 /// Where a value lives inside a report, in bits after the report ID byte.
@@ -107,7 +109,7 @@ struct Usage {
     id: u16,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct GlobalState {
     usage_page: u16,
     logical_min: i64,
@@ -178,6 +180,7 @@ struct PartialLayout {
 /// Returns `None` when the device can't be driven this way.
 pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
     let mut global = GlobalState::default();
+    let mut global_stack: Vec<GlobalState> = Vec::new();
     let mut local_usages = LocalUsages::default();
     let mut collections: Vec<Usage> = Vec::new();
     let mut output_bits: HashMap<u8, u32> = HashMap::new();
@@ -215,6 +218,14 @@ pub fn parse_haptics_descriptor(descriptor: &[u8]) -> Option<HapticsLayout> {
             0x74 => global.report_size = unsigned,
             0x94 => global.report_count = unsigned,
             0x84 => global.report_id = unsigned as u8,
+            // Push saves the global state, Pop restores the last saved one.
+            0xA4 => {
+                if global_stack.len() >= MAX_GLOBAL_STACK {
+                    return None;
+                }
+                global_stack.push(global.clone());
+            }
+            0xB4 => global = global_stack.pop()?,
             // Local items
             tag @ (0x08 | 0x18 | 0x28) => {
                 // A four byte usage carries its own page in the high half.
@@ -697,6 +708,16 @@ mod tests {
             assert_eq!(ordinals.get(&0x1014), Some(&3));
             assert_eq!(ordinals.get(&0x1003), Some(&4));
             assert_eq!(parse_durations(&layout, &[0x11, 0, 0, 0, 0, 0, 0, 0, 0, 9]).get(&3), Some(&9), "the Duration List keeps its own start");
+        }
+        #[test]
+        fn push_and_pop_restore_the_global_state() {
+            // Push, change the report size, Pop: Intensity keeps the sample's 8-bit field.
+            let layout = sample_with(&[0x09, 0x23], &[0xA4, 0x75, 0x20, 0xB4, 0x09, 0x23]);
+            assert_eq!(layout.intensity, Some(BitField { offset: 8, size: 8 }));
+            assert_eq!(layout.cutoff, Some(BitField { offset: 16, size: 8 }));
+            assert_eq!(layout.trigger_report_bits, 24);
+            // A Pop with nothing pushed is malformed.
+            assert_eq!(parse_haptics_descriptor(&[&[0xB4], SAMPLE_DESCRIPTOR].concat()), None);
         }
     }
 
