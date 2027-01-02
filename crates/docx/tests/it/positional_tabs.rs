@@ -57,6 +57,15 @@ fn positional_tabs_keep_their_alignment_base_and_leader() {
     assert!(!xml.contains("<w:tab/>"), "{xml}");
 }
 
+/// Word 2003 XML has no positional tabs, but the words around one stay apart.
+#[test]
+fn a_positional_tab_is_a_plain_tab_in_word_2003_xml() {
+    let body = format!(r#"<w:p><w:r><w:t>Title</w:t></w:r>{}<w:r><w:t>Page 1</w:t></w:r></w:p>"#, ptab("margin", "right", "none"));
+    let d = craft_docx::read(&docx(&body)).unwrap();
+    let back = craft_docx::read_xml(&craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+    assert_eq!(back.body.iter().find_map(|b| b.as_para()).unwrap().plain_text(), "Title\tPage 1");
+}
+
 /// A positional tab whose alignment or base isn't one the spec defines stays an ordinary tab.
 #[test]
 fn a_positional_tab_with_an_unknown_alignment_is_a_plain_tab() {
