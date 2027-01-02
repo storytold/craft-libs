@@ -21,7 +21,8 @@ use self::pictures::{PageMetrics, PagePictures, detail_needed, page_clip_band, p
 use super::access::AccessDescriber;
 use super::view_rulers::nearest_beside;
 use crate::layout::{
-    Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, shown_row,
+    Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, sane_dim,
+    shown_row,
 };
 use craft_behavior::geometry::{SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
@@ -541,8 +542,7 @@ impl<'a> PageView<'a> {
     }
 
     /// Full screen's edge-to-edge view: no margin above the first page or below the last, no side gutter, no page
-    /// border or shadow, and in Two-up that is not continuous the shown spread fitted by its own pages (two pages'
-    /// widths side by side, a page alone keeping a spread's room) and centred. Off by default.
+    /// border or shadow. Off by default.
     #[must_use]
     pub fn fill_screen(mut self, on: bool) -> Self {
         self.fill_screen = on;
@@ -1704,13 +1704,11 @@ fn go_to_offset(
     }
 }
 
-/// The scale that fits the spread `spread` (its one or two pages' sizes) into `viewport` by `fit`, as full screen fits
-/// the spread it shows: two pages side by side by their own widths, a page alone keeping a spread's room (a cover keeps
-/// its blank slot); `None` for no fit or no pages.
+/// The scale that fits the spread `spread` (its one or two pages' sizes) into `viewport` by `fit`, when a view
+/// shows one spread at a time: two pages side by side by their own widths, a page alone keeping a spread's room (a
+/// cover keeps its blank slot); `None` for no fit or no pages.
 fn spread_fit_scale(spread: &[Size], viewport: Size, fit: Fit, options: &LayoutOptions, spacing: &PageSpacing) -> Option<f64> {
-    let dims = |s: &Size| {
-        (if s.width.is_finite() && s.width > 0.0 { s.width } else { 1.0 }, if s.height.is_finite() && s.height > 0.0 { s.height } else { 1.0 })
-    };
+    let dims = |s: &Size| (sane_dim(s.width), sane_dim(s.height));
     let width = match spread {
         [a, b] => dims(a).0 + dims(b).0,
         _ => spread.iter().map(|s| dims(s).0).fold(0.0, f64::max) * 2.0,
@@ -1732,14 +1730,28 @@ fn spread_fit_scale(spread: &[Size], viewport: Size, fit: Fit, options: &LayoutO
 }
 
 /// Centres the pages of `row` across a view `width` wide and makes the layout that wide when the row fits it: the
-/// content is as wide as the spread full screen shows, not as the document's widest spread, which would centre a
-/// narrower spread past the screen's edge.
+/// content is as wide as the spread shown, not as the document's widest spread, which would centre a
+/// narrower spread past the screen's edge. Pages rounded to whole points can make a fitted row up to a point wider.
 fn centre_row(layout: &mut PagedLayout, row: Range<usize>, width: f64) {
     let Some(shown) = layout.rects.get(row.clone()).and_then(|rects| rects.iter().copied().reduce(|a, b| a.union(b))) else { return };
-    if !width.is_finite() || shown.width() > width {
+    if !width.is_finite() || shown.width() > width + 1.0 {
         return;
     }
-    let dx = (width - shown.width()) / 2.0 - shown.x0;
+    move_row(layout, row, (width - shown.width()) / 2.0 - shown.x0, width);
+}
+
+/// Puts the cover page on the right of the centre line of a view `width` wide, whatever the document's widest spread.
+/// A cover wider than that half makes the content wider, so it scrolls to its right edge with `side` beside it.
+fn place_cover(layout: &mut PagedLayout, width: f64, side: f64) {
+    let Some(right) = layout.rects.first().map(|cover| cover.x1) else { return };
+    let dx = (width - layout.size.width) / 2.0;
+    if dx.is_finite() {
+        move_row(layout, 0..1, dx, width.max(right + dx + side));
+    }
+}
+
+/// Moves the pages of `row` across by `dx` and makes the layout `width` wide.
+fn move_row(layout: &mut PagedLayout, row: Range<usize>, dx: f64, width: f64) {
     for rect in layout.rects.get_mut(row).into_iter().flatten() {
         *rect = *rect + craft_behavior::kurbo::Vec2::new(dx, 0.0);
     }
@@ -1985,7 +1997,7 @@ struct Geometry<'a> {
     bodies: Option<&'a [(f64, f64)]>,
     /// Where Go To puts a page's top (`PageView::go_to_place`).
     go_to_place: GoToPlace,
-    /// `PageView::fill_screen`: a spread that is not continuous fits by its own pages and stands centred.
+    /// `PageView::fill_screen`: edge to edge, with no scroll bars.
     fill_screen: bool,
     /// The last layout and its inputs.
     cache: RefCell<Option<(LayoutKey, Arc<Placed>)>>,
@@ -2026,7 +2038,7 @@ impl Geometry<'_> {
 
     fn build(&self, state: &PageViewState) -> Placed {
         let options = self.layout_options(state);
-        let spread = self.fill_screen && options.display == PageDisplay::TwoUp && !options.continuous;
+        let spread = options.display == PageDisplay::TwoUp && !options.continuous;
         let row = shown_row(self.sizes.len(), state.current, &options);
         let fitted = if spread {
             spread_fit_scale(self.sizes.get(row.clone()).unwrap_or(&[]), self.viewport, state.fit, &options, &self.spacing)
@@ -2038,7 +2050,11 @@ impl Geometry<'_> {
             .clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, ZOOM_RANGE.end() * SCREEN_POINTS_PER_POINT);
         let mut layout = place_pages(self.sizes, scale, self.viewport, &options, &self.spacing);
         if spread {
-            centre_row(&mut layout, row, self.viewport.width);
+            if options.cover && row.start == 0 && !self.fill_screen {
+                place_cover(&mut layout, self.viewport.width, self.spacing.side);
+            } else {
+                centre_row(&mut layout, row, self.viewport.width);
+            }
         }
         if let Some(bodies) = self.bodies.filter(|_| state.hide_white_space) {
             layout.hide_white_space(bodies, scale, self.viewport.height, &self.spacing);
