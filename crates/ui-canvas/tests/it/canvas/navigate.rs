@@ -1809,6 +1809,90 @@ fn a_rotation_keeps_the_point_under_the_pointer_and_a_twist_the_point_between_th
     }
 }
 
+/// Two fingers land at the two places `from` and move to the two places `to` in one frame: the view before and after.
+fn pinched(fixture: &mut Fixture, view: &Cell<CanvasView>, from: [Pos2; 2], to: [Pos2; 2]) -> (CanvasView, CanvasView) {
+    let before = view.get();
+    for (phase, [first, second]) in [(TouchPhase::Start, from), (TouchPhase::Move, to), (TouchPhase::End, to)] {
+        fixture.frame(fingers(phase, first.lerp(second, 0.5), (second - first) / 2.0));
+    }
+    (before, view.get())
+}
+
+#[trial]
+fn a_pinch_keeps_the_document_point_between_the_fingers_wherever_the_pointer_is() {
+    // (case, where the fingers land and where they move to, from the middle of the view, whether the view comes closer)
+    let cases = [
+        ("a spread", [(-50.0, 0.0), (50.0, 0.0)], [(-80.0, 0.0), (80.0, 0.0)], true),
+        ("a squeeze", [(-80.0, 20.0), (80.0, -20.0)], [(-40.0, 10.0), (40.0, -10.0)], false),
+        ("a spread that moves along", [(-50.0, 0.0), (50.0, 0.0)], [(-40.0, 30.0), (120.0, 30.0)], true),
+        ("a squeeze that moves along", [(-80.0, 0.0), (80.0, 0.0)], [(-70.0, -25.0), (10.0, -25.0)], false),
+        ("a spread by one of the fingers", [(-50.0, 0.0), (50.0, 0.0)], [(-50.0, 0.0), (110.0, 0.0)], true),
+    ];
+    for (case, from, to, closer) in cases {
+        for flip in [false, true] {
+            let (mut fixture, view) = turned_rig(navigation(true, true, false), 30.0, flip);
+            let middle = view.get().rect.center();
+            fixture.frame(vec![pointer::moved(middle + Vec2::new(90.0, 60.0))]);
+            let at = |places: [(f32, f32); 2]| places.map(|(x, y)| middle + Vec2::new(x, y));
+            let (from, to) = (at(from), at(to));
+            let (before, after) = pinched(&mut fixture, &view, from, to);
+            assert_eq!(after.zoom > before.zoom * 1.05, closer, "{case}, mirrored {flip}: {} to {}", before.zoom, after.zoom);
+            assert_eq!(after.zoom < before.zoom / 1.05, !closer, "{case}, mirrored {flip}: {} to {}", before.zoom, after.zoom);
+            let (start, end) = (from[0].lerp(from[1], 0.5), to[0].lerp(to[1], 0.5));
+            let shown = after.to_screen(before.to_doc(start));
+            assert!(
+                (shown - end).length() < 0.05,
+                "{case}, mirrored {flip}: the point between the fingers goes from {start:?} to {end:?}: {shown:?}"
+            );
+        }
+    }
+}
+
+#[trial]
+fn a_trackpad_pinch_keeps_the_document_point_under_the_pointer_beside_resting_fingers() {
+    for gestures in [false, true] {
+        let (mut fixture, view) = turned_rig(navigation(true, gestures, false), 0.0, false);
+        let middle = view.get().rect.center();
+        let (pointer_at, fingers_at) = (middle + Vec2::new(90.0, 60.0), middle - Vec2::new(70.0, 50.0));
+        fixture.frame(vec![pointer::moved(pointer_at)]);
+        fixture.frame(fingers(TouchPhase::Start, fingers_at, Vec2::new(50.0, 0.0)));
+        let before = view.get();
+        fixture.frame(vec![egui::Event::Zoom(1.25)]);
+        let after = view.get();
+        assert!(after.zoom > before.zoom * 1.2, "Enable Gestures {gestures}: the pinch zooms: {after:?}");
+        let shown = after.to_screen(before.to_doc(pointer_at));
+        assert!((shown - pointer_at).length() < 0.05, "Enable Gestures {gestures}: the document point under the pointer stays: {shown:?}");
+    }
+}
+
+/// A canvas in a layer shown at half size: the fingers' places and their movement are on the screen, and the view is in
+/// the points of the layer.
+#[trial]
+fn a_pinch_on_a_scaled_layer_moves_the_document_with_the_fingers() {
+    const SCALE: f32 = 0.5;
+    let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(2000.0, 2000.0), 1.0);
+    let view = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.ctx().set_transform_layer(ui.layer_id(), egui::emath::TSTransform::from_scaling(SCALE));
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(navigation(true, true, false)).view(given);
+        shown.set(canvas.show(ui, |_, _| {}).output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    let on_layer = |at: Pos2| (at.to_vec2() / SCALE).to_pos2();
+    let middle = (view.get().rect.center().to_vec2() * SCALE).to_pos2();
+    fixture.frame(vec![pointer::moved(middle)]);
+    let (start, moved) = (middle - Vec2::new(40.0, 10.0), Vec2::new(20.0, 16.0));
+    let (near, far) = (Vec2::new(30.0, 0.0), Vec2::new(45.0, 0.0));
+    let end = start + moved;
+    let (before, after) = pinched(&mut fixture, &view, [start - near, start + near], [end - far, end + far]);
+    assert!(after.zoom > before.zoom * 1.05, "the pinch zooms: {} to {}", before.zoom, after.zoom);
+    let shown = after.to_screen(before.to_doc(on_layer(start)));
+    assert!((shown - on_layer(end)).length() < 0.05, "the point between the fingers goes to {:?}: {shown:?}", on_layer(end));
+}
+
 #[trial]
 fn a_rotation_off_the_document_keeps_the_documents_nearest_point() {
     let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);

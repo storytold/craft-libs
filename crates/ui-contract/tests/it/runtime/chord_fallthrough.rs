@@ -1005,23 +1005,41 @@ fn a_close_with_a_window_blur_in_one_frame_sees_the_committed_draft() {
 const PASTED: &str = "pasted words";
 
 /// The web sends a clipboard chord's key press and then the clipboard event for it, in one batch: the command runs
-/// once, and a paste carries the event's content.
+/// once, and a paste carries the event's content. So it does behind an Enter on a focused control, which can open a list
+/// that takes the keys.
 #[trial]
 fn a_web_press_and_its_clipboard_event_run_once() {
+    let control = named_id("web_clip_control");
     let cases = [(Key::C, Event::Copy, EditCommands::Copy, None), (Key::V, Event::Paste(PASTED.into()), EditCommands::Paste, Some(PASTED))];
     for (key, clip, command, content) in cases {
-        let mut frames = Frames::new();
-        let mut show = |_: &mut Ui| {};
-        frames.idle(2, &mut show);
-        take_output(&frames.ctx);
-        frames.frame(vec![key_press(key, Modifiers::COMMAND), clip], &mut show);
-        frames.idle(1, &mut show);
-        let fired: Vec<(String, Option<String>)> = take_output(&frames.ctx)
-            .fired
-            .into_iter()
-            .map(|fired| (fired.command.id, fired.pasted.and_then(|pasted| pasted.text).map(|text| text.to_string())))
-            .collect();
-        let id = command.id().to_owned();
-        assert_eq!(fired, [(id.clone(), content.map(str::to_owned))], "{id}: the press and its clipboard event run the command once");
+        for behind_enter in [false, true] {
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                if behind_enter {
+                    widget(ui, control);
+                    register_stop(ui.ctx(), Stop::new(control, KeyUse::of(Input::Pointer)));
+                }
+            };
+            frames.idle(2, &mut show);
+            let mut events = Vec::new();
+            if behind_enter {
+                request(&frames.ctx, FocusTarget::Id(control));
+                frames.idle(2, &mut show);
+                assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(control), "the control has the focus");
+                events.extend([key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]);
+            }
+            take_output(&frames.ctx);
+            events.extend([key_press(key, Modifiers::COMMAND), clip.clone()]);
+            frames.frame(events, &mut show);
+            let mut fired: Vec<(String, Option<String>)> = Vec::new();
+            for _ in 0..3 {
+                frames.idle(1, &mut show);
+                let ran = take_output(&frames.ctx).fired.into_iter();
+                fired.extend(ran.map(|fired| (fired.command.id, fired.pasted.and_then(|pasted| pasted.text).map(|text| text.to_string()))));
+            }
+            let id = command.id().to_owned();
+            let case = format!("{id}, behind Enter: {behind_enter}");
+            assert_eq!(fired, [(id, content.map(str::to_owned))], "{case}: the press and its clipboard event run the command once");
+        }
     }
 }

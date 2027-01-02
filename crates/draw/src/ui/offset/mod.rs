@@ -279,18 +279,19 @@ impl Component for OffsetHandles<'_> {
             }
         }
         if let Some(key) = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index)
-            && let Some((direction, mods)) = cx.intents().take_nudge()
-            && let Some(handle) = shown.iter().find(|handle| handle.key == key)
-            && let Some((_, normal, _, _)) = place(self.outline, handle, &view, cx.style.stem)
+            && let Some(at) = shown.iter().position(|handle| handle.key == key)
+            && let Some((_, normal, _, _)) = place(self.outline, &shown[at], &view, cx.style.stem)
         {
-            let doc = view.unmap_vec(direction);
-            let sign = doc.dot(normal).signum();
-            if sign != 0.0 {
-                let mut next = shown.clone();
-                if let Some(target) = next.iter_mut().find(|target| target.key == key) {
+            let mut next = None;
+            while let Some((direction, mods)) = cx.intents().take_nudge() {
+                let sign = view.unmap_vec(direction).dot(normal).signum();
+                if sign != 0.0 {
+                    let target = &mut next.get_or_insert_with(|| shown.clone())[at];
                     let value = target.value + sign * target.rate * if mods.shift { 10.0 } else { 1.0 };
                     target.value = target.min.map_or(value, |min| value.max(min));
                 }
+            }
+            if let Some(next) = next {
                 cx.set(next);
             }
         }

@@ -1120,6 +1120,35 @@ pub(crate) fn under_popup(ctx: &Context, viewport: ViewportId, at: Pos2) -> bool
     popups.iter().any(|&(popup, _)| opened_here(popup) && lies_there(popup) && host.takes_pointer(popup))
 }
 
+/// Forwards keys from the opener to the popup window of layer `id` while it waits for OS focus.
+/// A pending focus request starts forwarding. Without a pending request, forwarding continues only for
+/// `KeyNeed::Typing` or `KeyNeed::Unsettled`. Forwarding stops when the popup gets OS focus or `need` is `None`.
+pub(crate) fn note_typing(ctx: &Context, id: Id, need: Option<KeyNeed>) {
+    let viewport = viewports::viewport_id(id);
+    let asked = need.is_some() && crate::runtime::focus::request_pending_in(ctx, viewport);
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.types =
+            need.is_some() && !record.popup_had_focus && (asked || (matches!(need, Some(KeyNeed::Typing | KeyNeed::Unsettled)) && record.types));
+    });
+}
+
+/// The popup window opened from `opener` whose text field takes what is typed in `opener` ([`note_typing`]), unless a modal
+/// blocks the opener.
+pub(crate) fn typing_popup(ctx: &Context, opener: ViewportId) -> Option<ViewportId> {
+    let mut popup = None;
+    PerViewport::<Record>::each_viewport(ctx, |viewport, record| {
+        if record.types && record.opener == Some(opener) && !record.under_modal {
+            popup = Some(viewport);
+        }
+    });
+    popup.filter(|_| !crate::runtime::overlay::modal_elsewhere(ctx, opener))
+}
+
+/// The window whose typed keys the popup window `viewport` takes ([`typing_popup`]).
+pub(crate) fn typed_from(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.opener.filter(|_| record.types)).flatten()
+}
+
 /// Keeps the OS focus in the running viewport, the opener of the popup window of layer `id`, which opened without it: the
 /// popup window hands back the focus a press in it, or the window system, gave it, unless its layer needs the keys
 /// (`need`). It hands the focus back once for each time it gets the focus or a press, so a control the user moves to with

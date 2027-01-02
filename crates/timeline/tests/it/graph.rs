@@ -138,6 +138,30 @@ fn an_inline_key_drag_keeps_its_time_and_a_handle_drag_keeps_its_value() {
     }
 }
 
+/// Arrows that arrive in one frame move the selected key by all of them in one edit: three frames on, and two value steps up.
+#[trial]
+fn every_arrow_press_of_a_frame_moves_the_graphs_key() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
+    let presses = |keys: &[Key]| -> Vec<egui::Event> {
+        keys.iter().flat_map(|key| [key_press(*key, Modifiers::NONE), key_release(*key, Modifiers::NONE)]).collect()
+    };
+    let (mut fixture, _, seen) = graph(GraphLayout::Full);
+    let key = target(&fixture, "");
+    fixture.click(&key).settle();
+    assert!(fixture.focused().is_some(), "the click focuses the editor");
+    let mut moved = |keys: &[Key]| {
+        seen.borrow_mut().keys.clear();
+        fixture.frame(presses(keys)).settle();
+        seen.borrow().keys.iter().map(|moved| (moved.delta_time, moved.delta_value)).collect::<Vec<_>>()
+    };
+    let one = moved(&[Key::ArrowUp]);
+    let [(Tick::ZERO, step)] = one[..] else { panic!("one press is one value step: {one:?}") };
+    assert!(step > 0.0, "Up raises the value: {step}");
+    let all = moved(&[Key::ArrowRight, Key::ArrowUp, Key::ArrowRight, Key::ArrowUp, Key::ArrowRight]);
+    assert_eq!(all, [(format().rate.tick_of(3), 2.0 * step)], "the presses add up");
+}
+
 /// A secondary click on a key reports it as held in every later pass while the menu hung from the editor stays open,
 /// input or none, in both layouts; once Escape closes the menu no key is held.
 #[trial]

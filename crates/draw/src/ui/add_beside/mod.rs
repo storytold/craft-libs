@@ -258,24 +258,29 @@ impl Component for AddBesideHandles<'_> {
         if self.report.hovered.is_none() {
             self.report.hovered = focused;
         }
-        // The arrows move the focus to the button that lies in their screen direction.
-        if let Some(current) = focused
+        // Each arrow moves the focus to the button that lies in its screen direction.
+        if let Some(arrived) = focused
             && let Some(space) = canvas_space(&cx.env)
-            && let Some((direction, _)) = cx.intents().take_nudge()
         {
             let places = self.visible(&space.view, cx.style, cx.rect);
-            let ahead = direction.normalized();
-            let from = places.iter().find(|(side, _)| *side == current).map(|&(_, at)| at);
-            let next = from.and_then(|from| {
-                places
-                    .iter()
-                    .filter(|(side, _)| *side != current)
-                    .map(|&(side, at)| (side, (at - from).normalized().dot(ahead)))
-                    .filter(|&(_, alignment)| alignment > ARROW_ALIGNMENT)
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-            });
-            if let Some((side, _)) = next {
-                cx.focus_part(BUTTON.at(side.index()));
+            let mut current = arrived;
+            while let Some((direction, _)) = cx.intents().take_nudge() {
+                let ahead = direction.normalized();
+                let from = places.iter().find(|(side, _)| *side == current).map(|&(_, at)| at);
+                let next = from.and_then(|from| {
+                    places
+                        .iter()
+                        .filter(|(side, _)| *side != current)
+                        .map(|&(side, at)| (side, (at - from).normalized().dot(ahead)))
+                        .filter(|&(_, alignment)| alignment > ARROW_ALIGNMENT)
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                });
+                if let Some((side, _)) = next {
+                    current = side;
+                }
+            }
+            if current != arrived {
+                cx.focus_part(BUTTON.at(current.index()));
             }
         }
     }

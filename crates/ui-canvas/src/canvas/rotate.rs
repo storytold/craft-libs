@@ -333,13 +333,16 @@ impl Component for RotateView<'_> {
             PressPhase::Cancel { .. } => cx.cancel(CancelReason::Escape),
             _ => {}
         }
-        if cx.active_part().is_some_and(|part| part.key == RIM)
-            && let Some((direction, mods)) = cx.intents().take_nudge()
-        {
-            let step = if mods.shift { Self::SNAP_DEG } else { 1.0 };
-            let sign = if direction.x > 0.0 || direction.y < 0.0 { 1.0 } else { -1.0 };
-            let next = normalized_angle(shown + sign * step * if flip { -1.0 } else { 1.0 });
-            cx.set(next);
+        if cx.active_part().is_some_and(|part| part.key == RIM) {
+            let mut turned = None;
+            while let Some((direction, mods)) = cx.intents().take_nudge() {
+                let step = if mods.shift { Self::SNAP_DEG } else { 1.0 };
+                let sign = if direction.x > 0.0 || direction.y < 0.0 { 1.0 } else { -1.0 };
+                turned = Some(normalized_angle(turned.unwrap_or(shown) + sign * step * if flip { -1.0 } else { 1.0 }));
+            }
+            if let Some(next) = turned {
+                cx.set(next);
+            }
         }
     }
 

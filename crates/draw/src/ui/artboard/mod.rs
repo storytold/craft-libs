@@ -578,6 +578,27 @@ pub(crate) fn key_events(boards: &Boards<'_>, rules: &ArtboardRules, act: KeyAct
     }
 }
 
+/// Puts `items` where the one-step moves and resizes of `events` leave them: a second key in one pass starts from there.
+pub(crate) fn follow(items: &mut [ArtboardItem], events: &[ArtboardEvent]) {
+    for event in events {
+        match event {
+            ArtboardEvent::Move { indices, event: EditEvent::Set { after, .. }, copy: false } => {
+                for &index in indices {
+                    if let Some(board) = items.get_mut(index) {
+                        board.rect = board.rect + *after;
+                    }
+                }
+            }
+            ArtboardEvent::Resize { index, event: EditEvent::Set { after, .. } } => {
+                if let Some(board) = items.get_mut(*index) {
+                    board.rect = *after;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `rect` resized by `handle` dragged by `by`: Shift on a corner keeps the proportions, Alt resizes about the centre.
 pub(crate) fn resized(rect: Rect, handle: [i8; 2], by: Vec2, mods: Mods) -> Rect {
     if mods.shift { resized_keep_ratio(rect, handle, by, mods.alt) } else { resized_rect(rect, handle, by, mods.alt) }

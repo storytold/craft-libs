@@ -570,30 +570,38 @@ impl CropOverlay<'_> {
             return;
         }
         let rules = self.rules(&cx.env);
-        let mut next = None;
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        let (mut now, mut view) = (*frame, space.view);
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let by = DocVec::new(f64::from(direction.x), f64::from(direction.y)) * step;
-            let (moved, view) = gesture::nudged(frame, part, by, &space.view, &rules);
-            self.report.view = view;
+            let (moved, followed) = gesture::nudged(&now, part, by, &view, &rules);
+            view = followed.unwrap_or(view);
+            self.report.view = followed;
             self.report.nudged = true;
-            next = Some(moved);
-        } else if cx.take_claimed_press(SWAP) {
+            now = self.limited(&now, moved);
+        }
+        if !self.report.nudged && cx.take_claimed_press(SWAP) {
             let swapped = frame.swapped();
             if self.image_mode && self.auto_center {
                 let mut view = craft_behavior::geometry::crop_view(&swapped, &space.view);
                 view.center = swapped.center();
                 self.report.view = Some(view);
             }
-            next = Some(swapped);
+            now = self.limited(frame, swapped);
         }
-        let Some(next) = next.filter(CropBox::is_finite) else { return };
-        let next = match self.limit() {
-            Some(bounds) => next.within(bounds, next.rect.size() != frame.rect.size(), self.ratio.is_some()).unwrap_or(*frame),
+        if now != *frame {
+            cx.set(now);
+        }
+    }
+
+    /// `next`, the frame a key makes of `from`, kept inside the limit; `from` when it is not finite or does not fit.
+    fn limited(&self, from: &CropBox, next: CropBox) -> CropBox {
+        if !next.is_finite() {
+            return *from;
+        }
+        match self.limit() {
+            Some(bounds) => next.within(bounds, next.rect.size() != from.rect.size(), self.ratio.is_some()).unwrap_or(*from),
             None => next,
-        };
-        if next != *frame {
-            cx.set(next);
         }
     }
 }

@@ -465,6 +465,13 @@ fn a_focused_end_keeps_its_focus_through_the_command_key() {
     ruler.fixture.fixture().key(egui::Key::ArrowRight, egui::Modifiers::NONE);
     let after = (*ruler.line.borrow()).expect("a line");
     assert!(near(after.start, line.start) && after.end.x > line.end.x, "the arrow moved the focused end alone: {after:?}");
+    // Three presses in one frame move it three times as far.
+    let step = after.end - line.end;
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    let (key, mods) = (egui::Key::ArrowRight, egui::Modifiers::NONE);
+    ruler.fixture.fixture().frame((0..3).flat_map(|_| [press(key, mods), release(key, mods)]).collect()).settle();
+    let last = (*ruler.line.borrow()).expect("a line");
+    assert!(near(last.start, line.start) && near(last.end, after.end + step * 3.0), "every press moved the end: {after:?} -> {last:?}");
 }
 
 #[trial]

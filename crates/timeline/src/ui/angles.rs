@@ -4,7 +4,7 @@
 pub(crate) mod stories;
 
 use super::preview::{FrameFit, FramePreview, fill_letterbox, frame_rect};
-use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, Roving, Sense};
+use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::{ActiveLook, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
@@ -108,7 +108,7 @@ pub struct AngleGridStyle {
 pub struct AngleGridOutput {
     /// The grid's response.
     pub response: Response,
-    /// The cell pressed, by its place in the cells, with the modifiers held.
+    /// The cell pressed, by its place in the cells, with the modifiers held: for a click, those of its press.
     pub pressed: Option<(usize, craft_keymap::Mods)>,
     /// The cell given a secondary activation: a secondary click on it (macOS delivers a Control-click as one, with
     /// Control held), the Menu key or Shift+F10 while it has focus, or the access tree's secondary action on its node.
@@ -304,6 +304,14 @@ impl AngleCells<'_> {
     }
 }
 
+/// The modifiers held as the button of the click on `part` went down. The part's own modifiers are those of the release;
+/// they count where the press is not among the last ones that the window took.
+fn press_mods(cx: &Cx<'_, AngleCells<'_>>, part: PartRef) -> craft_keymap::Mods {
+    let press = cx.part(part).press;
+    let taken = press.phase.start().and_then(|start| craft_ui::runtime::pointer::taken_press(&cx.ctx, &start));
+    taken.map_or(press.mods, |taken| taken.mods)
+}
+
 impl Component for AngleCells<'_> {
     const ROLE: Role = Role::GROUP;
     const SHOWS_LABEL: bool = false;
@@ -359,7 +367,7 @@ impl Component for AngleCells<'_> {
             let part = CELL.at(i as u64);
             cx.part_activated(part).map(|source| {
                 let mods = match source {
-                    FireSource::Pointer => cx.part(part).press.mods,
+                    FireSource::Pointer => press_mods(cx, part),
                     FireSource::Key => cx.activation().map_or(craft_keymap::Mods::NONE, |a| a.mods),
                     _ => craft_keymap::Mods::NONE,
                 };
@@ -373,7 +381,7 @@ impl Component for AngleCells<'_> {
             if let Some((_, pointer)) = cx.part_context_menu(part)
                 && self.secondary.is_none()
             {
-                let mods = if pointer { cx.part(part).press.mods } else { craft_keymap::Mods::NONE };
+                let mods = if pointer { press_mods(cx, part) } else { craft_keymap::Mods::NONE };
                 self.secondary = Some(AngleSecondary { cell: i, mods, pointer });
             }
         }

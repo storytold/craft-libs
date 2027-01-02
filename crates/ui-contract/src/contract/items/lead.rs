@@ -183,7 +183,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                         self.change_by(SelectionChange::Set(keys), by);
                     }
                 } else if extend && toggle {
-                    self.add_range(at, by);
+                    self.add_range(seed.unwrap_or(self.lead.at), at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
                     self.change_by(SelectionChange::Set(self.range(self.layout.as_deref(), anchor, at)), by);
@@ -202,15 +202,17 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// Shift+Cmd: the rows from the anchor to `at` join the selection. `Set` takes its first key as the anchor and its
-    /// last as the lead, so the anchor's key goes first and the key of `at` last.
-    fn add_range(&mut self, at: usize, by: PickBy) {
-        let anchor = self.anchor_at(self.lead.at);
-        let anchor_key = self.source.key(anchor);
-        let mut keys = self.selected_keys(&self.selection);
-        if let Some(held) = keys.iter().position(|key| *key == anchor_key) {
-            keys[..=held].rotate_right(1);
-        }
+    /// last as the lead, so the anchor's key goes first and the key of `at` last. A selected anchor stays the anchor, also
+    /// while its row cannot be picked. An anchor that is not selected and cannot be picked gives its place to the row of
+    /// the range nearest to it, which is the row at `at` where no other can be picked. Where the first key is the key of
+    /// `at`, a row that is not selected joins as the anchor and the lead, and a click on a selected anchor changes nothing.
+    /// A selection without an anchor takes the row at `from` as its anchor.
+    fn add_range(&mut self, from: usize, at: usize, by: PickBy) {
+        let anchor = self.anchor_at(from);
         let range = self.range(self.layout.as_deref(), anchor, at);
+        let Some(nearest) = range.first().cloned() else { return };
+        let (anchor_key, end) = (self.source.key(anchor), self.source.key(at));
+        let mut keys = self.selected_keys(&self.selection);
         let added: Vec<C::Key> = if range.len() > RANGE_SET_ABOVE {
             let held: HashSet<&C::Key> = keys.iter().collect();
             range.into_iter().filter(|key| !held.contains(key)).collect()
@@ -218,8 +220,19 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             range.into_iter().filter(|key| !keys.contains(key)).collect()
         };
         keys.extend(added);
-        let end = self.source.key(at);
-        if let Some(held) = keys.iter().position(|key| *key == end) {
+        let place = |wanted: &C::Key| keys.iter().position(|key| key == wanted);
+        if let Some(first) = place(&anchor_key).or_else(|| place(&nearest)) {
+            if keys[first] == end && !self.holds(at) {
+                self.change_by(SelectionChange::Toggle(end), by);
+                return;
+            }
+            if anchor_key == end {
+                return;
+            }
+            keys[..=first].rotate_right(1);
+        }
+        // The key of `at` stays first where it takes the anchor's place.
+        if let Some(held) = keys.iter().position(|key| *key == end).filter(|held| *held > 0) {
             keys[held..].rotate_left(1);
         }
         self.change_by(SelectionChange::Set(keys), by);

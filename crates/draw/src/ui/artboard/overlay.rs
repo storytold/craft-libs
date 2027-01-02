@@ -1,7 +1,7 @@
 //! [`ArtboardOverlay`]: the boards' bodies and the active board's handles, a canvas control (20.6). The boards' frames and
 //! names stay the `Pasteboard`'s.
 
-use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Boards, KeyAct, key_events, label, resized};
+use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Boards, KeyAct, follow, key_events, label, resized};
 use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
@@ -24,6 +24,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx, TypeRole};
 use egui::{Pos2, Rect, Response, Vec2};
+use std::borrow::Cow;
 
 /// Insert on a focused board adds one beside it, on the right.
 const INSERT: Chord = Chord::plain(Key::Insert);
@@ -528,7 +529,7 @@ impl<'a> ArtboardOverlay<'a> {
         }
         let boards = self.boards();
         let mut acts = Vec::new();
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let doc = space.view.unmap_vec(direction);
             let unit = doc / doc.hypot().max(f64::EPSILON);
             acts.push(KeyAct::Nudge { direction: DocVec::new(unit.x.round(), unit.y.round()), mods });
@@ -541,8 +542,15 @@ impl<'a> ArtboardOverlay<'a> {
         if cx.intents().take(Intent::Submit) {
             acts.push(KeyAct::Submit);
         }
-        for act in acts {
-            self.events.extend(key_events(&boards, &self.rules, act, &words));
+        // Each key starts from the boards as the one before it left them.
+        let mut items = Cow::Borrowed(boards.items);
+        let mut acts = acts.into_iter().peekable();
+        while let Some(act) = acts.next() {
+            let events = key_events(&Boards { items: &items, selected: boards.selected }, &self.rules, act, &words);
+            if acts.peek().is_some() {
+                follow(items.to_mut(), &events);
+            }
+            self.events.extend(events);
         }
         let picked = if part.key == BOARD { part.index.map(|i| i as usize) } else { boards.active() };
         if cx.take_claimed(INSERT)

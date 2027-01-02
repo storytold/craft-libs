@@ -4,6 +4,63 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas, craft-ui-contract: a touch pinch keeps the art under the fingers
+
+- A pinch of two fingers on a touch screen zooms a `Canvas` about the point between the fingers, and moving both fingers
+  moves that point with them. Before, the zoom used the last place of the pointer, so the art slid away from the fingers.
+  `ZoomAnchor::at` is the same point. A trackpad pinch and a wheel still zoom about the pointer.
+- In a layer that is shown scaled, `Wheel::touch_pan` is in the points of the layer, as `Wheel::at` is.
+
+### craft-ui-contract: a range added with Cmd+Shift keeps its anchor
+
+- A click with Cmd+Shift (Ctrl+Shift on Windows and Linux) in a list or tree keeps the anchor in every case: on the anchor
+  row itself, and where the anchor row is not selected. A Shift click after it selects from the same anchor. Where the
+  anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. A click that changes neither
+  the selected rows nor the anchor reports no `SelectionChange`.
+- An app that kept an anchor of its own beside the list for these clicks can remove it.
+- With nothing selected and no anchor, such a click selects the rows from the current item, as a click with Shift does.
+  Before, the range started at the row that the keys or the pointer last led to.
+
+### craft-timeline: a click on an angle has the modifiers of its press
+
+- `AngleGrid` reports a primary and a secondary click with the modifiers that were held when the button went down. Before,
+  it reported the ones held when the button came up.
+- `craft_ui_contract::runtime::pointer::taken_press` also finds the press of a part in a transformed body, which has the
+  place of its press in the coordinates of the body.
+
+### craft-ui-contract: a paste right behind the key that opens a list is in its search field
+
+- A paste, copy or cut that arrives in the same frame as the key that opens a searchable list, or before the search field
+  has the focus, acts in the search field of that list, also where the list opens in a window of its own. Before, a paste
+  ran the Paste command of the app. A chord with Shift, such as Ctrl+Shift+V, still runs the command the app binds to it,
+  once.
+- The answer to `request_paste_at` goes to the command that asked for it, also when it arrives behind such a key.
+
+### craft-ui-contract, craft-ui-canvas, craft-ui-widgets, craft-imaging: every key and letter of a slow frame counts
+
+- Several arrow presses that arrive in one frame are one nudge each, in the order of the presses and each with its own
+  modifiers. Before, they were a single nudge, so art moved too little while an arrow was held in a drawing that takes
+  long to draw. Another key between two arrows (Ctrl+Z, Enter) acts between the two moves, also in the frame in which Tab
+  or `focus::request` moves the focus.
+- `Intents::take_nudge` returns the next nudge each time it is called. A widget that calls it once in a pass moves by one
+  press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and make one
+  edit of all the moves. If the position has a limit, apply the limit after each move. A `CanvasTool` in a `ToolHost`
+  needs no change: `CanvasTool::key` gets one `ToolKey::Nudge` for each press, and the ones it declines stay for the
+  canvas.
+- New `CanvasSpace::take_nudges` returns all arrows that are left for the body of a canvas. Use it in place of a loop over
+  `CanvasSpace::take_nudge`.
+- New `WarpGridOutput::edits` lists every edit that the warp grid's mesh received in a pass, with one `WarpEdit::Point` for
+  each arrow press that changed the mesh. `WarpGridOutput::edit` is their sum. To repeat the edits under a rule that
+  limits a single move, apply `edits` one after the other.
+- A text field keeps text that arrives in the same frame as an input method's composition or commit, in the order in which
+  it was typed. Text that is typed while a composition runs takes the place of the marked text. The end of that
+  composition then inserts nothing more when it is empty or has the same text. A commit of other text is inserted.
+- Text that an input method commits, and text that is typed over its marked text, takes only the room that the field's
+  character limit leaves. Before, it pushed the characters at the end of a full field out. Where a field has no room for
+  composed text, the selected text that the composition was shown in place of stays.
+- The letters typed right after the key that opens a searchable list are all in its search field, also where the list opens
+  in a window of its own, which gets the system's focus some frames later.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

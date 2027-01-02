@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, keyed};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
+use craft_keymap::Mods;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::overlay::Dismiss;
@@ -16,7 +17,9 @@ use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::{Popover, PopupList};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, EditCommands, Scope, request_paste_at,
+};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
@@ -80,6 +83,10 @@ struct Held {
     renamed: Vec<String>,
     /// The row the keys last led a list to.
     lead: Option<usize>,
+    /// The palette asks for the clipboard in the next frame.
+    paste_asked: bool,
+    /// The palette is empty, without its control.
+    gone: bool,
 }
 
 impl Held {
@@ -146,8 +153,8 @@ fn show_names(ui: &mut Ui, held: &mut Held, id: Id, tiles: bool) {
     }
 }
 
-/// The palette with one control, the main window's shortcuts on the plain letters A, I and L, and the window that has the
-/// system's focus.
+/// The palette with one control, the main window's shortcuts on the plain letters A, I and L and on Cmd+Shift+V, and the
+/// window that has the system's focus.
 struct Palette {
     os: Os,
     windows: Windows,
@@ -158,6 +165,8 @@ struct Palette {
     seen: RefCell<Vec<ViewportId>>,
     /// The commands the keys ran.
     ran: Cell<usize>,
+    /// The ones of them that are the plain Paste.
+    pasted: Cell<usize>,
 }
 
 impl Palette {
@@ -166,7 +175,8 @@ impl Palette {
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         let place = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(240.0, 160.0)));
         windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
-        let tools = [("paletteLists.a", "A"), ("paletteLists.i", "I"), ("paletteLists.l", "L")].map(|(id, key)| {
+        let keys = [("paletteLists.a", "A"), ("paletteLists.i", "I"), ("paletteLists.l", "L"), ("paletteLists.pasteInPlace", "Cmd+Shift+V")];
+        let tools = keys.map(|(id, key)| {
             CommandDef::new(CommandRef::new(id), "Tool", Scope::app()).with_default(Binding::parse(key).expect("the trial's chord parses"))
         });
         windows.commands(CommandInput::new().catalog(AppCatalog::new(tools.into(), 1).expect("the trial's catalog is valid")));
@@ -180,6 +190,7 @@ impl Palette {
             focused: Cell::new(ViewportId::ROOT),
             seen: RefCell::default(),
             ran: Cell::new(0),
+            pasted: Cell::new(0),
         };
         bed.focus(ViewportId::ROOT);
         let out = bed.frames(4);
@@ -205,6 +216,12 @@ impl Palette {
 
     fn show(&self, ui: &mut Ui) {
         let held = &mut *self.held.borrow_mut();
+        if std::mem::take(&mut held.paste_asked) {
+            request_paste_at(ui.ctx(), Pos2::new(20.0, 20.0));
+        }
+        if held.gone {
+            return;
+        }
         let entries: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
         match self.control {
             Control::Combo => drop(ComboBox::new("Font", Bind::bound(&mut held.font), &entries).show(ui)),
@@ -250,7 +267,9 @@ impl Palette {
         let out = self.windows.frame(vec![], vec![], |ui| {
             Floating::palette().show(ui, |ui, _| self.show(ui));
         });
-        self.ran.set(self.ran.get() + take_output(&self.windows.ctx).fired.len());
+        let fired = take_output(&self.windows.ctx).fired;
+        self.ran.set(self.ran.get() + fired.len());
+        self.pasted.set(self.pasted.get() + fired.iter().filter(|fired| fired.command.id == EditCommands::Paste.id()).count());
         let mut seen = self.seen.borrow_mut();
         let opened = out.builders.iter().filter(|(id, _)| !seen.contains(id)).map(|(id, builder)| (*id, builder.active)).collect::<Vec<_>>();
         seen.retain(|id| out.builders.iter().any(|(shown, _)| shown == id));
@@ -457,6 +476,151 @@ fn typing_after_the_keys_open_a_searchable_select_searches_its_list() {
             assert_eq!((bed.font().as_str(), bed.popup(), bed.ran.get()), (picked, None, 0), "{os:?} {last:?}");
             assert_eq!(bed.focused.get(), bed.palette.get(), "{os:?} {last:?}: the palette has the focus again");
         }
+    }
+}
+
+/// The letters typed right behind the key that opens a searchable select are all in its search field, in their order: while
+/// the list's window waits for the focus they still arrive in the palette. They come one in a frame, two in a frame, or in
+/// the frame of the key itself, and none runs a command of the main window.
+#[trial]
+fn letters_typed_while_a_searchable_list_opens_are_in_its_search_field() {
+    let letter = |key: Key| [key_press(key, Modifiers::NONE), text(&key.name().to_lowercase()), key_release(key, Modifiers::NONE)];
+    for os in EVERY_OS {
+        for opener in [Key::Enter, Key::Space] {
+            for (in_a_frame, with_opener) in [(1, false), (2, false), (ARIAL.len(), false), (1, true), (ARIAL.len(), true)] {
+                let case = format!("{os:?} {opener:?}, {in_a_frame} letters in a frame, the first with the opener: {with_opener}");
+                let bed = Palette::new(os, Control::Searchable);
+                bed.key(Key::Tab, Modifiers::NONE);
+                let mut first = vec![key_press(opener, Modifiers::NONE)];
+                if opener == Key::Space {
+                    first.push(text(" "));
+                }
+                first.push(key_release(opener, Modifiers::NONE));
+                let mut frames: Vec<Vec<Event>> = ARIAL.chunks(in_a_frame).map(|keys| keys.iter().copied().flat_map(letter).collect()).collect();
+                if with_opener {
+                    first.append(&mut frames.remove(0));
+                }
+                frames.insert(0, first);
+                for events in frames {
+                    bed.windows.send(bed.focused.get(), events);
+                    bed.frame();
+                }
+                bed.frames(PAST_THE_WAIT);
+                let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+                assert_eq!(bed.focused.get(), popup, "{case}: the search field's window has the focus");
+                assert!(bed.text_at(popup, "arial").is_some(), "{case}: the search field shows every letter");
+                bed.type_keys(&[Key::ArrowDown, Key::Enter]);
+                bed.frames(PAST_THE_WAIT);
+                assert_eq!((bed.font().as_str(), bed.popup(), bed.ran.get()), ("Arial", None, 0), "{case}");
+            }
+        }
+    }
+}
+
+/// A paste right behind the key that opens a searchable select is in its search field, whichever of the two frames has the
+/// chord's modifiers and its clipboard event. A chord with Shift that the app binds to a command runs that command, once.
+/// The command closes the list, as a key command does by default, and the select keeps its value.
+#[trial]
+fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
+    for os in EVERY_OS {
+        for shift in [false, true] {
+            let chord = Mods { cmd: true, shift, ..Mods::NONE }.to_egui(os);
+            for at in 0..=3 {
+                let case = format!("{os:?}, Shift: {shift}, {at} events with the opener");
+                let bed = Palette::new(os, Control::Searchable);
+                bed.key(Key::Tab, Modifiers::NONE);
+                let paste = [Event::ModifiersChanged(chord), Event::Paste("arial".into()), Event::ModifiersChanged(Modifiers::NONE)];
+                let (with_opener, after) = paste.split_at(at);
+                let mut first = vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)];
+                first.extend_from_slice(with_opener);
+                bed.windows.send(bed.palette.get(), first);
+                bed.frame();
+                let mut second = after.to_vec();
+                if at == 1 && bed.focused.get() != bed.palette.get() {
+                    // The window system reports the held modifiers to the window it gives the focus.
+                    second.insert(0, Event::ModifiersChanged(chord));
+                }
+                bed.windows.send(bed.focused.get(), second);
+                bed.frames(PAST_THE_WAIT);
+                if shift {
+                    assert_eq!(bed.popup(), None, "{case}: the command closes the list");
+                } else {
+                    let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+                    assert!(bed.text_at(popup, "arial").is_some(), "{case}: the search field shows the pasted text");
+                }
+                assert_eq!((bed.ran.get(), bed.pasted.get()), (usize::from(shift), 0), "{case}: the commands that ran, and the plain Pastes");
+                assert_eq!(bed.font(), "Georgia", "{case}: the value stays");
+            }
+        }
+    }
+}
+
+/// The answer to a paste the palette asked for goes to the command that asked, also where it arrives behind the key that
+/// opens a list whose search field takes the keys.
+#[trial]
+fn a_requested_paste_behind_an_opening_key_goes_to_the_command_that_asked() {
+    for os in EVERY_OS {
+        for with_opener in [true, false] {
+            let case = format!("{os:?}, the answer in the frame of the key: {with_opener}");
+            let bed = Palette::new(os, Control::Searchable);
+            bed.key(Key::Tab, Modifiers::NONE);
+            bed.held.borrow_mut().paste_asked = true;
+            bed.frame();
+            assert_eq!(bed.ran.get(), 0, "{case}: the command waits for the clipboard");
+            let opener = [key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)];
+            bed.windows.send(bed.palette.get(), opener.to_vec());
+            if !with_opener {
+                bed.frame();
+            }
+            // The answer comes to the window that asked, also after the list's window opened.
+            bed.windows.send(bed.palette.get(), vec![Event::Paste("arial".into())]);
+            bed.frames(PAST_THE_WAIT);
+            let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+            assert_eq!(bed.ran.get(), 1, "{case}: the command that asked runs once");
+            assert!(bed.text_at(popup, "arial").is_none(), "{case}: the search field stays empty");
+        }
+    }
+}
+
+/// A paste on its way to the search field of a list that goes away in the same frame comes back to the palette with the
+/// modifiers of its chord, so the chord's own command runs and not the plain Paste.
+#[trial]
+fn a_paste_for_a_list_that_goes_away_runs_the_command_of_its_chord() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Searchable);
+        bed.key(Key::Tab, Modifiers::NONE);
+        let chord = Mods { cmd: true, shift: true, ..Mods::NONE }.to_egui(os);
+        let opener = [key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE), Event::ModifiersChanged(chord)];
+        bed.windows.send(bed.palette.get(), opener.to_vec());
+        bed.frame();
+        bed.held.borrow_mut().gone = true;
+        bed.windows.send(bed.palette.get(), vec![Event::Paste("arial".into()), Event::ModifiersChanged(Modifiers::NONE)]);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!((bed.ran.get(), bed.pasted.get()), (1, 0), "{os:?}: the commands that ran, and the plain Pastes among them");
+    }
+}
+
+/// The release of the key that opened the list goes to the palette, which read its press, and the letter in the same frame
+/// goes to the search field. The palette's own keys work again after the list closes.
+#[trial]
+fn the_opening_keys_release_stays_in_the_palette() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Searchable);
+        bed.key(Key::Tab, Modifiers::NONE);
+        bed.windows.send(bed.palette.get(), vec![key_press(Key::Enter, Modifiers::NONE)]);
+        bed.frame();
+        let events =
+            vec![key_press(Key::U, Modifiers::NONE), text("u"), key_release(Key::Enter, Modifiers::NONE), key_release(Key::U, Modifiers::NONE)];
+        bed.windows.send(bed.focused.get(), events);
+        bed.frames(PAST_THE_WAIT);
+        let popup = bed.popup().expect("the list stays open");
+        assert!(bed.text_at(popup, "u").is_some(), "{os:?}: the search field shows the letter");
+        bed.type_keys(&[Key::ArrowDown, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!((bed.font().as_str(), bed.popup()), ("Univers", None), "{os:?}: the list picks the match");
+        bed.type_keys(&[Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        assert!(bed.popup().is_some(), "{os:?}: Enter in the palette opens the list again");
     }
 }
 

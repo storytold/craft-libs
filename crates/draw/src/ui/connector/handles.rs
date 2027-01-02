@@ -301,26 +301,41 @@ impl Component for ConnectorHandles<'_> {
 }
 
 impl ConnectorHandles<'_> {
-    /// The keys: the pick follows the focus; arrows move the picked bend or the picked end.
+    /// The keys: the pick follows the focus; arrows move the picked bend or the picked end. The arrows of a pass all move
+    /// the bend that was picked as the pass began, by their sum: a move of an elbow's first or last run adds runs, and the
+    /// bend's number then stands for another run.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, item: &ConnectorItem, from: RouteEnd, to: RouteEnd, points: &[Point]) {
         let Some(part) = cx.active_part().filter(|part| part.key == END || part.key == BEND) else { return };
         let Some(index) = part.index else { return };
-        let Some((direction, mods)) = cx.intents().take_nudge() else { return };
         if part.key == END {
             let kind = kind_of(index);
-            let forward = direction.x + direction.y > 0.0;
-            if let Some(to) = stepped_end(self.targets, item, kind, forward) {
-                self.event = Some(ConnectorEvent::Reattach { end: kind, to });
-                cx.set(Self::with_end(item, kind, to));
+            let mut stepped = None;
+            while let Some((direction, _)) = cx.intents().take_nudge() {
+                let forward = direction.x + direction.y > 0.0;
+                let from = stepped.as_ref().map_or(item, |(_, next)| next);
+                if let Some(to) = stepped_end(self.targets, from, kind, forward) {
+                    let next = Self::with_end(from, kind, to);
+                    stepped = Some((to, next));
+                }
             }
+            if let Some((to, next)) = stepped {
+                self.event = Some(ConnectorEvent::Reattach { end: kind, to });
+                cx.set(next);
+            }
+            return;
+        }
+        let mut by = craft_behavior::kurbo::Vec2::ZERO;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
+            let step = if mods.shift { NUDGE_FAR } else { NUDGE };
+            let toward = space.view.unmap_vec(direction);
+            by += if toward.hypot() > 0.0 { toward / toward.hypot() * step } else { toward * step };
+        }
+        if by.hypot() == 0.0 {
             return;
         }
         let portion = index as usize;
         let Some((_, at)) = visible_bends(points, item.routing, &space.view).into_iter().find(|&(p, _)| p == portion) else { return };
-        let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-        let by = space.view.unmap_vec(direction);
-        let by = if by.hypot() > 0.0 { by / by.hypot() } else { by };
-        if let Some(path) = reshaped(from, to, item.routing, item.path.as_ref(), portion, at + by * step) {
+        if let Some(path) = reshaped(from, to, item.routing, item.path.as_ref(), portion, at + by) {
             self.event = Some(ConnectorEvent::Reshape(path.clone()));
             cx.set(ConnectorItem { path: Some(path), ..item.clone() });
         }

@@ -2,7 +2,7 @@
 //! [`ArtboardOverlay`](super::ArtboardOverlay)'s parts, so the tool gets only the presses on the pasteboard, and under
 //! [`ArtboardRules::move_by_label`] the ones inside a board off its content.
 
-use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Boards, KeyAct, key_events, label, overlaps};
+use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Boards, KeyAct, follow, key_events, label, overlaps};
 use crate::geometry::artboard::drawn_rect;
 use crate::ui::add_beside::AddSide;
 use crate::ui::slice::Run;
@@ -333,6 +333,7 @@ impl CanvasTool for ArtboardTool {
         let words = cx.words::<ArtboardToolWords>();
         let events = key_events(&Boards { items: &self.items, selected: &self.selected }, &self.rules, act, &words);
         let taken = !events.is_empty();
+        follow(&mut self.items, &events);
         self.events.extend(events);
         taken
     }

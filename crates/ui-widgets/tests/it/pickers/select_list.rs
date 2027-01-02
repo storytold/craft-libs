@@ -2,6 +2,7 @@
 //! chooses it, and typing on the closed field opens the list on the first match. The keys the list takes are its own;
 //! a command or app shortcut it leaves runs and closes it.
 
+use craft_host::target::Os;
 use craft_host::{AppInfo, Host};
 use craft_theme::TypeRole;
 use craft_ui::buttons::Button;
@@ -611,6 +612,84 @@ fn a_wheel_turn_and_typed_text_in_one_pass_preview_the_entry_enter_picks() {
     fixture.settle();
     assert!(!list_open(&mut fixture), "Enter closes the list");
     assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
+}
+
+/// The letters typed right behind the key that opens a searchable list in the same window are all in its search field, one in
+/// a frame or all in the frame of the key. So is text that arrives without a press of its own.
+#[trial]
+fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
+    use std::cell::RefCell;
+    let (enter, f4, down) = ((Key::Enter, Modifiers::NONE), (Key::F4, Modifiers::NONE), (Key::ArrowDown, Modifiers::ALT));
+    let cases = [(enter, false, true), (enter, true, true), (enter, true, false), (f4, true, true), (f4, true, false), (down, true, true)];
+    for ((opener, mods), together, pressed) in cases {
+        let case = format!("{opener:?}, together: {together}, with presses: {pressed}");
+        let value = Rc::new(RefCell::new(1u8));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(1u8, "Bat"), Entry::new(2u8, "Hat"), Entry::new(3u8, "Cat")];
+            Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries).searchable().opens_on_f4().show(ui);
+        });
+        fixture.os(Os::Windows).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let mut frames = vec![vec![key_press(opener, mods), key_release(opener, mods), Event::ModifiersChanged(Modifiers::NONE)]];
+        for (key, typed) in [(Key::C, "c"), (Key::A, "a"), (Key::T, "t")] {
+            let strokes = [key_press(key, Modifiers::NONE), text(typed), key_release(key, Modifiers::NONE)];
+            frames.push(if pressed { strokes.to_vec() } else { vec![text(typed)] });
+        }
+        if together {
+            frames = vec![frames.concat()];
+        }
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        assert!(list_open(&mut fixture), "{case}: the key opens the list");
+        let shown = fixture.texts().iter().filter(|shown| shown.text == "cat").count();
+        assert_eq!(shown, 1, "{case}: the search field shows every letter");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), 3, "{case}: the list picks the match");
+    }
+}
+
+/// A paste in the frame of the key that opens a searchable list, or in the next frame, is in its search field, once, also
+/// where the platform sends the press of the chord before the clipboard event, as the web does.
+#[trial]
+fn a_paste_as_a_searchable_list_opens_is_in_its_search_field() {
+    use std::cell::RefCell;
+    for (opener, mods) in [(Key::Enter, Modifiers::NONE), (Key::F4, Modifiers::NONE), (Key::ArrowDown, Modifiers::ALT)] {
+        for (together, pressed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let case = format!("{opener:?}, together: {together}, with the press of the chord: {pressed}");
+            let value = Rc::new(RefCell::new(1u8));
+            let held = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let entries = [Entry::new(1u8, "Bat"), Entry::new(2u8, "Hat"), Entry::new(3u8, "Cat")];
+                Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries).searchable().opens_on_f4().show(ui);
+            });
+            fixture.os(Os::Windows).settle();
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            let mut events = vec![key_press(opener, mods), key_release(opener, mods)];
+            if !together {
+                // One pass in this frame: the focus request of the search field is still pending as the next frame begins.
+                let max_passes = fixture.ctx().options(|options| options.max_passes);
+                fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+                events.push(Event::ModifiersChanged(Modifiers::NONE));
+                fixture.frame(std::mem::take(&mut events));
+                fixture.ctx().options_mut(|options| options.max_passes = max_passes);
+            }
+            events.push(Event::ModifiersChanged(Modifiers::COMMAND));
+            events.extend(pressed.then(|| key_press(Key::V, Modifiers::COMMAND)));
+            events.push(Event::Paste("cat".into()));
+            events.extend(pressed.then(|| key_release(Key::V, Modifiers::COMMAND)));
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+            fixture.frame(events);
+            fixture.settle();
+            assert!(list_open(&mut fixture), "{case}: the key opens the list");
+            let shown = fixture.texts().iter().filter(|shown| shown.text == "cat").count();
+            assert_eq!(shown, 1, "{case}: the search field shows the pasted text");
+            fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*value.borrow(), 3, "{case}: the list picks the match");
+        }
+    }
 }
 
 /// Over a list a search query narrows, the wheel steps over the entries the query leaves shown: a notch passes the

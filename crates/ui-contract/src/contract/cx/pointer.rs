@@ -167,6 +167,7 @@ impl Pointer for CxCore<'_> {
         if let Some(map) = areas::layer_map(&self.ctx, self.response.layer_id) {
             wheel.at = wheel.at.map(|at| map.to_layer(at));
             wheel.touch_center = wheel.touch_center.map(|center| map.to_layer(center));
+            wheel.touch_pan = map.delta_to_layer(wheel.touch_pan);
         }
         if !self.wheel_blocked() {
             return Some(wheel);

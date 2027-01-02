@@ -1129,6 +1129,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
     let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
+    receive_handed(ctx, viewport);
     let external_modal = external_modal_open(ctx);
     if external_modal {
         pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
@@ -1146,6 +1147,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
         (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
+    let handed = !external_modal && hand_to_popup(ctx, viewport, &mut events);
     // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
     if restarted {
         pointer::clear_text_presses(ctx, viewport);
@@ -1183,9 +1185,35 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
-    if injected.follow || held_back || stripped || let_go || absorbed || released {
+    if injected.follow || held_back || handed || stripped || let_go || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
+}
+
+/// Puts the keys and text that `viewport` takes from another window's input behind its held events: a popup window gets
+/// what its opener handed it ([`hand_to_popup`]), and an opener gets back what a popup window left.
+fn receive_handed(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.take_back());
+    let Some(opener) = windows::typed_from(ctx, viewport) else { return };
+    let events = PerViewport::<ViewportRecord>::with(ctx, opener, |record| record.held.take_handed(viewport));
+    if !events.is_empty() {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_behind(events));
+    }
+}
+
+/// Hands the keys and text in `events` to the popup window opened from `viewport` whose text field takes them
+/// ([`windows::typing_popup`]). The window system can send them to the opener for some frames after that field took the
+/// key focus. The popup window's pass runs inside the opener's, so it reads them in the same frame. Returns whether any
+/// event left.
+fn hand_to_popup(ctx: &Context, viewport: ViewportId, events: &mut Vec<Arrived>) -> bool {
+    if events.is_empty() {
+        return false;
+    }
+    let Some(popup) = windows::typing_popup(ctx, viewport) else { return false };
+    let down = keys::pressed_in(ctx, viewport).into_iter().map(|(key, _)| key.to_egui()).collect();
+    let mods = keys::mods_in(ctx, viewport).to_egui(windows::os_of(ctx));
+    let paste_requested = commands::board::has_pending_paste(ctx, viewport);
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hand_over(popup, events, down, mods, paste_requested))
 }
 
 /// The begin hook, where the viewport is current.

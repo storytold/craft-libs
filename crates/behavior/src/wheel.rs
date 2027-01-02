@@ -108,7 +108,7 @@ pub struct Wheel {
     pub rotation: f32,
     /// Rotation of a two-finger touch, in radians.
     pub touch_rotation: f32,
-    /// Two fingers' movement this pass, in points.
+    /// Two fingers' movement this pass, in points of the same space as `at`.
     pub touch_pan: Vec2,
     /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
     pub touch_fingers: u8,

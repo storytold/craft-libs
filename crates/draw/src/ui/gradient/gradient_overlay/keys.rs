@@ -60,63 +60,36 @@ impl GradientOverlay<'_> {
         }
         let delete =
             cx.intents().take_exact(&Intent::delete(true, Granularity::Unit)) | cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
-        let mut nudge = cx.intents().take_nudge();
+        let mut nudges: Vec<_> = std::iter::from_fn(|| cx.intents().take_nudge()).collect();
         // Under `arrows_turn` Left and Right turn the line and Up and Down are spent doing nothing; a midpoint keeps its arrows.
         let mut turn = None;
         if self.arrows_turn && !matches!(part, LinePart::Midpoint(_) | LinePart::AspectRatio) {
-            turn = nudge.take().filter(|(direction, _)| direction.x != 0.0).map(|(direction, mods)| {
+            for (direction, mods) in nudges.drain(..).filter(|(direction, _)| direction.x != 0.0) {
                 let degrees = if mods.shift { TURN_FAR } else { TURN };
                 let clockwise = (direction.x > 0.0) != flip_x;
-                if clockwise { degrees } else { -degrees }
-            });
+                *turn.get_or_insert(0.0) += if clockwise { degrees } else { -degrees };
+            }
         }
         let selected = self.selection(cx);
         match part {
-            LinePart::AspectRatio => {
-                if let Some((direction, mods)) = nudge.filter(|(direction, _)| direction.x != 0.0) {
-                    let by = direction.x.signum() * if mods.shift { 1.0 } else { 0.1 };
-                    value.aspect_ratio = super::valid_ratio(super::valid_ratio(value.aspect_ratio) + by);
-                }
-            }
-            LinePart::Stop(i) | LinePart::Midpoint(i) if i < value.stops.color.len() => {
-                if delete && matches!(part, LinePart::Stop(_)) {
-                    if let Some((removed, j)) = stops::remove(&value.stops, StopRow::Color, i, &self.rules) {
-                        value.stops = removed;
-                        part = LinePart::Stop(j);
-                    }
-                } else if let Some((direction, mods)) = nudge.filter(|(direction, _)| direction.x != 0.0) {
-                    let by = direction.x.signum() * if mods.shift { STOP_STEP_FAR } else { STOP_STEP };
-                    let moved = match part {
-                        LinePart::Midpoint(_) => stops::nudge_midpoint(&value.stops, StopRow::Color, i, by, &self.rules).map(|(s, _)| (s, part)),
-                        _ => {
-                            let at = round_location(value.stops.color[i].location + by);
-                            stops::move_to(&value.stops, StopRow::Color, i, at, &self.rules).map(|(s, j)| (s, LinePart::Stop(j)))
-                        }
-                    };
-                    if let Some((s, p)) = moved {
-                        value.stops = s;
-                        part = p;
-                    }
+            LinePart::Stop(i) if delete && i < value.stops.color.len() => {
+                if let Some((removed, j)) = stops::remove(&value.stops, StopRow::Color, i, &self.rules) {
+                    value.stops = removed;
+                    part = LinePart::Stop(j);
                 }
             }
             LinePart::Start | LinePart::End if delete && self.end_stop(&value, part).is_some_and(|i| selected == Some(StopRef::Color(i))) => {
                 // The stop at an end stays: the host removes the whole gradient. With no stops there is none to select.
                 self.report.delete_requested = true;
             }
-            LinePart::Line | LinePart::Start | LinePart::End => {
-                if let Some((direction, mods)) = nudge {
-                    let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-                    let by = Vec2::new(f64::from(direction.x), f64::from(direction.y)) * step;
-                    let GradientLine { start, end } = value.line;
-                    value.line = match part {
-                        LinePart::Start => GradientLine { start: start + by, end },
-                        LinePart::End => GradientLine { start, end: end + by },
-                        _ => GradientLine { start: start + by, end: end + by },
-                    };
+            _ => {
+                for (direction, mods) in nudges {
+                    part = self.nudge(&mut value, part, direction, mods);
                 }
             }
-            _ => {}
         }
+        // Turns that cancel each other out leave the line as it is.
+        let turn = turn.filter(|degrees| *degrees != 0.0);
         if let Some(degrees) = turn {
             value.line = turned(value.line, degrees);
         }
@@ -138,6 +111,42 @@ impl GradientOverlay<'_> {
                 cx.focus_part(part_ref(part));
             }
         }
+    }
+
+    /// Moves `part` of `value` by one arrow press and returns the part, whose index changes when a stop passes another.
+    fn nudge(&self, value: &mut LineGradient, part: LinePart, direction: egui::Vec2, mods: craft_keymap::Mods) -> LinePart {
+        match part {
+            LinePart::AspectRatio if direction.x != 0.0 => {
+                let by = direction.x.signum() * if mods.shift { 1.0 } else { 0.1 };
+                value.aspect_ratio = super::valid_ratio(super::valid_ratio(value.aspect_ratio) + by);
+            }
+            LinePart::Stop(i) | LinePart::Midpoint(i) if direction.x != 0.0 && i < value.stops.color.len() => {
+                let by = direction.x.signum() * if mods.shift { STOP_STEP_FAR } else { STOP_STEP };
+                let moved = match part {
+                    LinePart::Midpoint(_) => stops::nudge_midpoint(&value.stops, StopRow::Color, i, by, &self.rules).map(|(s, _)| (s, part)),
+                    _ => {
+                        let at = round_location(value.stops.color[i].location + by);
+                        stops::move_to(&value.stops, StopRow::Color, i, at, &self.rules).map(|(s, j)| (s, LinePart::Stop(j)))
+                    }
+                };
+                if let Some((stops, moved)) = moved {
+                    value.stops = stops;
+                    return moved;
+                }
+            }
+            LinePart::Line | LinePart::Start | LinePart::End => {
+                let step = if mods.shift { NUDGE_FAR } else { NUDGE };
+                let by = Vec2::new(f64::from(direction.x), f64::from(direction.y)) * step;
+                let GradientLine { start, end } = value.line;
+                value.line = match part {
+                    LinePart::Start => GradientLine { start: start + by, end },
+                    LinePart::End => GradientLine { start, end: end + by },
+                    _ => GradientLine { start: start + by, end: end + by },
+                };
+            }
+            _ => {}
+        }
+        part
     }
 }
 

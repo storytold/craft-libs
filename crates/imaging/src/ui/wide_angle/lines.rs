@@ -182,7 +182,8 @@ impl Component for ConstraintLines<'_> {
         if index >= count {
             return;
         }
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        let mut moved = [0.0; 2];
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let view = canvas_space(&cx.env).map(|space| space.view);
             let by = view.map_or(Vec2::new(direction.x, direction.y), |view| {
@@ -190,8 +191,11 @@ impl Component for ConstraintLines<'_> {
                 let length = doc.hypot();
                 if length > 0.0 { Vec2::new((doc.x / length) as f32, (doc.y / length) as f32) } else { direction }
             });
-            let by = [f64::from(by.x) * step * self.scale[0], f64::from(by.y) * step * self.scale[1]];
-            self.edit = Some(WideAngleConstraintEdit::Move { index, by });
+            moved[0] += f64::from(by.x) * step * self.scale[0];
+            moved[1] += f64::from(by.y) * step * self.scale[1];
+        }
+        if moved != [0.0; 2] {
+            self.edit = Some(WideAngleConstraintEdit::Move { index, by: moved });
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
         let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));

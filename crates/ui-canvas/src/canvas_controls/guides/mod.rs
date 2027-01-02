@@ -520,20 +520,23 @@ impl<'a> Guides<'a> {
         }
         let nudge_range = self.nudge_range(space, guide.along);
         let mut position = guide.position;
-        if let Some((direction, mods)) = cx.intents().take_nudge() {
+        // Each step stops at the range. A key that moves nothing leaves a guide outside the range where it is.
+        let mut step_by = |by: f64| {
+            if by != 0.0 {
+                position = place::clamped(position + by, nudge_range);
+            }
+        };
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { self.big_step } else { self.step };
-            position += place::nudge_sign(&space.view, guide.along, direction) * step;
+            step_by(place::nudge_sign(&space.view, guide.along, direction) * step);
         }
         // Only the steps along the guide; the page and end moves go on to the canvas, which pages its view.
         while let Some((mv, _)) = cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Forward | NavMove::Back)) {
             match mv {
-                NavMove::Forward => position += self.step,
-                NavMove::Back => position -= self.step,
+                NavMove::Forward => step_by(self.step),
+                NavMove::Back => step_by(-self.step),
                 _ => {}
             }
-        }
-        if position != guide.position {
-            position = place::clamped(position, nudge_range);
         }
         if position != guide.position {
             cx.set(place::moved(guides, guide.key, position));

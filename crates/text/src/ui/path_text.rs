@@ -419,15 +419,17 @@ impl<'a> PathTextMarkers<'a> {
             _ => None,
         });
         let Some(grab) = grab else { return };
-        let Some((direction, mods)) = cx.intents().take_nudge() else { return };
-        let at = if grab == PathGrab::End { shown.end } else { shown.start };
-        let Some((_, tangent)) = self.screen_at(&space.view, at, shown.flip) else { return };
-        let along = f64::from(direction.x * tangent.x + direction.y * tangent.y);
-        if along.abs() < 1e-9 {
-            return;
+        let mut next = *shown;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
+            let at = if grab == PathGrab::End { next.end } else { next.start };
+            let Some((_, tangent)) = self.screen_at(&space.view, at, next.flip) else { continue };
+            let along = f64::from(direction.x * tangent.x + direction.y * tangent.y);
+            if along.abs() < 1e-9 {
+                continue;
+            }
+            let step = if mods.shift { NUDGE_FAR } else { NUDGE };
+            next = moved(next, Some(grab), step * along.signum(), self.anchor, self.track.length(), self.track.closed());
         }
-        let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-        let next = moved(*shown, Some(grab), step * along.signum(), self.anchor, self.track.length(), self.track.closed());
         if next != *shown {
             cx.set(next);
         }

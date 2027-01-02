@@ -1392,12 +1392,6 @@ fn report_access(ctx: &Context, canvas: &ToolPass, (rect, clip): (Rect, Rect), t
     }
 }
 
-/// The arrow nudge of `intents` as a tool key, with the keys held at its press.
-fn take_nudge(intents: &mut keys::Intents) -> Option<ToolKey> {
-    let held = intents.nudge_held().to_vec();
-    intents.take_nudge().map(|(direction, mods)| ToolKey::Nudge { direction, mods, held })
-}
-
 /// An AccessKit Increment or Decrement on the tool's node.
 fn is_tool_step(request: &AccessRequest) -> bool {
     matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && request.target == Some(TOOL_NODE.into())
@@ -2381,6 +2375,21 @@ impl<'a, 't: 'a> Run<'a, 't> {
         true
     }
 
+    /// Offers each arrow nudge to the tool, in the order of the presses. The ones it declines stay with the canvas.
+    fn offer_nudges(&mut self, intents: &mut keys::Intents) -> bool {
+        let mut any = false;
+        intents.offer_nudges(|direction, mods, held| {
+            let key = ToolKey::Nudge { direction, mods, held: held.to_vec() };
+            let taken = self.key(&key);
+            if taken {
+                self.response.took_key = Some(key);
+                any = true;
+            }
+            taken
+        });
+        any
+    }
+
     /// The keys the canvas holds: intents routed to it while it has focus, the arrows, Enter and Escape while nothing
     /// in the window has focus and no modal layer covers the canvas, and the chords the tool claimed at the end of the
     /// last pass. A session control in the canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts
@@ -2389,7 +2398,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// canvas's, for the scopes around it.
     fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool) {
         keys::with_canvas_window_intents(ctx, rtl, |window| {
-            let mut taken = self.offer(window, take_nudge);
+            let mut taken = self.offer_nudges(window);
             taken |= self.offer(window, |intents| intents.take(Intent::Submit).then_some(ToolKey::Submit));
             if !self.cancelled {
                 taken |= self.offer(window, |intents| intents.take(Intent::Cancel).then_some(ToolKey::Cancel));
@@ -2397,7 +2406,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             taken
         });
         let mut intents = keys::intents_of(ctx, Some(canvas), rtl);
-        let mut taken = self.offer(&mut intents, take_nudge);
+        let mut taken = self.offer_nudges(&mut intents);
         if self.state.claims.nudges {
             // Increment is the arrow toward the reading end, as for any focused control.
             let forward = if rtl { -Vec2::X } else { Vec2::X };

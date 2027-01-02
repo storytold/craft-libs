@@ -8,7 +8,7 @@ use crate::runtime::frame::PerViewport;
 use craft_behavior::EditCommand;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 mod claims;
@@ -52,8 +52,8 @@ pub use input::press_in;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, presses_history, queue_nav, queue_window_cycle, sent,
-    stirred, take_menu_keys, take_nav,
+    any_held, claims_press, count_sent, input_hook, keys_state, mods_in, note_ime_presses, pressed_in, presses_history, queue_nav,
+    queue_window_cycle, sent, stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
@@ -221,6 +221,8 @@ pub(crate) struct Nudge {
     pub(crate) direction: Vec2,
     pub(crate) mods: Mods,
     pub(crate) held: Vec<Key>,
+    /// The place of its press among the frame's events ([`Batch::place`]), which tells the nudges of a pass apart.
+    pub(crate) place: usize,
 }
 
 /// A key press, release or clipboard chord that the shortcut dispatcher may match, with the press that the
@@ -451,7 +453,8 @@ struct Routed {
     numeric_parts: Vec<PartRef>,
     /// Scalar-row moves selected by the canonical router, distinct from ordinary focused navigation.
     scalar_moves: Vec<(NavMove, MoveMods)>,
-    nudge: Option<Nudge>,
+    /// Each arrow press of the pass that nudges content, in the order of the presses.
+    nudges: VecDeque<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,

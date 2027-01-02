@@ -123,9 +123,86 @@ pub(crate) struct HeldInput {
     /// Marked text of a new composition went to the open system modal after the clear that ended the app's, so the next
     /// commit is not for the cleared one.
     modal_composes: bool,
+    /// The keys and text of the running frame for the text field of a popup window opened from this one
+    /// (`windows::typing_popup`), until that window's input hook takes them.
+    handed: Option<(ViewportId, Vec<Arrived>)>,
 }
 
 impl HeldInput {
+    /// Moves the keys, text and clipboard events out of `events` for the input hook of `popup`. The keys in `down`, whose
+    /// presses this window read before, stay with their repeats, the text of a repeat and their releases. A modifier change
+    /// goes to both windows. A clipboard event has no modifiers of its own, so `mods`, the ones held before `events`, go
+    /// ahead of the first one that no modifier change precedes. A paste stays where `paste_requested`: a command of this
+    /// window asked for it. Returns whether any event left.
+    pub(crate) fn hand_over(
+        &mut self,
+        popup: ViewportId,
+        events: &mut Vec<Arrived>,
+        mut down: Vec<Key>,
+        mods: egui::Modifiers,
+        paste_requested: bool,
+    ) -> bool {
+        let mut handed: Vec<Arrived> = Vec::new();
+        let mut text_stays = false;
+        let mut mods_handed = false;
+        events.retain(|arrived| {
+            let goes = match &arrived.event {
+                Event::Key { key, physical_key, pressed, .. } => {
+                    let held = down.iter().position(|down| *down == physical_key.unwrap_or(*key));
+                    if let Some(at) = held.filter(|_| !pressed) {
+                        down.swap_remove(at);
+                    }
+                    text_stays = *pressed && held.is_some();
+                    held.is_none()
+                }
+                Event::Text(_) => !std::mem::take(&mut text_stays),
+                Event::Paste(_) | Event::PasteImage(_) if paste_requested => false,
+                Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => {
+                    if !std::mem::replace(&mut mods_handed, true) {
+                        handed.push(Arrived { event: Event::ModifiersChanged(mods), ..arrived.clone() });
+                    }
+                    true
+                }
+                Event::ModifiersChanged(_) => {
+                    mods_handed = true;
+                    handed.push(arrived.clone());
+                    false
+                }
+                _ => false,
+            };
+            if goes {
+                handed.push(arrived.clone());
+            }
+            !goes
+        });
+        let left = handed.iter().any(|arrived| !matches!(arrived.event, Event::ModifiersChanged(_)));
+        self.handed = (!handed.is_empty()).then_some((popup, handed));
+        left
+    }
+
+    /// The events handed over to `popup`, once.
+    pub(crate) fn take_handed(&mut self, popup: ViewportId) -> Vec<Arrived> {
+        self.handed.take_if(|(to, _)| *to == popup).map(|(_, events)| events).unwrap_or_default()
+    }
+
+    /// Takes back what a popup window that did not run any more left: this window reads it first in its next frame.
+    pub(crate) fn take_back(&mut self) {
+        if let Some((_, mut events)) = self.handed.take() {
+            // This window has read the modifier changes. A clipboard event is read with the modifiers before it, so they
+            // come back with one; they end with the ones this window read last.
+            let clip = |arrived: &Arrived| matches!(arrived.event, Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_));
+            if !events.iter().any(clip) {
+                events.retain(|arrived| !matches!(arrived.event, Event::ModifiersChanged(_)));
+            }
+            self.hold_ahead(events);
+        }
+    }
+
+    /// Holds `events`, which the opener's window handed over, behind the events held already.
+    pub(crate) fn hold_behind(&mut self, mut events: Vec<Arrived>) {
+        self.events.append(&mut events);
+    }
+
     /// Holds `events`, which a later step of this pass's input hook cut, for the next frame, ahead of the events held
     /// already: they arrived before them.
     pub(crate) fn hold_ahead(&mut self, mut events: Vec<Arrived>) {
@@ -150,7 +227,8 @@ impl HeldInput {
 
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
-        for arrived in &mut self.events {
+        let handed = self.handed.iter_mut().flat_map(|(_, events)| events);
+        for arrived in self.events.iter_mut().chain(handed) {
             if arrived.at.is_none() {
                 arrived.at = Some(now);
             }
@@ -1634,6 +1712,18 @@ pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {
             }
         }
         true
+    })
+}
+
+/// Takes the first text typed this pass out of the input events. An empty text and a lone line break, which the text
+/// widget ignores, are not typed text. Pasted text arrives as a paste event and is left alone.
+pub(crate) fn take_typed(ctx: &Context) -> Option<String> {
+    ctx.input_mut(|input| {
+        let at = input.events.iter().position(|event| matches!(event, egui::Event::Text(text) if !matches!(text.as_str(), "" | "\n" | "\r")))?;
+        match input.events.remove(at) {
+            egui::Event::Text(text) => Some(text),
+            _ => None,
+        }
     })
 }
 
