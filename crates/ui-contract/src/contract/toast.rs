@@ -80,7 +80,8 @@ impl ToastHost {
             store::put(ctx, sub(id, "shown"), Shown(toasts.clone()));
         }
         let anchor = areas::layer_to_screen(ctx, ui.layer_id()) * body;
-        let layer = Layer { id, owner: id, overlay: &overlay, anchor, env: &env, exiting: !open, fade: presence.t, size: None, region: None };
+        let layer =
+            Layer { id, owner: id, overlay: &overlay, anchor, env: &env, exiting: !open, fade: presence.t, size: None, region: None, gesture: false };
         overlay::host(ctx, &layer, &mut |ui| {
             // The stops each card registered, for the cards that stay; and the card the user ended while it held focus.
             let mut staying: Vec<std::ops::Range<usize>> = Vec::new();
