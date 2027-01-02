@@ -60,9 +60,10 @@ impl Grpprl {
 
     /// Keep whole Prls up to `max` bytes: a grpprl that doesn't fit where it is stored (a CHPX
     /// holds 255 bytes) loses its last properties rather than the file its shape.
-    pub(crate) fn truncate_to(&mut self, max: usize) {
+    /// Whether any were lost.
+    pub(crate) fn truncate_to(&mut self, max: usize) -> bool {
         if self.0.len() <= max {
-            return;
+            return false;
         }
         let mut keep = 0usize;
         for prl in crate::sprm::iter(&self.0) {
@@ -73,6 +74,7 @@ impl Grpprl {
             keep = next;
         }
         self.0.truncate(keep);
+        true
     }
 }
 

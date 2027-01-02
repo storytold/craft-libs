@@ -608,8 +608,8 @@ fn translate_pap(grpprl: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A Word 6.0/95 table definition as a Word 97 `sprmTDefTable` holding the cell edges (the only
-/// part the table reader uses) and one `sprmTMerge` per horizontal merge.
+/// A Word 6.0/95 table definition as a Word 97 `sprmTDefTable` holding the cell edges (not the
+/// cell descriptors, whose layout differs) and one `sprmTMerge` per horizontal merge.
 fn def_table(out: &mut Vec<u8>, v: &[u8]) {
     let Some(&itc) = v.get(2) else { return };
     let itc = usize::from(itc).min(MAX_CELLS);

@@ -216,6 +216,143 @@ fn tables_round_trip() {
 }
 
 #[test]
+fn table_and_cell_margins_round_trip() {
+    // storytold/wordcraft#7304: the table's default cell margins and one cell's own margins.
+    let mut own = cell("right");
+    own.props.margins = Some([18.0, 24.0, 0.0, 12.0]);
+    let mut top_only = cell("top only");
+    top_only.props.partial_margins = Some([Some(3.0), None, None, None]);
+    let t = Table {
+        props: TableProps { cell_margins: Some([12.0, 12.0, 0.0, 12.0]), ..Default::default() },
+        grid: vec![100.0, 100.0, 100.0],
+        rows: vec![Row { props: RowProps::default(), cells: vec![cell("left"), own, top_only], controls: Default::default() }],
+        controls: Default::default(),
+    };
+    let mut d = Document::new();
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("After"))];
+    let r = round(&d);
+    let t = r.body[0].as_table().expect("a table");
+    assert_eq!(t.props.cell_margins, Some([12.0, 12.0, 0.0, 12.0]));
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[0].props.margins, None);
+    assert_eq!(cells[0].props.partial_margins, None);
+    assert_eq!(cells[1].props.margins, Some([18.0, 24.0, 0.0, 12.0]));
+    assert_eq!(cells[2].props.partial_margins, Some([Some(3.0), None, None, None]));
+}
+
+/// A one-row table of cells with these margins, the last one starting a vertical merge, saved
+/// and reopened ([`padded_row`] is the document before that).
+fn round_padded_row(defaults: Option<[f32; 4]>, margins: Vec<Option<[f32; 4]>>) -> Table {
+    round(&padded_row(defaults, margins)).body[0].as_table().expect("a table").clone()
+}
+
+fn padded_row(defaults: Option<[f32; 4]>, margins: Vec<Option<[f32; 4]>>) -> Document {
+    let mut cells: Vec<Cell> = margins
+        .iter()
+        .map(|m| {
+            let mut c = cell("x");
+            c.props.margins = *m;
+            c
+        })
+        .collect();
+    cells.last_mut().unwrap().props.vmerge = VMerge::Restart;
+    let t = Table {
+        props: TableProps { cell_margins: defaults, ..Default::default() },
+        grid: vec![36.0; cells.len()],
+        rows: vec![Row { props: RowProps::default(), cells, controls: Default::default() }],
+        controls: Default::default(),
+    };
+    let mut d = Document::new();
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("After"))];
+    d
+}
+
+/// How many paragraphs and rows of `d` the writer notes, to be logged, as losing formatting.
+fn cut_formatting(d: &Document) -> usize {
+    let look = super::story::Lookup::new(d, Default::default(), 0, Default::default());
+    let mut t = super::story::Text::new(look);
+    t.blocks(&d.body, true);
+    t.dropped.cut_formatting
+}
+
+#[test]
+fn padding_in_a_row_does_not_cost_its_last_cell_a_merge() {
+    // A row's properties share one size-limited PAPX. Six cells padded alike keep everything.
+    let own = Some([3.0, 6.0, 9.0, 12.0]);
+    let t = round_padded_row(None, vec![own; 6]);
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[5].props.vmerge, VMerge::Restart);
+    assert!(cells.iter().all(|c| c.props.margins == own), "{:?}", cells.iter().map(|c| c.props.margins).collect::<Vec<_>>());
+
+    // Seven cells padded all differently don't fit: the last cell's padding is what gives way.
+    let mixed: Vec<_> = (0..7u8).map(|i| Some([1.0, 10.0, 20.0, 30.0].map(|v| v + f32::from(i)))).collect();
+    let t = round_padded_row(None, mixed.clone());
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[6].props.vmerge, VMerge::Restart);
+    assert_eq!(cells[..5].iter().map(|c| c.props.margins).collect::<Vec<_>>(), mixed[..5]);
+    assert_eq!(cut_formatting(&padded_row(None, mixed)), 1, "the row's loss is noted, to be logged");
+    assert_eq!(cut_formatting(&padded_row(None, vec![own; 6])), 0);
+}
+
+#[test]
+fn a_wide_row_keeps_the_tables_default_padding_whole_or_not_at_all() {
+    let defaults = Some([3.0, 6.0, 9.0, 12.0]);
+    // Twelve cells of different widths leave room for the merge and the defaults, not for every
+    // preferred width.
+    let mut d = padded_row(defaults, vec![None; 12]);
+    if let Block::Table(t) = Arc::make_mut(&mut d.body[0]) {
+        t.grid = (0..12u8).map(|i| 30.0 + f32::from(i)).collect();
+    }
+    let r = round(&d);
+    let t = r.body[0].as_table().expect("a table");
+    assert_eq!(t.props.cell_margins, defaults);
+    assert_eq!(t.rows[0].cells[11].props.vmerge, VMerge::Restart);
+    assert_eq!(cut_formatting(&d), 1);
+
+    // As the row widens there comes a point where the four sides don't fit. No width of row
+    // reads back with only some of them, and the merge outlasts them all.
+    let mut lost = 0;
+    for n in 12..=16 {
+        let d = padded_row(defaults, vec![None; n]);
+        let r = round(&d);
+        let t = r.body[0].as_table().expect("a table");
+        assert_eq!(t.rows[0].cells[n - 1].props.vmerge, VMerge::Restart, "{n} cells");
+        if t.props.cell_margins != defaults {
+            assert_eq!(t.props.cell_margins, None, "{n} cells");
+            assert_eq!(cut_formatting(&d), 1, "{n} cells");
+            lost += 1;
+        }
+    }
+    assert!(lost > 0, "some row is too wide for them");
+}
+
+#[test]
+fn default_padding_is_written_with_the_cell_range_the_format_requires() {
+    let d = padded_row(Some([3.0, 6.0, 3.0, 6.0]), vec![None; 4]);
+    let (g, _) = super::tables::row_end(d.body[0].as_table().unwrap(), 0, 1, None, 480);
+    let operands: Vec<&[u8]> = crate::sprm::iter(&g.0).filter(|p| p.op == 0xD634).map(|p| p.operand).collect();
+    // cb, itcFirst 0, itcLim 1, the sides (top and bottom, left and right), twips, the width.
+    assert_eq!(operands, [[6, 0, 1, 1 | 4, 3, 60, 0], [6, 0, 1, 2 | 8, 3, 120, 0]]);
+}
+
+#[test]
+fn merges_do_not_cost_a_wide_row_its_shading() {
+    let mut d = padded_row(None, vec![None; 11]);
+    if let Block::Table(t) = Arc::make_mut(&mut d.body[0]) {
+        for (i, c) in t.rows[0].cells.iter_mut().enumerate() {
+            c.props.shading = Some(craft_wordmodel::Rgb(200, 100, i as u8));
+            c.props.vmerge = if i < 5 { VMerge::Restart } else { VMerge::None };
+        }
+    }
+    let r = round(&d);
+    let look = |d: &Document| {
+        let cells = &d.body[0].as_table().expect("a table").rows[0].cells;
+        cells.iter().map(|c| (c.props.shading, c.props.vmerge)).collect::<Vec<_>>()
+    };
+    assert_eq!(look(&r), look(&d));
+}
+
+#[test]
 fn sections_headers_and_footers_round_trip() {
     let mut d = Document::new();
     let h1 = d.add_part(PartKind::Header, vec![para_block(para("First header"))]);

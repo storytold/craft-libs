@@ -141,6 +141,8 @@ pub(crate) struct Dropped {
     pub(crate) floating_pictures: usize,
     pub(crate) pictures: usize,
     pub(crate) equations: usize,
+    /// Paragraphs and table rows whose properties outgrew their PAPX.
+    pub(crate) cut_formatting: usize,
 }
 
 /// The character stream of every story, with what each character and paragraph carries.
@@ -403,7 +405,9 @@ impl<'d> Text<'d> {
         let istd = props.style.as_deref().and_then(|s| self.look.styles.get(s).copied()).unwrap_or(self.look.normal);
         let mut g = grpprl::papx(props, &self.look);
         g.extend(extra);
-        g.truncate_to(super::fkp::MAX_PAPX_GRPPRL);
+        if g.truncate_to(super::fkp::MAX_PAPX_GRPPRL) {
+            self.dropped.cut_formatting += 1;
+        }
         (istd, Arc::new(g.0))
     }
 
@@ -535,9 +539,11 @@ impl<'d> Text<'d> {
                     self.paragraph(p, false, Some((mark, &in_table)));
                 }
             }
-            let tapx = tables::row_end(t, ri, rows, style_borders);
             let mut extra = Grpprl::default();
             grpprl::in_table(&mut extra, true);
+            let room = super::fkp::MAX_PAPX_GRPPRL.saturating_sub(extra.len());
+            let (tapx, cut) = tables::row_end(t, ri, rows, style_borders, room);
+            self.dropped.cut_formatting += usize::from(cut);
             extra.extend(&tapx);
             self.mark(&Paragraph::new(), CELL, &extra);
         }
