@@ -10,6 +10,8 @@ pub mod cos;
 pub mod crypt;
 #[cfg(feature = "filters")]
 pub mod filters;
+#[cfg(feature = "optional-content")]
+pub mod optional_content;
 #[cfg(feature = "cos")]
 pub mod spool_raster;
 #[cfg(feature = "interpret")]

@@ -563,11 +563,11 @@ pub(crate) enum Call {
     Measuring { room: Option<Rect>, flow: Flow },
 }
 
-/// How a kept run replays at another place: the shift its record moves by, and whether the clip moved with the room.
+/// How a kept run replays at another place, and whether nested lazy children must see the same scroll view.
 #[derive(Clone, Copy, Debug)]
 struct Moved {
     shift: RecordShift,
-    with_clip: bool,
+    needs_same_view: bool,
 }
 
 impl Place {
@@ -586,8 +586,10 @@ impl Place {
     /// other record moves by the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
     /// callback) on an untransformed layer (`transformed`: egui's AccessKit bounds are layer space only there). Its
-    /// clip rects follow the clip when either:
-    /// - the clip moved with the room (`with_clip`): every rect and clip moves exactly, whatever the clip cut;
+    /// clip rects follow the clip when:
+    /// - the clip moved with the room: every rect and clip moves exactly, whatever the clip cut;
+    /// - the clip moved with the room and only shrank outside the room and its interactive bounds: every cut
+    ///   through the content stays in the same place and no culled paint or hit target can become visible;
     /// - the run lay wholly inside its clip: nothing of it was culled (widgets skip paint outside the clip, and every
     ///   nested `Lazy` child in the scroll view around it ran), and every clip set inside it lies within the run's clip,
     ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`), as long as the clip now
@@ -610,10 +612,12 @@ impl Place {
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
-        // A clip that shows nothing can hold NaN coordinates, which `Rect` equality rejects.
+
+        // An empty clip can contain NaN coordinates
         if !same || !self.clip.is_positive() || !now.clip.is_positive() {
             return None;
         }
+
         let placeable = if record.pinned() {
             offset == Vec2::ZERO && now.clip == self.clip
         } else {
@@ -622,15 +626,29 @@ impl Place {
         if !placeable {
             return None;
         }
+
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
-        let with_clip = now.clip == self.clip.translate(offset);
-        if !with_clip {
+        let captured = shift.rect(self.clip);
+        let needs_same_view = if now.clip == captured {
+            true
+        } else {
             let interactive = self.interactive_rect(rect);
-            if !self.clip.contains_rect(interactive) || !shift.rect(interactive).intersect(now.clip).is_positive() {
+            if !shift.rect(interactive).intersect(now.clip).is_positive() {
                 return None;
             }
-        }
-        Some(Moved { shift, with_clip })
+
+            let cut = !self.clip.contains_rect(interactive);
+            if cut {
+                // The removed strip must lie outside the moved panel and its hit area
+                let bounds = shift.rect(self.room.union(interactive));
+                if !captured.contains_rect(now.clip) || captured.intersect(bounds) != now.clip.intersect(bounds) {
+                    return None;
+                }
+            }
+            cut
+        };
+
+        Some(Moved { shift, needs_same_view })
     }
 }
 
@@ -638,14 +656,14 @@ impl Place {
 /// egui's UI rounding, which every widget rect is rounded to, and a whole physical pixel, which paint snaps to
 /// (`Surface`, text). A move between them leaves a rounded rect off the grid a run there rounds it to. Both roundings
 /// take a half step away from zero (`f32::round`), so a coordinate on a half step rounds to the same place after the
-/// move only on the same side of zero: the area keeps its side of zero along each axis.
+/// move only on the same side of zero. An axis with no displacement keeps every rounded coordinate as it was.
 pub(crate) fn keeps_placement(area: Rect, offset: Vec2, pixels_per_point: f32) -> bool {
     let moved = area.translate(offset);
     let one_side = |(min, max): (f32, f32), (to_min, to_max): (f32, f32)| (min >= 0.0 && to_min >= 0.0) || (max <= 0.0 && to_max <= 0.0);
     offset == offset.round_ui()
         && offset == offset.round_to_pixels(pixels_per_point)
-        && one_side((area.min.x, area.max.x), (moved.min.x, moved.max.x))
-        && one_side((area.min.y, area.max.y), (moved.min.y, moved.max.y))
+        && (offset.x == 0.0 || one_side((area.min.x, area.max.x), (moved.min.x, moved.max.x)))
+        && (offset.y == 0.0 || one_side((area.min.y, area.max.y), (moved.min.y, moved.max.y)))
 }
 
 /// The last measuring run of a measure-only child: content a pass measures and never shows, as a page `Pages` holds
@@ -1253,26 +1271,31 @@ pub(crate) fn settled(
     let transformed = place.is_some_and(|place| ctx.layer_transform_to_global(place.layer).is_some());
     let settled = write(ctx, id, |store, pass_nr, frame| {
         let changes = &store.changes;
-        // Usually `None`: only the values written this frame.
+
+        // Only edits in this frame can invalidate a kept run
         let edited = changes.edited_in(frame);
         let kept = store.entries.get(&id).and_then(|entry| entry.settled.as_ref());
         let late = kept.is_some_and(|kept| changes.late_for(&kept.record.facts, kept.edits));
         let entry = store.touch(owner, id, frame);
         if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
-            // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            // A changed wrapping footprint needs a fresh measurement
             return None;
         }
+
         if entry.settled.as_ref().is_some_and(|settled| settled.record.needs_cross_layer_run()) {
             return None;
         }
+
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {
                 let replays = entry.settled.as_ref().is_some_and(|settled| {
                     let facts = &settled.record.facts;
-                    // A run of this frame read the values edited before it started.
+
+                    // A run already saw edits made before it started
                     let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
-                    // A dragged widget of the run is read outside the store, with the press's origin (`dragged_widget`).
+
+                    // Check a dragged widget against its press origin outside the store
                     (settled.frame < frame || settled.pass < pass_nr)
                         && (settled.key == key || sizing.is_some() && settled.key.same_inputs(key))
                         && !settled.engaged
@@ -1290,17 +1313,18 @@ pub(crate) fn settled(
                 replays
             }
         };
-        // A measuring run cannot tell the place: it replays where the run was.
+
+        // A measuring run replays at the original place
         let moved = |settled: &Settled| match place {
             Some(place) => settled.place.shift_to(settled.rect, place, &settled.record, transformed),
-            None => Some(Moved { shift: RecordShift::none(settled.place.clip), with_clip: true }),
+            None => Some(Moved { shift: RecordShift::none(settled.place.clip), needs_same_view: true }),
         };
         let settled = entry.settled.clone().filter(|_| replays).and_then(|settled| Some((moved(&settled)?, settled)));
         if real && replays && settled.is_none() {
             entry.replays = Some((pass_nr, false));
         }
         settled.and_then(|(moved, settled)| {
-            // An extent depends on the room's size, not on where the room is.
+            // The extent depends on room size alone
             let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(ctx, (key, env), flow, room.size(), pass_nr)?;
@@ -1313,8 +1337,8 @@ pub(crate) fn settled(
                     let content_fills = last.and_then(|measured| measured.content_fills);
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
                         Some(measured) => (measured.size, fills, content_fills, Handed::default(), measured.content_facts),
-                        // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        // Use the kept run's rect and what it told a grid when its separate measure is unavailable.
+
+                        // A measuring run must check the flow before using the kept rect
                         None => (
                             (settled.place.flow == flow).then(|| settled.rect.size())?,
                             fills,
@@ -1328,24 +1352,27 @@ pub(crate) fn settled(
             Some((size, fills, content_fills, handed, content_facts, moved, settled))
         })
     });
-    // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
-    // read and the commands queued for its instances are read outside the store.
-    let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
+
+    // Read interaction and owner state outside the store
+    let (size, fills, content_fills, handed, content_facts, Moved { shift, needs_same_view }, settled) = settled?;
     let rect = shift.rect(settled.rect);
-    // Whole-member clipping can change even for a run that fits in its old clip.
+
+    // Whole-member clipping can change even within the old clip
     let whole_members = settled.record.facts.clips_whole_scroll_members
         || settled.view.is_some_and(|view| view.whole_rows)
         || view.is_some_and(|view| view.whole_rows);
-    let views = place.and_then(|_| (with_clip || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
+    let views = place.and_then(|_| (needs_same_view || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
-    // The rects the run left to content shown after it, moved with the record.
+
+    // Move holes with the record to preserve later hit targets
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
+
+    // Even an uncut run can depend on the scroll offset
     if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays, &holes)
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
         || (whole_members && views.is_some_and(|(before, after)| before != after))
-        // Also a record its clip did not cut: the content moves under it, and the offset it read is another.
         || (settled.record.facts.reads_scroll_offset && place.is_some() && settled.view.map(|ran| ran.down) != view.map(|now| now.down))
         || moved(ctx, &settled, views)
     {
@@ -1358,6 +1385,7 @@ pub(crate) fn settled(
         }
         return None;
     }
+
     Some(Replay { size, fills, content_fills, content_facts, handed, rect, shift })
 }
 

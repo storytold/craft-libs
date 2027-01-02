@@ -63,7 +63,7 @@ ui = ["dep:craft-behavior", "dep:craft-browse", "dep:craft-ui", "dep:egui", "dep
 screen-testing = ["ui", "craft-ui/testing"]
 
 [dev-dependencies]
-craft-testkit = { workspace = true }
+craft-testkit = { workspace = true, features = ["log"] }
 craft-ui = { workspace = true, features = ["suite"] }
 
 # The test of `src/blocked.rs` opens two windows.

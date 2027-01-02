@@ -62,6 +62,10 @@ pub struct AdjustField {
     invalid: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
+    /// The unit written after the number field instead of inside it ([`AdjustField::unit_beside`]).
+    unit_beside: Option<Label>,
+    /// The name of the row's edits, when the caption is not it ([`AdjustField::edit_label`]).
+    edit_label: Option<Label>,
     /// Typed text that starts with a number commits as that number ([`Self::reads_leading_number`]).
     leading_number: bool,
     /// The field's keys step from the value as it is ([`Self::steps_from_value`]).
@@ -70,6 +74,8 @@ pub struct AdjustField {
     plus_is_sign: bool,
     /// The field takes whole numbers only and reports a typed fraction ([`Self::whole_only`]).
     whole_only: bool,
+    /// Typed letters never reach the field's text ([`Self::refuses_typed_letters`]).
+    refuses_typed_letters: bool,
     /// The value an emptied field commits ([`Self::empty_as`]).
     empty: Option<f64>,
 }
@@ -89,10 +95,13 @@ impl AdjustField {
             refuse_letters: false,
             invalid: None,
             signed_unitless_range_tip: None,
+            unit_beside: None,
+            edit_label: None,
             leading_number: false,
             steps_from_value: false,
             plus_is_sign: false,
             whole_only: false,
+            refuses_typed_letters: false,
             empty: None,
         }
     }
@@ -101,6 +110,23 @@ impl AdjustField {
     #[must_use]
     pub fn unit_kind(mut self, kind: UnitKind) -> Self {
         self.unit_kind = Some(kind);
+        self
+    }
+
+    /// The row writes `unit` after its number field, outside the field's box, instead of the unit inside it
+    /// (`SliderField::unit_beside`): a Properties row such as Photo Filter's `Density: [25] %`. Typed text still reads
+    /// the [`unit_kind`](Self::unit_kind)'s spellings.
+    #[must_use]
+    pub fn unit_beside(mut self, unit: impl Into<Label>) -> Self {
+        self.unit_beside = Some(unit.into());
+        self
+    }
+
+    /// The row's edits are named `label`, not the caption: a Properties caption with a colon ("Density:") still
+    /// reports its edit under the word every context shares ("Density").
+    #[must_use]
+    pub(super) fn edit_label(mut self, label: impl Into<Label>) -> Self {
+        self.edit_label = Some(label.into());
         self
     }
 
@@ -177,6 +203,15 @@ impl AdjustField {
         self
     }
 
+    /// Typing takes no letters: a typed letter, the product signs `x` and `X` included, never reaches the field's text.
+    /// Digits, signs, the operators `+ - * /` and both of "." and "," still type, so a fraction typed with the
+    /// separator the locale does not write is read as before, and so is pasted text.
+    #[must_use]
+    pub fn refuses_typed_letters(mut self) -> Self {
+        self.refuses_typed_letters = true;
+        self
+    }
+
     /// A field emptied and committed (Enter, Tab, focus loss) commits `x`, held in the range, instead of keeping its
     /// value; it is not reported as out of range. A value that is not finite is ignored.
     #[must_use]
@@ -218,11 +253,17 @@ impl AdjustField {
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
+        if let Some(unit) = &self.unit_beside {
+            slider = slider.unit_beside(unit.clone());
+        }
         if self.steps_from_value {
             slider = slider.step_keeps_decimals();
         }
         if self.whole_only {
             slider = slider.whole_only();
+        }
+        if self.refuses_typed_letters {
+            slider = slider.refuse_every_typed_letter();
         }
         if self.unreadable.is_some() || self.leading_number || self.plus_is_sign || self.empty.is_some() || self.refuse_letters {
             // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`,
@@ -635,6 +676,12 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
             .into_iter()
+            .map(|mut event| {
+                if let (Some(name), EditEvent::Begin { label, .. } | EditEvent::Set { label, .. }) = (&field.edit_label, &mut event) {
+                    *label = Arc::from(name.as_str());
+                }
+                event
+            })
             .map(|event| match event {
                 EditEvent::Commit { .. } | EditEvent::Set { .. } => event.map(|x| field.round(x)),
                 running => running,
@@ -653,7 +700,8 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// (`lifted`).
     pub(super) fn finish(self) -> EditResponse<V> {
         let mut edit = self.scaffold.expect("an editor shows at least one part");
-        let shown = match self.events.value() {
+        // What the binding holds after the pass: a cancel's restored value, not the proposal it withdrew.
+        let shown = match self.events.landed() {
             Some(value) => value.clone(),
             None => self.now,
         };

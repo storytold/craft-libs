@@ -807,7 +807,8 @@ fn forgetting_says_so_when_a_refresh_can_still_store_its_token() {
     set_mode(0o555);
     if std::fs::write(computer.installed_dir().join("probe"), b"").is_ok() {
         set_mode(0o755);
-        return; // Modes don't hold root back.
+        eprintln!("SKIPPED: root can write in a folder whatever its mode is");
+        return;
     }
     let forgotten = store.forget(&id);
     set_mode(0o755);

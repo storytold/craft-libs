@@ -80,6 +80,11 @@
 //! `require_ffmpeg!` and `require_ffprobe!` macros skip or fail the calling test through `skip`
 //! when a program is missing. It is not built for `wasm32` or ESP-IDF.
 //!
+//! With the `contract` feature, on targets other than `wasm32`, `contract` holds suites for every
+//! command, every writer and every scene of an app that describes itself once: undo steps and
+//! refused parameters, files at the destination of a write, and painted pixels against the
+//! reported bounds.
+//!
 //! With the `corpus` feature, `corpus` (native only) parses pinned-corpus manifests and checks a
 //! corpus folder against them: `corpus::Manifest`, `corpus::verify` and the test gate
 //! `corpus::pinned`, which skips or fails under the rule of `skip`.
@@ -115,9 +120,16 @@
 //! The [`fonts`] module makes test fonts from font bytes the caller supplies:
 //! [`fonts::rename_family`] gives a face a family name of the same length, and
 //! [`fonts::collection`] builds a TrueType collection from standalone faces.
+//!
+//! ### Test JPEG files
+//!
+//! [`jpeg::gray`] makes a baseline JPEG of 8 x 8 gray pixels with three components. The test chooses their sampling
+//! factors and the scans that hold them.
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod bin;
+#[cfg(all(feature = "contract", not(target_arch = "wasm32")))]
+pub mod contract;
 #[cfg(all(feature = "corpus", not(target_arch = "wasm32")))]
 pub mod corpus;
 #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +143,7 @@ pub mod guards;
 pub mod hostile;
 #[cfg(feature = "image")]
 pub mod image;
+pub mod jpeg;
 #[cfg(all(feature = "log", not(target_arch = "wasm32")))]
 pub mod log;
 #[cfg(all(feature = "mcp", not(target_arch = "wasm32")))]

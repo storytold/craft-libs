@@ -16,6 +16,7 @@ No feature is enabled by default.
 | `filters` | The `/Filter` chain for editing and writing PDF files: decode and encode, with limits and accounting. No reader or writer dependency |
 | `crypt` | The standard security handler: decrypt, encrypt and create encryption. No reader or writer dependency |
 | `cos` | `crypt` and `filters` plus the object layer: open, edit and save PDF files (incremental and full saves). No reader or writer dependency |
+| `optional-content` | `cos` plus `optional_content`: read and edit layers (optional content groups): list them, name, default state, lock, print and export states, one or many at once; add a layer. No reader or writer dependency |
 | `test-support` | `cos` plus `testing::Pdf`, a builder of small synthetic PDF files for tests |
 | `content` | `cos` plus `cos::content`: parse content streams into operators with source spans, write them back, and the matrix arithmetic. Uses hayro-syntax's tokenizer for inline images |
 | `fonts` | `fonts`: standard-14 metrics, single-byte encodings, and `indic_clusters`, which finds a font's own glyph for an Indic consonant cluster from its ToUnicode mappings |

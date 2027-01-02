@@ -33,6 +33,20 @@ fn long_qcc() -> Vec<u8> {
     segment
 }
 
+/// POC: `count` progression order changes that each give all packets.
+fn changes(count: u16) -> Vec<u8> {
+    let mut segment = [&[0xff, 0x5f][..], &(2 + 7 * count).to_be_bytes()].concat();
+    segment.extend([0, 0, 0, 32, 33, 0, 2].repeat(count.into()));
+    segment
+}
+
+/// PPM: one list of packed packet headers of `length` bytes, which are those of empty packets.
+fn packed_headers(length: u16) -> Vec<u8> {
+    let mut segment = [&[0xff, 0x60][..], &(7 + length).to_be_bytes(), &[0, 0, 0], &length.to_be_bytes()].concat();
+    segment.resize(segment.len() + usize::from(length), 0);
+    segment
+}
+
 /// An 8-bit codestream. `grid` is Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz, XTOsiz and YTOsiz, `main` the
 /// segments after SIZ, and `tile_part` those in the header of the only tile part, for the first tile.
 /// `body` is the length of its data, which is empty packets.
@@ -87,8 +101,7 @@ pub(crate) fn palette_file(components: u16) -> Vec<u8> {
 }
 
 /// A raw codestream of gray samples with one decomposition level and opacity with none, and with
-/// `extra` bytes after its three packets. For those bytes, `hayro-jpeg2000` 0.3.5 looks for a packet
-/// of the level that the opacity does not have, and panics.
+/// `extra` bytes after its three packets.
 pub(crate) fn uneven_levels(extra: usize) -> Vec<u8> {
     let one_level = [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1];
     // COC for component 1.
@@ -98,7 +111,7 @@ pub(crate) fn uneven_levels(extra: usize) -> Vec<u8> {
     codestream([64, 64, 0, 0, 64, 64, 0, 0], 2, &[&one_level[..], &no_level, &steps].concat(), &[], 3 + extra)
 }
 
-/// A JP2 file with 254 colors and opacity but no color specification. `hayro-jpeg2000` 0.3.5 takes
+/// A JP2 file with 254 colors and opacity but no color specification. `hayro-jpeg2000` 0.6.0 takes
 /// all 255 components for colors and adds the opacity to them in 8 bits.
 pub(crate) fn opacity_after_254_colors() -> Vec<u8> {
     const COMPONENTS: u16 = 255;
@@ -142,6 +155,10 @@ fn ordinary_coding_parameters_fit_beside_the_samples() {
         // The tile has the small blocks, without the layers of the main header.
         ("small blocks in a tile part with one layer", gray(64, &[&cod(32, 4, 0), &QCD], &[&cod(1, 0, 0)], 1)),
         ("tile part replaces many layers and small blocks", gray(64, &[&cod(32, 0, 0), &QCD], &[&cod(1, 4, 0)], 1)),
+        ("progression order changes", gray(64, &[&cod(1, 4, 0), &QCD, &changes(4)], &[&changes(4)], 1)),
+        // As many in the main header would count for each of the 64 tiles.
+        ("progression order changes of one tile", gray(8, &[&cod(1, 4, 0), &QCD], &[&changes(100)], 1)),
+        ("packed packet headers", gray(64, &[&cod(1, 4, 0), &QCD, &packed_headers(64)], &[], 1)),
     ];
     for (name, image) in images {
         let decoded = decode_in(&image, ENOUGH).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -167,6 +184,10 @@ fn records_past_the_limit_are_refused() {
         ("step sizes of each tile", gray(8, &[&plain, &long_qcd()], &[], 1)),
         ("step sizes of a component", gray(8, &[&plain, &QCD, &long_qcc()], &[], 1)),
         ("step sizes in a tile part", gray(8, &[&plain, &QCD], &[&long_qcd()], 1)),
+        ("progression order changes", gray(64, &[&plain, &QCD, &changes(9000)], &[], 1)),
+        ("progression order changes of each tile", gray(8, &[&plain, &QCD, &changes(100)], &[], 1)),
+        ("progression order changes in a tile part", gray(64, &[&plain, &QCD], &[&changes(9000)], 1)),
+        ("packed packet headers", gray(64, &[&plain, &QCD, &packed_headers(0xff00)], &[], 1)),
     ];
     for (name, image) in images {
         assert!(is_limit(&decode_in(&image, ENOUGH)), "{name}");
@@ -228,14 +249,51 @@ fn a_file_that_the_decoder_fails_on_is_malformed() {
 
     // The header of the tile part has an unknown marker.
     assert_eq!(message(&gray(64, &[&cod(1, 4, 0), &QCD], &[&[0xff, 0x7f]], 1)), "Marker(Unsupported)");
-    // Only the bytes after the packets tell the second file from the first.
-    assert_eq!(decode(&uneven_levels(0)).unwrap().layout(), ChannelLayout::GrayA);
-    assert_eq!(message(&uneven_levels(5)), PANICKED);
 
-    // The panic for the headers is an overflow. A build without overflow checks goes on and finds
-    // too many channels.
-    let headers = message(&opacity_after_254_colors());
-    assert!([PANICKED, "Validation(TooManyChannels)"].contains(&headers.as_str()), "{headers}");
+    // The panic for the headers is an overflow. A build without overflow checks goes on and finds 254
+    // colors, for which there is no layout.
+    match decode_with(&opacity_after_254_colors(), &DecodeOptions::default()) {
+        Err(CodecError::Unsupported { format: Format::Jp2, reason }) => assert_eq!(reason, "unsupported JPEG 2000 color space"),
+        other => assert_eq!(malformed(other), PANICKED),
+    }
+}
+
+/// The decoder reads the bytes after the packets as further packets, and the opacity has none left.
+#[test]
+fn bytes_after_the_packets_of_uneven_levels_are_passed_over() {
+    for extra in [0, 5] {
+        let decoded = decode(&uneven_levels(extra)).unwrap_or_else(|e| panic!("{extra}: {e}"));
+        assert_eq!((decoded.width(), decoded.height(), decoded.layout()), (64, 64, ChannelLayout::GrayA));
+        assert!(decoded.data().iter().all(|&sample| sample == 128), "{extra}");
+    }
+}
+
+/// The decoder would take what there is of a tile part or a box that is longer than the file.
+#[test]
+fn a_file_that_ends_early_is_malformed() {
+    let message = |file: &[u8]| malformed(decode_as_with(Format::Jp2, file, &DecodeOptions::default()));
+
+    // The tile part has 14 bytes of markers and one of data.
+    let tile_part = |length: u32| {
+        let mut file = gray(64, &[&cod(1, 4, 0), &QCD], &[], 1);
+        let at = file.len() - 15 + 6;
+        file[at..at + 4].copy_from_slice(&length.to_be_bytes());
+        file
+    };
+    const CUT: &str = "the file ends before one of its tile parts does";
+    decode(&tile_part(15)).unwrap();
+    assert_eq!(message(&tile_part(16)), CUT);
+    // The file ends with the header of the tile part, before SOD.
+    let whole = tile_part(15);
+    assert_eq!(message(&whole[..whole.len() - 3]), CUT);
+
+    let file = palette_file(1);
+    decode(&file).unwrap();
+    assert_eq!(message(&file[..file.len() - 1]), "no codestream");
+
+    // A color box that is longer than the header box.
+    let header = [one_pixel_header(1), [&1000u32.to_be_bytes()[..], b"colr", &[1, 0, 0, 0, 0, 0, 17]].concat()];
+    assert_eq!(message(&one_pixel(1, &header)), "invalid JP2 header boxes");
 }
 
 /// The decoder computes the ends of tiles and precincts in 32 bits. The image has 8 samples on each

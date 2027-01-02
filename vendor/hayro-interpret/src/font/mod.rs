@@ -29,6 +29,8 @@ use std::sync::Arc;
 
 mod blob;
 mod cid;
+#[cfg(test)]
+mod fallback_query_tests;
 mod generated;
 mod glyph_simulator;
 pub(crate) mod outline;
@@ -627,8 +629,20 @@ pub struct FallbackFontQuery {
     pub is_bold: bool,
     /// Whether the font is small cap.
     pub is_small_cap: bool,
+    /// PdfCraft patch: whether this is a Type 0 font whose descendant is a `CIDFontType2`
+    /// (TrueType) CIDFont (ISO 32000-2 §9.7.4.1), not a `CIDFontType0` (CFF) one, whose CIDs
+    /// select glyphs through the CFF program's charset. Read it together with
+    /// `character_collection`: with one of the predefined Chinese, Japanese and Korean
+    /// collections the CIDs are CIDs of that collection; only with another collection are they
+    /// glyph ids of the font it names (through `/CIDToGIDMap`).
+    pub is_cid_font_type2: bool,
     /// The character collection (registry/ordering) if this is a CID font.
     pub character_collection: Option<CharacterCollection>,
+    /// PdfCraft patch: the standard font the font's name stands for (`ArialMT` is Helvetica),
+    /// when it has one. A TrueType CID font of no Adobe character collection is asked for with
+    /// this query even then, as its CIDs are glyph ids in the very font it names, so a resolver
+    /// may answer with that font; [`Self::pick_standard_font`] gives this one otherwise.
+    pub standard_font: Option<StandardFont>,
 }
 
 impl FallbackFontQuery {
@@ -685,8 +699,12 @@ impl FallbackFontQuery {
         data
     }
 
-    /// Do a best-effort fallback to the 14 standard fonts based on the query.
+    /// Do a best-effort fallback to the 14 standard fonts based on the query: the standard font
+    /// its name stands for when it has one ([`Self::standard_font`]), otherwise by its style.
     pub fn pick_standard_font(&self) -> StandardFont {
+        if let Some(standard) = self.standard_font {
+            return standard;
+        }
         if self.is_fixed_pitch {
             match (self.is_bold, self.is_italic) {
                 (true, true) => StandardFont::CourierBoldOblique,
@@ -725,7 +743,9 @@ impl Default for FallbackFontQuery {
             is_italic: false,
             is_bold: false,
             is_small_cap: false,
+            is_cid_font_type2: false,
             character_collection: None,
+            standard_font: None,
         }
     }
 }

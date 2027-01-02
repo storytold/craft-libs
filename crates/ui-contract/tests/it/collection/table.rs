@@ -141,6 +141,50 @@ fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
     }
 }
 
+#[trial]
+fn toggle_cells_use_only_the_current_pass_record() {
+    use craft_ui::contract::{RowToggle, ToggleColumn, put_toggle_names};
+    use craft_ui::testing::Fixture;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const MARK: ColumnKey = ColumnKey::new("mark");
+    fn named(ctx: &egui::Context, item: egui::Id, rect: Rect) {
+        let cell = RowToggle { column: MARK, name: "Mark this row".into(), mixed: false, check_box: true, cell: item, key: None, tipped: false };
+        RowToggle::record(ctx, item, vec![cell], Some(rect.with_min_y(rect.center().y)));
+    }
+
+    let record = Rc::new(Cell::new(Some(named as fn(&egui::Context, egui::Id, Rect))));
+    let current = record.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns =
+            vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(COL)), ColumnSpec::toggle(MARK, "Mark", ToggleColumn::default())];
+        Table::new(CollectionProps::new().columns(columns)).id_salt("table").show_items(ui, &Count(1), &mut |_, _| {
+            let row = Row::new().automation_key("row");
+            if let Some(record) = current.get() { row.record_toggles(record) } else { row }
+        });
+    });
+    fixture.settle();
+    let cell = fixture.tree().find_key("row.mark")[0];
+    let band = fixture.tree().bounds_of(cell).unwrap();
+    assert_eq!(fixture.tree().name_of(cell), Some("Mark this row"));
+    assert_eq!(fixture.tree().role_of(cell), Some(Role::CHECK_BOX));
+
+    record.set(Some(|ctx, item, rect| {
+        named(ctx, item, rect);
+        put_toggle_names(ctx, item, Vec::new());
+    }));
+    fixture.settle();
+    assert!(fixture.tree().find_key("row.mark").is_empty(), "an explicitly empty row suppresses the column fallback");
+
+    record.set(None);
+    fixture.settle();
+    let fallback = fixture.tree().find_key("row.mark")[0];
+    assert_eq!(fixture.tree().name_of(fallback), Some("Mark"));
+    assert_eq!(fixture.tree().role_of(fallback), Some(Role::SWITCH));
+    assert!(fixture.tree().bounds_of(fallback).unwrap().height() > band.height(), "the old row band must not clip the fallback");
+}
+
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
@@ -662,6 +706,44 @@ fn sideways_bar_moves_the_header_with_the_rows() {
         frames.frame(vec![pointer::press(hit)], &mut show);
         frames.frame(vec![pointer::release(hit)], &mut show);
         assert_eq!(sorts(&events.borrow()), [ColumnKey::new("f")]);
+    }
+}
+
+/// The bottom thumb moves columns that run past the view until the last one is clear of a docked vertical bar. Columns
+/// that fit the view do not scroll, also where the gutter cuts their rows.
+#[trial]
+fn sideways_bar_shows_the_last_column_clear_of_a_docked_bar() {
+    for columns in [6, 4] {
+        let (rows, source) = (Rows::default(), Count(100));
+        let clear = std::cell::Cell::new(Rect::NOTHING);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let specs = ["a", "b", "c", "d", "e", "f"]
+                    .into_iter()
+                    .take(columns)
+                    .map(|name| ColumnSpec::new(ColumnKey::new(name), name, ColumnWidth::Fixed(COL)))
+                    .collect();
+                let table = Table::new(CollectionProps::new().columns(specs).docked_bar(true)).id_salt("docked");
+                let out = table.show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                clear.set(out.shown.first().expect("a row shows").visible_rect);
+            });
+        };
+        frames.idle(3, &mut show);
+        let before = rows.row(0);
+        assert!(clear.get().right() < ORIGIN.x + VIEW.x - 1.0, "premise: the gutter cuts the rows: {:?}", clear.get());
+        pointer::drag(&mut frames, ORIGIN + Vec2::new(45.0, VIEW.y - 3.0), Vec2::new(VIEW.x, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let after = rows.row(0);
+        if columns == 6 {
+            let end = after.left() + 6.0 * COL;
+            assert!((end - clear.get().right()).abs() < SAME, "the last column ends at {end}, and the rows show in {:?}", clear.get());
+        } else {
+            assert!((after.left() - before.left()).abs() < SAME, "columns that fit stay: {before:?} -> {after:?}");
+        }
     }
 }
 

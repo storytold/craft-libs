@@ -76,6 +76,20 @@ pub(crate) fn is_directory_record(name: &[u8], host: u8, external_attributes: u3
         || (matches!(host, 0 | 10 | 14) && external_attributes & 0x10 != 0)
 }
 
+/// Whether `file` is empty and has no compressed data, not even the two bytes of an empty DEFLATE stream.
+///
+/// Some writers mark an empty file or folder as deflated and store nothing for it. There is nothing to
+/// unpack, and a decoder would report a stream that is cut off. An empty entry that is encrypted or uses a
+/// method other than stored and DEFLATE is not such an entry.
+///
+/// A caller that reads an entry of a `zip::ZipArchive` itself asks this first and takes the entry as empty.
+/// The readers of this crate do so.
+pub fn zip_file_has_no_data<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
+    !file.encrypted()
+        && matches!(file.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated)
+        && (file.size(), file.compressed_size(), file.crc32()) == (0, 0, 0)
+}
+
 /// [`is_directory_record`] for an entry of a parsed archive.
 pub(crate) fn zip_file_is_dir<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
     let host = match file.system() {
@@ -105,6 +119,27 @@ pub(crate) fn single_entry_with_attributes(name: &str, host: u8, external_attrib
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_without_data_is_stored_or_deflated_and_declares_no_bytes() {
+        // Each case sets one byte of the central header (APPNOTE.TXT §4.3.12) of an empty deflated entry.
+        for (field, at, byte, expected) in [
+            ("method deflated", 10, 8, true),
+            ("method stored", 10, 0, true),
+            ("method bzip2", 10, 12, false),
+            ("flag encrypted", 8, 1, false),
+            ("checksum", 16, 1, false),
+            ("compressed size", 20, 1, false),
+            ("uncompressed size", 24, 1, false),
+        ] {
+            let mut bytes = crate::deflated_entry_without_data_sample("a", 0);
+            let central = bytes.windows(4).position(|window| window == b"PK\x01\x02").unwrap();
+            bytes[central + at] = byte;
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let file = archive.by_index_raw(0).unwrap();
+            assert_eq!(zip_file_has_no_data(&file), expected, "{field}");
+        }
+    }
 
     #[test]
     fn detects_parent_traversal() {

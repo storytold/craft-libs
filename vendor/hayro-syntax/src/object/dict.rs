@@ -79,7 +79,31 @@ impl<'a> Dict<'a> {
     where
         T: ObjectLike<'a>,
     {
+        // Craft patch (shared resources): a form can name the resource dictionary it is found in.
+        if T::DICT && key.as_ref() == keys::RESOURCES {
+            self.get_shared::<T>(key)
+        } else {
+            self.get_recorded::<T>(key)
+        }
+    }
+
+    /// Craft patch (shared resources): the entry of `key`, recorded as a parent of what is read
+    /// through it whatever its name is.
+    pub(crate) fn get_recorded<T>(&self, key: impl AsRef<[u8]>) -> Option<T>
+    where
+        T: ObjectLike<'a>,
+    {
         self.get_raw::<T>(key.as_ref())?.resolve(self.ctx())
+    }
+
+    /// Craft patch (shared resources): the entry of `key`, a resource dictionary or one of its
+    /// categories. It is read inside itself too, and it is not recorded as a parent of what is read
+    /// through it.
+    pub(crate) fn get_shared<T>(&self, key: impl AsRef<[u8]>) -> Option<T>
+    where
+        T: ObjectLike<'a>,
+    {
+        self.get_raw::<T>(key.as_ref())?.resolve_shared(self.ctx())
     }
 
     /// Get the object reference linked to a key.
@@ -517,7 +541,7 @@ fn skip_value(r: &mut Reader<'_>, is_content_stream: bool) -> Option<Skipped> {
     }
 }
 
-object!(Dict<'a>, Dict);
+object!(Dict<'a>, Dict, dict = true);
 
 struct Repr<'a> {
     data: &'a [u8],

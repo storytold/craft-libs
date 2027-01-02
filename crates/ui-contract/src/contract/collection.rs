@@ -14,7 +14,7 @@ pub use events::{
 };
 pub use props::{
     ActivateOn, CollectionProps, DragPayload, DragPicture, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line,
-    RenameTab, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, SpaceAction,
+    RenameTab, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, SettledLead, SpaceAction,
 };
 pub(crate) use response::Gestures;
 pub(crate) use response::ItemsOut;

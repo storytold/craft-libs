@@ -182,13 +182,18 @@ pub struct CellGridStyle {
 ///   current range to it, Cmd/Ctrl+click adds it as a range, a drag over headers several; the corner selects all. A
 ///   header edge drags a resize, a double-click autofits (or unhides a hidden line); with [`ColumnEdges::Cells`] a
 ///   column's edge over the cells does the same, with or without headings; the fill handle on the current
-///   range's corner drags a [`GridEdit::Fill`], the range's border a [`GridEdit::MoveCells`] (Esc cancels either).
+///   range's corner drags a [`GridEdit::Fill`], the range's border a [`GridEdit::MoveCells`] that keeps the whole range
+///   in the sheet (Esc cancels either).
 /// - Keys: arrows move (Shift extends; Cmd/Ctrl jumps to [`GridModel::data_edge`]), Page Up and Down a screen, Home the
-///   row start, Cmd/Ctrl+Home the first cell after the frozen panes, Cmd/Ctrl+End [`GridModel::last_used`], Enter and
-///   Tab advance inside a selection (Shift back), Cmd/Ctrl+A selects all, Cmd/Ctrl+Space the column, Shift+Space the
-///   row, F2, Alt+Enter and Ctrl+Enter edit, Delete clears, Backspace clears and edits, typed text starts an edit with
-///   it. Esc and Enter with a copy mark report [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`]. An Esc that
-///   ends nothing in the sheet goes on to the dialog around it.
+///   row start, Cmd/Ctrl+Home the first cell after the frozen panes (the first row or column where all of them are
+///   frozen), Cmd/Ctrl+End [`GridModel::last_used`], Enter and Tab advance inside a selection (Shift back), Cmd/Ctrl+A
+///   selects all, Cmd/Ctrl+Space the column, Shift+Space the row, F2, Alt+Enter and Ctrl+Enter edit, Delete clears,
+///   Backspace clears and edits, typed text starts an edit with it. Esc and Enter with a copy mark report
+///   [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`]. An Esc that ends nothing in the sheet goes on to the
+///   dialog around it.
+/// - Scroll: a key that moves the active cell scrolls the sheet both ways until the cell shows beside the frozen panes,
+///   and a key that extends the range does so for the end of the range that moves. A click on a cell that the view cuts
+///   off shows it whole.
 /// - The editor: typing opens the active cell in Enter mode (the arrows move to another cell and commit), F2 in Edit
 ///   mode (the arrows move the caret), `=` and an operator in point mode (the arrows move a reference cursor).
 ///
@@ -237,27 +242,36 @@ pub struct CellGrid<'a> {
     outline: Option<(&'a OutlineAxis, &'a OutlineAxis)>,
     selectable: Box<dyn Fn(CellAt<u32>) -> bool + 'a>,
     frame: Option<paint::Frame>,
-    /// The row the keys of this pass moved the active cell to.
+    /// The row and the column of the cell that the input of this pass scrolls into view.
     reveal: Option<u32>,
+    reveal_column: Option<usize>,
     pass: PassOutput,
 }
 
 impl<'a> CellGrid<'a> {
-    /// A grid named `label` over `model` that keeps its selection and zoom in `state`.
+    /// A grid named `label` over `model` that keeps its selection and zoom in `state`. A selection that reaches past the
+    /// model's last row or column moves into the sheet ([`CellSelection::fit`]). Over a model with no rows or no columns
+    /// the selection stays as it is, and no key or press changes it.
     pub fn new(label: impl Into<Label>, model: &'a dyn GridModel, state: &'a mut GridState) -> Self {
         let GridState { selection, zoom: zoom_kept, scroll } = state;
+        let (rows, columns) = (model.rows().count(), model.columns().count());
+        // The cell rules count one column at least, so they do not run for a sheet with none.
+        let select = if rows > 0 && columns > 0 { SelectMode::Cells } else { SelectMode::None };
+        if select == SelectMode::Cells {
+            selection.fit(&CellSpace::new(&Positions::new(rows), columns).merges(model.merges()));
+        }
         let zoom = if zoom_kept.is_finite() { zoom_kept.clamp(*SHEET_ZOOM.start(), *SHEET_ZOOM.end()) } else { 1.0 };
         CellGrid {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
             // A sheet always has an active cell: Escape never clears it, and goes on from a sheet at rest to the dialog
             // around it.
-            items: CollectionProps::new().select(SelectMode::Cells).escape_clears(false),
+            items: CollectionProps::new().select(select).escape_clears(false),
             headings: true,
             percent: (zoom * 100.0).round() as u16,
             levels: (0, 0),
             model,
-            snapshot: selection.clone(),
+            snapshot: if select == SelectMode::Cells { selection.clone() } else { CellSelection::default() },
             selection: Bind::bound(selection),
             zoom,
             zoom_kept,
@@ -271,6 +285,7 @@ impl<'a> CellGrid<'a> {
             selectable: Box::new(move |cell| model.selectable(cell)),
             frame: None,
             reveal: None,
+            reveal_column: None,
             pass: PassOutput::default(),
         }
         .label(label)
@@ -344,7 +359,7 @@ impl craft_ui::contract::Component for CellGrid<'_> {
         let geometry = self.frame.as_ref().map(|frame| frame.geometry.clone());
         let mut pass = std::mem::take(&mut self.pass);
         if collection.events.iter().any(|event| matches!(event, CollectionEvent::Activate(_)))
-            && let Some(cell) = cx.collection_selection().and_then(|selection| selection.active().copied())
+            && let Some(cell) = cx.collection_selection().and_then(|selection| selection.active().copied()).filter(|cell| self.holds(*cell))
         {
             let state = cx.memory::<editor::EditState>();
             if state.mode == editor::Mode::Ready {
@@ -405,11 +420,15 @@ impl Collection for CellGrid<'_> {
     }
 
     fn selection(&mut self) -> Option<BindMut<'_, CellSelection<u32>>> {
-        Some(self.selection.reborrow())
+        self.has_cells().then(|| self.selection.reborrow())
     }
 
     fn reveal(&self) -> Option<&u32> {
         self.reveal.as_ref()
+    }
+
+    fn reveal_column(&self) -> Option<usize> {
+        self.reveal_column
     }
 
     fn zooms(&self) -> bool {
@@ -452,6 +471,16 @@ impl CellGrid<'_> {
         let keep = |offset: f64, past: f32| ((offset + f64::from(past)) * ratio - f64::from(past)).max(0.0);
         let after = ScrollPos { x: keep(before.x, past.x), y: keep(before.y, past.y) };
         self.scroll.reborrow().apply(&EditEvent::set(Mixed::Same(before), after, std::sync::Arc::from(label), None));
+    }
+
+    /// Whether the sheet has `cell`.
+    fn holds(&self, cell: CellAt<u32>) -> bool {
+        cell.row < self.model.rows().count() && cell.column < self.model.columns().count()
+    }
+
+    /// Whether the sheet has rows and columns. One without them shows no selection and keeps the one in its state.
+    fn has_cells(&self) -> bool {
+        self.holds(CellAt::new(0, 0))
     }
 
     /// The layout of the sheet: its frozen lines say where Ctrl+Home lands.

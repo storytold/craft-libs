@@ -818,6 +818,68 @@ fn hovering_a_row_moves_the_lead_and_leaves_the_selected_option_held() {
     assert_eq!(value(&mut fixture), 3, "the lead followed the pointer, so Enter chooses the row under it");
 }
 
+/// An entry the app takes out of the open list leaves the value alone, though the pointer was on it last: the entry now in
+/// its place is no choice of the user's. An arrow key then moves the value. With `preview` on, and for an entry that the
+/// wheel reached, the entry in its place is proposed, and Tab keeps it.
+#[trial]
+fn an_entry_that_leaves_the_open_list_moves_no_value() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    fn shrinking(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
+        let (count, preview) = (*data.value("count", entries.len()), *data.value("preview", false));
+        let select = Select::new("Pick", data.bind("value", 1u8), &entries[..count]);
+        if preview { select.preview().show(ui).into() } else { select.show(ui).into() }
+    }
+    // The open list, which Four left while the pointer was on it last.
+    let without_four = |preview: bool| {
+        let mut fixture = Fixture::story(&Story::new("select_shrinking", shrinking));
+        *fixture.data().value("preview", false) = preview;
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(Key::ArrowDown, Modifiers::ALT);
+        fixture.settle();
+        let four = fixture.by_role(Role::LIST_BOX_OPTION)[3].center();
+        fixture.frame(vec![moved(four)]);
+        fixture.frame(vec![Event::PointerGone]);
+        fixture.settle();
+        assert_eq!(value(&mut fixture), if preview { 4 } else { 1 }, "the preview proposes the entry under the pointer");
+        *fixture.data().value("count", 0_usize) = 3;
+        fixture.settle();
+        assert_eq!(fixture.by_role(Role::LIST_BOX_OPTION).len(), 3, "Four left the open list");
+        fixture
+    };
+    let mut fixture = without_four(true);
+    assert_eq!(value(&mut fixture), 3, "the entry in Four's place is proposed");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 3, "Tab keeps the proposed entry");
+
+    let mut fixture = without_four(false);
+    assert_eq!(value(&mut fixture), 1, "the value stays");
+    fixture.key(Key::ArrowUp, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 2, "the arrow moves the value from the entry in Four's place");
+    *fixture.data().value("count", 0_usize) = 1;
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 1, "the entry an arrow reached gives way to the one in its place");
+
+    let mut fixture = Fixture::story(&Story::new("select_shrinking", shrinking));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").center();
+    fixture.frame(vec![moved(face)]);
+    fixture.frame(vec![wheel_lines(-3.0)]);
+    assert_eq!(value(&mut fixture), 4, "the wheel proposes Four");
+    *fixture.data().value("count", 0_usize) = 3;
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 3, "the entry the wheel reached gives way to the one in its place");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value(&mut fixture), 3, "Tab keeps an entry of the list");
+}
+
 /// A wheel over the view beside an open list scrolls that view: the open list does not take it, stays open and keeps
 /// the value.
 #[trial]

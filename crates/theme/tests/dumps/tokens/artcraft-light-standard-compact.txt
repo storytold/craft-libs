@@ -251,6 +251,7 @@ size.dialog.message = 440
 size.dialog.button = 84
 size.dialog.side_button = 96
 size.dialog.button_height = 24
+size.dialog.message_icon = 32
 size.palette.width = 440
 size.page.column = 820
 size.page.margin = 40

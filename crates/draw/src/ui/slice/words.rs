@@ -7,6 +7,12 @@ craft_ui::words! {
         /// A slice part: `{number}` two digits, `{origin}` one of the origin words, `{width}`, `{height}`, `{x}`, `{y}`
         /// in pixels.
         slice: template "sliceTool.slice" = "Slice {number}, {origin}, {width} by {height} at {x}, {y}";
+        /// A slice part whose badge carries the image icon: the same fields as `slice`.
+        image_slice: template "sliceTool.imageSlice" = "Slice {number}, {origin}, image, {width} by {height} at {x}, {y}";
+        /// A slice part whose badge carries the link icon: the same fields as `slice`.
+        linked_slice: template "sliceTool.linkedSlice" = "Slice {number}, {origin}, linked, {width} by {height} at {x}, {y}";
+        /// A slice part whose badge carries the image icon and the link icon: the same fields as `slice`.
+        linked_image_slice: template "sliceTool.linkedImageSlice" = "Slice {number}, {origin}, image, linked, {width} by {height} at {x}, {y}";
         user: "sliceTool.user" = "user slice";
         auto: "sliceTool.auto" = "auto slice";
         layer: "sliceTool.layer" = "layer slice";
@@ -79,6 +85,12 @@ craft_ui::words! {
         background_white: "slice.backgroundWhite" = "White";
         background_black: "slice.backgroundBlack" = "Black";
         html_note: "slice.htmlNote" = "The cell's text is the slice's HTML text.";
+        /// Slice Options' place and size rows.
+        dimensions: "slice.dimensions" = "Dimensions";
+        x: "slice.x" = "X";
+        y: "slice.y" = "Y";
+        width: "slice.width" = "W";
+        height: "slice.height" = "H";
         divide_title: "slice.divideTitle" = "Divide Slice";
         horizontally: "slice.horizontally" = "Divide Horizontally Into";
         vertically: "slice.vertically" = "Divide Vertically Into";

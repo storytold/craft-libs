@@ -389,6 +389,76 @@ fn the_thread_of_a_dropped_store_watch_ends() {
     assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Err(RecvTimeoutError::Disconnected));
 }
 
+/// The threads have ended when the stop returns, although the watches are still held. A later watch gets no thread.
+#[test]
+fn a_stopped_catalog_ends_its_watches() {
+    let root = temp("watch-stopped");
+    let _remove = RemoveOnDrop(root.clone());
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    // Each watch holds its sender until its thread ends. Nothing changes, so nothing is sent.
+    let (store, store_ended) = mpsc::channel::<()>();
+    let _store = start_store(&cat, HOUR, move |_| {
+        let _ = store.send(());
+    });
+    let (_fonts, fonts_ended) = watch(&cat);
+    assert_eq!([&store_ended, &fonts_ended].map(Receiver::try_recv), [Err(mpsc::TryRecvError::Empty); 2]);
+
+    assert!(cat.stop(Duration::from_secs(60)), "the watches end");
+    let (_late, late_ended) = watch(&cat);
+    assert_eq!([&store_ended, &fonts_ended, &late_ended].map(Receiver::try_recv), [Err(mpsc::TryRecvError::Disconnected); 3]);
+}
+
+/// The rescan of an activation runs on a thread of its own, which a stop waits for. The app hears of no change then.
+#[test]
+fn a_stop_waits_for_the_rescan_of_an_activation() {
+    let root = temp("activation-stopped");
+    let _remove = RemoveOnDrop(root.clone());
+    let (lister, asked, release) = crate::tests::held_lister();
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let timeout = Duration::from_secs(60);
+    release.send(()).unwrap();
+    cat.rescan();
+    asked.recv_timeout(timeout).unwrap();
+    // A folder that was missing, so the change doesn't depend on how fine the file system's times are.
+    write(&root.join("usr/share/fonts/New.ttf"), font(&spec("New", "Regular", 400)));
+    let (refresh, changes) = store_refresh(&cat);
+    assert!(refresh.activated_at(Instant::now()));
+    asked.recv_timeout(timeout).expect("The activation did not rescan.");
+    assert!(!cat.stop(Duration::ZERO), "the lister still holds the rescan");
+
+    drop(release);
+    assert!(cat.stop(timeout), "the rescan ends");
+    assert_eq!((changes.try_recv(), cat.family("New")), (Err(mpsc::TryRecvError::Empty), None));
+    assert!(!refresh.activated_at(Instant::now()));
+}
+
+/// The rescan of an activation has finished, and the app's own function runs after it on the same thread.
+#[test]
+fn a_stop_waits_for_what_the_app_does_after_an_activation() {
+    let root = temp("activation-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let cat = catalog(&root, &Service::default());
+    cat.rescan();
+    write(&root.join("usr/share/fonts/New.ttf"), font(&spec("New", "Regular", 400)));
+    let (entered, called) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let on_change: crate::app::OnChange = Arc::new(move |_| {
+        let _ = entered.send(());
+        let _ = released.lock().unwrap().recv();
+    });
+    let refresh = Arc::new(crate::app::Refresh::new(Arc::clone(&cat), Duration::MAX, Some(on_change)));
+    let timeout = Duration::from_secs(60);
+    assert!(refresh.activated_at(Instant::now()));
+    called.recv_timeout(timeout).expect("The app did not hear of the font.");
+    assert!(!cat.stop(Duration::ZERO), "the app's function still runs");
+
+    drop(release);
+    assert!(cat.stop(timeout), "the activation ends");
+    assert_eq!(cat.family("New").as_deref(), Some("New"));
+}
+
 /// The first scan can have asked the font service before the change.
 #[test]
 fn a_font_turned_on_during_the_first_scan_is_found_after_it() {
@@ -723,7 +793,10 @@ fn a_watch_checks_for_a_missing_font_folder() {
 #[test]
 fn a_watch_checks_for_a_font_folder_on_a_missing_drive() {
     let mut drives = (b'A'..=b'Z').map(|letter| PathBuf::from(format!("{}:\\", char::from(letter))));
-    let Some(drive) = drives.find(|drive| std::fs::canonicalize(drive).is_err()) else { return };
+    let Some(drive) = drives.find(|drive| std::fs::canonicalize(drive).is_err()) else {
+        eprintln!("SKIPPED: every drive letter is in use");
+        return;
+    };
     let missing = drive.join("Fonts");
     let list = WatchedFolders { roots: vec![missing.clone()], all: vec![missing.clone()] };
     let (notices, _inbox) = mpsc::channel();

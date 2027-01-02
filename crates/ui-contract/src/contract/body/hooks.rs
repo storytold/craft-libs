@@ -1326,9 +1326,13 @@ impl BodyHooks<'_> {
         self.read_thickness(&env.tokens);
         self.row = env.tokens.size.control.md;
         let Some(scroll) = scroll else { return };
-        // A layer opening resets saved scrolling unless the body already has an explicit reset.
-        let opening = match props.mount {
-            Mount::Layer(_) => crate::runtime::overlay::appears(&ctx, id, false),
+        // A layer opening resets saved scrolling unless the body already has an explicit reset. A viewport mount opens in
+        // its own window, or as its fallback layer in this one. A layer that fades out keeps its place.
+        let opening = match &props.mount {
+            Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()) => {
+                crate::runtime::overlay::appears_in_own_window(&ctx, id)
+            }
+            Mount::Layer(_) | Mount::Viewport { .. } => crate::runtime::overlay::appears(&ctx, id, !self.open),
             _ => crate::runtime::overlay::drawing_parent(&ctx).is_some_and(|layer| crate::runtime::overlay::opening(&ctx, layer)),
         };
         // A reset still pending from `reset_scroll` (held while the layer exits) is not reset again on opening; it ends
@@ -1517,7 +1521,7 @@ impl BodyHooks<'_> {
         if props.collapse.is_some() && core.activation().is_some_and(|activation| activation.by_key) {
             self.open = !self.open;
         }
-        self.band_double(core);
+        self.band_double(props, core);
         self.surface_press(surface, core);
         let band = props.header.is_some_and(|header| header.band == DragBand::Move);
         if (band || matches!(props.mount, Mount::Viewport { .. } | Mount::Window { .. }))

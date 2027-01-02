@@ -28,8 +28,20 @@ pull in heavier dependencies.
 | always (native) | `owner_only`: files only their user can read on Windows, as mode `0600` makes them on Unix. `restrict_to_owner` gives a file an access list of the user and SYSTEM only, `create_private_dir` and `create_private_file` create a folder or file with that access list from the start, `open_new_private_file` opens such a new file for writing, the functions whose name ends in `_where_kept` create an ordinary file or folder on a volume that keeps no access lists (FAT32, exFAT), where the others fail, `restrict_to_owner_where_kept` makes an existing file or folder private and leaves it as it is on such a volume, `read_with_sddl` reads a file with its security descriptor through one handle, `sddl_of_file` reads the descriptor of an open file, and `foreign_access` says why a descriptor is not the user's alone. They call the Windows security functions in this process through `craft-win32` and start no other program. On macOS, `remove_access_list` takes the access control list of a file or folder away, `restrict_to_owner_where_kept` also takes the mode bits of the group and others away, and `create_private_dir_where_kept` creates a folder with mode `0700` and none. The module is the crate [`craft-owner-only`](../owner-only/README.md). `runs_at_high_integrity` reads the integrity level from the process's access token the same way. |
 | always | `PlatformText`: a user-visible message of a platform service (id, English text with `{name}` placeholders) that the app looks up in its own catalog. The open, clipboard, drag-out, watch, default-app and temp services and craft-dialogs' save flow use it. No words table lists them yet, so the missing-translation list does not show them. |
 | `screen` | Screen capture for the screen colour picker (`craft_platform::screen`). |
-| `apple-events` | Apple Events requests on macOS (`open::apple_events`), through `fmv-macos-events`. |
+| `apple-events` | Apple Events requests on macOS (`open::apple_events`): open-documents and quit, through `craft-appkit`. GetURL is not taken. |
 
+
+## Autosave when the clock stands still
+
+If a host passes the same instant to `due(now, docs)` on every wake, it never reaches a future
+`deadline()`. With autosave enabled, the app must schedule saves and retries using its own timer
+or events. On each scheduled wake, call `autosave_now()` and then `due(now, docs)` with the current
+documents. Process both the `save` and `discard` lists.
+
+Report each write through `finished` and each recovery copy removal through `discarded`.
+After either fails, schedule another pass. It retries a write if the document still needs saving
+and a removal if the document is still clean or closed. Pass an empty document list if the last
+document has closed so cleanup can still run.
 
 ## Native dialogs
 

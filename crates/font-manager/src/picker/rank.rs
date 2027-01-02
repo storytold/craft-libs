@@ -1,12 +1,13 @@
 //! What the picker knows about the installed families: names in the interface language, classes and
 //! traits read from the faces' tables, the filtered list and its order, and the sample text of a row.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, ShaperRules, cluster_characters, is_hidden};
 use craft_font_cmap::CharacterMap;
+use craft_font_info::authored_names::{published_language, record_language};
 use craft_font_instructions::FaceOutlines;
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
@@ -335,12 +336,13 @@ impl FamilyInfos {
         } else {
             Vec::new()
         };
+        let name_language = NameLanguage::new(listing.language);
         let mut ranked: Vec<(Rank, FamilyRow)> = catalog
             .listed_families()
             .iter()
             .filter_map(|family| {
                 let info = self.families.get(family)?;
-                let shown = shown_name(info, family, listing.language, english);
+                let shown = shown_name(info, family, &name_language, english);
                 let own = family.as_str();
                 let localized = || info.localized.iter().map(|n| n.name.as_str()).filter(move |name| !name.eq_ignore_ascii_case(own));
                 let names = || [own, shown.as_str()].into_iter().chain(localized());
@@ -627,15 +629,26 @@ pub(crate) fn sample_choice(sample: &str, shown: &str) -> impl Fn(&FaceBytes) ->
     move |face| draws(face, &sample, &shown).unwrap_or_default()
 }
 
+/// The fourth Mongolian variation selector. The shaper of the sample painter (epaint) shows it, unlike the catalog's.
+const FOURTH_SELECTOR: char = '\u{180F}';
+
+/// Does the sample painter hide `c` in a face without a glyph for it?
+fn painter_hides(c: char) -> bool {
+    c != FOURTH_SELECTOR && is_hidden(c)
+}
+
 /// The characters that show something in a cluster the face can draw.
 pub(crate) fn shown_characters(cluster: &str, has: impl Fn(char) -> bool) -> Option<Vec<char>> {
     // In a face without a space the shaper takes these characters out.
-    if cluster.chars().all(is_hidden) {
+    if cluster.chars().all(painter_hides) {
         return Some(Vec::new());
     }
+    if cluster.contains(FOURTH_SELECTOR) && !has(FOURTH_SELECTOR) {
+        return None;
+    }
     // The painter shapes several scripts in one run, without rules specific to one script or font.
-    let drawn = cluster_characters(cluster, ShaperRules::default(), &has)?;
-    let shown: Vec<_> = drawn.into_iter().filter(|c| !c.is_whitespace() && !is_hidden(*c)).collect();
+    let drawn = cluster_characters(cluster, ShaperRules::default(), |c| painter_hides(c) || has(c))?;
+    let shown: Vec<_> = drawn.into_iter().filter(|c| !c.is_whitespace() && !painter_hides(*c)).collect();
     // The painter picks the face by the first character, even if the shaper draws another one.
     (shown.is_empty() || cluster.chars().next().is_some_and(has)).then_some(shown)
 }
@@ -671,7 +684,7 @@ fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
         .mappings()
         .filter(|(_, glyph)| inked(*glyph))
         .filter_map(|(cp, _)| char::from_u32(cp))
-        .filter(|c| !c.is_whitespace() && !c.is_control() && !is_hidden(*c))
+        .filter(|c| !c.is_whitespace() && !c.is_control() && !painter_hides(*c))
         .take(6)
         .collect();
     Some(first)
@@ -693,9 +706,47 @@ pub(super) fn regular_face(faces: &[FaceInfo]) -> Option<&FaceInfo> {
     faces.iter().min_by_key(|f| (f.italic, (f.weight - 400.0).abs() as u32))
 }
 
+/// The interface language that the families' names are looked up in, or the language of a name.
+pub(super) struct NameLanguage<'a> {
+    tag: &'a str,
+    record_tag: OnceCell<Option<&'static str>>,
+}
+
+impl<'a> NameLanguage<'a> {
+    /// `tag` is a language tag or a glibc locale, whose character set (`es_ES.UTF-8`) says nothing about the language.
+    pub(super) fn new(tag: &'a str) -> Self {
+        let without_set = tag.split_once('.').filter(|(_, rest)| !rest.contains('@')).map_or(tag, |(locale, _)| locale);
+        Self { tag: without_set, record_tag: OnceCell::new() }
+    }
+
+    /// The tag under whose Windows ID fonts store a name in this language: `es-ES` for `es`, `mn-Mong-CN` for `mn-CN`,
+    /// and `sr-Latn-RS` for `sr_RS@latin`.
+    fn record_tag(&self) -> Option<&'static str> {
+        *self.record_tag.get_or_init(|| {
+            let mut parts = subtags(self.tag);
+            let language = parts.next()?;
+            record_language(&[language].into_iter().chain(modifier_script(self.tag)).chain(parts).collect::<Vec<_>>().join("-"))
+        })
+    }
+
+    /// The region of the tag, else the main one of its language and script.
+    fn region(&self) -> Option<&'a str> {
+        region(self.tag).or_else(|| region(self.record_tag()?))
+    }
+
+    /// The tag to read the script of the language from: its own when it names a script, else the one of
+    /// [`Self::record_tag`], in which the region can decide it (`mn-Mong-CN` for `mn-CN`).
+    fn script_tag(&self) -> &'a str {
+        if modifier_script(self.tag).is_some() || script_subtag(self.tag).is_some() {
+            return self.tag;
+        }
+        self.record_tag().unwrap_or(self.tag)
+    }
+}
+
 /// The name shown for a family: its record nearest the interface language ([`language_distance`]), else the family name.
 /// Of the records in the interface's script, one with a name of its own goes before one that repeats the family name.
-pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: bool) -> String {
+pub(super) fn shown_name(info: &Info, family: &str, language: &NameLanguage<'_>, english: bool) -> String {
     if english || language_distance("en", language).is_some() {
         return family.to_owned();
     }
@@ -710,38 +761,78 @@ pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: boo
 
 /// The [`language_distance`] of a name in the interface language but in another script: Simplified Chinese for
 /// Traditional, Cyrillic Serbian for Latin.
-const OTHER_SCRIPT: u8 = 3;
+const OTHER_SCRIPT: u8 = 5;
 
-/// How far a name's language tag is from the interface language `wanted`, or `None` for another language: 0 the same
-/// tag, 1 the same language in the same script, 2 Traditional Chinese with the forms of the other region (`zh-HK` for
-/// `zh-TW`), [`OTHER_SCRIPT`]. `zh-Hant` names no region and is also the tag of a font's Hong Kong record, so it is 1
-/// for every Traditional Chinese interface.
-fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
-    fn subtags(tag: &str) -> impl Iterator<Item = &str> {
-        tag.split(['-', '_'])
+/// How far a name's language tag is from the interface language, or `None` for another language: 0 the same tag, 1 the
+/// tag under whose Windows ID fonts store a name in that language ([`NameLanguage::record_tag`]), 2 the same language,
+/// script and region (`es-ES_tradnl`), 3 the same language in the same script, 4 Traditional Chinese with the forms of
+/// the other region (`zh-HK` for `zh-TW`), [`OTHER_SCRIPT`]. `zh-Hant` names no region and is also the tag of a font's
+/// Hong Kong record, so it is 3 for every other Traditional Chinese interface. A name under a Windows language ID can
+/// have another language subtag ([`published_language`]), so `no` counts as `nb`, and `nn` is a language of its own.
+fn language_distance(tag: &str, language: &NameLanguage<'_>) -> Option<u8> {
+    fn primary_language(tag: &str) -> Option<&str> {
+        subtags(tag).next().map(published_language)
     }
-    if !subtags(tag).next()?.eq_ignore_ascii_case(subtags(wanted).next()?) {
+    fn same_tag(a: &str, b: &str) -> bool {
+        a.len() == b.len() && a.split(['-', '_']).zip(b.split(['-', '_'])).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+    let wanted = language.tag;
+    if !primary_language(tag)?.eq_ignore_ascii_case(primary_language(wanted)?) {
         return None;
     }
-    if tag.len() == wanted.len() && subtags(tag).zip(subtags(wanted)).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
+    if same_tag(tag, wanted) {
         return Some(0);
     }
-    match (unread_script(tag), unread_script(wanted)) {
+    if language.record_tag().is_some_and(|record_tag| same_tag(tag, record_tag)) {
+        return Some(1);
+    }
+    // The catalog gives the name under the Windows ID of `zh-CN` as `zh-Hans`.
+    let name_region = if tag.eq_ignore_ascii_case("zh-Hans") { Some("CN") } else { region(tag) };
+    let same_region = name_region.is_some_and(|region| language.region().is_some_and(|wanted| region.eq_ignore_ascii_case(wanted)));
+    let same_script_distance = if same_region { 2 } else { 3 };
+    let (name_script, wanted_script) = (NameLanguage::new(tag).script_tag(), language.script_tag());
+    match (unread_script(name_script), unread_script(wanted_script)) {
         (None, None) => {}
-        (a, b) => return Some(if a == b { 1 } else { OTHER_SCRIPT }),
+        (a, b) => return Some(if a == b { same_script_distance } else { OTHER_SCRIPT }),
     }
     // `han` gives Latin Chinese (`zh-Latn`) forms too, so the scripts are compared first.
-    let wanted_scripts = craft_i18n::scripts(wanted);
-    if !craft_i18n::scripts(tag).iter().any(|script| wanted_scripts.contains(script)) {
+    let wanted_scripts = craft_i18n::scripts(wanted_script);
+    if !craft_i18n::scripts(name_script).iter().any(|script| wanted_scripts.contains(script)) {
         return Some(OTHER_SCRIPT);
     }
-    Some(match (craft_i18n::han(tag), craft_i18n::han(wanted)) {
+    Some(match (craft_i18n::han(name_script), craft_i18n::han(wanted_script)) {
         (Some(a), Some(b)) if a != b => match (a, b) {
             (Han::Simplified, _) | (_, Han::Simplified) => OTHER_SCRIPT,
-            _ if tag.eq_ignore_ascii_case("zh-Hant") => 1,
-            _ => 2,
+            _ if tag.eq_ignore_ascii_case("zh-Hant") => 3,
+            _ => 4,
         },
-        _ => 1,
+        _ => same_script_distance,
+    })
+}
+
+/// The subtags of a language tag before its first extension or private use, which starts with a one-letter subtag. The
+/// character set and the modifier of a glibc locale (`sr_RS.UTF-8@latin`) are left out.
+fn subtags(tag: &str) -> impl Iterator<Item = &str> {
+    tag.split(['.', '@']).take(1).flat_map(|tag| tag.split(['-', '_'])).take_while(|s| s.len() != 1)
+}
+
+/// The script that the modifier of a glibc locale names (`sr_RS.UTF-8@latin`).
+fn modifier_script(tag: &str) -> Option<&'static str> {
+    let (_, modifier) = tag.split_once('@')?;
+    [("latin", "Latn"), ("cyrillic", "Cyrl")].into_iter().find_map(|(name, script)| modifier.eq_ignore_ascii_case(name).then_some(script))
+}
+
+/// The script subtag of a language tag. An extension or a private use names none.
+fn script_subtag(tag: &str) -> Option<&str> {
+    subtags(tag).skip(1).find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// The region subtag of a language tag. An extension or a private use names none.
+fn region(tag: &str) -> Option<&str> {
+    subtags(tag).skip(1).find(|s| match s.len() {
+        2 => s.bytes().all(|b| b.is_ascii_alphabetic()),
+        3 => s.bytes().all(|b| b.is_ascii_digit()),
+        _ => false,
     })
 }
 
@@ -751,14 +842,11 @@ fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
 /// too, as in the font catalog.
 fn unread_script(tag: &str) -> Option<String> {
     // A glibc locale (`iu_CA.UTF-8@latin`): `scripts` reads these modifiers before a subtag.
-    if tag.split_once('@').is_some_and(|(_, m)| ["latin", "cyrillic"].iter().any(|script| m.eq_ignore_ascii_case(script))) {
+    if modifier_script(tag).is_some() {
         return None;
     }
-    let mut subtags = tag.split(['.', '@']).next()?.split(['-', '_']).map(str::to_ascii_lowercase);
-    let language = subtags.next()?;
-    // An extension or a private use starts with a one-letter subtag and names no script.
-    let script = subtags.take_while(|s| s.len() != 1).find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
-    let script = script.or_else(|| match language.as_str() {
+    let language = subtags(tag).next()?.to_ascii_lowercase();
+    let script = script_subtag(tag).map(str::to_ascii_lowercase).or_else(|| match language.as_str() {
         "iu" => Some("cans".to_owned()),
         "ii" => Some("yiii".to_owned()),
         "chr" => Some("cher".to_owned()),

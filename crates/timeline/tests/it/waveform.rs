@@ -797,6 +797,46 @@ fn a_slow_click_moves_no_grip_and_a_slow_double_click_resets_it() {
     assert_eq!(grips.values.borrow()[2], RESET, "a slow double click resets it");
 }
 
+/// A click on one grip and the next on the grip beside it, within the reach of a double click, reset neither. One more click
+/// on the second grip makes a double click on it, which resets it.
+#[trial]
+fn a_click_on_the_grip_beside_resets_no_grip() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let width = grips.fixture.by_label("Loop end").expect("loop end grip").rect.width();
+    // The first grip ends where the third begins.
+    grips.values.borrow_mut()[0] = 0.5 - f64::from(width / 600.0);
+    grips.fixture.settle();
+    let edge = grips.at(0.5) - vec2(width / 2.0, 0.0);
+    let (first, third) = (edge - vec2(1.0, 0.0), edge + vec2(1.0, 0.0));
+    grips.fixture.click_at(first).click_at(third).settle();
+    assert!(grips.events.borrow().is_empty(), "a click on each grip edits nothing: {:?}", grips.events.borrow());
+    grips.fixture.click_at(third).settle();
+    assert_eq!((grips.moved(), grips.values.borrow()[2]), (vec![2], RESET), "the double click resets its own grip");
+}
+
+/// The release of a double click on a grip resets it, also when the next press goes down elsewhere in the same pass.
+#[trial]
+fn a_double_click_resets_its_grip_when_the_next_press_comes_in_the_pass_of_its_release() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let (at, elsewhere) = (grips.at(0.5), grips.at(0.2));
+    grips.fixture.click_at(at).frame(vec![pointer::press(at)]);
+    grips.fixture.frame(vec![pointer::release(at), pointer::moved(elsewhere), pointer::press(elsewhere)]);
+    grips.fixture.frame(vec![pointer::release(elsewhere)]).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "the release of the second press resets the grip");
+}
+
+/// The second press of a double click on a grip resets it at its release, also when it is held past the time of a double
+/// click and another button is clicked meanwhile.
+#[trial]
+fn a_held_second_press_resets_its_grip_after_a_secondary_click() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let at = grips.at(0.5);
+    grips.fixture.click_at(at).frame(vec![pointer::press(at)]);
+    grips.fixture.advance(1.0).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
+    grips.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "the release of the second press resets the grip");
+}
+
 /// The middle of the strip a fixture shows.
 fn middle(fixture: &Fixture) -> Pos2 {
     fixture.by_label("Waveform").expect("waveform").center()

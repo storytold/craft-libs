@@ -1000,26 +1000,31 @@ fn a_placed_window_without_a_position_takes_a_new_size_once_open() {
 
 /// A window the platform reports no scale for takes the scale of the monitor under its corner, found from its rects at
 /// zoom 1. At zoom 2 a window at (600, 100) points is at (1200, 200) at zoom 1, on the first of two monitors at scale 1,
-/// and is recorded there at scale 1, not on the scale-2 monitor that starts at 1920 pixels.
+/// and is recorded there at scale 1, not on the scale-2 monitor right of it. That monitor starts at pixel 1920. On macOS,
+/// where the desktop is laid out in points, it starts at point 1920, which is pixel 3840 at its scale.
 #[trial]
 fn a_window_without_its_own_scale_is_recorded_on_the_monitor_under_it_at_any_interface_zoom() {
     use craft_behavior::{Monitor, MonitorKey};
-    let system = Arc::new(FakeSystem::new());
-    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
-    let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [1920, 0], [2880, 1800], 2.0);
-    system.set_monitors(vec![first.clone(), second]);
-    let store = Arc::new(Mutex::new(Store::in_memory()));
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system).placement(store.clone()));
-    windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
-    let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
-    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
-    (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
-    let stored = main_entry(&store).expect("the recorded placement");
-    assert_eq!(
-        (stored.scale, stored.position_px, stored.monitor),
-        (first.scale, Some([1200, 200]), Some(first.key)),
-        "recorded on the monitor under the corner at zoom 1"
-    );
+    let mac = ShellInfo::default().os(Os::Mac).runtime(Runtime::Native).caps(Caps::native(Os::Mac));
+    for (shell, seam) in [(linux_on(Backend::X11), 1920), (mac, 3840)] {
+        let os = shell.os;
+        let system = Arc::new(FakeSystem::new());
+        let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+        let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [seam, 0], [2880, 1800], 2.0);
+        system.set_monitors(vec![first.clone(), second]);
+        let store = Arc::new(Mutex::new(Store::in_memory()));
+        let windows = Windows::with(InstallSpec::new(shell, system).placement(store.clone()));
+        windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
+        let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
+        (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+        let stored = main_entry(&store).expect("the recorded placement");
+        assert_eq!(
+            (stored.scale, stored.position_px, stored.monitor),
+            (first.scale, Some([1200, 200]), Some(first.key)),
+            "{os:?}: recorded on the monitor under the corner at zoom 1"
+        );
+    }
 }
 
 /// photocraft#20682: the placement store's file write syncs the file to the disk, which held the UI thread 10-400 ms
@@ -8909,6 +8914,39 @@ fn placing_a_minimized_window_below_its_minimum_restores_it_at_the_placed_size()
     assert!(lowered.x <= PLACED.width() && lowered.y <= PLACED.height(), "the minimum fits the placed size: {lowered:?}");
 }
 
+/// A window placed in the pass in which the interface zoom changes keeps its frame: the frame takes the same pixels, which
+/// are fewer points at a larger zoom, so the outer rect is the placed one in points at the new zoom.
+#[trial]
+fn a_window_placed_as_the_interface_zoom_changes_keeps_its_frame() {
+    const TITLE: f32 = 30.0;
+    let inner = Rect::from_min_size(Pos2::new(100.0, 130.0), Vec2::new(400.0, 300.0));
+    let placed = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(360.0, 240.0));
+    for zoom in [1.0, 2.0, 0.5] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(Rect::from_min_max(inner.min - Vec2::new(0.0, TITLE), inner.max)),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        windows.frame(vec![], vec![], |_| {});
+        windows.frame(vec![], vec![], |_| {});
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let zooms = Cell::new(None);
+        let out = windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            zooms.set(host.facts(ViewportId::ROOT).map(|facts| (facts.zoom, ui.ctx().zoom_factor())));
+            assert!(host.set_outer(ViewportId::ROOT, placed), "the commands went out");
+        });
+        assert_eq!(zooms.get(), Some((1.0, zoom)), "the window was measured at the zoom before");
+        let size = out.commands.iter().rev().find_map(|(id, command)| match command {
+            ViewportCommand::InnerSize(size) if *id == ViewportId::ROOT => Some(*size),
+            _ => None,
+        });
+        assert_eq!(size, Some(placed.size() - Vec2::new(0.0, TITLE / zoom)), "zoom {zoom}: the title bar keeps its pixels");
+    }
+}
+
 /// On a desktop of two monitors at different scales, a window whose corner lies on the second reports the second as
 /// its monitor, and, with no scale of its own from the platform, takes that monitor's scale: one rule finds both.
 #[trial]
@@ -9160,6 +9198,67 @@ fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_des
     assert_eq!(found.as_deref(), Some("second"), "Windows at scale 1.25 and zoom 0.9: a window at the seam is on the monitor it starts");
 }
 
+/// A placement names the monitor that shows most of the window. At an interface zoom the desktop pixels of the window are
+/// its points times the zoom and the scale. On macOS, where points are the desktop's, the monitors are compared in points,
+/// whatever scale the window reports. The facts of the window tell the zoom. The geometry kept for a graceful restart
+/// names the same monitor.
+#[trial]
+fn a_placement_names_the_monitor_showing_most_of_the_window_at_an_interface_zoom() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let side_by_side = || {
+        vec![
+            Monitor::new(MonitorKey::new("first", [1000, 1000]), [0, 0], [1000, 1000], 1.0),
+            Monitor::new(MonitorKey::new("second", [1000, 1000]), [1000, 0], [1000, 1000], 1.0),
+        ]
+    };
+    // In points, 1600 wide at scale 1, and 800 wide at scale 2 right of it.
+    let mixed = vec![
+        Monitor::new(MonitorKey::new("first", [1600, 1000]), [0, 0], [1600, 1000], 1.0),
+        Monitor::new(MonitorKey::new("second", [1600, 1200]), [3200, 0], [1600, 1200], 2.0),
+    ];
+    // In points, 0 to 1000 and 1200 to 2200, with a gap between them.
+    let apart = vec![
+        Monitor::new(MonitorKey::new("first", [2000, 1000]), [0, 0], [2000, 1000], 2.0),
+        Monitor::new(MonitorKey::new("second", [1000, 1000]), [1200, 0], [1000, 1000], 1.0),
+    ];
+    let cases = [
+        // Pixels 1200 to 1600.
+        (Os::Windows, side_by_side(), 2.0, 600.0, 200.0, "second"),
+        // Pixels 800 to 950.
+        (Os::Windows, side_by_side(), 0.5, 1600.0, 300.0, "first"),
+        // Points 1500 to 1900, of which 300 are right of the seam at 1600.
+        (Os::Mac, mixed, 1.0, 1500.0, 400.0, "second"),
+        // Points 1180 to 1190, in the gap and nearest to the second one.
+        (Os::Mac, apart, 1.0, 1180.0, 10.0, "second"),
+    ];
+    for (os, monitors, zoom, left, width, expected) in cases {
+        let case = format!("{os:?} at zoom {zoom}, from {left}");
+        let system = Arc::new(FakeSystem::new());
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let placed = Rect::from_min_size(Pos2::new(left, 50.0), Vec2::new(width, 200.0));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..reported_root(placed, false, false) });
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |_| {});
+        }
+        let host = WindowHost::of(&windows.ctx);
+        assert_eq!(host.facts(ViewportId::ROOT).map(|facts| facts.zoom), Some(zoom), "{case}: the facts tell the zoom");
+        let named = host.placement(ViewportId::ROOT, None).and_then(|placement| placement.monitor).map(|key| key.name);
+        assert_eq!(named.as_deref(), Some(expected), "{case}: the host's placement");
+
+        windows.frame(vec![], vec![], |_| {
+            assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+        });
+        windows.root_info(reported_root(placed, false, true));
+        windows.frame(vec![], vec![], |_| {});
+        windows.ctx.on_exit();
+        let kept = host.standard_for_graceful_restart().and_then(|standard| standard.placement).and_then(|placement| placement.monitor);
+        assert_eq!(kept.map(|key| key.name).as_deref(), Some(expected), "{case}: the geometry from before full screen");
+    }
+}
+
 /// The monitor of the main window asked in its own pass while the interface zoom changes from 1 to 2. The window's
 /// corner at pixel 1100 on the first of two scale-1 monitors is listed at 1100 points in the input measured before the
 /// pass applies the new zoom, and at 550 points after.
@@ -9179,7 +9278,10 @@ fn the_main_windows_monitor_across_a_zoom_change_stays_the_monitor_under_it() {
     let seen = std::cell::RefCell::new(Vec::new());
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            let found = WindowHost::of(ui.ctx()).monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            let host = WindowHost::of(ui.ctx());
+            let found = host.monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            let named = host.placement(egui::ViewportId::ROOT, None).and_then(|placement| placement.monitor).map(|key| key.name);
+            assert!(named.is_none() || named == found, "the placement names the monitor under the window: {named:?}, {found:?}");
             seen.borrow_mut().push((ui.ctx().zoom_factor(), found));
         })
     };
@@ -9526,6 +9628,150 @@ fn a_window_that_passes_the_pointer_covers_nothing() {
         assert_eq!(host.viewports_at(shown.center()).contains(&id), !passes_pointer, "listed (passes the pointer: {passes_pointer})");
         assert_eq!(host.covered_at(ViewportId::ROOT, shown.center()), !passes_pointer, "covered (passes the pointer: {passes_pointer})");
     }
+}
+
+/// A window reads no pointer where a popup window opened from it, or from that popup, lies, also when the window system
+/// reports the pointer's moves there to the window. It reads the pointer beside the popups, once they have closed, while
+/// a button that went down in it is held, under a popup that passes the pointer, and under one that is minimized or whose
+/// place the window system does not report. A move over a popup's edge needs a pass, though the window shows the same on
+/// both sides.
+#[trial]
+fn a_window_reads_no_pointer_under_the_popups_opened_from_it() {
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let placed = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::splat(300.0));
+    let windows = on_x11();
+    windows.root_info(ViewportInfo { focused: Some(false), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+    // Each layer opens from the body of the one before it, the first from the palette's.
+    let (layers, hover) = (RefCell::new(Vec::<Overlay>::new()), Cell::new(None));
+    let frames = |count: usize| {
+        after_frames(count, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    hover.set(craft_ui::runtime::pointer::hover_point_in(ui.ctx(), Rect::from_min_size(Pos2::ZERO, placed.size())));
+                    let layers = layers.borrow();
+                    let layer = |at: usize| {
+                        let overlay = layer_at_the_menu(layers.get(at)?.clone());
+                        Some(Modal { common: Common::new(), props: ContainerProps::new().mount(Mount::Layer(overlay)) }.id_salt(at))
+                    };
+                    if let Some(outer) = layer(0) {
+                        outer.show(ui, |ui, _| {
+                            if let Some(inner) = layer(1) {
+                                inner.show(ui, |_, _| {});
+                            }
+                        });
+                    }
+                });
+            })
+        })
+    };
+    let palette = builder_titled(&frames(3), "tool").0;
+    windows.focus(palette);
+    let show = |overlays: Vec<Overlay>| {
+        layers.replace(overlays);
+        let out = frames(PAST_THE_WAIT);
+        let popups = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, palette].contains(id));
+        let place = |popup: ViewportId| windows.facts(popup).inner_rect.expect("the popup's place").translate(-placed.min.to_vec2());
+        popups.map(|popup| (popup, place(popup))).collect::<Vec<_>>()
+    };
+    let send = |events: Vec<Event>| {
+        windows.send(palette, events);
+        frames(1);
+        hover.get()
+    };
+    let needs_pass = |from: Pos2, to: Pos2| craft_ui::runtime::pointer::move_needs_pass(&windows.ctx, palette, Some(from), to);
+    let [(_, outer), (_, inner)] = show(vec![Overlay::menu(), Overlay::menu()])[..] else { panic!("each menu shows in a popup window") };
+    let (on_outer, on_inner) = (outer.min + Vec2::splat(4.0), inner.max - Vec2::splat(4.0));
+    assert!(!inner.contains(on_outer) && !outer.contains(on_inner), "each point lies under one popup: {outer:?}, {inner:?}");
+    let beside = Pos2::new(280.0, 280.0);
+    assert_eq!(send(vec![moved(on_outer)]), None, "the popup opened from the window");
+    assert!(needs_pass(on_outer, beside), "a move out from under the popup");
+    assert!(!needs_pass(on_outer, on_outer + Vec2::splat(2.0)), "a move under the popup");
+    assert_eq!(send(vec![moved(on_inner)]), None, "the popup opened from that popup");
+    assert_eq!(send(vec![moved(beside)]), Some(beside), "beside the popups");
+
+    assert_eq!(send(vec![moved(on_outer)]), None);
+    assert!(show(vec![]).is_empty(), "the popups close");
+    assert_eq!(hover.get(), Some(on_outer), "the pointer is the window's once the popups have closed");
+    send(vec![Event::PointerGone]);
+    assert!(!needs_pass(on_outer, beside), "the same move with no popup over the window");
+    send(vec![moved(on_outer)]);
+    show(vec![Overlay::menu()]);
+    assert_eq!(hover.get(), None, "a popup opens over the still pointer");
+
+    show(vec![]);
+    send(vec![moved(beside), press(beside)]);
+    show(vec![Overlay::menu()]);
+    assert_eq!(send(vec![moved(on_outer)]), Some(on_outer), "the press that began in the window goes on");
+    assert_eq!(send(vec![release(on_outer)]), Some(on_outer), "and ends in it");
+    assert_eq!(send(vec![]), None, "after the release the pointer is the popup's");
+
+    let mut passive = Overlay::status(desktop, egui::Align2::LEFT_TOP);
+    passive.rank = craft_ui::runtime::overlay::Rank::Popup;
+    show(vec![]);
+    let [(_, popup)] = show(vec![passive])[..] else { panic!("the passive popup shows in a popup window") };
+    let at = popup.center();
+    assert_eq!(send(vec![moved(at)]), Some(at), "a popup that passes the pointer");
+
+    show(vec![]);
+    let [(popup, place)] = show(vec![Overlay::menu()])[..] else { panic!("the menu shows in a popup window") };
+    assert_eq!(send(vec![moved(place.center())]), None, "a popup at a reported place");
+    let popup_place = place.translate(placed.min.to_vec2());
+    let reported = Some(popup_place);
+    let minimized = ViewportInfo { minimized: Some(true), inner_rect: reported, outer_rect: reported, ..ViewportInfo::default() };
+    let placed_popup = ViewportInfo { inner_rect: reported, outer_rect: reported, ..ViewportInfo::default() };
+    for (info, opener_place, at, case) in [
+        (minimized, Some(placed), place.center(), "a minimized popup"),
+        (ViewportInfo::default(), Some(placed), place.center(), "a popup whose place is not reported"),
+        (placed_popup, None, popup_place.center(), "an opener whose place is not reported"),
+    ] {
+        windows.own_info(popup, info);
+        windows.child_info(ViewportInfo { focused: Some(true), inner_rect: opener_place, outer_rect: opener_place, ..ViewportInfo::default() });
+        windows.send(palette, vec![moved(at)]);
+        frames(2);
+        assert_eq!(hover.get(), Some(at), "{case}");
+    }
+}
+
+/// A window that lies in front of another window's popup reads the pointer there: the popup was not opened from it.
+#[trial]
+fn a_window_in_front_of_another_windows_popup_reads_the_pointer() {
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let placed = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::splat(300.0));
+    let windows = on_x11();
+    windows.root_info(ViewportInfo { focused: Some(false), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+    let (menu, hovers) = (Cell::new(false), Cell::new([None; 2]));
+    let hover = |ui: &egui::Ui| craft_ui::runtime::pointer::hover_point_in(ui.ctx(), Rect::from_min_size(Pos2::ZERO, placed.size()));
+    let frames = |count: usize| {
+        after_frames(count, || {
+            windows.frame(vec![], vec![], |ui| {
+                let (mut behind, mut front) = (None, None);
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    behind = hover(ui);
+                    if menu.get() {
+                        let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::menu())));
+                        Modal { common: Common::new(), props }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+                Palette::new("front", Some(WindowSpec::tool())).show(ui, |ui, _| front = hover(ui));
+                hovers.set([behind, front]);
+            })
+        })
+    };
+    let out = frames(3);
+    let (tool, front) = (builder_titled(&out, "tool").0, builder_titled(&out, "front").0);
+    windows.focus(tool);
+    menu.set(true);
+    let out = frames(PAST_THE_WAIT);
+    let popup = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, tool, front].contains(id)).expect("the menu's window");
+    let at = windows.facts(popup).inner_rect.expect("the menu's place").center() - placed.min.to_vec2();
+    windows.focus(front);
+    windows.send(tool, vec![moved(at)]);
+    windows.send(front, vec![moved(at)]);
+    frames(1);
+    assert!(WindowHost::of(&windows.ctx).viewports_under(front, at).contains(&popup), "the menu shows there and takes the pointer");
+    assert_eq!(hovers.get(), [None, Some(at)], "the window that opened the menu, and the one in front of it");
 }
 
 /// A window the app opens with egui itself stands as its builder says: one that stays on top, or on Windows one the main

@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use craft_behavior::{CellSelection, EditEvent, Mixed, PartKey, PartRef, ScrollPos};
+use craft_behavior::{CancelReason, CellDirection, CellSelection, EditEvent, Mixed, PartKey, PartRef, ScrollPos};
 use craft_table::ui::{
     CellAt, CellEdit, CellGrid, CellGridStyle, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex,
     OutlineAxis, OutlineBandStyle, OutlineGroup, SHEET_COLUMNS, SHEET_ROWS, SheetGeometry,
@@ -74,18 +74,28 @@ fn rig(hidden_column: Option<u32>, selection: CellSelection<u32>, zoom: f32) -> 
 
 /// A rig whose grid `configure` sets the props of.
 fn rig_with(hidden_column: Option<u32>, selection: CellSelection<u32>, zoom: f32, configure: impl Fn(CellGrid<'_>) -> CellGrid<'_> + 'static) -> Rig {
+    let seen_zoom = Rc::new(Cell::new(0.0));
+    rig_over(move || Sheet::new(hidden_column, seen_zoom.clone()), selection, zoom, configure)
+}
+
+/// A rig over the sheet that `model` gives in each pass, whose grid `configure` sets the props of.
+fn rig_over<M: GridModel>(
+    model: impl Fn() -> M + 'static,
+    selection: CellSelection<u32>,
+    zoom: f32,
+    configure: impl Fn(CellGrid<'_>) -> CellGrid<'_> + 'static,
+) -> Rig {
     let state = Rc::new(RefCell::new(GridState::new(selection, zoom)));
     let edits = Rc::new(RefCell::new(Vec::new()));
     let committed = Rc::new(RefCell::new(Vec::new()));
-    let seen_zoom = Rc::new(Cell::new(0.0));
-    let (shown_state, shown_edits, shown_zoom) = (state.clone(), edits.clone(), seen_zoom.clone());
+    let (shown_state, shown_edits) = (state.clone(), edits.clone());
     let shown_committed = committed.clone();
     let grid = Rc::new(Cell::new(None));
     let shown_grid = grid.clone();
     let geometry = Rc::new(RefCell::new(None));
     let shown_geometry = geometry.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let model = Sheet::new(hidden_column, shown_zoom.clone());
+        let model = model();
         let mut state = shown_state.borrow().clone();
         let out = configure(CellGrid::new("Sheet", &model, &mut state)).show_sheet(ui);
         shown_grid.set(Some(out.collection.response.id));
@@ -115,10 +125,36 @@ impl Rig {
         self.edits.borrow_mut().drain(..).collect()
     }
 
+    /// The role of the node that has the platform's focus, and the column of a cell's node.
+    fn focused(&self) -> Option<(Role, Option<usize>)> {
+        let update = self.fixture.tree().update();
+        let (_, node) = update.nodes.iter().find(|(id, _)| *id == update.focus)?;
+        Some((node.role(), node.column_index()))
+    }
+
     /// The rect of a pointer-only part, as the sensing step recorded it.
     fn part_rect(&self, part: impl Into<PartRef>) -> Rect {
         let id = self.grid.get().expect("the grid showed");
         self.fixture.part_rect(id, part).expect("the part was sensed")
+    }
+
+    /// Whether `cell` shows whole beside the frozen panes.
+    fn shows(&self, cell: CellAt<u32>) -> bool {
+        let geometry = self.geometry.borrow();
+        let geometry = geometry.as_ref().expect("the grid showed");
+        let (frozen, mut room) = (geometry.frozen(), geometry.cells());
+        if cell.column >= frozen.1 {
+            room.min.x = geometry.split().x;
+        }
+        if cell.row >= frozen.0 {
+            room.min.y = geometry.split().y;
+        }
+        room.expand(0.5).contains_rect(geometry.cell_rect(cell))
+    }
+
+    fn scroll_to(&mut self, x: f32, y: f32) {
+        self.state.borrow_mut().scroll = ScrollPos { x: f64::from(x), y: f64::from(y) };
+        self.fixture.idle(2);
     }
 
     /// A click at the centre of `part` with `modifiers` held.
@@ -234,6 +270,442 @@ fn point_mode_inserts_an_absolute_reference() {
     assert!(rig.take_edits().iter().any(|edit| matches!(edit, GridEdit::BeginEdit { .. })));
     let written = rig.committed.borrow().last().cloned();
     assert_eq!(written, Some(CellEdit::new(CellAt::new(5, 5), "=$F$5")), "the arrow pointed at the cell above and Enter committed the formula");
+}
+
+/// A rig over a sheet of six rows and five columns with `active` selected, and the numbers of rows and columns the sheet
+/// has in the passes that follow.
+fn resizable_rig(active: CellAt<u32>) -> (Rig, Rc<Cell<(u32, u32)>>) {
+    resizable_rig_with(active, Vec::new(), |grid| grid)
+}
+
+/// A [`resizable_rig`] with the merged cells `merges`, whose grid `configure` sets the props of.
+fn resizable_rig_with(
+    active: CellAt<u32>,
+    merges: Vec<CellRange<u32>>,
+    configure: impl Fn(CellGrid<'_>) -> CellGrid<'_> + 'static,
+) -> (Rig, Rc<Cell<(u32, u32)>>) {
+    let size = Rc::new(Cell::new((6, 5)));
+    let shown = size.clone();
+    let model = move || {
+        let (rows, columns) = shown.get();
+        Short { merges: merges.clone(), ..Short::new(rows, columns) }
+    };
+    (rig_over(model, CellSelection::cell(active), 1.0, configure), size)
+}
+
+/// The active cell of a sheet that loses rows or columns goes to the last row and column, where the next entry goes.
+#[trial]
+fn the_active_cell_stays_in_a_sheet_that_gets_smaller() {
+    for (smaller, active) in [((6, 2), CellAt::new(4, 1)), ((3, 5), CellAt::new(2, 3)), ((3, 2), CellAt::new(2, 1))] {
+        let (mut rig, size) = resizable_rig(CellAt::new(4, 3));
+        size.set(smaller);
+        rig.fixture.idle(1);
+        assert_eq!(rig.active(), Some(active), "in a sheet of {smaller:?}");
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.fixture.type_text("x");
+        rig.press(Key::Enter, Modifiers::NONE);
+        let written = CellEdit::new(active, format!("{}x", active.row * 10 + active.column));
+        assert_eq!(rig.committed.borrow().as_slice(), [written], "in a sheet of {smaller:?}");
+    }
+}
+
+/// A merged cell ends at the last row and column of a sheet that gets smaller, and one that starts past them is not
+/// painted. `Short` checks each cell and rect that it paints.
+#[trial]
+fn merged_cells_end_at_the_edge_of_a_sheet_that_gets_smaller() {
+    let merged = |from: (u32, u32), to: (u32, u32)| CellRange::cells(CellAt::new(from.0, from.1), CellAt::new(to.0, to.1));
+    let merges = vec![merged((1, 0), (3, 3)), merged((0, 2), (0, 3)), merged((4, 0), (5, 1))];
+    let (mut rig, size) = resizable_rig_with(CellAt::new(1, 0), merges, |grid| grid);
+    size.set((2, 2));
+    rig.fixture.idle(2);
+    rig.press(Key::ArrowUp, Modifiers::NONE);
+    rig.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.state.borrow().selection.ranges(), [merged((1, 0), (1, 1))], "the merged cell is selected up to the edge");
+}
+
+/// An open cell closes when the sheet loses it, and its text is not reported, also not for the cell that is in its place
+/// later. An open cell that the sheet keeps stays open.
+#[trial]
+fn an_open_cell_that_leaves_the_sheet_reports_no_text() {
+    let open = CellAt::new(1, 3);
+    let kept = vec![CellEdit::new(open, "13x")];
+    for (smaller, reported) in [((6, 2), vec![]), ((1, 5), vec![]), ((0, 5), vec![]), ((6, 0), vec![]), ((2, 4), kept)] {
+        let (mut rig, size) = resizable_rig(open);
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.fixture.type_text("x");
+        size.set(smaller);
+        rig.fixture.idle(2);
+        size.set((6, 5));
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(*rig.committed.borrow(), reported, "in a sheet of {smaller:?}");
+    }
+}
+
+/// A sheet without cells reports sheet navigation but no cell edits. It keeps its selection and an arrow takes one
+/// step when the cells return.
+#[trial]
+fn a_sheet_without_cells_reports_no_edit_and_keeps_its_selection() {
+    static COPIED: std::sync::LazyLock<[CellRange<u32>; 1]> = std::sync::LazyLock::new(|| [CellRange::cell(CellAt::new(0, 0))]);
+    let active = CellAt::new(4, 3);
+    let keys = [
+        (Key::F2, Modifiers::NONE),
+        (Key::Backspace, Modifiers::NONE),
+        (Key::Tab, Modifiers::NONE),
+        (Key::ArrowDown, Modifiers::NONE),
+        (Key::ArrowDown, Modifiers::COMMAND),
+        (Key::End, Modifiers::COMMAND),
+        (Key::Home, Modifiers::NONE),
+        (Key::Home, Modifiers::COMMAND),
+        (Key::A, Modifiers::COMMAND),
+        (Key::Space, Modifiers::SHIFT),
+        (Key::C, Modifiers::COMMAND),
+        (Key::X, Modifiers::COMMAND),
+        (Key::V, Modifiers::COMMAND),
+        (Key::Delete, Modifiers::NONE),
+        (Key::Enter, Modifiers::NONE),
+    ];
+    for empty in [(0, 5), (6, 0)] {
+        let (mut rig, size) = resizable_rig_with(active, Vec::new(), |grid| grid.copy_mark(COPIED.as_slice()));
+        let first = rig.geometry.borrow().as_ref().expect("the grid showed").cells().min + Vec2::splat(5.0);
+        let fill = PartKey::new("fill_handle");
+        let handle = rig.part_rect(fill).center();
+        size.set(empty);
+        rig.fixture.idle(1);
+        let grid = rig.grid.get().expect("the grid showed");
+        assert!(rig.fixture.part_rect(grid, fill).is_none(), "no fill handle in a sheet of {empty:?}");
+        for (key, modifiers) in keys {
+            rig.press(key, modifiers);
+        }
+        rig.fixture.frame(vec![Event::Paste("clipboard text".to_owned())]);
+        rig.fixture.type_text("x");
+        rig.fixture.drag_at(handle, Vec2::Y * (ROW * 1.5));
+        rig.click_part(PartKey::new("corner"), Modifiers::NONE);
+        rig.fixture.click_at(first).click_at(first).idle(2);
+        let edits = rig.take_edits();
+        assert!(edits.is_empty(), "in a sheet of {empty:?}: {edits:?}");
+        rig.press(Key::PageDown, Modifiers::COMMAND);
+        rig.press(Key::PageUp, Modifiers::COMMAND);
+        assert_eq!(rig.take_edits(), [GridEdit::NextSheet, GridEdit::PreviousSheet], "in a sheet of {empty:?}");
+        rig.press(Key::End, Modifiers::NONE);
+        size.set((6, 5));
+        rig.fixture.idle(1);
+        assert_eq!(rig.state.borrow().selection, CellSelection::cell(active), "after a sheet of {empty:?}");
+        rig.press(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(rig.active(), Some(CellAt::new(active.row - 1, active.column)), "after End in a sheet of {empty:?}");
+        rig.fixture.click_at(first).click_at(first).idle(2);
+        assert!(rig.take_edits().iter().any(|edit| matches!(edit, GridEdit::BeginEdit { typed: None, .. })), "premise: a double click opens a cell");
+    }
+}
+
+/// An arrow moves a formula reference from the last column when the sheet loses the referenced column. Without an arrow,
+/// the formula keeps the original reference.
+#[trial]
+fn pointing_goes_on_from_the_last_column_of_a_sheet_that_gets_smaller() {
+    let moves = [
+        (None, "=$D$1"),
+        (Some((Key::ArrowRight, Modifiers::NONE)), "=$B$1"),
+        (Some((Key::ArrowDown, Modifiers::NONE)), "=$B$2"),
+        (Some((Key::ArrowDown, Modifiers::SHIFT)), "=$B$1:$B$2"),
+        (Some((Key::ArrowDown, Modifiers::COMMAND)), "=$B$6"),
+    ];
+    for (arrow, formula) in moves {
+        let (mut rig, size) = resizable_rig(CellAt::new(0, 0));
+        rig.fixture.type_text("=");
+        rig.fixture.idle(2);
+        for _ in 0..3 {
+            rig.press(Key::ArrowRight, Modifiers::NONE);
+        }
+        size.set((6, 2));
+        rig.fixture.idle(1);
+        if let Some((key, modifiers)) = arrow {
+            rig.press(key, modifiers);
+        }
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(rig.committed.borrow().as_slice(), [CellEdit::new(CellAt::new(0, 0), formula)], "after {arrow:?}");
+    }
+}
+
+/// A reference extended upward keeps its moving end when the sheet loses its anchor row. Without an arrow, the formula
+/// keeps the original anchor.
+#[trial]
+fn pointing_goes_on_after_the_reference_anchor_row_leaves() {
+    let edited = CellAt::new(0, 0);
+    for (extend, formula) in [(false, "=$A$4:$A$6"), (true, "=$A$3:$A$5")] {
+        let (mut rig, size) = resizable_rig(edited);
+        rig.fixture.type_text("=");
+        rig.fixture.idle(2);
+        for _ in 0..5 {
+            rig.press(Key::ArrowDown, Modifiers::NONE);
+        }
+        for _ in 0..2 {
+            rig.press(Key::ArrowUp, Modifiers::SHIFT);
+        }
+        size.set((5, 5));
+        rig.fixture.idle(1);
+        if extend {
+            rig.press(Key::ArrowUp, Modifiers::SHIFT);
+        }
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(rig.committed.borrow().as_slice(), [CellEdit::new(edited, formula)], "after shrinking, extend = {extend}");
+    }
+}
+
+/// Cmd+Home goes to the first cell after the frozen panes. Where all rows or all columns are frozen, it goes to the first
+/// of them.
+#[trial]
+fn cmd_home_stays_in_a_sheet_whose_lines_are_all_frozen() {
+    for (frozen, home) in [((1, 1), CellAt::new(1, 1)), ((1, 5), CellAt::new(1, 0)), ((6, 1), CellAt::new(0, 1)), ((9, 9), CellAt::new(0, 0))] {
+        let model = move || Short { frozen, ..Short::new(6, 5) };
+        let mut rig = rig_over(model, CellSelection::cell(CellAt::new(4, 3)), 1.0, |grid| grid);
+        rig.press(Key::Home, Modifiers::COMMAND);
+        assert_eq!(rig.active(), Some(home), "{frozen:?} rows and columns frozen");
+    }
+}
+
+/// Page Down stays in the column of the active cell that Tab moved or that the sheet started with, and the platform's
+/// focus is on that cell.
+#[trial]
+fn page_down_stays_in_the_column_of_the_active_cell() {
+    for (start, tabs) in [(CellAt::new(2, 3), 0), (CellAt::new(0, 0), 2)] {
+        let mut rig = rig(None, CellSelection::cell(start), 1.0);
+        for _ in 0..tabs {
+            rig.press(Key::Tab, Modifiers::NONE);
+        }
+        let active = CellAt::new(start.row, start.column + tabs);
+        assert_eq!(rig.active(), Some(active), "premise: Tab moved the active cell");
+        assert_eq!(rig.focused(), Some((Role::GridCell, Some(active.column as usize))), "{tabs} Tabs from {start:?}");
+        rig.press(Key::PageDown, Modifiers::NONE);
+        let paged = rig.active().expect("a cell is active");
+        assert!(paged.row > active.row && paged.column == active.column, "{paged:?} after {tabs} Tabs from {start:?}");
+    }
+    // Tab and Page Down in one pass leave the active cell in view and focused.
+    let mut rig = rig(None, a1(), 1.0);
+    rig.fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE), key_press(Key::PageDown, Modifiers::NONE)]);
+    let paged = rig.active().expect("a cell is active");
+    assert!(paged.row > 0 && paged.column == 1, "{paged:?} after Tab and Page Down in one pass");
+    rig.fixture.idle(2);
+    let geometry = rig.geometry.borrow();
+    let geometry = geometry.as_ref().expect("the grid showed");
+    assert!(geometry.cells().contains(geometry.cell_rect(paged).center()), "{paged:?} is in view");
+    assert_eq!(rig.focused(), Some((Role::GridCell, Some(paged.column as usize))), "{paged:?} has focus");
+    let update = rig.fixture.tree().update();
+    let row = update.nodes.iter().find(|(id, _)| *id == update.focus).and_then(|(_, node)| node.row_index());
+    assert_eq!(row, Some(paged.row as usize), "{paged:?} has focus");
+}
+
+/// The platform's focus stays on the active cell while its row is scrolled out of the view, and is on its row while its
+/// column is.
+#[trial]
+fn the_focus_stays_in_a_sheet_whose_active_cell_is_scrolled_out() {
+    let mut rig = rig(None, a1(), 1.0);
+    for (x, y, focused) in [(0.0, 4000.0, (Role::GridCell, Some(0))), (4000.0, 0.0, (Role::Row, None))] {
+        rig.state.borrow_mut().scroll = ScrollPos { x, y };
+        rig.fixture.idle(2);
+        assert_eq!(rig.focused(), Some(focused), "scrolled by {x} and {y}");
+    }
+}
+
+/// Every key that moves the active cell out of the view scrolls the sheet until the cell shows whole beside the frozen
+/// panes, across as from top to bottom, and the platform's focus is on that cell.
+#[trial]
+fn a_key_scrolls_the_sheet_to_the_active_cell() {
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+    const CMD: Modifiers = Modifiers::COMMAND;
+    const NONE: Modifiers = Modifiers::NONE;
+    let (first, far) = (CellAt::new(0, 0), CellAt::new(60, 30));
+    let moves = [
+        ("Right", first, vec![(Key::ArrowRight, NONE); 30], CellAt::new(0, 30)),
+        ("Tab", first, vec![(Key::Tab, NONE); 30], CellAt::new(0, 30)),
+        ("Cmd+Right", first, vec![(Key::ArrowRight, CMD)], CellAt::new(0, 99)),
+        ("End, Right", first, vec![(Key::End, NONE), (Key::ArrowRight, NONE)], CellAt::new(0, 99)),
+        ("Cmd+Down", first, vec![(Key::ArrowDown, CMD)], CellAt::new(199, 0)),
+        ("Left", far, vec![(Key::ArrowLeft, NONE)], CellAt::new(60, 29)),
+        ("Shift+Tab", far, vec![(Key::Tab, SHIFT)], CellAt::new(60, 29)),
+        ("Home", far, vec![(Key::Home, NONE)], CellAt::new(60, 0)),
+        ("Cmd+End", far, vec![(Key::End, CMD)], CellAt::new(4, 1)),
+        ("Cmd+Home, Right", far, vec![(Key::Home, CMD), (Key::ArrowRight, CMD)], CellAt::new(0, 99)),
+    ];
+    for (rows, columns) in [(0, 0), (1, 2)] {
+        for (name, start, keys, active) in &moves {
+            let what = format!("{name} with {rows} rows and {columns} columns frozen");
+            let model = move || Short { frozen: (rows, columns), ..Short::new(200, 100) };
+            let mut rig = rig_over(model, CellSelection::cell(*start), 1.0, |grid| grid);
+            rig.scroll_to(start.column.saturating_sub(columns) as f32 * COLUMN, start.row.saturating_sub(rows) as f32 * ROW);
+            assert!(rig.shows(*start), "premise: {what}");
+            for (key, modifiers) in keys {
+                rig.press(*key, *modifiers);
+            }
+            // Cmd+Home goes to the first cell after the frozen panes.
+            let active = CellAt::new(if *name == "Cmd+Home, Right" { rows } else { active.row }, active.column);
+            assert_eq!(rig.active(), Some(active), "{what}");
+            assert!(rig.shows(active), "{what}: {active:?} at {:?}", rig.state.borrow().scroll);
+            assert_eq!(rig.focused(), Some((Role::GridCell, Some(active.column as usize))), "{what}");
+        }
+    }
+}
+
+/// A key that extends the range to the edge of the data scrolls the sheet to the end that it moved, and the active cell
+/// stays. Shift+Space selects the row without a scroll across, and so do the arrows that add rows to it.
+#[trial]
+fn a_key_that_extends_the_range_scrolls_to_the_end_that_moves() {
+    let start = CellAt::new(60, 30);
+    let far_rig = || {
+        let mut rig = rig_over(|| Short::new(200, 100), CellSelection::cell(start), 1.0, |grid| grid);
+        rig.scroll_to(30.0 * COLUMN, 60.0 * ROW);
+        rig
+    };
+    let extend = |key| (key, Modifiers::COMMAND | Modifiers::SHIFT);
+    for (keys, end) in [
+        (vec![extend(Key::ArrowRight)], CellAt::new(60, 99)),
+        (vec![extend(Key::ArrowLeft)], CellAt::new(60, 0)),
+        (vec![extend(Key::ArrowDown)], CellAt::new(199, 30)),
+        (vec![(Key::End, Modifiers::NONE), (Key::ArrowUp, Modifiers::SHIFT)], CellAt::new(0, 30)),
+    ] {
+        let mut rig = far_rig();
+        for (key, modifiers) in &keys {
+            rig.press(*key, *modifiers);
+        }
+        assert_eq!(rig.active(), Some(start), "{keys:?}");
+        let first = CellAt::new(start.row.min(end.row), start.column.min(end.column));
+        let last = CellAt::new(start.row.max(end.row), start.column.max(end.column));
+        assert_eq!(rig.state.borrow().selection.current(), Some(&CellRange::cells(first, last)), "{keys:?}");
+        assert!(rig.shows(end), "{keys:?}: {end:?} at {:?}", rig.state.borrow().scroll);
+    }
+
+    let mut rig = far_rig();
+    let across = rig.state.borrow().scroll.x;
+    rig.press(Key::Space, Modifiers::SHIFT);
+    for _ in 0..40 {
+        rig.press(Key::ArrowDown, Modifiers::SHIFT);
+    }
+    let rows = CellRange::cells(CellAt::new(60, 0), CellAt::new(100, 99));
+    assert_eq!(rig.state.borrow().selection.current(), Some(&rows), "Shift+Space and 40 times Shift+Down");
+    assert!(rig.state.borrow().scroll.x == across && rig.shows(CellAt::new(100, 30)), "the sheet scrolls down alone");
+
+    let mut rig = rig_over(|| Short::new(200, 100), a1(), 1.0, |grid| grid);
+    let (key, modifiers) = extend(Key::ArrowRight);
+    rig.fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE), key_press(key, modifiers)]);
+    rig.fixture.idle(2);
+    assert_eq!(rig.active(), Some(CellAt::new(0, 1)), "premise: Tab moved the active cell in the pass of the arrow");
+    assert!(rig.shows(CellAt::new(0, 99)), "Tab and an extending arrow in one pass: {:?}", rig.state.borrow().scroll);
+
+    // A jump to one end of the range and an extending arrow back to the other leave the range as it was, with its ends
+    // changed over.
+    for (jump, back, far) in [(Key::ArrowRight, Key::ArrowLeft, CellAt::new(0, 99)), (Key::ArrowDown, Key::ArrowUp, CellAt::new(199, 0))] {
+        let range = CellRange::cells(CellAt::new(0, 0), far);
+        let selection = CellSelection::range(range.clone());
+        let mut rig = rig_over(|| Short::new(200, 100), selection, 1.0, |grid| grid);
+        rig.scroll_to(far.column as f32 * COLUMN / 2.0, far.row as f32 * ROW / 2.0);
+        assert!(!rig.shows(CellAt::new(0, 0)) && !rig.shows(far), "premise: {jump:?}: neither end shows");
+        rig.fixture.frame(vec![key_press(jump, Modifiers::COMMAND), key_press(back, Modifiers::COMMAND | Modifiers::SHIFT)]);
+        rig.fixture.idle(2);
+        assert_eq!(rig.active(), Some(far), "premise: {jump:?} moved the active cell");
+        assert_eq!(rig.state.borrow().selection.current(), Some(&range), "premise: {jump:?} and {back:?} leave the range");
+        assert!(rig.shows(CellAt::new(0, 0)), "{jump:?} and {back:?} in one pass: {:?}", rig.state.borrow().scroll);
+    }
+
+    // The range grows over a merged cell whose last row is hidden.
+    let model = || Short {
+        rows: LineIndex::new(&BTreeMap::from([(1, 0.0)]), ROW, 200),
+        merges: vec![CellRange::cells(CellAt::new(0, 98), CellAt::new(1, 99))],
+        ..Short::new(200, 100)
+    };
+    let mut rig = rig_over(model, CellSelection::cell(CellAt::new(0, 1)), 1.0, |grid| grid);
+    rig.press(key, modifiers);
+    let range = CellRange::cells(CellAt::new(0, 1), CellAt::new(1, 99));
+    assert_eq!(rig.state.borrow().selection.current(), Some(&range), "premise: the range ends in the hidden row");
+    assert!(rig.shows(CellAt::new(0, 99)), "the end in a hidden row: {:?}", rig.state.borrow().scroll);
+}
+
+/// A key that selects whole lines or the whole sheet in the pass of an arrow that extends the range leaves the sheet where
+/// it is.
+#[trial]
+fn a_line_or_sheet_selection_replaces_an_arrow_extension_in_the_same_pass() {
+    let start = CellAt::new(0, 0);
+    for (key, modifiers, end) in [
+        (Key::Space, Modifiers::SHIFT, CellAt::new(0, 99)),
+        (Key::Space, Modifiers::COMMAND, CellAt::new(199, 0)),
+        (Key::A, Modifiers::COMMAND, CellAt::new(199, 99)),
+    ] {
+        let mut rig = rig_over(|| Short::new(200, 100), CellSelection::cell(start), 1.0, |grid| grid);
+        let before = rig.state.borrow().scroll;
+        assert!(!rig.shows(end), "the range end starts outside the viewport");
+        rig.fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::COMMAND | Modifiers::SHIFT), key_press(key, modifiers)]);
+        assert_eq!(rig.active(), Some(start));
+        let state = rig.state.borrow();
+        assert_eq!(state.selection.current(), Some(&CellRange::cells(start, end)), "{key:?} with {modifiers:?}");
+        assert_eq!(state.scroll, before, "{key:?} with {modifiers:?} keeps the viewport in place");
+    }
+}
+
+/// The keys that select a whole row, a whole column or the whole sheet leave the sheet where it is while the active cell
+/// stays.
+#[trial]
+fn a_key_that_selects_whole_lines_scrolls_to_no_end_of_them() {
+    let (row, column) = (CellRange::cells(CellAt::new(0, 0), CellAt::new(0, 99)), CellRange::cells(CellAt::new(0, 0), CellAt::new(199, 0)));
+    let all = CellRange::cells(CellAt::new(0, 0), CellAt::new(199, 99));
+    for (key, modifiers, selected) in
+        [(Key::Space, Modifiers::SHIFT, row), (Key::Space, Modifiers::COMMAND, column), (Key::A, Modifiers::COMMAND, all)]
+    {
+        let mut rig = rig_over(|| Short::new(200, 100), a1(), 1.0, |grid| grid);
+        let before = rig.state.borrow().scroll;
+        rig.press(key, modifiers);
+        assert_eq!(rig.state.borrow().selection.ranges(), [selected], "{modifiers:?} {key:?}");
+        assert_eq!(rig.state.borrow().scroll, before, "{modifiers:?} {key:?}");
+    }
+}
+
+/// A click on a cell that the view cuts off scrolls the sheet by what shows it whole, and so does a click on the border of
+/// the range there.
+#[trial]
+fn a_click_on_a_cut_off_cell_shows_it_whole() {
+    for on_border in [false, true] {
+        let mut rig = rig(None, a1(), 1.0);
+        let cells = rig.geometry.borrow().as_ref().expect("the grid showed").cells();
+        let before = (COLUMN / 2.0 - cells.width()).rem_euclid(COLUMN);
+        rig.scroll_to(before, 0.0);
+        let cut_off = CellAt::new(3, rig.cell_under(cells.right_top()).column);
+        let corner = cells.left_top() + Vec2::new(cut_off.column as f32 * COLUMN - before, 3.0 * ROW);
+        let at = corner + if on_border { Vec2::new(8.0, 1.0) } else { Vec2::new(8.0, ROW / 2.0) };
+        if on_border {
+            rig.state.borrow_mut().selection = CellSelection::cell(cut_off);
+            rig.fixture.idle(2);
+            assert!(rig.part_rect(PartKey::new("range_border").at(0)).contains(at), "premise: the border is there");
+        }
+        assert!(!rig.shows(cut_off), "premise: the view cuts {cut_off:?} off");
+        rig.fixture.click_at(at).idle(2);
+        assert_eq!(rig.active(), Some(cut_off), "on the border: {on_border}");
+        let after = rig.state.borrow().scroll.x as f32;
+        assert!(rig.shows(cut_off) && (after - before - COLUMN / 2.0).abs() < 0.5, "on the border {on_border}: from {before} to {after}");
+    }
+}
+
+/// A click on the border over the last part of a merged cell, which shows, scrolls the sheet back to the first part, which
+/// the view cuts off.
+#[trial]
+fn a_click_on_the_border_of_a_merged_cell_shows_it_whole() {
+    let merge = CellRange::cells(CellAt::new(3, 10), CellAt::new(3, 12));
+    let merges = vec![merge.clone()];
+    let mut rig = rig_over(move || Short { merges: merges.clone(), ..Short::new(200, 100) }, CellSelection::range(merge), 1.0, |grid| grid);
+    rig.scroll_to(11.0 * COLUMN, 0.0);
+    let cells = rig.geometry.borrow().as_ref().expect("the grid showed").cells();
+    let at = cells.left_top() + Vec2::new(1.5 * COLUMN, 3.0 * ROW + 1.0);
+    assert!(rig.part_rect(PartKey::new("range_border").at(0)).contains(at), "premise: the border is there");
+    assert!(rig.shows(CellAt::new(3, 12)) && !rig.shows(CellAt::new(3, 10)), "premise: the view cuts off the first part");
+    rig.fixture.click_at(at).idle(2);
+    assert_eq!(rig.active(), Some(CellAt::new(3, 10)));
+    assert!((rig.state.borrow().scroll.x as f32 - 10.0 * COLUMN).abs() < 0.5, "{:?}", rig.state.borrow().scroll);
+}
+
+/// The platform's focus is on the grid while the row of the active cell is hidden.
+#[trial]
+fn the_focus_is_on_the_grid_while_the_active_row_is_hidden() {
+    let model = || Short { rows: LineIndex::new(&BTreeMap::from([(1, 0.0)]), ROW, 6), ..Short::new(6, 5) };
+    let mut rig = rig_over(model, a1(), 1.0, |grid| grid);
+    assert_eq!(rig.focused(), Some((Role::GridCell, Some(0))), "premise: the focus starts on a cell that shows");
+    rig.state.borrow_mut().selection = CellSelection::cell(CellAt::new(1, 0));
+    rig.fixture.idle(2);
+    assert_eq!(rig.focused(), Some((Role::Grid, None)));
 }
 
 /// Text composed in the open cell stands in the place of the selected text from its first character on, and cancelling
@@ -625,6 +1097,157 @@ fn an_edge_drag_moved_only_in_its_release_frame_resizes_and_esc_reports_the_star
     assert_eq!(cancelled, Some(Some(Mixed::Same(before))), "the cancel names the width the drag started from (the sheet keeps its widths)");
 }
 
+/// A fill, a move or a resize by dragging is canceled when the sheet loses cells that it starts from or fills, or the line
+/// that it resizes. It goes on when the sheet loses other cells.
+#[trial]
+fn a_drag_ends_when_the_sheet_loses_its_cells() {
+    let fill = PartKey::new("fill_handle").into();
+    let border = PartKey::new("range_border").at(0);
+    let column = PartKey::new("column_edge").at(3);
+    let row = PartKey::new("row_edge").at(3);
+    let right = Vec2::new(COLUMN / 2.0, -ROW / 2.0);
+    let drags = [
+        (fill, Vec2::Y * ROW, (6, 3), true),
+        (fill, Vec2::Y * ROW, (6, 4), false),
+        (fill, right, (6, 4), true),
+        (border, -Vec2::Y * ROW, (6, 3), true),
+        (border, -Vec2::Y * ROW, (6, 4), false),
+        (column, Vec2::X * 16.0, (6, 3), true),
+        (column, Vec2::X * 16.0, (6, 4), false),
+        (row, Vec2::Y * 16.0, (3, 5), true),
+    ];
+    let bounds = |edits: Vec<GridEdit>| -> Vec<EditEvent<Option<f32>>> {
+        edits
+            .into_iter()
+            .filter_map(|edit| {
+                let event = match edit {
+                    GridEdit::Fill { range, .. } => range.map(|_| None),
+                    GridEdit::MoveCells { to, .. } => to.map(|_| None),
+                    GridEdit::ResizeColumn { column: 3, width, .. } => width.map(|_| None),
+                    GridEdit::ResizeRow { row: 3, height, .. } => height.map(Some),
+                    _ => return None,
+                };
+                (!matches!(event, EditEvent::Update { .. })).then_some(event)
+            })
+            .collect()
+    };
+    let first = CellAt::new(1, 1);
+    for (part, by, smaller, canceled) in drags {
+        let (mut rig, size) = resizable_rig(first);
+        rig.state.borrow_mut().selection = CellSelection::range(CellRange::cells(first, CellAt::new(2, 3)));
+        rig.fixture.idle(2);
+        let from = rig.part_rect(part).center();
+        let to = from + by;
+        rig.fixture.frame(vec![pointer::moved(from)]);
+        rig.fixture.frame(vec![pointer::press(from)]);
+        rig.fixture.frame(vec![pointer::moved(to)]);
+        let began = bounds(rig.take_edits());
+        let [EditEvent::Begin { id, before, .. }] = began.as_slice() else { panic!("a drag began once on {part:?}: {began:?}") };
+
+        size.set(smaller);
+        let further = to + by * 0.5;
+        rig.fixture.frame(vec![pointer::moved(further)]);
+        rig.fixture.frame(vec![pointer::release(further)]);
+        rig.fixture.idle(2);
+        let ended = bounds(rig.take_edits());
+        let as_expected = match ended.as_slice() {
+            [EditEvent::Cancel { id: ended, reason: CancelReason::HostChanged, before: restored, .. }] => {
+                canceled && ended == id && restored.as_ref() == Some(before)
+            }
+            [EditEvent::Commit { id: ended, .. }] => !canceled && ended == id,
+            _ => false,
+        };
+        assert!(as_expected, "{part:?} in a sheet of {smaller:?}: {ended:?}");
+    }
+}
+
+/// A drag over headers that extends the range from a line which the sheet loses goes on from the last line that is left.
+#[trial]
+fn a_drag_over_headers_goes_on_from_the_last_line_left() {
+    for (header, step, smaller, lines) in [
+        ("row_header", Vec2::Y * ROW, (4, 5), CellRange::cells(CellAt::new(2, 0), CellAt::new(3, 4))),
+        ("column_header", Vec2::X * COLUMN, (6, 4), CellRange::cells(CellAt::new(0, 2), CellAt::new(5, 3))),
+    ] {
+        let (mut rig, size) = resizable_rig(CellAt::new(4, 4));
+        let from = rig.part_rect(PartKey::new(header).at(1)).center();
+        rig.fixture.hold(Modifiers::SHIFT).drag_hold_at(from, step * 2.0);
+        size.set(smaller);
+        rig.fixture.frame(vec![pointer::moved(from + step)]);
+        rig.fixture.release_at(from + step).hold(Modifiers::NONE).idle(2);
+        assert_eq!(rig.state.borrow().selection.ranges(), [lines], "a drag from the {header} 1 to 3 and back to 2");
+    }
+}
+
+/// A drag that starts on a header of a sheet without cells selects nothing, also when the cells return before it ends.
+#[trial]
+fn a_header_drag_from_a_sheet_without_cells_selects_nothing() {
+    for (header, step, empty) in [("row_header", Vec2::Y * ROW, (6, 0)), ("column_header", Vec2::X * COLUMN, (0, 5))] {
+        let active = CellAt::new(4, 3);
+        let (mut rig, size) = resizable_rig(active);
+        size.set(empty);
+        rig.fixture.idle(1);
+        let from = rig.part_rect(PartKey::new(header).at(1)).center();
+        rig.fixture.drag_hold_at(from, step);
+        size.set((6, 5));
+        rig.fixture.frame(vec![pointer::moved(from + step * 2.0)]);
+        rig.fixture.release_at(from + step * 2.0).idle(2);
+        assert_eq!(rig.state.borrow().selection, CellSelection::cell(active), "a drag from the {header} of a sheet of {empty:?}");
+    }
+}
+
+/// A jump to a cell that the sheet does not have goes nowhere: neither the active cell nor the reference of an open
+/// formula moves.
+#[trial]
+fn a_jump_past_the_sheet_goes_nowhere() {
+    let first = CellAt::new(0, 0);
+    for edge in [CellAt::new(0, 5), CellAt::new(6, 0)] {
+        let mut rig = rig_over(move || Short { edge: Some(edge), ..Short::new(6, 5) }, CellSelection::cell(first), 1.0, |grid| grid);
+        rig.press(Key::ArrowRight, Modifiers::COMMAND);
+        assert_eq!(rig.active(), Some(first), "a jump to {edge:?}");
+        rig.fixture.type_text("=");
+        rig.fixture.idle(2);
+        rig.press(Key::ArrowRight, Modifiers::NONE);
+        rig.press(Key::ArrowRight, Modifiers::COMMAND);
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(rig.committed.borrow().as_slice(), [CellEdit::new(first, "=$B$1")], "a jump to {edge:?}");
+    }
+}
+
+/// A range dragged by its border past the last row and column stops at the edge of the sheet as a whole. A release after
+/// the sheet got smaller puts it at the edge of the smaller sheet.
+#[trial]
+fn a_moved_range_stays_whole_in_the_sheet() {
+    let (block, row) = ((CellAt::new(1, 1), CellAt::new(2, 3)), (CellAt::new(1, 0), CellAt::new(1, 4)));
+    for ((first, last), at_edge, size_at_release, to) in [
+        (block, CellAt::new(4, 2), (6, 5), CellAt::new(4, 2)),
+        (block, CellAt::new(4, 2), (4, 5), CellAt::new(2, 2)),
+        (block, CellAt::new(4, 2), (6, 4), CellAt::new(4, 1)),
+        (row, CellAt::new(5, 0), (6, 5), CellAt::new(5, 0)),
+    ] {
+        let (mut rig, size) = resizable_rig(first);
+        rig.state.borrow_mut().selection = CellSelection::range(CellRange::cells(first, last));
+        rig.fixture.idle(2);
+        let (from, by) = (rig.part_rect(PartKey::new("range_border").at(0)).center(), Vec2::new(4.0 * COLUMN, 5.0 * ROW));
+        rig.fixture.drag_hold_at(from, by);
+        size.set(size_at_release);
+        rig.fixture.release_at(from + by);
+        rig.fixture.idle(2);
+        let (mut targets, mut dropped) = (Vec::new(), Vec::new());
+        for edit in rig.take_edits() {
+            match edit {
+                GridEdit::MoveCells { to: EditEvent::Update { value, .. }, .. } => targets.push(value),
+                GridEdit::MoveCells { to: EditEvent::Commit { after, .. }, .. } => dropped.push(after),
+                _ => {}
+            }
+        }
+        let inside = |target: &CellAt<u32>| target.row <= at_edge.row && target.column <= at_edge.column;
+        assert!(targets.iter().all(inside) && targets.last() == Some(&at_edge), "{first:?} to {last:?} went over {targets:?}");
+        assert_eq!(dropped, [to], "{first:?} to {last:?} in a sheet of {size_at_release:?}");
+        let end = CellAt::new(to.row + last.row - first.row, to.column + last.column - first.column);
+        assert_eq!(rig.state.borrow().selection.ranges(), [CellRange::cells(to, end)], "the dropped range is selected");
+    }
+}
+
 /// The test sheet, recording the rows whose cells it paints.
 struct Painted {
     sheet: Sheet,
@@ -677,11 +1300,33 @@ fn a_pass_runs_only_the_rows_in_view() {
     assert!(painted.iter().all(|&row| row < in_view), "rows past the view ran: {painted:?}");
 }
 
-/// A short sheet, five rows of two columns, that records the rows it paints.
+/// A short sheet that records the rows it paints, and that is asked only about cells it has.
 struct Short {
     rows: LineIndex,
     columns: LineIndex,
+    /// The number of frozen rows and columns.
+    frozen: (u32, u32),
+    merges: Vec<CellRange<u32>>,
+    /// The cell that `data_edge` names, also one that the sheet does not have. `None` names the edge of the sheet.
+    edge: Option<CellAt<u32>>,
     painted: Rc<RefCell<BTreeSet<u32>>>,
+}
+
+impl Short {
+    fn new(rows: u32, columns: u32) -> Self {
+        Short {
+            rows: LineIndex::uniform(ROW, rows),
+            columns: LineIndex::uniform(COLUMN, columns),
+            frozen: (0, 0),
+            merges: Vec::new(),
+            edge: None,
+            painted: Rc::default(),
+        }
+    }
+
+    fn check(&self, cell: CellAt<u32>) {
+        assert!(cell.row < self.rows.count() && cell.column < self.columns.count(), "the sheet has no cell {cell:?}");
+    }
 }
 
 impl GridModel for Short {
@@ -693,16 +1338,43 @@ impl GridModel for Short {
         &self.columns
     }
 
+    fn frozen(&self) -> (u32, u32) {
+        self.frozen
+    }
+
+    fn merges(&self) -> &[CellRange<u32>] {
+        &self.merges
+    }
+
+    fn data_edge(&self, from: CellAt<u32>, direction: CellDirection) -> CellAt<u32> {
+        self.check(from);
+        if let Some(edge) = self.edge {
+            return edge;
+        }
+        match direction {
+            CellDirection::Up => CellAt::new(0, from.column),
+            CellDirection::Down => CellAt::new(self.rows.count() - 1, from.column),
+            CellDirection::Left => CellAt::new(from.row, 0),
+            _ => CellAt::new(from.row, self.columns.count() - 1),
+        }
+    }
+
     fn last_used(&self) -> CellAt<u32> {
+        self.check(CellAt::new(0, 0));
         CellAt::new(4, 1)
     }
 
-    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, _zoom: f32) {
+    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, zoom: f32) {
+        self.check(cell);
+        let width = (self.columns.total() - self.columns.start(cell.column)) as f32 * zoom;
+        let height = (self.rows.total() - self.rows.start(cell.row)) as f32 * zoom;
+        assert!(rect.width() <= width + 0.5 && rect.height() <= height + 0.5, "cell {cell:?} paints past the sheet");
         self.painted.borrow_mut().insert(cell.row);
         ui.draw().text(rect, &TextRun::new(self.cell_text(cell)).elide());
     }
 
     fn cell_text(&self, cell: CellAt<u32>) -> String {
+        self.check(cell);
         format!("{}", cell.row * 10 + cell.column)
     }
 }
@@ -716,7 +1388,7 @@ fn a_sheet_with_the_natural_height_shows_every_row() {
     let rows = painted.clone();
     let state = RefCell::new(GridState::new(a1(), 1.0));
     let mut fixture = Fixture::new(move |ui| {
-        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 2), painted: rows.clone() };
+        let model = Short { painted: rows.clone(), ..Short::new(5, 2) };
         let mut shown = state.borrow().clone();
         CellGrid::new("Sheet", &model, &mut shown).headings(false).natural_height(true).show_sheet(ui);
         *state.borrow_mut() = shown;
@@ -737,7 +1409,7 @@ fn a_natural_height_holds_an_adjusted_header_row() {
     let out = heights.clone();
     let states = RefCell::new([GridState::new(a1(), 1.0), GridState::new(a1(), 1.0)]);
     let mut fixture = Fixture::new(move |ui| {
-        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 2), painted: Rc::default() };
+        let model = Short::new(5, 2);
         let mut states = states.borrow_mut();
         let [plain, tall] = &mut *states;
         let sheet = |ui: &mut egui::Ui, name: &str, state: &mut GridState| {
@@ -778,7 +1450,7 @@ fn a_sheets_headers_count_once_in_its_size() {
     let mut fixture = Fixture::new(move |ui| {
         let shown = CASES.into_iter().enumerate().map(|(at, (room, host, sizing, _))| {
             let sheet = |ui: &mut egui::Ui| {
-                let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                let model = Short::new(5, 4);
                 let mut state = GridState::new(a1(), 1.0);
                 CellGrid::new("Sheet", &model, &mut state).sizing(sizing).show_sheet(ui).collection.response.rect.size()
             };
@@ -825,7 +1497,7 @@ fn a_natural_height_sheet_in_a_custom_row_keeps_its_rows_and_what_follows() {
             Param::custom("data", "Data", move |ui, _, _| {
                 Stack::new()
                     .show(ui, |ui, _| {
-                        let model = Short { rows: LineIndex::uniform(ROW, ROWS), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                        let model = Short::new(ROWS, 4);
                         let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         CellGrid::new("Sheet", &model, &mut state).headings(false).natural_height(true).show_sheet(ui);
                         Button::new("Add Row").show(ui);
@@ -864,7 +1536,7 @@ impl SheetDialog {
         let (open, marked) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(marked)));
         let (shown_state, shown_open, shown_marked) = (state.clone(), open.clone(), marked.clone());
         let mut fixture = Fixture::new(move |ui| {
-            let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+            let model = Short::new(5, 4);
             let copied = [CellRange::cells(CellAt::new(0, 0), CellAt::new(1, 0))];
             let mark: &[CellRange<u32>] = if shown_marked.get() { &copied } else { &[] };
             let mut state = shown_state.borrow_mut();

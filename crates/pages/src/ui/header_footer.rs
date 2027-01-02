@@ -319,8 +319,11 @@ impl Component for HeaderFooterZones<'_> {
         let rtl = cx.flow.is_rtl();
         let sections = self.sections(rtl, cx.style.inset, cx.rect);
         for (at, _, _) in &sections {
-            let Some(result) = cx.part_if_declared(ZONE.at(at.part())) else { continue };
-            if result.press.double_pressed() || cx.part_activated(ZONE.at(at.part())).is_some() {
+            let zone = ZONE.at(at.part());
+            if cx.part_if_declared(zone).is_none() {
+                continue;
+            }
+            if cx.part_double_pressed(zone) || cx.part_activated(zone).is_some() {
                 self.begin = Some(*at);
             }
         }

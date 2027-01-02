@@ -218,10 +218,23 @@ pub enum SpaceAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LeadSource {
-    /// A key: arrows, type-ahead, or the rows changing under the lead.
+    /// A key: arrows, type-ahead, or the rows changing under the lead ([`SettledLead`]).
     Keys,
     /// The pointer: a press or a hover.
     Pointer,
+}
+
+/// What a collection reports when the row of its lead leaves the source, no key had placed the lead on that row, and the
+/// lead goes to the row now in its place. A lead that a key had placed always reports this positional move. A move to the
+/// app's current item is silent regardless of how the lead was placed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SettledLead {
+    /// `CollectionEvent::LeadMoved` by [`LeadSource::Keys`].
+    #[default]
+    Reported,
+    /// Nothing: for a list that previews or proposes the row its lead moves to.
+    Silent,
 }
 
 /// The pointer gesture that activates an item.
@@ -363,10 +376,14 @@ pub struct CollectionProps {
     /// changes it, so a history list keeps its mark.
     pub allow_empty: bool,
     /// Escape on a focused collection that selects several items empties the selection. Off: the key stays with the
-    /// commands around the collection, as it does for a single selection.
+    /// commands around the collection, as it does for a single selection. In a popover, a flyout, a menu or a dialog
+    /// that Escape closes, the key closes that layer and the selection stays; a modeless dialog counts only when it
+    /// holds its edits until OK (`FocusPolicy::holds_edits`).
     pub escape_clears: bool,
     /// Where the lead starts.
     pub lead_on_open: LeadOnOpen,
+    /// What is reported when the row of a lead that no key had placed leaves the source.
+    pub settled_lead: SettledLead,
     /// What the pointer moving over the rows changes: the lead, and for some lists the selection too.
     pub hover_lead: HoverLead,
     /// The arrow keys select the row they move the lead to. Off: they move the lead only, and Space, Enter or a click
@@ -484,7 +501,8 @@ pub struct CollectionProps {
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
     /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
-    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    /// gutter that cuts the rows, as a timeline's zoom bar is. Columns that run past the view, and the columns of a sheet
+    /// that run under the gutter, scroll sideways until the last one is clear of it.
     ///
     /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
     pub docked_bar: bool,
@@ -610,6 +628,7 @@ impl CollectionProps {
             allow_empty: false,
             escape_clears: true,
             lead_on_open: LeadOnOpen::Selected,
+            settled_lead: SettledLead::Reported,
             hover_lead: HoverLead::Off,
             arrows_select: true,
             focus_on_press: true,
@@ -858,7 +877,8 @@ impl CollectionProps {
     }
 
     /// Escape on a focused collection that selects several items empties the selection; off, the key stays with the
-    /// commands around it.
+    /// commands around it. In a popover, a flyout, a menu or a dialog that Escape closes, the key closes that layer and
+    /// the selection stays; a modeless dialog counts only when it holds its edits until OK (`FocusPolicy::holds_edits`).
     #[must_use]
     pub const fn escape_clears(mut self, on: bool) -> Self {
         self.escape_clears = on;
@@ -869,6 +889,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn lead_on_open(mut self, at: LeadOnOpen) -> Self {
         self.lead_on_open = at;
+        self
+    }
+
+    /// What is reported when the row of a lead that no key had placed leaves the source.
+    #[must_use]
+    pub const fn settled_lead(mut self, report: SettledLead) -> Self {
+        self.settled_lead = report;
         self
     }
 

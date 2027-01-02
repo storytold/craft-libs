@@ -122,6 +122,12 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
     // The same dialog without a parent: a dialog that closed at once is asked again with it.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     let bare = dialog.clone();
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+    let window = crate::portal::attachable(parent.and_then(|p| p.window_handle().ok()).map(|h| h.as_raw()), &|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+    let parent = parent.filter(|_| window.is_some());
     if let Some(parent) = parent {
         dialog = dialog.set_parent(parent);
     }
@@ -132,8 +138,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
         // The portal's own Save dialog, which reports the file type picked; rfd's when the portal
         // can't show it.
         Kind::Save => {
-            let parent_id = crate::portal::parent_id(parent.and_then(|p| p.window_handle().ok()).map(|h| h.as_raw()));
-            let request = crate::portal::SaveRequest::new(&d, hint, parent_id);
+            let request = crate::portal::SaveRequest::new(&d, hint, crate::portal::parent_id(window));
             let cancel = crate::portal::Cancel::default();
             let shown = Shown { cancel: Some(cancel.clone()) };
             let pending: Pending<DialogAnswer> = Box::pin(async move {
@@ -208,22 +213,38 @@ fn retried(dialog: rfd::AsyncFileDialog, bare: rfd::AsyncFileDialog, kind: Kind)
 /// [`TOO_QUICK`](crate::portal::TOO_QUICK) is a portal that failed to show its dialog (#2999), not
 /// a user's cancel, so the pick is asked once more through `again` (the dialog without a parent,
 /// which some portals refuse). Empty at once again answers [`Answer::Unavailable`]. A slow empty
-/// answer is the user's cancel. `now` reads a monotonic clock.
+/// answer is the user's cancel. Every empty answer is logged. `now` reads a monotonic clock.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 pub(crate) async fn timed<F, G>(pick: F, again: impl FnOnce() -> G, now: impl Fn() -> Duration) -> Answer
 where
     F: Future<Output = Answer>,
     G: Future<Output = Answer>,
 {
-    let at_once = |answer: &Answer, since: Duration| matches!(answer, Answer::Cancelled) && now().saturating_sub(since) < crate::portal::TOO_QUICK;
+    // Whether the dialog that gave `answer` closed at once. A later empty answer is logged here.
+    let at_once = |answer: &Answer, since: Duration| {
+        if !matches!(answer, Answer::Cancelled) {
+            return false;
+        }
+        let open = now().saturating_sub(since);
+        if open < crate::portal::TOO_QUICK {
+            return true;
+        }
+        log::info!("the system file dialog ended without a file after {} ms", open.as_millis());
+        false
+    };
     let start = now();
     let answer = pick.await;
     if !at_once(&answer, start) {
         return answer;
     }
+    log::info!("{}, asking once more", crate::portal::CLOSED_AT_ONCE);
     let start = now();
     let answer = again().await;
-    if at_once(&answer, start) { Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into()) } else { answer }
+    if at_once(&answer, start) {
+        log::warn!("{} again", crate::portal::CLOSED_AT_ONCE);
+        return Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into());
+    }
+    answer
 }
 
 fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) {

@@ -1661,9 +1661,10 @@ fn a_secondary_click_picks_nothing_after_a_drift_onto_another_column_or_row() {
     let alpha = fixture.by_label("Alpha").expect("the preset").rect.center();
     let beta = fixture.by_label("Beta").expect("the preset").rect.center();
     // From the mark to its row's name, and from one preset to the next.
-    for (from, to, step, reached) in
-        [(mark, alpha, vec2((alpha.x - mark.x).signum(), 0.0), ALPHA), (alpha, beta, vec2(0.0, (beta.y - alpha.y).signum()), BETA)]
-    {
+    for (from, to, step, reached, left) in [
+        (mark, alpha, vec2((alpha.x - mark.x).signum(), 0.0), ALPHA, vec![]),
+        (alpha, beta, vec2(0.0, (beta.y - alpha.y).signum()), BETA, vec![ALPHA]),
+    ] {
         // The last point before the edge: a click one point further picks `reached`.
         let mut edge = from;
         while drift(&mut fixture, edge + step, edge + step) != [reached] {
@@ -1671,16 +1672,17 @@ fn a_secondary_click_picks_nothing_after_a_drift_onto_another_column_or_row() {
             assert!((edge - from).length() < (to - from).length(), "no edge before {reached}");
         }
         assert!(drift(&mut fixture, edge, edge + step).is_empty(), "a drift onto {reached}");
-        // Pressed and released before the edge, with the pointer ending the pass of the release on `reached`: the
-        // request names `reached`, but the click was not on it.
+        // Pressed and released before the edge, with the pointer ending the pass of the release on `reached`: the click
+        // is on what the button went up over, the mark, which picks nothing, or the preset before the edge.
         let button = |pressed| Event::PointerButton { pos: edge, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
         events.borrow_mut().clear();
         fixture.frame(vec![Event::PointerMoved(edge)]);
         fixture.frame(vec![button(true)]);
         fixture.frame(vec![button(false), Event::PointerMoved(edge + step)]);
         fixture.idle(2);
-        let picked = events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. }));
-        assert!(!picked, "a click before {reached} that the pointer carries onto it in the pass of its release");
+        let picked: Vec<u32> =
+            events.borrow_mut().drain(..).filter_map(|event| if let PresetEvent::Select { key, .. } = event { Some(key) } else { None }).collect();
+        assert_eq!(picked, left, "a click before {reached} that the pointer carries onto it in the pass of its release");
     }
 }
 
