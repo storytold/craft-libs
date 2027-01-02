@@ -145,7 +145,8 @@ impl ValueDrag {
 
     /// The value doubles for each 100 points the pointer travels to the right and upwards, and halves the other way, in
     /// whole numbers: a zoom in percent. Modifiers change nothing. It stops at the ends of the range as
-    /// [`steps`](Self::steps) does. A value that is not positive once it is in the range stays as it is.
+    /// [`steps`](Self::steps) does, and where no end is above 0 it stops at 1, or at a start below 1. A value that is not
+    /// positive once it is in the range stays as it is.
     pub fn doubles(range: RangeInclusive<f64>) -> Self {
         ValueDrag { change: Change::Doubles, ..ValueDrag::relative(1.0, range) }.both_axes(true).modifiers(DragModifiers::new(None, None))
     }
@@ -258,7 +259,7 @@ impl ValueDrag {
         }
         let (from, travel) = (segment.value, travel - segment.travel);
         let base = self.fit(from);
-        let next = match self.change {
+        let (next, past_end) = match self.change {
             Change::Steps { step, keeps_decimals } => {
                 let steps = (travel.abs() / STEP_TRAVEL + TRAVEL_NOISE).floor().copysign(travel);
                 if steps == 0.0 {
@@ -267,19 +268,30 @@ impl ValueDrag {
                 // A coarse step has the decimals of the plain one.
                 let decimals = decimals_for_step(step * segment.factor.min(1.0));
                 let decimals = if keeps_decimals { decimals.max(KEPT_DECIMALS) } else { decimals };
-                rounded(base + steps * step * segment.factor, decimals)
+                let next = rounded(base + steps * step * segment.factor, decimals);
+                (next, self.fit(next) != next)
             }
             _ if base > 0.0 => {
-                let next = (base * (travel / DOUBLE_TRAVEL).exp2()).round();
+                let exact = base * (travel / DOUBLE_TRAVEL).exp2();
+                // The least whole number, or a smaller start itself: 0 would never double again.
+                let least = base.min(1.0);
+                let low = self.fit(f64::NEG_INFINITY);
+                let end = self.fit(exact).max(if low > 0.0 { low } else { least });
+                // The exact value tells the end: one just past it can round back to it.
+                if end != exact {
+                    (end, true)
                 // Travel too short to reach the next whole number leaves a fraction alone.
-                if next == base.round() { base } else { next }
+                } else if exact.round() == base.round() {
+                    (base, false)
+                } else {
+                    (exact.round().max(least), false)
+                }
             }
-            _ => base,
+            _ => (base, false),
         };
         let fits = self.fit(next);
         // A start outside the range does not jump to its end on travel away from the range.
-        let value = if fits == base { from } else { fits };
-        (value, fits != next)
+        (if fits == base { from } else { fits }, past_end)
     }
 
     /// The segments a drag begins with when it starts ([`PressPhase::DragStart`]): the travel up to there at the
@@ -596,6 +608,15 @@ mod tests {
                 &[(1.0, plain, 30.574), (100.0, Mods::SHIFT, 61.0), (-100.0, plain, 15.0), (0.0, plain, 30.574)],
             ),
             ("doubling turns at an end at once", ValueDrag::doubles(1.0..=6400.0), 5000.0, &[(300.0, plain, 6400.0), (200.0, plain, 3200.0)]),
+            ("so it does at the low end", ValueDrag::doubles(1.0..=6400.0), 2.0, &[(-190.0, plain, 1.0), (-90.0, plain, 2.0), (10.0, plain, 4.0)]),
+            ("halving ends at 1 without a range", ValueDrag::doubles(f64::MIN..=f64::MAX), 1.0, &[(-200.0, plain, 1.0), (-100.0, plain, 2.0)]),
+            ("halving leaves less than 1 alone", ValueDrag::doubles(0.0..=100.0), 0.3, &[(-200.0, plain, 0.3), (-100.0, plain, 1.0)]),
+            (
+                "halving goes to an end below 1",
+                ValueDrag::doubles(0.25..=100.0),
+                2.0,
+                &[(-250.0, plain, 1.0), (-400.0, plain, 0.25), (-200.0, plain, 1.0)],
+            ),
             ("nothing to double", ValueDrag::doubles(0.0..=100.0), 0.0, &[(200.0, plain, 0.0)]),
         ];
         for (name, drag_of, start, path) in rows {
