@@ -173,6 +173,28 @@ fn a_name_is_the_one_that_the_code_around_it_imports() {
     assert_eq!(hits(&format!("fn f() {{\n{std}\n{{\n{tokio}\n{call}\n}}\n{call}\n}}\n")), [(UNBOUNDED_CONNECT, 7)]);
     let inner = "{\nuse near::load_from_memory;\nload_from_memory(bytes);\n}";
     assert_eq!(hits(&format!("use image::load_from_memory;\nfn f() {{\n{inner}\nload_from_memory(bytes);\n}}\n")), [(UNCHECKED_PALETTE, 7)]);
+    assert_eq!(hits(&format!("fn f() {{\n{std}\n#[cfg(test)]\n{tokio}\n{call}\n}}\n")), [(UNBOUNDED_CONNECT, 5)]);
+}
+
+/// A function inside a block sees the imports of that block, and a module inside it does not.
+#[test]
+fn a_function_inside_a_block_has_the_imports_of_the_block() {
+    let decoder = "use zune_jpeg::JpegDecoder;";
+    let read = "fn read(bytes: &[u8]) {\nlet mut d = JpegDecoder::new(ZCursor::new(bytes));\nd.decode();\n}";
+    assert_eq!(hits(&format!("{decoder}\n{read}\n")), [(UNCAUGHT_PANIC, 4)]);
+    assert_eq!(hits(&format!("fn outer() {{\n{decoder}\n{read}\n}}\n")), [(UNCAUGHT_PANIC, 5)]);
+    let parameter = "fn read(d: &mut JpegDecoder<Cursor>) {\nd.decode_into(out);\n}";
+    assert_eq!(hits(&format!("fn outer() {{\n{decoder}\nimpl Reader {{\n{parameter}\n}}\n}}\n")), [(UNCAUGHT_PANIC, 5)]);
+
+    let std = "use std::os::unix::net::UnixStream;";
+    let tokio = "use tokio::net::UnixStream;";
+    let connect = "fn f() { UnixStream::connect(path); }";
+    assert_eq!(hits(&format!("fn outer() {{\n{std}\n{{\n{connect}\n}}\n}}\n")), [(UNBOUNDED_CONNECT, 4)]);
+    assert_eq!(hits(&format!("{std}\nfn outer() {{\n{tokio}\n{connect}\n}}\n{connect}\n")), [(UNBOUNDED_CONNECT, 6)]);
+    assert_eq!(hits(&format!("fn outer() {{\n{std}\nmod near {{\n{connect}\n}}\n}}\n{connect}\n")), []);
+
+    let load = "fn f() { load_from_memory(bytes); }";
+    assert_eq!(hits(&format!("fn outer() {{\nuse image::load_from_memory;\n{load}\n}}\n")), [(UNCHECKED_PALETTE, 3)]);
 }
 
 #[test]

@@ -17,14 +17,14 @@ pub(super) struct Body<'ast> {
     /// The signature of the function, with the types of its parameters.
     pub(super) sig: &'ast Signature,
     pub(super) block: &'ast Block,
-    /// What the module around it imports.
+    /// What the module and the blocks around it import.
     pub(super) imports: Rc<Imports>,
 }
 
 /// The bodies of the functions outside test code, in the order of the file. A function inside another one has an entry of
 /// its own.
 pub(super) fn bodies(tree: &syn::File) -> Vec<Body<'_>> {
-    let mut functions = Functions { module: Rc::new(imported(&tree.items)), bodies: Vec::new() };
+    let mut functions = Functions { imports: Rc::new(imported(&tree.items)), bodies: Vec::new() };
     if !for_tests(&tree.attrs) {
         functions.visit_file(tree);
     }
@@ -32,14 +32,14 @@ pub(super) fn bodies(tree: &syn::File) -> Vec<Body<'_>> {
 }
 
 struct Functions<'ast> {
-    /// What the current module imports.
-    module: Rc<Imports>,
+    /// What the current module and the blocks around the current code import.
+    imports: Rc<Imports>,
     bodies: Vec<Body<'ast>>,
 }
 
 impl<'ast> Functions<'ast> {
     fn add(&mut self, sig: &'ast Signature, block: &'ast Block) {
-        self.bodies.push(Body { sig, block, imports: Rc::clone(&self.module) });
+        self.bodies.push(Body { sig, block, imports: Rc::clone(&self.imports) });
     }
 }
 
@@ -49,12 +49,21 @@ impl<'ast> Visit<'ast> for Functions<'ast> {
             return;
         }
         if let Item::Mod(ItemMod { content: Some((_, items)), .. }) = item {
-            let outer = std::mem::replace(&mut self.module, Rc::new(imported(items)));
+            let outer = std::mem::replace(&mut self.imports, Rc::new(imported(items)));
             visit::visit_item(self, item);
-            self.module = outer;
+            self.imports = outer;
         } else {
             visit::visit_item(self, item);
         }
+    }
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        let outer = Rc::clone(&self.imports);
+        if let Some(imports) = imported_in(block, &outer) {
+            self.imports = imports;
+        }
+        visit::visit_block(self, block);
+        self.imports = outer;
     }
 
     fn visit_item_fn(&mut self, f: &'ast ItemFn) {
@@ -92,11 +101,14 @@ fn imported(items: &[Item]) -> Imports {
     imports
 }
 
-/// What the code of `block` can name when `outer` is what the code around it can. `None`: the block imports nothing.
+/// What the code of `block` can name outside test code when `outer` is what the code around it can. `None`: the block
+/// imports nothing.
 pub(super) fn imported_in(block: &Block, outer: &Imports) -> Option<Rc<Imports>> {
     let mut imports = None;
     for stmt in &block.stmts {
-        if let Stmt::Item(Item::Use(item)) = stmt {
+        if let Stmt::Item(Item::Use(item)) = stmt
+            && !for_tests(&item.attrs)
+        {
             import(&item.tree, "", imports.get_or_insert_with(|| outer.clone()));
         }
     }
