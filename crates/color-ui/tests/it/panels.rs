@@ -2024,6 +2024,28 @@ fn swatches_rig(groups: Vec<SwatchGroup>, state: SwatchesState) -> (Fixture, Rc<
     (fixture, edits)
 }
 
+/// A secondary click needs a swatch under it, even when a selection could supply the menu.
+#[trial]
+fn swatches_only_open_a_row_menu_on_a_row() {
+    let entries = vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))];
+    let (mut fixture, edits) = swatches_rig(vec![SwatchGroup { name: "Basics".into(), entries }], SwatchesState::default());
+    let row = fixture.by_label("Red, #ff0000").expect("the Red swatch");
+    let below = row.center() + Vec2::new(0.0, 60.0);
+    let secondary = |fixture: &mut Fixture, pos| {
+        fixture.frame(vec![moved(pos)]);
+        fixture.frame(vec![pointer::secondary(pos, true)]);
+        fixture.frame(vec![pointer::secondary(pos, false)]).settle();
+    };
+    secondary(&mut fixture, below);
+    assert!(fixture.by_role(Role::MENU_ITEM).is_empty());
+    fixture.click(&row).settle();
+    secondary(&mut fixture, below);
+    assert!(fixture.by_role(Role::MENU_ITEM).is_empty(), "the selected swatch is not under the pointer");
+    secondary(&mut fixture, row.center());
+    assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the swatch still has its menu");
+    assert!(edits.borrow().is_empty());
+}
+
 fn palette_color_count(groups: &[SwatchGroup]) -> usize {
     groups.iter().flat_map(|group| &group.entries).filter(|entry| entry.color().is_some()).count()
 }
