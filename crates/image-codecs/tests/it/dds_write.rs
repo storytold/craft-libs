@@ -348,7 +348,10 @@ fn fidelity_warnings_follow_the_compression() {
     for c in BLOCKS {
         assert!(warns(c).contains(&FidelityWarning::LossyCompression), "{c:?}");
     }
-    assert!(warns(DdsCompression::Bc1).contains(&FidelityWarning::AlphaBinarized));
+    for c in [DdsCompression::Bc1, DdsCompression::Bc1a] {
+        assert!(warns(c).contains(&FidelityWarning::AlphaBinarized), "{c:?}");
+        assert!(warns(c).contains(&FidelityWarning::LossyCompression), "{c:?}");
+    }
     assert!(!warns(DdsCompression::Bc3).contains(&FidelityWarning::AlphaBinarized));
     // BC4 is gray and BC5 has no alpha: translucent colour loses what they don't hold.
     let bc4 = warns(DdsCompression::Bc4);
@@ -361,6 +364,12 @@ fn fidelity_warnings_follow_the_compression() {
     // A gray map written as BC4 loses only to the compression.
     let gray = ramp(8, 8, ChannelLayout::Gray);
     assert_eq!(fidelity_warnings_with(&gray, Format::Dds, &opts(DdsCompression::Bc4, false)), [FidelityWarning::LossyCompression]);
+    // A8 keeps only alpha: colour or gray data is discarded even when there is no alpha input.
+    for layout in [ChannelLayout::Gray, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+        let img = ramp(8, 8, layout);
+        let warnings = fidelity_warnings_with(&img, Format::Dds, &opts(DdsCompression::A8, false));
+        assert!(warnings.contains(&FidelityWarning::LossyCompression), "{layout:?}: {warnings:?}");
+    }
 }
 
 /// The largest difference in channel `c` between two images of `channels` channels.
@@ -458,7 +467,7 @@ fn bc4_and_bc5_mip_chains_follow_the_box_filter() {
 
 #[test]
 fn compression_names_round_trip() {
-    assert_eq!(DdsCompression::ALL.len(), 6);
+    assert_eq!(DdsCompression::ALL.len(), 8);
     for c in DdsCompression::ALL {
         assert_eq!(DdsCompression::from_name(c.name()), Some(c));
     }

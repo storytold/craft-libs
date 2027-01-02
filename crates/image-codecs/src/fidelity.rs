@@ -49,7 +49,8 @@ pub enum FidelityWarning {
     /// The image will be quantized to a 256-colour palette.
     PaletteQuantized,
     /// The format's encoder is lossy. DDS BC5 also keeps only red and green: blue is dropped and
-    /// reads back as 0 (for a normal map, the renderer rebuilds Z from X and Y).
+    /// reads back as 0 (for a normal map, the renderer rebuilds Z from X and Y). DDS A8 keeps
+    /// only alpha, so colour or gray input is discarded.
     LossyCompression,
     IccDropped,
     ExifDropped,
@@ -250,8 +251,9 @@ pub fn fidelity_warnings_with(image: &Image, format: Format, opts: &EncodeOption
     if sl.has_alpha() && !p.layout.has_alpha() && image.has_translucency() {
         w.push(W::AlphaDiscarded);
     }
-    // An IFF/ILBM mask plane holds one bit per pixel.
-    let binary_alpha = matches!(format, Format::Gif | Format::Iff) || (format == Format::Dds && opts.dds.compression == DdsCompression::Bc1);
+    // GIF, an IFF/ILBM mask plane and DDS BC1 storage hold one bit per pixel.
+    let binary_alpha = matches!(format, Format::Gif | Format::Iff)
+        || (format == Format::Dds && matches!(opts.dds.compression, DdsCompression::Bc1 | DdsCompression::Bc1a));
     if binary_alpha && p.layout.has_alpha() && image.has_translucency() {
         w.push(W::AlphaBinarized);
     }
@@ -268,7 +270,10 @@ pub fn fidelity_warnings_with(image: &Image, format: Format, opts: &EncodeOption
     // Compression
     if format == Format::Gif {
         w.push(W::PaletteQuantized);
-    } else if c.lossy || (format == Format::WebP && !opts.webp_lossless) || (format == Format::Dds && opts.dds.compression.is_block()) {
+    } else if c.lossy
+        || (format == Format::WebP && !opts.webp_lossless)
+        || (format == Format::Dds && (opts.dds.compression.is_block() || opts.dds.compression == DdsCompression::A8))
+    {
         w.push(W::LossyCompression);
     }
 

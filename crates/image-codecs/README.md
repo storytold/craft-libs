@@ -145,29 +145,32 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
 
 * **DDS** (through [`craft-dds`](../dds/README.md), whose `DdsCompression` and `DdsOptions` are
   re-exported). The top mip level of a 2D texture: uncompressed pixels described by channel masks
-  (8, 16, 24 or 32 bits, RGB or luminance, with or without alpha), 16 bits per channel
-  (`R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` and their typeless forms, legacy FourCC 36),
-  BC1/BC2/BC3 (DXT1/DXT3/DXT5) or unsigned BC4/BC5 (ATI1/ATI2, BC4U/BC5U, DXGI 79, 80, 82 and 83),
-  with the legacy header or the DX10 one. BC4 opens as Gray, and BC5 and `R16G16_UNORM` as RGB
-  with blue 0 (they store only red and green; a normal map's Z is not reconstructed). ATI2 is read
-  as Microsoft reads it, red in the first block. Uncompressed row padding follows the header's
-  `DDSD_PITCH` stride; without that flag, rows are tightly packed. The 16-bit formats and masks
+  (8, 16, 24 or 32 bits, RGB or luminance, with or without alpha), alpha-only pixels, 16 bits per
+  channel (`R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` and their typeless forms, legacy
+  FourCC 36), RGBA half/float, BC1/BC2/BC3 (DXT1/DXT3/DXT5), unsigned or signed BC4/BC5
+  (ATI1/ATI2, BC4U/BC5U, BC4S/BC5S, DXGI 79–84), premultiplied DXT2/DXT4 decoded to straight
+  alpha, idTech's RXGB and GIMP's AEXP/YCG1/YCG2 channel orders, with the legacy header or the
+  DX10 one. BC4 opens as Gray, and BC5 and `R16G16_UNORM` as RGB with blue 0 (they store only red
+  and green; a normal map's Z is not reconstructed). ATI2 is read as Microsoft reads it, red in
+  the first block. Uncompressed row padding follows the header's `DDSD_PITCH` stride; without
+  that flag, rows are tightly packed. Float textures open as F32, the 16-bit formats and masks
   with a channel wider than 8 bits open as U16, everything else as U8; the other mip levels are
-  ignored. Cubemaps, texture arrays, volume textures, premultiplied-alpha textures (DXT2/DXT4, or DX10 alpha mode 2), signed (SNORM) BC4/BC5 and other formats
-  (BC6H, BC7, float) are refused with `CodecError::Unsupported`. Writing (`EncodeOptions::dds`)
-  makes a 2D texture: uncompressed by default (BGRA, BGRX, or luminance with or without alpha, so
-  it reads back exactly), BC1/BC2/BC3 (from RGBA) with the legacy header, or BC4 (from gray, for
-  roughness, height and other single-channel maps) and BC5 (from RGB, blue dropped, for normal
-  maps) with the DX10 header (`BC4_UNORM`, `BC5_UNORM`). The plan converts other layouts to what
-  the compression stores, so `fidelity_warnings` reports colour to gray for BC4 and dropped alpha
-  for both; BC5's dropped blue comes under `LossyCompression`. The block encoder is our own, from
-  Microsoft's public block-compression documentation: RGB565 endpoints fitted along each block's
-  principal axis and refined by least squares, indices picked against the palette the reader
-  decodes; BC1 turns texels under half opacity into its transparent black, and BC3, BC4 and BC5
-  pick whichever mode of their value blocks fits. `mipmaps` adds the full chain down to 1×1, each
-  level a box filter of the one above (the last column and row of an odd-sized level average
-  three pixels, so none is dropped). Cubemaps, arrays, BC6H, BC7 and sRGB (DX10-only) formats
-  aren't written.
+  ignored. Cubemaps, texture arrays, volume textures, DX10 textures whose alpha mode is
+  premultiplied, and unsupported DXGI formats (including BC6H, BC7 and unlisted integer forms) are
+  refused with `CodecError::Unsupported`. Writing (`EncodeOptions::dds`) makes a 2D texture: uncompressed by
+  default (BGRA, BGRX, luminance with or without alpha, or alpha-only A8), BC1/BC1a/BC2/BC3
+  (from RGBA) with the legacy header, or BC4 (from gray, for roughness, height and other
+  single-channel maps) and BC5 (from RGB, blue dropped, for normal maps) with the DX10 header
+  (`BC4_UNORM`, `BC5_UNORM`). For a block compression, the plan converts other layouts to what the compression stores, so
+  `fidelity_warnings` reports colour to gray for BC4 and dropped alpha for both; BC5's dropped
+  blue comes under `LossyCompression`. The block encoder is our own, from Microsoft's public
+  block-compression documentation: RGB565 endpoints fitted along each block's principal axis and
+  refined by least squares, indices picked against the palette the reader decodes; BC1 turns
+  texels under half opacity into its transparent black, and BC3, BC4 and BC5 pick whichever mode
+  of their value blocks fits. `mipmaps` adds the full chain down to 1×1, each level a box filter
+  of the one above (the last column and row of an odd-sized level average three pixels, so none
+  is dropped). Cubemaps, arrays, BC6H, BC7, signed BC4/BC5, premultiplied textures and float
+  textures aren't written.
 
 * **FITS.** The image in the primary HDU, or the first `IMAGE` extension, is read; `NAXIS3 = 3`
   opens as RGB and any other plane count opens the first plane with `DecodeWarning::MorePages`.

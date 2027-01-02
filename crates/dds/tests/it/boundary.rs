@@ -56,7 +56,7 @@ fn mip_views_reuse_shared_decoders_and_keep_their_bounds() {
         let bytes = encode(4, 4, layout, &vec![71; 16 * channels], DdsOptions { compression, mipmaps: true }).unwrap();
         let texture = Texture::parse(&bytes).unwrap();
         assert_eq!(texture.levels(), 3);
-        assert_eq!(texture.compression(), compression);
+        assert_eq!(texture.compression(), Some(compression));
         assert!(texture.mip_level(3).is_err());
         assert!(texture.mip_level(u32::MAX).is_err());
         for (index, side) in [(0, 4), (1, 2), (2, 1)] {
@@ -80,7 +80,7 @@ fn sixteen_bit_mip_views_preserve_samples_and_stored_offsets() {
         let pixels: Vec<u16> = (0..16).flat_map(|p| (0..channels).map(move |c| (p * 400 + c * 31 + 7) as u16)).collect();
         let bytes = craft_dds::encode16(4, 4, layout, &pixels, DdsOptions { compression: DdsCompression::None, mipmaps: true }).unwrap();
         let texture = Texture::parse(&bytes).unwrap();
-        assert_eq!(texture.compression(), DdsCompression::None);
+        assert_eq!(texture.compression(), Some(DdsCompression::None));
         assert_eq!(texture.levels(), 3);
         assert_eq!(texture.decode16().unwrap(), read(pixels));
         for (index, averages) in [(1, vec![1000, 1800, 4200, 5000]), (2, vec![3000])] {

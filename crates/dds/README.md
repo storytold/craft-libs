@@ -11,19 +11,20 @@ craft-dds = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" 
 
 | | Read | Write |
 |---|---|---|
-| Uncompressed | 8, 16, 24 or 32 bits per pixel described by channel masks, RGB or luminance, with or without alpha; padded rows (`DDSD_PITCH`); 16 bits per channel: `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` (DXGI 56, 35, 11 and their typeless forms; legacy FourCC 36) | BGRA, BGRX, luminance, luminance with alpha; from 16-bit pixels `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` |
-| Block-compressed | BC1, BC2, BC3 (DXT1, DXT3, DXT5); unsigned BC4 (ATI1, BC4U, DXGI 79 and 80) and BC5 (ATI2, BC5U, DXGI 82 and 83) | BC1, BC2, BC3, BC4, BC5 |
+| Uncompressed | 8, 16, 24 or 32 bits per pixel described by channel masks, RGB or luminance, with or without alpha; alpha-only pixels (`DDPF_ALPHA`, including DXGI `A8_UNORM`); padded rows (`DDSD_PITCH`); 16 bits per channel: `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` (DXGI 56, 35, 11 and their typeless forms; legacy FourCC 36); RGBA half and float (`D3DFMT_A16B16G16R16F`/`D3DFMT_A32B32G32R32F`, DXGI `R16G16B16A16_FLOAT`/`R32G32B32A32_FLOAT`) | BGRA, BGRX, luminance, luminance with alpha, alpha-only A8; from 16-bit pixels `R16_UNORM`, `R16G16_UNORM`, `R16G16B16A16_UNORM` |
+| Block-compressed | BC1, BC2, BC3 (DXT1, DXT3, DXT5); unsigned BC4 (ATI1, BC4U, DXGI 79 and 80) and BC5 (ATI2, A2XY, BC5U, DXGI 82 and 83), plus signed BC4S/BC5S (DXGI 81 and 84); premultiplied DXT2/DXT4, decoded to straight alpha; idTech's RXGB and GIMP's AEXP/YCG1/YCG2 channel orders | BC1, BC1a (punch-through alpha), BC2, BC3, BC4, BC5 |
 | Headers | legacy and DX10 | legacy; DX10 for BC4, BC5 and the 16-bit formats |
 | Mip levels | the top level only | optional full chain, box-filtered |
 
-Cubemaps, texture arrays, volume textures, premultiplied-alpha textures (DXT2/DXT4, or DX10 alpha mode 2), signed (SNORM) BC4/BC5 and
-the other DXGI formats (BC6H, BC7, float, signed or integer 16-bit) are refused with `DdsError::Unsupported` rather than read
-in part.
+Cubemaps, texture arrays, volume textures, DX10 textures whose alpha mode is premultiplied, and unsupported DXGI
+formats (including BC6H, BC7 and unlisted integer forms) are refused with `DdsError::Unsupported` rather than read in part. Signed BC4/BC5,
+premultiplied DXT2/DXT4, the other read-only channel orders and float textures report no writable `DdsCompression`.
 
-Pixels are 8 bits per channel (`encode`, `Texture::decode`) or 16 bits per channel (`encode16`,
-`Texture::decode16`), interleaved and top row first, in one of four `Layout`s (`Gray`,
-`GrayA`, `Rgb`, `Rgba`). BC1 to BC3 are written from RGBA, BC4 from gray and BC5 from RGB
-(`DdsCompression::layout` names it). BC4 reads back as gray. BC5 and `R16G16_UNORM` store red
+Pixels are 8 bits per channel (`encode`, `Texture::decode`), 16 bits per channel (`encode16`,
+`Texture::decode16`) or exact float samples (`Texture::decode_f32`), interleaved and top row first,
+in one of four `Layout`s (`Gray`, `GrayA`, `Rgb`, `Rgba`). BC1, BC1a, BC2 and BC3 are written from
+RGBA, BC4 from gray and BC5 from RGB (`DdsCompression::layout` names it). BC4 reads back as gray.
+Signed BC4/BC5 map their signed range into the unsigned samples. BC5 and `R16G16_UNORM` store red
 and green only, so they read as RGB with blue 0: for a tangent-space normal map, X and Y, with Z
 left to the renderer. ATI2 files are read as Microsoft's tools read them (red in the first block),
 not with the two blocks swapped as FFmpeg does.
@@ -33,13 +34,14 @@ and alpha (or any two channels, such as a normal map's X and Y) as `R16G16_UNORM
 65535) and RGBA as `R16G16B16A16_UNORM`, all with the DX10 header; they read back as gray, RGB
 with blue 0 (red and green holding the two channels), and RGBA. BC4 and BC5 keep 8-bit
 endpoints, as the formats store them, but pick them and the indices against the 16-bit values,
-so a smooth height or normal map has less error than when its 8-bit rounding is compressed. BC1 to BC3 round the pixels to 8 bits first.
+so a smooth height or normal map has less error than when its 8-bit rounding is compressed. BC1, BC1a, BC2 and BC3 round the pixels to 8 bits first.
 `Texture::decode` rounds 16-bit formats to 8 bits; `Texture::decode16` returns them exactly,
 rescales channel-mask fields from their own width (a 16-bit luminance field exactly),
 interpolates BC4 and BC5 at 16 bits, and scales BC1 to BC3 by 257. `Texture::bits_per_channel`
 gives the widest stored channel; `craft-image-codecs` reads a texture at 16 bits when it is wider
 than 8 bits. `Texture::decode16_ne_bytes_with_limit` returns the 16-bit samples as bytes in native
-order, for an image type that stores bytes.
+order, for an image type that stores bytes; `Texture::decode_f32_ne_bytes_with_limit` does the same
+for exact float samples, four bytes a sample.
 
 ```rust
 use craft_dds::{DdsCompression, DdsOptions, Layout, Texture};
