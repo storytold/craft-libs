@@ -19,7 +19,10 @@ use craft_tiff::{Ifd, Tiff};
 use serde::{Deserialize, Serialize};
 
 /// How the shutter was released, and the photo's frame number within that press.
+///
+/// Built with [`CaptureSequence::new`]: more of what a camera records about a press may be added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CaptureSequence {
     /// The drive mode the photo was taken in.
     pub drive: Drive,
@@ -40,6 +43,11 @@ pub enum Drive {
 }
 
 impl CaptureSequence {
+    /// A photo taken in `drive` as frame `frame` of its press (0 for a single shot).
+    pub fn new(drive: Drive, frame: u32) -> Self {
+        Self { drive, frame }
+    }
+
     /// The frame number within a press of the shutter, when the photo was taken in continuous drive as
     /// part of one (1 is a press's first frame); `None` for a single shot or another drive mode.
     pub fn press_frame(&self) -> Option<u32> {
@@ -77,7 +85,7 @@ pub(crate) fn sony(ifd: &Ifd) -> Option<CaptureSequence> {
         2 => Drive::Continuous,
         v => Drive::Other(v),
     };
-    Some(CaptureSequence { drive, frame: u32::from(short(SEQUENCE_NUMBER)?) })
+    Some(CaptureSequence::new(drive, u32::from(short(SEQUENCE_NUMBER)?)))
 }
 
 #[cfg(test)]

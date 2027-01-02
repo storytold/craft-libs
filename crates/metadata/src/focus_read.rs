@@ -43,6 +43,7 @@ const NOTE_TAGS: [u16; 8] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402, seq
 
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct HeaderRead {
     /// The focus point a whole-file read gives: [`crate::extract`]`(file).focus`, or for a HEIF, which
     /// [`crate::extract`] does not open, [`crate::read_exif`] of the Exif [`craft_heif::items::read`] returns.

@@ -40,7 +40,7 @@ fn frame_numbers_are_read_with_and_without_the_maker_note_header() {
     for header in [true, false] {
         for order in [ByteOrder::Little, ByteOrder::Big] {
             let third = crate::read_exif(&file("SONY", header, order, Some(2), Some(3))).capture_sequence;
-            assert_eq!(third, Some(CaptureSequence { drive: Drive::Continuous, frame: 3 }), "header {header}, {order:?}");
+            assert_eq!(third, Some(CaptureSequence::new(Drive::Continuous, 3)), "header {header}, {order:?}");
             let next = crate::read_exif(&file("SONY", header, order, Some(2), Some(4))).capture_sequence;
             assert!(next.and_then(|n| n.press_frame()) > third.and_then(|t| t.press_frame()));
             let single = crate::read_exif(&file("SONY", header, order, Some(0), Some(0))).capture_sequence;
@@ -129,7 +129,7 @@ fn real_files_match_an_independent_survey() {
                 2 => Drive::Continuous,
                 v => Drive::Other(v),
             };
-            CaptureSequence { drive, frame: u32::from(n) }
+            CaptureSequence::new(drive, u32::from(n))
         });
         if got != want {
             mismatched.push(format!("{}: {got:?} vs {want:?}", cols[0]));
