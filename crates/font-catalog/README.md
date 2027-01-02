@@ -25,7 +25,7 @@ The font folders:
 The font service covers fonts outside those folders:
 
 - macOS: CoreText's available fonts, which include fonts that Adobe Fonts, RightFont and other font managers activate from their own folders.
-- Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. Its files are listed without opening them. The registry adds fonts that programs register by full path.
+- Windows: DirectWrite's system font collection, which includes per-user fonts. Its files are listed without opening them. GDI's font list adds the fonts that font services such as Adobe Fonts load at run time. The registry adds fonts that programs register by full path.
 - Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all TrueType and OpenType fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families. When fontconfig has no font, the shared collection holds the font store's fonts alone.
 
 `listed_font_files(refresh)` gives the files the font service and the registry list, for an app that scans the font folders with its own catalog.

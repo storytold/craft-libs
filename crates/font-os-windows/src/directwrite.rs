@@ -10,9 +10,17 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory3};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_PROPERTY_ID, DWRITE_FONT_PROPERTY_ID_STYLE, DWRITE_FONT_PROPERTY_ID_WEIGHT,
+    DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWriteCreateFactory, IDWriteFactory3, IDWriteFontSet,
+};
+use windows::core::BOOL;
 
 use crate::gdi::file_path;
+use crate::listed::{SetFont, family_name};
+
+/// The longest font property taken, in UTF-16 units. A name in a font file has at most 65,535 bytes.
+const MAX_PROPERTY: u32 = 32_767;
 
 pub fn font_files(check: bool) -> Option<Vec<PathBuf>> {
     let files = collection_files(check).ok()?;
@@ -20,29 +28,99 @@ pub fn font_files(check: bool) -> Option<Vec<PathBuf>> {
 }
 
 /// The local files of the collection's fonts. Fonts that can be downloaded are left out.
-#[allow(unsafe_code)]
 fn collection_files(check: bool) -> windows::core::Result<BTreeSet<PathBuf>> {
+    let Some(set) = system_set(check)? else { return Ok(BTreeSet::new()) };
+    Ok(fonts(&set).filter_map(|font| font_file(&set, font)).collect())
+}
+
+/// The fonts of the collection by the names GDI knows them by. DirectWrite does not look for fonts added or removed
+/// since its last look, because after such a look its set lacks the fonts that are loaded for the session only. A font
+/// whose names, weight or style can't be read is left out.
+pub(crate) fn set_fonts() -> windows::core::Result<Vec<SetFont>> {
+    let Some(set) = system_set(false)? else { return Ok(Vec::new()) };
+    let number = |font, id| {
+        let number: f64 = String::from_utf16_lossy(property(&set, font, id)?.first()?).parse().ok()?;
+        number.is_finite().then_some(number as i32)
+    };
+    let named = |font| {
+        Some(SetFont {
+            families: property(&set, font, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME)?.iter().map(|f| family_name(f)).collect(),
+            weight: number(font, DWRITE_FONT_PROPERTY_ID_WEIGHT)?,
+            // 0 is upright, and 1 and 2 are oblique and italic, which GDI does not tell apart.
+            italic: number(font, DWRITE_FONT_PROPERTY_ID_STYLE)? != 0,
+            file: font_file(&set, font),
+        })
+    };
+    Ok(fonts(&set).filter_map(named).collect())
+}
+
+/// The font set of the system font collection.
+#[allow(unsafe_code)]
+fn system_set(check: bool) -> windows::core::Result<Option<IDWriteFontSet>> {
     // SAFETY: DirectWrite calls checked for failure, on interfaces that DirectWrite returned.
-    let set = unsafe {
+    unsafe {
         let factory: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mut collection = None;
         factory.GetSystemFontCollection(false, &mut collection, check)?;
-        let Some(collection) = collection else { return Ok(BTreeSet::new()) };
-        collection.GetFontSet()?
-    };
+        collection.map(|c| c.GetFontSet()).transpose()
+    }
+}
+
+/// The numbers of the set's fonts.
+#[allow(unsafe_code)]
+fn fonts(set: &IDWriteFontSet) -> std::ops::Range<u32> {
     // SAFETY: a count of the set's fonts.
-    let count = unsafe { set.GetFontCount() };
-    let file = |font: u32| {
-        // SAFETY: `font` is below the set's count, and both calls are checked for failure.
-        let file = unsafe { set.GetFontFaceReference(font).ok()?.GetFontFile().ok()? };
-        file_path(&file)
-    };
-    Ok((0..count).filter_map(file).collect())
+    0..unsafe { set.GetFontCount() }
+}
+
+/// The local file of a font of the set.
+#[allow(unsafe_code)]
+fn font_file(set: &IDWriteFontSet, font: u32) -> Option<PathBuf> {
+    // SAFETY: both calls are checked for failure, which a number past the set's count is.
+    let file = unsafe { set.GetFontFaceReference(font).ok()?.GetFontFile().ok()? };
+    file_path(&file)
+}
+
+/// A property of a font of the set, in each language it is given in. `None` when the font lacks it or it can't be read.
+#[allow(unsafe_code)]
+fn property(set: &IDWriteFontSet, font: u32, id: DWRITE_FONT_PROPERTY_ID) -> Option<Vec<Vec<u16>>> {
+    let (mut exists, mut values) = (BOOL(0), None);
+    // SAFETY: the calls are checked for failure, and each buffer has the length that DirectWrite gives plus the
+    // terminating NUL.
+    unsafe {
+        set.GetPropertyValues3(font, id, &mut exists, &mut values).ok()?;
+        let values = values.filter(|_| exists.as_bool())?;
+        let value = |v: u32| {
+            let len = values.GetStringLength(v).ok().filter(|&len| len <= MAX_PROPERTY)?;
+            let mut text = vec![0u16; len as usize + 1];
+            values.GetString(v, &mut text).ok()?;
+            text.pop();
+            Some(text)
+        };
+        (0..values.GetCount()).map(value).collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// The set gives Windows' own fonts the family name, weight, style and file that Windows installs them with.
+    #[test]
+    fn the_sets_fonts_have_gdis_names_and_their_files() {
+        let fonts = super::set_fonts().unwrap();
+        for (family, weight, italic, file) in
+            [("Tahoma", 400, false, "tahoma.ttf"), ("Tahoma", 700, false, "tahomabd.ttf"), ("Arial", 400, true, "ariali.ttf")]
+        {
+            let name = crate::listed::family_name(&family.encode_utf16().collect::<Vec<_>>());
+            let files: Vec<String> = fonts
+                .iter()
+                .filter(|f| f.families.contains(&name) && (f.weight, f.italic) == (weight, italic))
+                .filter_map(|f| Some(f.file.as_ref()?.file_name()?.to_string_lossy().to_lowercase()))
+                .collect();
+            assert!(files.iter().any(|f| f == file), "{family} {weight}, italic {italic}: {files:?}");
+        }
+    }
 
     /// The installed fonts are listed by their files' full paths, each file once.
     #[test]

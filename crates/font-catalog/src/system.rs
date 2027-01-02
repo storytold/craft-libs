@@ -688,6 +688,25 @@ mod imp {
             assert!(families.iter().any(|f| f == "GdiCat"), "GdiCat not in {} families", families.len());
         }
 
+        /// The font services name the same files right after a scan as in it, with and without a font that only GDI has
+        /// loaded. Loading and unloading that font is a change.
+        #[cfg(windows)]
+        #[test]
+        fn a_scan_leaves_no_change_of_the_font_services() {
+            let Some(root) = own_process("a_scan_leaves_no_change_of_the_font_services", 1) else { return };
+            let file = root.join("29460");
+            std::fs::write(&file, test_font("GdiSca")).unwrap();
+            let catalog = crate::Catalog::new(crate::FontEnv::from_process()).with_font_service(true).with_registry(false);
+            catalog.rescan();
+            assert!(!catalog.font_services_changed(), "after the first scan");
+            let font = craft_font_os_windows::PrivateFont::load(&file).unwrap();
+            assert!(catalog.font_services_changed(), "the font is loaded");
+            catalog.rescan();
+            assert!(!catalog.font_services_changed(), "after a scan with the font");
+            drop(font);
+            assert!(catalog.font_services_changed(), "the font is unloaded");
+        }
+
         /// A font loaded and unloaded by a program that tells the windows, without an entry in the registry, is in the
         /// catalog as long as it is loaded. The watch looks only when it hears something.
         #[cfg(windows)]
