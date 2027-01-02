@@ -30,6 +30,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `windows_language_id` still gives the ID of a tag itself. It is `None` for `ja`, whose ID 0x0011 names no region.
 - `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
 
+### craft-raw: a written DNG keeps the shape of non-square pixels
+
+- `write_dng`, `write_dng_view` and `write_lossy_dng` write `DefaultScale` when the pixels are taller than wide, as in a
+  Nikon D1X NEF. Before, the DNG of such a raw opened squashed to half its height. DNGs with square pixels don't change.
+- `DngImage` has a new field, `pixel_aspect`. Set it to the raw's `pixel_aspect`, or to 1.0 when the rows are already
+  stretched, as in the prepared pixels of a lossy DNG.
+
 ### craft-font-catalog: localized family names include more Windows languages
 
 - A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in

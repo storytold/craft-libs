@@ -95,6 +95,18 @@ fn assert_same(a: &RawImage, b: &RawImage) {
     assert_eq!(b.camera.model.as_deref(), Some("Cam 1"));
 }
 
+/// A Nikon D1X raw has pixels twice as tall as wide: without their shape the picture comes back at half its height.
+#[test]
+fn tall_pixels_keep_their_shape_in_a_written_dng() {
+    for aspect in [1.0, 2.0] {
+        let mut raw = synthetic(64, 32, Some(Cfa::bayer("RGGB").unwrap()), 1);
+        raw.pixel_aspect = aspect;
+        let back = decode(&write_dng(&raw, &DngWriteOptions::default()).unwrap()).unwrap();
+        assert_eq!(back.pixel_aspect, aspect);
+        assert_eq!(back.info().developed_size(), raw.info().developed_size());
+    }
+}
+
 #[test]
 fn writer_camera_identity_tags_roundtrip() {
     let cases = [
