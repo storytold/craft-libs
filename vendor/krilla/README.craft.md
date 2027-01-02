@@ -671,9 +671,10 @@ instance, so text in the Bold instance of a font is in the PDF as `Family-Regula
   Fonts Using OpenType Font Variations". A named instance (`fvar`) has
   its own PostScript name where that is a valid one, or the prefix of the font and the name of its style, as in `Family-Bold`.
   Another instance has the prefix and each value that is not the default, as in
-  `Family_650wght_-12slnt`. The prefix is name ID 25, else name ID 16, else name ID 1, each with its
-  ASCII letters and digits only and no longer than 63 characters.
-- A name of more than 109 characters becomes the prefix, a hyphen, a hash of the name and `...`.
+  `Family_650wght_-12slnt`. A value has no zero before its point, as in `Family_.5FINE`. The prefix is
+  name ID 25, else name ID 16, else name ID 1, each with its ASCII letters and digits only.
+- A name of more than 109 characters becomes the prefix, a hyphen, a hash of the whole name and `...`.
+  The prefix is cut to 73 characters there.
 - At the default values, and in a font without a family name that gives a prefix, name ID 6 stays.
 - The name is in `/BaseFont`, `/FontName` and the `/Name` of a Type 3 font. In an embedded TrueType
   subset it replaces name ID 6, or is added as one. `with_tables` takes the place of `with_table` of patch 18 and can
@@ -695,6 +696,7 @@ Tests: `crates/pdf/tests/font_tables.rs` (`a_variable_font_is_named_and_describe
 `a_name_with_too_many_axis_values_ends_with_their_hash`,
 `an_instance_of_a_serif_font_keeps_the_serif_flag`, `the_italic_axis_sets_the_italic_flag`,
 `a_small_step_on_a_short_axis_is_another_instance`,
+`the_value_in_a_name_has_no_zero_before_its_point`,
 `a_coordinate_that_is_not_finite_makes_no_font`,
 `a_type_3_font_is_named_and_described_as_its_instance`).
 

@@ -451,8 +451,8 @@ fn fixed_point(value: f32) -> f64 {
     (f64::from(value) * 65536.0).round()
 }
 
-/// Whether `name` can be the PostScript name of an instance: not too long, and only printable ASCII characters without a space or one of
-/// the delimiters `[](){}<>/%`.
+/// Whether `name` can be the PostScript name of an instance: not too long, and only printable
+/// ASCII characters without a space or one of the delimiters `[](){}<>/%`.
 fn is_postscript_name(name: &str) -> bool {
     (1..=MAX_INSTANCE_NAME_LEN).contains(&name.len())
         && name
@@ -464,15 +464,13 @@ fn is_postscript_name(name: &str) -> bool {
 /// of a subset and the name of the encoding.
 const MAX_INSTANCE_NAME_LEN: usize = 109;
 
-/// The longest start of a name that Technical Note #5902 allows for the instances.
-const MAX_PREFIX_LEN: usize = 63;
-
 /// The PostScript name of the instance of `font` at `axis_values`, by Technical Note #5902,
 /// "Generating PostScript Names for Fonts Using OpenType Font Variations".
 ///
 /// A named instance has the name that the font gives it, or the prefix of the font and the name
 /// of its style: `Family-Bold`. Another instance has the prefix and each value that is not the
-/// default: `Family_650wght`. A name that is too long ends with a hash of its values instead.
+/// default: `Family_650wght`. A name that is too long is the prefix, cut when it must be, and a
+/// hash of the whole name: `Family-48AB868...`.
 /// Returns `None` when the font has no family name with an ASCII letter or digit.
 fn instance_name(font: &FontRef<'_>, axis_values: &[AxisValue]) -> Option<String> {
     let text = |id: NameId| {
@@ -507,7 +505,6 @@ fn instance_name(font: &FontRef<'_>, axis_values: &[AxisValue]) -> Option<String
     ]
     .into_iter()
     .find_map(|id| text(id).and_then(letters))?;
-    prefix.truncate(MAX_PREFIX_LEN);
 
     let style = instance.and_then(|i| text(i.subfamily_name_id()).and_then(letters));
     let name = if let Some(style) = style {
@@ -521,13 +518,15 @@ fn instance_name(font: &FontRef<'_>, axis_values: &[AxisValue]) -> Option<String
         name
     };
     if name.len() > MAX_INSTANCE_NAME_LEN {
-        return Some(format!("{prefix}-{:032X}...", stable_hash128(&name)));
+        let hash = format!("-{:032X}...", stable_hash128(&name));
+        prefix.truncate(MAX_INSTANCE_NAME_LEN - hash.len());
+        return Some(prefix + &hash);
     }
     Some(name)
 }
 
 /// The shortest decimal number that gives `value` or its 16.16 fixed-point number, the form in
-/// which a font stores it.
+/// which a font stores it. The zero before the point of a fraction is left out: `.5`, `-.5`.
 fn axis_number(value: f32) -> String {
     let fixed = |value: f64| (value * 65536.0).round();
     // Adding zero takes the sign from a negative zero.
@@ -536,10 +535,14 @@ fn axis_number(value: f32) -> String {
         s.parse()
             .is_ok_and(|v: f64| v as f32 == value || fixed(v) == fixed(rounded))
     };
-    (0..5)
+    let number = (0..5)
         .map(|digits| format!("{rounded:.digits$}"))
         .find(same)
-        .unwrap_or_else(|| format!("{rounded:.5}"))
+        .unwrap_or_else(|| format!("{rounded:.5}"));
+    match number.split_once("0.") {
+        Some((sign @ ("" | "-"), fraction)) => format!("{sign}.{fraction}"),
+        _ => number,
+    }
 }
 
 /// A yoke so that we can attach a `FontRef` object to the corresponding `Font`,

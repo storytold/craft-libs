@@ -337,7 +337,7 @@
     {
       "path": "src/text/font.rs",
       "upstream_sha256": "c58ca2cac24f6ca310b2a2ee6b359c10f299f6a5a6db461ee1aed6234b5a418b",
-      "sha256": "b6a863784ce6cba37bc1fe9de0f017b86df4d2b68bc7f66bc7106447f74015f3"
+      "sha256": "d847a3e8f3e080a2211f32ce11ccb172686bce09d261bef3bd6f86ddf25e85b9"
     },
     {
       "path": "src/text/glyph/bitmap.rs",

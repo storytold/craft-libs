@@ -15,8 +15,11 @@ use hayro_syntax::object::{Dict, Name, Object, Stream};
 /// A two-glyph TrueType font with an `OS/2` table whose `fsType` is 4 (Preview & Print).
 const TINY_GLYF: &[u8] = include_bytes!("../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
 
+/// Axis values of a variable font, each with the tag of its axis.
+type Coords<'a> = &'a [([u8; 4], f32)];
+
 /// `text` set in `font_bytes` at the axis values `variations`, one glyph per character, as a one-page PDF.
-fn document(font_bytes: &[u8], variations: Option<&[([u8; 4], f32)]>, text: &str) -> Vec<u8> {
+fn document(font_bytes: &[u8], variations: Option<Coords<'_>>, text: &str) -> Vec<u8> {
     let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
     let glyphs: Vec<_> = text
         .char_indices()
@@ -222,7 +225,7 @@ fn a_variable_font_is_named_and_described_as_its_instance() {
     let font = variable_font(&[(1, "Tiny Sans"), (6, "TinySans-Regular")]);
     let wght = |value| (*b"wght", value);
     // The coordinates, the name, the weight and the slant.
-    let cases: [(&[([u8; 4], f32)], &str, f32, f32); 13] = [
+    let cases: [(Coords<'_>, &str, f32, f32); 13] = [
         (&[], "TinySans-Regular", 400.0, 0.0),
         (&[wght(400.0), (*b"slnt", 0.0)], "TinySans-Regular", 400.0, 0.0),
         (&[(*b"opsz", 12.0)], "TinySans-Regular", 400.0, 0.0),
@@ -260,7 +263,7 @@ fn a_variable_font_is_named_and_described_as_its_instance() {
 
 #[test]
 fn the_name_of_an_instance_starts_with_the_prefix_of_the_font() {
-    let bold: &[([u8; 4], f32)] = &[(*b"wght", 700.0)];
+    let bold: Coords<'_> = &[(*b"wght", 700.0)];
     let named = |names: &[(u16, &str)], coords| font_name(&document(&variable_font(names), Some(coords), "A"));
     let (family, postscript) = ((1, "Tiny Sans"), (6, "TinySans-Regular"));
     assert_eq!(named(&[family, postscript, (16, "Tiny"), (25, "TinyVar")], bold), "TinyVar-ExtraBold");
@@ -268,13 +271,19 @@ fn the_name_of_an_instance_starts_with_the_prefix_of_the_font() {
     // Without a usable family name the font keeps its own PostScript name.
     assert_eq!(named(&[(1, "細"), postscript], bold), "TinySans-Regular");
     let long = "F".repeat(80);
-    assert_eq!(named(&[(1, &long)], bold), format!("{}-ExtraBold", "F".repeat(63)));
+    assert_eq!(named(&[(1, &long)], bold), format!("{long}-ExtraBold"));
+    // A name with more than 109 letters is a cut prefix and a hash, which covers the letters that were cut.
+    let [one, other] = ["A", "B"].map(|end| named(&[(1, &("F".repeat(100) + end))], bold));
+    for name in [&one, &other] {
+        assert!(name.len() == 109 && name.starts_with(&format!("{}-", "F".repeat(73))) && name.ends_with("..."), "{name}");
+    }
+    assert_ne!(one, other);
     // A cut name ends between two characters.
     assert_eq!(named(&[family, (6, &"é".repeat(80))], &[]), "é".repeat(54));
     // The embedded font gets a PostScript name also when it had none.
     assert_eq!(embedded_names(&document(&variable_font(&[family]), Some(bold), "A")), ["TinySans-ExtraBold"]);
     // A PostScript name with a null character or a space, or one that is too long, is not used for an instance.
-    let ultra: &[([u8; 4], f32)] = &[(*b"wght", 900.0)];
+    let ultra: Coords<'_> = &[(*b"wght", 900.0)];
     for broken in ["Tiny\0Ultra", "Tiny Ultra", &"T".repeat(110)] {
         assert_eq!(named(&[family, postscript, (303, broken)], ultra), "TinySans-Black", "{broken:?}");
     }
@@ -283,7 +292,7 @@ fn the_name_of_an_instance_starts_with_the_prefix_of_the_font() {
 
 #[test]
 fn an_instance_of_a_serif_font_keeps_the_serif_flag() {
-    let bold: &[([u8; 4], f32)] = &[(*b"wght", 700.0)];
+    let bold: Coords<'_> = &[(*b"wght", 700.0)];
     for (postscript, serif) in [("TinySerif-Regular", true), ("Tiny-Regular", false)] {
         let pdf = document(&variable_font(&[(1, "Tiny"), (6, postscript)]), Some(bold), "A");
         assert_eq!(font_name(&pdf), "Tiny-ExtraBold");
@@ -323,9 +332,24 @@ fn the_italic_axis_sets_the_italic_flag() {
 #[test]
 fn a_small_step_on_a_short_axis_is_another_instance() {
     // The last step is the smallest that the font can store.
-    for (greatest, value, name) in [(0.01, 0.0, "TinySans-Regular"), (0.01, 0.0005, "TinySans_0.0005FINE"), (0.001, 0.00001, "TinySans_0.00002FINE")]
-    {
+    for (greatest, value, name) in [(0.01, 0.0, "TinySans-Regular"), (0.01, 0.0005, "TinySans_.0005FINE"), (0.001, 0.00001, "TinySans_.00002FINE")] {
         let font = font_with_axes(&[(b"FINE", [0.0, 0.0, greatest])], 0.0);
+        assert_eq!(font_name(&document(&font, Some(&[(*b"FINE", value)]), "A")), name);
+    }
+}
+
+/// Technical Note #5902 leaves out the zeros at the start and at the end of a value. Only the value zero is `0`.
+#[test]
+fn the_value_in_a_name_has_no_zero_before_its_point() {
+    let font = font_with_axes(&[(b"FINE", [-20.0, 1.0, 20.0])], 0.0);
+    for (value, name) in [
+        (0.0, "TinySans_0FINE"),
+        (0.5, "TinySans_.5FINE"),
+        (-0.5, "TinySans_-.5FINE"),
+        (10.5, "TinySans_10.5FINE"),
+        (-10.25, "TinySans_-10.25FINE"),
+        (10.0, "TinySans_10FINE"),
+    ] {
         assert_eq!(font_name(&document(&font, Some(&[(*b"FINE", value)]), "A")), name);
     }
 }
@@ -367,7 +391,7 @@ fn a_type_3_font_is_named_and_described_as_its_instance() {
     let names = name_table(&[(1, "Tiny Sans"), (6, "TinySans-Regular"), (300, "Bold Condensed")]);
     let fvar = fvar_table(&axes, &[(300, &[700.0, 75.0], None)]);
     let font = with_tables(vec![(b"COLR", colr), (b"fvar", fvar), (b"name", names)]);
-    let cases: [(&[([u8; 4], f32)], &str, i32, &str); 4] = [
+    let cases: [(Coords<'_>, &str, i32, &str); 4] = [
         (&[], "TinySans-Regular", 400, "Normal"),
         (&[(*b"wght", 700.0), (*b"wdth", 75.0)], "TinySans-BoldCondensed", 700, "Condensed"),
         // A width between two classes has the nearest one.
