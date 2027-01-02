@@ -159,17 +159,28 @@ pub fn encode_6937(c: char) -> Option<Vec<u8>> {
     None
 }
 
+/// What decides whether a teletext control code needs a space, kept from block to block.
+#[derive(Default)]
+struct Spacing {
+    /// The last character of the line is not a space (style tags are no characters).
+    after_word: bool,
+    /// Control codes came since the last character.
+    gap: bool,
+}
+
 /// Decode a text field (up to the first unused byte) into caption text with `<i>` / `<u>` tags.
-fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut bool) {
+fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut bool, spacing: &mut Spacing) {
     let mut i = 0;
-    // teletext control codes since the last character: one space, unless there is one already
-    let mut gap = false;
     while i < tf.len() {
         let b = tf[i];
         i += 1;
-        if gap && matches!(b, 0x21..=0x7e | 0xa1..=0xff) {
-            keep_apart(out);
-            gap = false;
+        if matches!(b, 0x21..=0x7e | 0xa1..=0xff) {
+            if spacing.gap && spacing.after_word {
+                out.push(' ');
+            }
+            *spacing = Spacing { after_word: true, gap: false };
+        } else if matches!(b, b' ' | 0x8a) {
+            *spacing = Spacing::default();
         }
         match b {
             0x8f => {}
@@ -195,7 +206,7 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
                 out.push_str("</u>");
                 *underline = false;
             }
-            0x00..=0x1f => gap = true,
+            0x00..=0x1f => spacing.gap = true,
             0x7f..=0x9f => {}
             // literal text, kept apart from the style tags this reader makes
             b'<' => out.push_str("&lt;"),
@@ -215,23 +226,6 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
                 }
             }
         }
-    }
-    // a field full to its last byte goes on in the next block
-    if gap && tf.last().is_some_and(|b| *b < 0x20) {
-        keep_apart(out);
-    }
-}
-
-/// End `out` with a space when its last line has text that does not end with one.
-fn keep_apart(out: &mut String) {
-    let mut shown = out.as_str();
-    // bounded: a file of style codes alone must not be scanned again for every block
-    for _ in 0..8 {
-        let Some(rest) = ["<i>", "</i>", "<u>", "</u>"].iter().find_map(|tag| shown.strip_suffix(tag)) else { break };
-        shown = rest;
-    }
-    if shown.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
-        out.push(' ');
     }
 }
 
@@ -334,7 +328,7 @@ fn tc_frames(b: &[u8], rate: FrameRate) -> Option<i64> {
 
 /// A subtitle being assembled from its TTI blocks: number, in and out frames, text, and whether
 /// italics and underline are open.
-type Pending = (u16, Option<(i64, i64)>, String, bool, bool);
+type Pending = (u16, Option<(i64, i64)>, String, bool, bool, Spacing);
 
 pub fn parse(bytes: &[u8]) -> Result<Document> {
     if !sniff(bytes) {
@@ -355,7 +349,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     let mut doc = Document::default();
     let mut cur: Option<Pending> = None;
     let finish = |c: Option<Pending>, doc: &mut Document| {
-        if let Some((_, times, mut text, italic, underline)) = c {
+        if let Some((_, times, mut text, italic, underline, _)) = c {
             if italic {
                 text.push_str("</i>");
             }
@@ -388,11 +382,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         if !same {
             finish(cur.take(), &mut doc);
             let times = tc_frames(&blk[5..9], rate).zip(tc_frames(&blk[9..13], rate));
-            cur = Some((sn, times, String::new(), false, false));
+            cur = Some((sn, times, String::new(), false, false, Spacing::default()));
         }
         if let Some(c) = cur.as_mut() {
             let (mut it, mut ul) = (c.3, c.4);
-            decode_tf(&blk[16..16 + TF], &mut c.2, &mut it, &mut ul);
+            decode_tf(&blk[16..16 + TF], &mut c.2, &mut it, &mut ul, &mut c.5);
             c.3 = it;
             c.4 = ul;
         }
@@ -527,7 +521,7 @@ mod tests {
         for c in "Ñandú café Škoda Łódź Ærø ß £ ½ ♪ « » ‘q’ “q”".chars() {
             let b = encode_6937(c).unwrap_or_else(|| panic!("{c}"));
             let mut s = String::new();
-            decode_tf(&b, &mut s, &mut false, &mut false);
+            decode_tf(&b, &mut s, &mut false, &mut false, &mut Spacing::default());
             assert_eq!(s, c.to_string());
         }
         assert_eq!(encode_6937('€'), None);
@@ -537,13 +531,20 @@ mod tests {
     /// speakers must not join their words, and codes before, after or beside a space add nothing.
     #[test]
     fn teletext_control_codes_keep_words_apart() {
-        let cases: [(&[u8], &str); 5] = [
+        let full = |end: &[u8]| [&vec![b'x'; TF - end.len()][..], end].concat();
+        let xs = |n: usize| "x".repeat(TF - n);
+        let cases: [(&[u8], &str); 9] = [
             (b"\x0d\x07\x0b\x0bReady?\x03Yes.\x0a\x0a\x8a\x8a\x0d\x06\x0b\x0bGo \x02now\x0a\x0a", "Ready? Yes.\nGo now"),
             (b"\x07\x80Ready?\x81\x03Yes.", "<i>Ready?</i> Yes."),
             (b"Ready?\x03\x80Yes.\x81", "Ready?<i> Yes.</i>"),
             (b"1\x07<\x072\x07\xc2e", "1 &lt; 2 \u{e9}"),
             // the field splits after the code: the text goes on in an extension block
-            (&[&[b'x'; TF - 1][..], b"\x07y"].concat(), &format!("{} y", "x".repeat(TF - 1))),
+            (&[&full(b"\x07")[..], b"y"].concat(), &format!("{} y", xs(1))),
+            (&[&full(b"\x07\x80")[..], b"y\x81"].concat(), &format!("{}<i> y</i>", xs(2))),
+            (&[&full(b"\x07")[..], b" y"].concat(), &format!("{} y", xs(1))),
+            (&[&full(b"")[..109], b"\x80z\x07"].concat(), &format!("{}<i>z</i>", xs(3))),
+            // many style codes are no character either
+            (b"A \x80\x81\x80\x81\x80\x81\x80\x81\x80\x81\x07B", &format!("A {}B", "<i></i>".repeat(5))),
         ];
         for (field, text) in cases {
             let cue = Cue { end: FrameRate::FPS_25.tick_of(25), text: "x".repeat(field.len()), ..Default::default() };
