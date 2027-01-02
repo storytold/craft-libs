@@ -1388,7 +1388,8 @@ impl Styles {
         let mut out = Vec::new();
         let mut cur = Some(name);
         while let Some(n) = cur {
-            if out.len() >= 16 {
+            // Match the document model's 32-style limit while bounding each paragraph and span lookup.
+            if out.len() >= 32 {
                 break;
             }
             let Some(s) = self.map.get(n) else { break };
@@ -1915,4 +1916,21 @@ impl Styles {
             hyphenate,
         }
     }
+}
+
+#[test]
+fn a_distant_heading_supplies_the_paragraph_kind_and_font_size() {
+    let mut styles = Styles::default();
+    let heading = StyleInfo { fmt: FmtDelta { size: Some(20.0), ..Default::default() }, ..Default::default() };
+    styles.map.insert("Heading_20_2".into(), heading);
+    let mut parent = String::from("Heading_20_2");
+    for i in 0..31 {
+        let name = format!("Derived{i}");
+        let fmt = FmtDelta { size_pct: (i == 0).then_some(150.0), ..Default::default() };
+        styles.map.insert(name.clone(), StyleInfo { parent: Some(parent), fmt, ..Default::default() });
+        parent = name;
+    }
+    assert_eq!(styles.para(&parent).kind, Kind::Heading(2));
+    assert!(styles.states_size(&parent));
+    assert_eq!(styles.named_size(&parent), Some(30.0));
 }
