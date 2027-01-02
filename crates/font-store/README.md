@@ -117,6 +117,8 @@ Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask
 
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
 
+When no weight matches and several files in one source share the PostScript suffix asked for, `Family::face` checks their instance names. For example, both Open Sans files list the suffix `CondensedBold`, but only the upright file names an instance `Condensed Bold`. An exact spelling wins. If none matches exactly, the store compares lowercase letters and digits, so `CondensedBold` also selects the upright file. If this leaves no single file, `Family::face` returns `Unavailable::NoStyle` and `Index::find_face` tries the next source.
+
 ## Listing collection faces
 
 `list_collection_faces(bytes)` lists the physical faces of a TTC or OTC in file order. Each entry gives its zero-based face index, readable family and style names with typographic names preferred, a flag for incomplete names, and the indicated TrueType or OpenType CFF outline format when present. The result describes the file's faces without installing them or expanding named variable instances.

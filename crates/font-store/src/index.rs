@@ -351,7 +351,9 @@ impl Family {
 
     /// The file with exactly this style: a style name (`Bold Italic`, `SemiBold`, `Regular`), a
     /// CSS weight (`700`), or the part of a PostScript name after its `-` (`BoldItalic`,
-    /// `CondensedBold`). A variable font has every weight its `wght` axis reaches. A static file
+    /// `CondensedBold`). If several files share a suffix, one must have a unique matching
+    /// instance name, first as spelled, then ignoring case, spaces and punctuation.
+    /// A variable font has every weight its `wght` axis reaches. A static file
     /// of normal width is preferred. No nearer style is offered: a style the family doesn't have
     /// is [`Unavailable::NoStyle`].
     pub fn face(&self, style: &str) -> Result<&FontFile, Unavailable> {
@@ -367,7 +369,21 @@ impl Family {
         if wanted.is_empty() {
             return Err(no_style());
         }
-        self.files.iter().find(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted))).ok_or_else(no_style)
+        let mut files: Vec<_> =
+            self.files.iter().filter(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted))).collect();
+        if files.len() > 1 {
+            // OpenSansItalic-CondensedBold and OpenSansRoman-CondensedBold differ only in the prefix.
+            let exact = |file: &&FontFile| file.instances.iter().any(|i| i.name == style);
+            if files.iter().any(exact) {
+                files.retain(exact);
+            } else {
+                files.retain(|file| file.instances.iter().any(|i| squash(&i.name) == wanted));
+            }
+        }
+        match files.as_slice() {
+            [file] => Ok(file),
+            _ => Err(no_style()),
+        }
     }
 
     /// The file with this PostScript name, matched exactly.
