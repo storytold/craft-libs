@@ -1238,12 +1238,16 @@ fn index_headers(data: &[u8], scanned: impl FnMut(usize)) -> HeaderIndex {
             reached.retain(|&(_, behind), _| behind > p);
             prune_at = reached.len().saturating_mul(2).max(1024);
         }
-        if let Some(earlier) = reached.insert((num, body), headers.len()) {
-            headers[earlier].1 = usize::MAX;
+        // A later candidate for the same header takes over its entry, so the table never holds
+        // more than one entry per header, whatever the number of candidates.
+        match reached.entry((num, body)) {
+            std::collections::hash_map::Entry::Occupied(earlier) => headers[*earlier.get()].1 = p,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(headers.len());
+                headers.push((num, p));
+            }
         }
-        headers.push((num, p));
     });
-    headers.retain(|&(_, p)| p != usize::MAX);
     headers.sort_unstable();
     headers.shrink_to_fit();
     HeaderIndex { headers }
