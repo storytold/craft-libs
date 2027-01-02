@@ -1,6 +1,6 @@
 # craft-heif
 
-An optional HEIF / HEIC decoder for iPhone and Mac photos, shared by LightCraft and PhotoCraft. It was moved from
+An optional HEIF / HEIC decoder and writer for iPhone and Mac photos, shared by LightCraft and PhotoCraft. It was moved from
 LightCraft's `lightcraft-heif`. [`heic-rs`](https://github.com/tbraun96/heic-rs)
 (pure Rust, no `unsafe`, MIT OR Apache-2.0, written from the H.265 / HEIF specifications) reads the
 container and reconstructs the HEVC pictures; this crate turns them into 16-bit RGB itself so the
@@ -17,7 +17,7 @@ result matches libheif to within one code value:
 Single pictures and grid-tiled photos, 4:2:0 and monochrome, 8- to 10-bit, alpha auxiliary images
 (other auxiliary images — HDR gain maps, depth — are ignored), the container's rotation/mirror/crop,
 ICC, EXIF and XMP, and the file's thumbnail item. 4:2:2 and 4:4:4 (Canon/Sony "HIF") are refused
-with `Error::Unsupported`: heic-rs 0.1.1 loses sync on them. Read-only.
+with `Error::Unsupported`: heic-rs 0.1.1 loses sync on them.
 
 A `clap` that is below one pixel on a side, or that reaches outside the image after it is rounded to
 whole pixels, crops nothing; the other transforms still apply. A photo whose `clap` has a zero
@@ -41,7 +41,23 @@ Errors are `Error::Unsupported` (image sequences, overlays, 4:2:2/4:4:4, …), `
 `Error::Malformed`. It never panics: every call into heic-rs runs under `catch_unwind`, and a panic
 inside it (PhotoCraft's fuzzing found two in 0.1.1) becomes `Error::Malformed`.
 
-Features: `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
+## Writing
+
+```rust
+use craft_heif::encode::{Colour, Depth, EncodeOptions, Pixels, encode};
+let mut options = EncodeOptions::new(85, Colour::Icc(&profile)); // or Colour::Cicp { primaries: 1, transfer: 13 }
+options.depth = Depth::Ten;
+let heic = encode(width, height, Pixels::Rgb16(&rgb), &options)?;
+```
+
+`craft-video`'s HEVC encoder codes the picture as 512 × 512 tiles in parallel, 8- or 10-bit 4:2:0, full range with the
+BT.601 matrix. An odd size is written a pixel larger with a `clap` crop. `options.thumbnail = 320` adds a thumbnail item. An HDR gain map (ISO 21496-1), as
+`craft_gainmap::compute` measures it, goes in `options.gain_map = Some(GainMap::new(&map, &meta))`: the picture stays
+the primary image, and a tone map item (`tmap`) joins it with the map for readers that know gain maps. This crate's
+decoder shows the picture alone, and its limits on a file's tables (4,096 tiles, 64 KiB of item locations) refuse one
+of about a gigapixel. No alpha yet.
+
+Features: `encode` adds the writer. `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
 the `Exif` and XMP items from the box structure alone (`pitm`, `iinf`, `iref`, `iloc`, `idat`),
 without heic-rs:
 
@@ -78,4 +94,4 @@ feature's former name, `testdata`, still turns it on until every crate that enab
   `heif` feature, which their release packages enable. Without it, HEIC files are still
   recognised, and opening one gives a clear "HEIC/HEIF support isn't included in this build" error.
 
-The crate depends on no other Craft crate.
+The decoder depends on no other Craft crate; the writer uses `craft-video` and `craft-gainmap`.

@@ -3895,7 +3895,9 @@ dependencies = [
 name = "craft-heif"
 version = "0.1.0"
 dependencies = [
+ "craft-gainmap",
  "craft-testkit",
+ "craft-video",
  "heic-rs",
  "proptest",
  "rayon",

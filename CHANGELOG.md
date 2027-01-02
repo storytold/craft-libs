@@ -2178,6 +2178,12 @@ Each is off, or as before, unless the app sets it.
   after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
   allocated. Before, it was refused afterward.
 
+### craft-heif: a HEIC writer
+
+- `craft_heif::encode::encode` (feature `encode`) writes 8- or 10-bit 4:2:0 HEIC stills from RGB samples, with an ICC
+  profile or H.273 colour code points, Exif and XMP, and optionally a thumbnail and an HDR gain map. Pictures
+  larger than 512 pixels are a grid of tiles that encode in parallel. It uses `craft-video`'s HEVC encoder and brings no decoder.
+
 ### Image readers: JPEG-LS, AVIF, HEIF, OpenEXR and Radiance HDR decode without a second full-size buffer
 
 - `craft-image-codecs`: the JPEG-LS, AVIF, HEIF, OpenEXR, deep OpenEXR and Radiance HDR decoders no longer copy the

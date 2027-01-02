@@ -1,4 +1,4 @@
-//! `craft-heif`: the optional HEIF / HEIC (iPhone and Mac photo) decoder.
+//! `craft-heif`: the optional HEIF / HEIC (iPhone and Mac photo) decoder and writer.
 //!
 //! `heic-rs`, a pure-Rust HEIF container and HEVC still-picture decoder, reads the container and
 //! reconstructs the coded pictures (bit-exact against libde265 on iPhone photos); this crate turns
@@ -14,6 +14,8 @@
 //! [`Options::apply_transforms`] applies them; with it off, the pixels come back as coded.
 //! Auxiliary images other than alpha (HDR gain maps, depth maps) are ignored.
 //!
+//! The `encode` feature adds the writer (module `encode`): HEIC stills with `craft-video`'s HEVC encoder.
+//!
 //! Never panics: heic-rs is young, so every call into it runs under `catch_unwind` and a panic
 //! inside it becomes [`Error::Malformed`].
 
@@ -22,6 +24,8 @@
 
 #[cfg(feature = "decode")]
 mod census;
+#[cfg(feature = "encode")]
+pub mod encode;
 #[cfg(feature = "metadata")]
 pub mod items;
 #[cfg(feature = "decode")]
@@ -1125,6 +1129,9 @@ fn xmp_packet(ctx: &Context<'_>, visits: &mut usize, mut left: usize) -> Option<
     })
 }
 
+#[cfg(test)]
+#[cfg(all(feature = "encode", feature = "decode"))]
+mod tests_encode;
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_icc;
