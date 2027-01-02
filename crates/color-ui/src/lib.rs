@@ -16,6 +16,8 @@ pub mod harmony;
 mod mode;
 pub mod palette;
 #[cfg(feature = "ui")]
+mod system_panel;
+#[cfg(feature = "ui")]
 pub mod ui;
 mod web;
 

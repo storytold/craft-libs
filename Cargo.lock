@@ -6464,6 +6464,7 @@ dependencies = [
  "craft-settings",
  "craft-wayland",
  "craft-win32",
+ "dispatch2",
  "egui",
  "log",
  "muda",

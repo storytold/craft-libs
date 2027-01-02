@@ -50,6 +50,7 @@ pub(crate) mod warning;
 pub(crate) mod wheel;
 
 pub use crate::AreaMode;
+pub use crate::system_panel::{system_color_panel_shown, use_system_color_panel};
 pub use area::{AreaShape, ColorArea, ColorAreaStyle, smooth_mesh};
 pub use balance_wheel::{BalanceWheel, BalanceWheelOutput, BalanceWheelStyle};
 pub use channels::finite_values;
