@@ -2263,6 +2263,13 @@ Each is off, or as before, unless the app sets it.
 - The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
   title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
 
+### craft-ui-canvas: a crop handle dragged past the opposite side snaps where it is
+
+- Once a crop edge or corner was dragged past the opposite side, snapping read the side that stays put instead of the
+  one under the pointer: a guide near the fixed side moved the frame, and a guide at the dragged side did nothing.
+- A resize step that would go under the smallest side takes no correction from a guide near the frame it keeps, which
+  could move the frame to the other side of the fixed one.
+
 ### craft-ui-panels: dialog buttons stay whole beside footer controls that wrap
 
 - In a dialog too narrow for its footer's leading controls and buttons beside each other, the buttons move below

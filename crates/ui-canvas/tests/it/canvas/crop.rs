@@ -1123,6 +1123,121 @@ fn a_shift_corner_follows_the_diagonal_and_snaps_along_it() {
     assert!(rig.seen.borrow().snapped.is_empty(), "no snap line reported");
 }
 
+/// Drags `part` of `b` until the pointer is at `to`, then lets go. Gives the frame, and the lines shown before the
+/// release.
+fn dragged_with_guides(b: CropBox, setup: Setup, part: BoxPart, to: Point, mods: Modifiers) -> (CropBox, Vec<SnapLine>) {
+    let mut rig = Rig::new(b, setup);
+    let from = b.part_point(part).unwrap();
+    let (from, to) = (rig.at(from.x, from.y), rig.at(to.x, to.y));
+    rig.frames.hold(mods);
+    rig.press(from);
+    rig.move_to(from.lerp(to, 0.5));
+    rig.move_to(to);
+    let lines = rig.seen.borrow().snapped.clone();
+    rig.release(to);
+    rig.frames.hold(Modifiers::NONE);
+    (rig.crop(), lines)
+}
+
+/// Past the opposite side the frame's sides change names: the side under the pointer snaps, and the one that stays put
+/// does not (#12035).
+#[trial]
+fn an_edge_dragged_past_the_opposite_side_snaps_where_the_pointer_holds_it() {
+    let upright = CropBox::upright(RECT);
+    let centred = Setup::image(0.0, true);
+    // The right edge at 300 goes past the left one at 100, or with Alt past the centre at 200. Auto Center Preview
+    // moves the edge by twice the pointer's travel.
+    for (what, setup, mods, to, plain) in [
+        ("a plain resize", Setup::new(), Modifiers::NONE, 40.0, (40.0, 100.0)),
+        ("about the centre", Setup::new(), Modifiers::ALT, 120.0, (120.0, 280.0)),
+        ("Auto Center Preview", centred, Modifiers::NONE, 170.0, (40.0, 100.0)),
+    ] {
+        let at = |guide: f64| {
+            let mut setup = setup.clone();
+            setup.snap_x = Some(guide);
+            let r = dragged_with_guides(upright, setup, BoxPart::Edge(1), Point::new(to, 150.0), mods).0.rect;
+            (r.x0, r.x1)
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let other = if mods.alt { plain.1 - 3.0 } else { plain.1 };
+        let got = at(plain.0 + 3.0);
+        assert!(near(got, (plain.0 + 3.0, other)), "{what}: the dragged edge on the guide: {got:?}");
+        let got = at(plain.1 + 3.0);
+        assert!(near(got, plain), "{what}: a guide at the other edge does nothing: {got:?}");
+    }
+    // A quarter turn puts the right edge at the bottom, at 250, and the left one at the top, at 50.
+    for (what, to, guide, want) in [
+        ("past the top, at the dragged edge", 20.0, 23.0, (23.0, 50.0)),
+        ("past the top, at the other edge", 20.0, 53.0, (20.0, 50.0)),
+        ("not past it, at the dragged edge", 230.0, 233.0, (50.0, 233.0)),
+        ("not past it, at the other edge", 230.0, 53.0, (50.0, 230.0)),
+    ] {
+        let mut setup = Setup::new();
+        setup.snap_y = Some(guide);
+        let r = dragged_with_guides(CropBox::new(RECT, 90.0), setup, BoxPart::Edge(1), Point::new(200.0, to), Modifiers::NONE).0.turned_bounds();
+        assert!((r.y0 - want.0).abs() < 1e-3 && (r.y1 - want.1).abs() < 1e-3, "turned, {what}: {r:?}");
+    }
+}
+
+/// A step that would leave less than the smallest side keeps the last frame, and the pointer is then away from the
+/// frame's edge: a guide near either edge of that frame does not move the pointer to the other side.
+#[trial]
+fn a_guide_near_the_kept_frame_does_not_move_a_refused_resize() {
+    for guide in [43.0, 103.0] {
+        let mut setup = Setup::new();
+        setup.snap_x = Some(guide);
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        let (from, past, back) = (rig.at(300.0, 150.0), rig.at(40.0, 150.0), rig.at(99.5, 150.0));
+        rig.press(from);
+        // Control turns snapping off, so the frame goes past its left side without a guide.
+        rig.frames.hold(Modifiers::CTRL);
+        rig.move_to(from.lerp(past, 0.5));
+        rig.move_to(past);
+        assert_eq!((rig.rect().x0, rig.rect().x1), (40.0, 100.0), "the frame past its left side");
+        rig.frames.hold(Modifiers::NONE);
+        rig.move_to(back);
+        assert_eq!((rig.rect().x0, rig.rect().x1), (40.0, 100.0), "a guide at {guide}: half a unit is refused, the frame stays");
+        rig.release(back);
+        assert_eq!((rig.rect().x0, rig.rect().x1), (40.0, 100.0), "a guide at {guide}: after the release");
+    }
+}
+
+#[trial]
+fn a_corner_dragged_past_the_opposite_sides_snaps_where_the_pointer_holds_it() {
+    let turned = |v: (f64, f64), angle| craft_behavior::geometry::crop::turn(Point::new(v.0, v.1), Point::ZERO, angle).to_vec2();
+    let near = |a: Point, b: Point| a.distance(b) < 1e-3;
+    let off = craft_behavior::kurbo::Vec2::new(3.0, 3.0);
+    let guided = |guide: Point| {
+        let mut setup = Setup::new();
+        (setup.snap_x, setup.snap_y) = (Some(guide.x), Some(guide.y));
+        setup
+    };
+    for angle in [0.0, 20.0] {
+        let b = CropBox::new(RECT, angle);
+        let stays = b.corners()[0];
+        // Where the pointer ends from the corner that stays, along the frame's own sides.
+        for (what, by) in [("past the left side", (-30.0, 90.0)), ("past the top", (150.0, -25.0)), ("past both", (-30.0, -25.0))] {
+            let to = stays + turned(by, angle);
+            let (got, _) = dragged_with_guides(b, guided(to + off), BoxPart::Corner(2), to, Modifiers::NONE);
+            assert!(got.corners().iter().any(|&p| near(p, to + off)), "{what} at {angle}: the dragged corner on the guides: {got:?}");
+            assert!(got.corners().iter().any(|&p| near(p, stays)), "{what} at {angle}: the other corner stays: {got:?}");
+            let (got, lines) = dragged_with_guides(b, guided(stays + off), BoxPart::Corner(2), to, Modifiers::NONE);
+            assert!(got.corners().iter().any(|&p| near(p, to)), "{what} at {angle}: guides at the corner that stays do nothing: {got:?}");
+            assert!(lines.is_empty(), "{what} at {angle}: no line shown: {lines:?}");
+        }
+    }
+    // Shift: along the diagonal past the opposite corner, or with Alt past the centre, and onto the guide along it.
+    let b = CropBox::upright(RECT);
+    for (mods, from, k) in [(Modifiers::SHIFT, b.corners()[0], -0.3), (Modifiers::SHIFT | Modifiers::ALT, b.center(), -0.4)] {
+        let to = from + (b.corners()[2] - b.corners()[0]) * k;
+        let mut setup = Setup::new();
+        setup.snap_x = Some(to.x + 3.0);
+        let (got, _) = dragged_with_guides(b, setup, BoxPart::Corner(2), to, mods);
+        let want = Point::new(to.x + 3.0, to.y + 3.0 * RECT.height() / RECT.width());
+        assert!(near(got.corners()[0], want), "{mods:?}: {got:?}");
+    }
+}
+
 #[trial]
 fn a_document_crop_grows_past_its_bounds_on_an_edge_or_corner_drag() {
     // The canvas as the bounds, as the Crop tool sets them with Delete Cropped Pixels on.

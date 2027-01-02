@@ -124,6 +124,12 @@ impl Rules {
     /// The frame a drag gives with the pointer at document point `to`, kept inside the bounds; `None` when the frame is
     /// as it was (a draw not yet sized) or cannot be kept inside.
     pub fn proposal(&self, drag: &mut Drag, to: Point, mods: Mods, space: bool) -> Option<CropBox> {
+        self.step(drag, to, mods, space).map_or_else(|kept| kept, Some)
+    }
+
+    /// The new frame of [`proposal`](Self::proposal); `Err` with what a step that gives none leaves: the last frame when
+    /// the minimum side, the bounds or the area refuse it, else nothing.
+    fn step(&self, drag: &mut Drag, to: Point, mods: Mods, space: bool) -> Result<CropBox, Option<CropBox>> {
         let at = drag.at_press;
         let mut grows = false;
         let (next, resizing, held) = match &mut drag.kind {
@@ -140,7 +146,7 @@ impl Rules {
                 if *anchor == *cur {
                     // Both corners on one point (a corner that snapped back onto the snapped start): a frame with no
                     // size, which the release cancels, instead of the last frame with a size.
-                    return Some(CropBox::upright(Rect::from_points(*anchor, *cur)));
+                    return Ok(CropBox::upright(Rect::from_points(*anchor, *cur)));
                 }
                 (CropBox::upright(drawn(*anchor, *cur, self.ratio, mods)), true, self.ratio.is_some() || mods.shift)
             }
@@ -155,14 +161,14 @@ impl Rules {
                 let by = to - drag.from;
                 let hold = self.hold(mods);
                 let next = if self.image && self.auto_center {
-                    at.resized_centred(*part, by, hold, mods.alt)?
+                    at.resized_centred(*part, by, hold, mods.alt).ok_or(None)?
                 } else {
                     at.resized(*part, by, hold, mods.alt)
                 };
                 // A step that would leave a side under the minimum keeps the last frame, as a step the bounds refuse
                 // does: the resize stops there instead of crossing it.
                 if !next.size_ok(self.min_side) {
-                    return Some(drag.last);
+                    return Err(Some(drag.last));
                 }
                 grows = self.resize_grows;
                 (next, true, self.ratio.is_some() || mods.shift)
@@ -177,21 +183,21 @@ impl Rules {
                     Some(bounds) => {
                         let keeps_press = mods.cmd || self.fills_uncovered || at.kept_inside(bounds) != Some(at);
                         let kept = if keeps_press { Some(turned) } else { turned.kept_inside(bounds) };
-                        return kept.filter(CropBox::is_finite).or(Some(drag.last));
+                        return kept.filter(CropBox::is_finite).ok_or(Some(drag.last));
                     }
                     None => (turned, true, false),
                 }
             }
-            Kind::Line { .. } => return None,
+            Kind::Line { .. } => return Err(None),
         };
         if !next.is_finite() {
-            return None;
+            return Err(None);
         }
         let kept = match self.bounds.filter(|_| !grows) {
             Some(bounds) => next.within(bounds, resizing, held),
             None => Some(next),
         };
-        kept.filter(|kept| self.area.is_none_or(|area| inside_quad(kept, &area))).or(Some(drag.last))
+        kept.filter(|kept| self.area.is_none_or(|area| inside_quad(kept, &area))).ok_or(Some(drag.last))
     }
 
     /// The screen point of `pos` after the canvas's snapping: an end of the Straighten line.
@@ -208,7 +214,9 @@ impl Rules {
     pub fn snapped(&self, drag: &Drag, view: &CanvasView, to: Point, mods: Mods, space: bool) -> (Point, Vec<SnapLine>) {
         let Some(snap) = &self.snap else { return (to, Vec::new()) };
         let mut probe = drag.clone();
-        let Some(candidate) = self.proposal(&mut probe, to, mods, space) else { return (to, Vec::new()) };
+        let step = self.step(&mut probe, to, mods, space);
+        let refused = step.is_err();
+        let Some(candidate) = step.map_or_else(|kept| kept, Some) else { return (to, Vec::new()) };
         let (by, lines, travel_per_unit) = match probe.kind {
             Kind::Draw { cur, .. } => {
                 let (snapped, lines) = snap.point(cur, mods, GestureSnap::default());
@@ -219,7 +227,8 @@ impl Rules {
                 (by, lines, if self.image { -1.0 } else { 1.0 })
             }
             Kind::Resize(part) => {
-                let Some(point) = candidate.part_point(part) else { return (to, Vec::new()) };
+                let dragged = dragged_part(&drag.at_press, part, to - drag.from, &candidate, self.hold(mods), mods.alt);
+                let Some(point) = candidate.part_point(dragged) else { return (to, Vec::new()) };
                 let (snapped, lines) = snap.point(point, mods, GestureSnap::default());
                 let travel = if self.image && self.auto_center && !mods.alt { 0.5 } else { 1.0 };
                 let corner = matches!(part, BoxPart::Corner(_));
@@ -237,6 +246,11 @@ impl Rules {
                 } else {
                     (snapped - point, lines)
                 };
+                // A refused step keeps the last frame, whose handle is not at the pointer: how far that handle is from a
+                // guide says nothing about the pointer.
+                if refused && by != Vec2::ZERO {
+                    return (to, Vec::new());
+                }
                 // An ordinary document crop handle snaps without displaying guides. Keep the lines
                 // used for calculating the correction, and preserve the modified and rotated paths.
                 if self.resize_grows && drag.at_press.angle == 0.0 && !mods.shift && !mods.alt {
@@ -264,6 +278,38 @@ fn inside_quad(frame: &CropBox, quad: &[Point; 4]) -> bool {
     }
     let sign = winding.signum();
     frame.corners().iter().all(|p| (0..4).all(|i| side(quad[i], quad[(i + 1) % 4], *p) * sign >= -QUAD_TOLERANCE))
+}
+
+/// The part of `next` the pointer holds: `part`, the corner or edge pressed on frame `press`, or its mirror on each of
+/// the frame's axes on which the drag `by` took it past the side that stays (with `alt`, past the centre). `next` keeps
+/// no trace of the crossing, because its sides are in order again.
+fn dragged_part(press: &CropBox, part: BoxPart, by: Vec2, next: &CropBox, hold: AspectHold, alt: bool) -> BoxPart {
+    let opposite = match part {
+        BoxPart::Corner(i) => BoxPart::Corner((i + 2) % 4),
+        BoxPart::Edge(i) => BoxPart::Edge((i + 2) % 4),
+        _ => return part,
+    };
+    let (Some(held), Some(stays)) = (press.part_point(part), press.part_point(opposite)) else { return part };
+    let was = held - press.center();
+    // Where the held part lies from the point that stays. The whole frame lies on that side of it, but with `alt` it
+    // lies on both sides, and only the pointer tells.
+    let is = match (alt, part) {
+        (false, _) => next.center() - stays,
+        // The corner follows the pointer along the diagonal only.
+        (true, BoxPart::Corner(_)) if hold == AspectHold::Diagonal => was * (was + by).dot(was),
+        (true, _) => was + by,
+    };
+    let crossed = |edge: u8| press.part_direction(BoxPart::Edge(edge)).is_some_and(|along| was.dot(along) * is.dot(along) < 0.0);
+    match part {
+        BoxPart::Corner(i) => match (crossed(1), crossed(2)) {
+            (false, false) => part,
+            (true, false) => BoxPart::Corner((i % 4) ^ 1),
+            (false, true) => BoxPart::Corner(3 - i % 4),
+            (true, true) => opposite,
+        },
+        BoxPart::Edge(i) if crossed(i % 4) => opposite,
+        _ => part,
+    }
 }
 
 /// The move that slides corner `point` along direction `along` (its diagonal) onto the nearest of `lines` it crosses
