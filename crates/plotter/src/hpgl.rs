@@ -16,6 +16,7 @@
 //! between bands. The default [`Setup`] adds nothing, so
 //! [`encode`] writes the plain stream.
 
+pub mod ending;
 /// Byte-oriented HP-GL/2 lexer, including PCL/PJL framing and encoded polylines.
 pub mod lex;
 pub mod read;

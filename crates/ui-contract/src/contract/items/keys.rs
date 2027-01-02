@@ -18,7 +18,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let len = self.source.len();
         let mode = Self::select_mode(comp);
         let cells = layout.column_count() > 0 && Self::selects_cells(comp);
-        let page = self.page_rows(layout, view);
         // Under `ItemKeys::Cursor` the arrows are the collection's cursor's, which its `update` took before this step:
         // the ones it left move no lead either.
         let cursor = comp.items().item_keys == crate::contract::collection::ItemKeys::Cursor;
@@ -40,6 +39,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let start = lead
                 .map(|at| (at, self.lead.column))
                 .map(|lead| if cells && mods.extend { self.cell_head(comp, layout).unwrap_or(lead) } else { lead });
+            // Only a page move reads the page, which looks for the first row that shows.
+            let page = if matches!(mv, NavMove::PageUp | NavMove::PageDown) { self.page_rows(layout, view) } else { 1 };
             let mut state = NavState::new().page(page).wrap(comp.items().arrows_wrap).column(start.map_or(self.lead.column, |(_, column)| column));
             state.lead = start.map(|(at, _)| at);
             state.anchor = lead.map(|at| self.anchor_at(at)).filter(|_| mods.extend);

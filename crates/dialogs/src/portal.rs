@@ -12,8 +12,9 @@
 //! the portal's answer races the cancel and the portal leaving the bus, and a cancel closes the
 //! portal's request. How each answer reads is [`classify`]'s one rule.
 //!
-//! The dialog is attached to the window on X11. On Wayland it has no parent: naming the window to
-//! the portal needs an xdg-foreign handle, which takes `unsafe` code the workspace forbids.
+//! The dialog is attached to an X11 window in an X11 session, and in a Wayland session (the window
+//! runs through XWayland) only on GNOME: see [`attachable`]. A Wayland window is no parent: naming it
+//! to the portal needs an xdg-foreign handle, which takes `unsafe` code the workspace forbids.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use craft_host::target::DesktopKind;
 use raw_window_handle::RawWindowHandle;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -224,7 +226,7 @@ pub(crate) enum SaveOutcome {
     Saved(DialogAnswer),
     /// The user cancelled, or the Save was cancelled.
     Cancelled,
-    /// The portal could not show the dialog: the caller shows rfd's.
+    /// The portal could not show the dialog: the caller shows rfd's. The reason is for the log and names no file.
     UseRfd(String),
     /// The file type picked is ambiguous: no dialog can answer.
     Ambiguous {
@@ -267,7 +269,10 @@ pub(crate) fn classify(code: u32, elapsed: Duration, cancel_queued: bool, backen
         0 => {}
         1 => return Decision::Cancelled,
         2 if elapsed < TOO_QUICK => return Decision::Retry,
-        2 => return Decision::Cancelled,
+        2 => {
+            log::info!("the portal's Save dialog ended without an answer (response 2) after {} ms", elapsed.as_millis());
+            return Decision::Cancelled;
+        }
         _ => return Decision::Unavailable(format!("the save dialog failed (portal response {code})")),
     }
     match saved(results) {
@@ -276,19 +281,43 @@ pub(crate) fn classify(code: u32, elapsed: Duration, cancel_queued: bool, backen
     }
 }
 
-/// The file and type a code-0 response names.
+/// The file and type a code-0 response names. The error goes to the log and names no file.
 fn saved(results: &HashMap<String, OwnedValue>) -> Result<Saved, String> {
-    let uris: Vec<String> = results
-        .get("uris")
-        .ok_or("no file in the portal's answer")?
-        .try_clone()
-        .map_err(|e| e.to_string())?
-        .try_into()
-        .map_err(|e: zbus::zvariant::Error| e.to_string())?;
+    let uris = results.get("uris").ok_or("no file in the portal's answer")?;
+    let uris: Vec<String> = uris.try_clone().and_then(Vec::try_from).map_err(|_| "invalid file list in the portal's answer")?;
     let uri = uris.first().ok_or("no file in the portal's answer")?;
-    let path = file_uri_path(uri).ok_or_else(|| format!("not a local file: {uri}"))?;
+    let path = file_uri_path(uri).ok_or("the portal's answer is not a local file")?;
     let filter = results.get("current_filter").and_then(|v| filter_label(v));
     Ok(Saved { path, filter })
+}
+
+/// `window` when a file dialog of the portal can be attached to it, in the session the environment
+/// variables `var` reads describe. An X11 window in a Wayland session runs through XWayland: it is
+/// returned only where the compositor is GNOME's.
+pub(crate) fn attachable(window: Option<RawWindowHandle>, var: &dyn Fn(&str) -> Option<String>) -> Option<RawWindowHandle> {
+    // Under another compositor GNOME's file chooser can crash on such a parent (niri issue 4691),
+    // and KDE's portal ignores it.
+    window.filter(|window| {
+        let x11 = matches!(window, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_));
+        !x11 || !is_wayland_session(var) || is_mutter_session(var)
+    })
+}
+
+/// Whether the session is Wayland: `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` or the own variable of a
+/// Wayland compositor is set and not empty, or `XDG_SESSION_TYPE` says so. The compositor's variable
+/// still tells it for an app that was started without the Wayland ones to make it use X11.
+fn is_wayland_session(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "NIRI_SOCKET", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE"]
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
+        || var("XDG_SESSION_TYPE").is_some_and(|kind| kind.eq_ignore_ascii_case("wayland"))
+}
+
+/// Whether the desktop runs on GNOME's compositor. Budgie counts as GNOME by its names and has
+/// another compositor on Wayland.
+fn is_mutter_session(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let budgie = |name: &&str| var(name).is_some_and(|value| value.to_ascii_lowercase().contains("budgie"));
+    DesktopKind::from_vars(var) == DesktopKind::Gnome && !["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"].iter().any(budgie)
 }
 
 /// The portal's parent window identifier for `window`: `x11:<xid>` on X11, empty elsewhere.
@@ -301,11 +330,24 @@ pub(crate) fn parent_id(window: Option<RawWindowHandle>) -> String {
     }
 }
 
+/// The category of a D-Bus error, for the log. The error's own text can hold the session's address or
+/// a file path.
+fn bus_failure(error: zbus::Error) -> &'static str {
+    match error {
+        zbus::Error::Address(_) => "invalid D-Bus address",
+        zbus::Error::Connection(..) | zbus::Error::InputOutput(_) => "D-Bus connection failed",
+        zbus::Error::Handshake(_) => "D-Bus handshake failed",
+        zbus::Error::MethodError(..) | zbus::Error::FDO(_) => "D-Bus method call failed",
+        zbus::Error::Variant(_) | zbus::Error::InvalidReply => "invalid D-Bus reply",
+        _ => "D-Bus request failed",
+    }
+}
+
 /// Shows the portal's Save dialog and waits for its answer, the portal leaving the bus or
 /// `cancel`, whichever comes first. A cancel closes the portal's request. `Err` when the portal
 /// couldn't be asked (no portal, no FileChooser).
 // pc: apps/photocraft/src/portal_save.rs:310 save_file, :266 close_request, :333 NameOwnerChanged
-fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Cancel) -> Result<Decision, String> {
+fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Cancel) -> Result<Decision, &'static str> {
     use futures_lite::StreamExt;
     use futures_lite::future::{block_on, or};
     use zbus::blocking::Proxy;
@@ -316,7 +358,6 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
         Cancelled,
     }
 
-    let text = |e: zbus::Error| e.to_string();
     let unique = conn.unique_name().ok_or("Portal connection has no unique name")?.as_str().trim_start_matches(':').replace('.', "_");
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     // random/source: allow(the token only has to be unique on this bus connection)
@@ -324,20 +365,20 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
     let path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
     // Listen before asking, so a quick answer isn't missed: to the request's answer, and to the
     // portal leaving the bus, after which no answer comes.
-    let request = Proxy::new(conn, PORTAL, path.as_str(), "org.freedesktop.portal.Request").map_err(text)?;
-    let replies = block_on(request.inner().receive_signal("Response")).map_err(text)?;
-    let bus = Proxy::new(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus").map_err(text)?;
-    let mut owners = block_on(bus.inner().receive_signal_with_args("NameOwnerChanged", &[(0, PORTAL)])).map_err(text)?;
-    let chooser = Proxy::new(conn, PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser").map_err(text)?;
+    let request = Proxy::new(conn, PORTAL, path.as_str(), "org.freedesktop.portal.Request").map_err(bus_failure)?;
+    let replies = block_on(request.inner().receive_signal("Response")).map_err(bus_failure)?;
+    let bus = Proxy::new(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus").map_err(bus_failure)?;
+    let mut owners = block_on(bus.inner().receive_signal_with_args("NameOwnerChanged", &[(0, PORTAL)])).map_err(bus_failure)?;
+    let chooser = Proxy::new(conn, PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser").map_err(bus_failure)?;
     let started = Instant::now();
-    let handle: OwnedObjectPath = chooser.call("SaveFile", &(req.parent.as_str(), "Save As", options(req, &token))).map_err(text)?;
+    let handle: OwnedObjectPath = chooser.call("SaveFile", &(req.parent.as_str(), "Save As", options(req, &token))).map_err(bus_failure)?;
     // A portal older than 0.9 ignores `handle_token` and answers on a request path of its own,
     // which it returns: listen there instead, as the Request documentation asks.
     let (request, mut replies) = if handle.as_str() == path {
         (request, replies)
     } else {
-        let request = Proxy::new(conn, PORTAL, handle.as_str(), "org.freedesktop.portal.Request").map_err(text)?;
-        let replies = block_on(request.inner().receive_signal("Response")).map_err(text)?;
+        let request = Proxy::new(conn, PORTAL, handle.as_str(), "org.freedesktop.portal.Request").map_err(bus_failure)?;
+        let replies = block_on(request.inner().receive_signal("Response")).map_err(bus_failure)?;
         (request, replies)
     };
     let event = block_on(or(
@@ -363,7 +404,7 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
     // Without a response there is no code: the cancel and backend flags decide.
     Ok(match event {
         Event::Reply(Some(reply)) => {
-            let (code, results): (u32, HashMap<String, OwnedValue>) = reply.body().deserialize().map_err(text)?;
+            let (code, results): (u32, HashMap<String, OwnedValue>) = reply.body().deserialize().map_err(bus_failure)?;
             classify(code, elapsed, cancel.is_cancelled(), false, &results)
         }
         Event::Reply(None) | Event::Gone => classify(0, elapsed, cancel.is_cancelled(), true, &nothing),
@@ -462,13 +503,14 @@ fn is_ambiguous(filters: &[Filter], path: &Path) -> bool {
 pub(crate) fn save_as(req: SaveRequest, cancel: &Cancel) -> SaveOutcome {
     let conn = match zbus::blocking::connection::Builder::session().and_then(|b| b.build()) {
         Ok(conn) => conn,
-        Err(e) => return SaveOutcome::UseRfd(e.to_string()),
+        Err(e) => return SaveOutcome::UseRfd(format!("could not connect to the session bus ({})", bus_failure(e))),
     };
     let saved = match save_file(&conn, &req, cancel) {
         Ok(Decision::Saved(saved)) => saved,
         Ok(Decision::Cancelled) => return SaveOutcome::Cancelled,
         Ok(Decision::Retry) => return SaveOutcome::UseRfd(CLOSED_AT_ONCE.into()),
-        Ok(Decision::Unavailable(why)) | Err(why) => return SaveOutcome::UseRfd(why),
+        Ok(Decision::Unavailable(why)) => return SaveOutcome::UseRfd(why),
+        Err(why) => return SaveOutcome::UseRfd(why.into()),
     };
     req.answer(saved)
 }

@@ -86,7 +86,10 @@ impl Catalog {
     /// count as installed. Returns `None` when none of the names is installed. Pass the family
     /// to [`Catalog::resolve`] for a face in a style.
     pub fn generic_family(&self, generic: Generic) -> Option<String> {
-        let service = |generic| if self.uses_font_service() { crate::system::generic_family_names(generic) } else { Vec::new() };
+        let service = |generic| match self.begin_work() {
+            Some(_work) if self.uses_font_service() => crate::system::generic_family_names(generic),
+            _ => Vec::new(),
+        };
         let (own, sans) = (service(generic), if generic == Generic::SystemUi { service(Generic::SansSerif) } else { Vec::new() });
         candidates(generic, self.env().os, &own, &sans).into_iter().find_map(|name| self.resolve(name, "").map(|(face, _)| face.family))
     }

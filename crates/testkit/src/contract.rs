@@ -62,7 +62,8 @@ pub trait App {
         Vec::new()
     }
 
-    /// A session with the document `fixture` in front. Each call gives the same content. A step that can be
+    /// A session with the document `fixture` in front. Each call gives the same content with the same ids, since the values
+    /// that [`App::calls`] and [`App::values`] take from one session are used in others. A step that can be
     /// redone shows whether a command that changes nothing keeps it.
     fn open(&self, fixture: &str) -> Self::Session;
 
@@ -174,11 +175,17 @@ impl Part {
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     rows: BTreeSet<String>,
+    /// The commands, writers or scenes of the other parts.
+    others: BTreeSet<String>,
     failures: Vec<Failure>,
     /// How many calls the suite made.
     pub calls: usize,
-    /// The rows that could not be checked, with the reason: a command that took none of the calls made for it, or a writer
-    /// with a locked folder in which this user can write. They are no failure: the test decides how many it accepts.
+    /// The rows that could not be checked, with the reason. They are no failure: the test decides how many it accepts.
+    ///
+    /// - A command that took none of the calls made for it.
+    /// - A writer with a locked folder in which this user can write, or with each step at which it was to stop, when it
+    ///   does not come to the first one and writes nothing.
+    /// - A writer or a scene whose check ended early, with the failure that says why.
     pub unchecked: BTreeMap<String, String>,
 }
 
@@ -205,25 +212,51 @@ impl Report {
         &self.failures
     }
 
+    /// Takes the items of `part` out of `all`, with an empty report on them. `name` gives the row of an item.
+    fn on_part<T>(all: Vec<T>, part: Part, name: impl Fn(&T) -> &str) -> (Vec<T>, Self) {
+        let (mut items, mut report) = (Vec::new(), Self::default());
+        for (at, item) in all.into_iter().enumerate() {
+            let row = name(&item).to_string();
+            if part.takes(at) {
+                report.rows.insert(row);
+                items.push(item);
+            } else {
+                report.others.insert(row);
+            }
+        }
+        (items, report)
+    }
+
     /// Whether the suite was given `row`, or the name that [`detailed`] made it from.
     fn has(&self, row: &str) -> bool {
-        self.rows.contains(row) || row.rsplit_once(DETAIL).is_some_and(|(name, _)| self.rows.contains(name))
+        self.row_or_name(row, |name| self.rows.contains(name))
+    }
+
+    /// Whether `holds` is true for `row`, or for the name that [`detailed`] made it from. A `row` that is itself the name
+    /// of a command, a writer or a scene was not made from another name.
+    fn row_or_name(&self, row: &str, holds: impl Fn(&str) -> bool) -> bool {
+        let is_name = self.rows.contains(row) || self.others.contains(row);
+        holds(row) || (!is_name && row.rsplit_once(DETAIL).is_some_and(|(name, _)| holds(name)))
     }
 
     /// What is wrong, a line for each: the first failure of each rule and row that is not in `known`, and each row
-    /// of `known` that no longer fails. A row that this report was not given is another part's.
+    /// of `known` that no longer fails. A row that this report was not given is another part's. A row that is
+    /// [`unchecked`](Self::unchecked), or whose command, writer or scene is, and one with a failure that is not in `known`
+    /// is not named as one that no longer fails: the check that found the known fault need not have run.
     #[must_use]
     pub fn problems(&self, known: &[Known]) -> Vec<String> {
         let listed: BTreeSet<(&str, &str)> = known.iter().flat_map(|k| k.rows.iter().map(|row| (k.rule, *row))).collect();
-        let mut found = BTreeSet::new();
+        let (mut found, mut new_rows) = (BTreeSet::new(), BTreeSet::new());
         let mut problems = Vec::new();
         for Failure { rule, row, input, what } in &self.failures {
             if found.insert((*rule, row.as_str())) && !listed.contains(&(*rule, row.as_str())) {
                 let given = if input.is_empty() { String::new() } else { format!(" {input}") };
                 problems.push(format!("{rule}: {row}{given}: {what}"));
+                new_rows.insert(row.as_str());
             }
         }
-        let corrected = listed.difference(&found).filter(|(_, row)| self.has(row));
+        let ran = |row: &str| !new_rows.contains(row) && !self.row_or_name(row, |name| self.unchecked.contains_key(name));
+        let corrected = listed.difference(&found).filter(|(_, row)| self.has(row) && ran(row));
         problems.extend(corrected.map(|(rule, row)| format!("{rule}: {row} no longer fails: remove it from the known faults")));
         problems
     }

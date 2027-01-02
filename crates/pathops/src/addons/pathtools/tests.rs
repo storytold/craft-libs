@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use craft_geom::{Anchor, AnchorKind, PathData, SubPath};
-use kurbo::{ParamCurve, ParamCurveArclen, Point, Vec2};
+use kurbo::{Affine, ParamCurve, ParamCurveArclen, Point, Vec2};
 
 use super::*;
 use crate::addons::simplify_anchors_keep_shape;
@@ -238,6 +238,118 @@ fn the_length_a_drag_asks_for() {
     let arc = extend_length_to(&quarter(), false, pt(-100.0, 0.0), ExtendMode::Arc).unwrap();
     assert!(near(arc, std::f64::consts::FRAC_PI_2 * 100.0, 3.0), "{arc}");
     assert!(extend_length_to(&sp, false, pt(f64::NAN, 0.0), ExtendMode::Straight).is_none());
+}
+
+/// An end that was brought nearest a point stands there: the same point asks for no length, and the path stays as it is.
+#[test]
+fn an_end_that_stands_nearest_the_point_stays_there() {
+    let tilted = line(&[(20.3, 30.7), (121.7, 55.3)], false);
+    let level = line(&[(0.0, 0.0), (100.0, 0.0)], false);
+    let wave = SubPath::new(
+        vec![
+            Anchor::with_handles(pt(20.0, 30.0), pt(20.0, 30.0), pt(60.0, 10.0)),
+            Anchor::with_handles(pt(130.0, 60.0), pt(90.0, 90.0), pt(130.0, 60.0)),
+        ],
+        false,
+    );
+    let (straight, bezier, arc) = (ExtendMode::Straight, ExtendMode::Bezier, ExtendMode::Arc);
+    for (path, at_start, to, mode) in [
+        (&tilted, false, pt(60.2, 51.1), straight),
+        (&tilted, true, pt(60.2, 51.1), straight),
+        (&tilted, true, pt(-30.2, 44.1), bezier),
+        (&wave, false, pt(-30.2, 44.1), straight),
+        (&wave, true, pt(150.0, 60.0), bezier),
+        (&wave, false, pt(150.0, 60.0), bezier),
+        // A far point, from an end that is cut back on a curve.
+        (&wave, false, pt(900.0, 9000.0), straight),
+        (&wave, true, pt(-3700.0, -8100.0), straight),
+        (&wave, false, pt(9000.0, 90000.0), straight),
+        // Points outside the circle of the end and inside it, and one that is nearest the path itself.
+        (&quarter(), false, pt(-540.0, 720.0), arc),
+        (&quarter(), true, pt(720.0, -540.0), arc),
+        (&quarter(), false, pt(-30.0, 40.0), arc),
+        (&quarter(), false, pt(-3.0, -20.0), arc),
+        (&quarter(), false, pt(160.0, -20.0), arc),
+        // A point past the other end: the path keeps the least that shortening leaves.
+        (&level, false, pt(-50.0, 0.0), straight),
+    ] {
+        let len = extend_length_to(path, at_start, to, mode).unwrap();
+        assert!(len.abs() > 1.0, "{to:?} {mode:?}: {len}");
+        let out = extend_open(path, at_start, len, mode).unwrap();
+        assert_eq!(extend_length_to(&out, at_start, to, mode), Some(0.0), "{to:?} {mode:?}");
+        assert_eq!(extend_open(&out, at_start, 0.0, mode), Some(out), "{to:?} {mode:?}");
+    }
+}
+
+/// A length of less than a ten-thousandth of a point is none.
+#[test]
+fn a_point_just_beside_the_end_asks_for_no_length() {
+    let sp = line(&[(0.0, 0.0), (100.0, 0.0)], false);
+    for (x, want) in [(100.00009, 0.0), (99.99991, 0.0), (100.00011, 0.00011), (99.99989, -0.00011)] {
+        let len = extend_length_to(&sp, false, pt(x, 0.0), ExtendMode::Straight).unwrap();
+        assert!(near(len, want, 1e-6), "{x}: {len}");
+    }
+}
+
+/// An arc ends at the place of its circle nearest the point: a little shorter or longer, it ends farther away.
+#[test]
+fn an_arc_ends_nearest_the_point() {
+    let sp = quarter();
+    for (at_start, to) in
+        [(false, pt(-540.0, 720.0)), (true, pt(720.0, -540.0)), (false, pt(-80.0, -90.0)), (false, pt(-30.0, 40.0)), (false, pt(-3.0, -20.0))]
+    {
+        let off = |len: f64| {
+            let out = extend_open(&sp, at_start, len, ExtendMode::Arc).unwrap();
+            let end = if at_start { out.anchors.first() } else { out.anchors.last() };
+            end.unwrap().p.distance(to)
+        };
+        let len = extend_length_to(&sp, at_start, to, ExtendMode::Arc).unwrap();
+        assert!(off(len) < off(len - 0.01) && off(len) < off(len + 0.01), "{to:?}: {len}");
+    }
+    // A point beside the other half of the circle is nearest the end of the half circle.
+    let half = extend_length_to(&sp, false, pt(30.0, -150.0), ExtendMode::Arc).unwrap();
+    assert!(near(half, std::f64::consts::PI * 100.0, 6.0), "{half}");
+}
+
+/// A cut moves nearer to the length asked for. Beside a cusp, where a small length is a large step of the parameter, it
+/// stays in place when that step would end farther away.
+#[test]
+fn a_cut_never_moves_away_from_the_length_asked_for() {
+    let cusp = CubicBez::new(pt(0.0, 0.0), pt(100.0, 100.0), pt(0.0, 100.0), pt(100.0, 0.0));
+    let to = |t: f64| cusp.subsegment(0.0..t).arclen(ACCURACY);
+    let off = |t: f64, by: f64| (to(extend::closer_cut(&cusp, to(t) + by, t)) - to(t) - by).abs();
+    for t in [0.5 - 1e-9, 0.5 + 1e-9] {
+        for by in [-1e-7_f64, -1e-8, 1e-8, 1e-7] {
+            assert!(off(t, by) <= by.abs() + 1e-12, "{by} pt at {t}: {}", off(t, by));
+        }
+    }
+    assert!(off(0.3, 1e-6) < 1e-9, "{}", off(0.3, 1e-6));
+}
+
+/// A point where the path meets the circle that its end bends along is on both. The end goes back along the path to it.
+#[test]
+fn an_end_goes_back_to_a_point_that_its_arc_also_meets() {
+    let mut path = PathData::single(quarter()).transformed(Affine::translate((1000.0, -100.0))).subpaths.pop().unwrap();
+    let far = extend_open(&path, false, 1e4, ExtendMode::Arc).unwrap().anchors.last().unwrap().p;
+    path.anchors.insert(0, Anchor::corner(far));
+    let len = extend_length_to(&path, false, far, ExtendMode::Arc).unwrap();
+    assert!(len < 0.0, "{len}");
+    let left = extend_open(&path, false, len, ExtendMode::Arc).unwrap();
+    assert!(length(&left) < 1.0, "{}", length(&left));
+
+    // The same point inside a curve, where the distance measured to the path is a rounding error. The curve ends where the
+    // quarter starts, and its first point is the one that puts the parameter `t` at `far`.
+    let (t, out, back, joint) = (0.37, pt(1000.0, -250.0), pt(1080.0, -260.0), path.anchors[1].p);
+    let rest = far - CubicBez::new(Point::ZERO, out, back, joint).eval(t);
+    let first = (rest / (1.0 - t).powi(3)).to_point();
+    path.anchors[0] = Anchor::with_handles(first, first, out);
+    path.anchors[1].h_in = back;
+    let len = extend_length_to(&path, false, far, ExtendMode::Arc).unwrap();
+    assert!(len < 0.0, "{len}");
+    let left = extend_open(&path, false, len, ExtendMode::Arc).unwrap();
+    let end = left.anchors.last().unwrap().p;
+    assert!(end.distance(far) < 1e-4, "{end:?}");
+    assert_eq!(extend_length_to(&left, false, far, ExtendMode::Arc), Some(0.0));
 }
 
 #[test]
