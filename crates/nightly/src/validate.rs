@@ -164,6 +164,7 @@ fn check_environment(spec: &AppProfileSpec, env: &dyn Env) -> Result<(), Profile
     }
 
     #[cfg(not(target_os = "windows"))]
+    // flatpak/inherited-id: allow(a nightly refuses the id of another app, also one that it inherited)
     if let Some(actual) = env.var_os("FLATPAK_ID") {
         let expected = nightly_flatpak_id(spec.app_id);
         if actual.to_str() != Some(expected.as_str()) {

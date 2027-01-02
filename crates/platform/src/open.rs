@@ -544,11 +544,12 @@ fn starts_with_scheme(url: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// Whether this process runs inside a Flatpak sandbox (`FLATPAK_ID` is set or `/.flatpak-info` exists). Flatpak is
-/// Linux only; the chosen browser then runs on the host, where its path is the one the user chose.
+/// Whether this process runs inside a Flatpak sandbox, where `/.flatpak-info` always exists. The variable `FLATPAK_ID`
+/// does not count: a program on the host can inherit it. Flatpak is Linux only; the chosen browser then runs on the
+/// host, where its path is the one the user chose.
 #[cfg(not(target_arch = "wasm32"))]
-fn in_flatpak_sandbox() -> bool {
-    cfg!(target_os = "linux") && (std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists())
+pub(crate) fn in_flatpak_sandbox() -> bool {
+    cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists()
 }
 
 /// The command that starts `browser` on the host through `flatpak-spawn`, changing to the browser's folder there: a

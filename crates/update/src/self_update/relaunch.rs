@@ -4,7 +4,7 @@
 use super::PRETEND_VAR;
 use super::detect::clear_pretend_version;
 #[cfg(target_os = "linux")]
-use super::detect::pretend_var;
+use super::detect::{FlatpakCopy, pretend_var};
 use super::{App, Restart, process};
 
 /// A [`Restart`] that starts `sh`, which waits for `pid` to exit and then runs `command`.
@@ -100,18 +100,22 @@ pub(super) fn relaunch_flatpak_after_exit(app: &App) -> Result<Restart, String> 
         (None, None) => return Err(format!("{} is updated; quit and reopen it to start the new version", app.name)),
     };
     let script = format!("({wait_clause}) &");
-    let cmd = flatpak_restart_command(app, &script, &target_arg);
+    let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
+    let cmd = flatpak_restart_command(app, &info, &script, &target_arg);
     Ok(Restart::later(move || process::spawn_detached(cmd).map_err(|e| format!("couldn't schedule the Flatpak restart ({e})"))))
 }
 
+/// The command that runs `script` on the host with `target` and the command that starts the copy
+/// that `info` (the text of `/.flatpak-info`) describes.
 #[cfg(target_os = "linux")]
-pub(super) fn flatpak_restart_command(app: &App, script: &str, target: &str) -> std::process::Command {
+pub(super) fn flatpak_restart_command(app: &App, info: &str, script: &str, target: &str) -> std::process::Command {
     let app_id = app.bundle_id();
     // flatpak run reapplies persistent overrides; removing inherited variables alone is insufficient.
     let global_unset = format!("--unset-env={PRETEND_VAR}");
     let app_unset = format!("--unset-env={}", pretend_var(app));
     let mut cmd = process::command("flatpak-spawn");
-    cmd.args(["--host", "sh", "-c", script, "sh", target, "flatpak", "run", &global_unset, &app_unset, &app_id]);
+    cmd.args(["--host", "sh", "-c", script, "sh", target, "flatpak", "run"]);
+    cmd.args(FlatpakCopy::of(info).run_options()).args([&global_unset, &app_unset, &app_id]);
     clear_pretend_version(&mut cmd, app);
     cmd
 }

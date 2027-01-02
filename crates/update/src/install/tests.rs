@@ -750,7 +750,7 @@ fn try_flatpak_migration(dir: &Path, version_reply: Option<&str>, install: &str,
 echo "$*" >> "{log}"
 case "$*" in
 --version) {version_reply} ;;
-*"info --show-ref"*) echo app/ai.storyteller.photocraft/x86_64/stable ;;
+*"info --show-ref"*) if [ -e "$dir/ref" ]; then cat "$dir/ref"; else echo app/ai.storyteller.photocraft/{arch}/stable; fi ;;
 *"info --show-origin"*) cat "$dir/origin" ;;
 *"info --show-commit"*) cat "$dir/commit" ;;
 *" info "*) echo "Commit: $(cat "$dir/commit")"; [ ! -e "$dir/digest" ] || echo "Alt-id: $(cat "$dir/digest")" ;;
@@ -758,11 +758,12 @@ case "$*" in
     printf 'photocraft-origin\toci+https://getartcraft.com\n'; cat "$dir/remotes" ;;
 *" remote-add "*) printf 'artcraft-oci\toci+https://getartcraft.com\n' > "$dir/remotes"; [ ! -e "$dir/raced" ] ;;
 *" remote-delete "*) rm "$dir/remotes" ;;
-*" remote-ls "*) printf 'app/ai.storyteller.photocraft/x86_64/stable\t1.2.3\t0123456789ab\n' ;;
+*" remote-ls "*) printf 'app/ai.storyteller.photocraft/%s/stable\t1.2.3\t0123456789ab\n' {arch} other ;;
 *" install "*) {install} ;;
 esac
 "#,
-                dir = dir.display()
+                dir = dir.display(),
+                arch = std::env::consts::ARCH
             ),
         )
         .unwrap();
@@ -883,12 +884,31 @@ fn a_bundle_moves_to_the_repository_only_when_flatpak_checks_its_signatures() {
     }
     // The stand-in's `photocraft-origin` has the remote's URL too. It isn't used: an app on a
     // remote with a bundle's own name still counts as a bundle install.
-    let install = "--user install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.photocraft/x86_64/stable";
+    let install =
+        format!("--user install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.photocraft/{}/stable", std::env::consts::ARCH);
     for reply in ["echo Flatpak 1.17.1", "echo Flatpak 1.18.6"] {
         let (result, calls) = migrate_with_fake_flatpak(reply, SWITCHES);
         assert_eq!(result, Ok(true), "{reply}: {calls:?}");
-        assert!(calls.iter().any(|call| call == install), "{reply}: {calls:?}");
+        assert!(calls.contains(&install), "{reply}: {calls:?}");
     }
+}
+
+/// A copy for another architecture or on another branch stays as it is, although the remote has a
+/// release for that architecture: the program that updates is not that copy.
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_the_release_ref_of_this_architecture_moves_to_the_repository() {
+    let id = "ai.storyteller.photocraft";
+    for reference in [format!("app/{id}/other/stable"), format!("app/{id}/{}/beta", std::env::consts::ARCH)] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ref"), &reference).unwrap();
+        let (result, _) = try_flatpak_migration(dir.path(), Some("echo Flatpak 1.18.6"), SWITCHES, &Stop::default());
+        assert_eq!(result, Ok(false), "{reference}");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().last(), Some("--user info --show-ref ai.storyteller.photocraft"), "{reference}");
+    }
+    assert!(linux::is_release_ref(&format!("app/{id}/{}/stable", std::env::consts::ARCH), id));
+    assert!(!linux::is_release_ref("", id));
 }
 
 #[cfg(target_os = "linux")]
@@ -1061,7 +1081,8 @@ fn a_repository_flatpak_is_not_replaced_by_a_bundle_install() {
 }
 
 /// `update_flatpak_app` drives the user's own copy: the scope flag for the installation it sits
-/// in, a successful update, and Flatpak's error text with its `error: ` prefix removed. A
+/// in, a successful update, and Flatpak's error text with its `error: ` prefix removed. On the
+/// host it runs `flatpak` itself, also when it inherited another program's `FLATPAK_ID`. A
 /// stand-in `flatpak` on PATH reports what it was asked to run; the test runs in child
 /// processes so that PATH stays private to it (as `updater`'s pretend-version test does).
 #[cfg(target_os = "linux")]
@@ -1069,6 +1090,7 @@ fn a_repository_flatpak_is_not_replaced_by_a_bundle_install() {
 fn a_flatpak_from_a_repository_is_updated_through_its_own_installation() {
     const NAME: &str = "install::tests::a_flatpak_from_a_repository_is_updated_through_its_own_installation";
     const DIR: &str = "CRAFT_UPDATE_FAKE_FLATPAK_DIR";
+    const CASE: &str = "CRAFT_UPDATE_FAKE_FLATPAK_CASE";
     if std::env::var_os(DIR).is_none() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1087,23 +1109,28 @@ exit 0
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
-        for sandboxed in [false, true] {
-            let calls = dir.path().join(format!("calls-{sandboxed}"));
+        for case in ["host", "inherited", "sandbox"] {
+            let calls = dir.path().join(format!("calls-{case}"));
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
             cmd.args(["--exact", NAME, "--nocapture"])
                 .env(DIR, dir.path())
+                .env(CASE, case)
                 .env("CRAFT_UPDATE_FAKE_FLATPAK_CALLS", &calls)
                 .env("PATH", &path)
+                // The stand-in `flatpak` is a file that exists, as `/.flatpak-info` is in a sandbox.
+                .env(process::TEST_FLATPAK_INFO, dir.path().join(if case == "sandbox" { "flatpak" } else { "missing" }))
                 .env_remove("FLATPAK_ID");
-            if sandboxed {
-                cmd.env("FLATPAK_ID", "ai.storyteller.photocraft");
+            if case == "inherited" {
+                cmd.env("FLATPAK_ID", "org.example.Terminal");
             }
             let status = cmd.status().unwrap();
-            assert!(status.success(), "the sandboxed={sandboxed} run failed");
+            assert!(status.success(), "the {case} run failed");
+            assert!(calls.exists(), "the {case} run called no Flatpak");
         }
         return;
     }
     let calls = std::env::var_os("CRAFT_UPDATE_FAKE_FLATPAK_CALLS").map(PathBuf::from).unwrap();
+    let sandbox = std::env::var_os(CASE).is_some_and(|case| case == "sandbox");
     let app = crate::App::by_id("photocraft").unwrap();
     let stop = Stop::default();
     let mut phase = |_| ();
@@ -1121,7 +1148,7 @@ exit 0
         linux::update_flatpak_app(app, "silent.app", Some("system"), &stop, &mut phase),
         Err("Flatpak couldn't update PhotoCraft".to_string())
     );
-    let prefix = if process::in_sandbox() { "flatpak-spawn --host --watch-bus flatpak" } else { "flatpak" };
+    let prefix = if sandbox { "flatpak-spawn --host --watch-bus flatpak" } else { "flatpak" };
     let expected: Vec<String> = vec![
         format!("{prefix} update --system -y --noninteractive {id}"),
         format!("{prefix} update --user -y --noninteractive denied.app"),
