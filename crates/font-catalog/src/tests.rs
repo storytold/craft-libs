@@ -11,6 +11,7 @@ use write_fonts::tables::name::{Name, NameRecord};
 use write_fonts::tables::os2::{Os2, SelectionFlags};
 use write_fonts::types::{Fixed, NameId, Tag};
 
+use crate::plan_cache::ShapePlanCache;
 use crate::*;
 
 /// A test font: only the tables the catalog reads, and an empty `glyf` so it counts as drawable.
@@ -1831,11 +1832,9 @@ fn parsing_a_replacement_file_does_not_assign_the_earlier_version_for_fallback()
 #[test]
 fn shape_plan_cache_reuses_and_evicts_plans() {
     let data = font(&spec("Test", "Regular", 400));
-    let face = harfrust::FontRef::from_index(&data, 0).unwrap();
-    let shaper_data = harfrust::ShaperData::new(&face);
-    let shaper = shaper_data.shaper(&face).build();
+    let face = harfrust::Font::new(data, 0).unwrap();
     let cache = ShapePlanCache::default();
-    let make = |language: &harfrust::Language| cache.get_or_create(&shaper, None, harfrust::Direction::LeftToRight, None, Some(language), &[]);
+    let make = |language: &harfrust::Language| cache.get_or_create(&face, harfrust::Direction::LeftToRight, None, Some(language), &[]);
     let languages: Vec<harfrust::Language> = ('a'..='z').flat_map(|a| ['a', 'b'].map(move |b| format!("{a}{b}").parse().unwrap())).collect();
     let first = make(&languages[0]);
     assert!(Arc::ptr_eq(&first, &make(&languages[0])));

@@ -44,6 +44,7 @@ pub fn jbig2_limited() -> bool {
     LIMITED.with(core::cell::Cell::get) != 0
 }
 
+/// Without the `std` feature no refusal is recorded, so this is always false.
 #[cfg(not(feature = "std"))]
 pub fn jbig2_limited() -> bool {
     false
@@ -57,6 +58,7 @@ pub fn jbig2_limited_by_stream() -> bool {
     LIMITED.with(core::cell::Cell::get) == STREAM_LIMIT
 }
 
+/// Without the `std` feature no refusal is recorded, so this is always false.
 #[cfg(not(feature = "std"))]
 pub fn jbig2_limited_by_stream() -> bool {
     false
@@ -69,6 +71,7 @@ pub fn clear_jbig2_limited() {
     LIMITED.with(|limited| limited.set(0));
 }
 
+/// Without the `std` feature no refusal is recorded, so this does nothing.
 #[cfg(not(feature = "std"))]
 pub fn clear_jbig2_limited() {}
 
@@ -133,6 +136,7 @@ pub fn page_jbig2_work_spent() -> bool {
     PAGE_WORK_LEFT.with(core::cell::Cell::get) == 0
 }
 
+/// Without the `std` feature a page has no allowance, so this is always false.
 #[cfg(not(feature = "std"))]
 pub fn page_jbig2_work_spent() -> bool {
     false

@@ -71,7 +71,7 @@ proptest! {
 
     #[test]
     fn a_config_with_a_number_and_a_runner_inside(v in 0..9) {
-        prop_assert!(TestRunner::new(ProptestConfig::with_cases(v)).run(&(0..9), |v| check(v)).is_ok());
+        prop_assert_eq!(TestRunner::new(ProptestConfig::with_cases(v)).run(&(0..9), |v| check(v)), Ok(()));
     }
 
     /// The marker covers the whole property.

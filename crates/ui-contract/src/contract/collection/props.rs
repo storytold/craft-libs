@@ -501,7 +501,8 @@ pub struct CollectionProps {
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
     /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
-    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    /// gutter that cuts the rows, as a timeline's zoom bar is. Columns that run past the view, and the columns of a sheet
+    /// that run under the gutter, scroll sideways until the last one is clear of it.
     ///
     /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
     pub docked_bar: bool,

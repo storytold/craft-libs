@@ -254,9 +254,16 @@ fn a_sample_with_marks_or_hidden_characters_is_drawn_in_a_face_that_has_its_lett
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    for (characters, covers) in [("eé", true), ("e", false)] {
-        let coverage = sarabun_with(characters).map(|face| crate::panel::subsets::Subsets::check_selection_coverage(face.bytes, "e\u{301}"));
-        assert_eq!(coverage, Some(covers), "e and U+0301 in a face with {characters:?}");
+    for (characters, selection, covers) in [
+        ("eé", "e\u{301}", true),
+        ("e", "e\u{301}", false),
+        ("e ", "e\u{180B}", true),
+        ("e ", "e\u{180F}", false),
+        // The painter draws U+180F and hides U+034F, which needs no glyph and no space.
+        ("e\u{180F}", "\u{180F}\u{34F}", true),
+    ] {
+        let coverage = sarabun_with(characters).map(|face| crate::panel::subsets::Subsets::check_selection_coverage(face.bytes, selection));
+        assert_eq!(coverage, Some(covers), "{selection:?} in a face with {characters:?}");
     }
 }
 

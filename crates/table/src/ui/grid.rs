@@ -182,7 +182,8 @@ pub struct CellGridStyle {
 ///   current range to it, Cmd/Ctrl+click adds it as a range, a drag over headers several; the corner selects all. A
 ///   header edge drags a resize, a double-click autofits (or unhides a hidden line); with [`ColumnEdges::Cells`] a
 ///   column's edge over the cells does the same, with or without headings; the fill handle on the current
-///   range's corner drags a [`GridEdit::Fill`], the range's border a [`GridEdit::MoveCells`] (Esc cancels either).
+///   range's corner drags a [`GridEdit::Fill`], the range's border a [`GridEdit::MoveCells`] that keeps the whole range
+///   in the sheet (Esc cancels either).
 /// - Keys: arrows move (Shift extends; Cmd/Ctrl jumps to [`GridModel::data_edge`]), Page Up and Down a screen, Home the
 ///   row start, Cmd/Ctrl+Home the first cell after the frozen panes (the first row or column where all of them are
 ///   frozen), Cmd/Ctrl+End [`GridModel::last_used`], Enter and Tab advance inside a selection (Shift back), Cmd/Ctrl+A
@@ -190,6 +191,9 @@ pub struct CellGridStyle {
 ///   Backspace clears and edits, typed text starts an edit with it. Esc and Enter with a copy mark report
 ///   [`GridEdit::ClearCopyMark`] and [`GridEdit::PasteAtActive`]. An Esc that ends nothing in the sheet goes on to the
 ///   dialog around it.
+/// - Scroll: a key that moves the active cell scrolls the sheet both ways until the cell shows beside the frozen panes,
+///   and a key that extends the range does so for the end of the range that moves. A click on a cell that the view cuts
+///   off shows it whole.
 /// - The editor: typing opens the active cell in Enter mode (the arrows move to another cell and commit), F2 in Edit
 ///   mode (the arrows move the caret), `=` and an operator in point mode (the arrows move a reference cursor).
 ///
@@ -238,8 +242,9 @@ pub struct CellGrid<'a> {
     outline: Option<(&'a OutlineAxis, &'a OutlineAxis)>,
     selectable: Box<dyn Fn(CellAt<u32>) -> bool + 'a>,
     frame: Option<paint::Frame>,
-    /// The row the keys of this pass moved the active cell to.
+    /// The row and the column of the cell that the input of this pass scrolls into view.
     reveal: Option<u32>,
+    reveal_column: Option<usize>,
     pass: PassOutput,
 }
 
@@ -280,6 +285,7 @@ impl<'a> CellGrid<'a> {
             selectable: Box::new(move |cell| model.selectable(cell)),
             frame: None,
             reveal: None,
+            reveal_column: None,
             pass: PassOutput::default(),
         }
         .label(label)
@@ -419,6 +425,10 @@ impl Collection for CellGrid<'_> {
 
     fn reveal(&self) -> Option<&u32> {
         self.reveal.as_ref()
+    }
+
+    fn reveal_column(&self) -> Option<usize> {
+        self.reveal_column
     }
 
     fn zooms(&self) -> bool {
