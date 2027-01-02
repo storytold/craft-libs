@@ -183,13 +183,15 @@ pub enum HandleRule {
 /// The knee of a callout stays at least this far from its box, in canvas document units.
 pub const CALLOUT_KNEE_GAP: f64 = 12.0 * 96.0 / 72.0;
 
-/// A move of at most this many page units is a slip, not a move.
+/// A move of at most this many screen points is a slip, not a move. A screen point is one egui point, so the
+/// distance does not change with zoom or display scale; at zoom 1 it equals page units.
 pub const SLIP_MOVE: f64 = 2.0;
 
-/// A resize of at most this many page units is a slip, not a resize.
+/// A resize of at most this many screen points is a slip, not a resize (see [`SLIP_MOVE`]).
 pub const SLIP_RESIZE: f64 = 4.0;
 
-/// The smallest side of a shape the tool keeps, in page units.
+/// The smallest side of a shape the tool keeps: this many screen points, or this many page units when that is fewer
+/// (zoomed out). At zoom 1 both are the same.
 pub const MIN_SHAPE: f64 = 2.0;
 
 /// The Shift rule of a point drag or drawn line, held from its anchor point.
@@ -399,7 +401,8 @@ pub fn box_handle_point(rect: Rect, (hx, hy): (i8, i8)) -> Point {
     Point::new(x, y)
 }
 
-/// The smallest width of an aspect-keeping corner resize (PdfCraft `geometry.rs:72`).
+/// The smallest side, in page units, of an aspect-keeping corner resize (PdfCraft `geometry.rs:72`). A box that starts
+/// smaller keeps its starting size as the floor.
 const MIN_ASPECT_WIDTH: f64 = 4.0;
 
 fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
@@ -483,10 +486,12 @@ pub fn resized(rect: Rect, handle: (i8, i8), delta: Vec2, aspect: Option<f64>) -
         && let Some(ratio) = aspect.filter(|r| r.is_finite() && *r > 0.0)
     {
         // The larger requested dimension drives the corner; the opposite corner stays fixed.
-        let width = (rect.width() + f64::from(hx) * delta.x)
-            .max((rect.height() + f64::from(hy) * delta.y) * ratio)
-            .max(MIN_ASPECT_WIDTH)
-            .max(MIN_ASPECT_WIDTH * ratio);
+        let width_after = |dx: f64, dy: f64| (rect.width() + f64::from(hx) * dx).max((rect.height() + f64::from(hy) * dy) * ratio);
+        let floor = MIN_ASPECT_WIDTH.max(MIN_ASPECT_WIDTH * ratio);
+        // A smaller box must not jump to the floor under a pointer that has not moved.
+        let unmoved = width_after(0.0, 0.0);
+        let floor = if unmoved > 0.0 { floor.min(unmoved) } else { floor };
+        let width = width_after(delta.x, delta.y).max(floor);
         let anchor = box_handle_point(rect, (-hx, -hy));
         let to = Point::new(anchor.x + f64::from(hx) * width, anchor.y + f64::from(hy) * width / ratio);
         return Rect::from_points(anchor, to);

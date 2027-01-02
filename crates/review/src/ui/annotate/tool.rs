@@ -38,7 +38,7 @@ const NOTE_SIDE: f64 = 16.0;
 pub const NEW_ANNOTATION_FORM: &str = "newAnnotation";
 /// A text box drag shorter than this on either side, in screen points, is a click: the host fits the box to its text.
 const PLACE_DRAG_MIN: f32 = 6.0;
-/// The shortest leader a callout drag places, in page units; a shorter drag places nothing.
+/// The shortest leader a callout drag places, in screen points; a shorter drag places nothing.
 const CALLOUT_MIN_LEADER: f64 = 8.0;
 /// A polygon click this close to the last point, in screen points, adds none: a second press of the same spot.
 const REPEAT_POINT: f32 = 2.0;
@@ -187,11 +187,11 @@ fn segments_cross(a: Point, b: Point, c: Point, d: Point, reach: f64) -> bool {
 ///   drag on a handle of the primary (last) selected annotation resizes (box kinds; an annotation's own
 ///   aspect, or Shift on a corner, keeps the ratio) or reshapes (pointwise kinds; Shift holds the segment by
 ///   [`SelectOptions::shift_lock`]); a press on empty page starts a marquee. Moves, resizes and reshapes are
-///   `EditEvent<AnnotationEdit>` gestures; a move within [`SLIP_MOVE`] or a resize within [`SLIP_RESIZE`] ends
+///   `EditEvent<AnnotationEdit>` gestures; a move within [`SLIP_MOVE`] or a resize within [`SLIP_RESIZE`] screen points ends
 ///   as a cancel, Esc cancels and the release after it is ignored. [`SelectOptions`] names the variations.
 /// - A drawing tool: a drag draws the kind (Shift: squares, circles, and lines held by
 ///   [`SelectOptions::shift_lock`]), and a shape smaller
-///   than [`MIN_SHAPE`] makes none; PolyLine, Polygon and Cloud add a point per click, close on a click at
+///   than [`MIN_SHAPE`] (screen points zoomed in, page units zoomed out) makes none; PolyLine, Polygon and Cloud add a point per click, close on a click at
 ///   their first point (not PolyLine), take back their last point with Backspace and end with a double click
 ///   or Enter; Ink and freehand highlight record strokes until the tool changes, or make one annotation per
 ///   stroke ([`DrawOptions::ink`]). Note, Attach and Caret report `Place` at the click; Text box and Callout
@@ -710,7 +710,7 @@ impl AnnotateTool {
     fn release_place(&mut self, kind: AnnotationKind, origin: Point, current: Point, reading: &Reading) {
         if kind == AnnotationKind::Callout {
             // The tip is where the drag began and the box where it ended; a click or a short drag places nothing.
-            if (current - origin).hypot() >= CALLOUT_MIN_LEADER {
+            if screen_len(&reading.view, current - origin) >= CALLOUT_MIN_LEADER {
                 self.place(kind, current, None, Some(origin), &reading.words);
             }
             return;
@@ -881,12 +881,12 @@ impl AnnotateTool {
         }
     }
 
-    fn shape_annotation(&self, kind: AnnotationKind, origin: Point, current: Point, shift: bool) -> Option<Annotation> {
+    fn shape_annotation(&self, kind: AnnotationKind, origin: Point, current: Point, shift: bool, view: &CanvasView) -> Option<Annotation> {
         use AnnotationKind as K;
         match kind {
             K::Line | K::Arrow => {
                 let end = if shift { self.select_options.shift_lock.apply(origin, current) } else { current };
-                if (end - origin).hypot() < MIN_SHAPE {
+                if too_small((end - origin).hypot(), screen_len(view, end - origin)) {
                     return None;
                 }
                 let mut annotation = self.fresh(kind, bounds([origin, end]));
@@ -896,7 +896,9 @@ impl AnnotateTool {
             _ => {
                 let end = if shift { squared(origin, current) } else { current };
                 let rect = Rect::from_points(origin, end);
-                (rect.width() >= MIN_SHAPE && rect.height() >= MIN_SHAPE).then(|| self.fresh(kind, rect))
+                let wide = too_small(rect.width(), rect.width() * view.zoom_x());
+                let high = too_small(rect.height(), rect.height() * view.zoom);
+                (!wide && !high).then(|| self.fresh(kind, rect))
             }
         }
     }
@@ -938,17 +940,32 @@ fn edit_value(change: &Change, origin: Point, at: Point, mods: Mods, lock: Shift
     }
 }
 
-/// Whether a released move or resize came to rest within its slip of where it began: a move of at most
-/// [`SLIP_MOVE`], a resize whose corners each moved at most [`SLIP_RESIZE`]. A reshape always counts.
-fn slipped(change: &Change, value: &AnnotationEdit) -> bool {
+/// Whether a released move or resize came to rest within its slip of where it began, measured on screen: a move of
+/// at most [`SLIP_MOVE`] points, a resize whose corners each moved at most [`SLIP_RESIZE`] points. A reshape always
+/// counts.
+fn slipped(change: &Change, value: &AnnotationEdit, view: &CanvasView) -> bool {
     match (change, value) {
-        (Change::Move { .. }, AnnotationEdit::Move { delta, .. }) => delta.hypot() <= SLIP_MOVE,
-        (Change::MoveBox { from, .. }, AnnotationEdit::Resize { rect, .. }) => (rect.origin() - from.origin()).hypot() <= SLIP_MOVE,
+        (Change::Move { .. }, AnnotationEdit::Move { delta, .. }) => screen_len(view, *delta) <= SLIP_MOVE,
+        (Change::MoveBox { from, .. }, AnnotationEdit::Resize { rect, .. }) => screen_len(view, rect.origin() - from.origin()) <= SLIP_MOVE,
         (Change::Resize { from, .. }, AnnotationEdit::Resize { rect, .. }) => {
-            corners(from.rect.abs()).into_iter().zip(corners(rect.abs())).all(|(was, now)| (now - was).hypot() <= SLIP_RESIZE)
+            corners(from.rect.abs()).into_iter().zip(corners(rect.abs())).all(|(was, now)| screen_len(view, now - was) <= SLIP_RESIZE)
         }
         _ => false,
     }
+}
+
+/// The length in screen points of the page vector `v` as `view` draws it.
+fn screen_len(view: &CanvasView, v: Vec2) -> f64 {
+    f64::from(view.map_vec(v).length())
+}
+
+/// Whether a drawn side of `page` units, `screen` points long, is under the smallest shape. It is when it is under
+/// [`MIN_SHAPE`] in both: zoomed in the screen length decides, so the smallest shape is as big on screen at any
+/// zoom; zoomed out the page length does, so a shape of a few page units a user can still draw is not refused.
+fn too_small(page: f64, screen: f64) -> bool {
+    // Asked as "reaches the minimum", so a length that is not a number is too small.
+    let reaches = |length: f64| length >= MIN_SHAPE;
+    !reaches(page) && !reaches(screen)
 }
 
 fn edit_label<'a>(change: &Change, words: &'a AnnotateWords) -> &'a str {
@@ -1039,7 +1056,7 @@ impl CanvasTool for AnnotateTool {
                 // rest within its slip ends as a cancel: the annotation stays where it was.
                 if begun {
                     let value = edit_value(&change, origin, reading.at, mods, self.select_options.shift_lock);
-                    if slipped(&change, &value) {
+                    if slipped(&change, &value, &reading.view) {
                         self.edits.push(EditEvent::cancel(id, CancelReason::Unchanged, None));
                     } else {
                         self.edits.push(EditEvent::commit(id, Mixed::Mixed, value));
@@ -1074,7 +1091,7 @@ impl CanvasTool for AnnotateTool {
                 self.replace_selection(ids, &words);
             }
             Drag::Shape { kind, origin, .. } => {
-                if let Some(annotation) = self.shape_annotation(kind, origin, reading.at, mods.shift) {
+                if let Some(annotation) = self.shape_annotation(kind, origin, reading.at, mods.shift, &reading.view) {
                     self.create(annotation, &words);
                 }
             }

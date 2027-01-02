@@ -359,6 +359,168 @@ fn a_move_a_resize_and_a_shape_under_their_slips_commit_nothing() {
     assert_eq!(created(&shapes).len(), 1, "a box past the smallest shape is made");
 }
 
+/// The zooms (page units to screen points) the screen-distance tests run at: 25 %, 100 %, 800 % and 6400 %.
+const ZOOMS: [f64; 4] = [0.25, 1.0, 8.0, 64.0];
+
+/// The middle of the fixture's 1200 by 900 page.
+const PAGE_MIDDLE: Point = Point::new(600.0, 450.0);
+
+/// `tool` on a canvas at `zoom` screen points per page unit, showing the middle of the page at the middle of the canvas.
+fn zoomed(tool: AnnotateTool, zoom: f64) -> ToolFixture<AnnotateTool> {
+    ToolFixture::with_view("Document", tool, move |room| CanvasView::new(room, PAGE_MIDDLE, zoom), |_, _| {})
+}
+
+/// A page rectangle that is `(x0, y0, x1, y1)` screen points from the middle of the canvas at `zoom`.
+fn page_rect(zoom: f64, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Rect {
+    Rect::new(PAGE_MIDDLE.x + x0 / zoom, PAGE_MIDDLE.y + y0 / zoom, PAGE_MIDDLE.x + x1 / zoom, PAGE_MIDDLE.y + y1 / zoom)
+}
+
+/// Drags the tool from `from` screen points off the middle of the canvas by `by` screen points, and returns its edits.
+fn drag_points(rig: &mut ToolFixture<AnnotateTool>, from: (f32, f32), by: (f32, f32)) -> Vec<EditEvent<AnnotationEdit>> {
+    let start = rig.canvas().rect.center() + vec2(from.0, from.1);
+    rig.drag_from(start, vec2(by.0, by.1));
+    rig.tool_mut().take_edits()
+}
+
+/// Drags from `from` screen points off the middle of the canvas out 30 points and back to `by` points from where it
+/// began, so the gesture has started (past egui's own drag threshold) before it settles on a small distance.
+fn drag_out_back(rig: &mut ToolFixture<AnnotateTool>, from: (f32, f32), by: (f32, f32)) -> Vec<EditEvent<AnnotationEdit>> {
+    let start = rig.canvas().rect.center() + vec2(from.0, from.1);
+    let (via, end) = (start + vec2(30.0, 0.0), start + vec2(by.0, by.1));
+    let fixture = rig.fixture();
+    fixture.frame(vec![pointer::moved(start)]);
+    fixture.frame(vec![button(start, true, Modifiers::NONE)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(start + (via - start) * (step as f32 / 4.0))]);
+    }
+    fixture.frame(vec![pointer::moved(end)]);
+    fixture.frame(vec![button(end, false, Modifiers::NONE)]);
+    fixture.idle(PAST_DOUBLE_CLICK);
+    rig.tool_mut().take_edits()
+}
+
+/// How the edits of a drag ended: its commits and cancels.
+fn ended(edits: Vec<EditEvent<AnnotationEdit>>) -> Vec<EditEvent<AnnotationEdit>> {
+    edits.into_iter().filter(|edit| matches!(edit, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect()
+}
+
+/// How many of the edits of a drag create an annotation.
+fn creates(edits: &[EditEvent<AnnotationEdit>]) -> usize {
+    edits.iter().filter(|edit| matches!(edit.value(), Some(AnnotationEdit::Create(_)))).count()
+}
+
+/// A move or resize that ends within 2 (move) or 4 (resize) screen points of where it began is a slip at every zoom, and
+/// past them it commits: the distance is on the screen, not on the page, so a mark at 6400 % is no harder to move than at
+/// 100 %.
+#[trial]
+fn a_move_and_a_resize_slip_within_screen_points_at_every_zoom() {
+    let unchanged = |events: &[EditEvent<AnnotationEdit>]| matches!(events, [EditEvent::Cancel { reason: CancelReason::Unchanged, .. }]);
+    for zoom in ZOOMS {
+        let mut tool = AnnotateTool::new(AnnotationTool::Select, 0);
+        tool.annotations = vec![annotation(1, AnnotationKind::Rectangle, page_rect(zoom, (-100.0, -80.0, 100.0, 80.0)))];
+        let mut rig = zoomed(tool, zoom);
+
+        let events = ended(drag_out_back(&mut rig, (0.0, 0.0), (1.9, 0.0)));
+        assert!(unchanged(&events), "zoom {zoom}: a move of 1.9 points is a slip: {events:?}");
+        let events = ended(drag_out_back(&mut rig, (0.0, 0.0), (2.1, 0.0)));
+        assert!(matches!(&events[..], [EditEvent::Commit { after: AnnotationEdit::Move { .. }, .. }]), "zoom {zoom}: 2.1 points move: {events:?}");
+
+        let events = ended(drag_out_back(&mut rig, (100.0, 80.0), (3.8, 0.0)));
+        assert!(unchanged(&events), "zoom {zoom}: a resize of 3.8 points is a slip: {events:?}");
+        let events = ended(drag_out_back(&mut rig, (100.0, 80.0), (4.2, 0.0)));
+        assert!(
+            matches!(&events[..], [EditEvent::Commit { after: AnnotationEdit::Resize { .. }, .. }]),
+            "zoom {zoom}: 4.2 points resize: {events:?}"
+        );
+    }
+}
+
+/// A corner of a small aspect-keeping box put back where it was grabbed changes nothing, and a short drag grows the box
+/// by that drag: the smallest aspect-keeping size does not make a smaller box jump up to it.
+#[trial]
+fn a_small_fixed_aspect_box_resizes_by_the_drag_and_not_to_a_minimum() {
+    for zoom in ZOOMS {
+        let mut small = annotation(1, AnnotationKind::Rectangle, page_rect(1.0, (-1.0, -1.0, 1.0, 1.0)));
+        small.aspect = Some(1.0);
+        let mut tool = AnnotateTool::new(AnnotationTool::Select, 0);
+        tool.selected = vec![small.id];
+        tool.annotations = vec![small];
+        let mut rig = zoomed(tool, zoom);
+        let corner = (zoom as f32, zoom as f32);
+        let events = ended(drag_out_back(&mut rig, corner, (0.0, 0.0)));
+        assert!(
+            matches!(events[..], [EditEvent::Cancel { reason: CancelReason::Unchanged, .. }]),
+            "zoom {zoom}: a corner put back changes nothing: {events:?}"
+        );
+        if zoom > 1.0 {
+            let events = ended(drag_out_back(&mut rig, corner, (6.0, 6.0)));
+            let [EditEvent::Commit { after: AnnotationEdit::Resize { rect, .. }, .. }] = &events[..] else {
+                panic!("zoom {zoom}: a corner dragged 6 points resizes: {events:?}");
+            };
+            assert!((rect.width() - (2.0 + 6.0 / zoom)).abs() < 1e-3, "zoom {zoom}: the box grows by the drag: {rect:?}");
+        }
+    }
+}
+
+/// The slip distance is the same on a turned or mirrored page.
+#[trial]
+fn a_move_slips_within_screen_points_on_a_turned_page() {
+    for zoom in ZOOMS {
+        for (rotation, flip_x) in [(90.0, false), (40.0, true)] {
+            let mut tool = AnnotateTool::new(AnnotationTool::Select, 0);
+            tool.annotations = vec![annotation(1, AnnotationKind::Rectangle, page_rect(zoom, (-100.0, -80.0, 100.0, 80.0)))];
+            let view = move |room| {
+                let mut view = CanvasView::new(room, PAGE_MIDDLE, zoom);
+                (view.rotation, view.flip_x) = (rotation, flip_x);
+                view
+            };
+            let mut rig = ToolFixture::with_view("Document", tool, view, |_, _| {});
+            let events = ended(drag_out_back(&mut rig, (0.0, 0.0), (1.9, 0.0)));
+            assert!(matches!(events[..], [EditEvent::Cancel { .. }]), "zoom {zoom}, turned {rotation}: 1.9 points is a slip: {events:?}");
+            let events = ended(drag_out_back(&mut rig, (0.0, 0.0), (2.1, 0.0)));
+            assert!(matches!(events[..], [EditEvent::Commit { .. }]), "zoom {zoom}, turned {rotation}: 2.1 points move: {events:?}");
+        }
+    }
+}
+
+/// A box or line dragged under 2 screen points makes nothing zoomed in and a drag of 2 or more makes one; zoomed out a
+/// shape of 2 page units or more is still made, so a small shape that can be drawn is not newly refused. A drag of less
+/// than 2 page units and than 2 points makes none at any zoom.
+#[trial]
+fn a_drawn_shape_under_two_screen_points_makes_nothing_zoomed_in() {
+    for zoom in ZOOMS {
+        for kind in [AnnotationKind::Rectangle, AnnotationKind::Line] {
+            let mut rig = zoomed(AnnotateTool::new(AnnotationTool::Draw(kind), 0), zoom);
+            let mut made = |by: f32| creates(&drag_points(&mut rig, (-50.0, -50.0), (by, 40.0)));
+            assert_eq!(made(0.0), usize::from(kind == AnnotationKind::Line), "zoom {zoom} {kind:?}: a drag of no width");
+            let tiny = 0.4 * zoom.min(1.0) as f32;
+            assert_eq!(made(tiny), usize::from(kind == AnnotationKind::Line), "zoom {zoom} {kind:?}: under 2 points and 2 units wide");
+            let small = made(1.9);
+            assert_eq!(small, usize::from(kind == AnnotationKind::Line || zoom < 1.0), "zoom {zoom} {kind:?}: 1.9 points wide");
+            assert_eq!(made(2.1), 1, "zoom {zoom} {kind:?}: 2.1 points wide is made");
+        }
+        let mut rig = zoomed(AnnotateTool::new(AnnotationTool::Draw(AnnotationKind::Line), 0), zoom);
+        let mut length = |by: f32| creates(&drag_points(&mut rig, (-50.0, -50.0), (by, 0.0)));
+        assert_eq!(length(0.4 * zoom.min(1.0) as f32), 0, "zoom {zoom}: a line under 2 points and 2 units long");
+        assert_eq!(length(1.9), usize::from(zoom < 1.0), "zoom {zoom}: a line 1.9 points long");
+        assert_eq!(length(2.1), 1, "zoom {zoom}: a line 2.1 points long");
+    }
+}
+
+/// A callout drag shorter than 8 screen points places nothing at every zoom; longer places one.
+#[trial]
+fn a_callout_leader_is_eight_screen_points_at_every_zoom() {
+    for zoom in ZOOMS {
+        let mut rig = zoomed(AnnotateTool::new(AnnotationTool::Draw(AnnotationKind::Callout), 0), zoom);
+        let mut placed = |by: f32| {
+            let edits = drag_points(&mut rig, (-50.0, -50.0), (by, 0.0));
+            edits.iter().filter(|edit| matches!(edit.value(), Some(AnnotationEdit::Place(_)))).count()
+        };
+        assert_eq!(placed(7.5), 0, "zoom {zoom}: a leader of 7.5 points places nothing");
+        assert_eq!(placed(8.5), 1, "zoom {zoom}: a leader of 8.5 points is placed");
+    }
+}
+
 /// With `EmptyPress::PassThrough` and `MarkupPress::ClickOnly`, a press on empty page and on a highlight is the
 /// host's: the tool begins no gesture and reports nothing, so the drag reaches the host's text selection. The
 /// default options take both presses.
