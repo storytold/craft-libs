@@ -6,6 +6,7 @@ use craft_imaging::save_images::{ExtensionCase, NameCase, NameInput, NamePart, S
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawFilmItem, RawTarget, SaveProgress};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::trial;
+use egui::{Key, Modifiers};
 use serde_json::json;
 
 use super::raw_develop_sync::{Harness, NAMES, open_with, settings};
@@ -236,4 +237,146 @@ fn a_preset_is_checked_for_the_format_it_picks() {
     harness.set("saveImages", json!(true)).expect("the window opens");
     assert!(harness.set("saveOptions", json!({"preset": "saveAsDng"})).is_err(), "Save as DNG picks a format the app does not write");
     assert_eq!(harness.fields()["saveImages"]["options"]["format"], "jpeg", "the draft is left as it was");
+}
+
+/// How often `events` ask the app for the folder of Save in New Location.
+fn folder_asks(events: &[RawDevelopEvent]) -> usize {
+    events.iter().filter(|event| matches!(event, RawDevelopEvent::ChooseSaveFolder)).count()
+}
+
+/// The options the open Save Options window shows.
+fn shown_options(harness: &Harness) -> serde_json::Value {
+    harness.fields()["saveImages"]["options"].clone()
+}
+
+/// Opens the Destination list with the pointer and clicks its row `row`.
+fn pick_destination(harness: &mut Harness, row: &str) {
+    harness.click(Role::COMBO_BOX, "Destination");
+    harness.click(Role::LIST_BOX_OPTION, row);
+}
+
+/// Gives the Destination list the keyboard focus through its access node's focus action; the list.
+fn focus_destination(harness: &mut Harness) -> craft_ui::testing::Target {
+    let list = harness.named(Role::COMBO_BOX, "Destination").expect("the Destination list");
+    harness.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &list).idle(1);
+    assert_eq!(harness.fixture.tree().focused_key(), list.node, "the Destination list took the focus");
+    list
+}
+
+/// A key pressed on the control with the keyboard focus.
+fn press(harness: &mut Harness, key: Key) {
+    harness.fixture.key(key, Modifiers::NONE).idle(4);
+}
+
+#[trial]
+fn picking_save_in_new_location_asks_for_the_folder_and_the_answer_makes_it_the_destination() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    harness.events();
+    pick_destination(&mut harness, "Save in New Location");
+    assert_eq!(folder_asks(&harness.events()), 1, "the pick asks the app for the folder, once");
+    harness.with(|hosted| hosted.workspace_mut().set_save_folder("Exports"));
+    harness.fixture.idle(2);
+    let options = shown_options(&harness);
+    assert_eq!((&options["destination"], &options["folder"]), (&json!("newLocation"), &json!("Exports")), "the answer makes it the destination");
+}
+
+#[trial]
+fn a_cancelled_folder_dialog_leaves_the_options_as_they_were_and_save_ready() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    let before = shown_options(&harness);
+    harness.events();
+    pick_destination(&mut harness, "Save in New Location");
+    assert_eq!(folder_asks(&harness.events()), 1, "the pick asks for the folder");
+    // The app's folder dialog is cancelled: the app answers nothing.
+    assert_eq!(shown_options(&harness), before, "with no folder yet, the destination waits for the answer");
+    harness.click(Role::BUTTON, "Save");
+    let saved = saves(&harness.events());
+    assert_eq!(saved.len(), 1, "so Save is not blocked");
+    assert_eq!(serde_json::to_value(&saved[0].1).ok(), Some(before), "and saves with the options from before the pick");
+}
+
+#[trial]
+fn with_a_folder_chosen_before_the_pick_changes_the_destination_at_once_and_keeps_that_folder() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    harness.set("saveOptions", json!({"folder": "Exports"})).expect("the window takes the folder chosen before");
+    harness.events();
+    pick_destination(&mut harness, "Save in New Location");
+    assert_eq!(folder_asks(&harness.events()), 1, "the pick asks for the folder");
+    // Answered or cancelled, the folder chosen before is the destination meanwhile.
+    let options = shown_options(&harness);
+    assert_eq!((&options["destination"], &options["folder"]), (&json!("newLocation"), &json!("Exports")), "a cancelled dialog keeps that folder");
+}
+
+#[trial]
+fn by_keyboard_a_finished_pick_asks_for_the_folder_not_a_row_the_keys_pass_nor_escape() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    let before = shown_options(&harness)["destination"].clone();
+    let list = focus_destination(&mut harness);
+    harness.events();
+
+    // Space opens the list and Down moves to Save in New Location, which is not picked yet.
+    press(&mut harness, Key::Space);
+    press(&mut harness, Key::ArrowDown);
+    assert_eq!(folder_asks(&harness.events()), 0, "a row the keys only reach asks nothing");
+    press(&mut harness, Key::Escape);
+    assert_eq!(folder_asks(&harness.events()), 0, "nor does Escape");
+    assert_eq!(shown_options(&harness)["destination"], before, "which closes the list and leaves the destination");
+
+    press(&mut harness, Key::Space);
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Enter);
+    assert_eq!(folder_asks(&harness.events()), 1, "Enter picks the row, and the pick asks");
+    assert_eq!(harness.fixture.tree().focused_key(), list.node, "the keyboard focus stays on the Destination list");
+}
+
+#[trial]
+fn no_step_over_the_closed_destination_list_asks_for_the_folder() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    let chosen = json!({"destination": "newLocation", "folder": "Exports"});
+    harness.set("saveOptions", chosen.clone()).expect("the window takes the destination");
+    let list = focus_destination(&mut harness);
+    harness.events();
+
+    // The arrow keys: a step back leaves Save in New Location, as any row, and no step reaches it again.
+    press(&mut harness, Key::ArrowUp);
+    assert_eq!(shown_options(&harness)["destination"], "sameLocation", "the keys step the closed list");
+    for key in [Key::ArrowDown, Key::End] {
+        press(&mut harness, key);
+    }
+    assert_eq!(shown_options(&harness)["destination"], "sameLocation", "only the open list offers Save in New Location");
+
+    // The wheel: one notch on from the last row holds there, and the list's pick ends on the row it had.
+    harness.set("saveOptions", chosen).expect("the window takes the destination again");
+    let mut notch = |lines: f32| {
+        harness.fixture.frame(vec![moved(list.center())]).frame(vec![wheel_lines(lines)]);
+        harness.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        shown_options(&harness)["destination"].clone()
+    };
+    assert_eq!(notch(-1.0), "newLocation", "a step on holds on Save in New Location");
+    assert_eq!(notch(1.0), "sameLocation", "and the wheel steps the closed list");
+    assert_eq!(folder_asks(&harness.events()), 0, "no step, and no pick that changes nothing, asks for the folder");
+}
+
+#[trial]
+fn automation_sets_save_in_new_location_without_asking_and_save_still_needs_the_folder() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    harness.events();
+    harness.set("saveOptions", json!({"destination": "newLocation"})).expect("the field sets the destination");
+    assert_eq!(shown_options(&harness)["destination"], "newLocation");
+    let refused = harness.set("saveImagesSave", json!(true));
+    assert!(refused.as_ref().is_err_and(|reason| reason.contains("folder")), "Save without `folder` is refused for that: {refused:?}");
+    harness.set("saveOptions", json!({"folder": "Exports"})).expect("the field sets the folder");
+    harness.set("saveImagesSave", json!(true)).expect("with the folder, Save saves");
+    let events = harness.events();
+    assert_eq!(saves(&events).len(), 1);
+    assert_eq!(folder_asks(&events), 0, "no field asked the app for a folder");
 }

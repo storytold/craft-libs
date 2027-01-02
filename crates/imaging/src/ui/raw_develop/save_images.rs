@@ -249,7 +249,8 @@ pub(super) enum SaveOutcome {
     Save(SaveImagesOptions),
     /// Cancel, Escape or the close action.
     Cancel,
-    /// Select Folder: the app asks for the folder and answers with `set_save_folder`.
+    /// Select Folder, or the pick that makes Save in New Location the destination: the app asks for the folder and
+    /// answers with `set_save_folder`.
     ChooseFolder,
 }
 
@@ -388,13 +389,30 @@ pub(super) fn show_window(
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             preset_picked = preset_row(ui, draft, view, words);
             Section::new(words.destination.clone()).initially_open(true).show(ui, |ui, _| {
-                choose(
-                    ui,
-                    &words.destination,
-                    &mut draft.destination,
-                    &[(SaveDestination::SameLocation, words.same_location.clone()), (SaveDestination::NewLocation, words.new_location.clone())],
-                    "destination",
-                );
+                // Save in New Location asks the app for the folder, so a step over the closed list (an arrow key, the
+                // wheel) does not reach it: the open list offers it. While it is the destination it is a stop as any
+                // row, so a step back leaves it and a step on holds on it.
+                let places = [
+                    Entry::new(SaveDestination::SameLocation, words.same_location.clone()),
+                    Entry::new(SaveDestination::NewLocation, words.new_location.clone()).stepped(draft.destination == SaveDestination::NewLocation),
+                ];
+                let picked = Select::new(words.destination.clone(), Bind::given(draft.destination), &places).id_salt("destination").show(ui);
+                // Only a finished pick counts: a row the keys only highlight in the open list is not the destination, and
+                // Escape leaves it as it was.
+                match picked.events.committed().copied() {
+                    // The pick that makes Save in New Location the destination asks for the folder, as Select Folder…
+                    // does; a pick that leaves it the destination (a step that holds on it) asks nothing. Without a
+                    // folder the destination changes when the app answers (`set_save_folder`), so a cancelled dialog
+                    // keeps the earlier destination; a folder chosen before stays, and the destination changes at once.
+                    Some(SaveDestination::NewLocation) if draft.destination != SaveDestination::NewLocation => {
+                        choose_folder = true;
+                        if !draft.folder.trim().is_empty() {
+                            draft.destination = SaveDestination::NewLocation;
+                        }
+                    }
+                    Some(place) => draft.destination = place,
+                    None => {}
+                }
                 if draft.destination == SaveDestination::NewLocation {
                     Row::new().show(ui, |ui, _| {
                         if clicked(&Button::new(words.select_folder.clone()).id_salt("select-folder").show(ui)) {
