@@ -1,26 +1,32 @@
 //! The hosted Save PDF dialog on a `DialogHost`: the fields automation lists and sets, Alt-Reset, and the Summary text.
 
-use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard};
+use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard, builtin_preset, default_preset_name};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportAnswer, PdfExportMode, PdfExportWords, PdfSection, summary_text};
-use craft_ui::patterns::presets::PresetError;
-use craft_ui::runtime::env::Env;
+use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportAnswer, PdfExportMode, PdfExportWords, PdfPresetEvent, PdfSection, differences};
+use craft_ui::patterns::presets::{PresetError, PresetWords};
+use craft_ui::runtime::env::Label;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Rect, Vec2};
+use egui::{Context, Key, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A saved preset that differs from the defaults in its version and its trim marks.
-fn mine() -> PdfPreset {
+pub(super) fn mine() -> PdfPreset {
     let mut settings = PdfSettings { compatibility: Compatibility::Pdf15, ..PdfSettings::default() };
     settings.marks.trim = true;
     PdfPreset { name: "Mine".to_owned(), description: String::new(), settings }
 }
 
+/// A saved preset `name` with the settings of [`mine`].
+fn named(name: &str) -> PdfPreset {
+    PdfPreset { name: name.to_owned(), ..mine() }
+}
+
 /// A dialog that opens on `Mine` with its settings, over four artboards.
-fn dialog() -> HostedPdfExport {
+pub(super) fn dialog() -> HostedPdfExport {
     HostedPdfExport::new("VectorCraft", mine().settings).saved_presets(vec![mine()]).preset("Mine").artboard_count(4)
 }
 
@@ -49,13 +55,13 @@ fn the_narrow_export_dialog_shows_its_sections_in_a_select() {
 }
 
 /// The listed value of `field` of the open dialog.
-fn listed(host: &DialogHost, id: DialogId, field: &str) -> Value {
+pub(super) fn listed(host: &DialogHost, id: DialogId, field: &str) -> Value {
     let fields = host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).unwrap_or(Value::Null);
     fields.pointer(&format!("/{}", field.replace('.', "/"))).cloned().unwrap_or(Value::Null)
 }
 
 /// Writes `value` to `field` of the open dialog `id`.
-fn write_field(host: &mut DialogHost, ctx: &Context, id: DialogId, field: &str, value: Value) -> Result<(), String> {
+pub(super) fn write_field(host: &mut DialogHost, ctx: &Context, id: DialogId, field: &str, value: Value) -> Result<(), String> {
     host.set_json_field(ctx, id, field, value)
 }
 
@@ -82,7 +88,7 @@ fn the_hosted_dialog_takes_the_automation_fields() {
     assert_eq!(listed(&host, id, "marks.weight"), json!(2.5));
     assert!(set(&mut host, "marks.noSuchSetting", json!(1)).is_err());
 
-    // The bleed link is read from the values: a non-bool is refused and `true` evens the four sides.
+    // A write to the bleed reads the link from the sides: a non-bool is refused and `true` evens the four sides.
     assert_eq!(set(&mut host, "bleed.useDocument", json!(false)), Ok(()));
     assert_eq!(set(&mut host, "bleed.top", json!(3.0)), Ok(()));
     assert_eq!(listed(&host, id, "bleedLinked"), json!(false));
@@ -90,6 +96,41 @@ fn the_hosted_dialog_takes_the_automation_fields() {
     assert_eq!(set(&mut host, "bleedLinked", json!(true)), Ok(()));
     assert_eq!(listed(&host, id, "bleed.right"), json!(3.0));
     assert_eq!(listed(&host, id, "bleedLinked"), json!(true));
+}
+
+/// Automation names a preset in any letter case, with spaces around it, and the app's default preset as `default`. The
+/// dialog then has the preset's listed name and its settings. An exact name finds its own preset, with and without spaces
+/// around it, also beside one whose name differs only in its letter case or in such spaces, and when the preset is named
+/// `Default`.
+#[trial]
+fn automation_names_a_preset_in_any_letter_case() {
+    let mut twin = named("mine");
+    twin.settings.marks.trim = false;
+    let default = builtin_preset("default", "VectorCraft").expect("the app's default preset");
+    let cases = [
+        ("Mine", mine()),
+        ("mine", twin.clone()),
+        (" mine ", twin.clone()),
+        (" MINE ", mine()),
+        ("épreuve", named("Épreuve")),
+        ("Épreuve ", named("Épreuve ")),
+        (" Épreuve", named("Épreuve")),
+        ("Default", named("Default")),
+        (" Default ", named("Default")),
+        ("default", default.clone()),
+        (" default ", default.clone()),
+        (default.name.as_str(), default.clone()),
+    ];
+    for (typed, expected) in cases {
+        let ctx = Context::default();
+        let mut host = DialogHost::new();
+        let id = host.open(dialog().saved_presets(vec![mine(), twin.clone(), named("Épreuve"), named("Épreuve "), named("Default")]));
+        assert_eq!(write_field(&mut host, &ctx, id, "compatibility", json!("1.3")), Ok(()), "{typed:?}");
+        assert_eq!(write_field(&mut host, &ctx, id, "preset", json!(typed)), Ok(()), "{typed:?}");
+        assert_eq!(listed(&host, id, "preset"), json!(expected.name), "{typed:?}");
+        let pdf = host.get_mut_by_id::<HostedPdfExport>(id).expect("open");
+        assert_eq!(pdf.settings(), &expected.settings, "{typed:?}");
+    }
 }
 
 #[trial]
@@ -189,18 +230,26 @@ fn batch(fields: &[(&str, Value)]) -> Vec<(String, Value)> {
 }
 
 /// A list whose last field is refused leaves the settings edited over the preset, the passwords, the chosen preset, the
-/// artboards, the section and the editor's draft as they were; the same list without that field applies.
+/// bleed link, the custom flattener options, the artboards, the section and the editor's draft as they were; the same list
+/// without that field applies.
 #[trial]
 fn a_refused_list_leaves_the_settings_edited_over_the_preset() {
     let ctx = Context::default();
     let mut host = DialogHost::new();
     let other = PdfPreset { name: "Other".to_owned(), description: String::new(), settings: PdfSettings::default() };
     let id = host.open(dialog().saved_presets(vec![mine(), other]).mode(PdfExportMode::PresetEditor));
-    let edits = [("marks.weight", json!(2.5)), ("security.openPassword", json!("open")), ("security.permissionsPassword", json!("own"))];
+    let edits = [
+        ("marks.weight", json!(2.5)),
+        ("security.openPassword", json!("open")),
+        ("security.permissionsPassword", json!("own")),
+        ("bleedLinked", json!(false)),
+    ];
     assert_eq!(host.set_json_fields(&ctx, id, &batch(&edits)), Ok(()));
+    host.get_mut_by_id::<HostedPdfExport>(id).expect("open").set_custom_flattener(true);
     let state = |host: &mut DialogHost| {
-        let settings = host.get_mut_by_id::<HostedPdfExport>(id).expect("open").settings().clone();
-        (settings, ["preset", "section", "artboards", "range", "name", "description"].map(|field| listed(host, id, field)))
+        let dialog = host.get_mut_by_id::<HostedPdfExport>(id).expect("open");
+        let filled = (dialog.settings().clone(), dialog.custom_flattener());
+        (filled, ["bleedLinked", "preset", "section", "artboards", "range", "name", "description"].map(|field| listed(host, id, field)))
     };
     let before = state(&mut host);
 
@@ -293,6 +342,50 @@ fn ok_in_the_preset_editor_files_nothing_for_a_refused_name() {
         host.confirm_by_id(&ctx, id);
         let filed = host.get_mut_by_id::<HostedPdfExport>(id).expect("open").take_ok();
         assert_eq!(filed.is_some(), files, "{name:?}");
+    }
+}
+
+/// New… and Rename… of the preset row refuse a name that finds a preset already: a listed preset's, and `default`, which
+/// names the app's default preset, in any letter case. The prompt shows why, no event is filed and the chosen preset
+/// stays. Another name is filed and becomes the chosen one.
+#[trial]
+fn the_preset_row_refuses_a_name_that_finds_a_preset() {
+    let words = PresetWords::default();
+    let (taken, invalid) = (words.name_taken.as_str(), words.name_invalid.as_str());
+    let cases =
+        [("press quality", Some(taken)), ("vectorcraft default", Some(taken)), ("épreuve", Some(taken)), ("Default", Some(invalid)), ("Fresh", None)];
+    for rename in [false, true] {
+        for (typed, refusal) in cases {
+            let case = format!("{typed:?}, rename: {rename}");
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let id = host.borrow_mut().open(dialog().saved_presets(vec![mine(), named("Épreuve")]));
+            let shown = Rc::clone(&host);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+            fixture.window(Vec2::new(1400.0, 1000.0));
+            fixture.settle();
+            if rename {
+                let picker = fixture.by_label(PdfExportWords::default().preset.as_str()).expect("the preset list");
+                fixture.access(AccessActionKind::Focus, &picker).settle();
+                fixture.key(Key::F2, Modifiers::NONE).settle();
+            } else {
+                let new = fixture.by_label("New…").expect("the button after the preset list");
+                fixture.click(&new).settle();
+            }
+            fixture.type_text(typed).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+
+            let painted: Vec<_> = [taken, invalid].into_iter().filter(|why| fixture.texts().iter().any(|run| run.text == *why)).collect();
+            assert_eq!(painted, Vec::from_iter(refusal), "{case}");
+            let events = host.borrow_mut().get_mut_by_id::<HostedPdfExport>(id).expect("open").take_preset_events();
+            let filed = match events.as_slice() {
+                [PdfPresetEvent::Saved(preset)] if !rename => Some(preset.name.as_str()),
+                [PdfPresetEvent::Renamed { from, to, .. }] if rename && from == "Mine" => Some(to.as_str()),
+                [] => None,
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(filed, refusal.is_none().then_some(typed), "{case}");
+            assert_eq!(listed(&host.borrow(), id, "preset"), json!(filed.unwrap_or("Mine")), "{case}");
+        }
     }
 }
 
@@ -523,17 +616,153 @@ fn save_summary_keeps_its_place_when_the_warnings_change() {
 
 #[trial]
 fn summary_text_writes_lf_whatever_the_values_hold() {
-    let words = Rc::new(RefCell::new(None));
-    let slot = Rc::clone(&words);
-    let mut fixture = Fixture::new(move |ui| *slot.borrow_mut() = Some(Env::of(ui).words::<PdfExportWords>()));
-    fixture.idle(1);
-    let words = words.borrow().clone().expect("a pass ran");
     let mut settings = PdfSettings::default();
     settings.output.output_condition = "first\r\nsecond\rthird".to_owned();
-    let text = summary_text(&words, &settings, &PdfSettings::default(), &[]);
+    let text = HostedPdfExport::new("VectorCraft", settings).summary_text(&PdfExportWords::default());
     assert!(!text.contains('\r'), "no CR in {text:?}");
     assert!(text.ends_with('\n') && !text.ends_with("\n\n"), "one final LF in {text:?}");
     assert!(text.contains("first\nsecond\nthird"), "{text:?}");
+}
+
+/// Dialogs over the saved preset `Mine`, each with the lines its Summary has under "Differences from the preset".
+fn summary_cases(words: &PdfExportWords) -> Vec<(&'static str, HostedPdfExport, Vec<String>)> {
+    const APP: &str = "VectorCraft";
+    let over = |settings: &PdfSettings| HostedPdfExport::new(APP, settings.clone()).saved_presets(vec![mine()]).preset("Mine");
+    let matches = |preset: &str| vec![words.summary_matches.fill(&[("preset", preset)])];
+    let preset = mine().settings;
+    let default = builtin_preset(&default_preset_name(APP), APP).expect("the app's default preset").settings;
+    let mut edited = preset.clone();
+    edited.marks.trim = false;
+    edited.long_pages_in_points = !edited.long_pages_in_points;
+    let mut locked = preset.clone();
+    locked.security.open_password = "open".to_owned();
+    let mut custom = over(&preset);
+    custom.set_custom_flattener(true);
+    // The line of another flattener preset, with the custom options in its place.
+    let named = PdfSettings { flattener_preset: "Named".to_owned(), ..preset.clone() };
+    let custom_lines = differences(words, &named, &preset).iter().map(|line| line.replace("Named", words.custom_flattener.as_str())).collect();
+    vec![
+        ("the preset's settings", over(&preset), matches("Mine")),
+        ("two changed options", over(&edited), differences(words, &edited, &preset)),
+        ("a password, which no preset holds", over(&locked), matches("Mine")),
+        ("custom flattener options", custom, custom_lines),
+        ("a preset that is not listed", over(&default).preset("Gone"), matches(&words.preset_default.fill(&[("app", APP)]))),
+        ("the preset editor", over(&preset).mode(PdfExportMode::PresetEditor), differences(words, &preset, &default)),
+    ]
+}
+
+/// The Summary's text has the section's three headings, in its order, with their lines under them and an empty line
+/// between two groups. A group with nothing to list says so.
+#[trial]
+fn the_summary_text_has_a_heading_over_each_group() {
+    let words = PdfExportWords::default();
+    let low = ["Image 1 has a low resolution".to_owned(), "Image 2 has a low resolution".to_owned()];
+    for (case, mut dialog, changed) in summary_cases(&words) {
+        for host_warnings in [Vec::new(), low.to_vec()] {
+            dialog.set_host_warnings(host_warnings.clone());
+            let settings = dialog.settings();
+            let encryption = settings.encryption().map_or(words.no_encryption.as_str(), |encryption| encryption.label());
+            let options =
+                [(&words.standard, words.none.as_str()), (&words.compatibility, settings.compatibility.label()), (&words.encryption, encryption)]
+                    .map(|(setting, value)| words.difference.fill(&[("setting", setting.as_str()), ("value", value)]));
+            let mut warnings: Vec<String> = settings.warnings(&()).iter().map(|warning| words.warning_text(warning)).collect();
+            warnings.extend(host_warnings);
+            if warnings.is_empty() {
+                warnings.push(words.no_warnings.as_str().to_owned());
+            }
+            let expected = format!(
+                "{}\n{}\n\n{}\n{}\n\n{}\n{}\n",
+                words.options.as_str(),
+                options.join("\n"),
+                words.summary_changes.as_str(),
+                changed.join("\n"),
+                words.summary_warnings.as_str(),
+                warnings.join("\n")
+            );
+            assert_eq!(dialog.summary_text(&words), expected, "{case}");
+        }
+    }
+}
+
+/// Save Summary… saves the text that automation reads, and the section shows its headings and its differences.
+#[trial]
+fn the_button_saves_the_summary_that_the_section_shows() {
+    let words = PdfExportWords::default();
+    for (case, dialog, changed) in summary_cases(&words) {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let id = host.borrow_mut().open(dialog);
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("summary")), Ok(()), "{case}");
+        fixture.settle();
+        let painted: Vec<&str> = fixture.texts().iter().map(|run| run.text.as_str()).collect();
+        let headings = [&words.options, &words.summary_changes, &words.summary_warnings].map(|heading| heading.as_str());
+        for line in headings.into_iter().chain(changed.iter().map(String::as_str)) {
+            assert!(painted.contains(&line), "{case}: {line:?} is shown: {painted:?}");
+        }
+        let button = fixture.by_label(words.save_summary.as_str()).expect("the button");
+        fixture.click(&button).settle();
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut_by_id::<HostedPdfExport>(id).expect("the dialog stays open");
+        let saved = dialog.take_save_summary();
+        assert_eq!(saved, Some(dialog.summary_text(&words)), "{case}");
+    }
+}
+
+/// The names of one flattener preset are one option: its id, its listed name in any letter case, and for High Resolution
+/// an empty name. Another one is listed in the section that has its row, in the words of the list.
+#[trial]
+fn the_summary_compares_flattener_presets_by_what_they_name() {
+    let words = PdfExportWords { flatten_medium: Label::from("Middle"), ..PdfExportWords::default() };
+    let named = |name: &str| PdfSettings { flattener_preset: name.to_owned(), ..PdfSettings::default() };
+    for (preset, name) in [("", "High Resolution"), ("High Resolution", "high"), ("medium", "medium resolution"), ("LOW", "Low Resolution")] {
+        assert_eq!(differences(&words, &named(name), &named(preset)), Vec::<String>::new(), "{preset:?} and {name:?}");
+    }
+    let setting = [&words.section_advanced, &words.path_separator, &words.flattener_preset].map(|word| word.as_str()).concat();
+    for (name, value) in [("medium", "Middle"), ("Mine", "Mine")] {
+        let line = words.difference.fill(&[("setting", setting.as_str()), ("value", value)]);
+        assert_eq!(differences(&words, &named(name), &named("")), [line], "{name}");
+    }
+}
+
+/// The JSON pointers of the values in `fields`, without the groups that hold them.
+fn value_paths(fields: &Value, at: &str, paths: &mut Vec<String>) {
+    match fields {
+        Value::Object(group) => group.iter().for_each(|(name, value)| value_paths(value, &format!("{at}/{name}"), paths)),
+        _ => paths.push(at.to_owned()),
+    }
+}
+
+/// Each setting changed alone is one line of the differences, so the Summary never says that every option matches the
+/// preset while the preset list shows the preset as modified.
+#[trial]
+fn each_changed_setting_is_one_line_of_the_summary() {
+    let words = PdfExportWords::default();
+    let base = PdfSettings::default();
+    let fields = serde_json::to_value(&base).expect("the settings as JSON");
+    let mut paths = Vec::new();
+    value_paths(&fields, "", &mut paths);
+    assert!(paths.len() > 1, "the settings list their values: {paths:?}");
+    for path in paths {
+        let mut fields = fields.clone();
+        let value = fields.pointer_mut(&path).expect("the pointer of a value");
+        let changed = match &*value {
+            Value::Bool(on) => json!(!on),
+            Value::Number(number) => json!(number.as_f64().unwrap_or_default() + 1.0),
+            _ => json!("Other"),
+        };
+        let text = changed.is_string();
+        *value = changed;
+        match serde_json::from_value::<PdfSettings>(fields) {
+            Ok(settings) if settings != base => {
+                let lines = differences(&words, &settings, &base);
+                assert_eq!(lines.len(), 1, "{path}: {lines:?}");
+            }
+            // A closed list has no entry with that name.
+            read => assert!(text, "{path} takes another value: {read:?}"),
+        }
+    }
 }
 
 /// The ids of what an answer says it left out.

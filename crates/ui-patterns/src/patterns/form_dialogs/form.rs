@@ -105,6 +105,22 @@ pub(crate) fn write_bind<T: Value>(bind: &mut Bind<'_, T>, value: T) {
     let _ = bind.reborrow().apply(&EditEvent::set(before, value, Arc::from(""), None));
 }
 
+/// What the check of `bind` leaves of `value`; `None` when it refuses the value.
+fn checked_value<T: Value>(bind: &mut Bind<'_, T>, value: T) -> Option<T> {
+    match bind.reborrow().validity(&value) {
+        Validity::Fix(fixed) => Some(fixed),
+        Validity::Refuse(_) => None,
+        _ => Some(value),
+    }
+}
+
+/// What the check of `bind` leaves of `value` when `held` is the value before it; `None` when it refuses the value, and for a
+/// `whole` value also when it puts `held` in the place of another one.
+fn taken_value<T: Value>(bind: &mut Bind<'_, T>, value: T, held: &T, whole: bool) -> Option<T> {
+    let taken = checked_value(bind, value.clone())?;
+    (!whole || taken == value || taken != *held).then_some(taken)
+}
+
 /// What a form body sees: the dialog's body context, whether this is the pass the dialog opened in, the answers the
 /// host gave since the last pass and the requests the body files for the host.
 pub struct FormCx<'a, 'b> {
@@ -113,6 +129,7 @@ pub struct FormCx<'a, 'b> {
     answers: Vec<HostAnswer>,
     requests: &'a mut HostRequests,
     accept: bool,
+    checks: bool,
 }
 
 impl FormCx<'_, '_> {
@@ -139,6 +156,13 @@ impl FormCx<'_, '_> {
     /// none.
     pub fn accept(&mut self) {
         self.accept = true;
+    }
+
+    /// Something was picked that can leave the values as they are: [`FormOutput::values_refused`] tells about them in this
+    /// pass also when the body did not change them, and a value that the binding's check puts in their place is written and
+    /// reported as [`FormOutput::value`].
+    pub(super) fn check_values(&mut self) {
+        self.checks = true;
     }
 }
 
@@ -171,9 +195,14 @@ pub struct FormOutput<V> {
     /// The value accepted by OK or a closing extra button, including a settled held answer.
     pub accepted: Option<V>,
     /// The value after the pass when it differs from the bind's at the start of the pass, the dialog opened in this pass or
-    /// Reset was picked in it: a bind that does not write through applies it. After Reset it is the value the bind's check
-    /// accepted (its `Fix` in place of the reset value); a reset the check refuses reports none.
+    /// Reset was picked in it: a bind that does not write through applies it. It is the value the bind's check accepted (its
+    /// `Fix` in place of the edited or the reset value); an edit or a reset the check refuses reports none. Picking a preset
+    /// that has the values already also reports the `Fix` that the check has for them.
     pub value: Option<V>,
+    /// The bind's check refuses the values that the body left in this pass: a bind that writes through keeps its own. With
+    /// [`FormDialog::whole_values`] also when the check puts the values before them in their place. Values that the body did
+    /// not change are checked only after [`FormCx::check_values`].
+    pub(super) values_refused: bool,
     /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
     pub(super) ok_refused: bool,
     /// What the body asked of the host in this pass.
@@ -187,7 +216,8 @@ pub struct FormOutput<V> {
 
 type FooterExtraFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
-type OnResetFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
+/// Puts back what the body keeps in its own memory.
+type RestoreFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
 
 type EditedFn<'a> = Box<dyn Fn(&mut BodyCx<'_>) -> bool + 'a>;
 
@@ -255,9 +285,13 @@ pub struct FormDialog<'a, V: Value + Default> {
     reset_with: Option<ResetWithFn<'a, V>>,
     /// Whether the values count as edited, in place of their comparison with the opening ones.
     edited_with: Option<EditedWithFn<'a, V>>,
-    on_reset: Option<OnResetFn<'a>>,
+    on_reset: Option<RestoreFn<'a>>,
+    /// Runs in a pass whose values the binding's check refuses ([`FormDialog::on_refused`]).
+    on_refused: Option<RestoreFn<'a>>,
     /// Whether what the body keeps in its own memory differs from the opening: counts as an edit for Reset.
     kept_edited: Option<EditedFn<'a>>,
+    /// Whether a value counts as refused when the check keeps the one before it ([`FormDialog::whole_values`]).
+    whole_values: bool,
     /// The host's opening values: each pass given them keeps them as the values Reset restores.
     opening: Option<V>,
     /// Where OK files the values instead of closing; a refusal shows until the values change.
@@ -306,7 +340,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             edited_with: None,
             opening: None,
             on_reset: None,
+            on_refused: None,
             kept_edited: None,
+            whole_values: false,
             held: None,
             automation_key: None,
         }
@@ -542,7 +578,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     }
 
     /// The value Reset sets, given the current value, the one from when the dialog opened and the body's context (the
-    /// dialog's own memory); without it Reset sets the opening value.
+    /// dialog's own memory); without it Reset sets the opening value. Every pass that shows Alt's Reset calls it too,
+    /// because that button is enabled while Reset would change the value. So it leaves the memory as it is:
+    /// [`on_reset`](FormDialog::on_reset) changes that.
     pub fn reset_with(mut self, target: impl Fn(&V, &V, &mut BodyCx<'_>) -> V + 'a) -> Self {
         self.reset_with = Some(Box::new(target));
         self
@@ -565,16 +603,32 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
-    /// Runs when Reset is picked, for what the body keeps in its own memory.
+    /// Runs when Reset is picked and the binding's check accepts or replaces the target, for what the body keeps in its
+    /// own memory. A refused target leaves the body's memory alone.
     pub fn on_reset(mut self, restore: impl FnMut(&mut BodyCx<'_>) + 'a) -> Self {
         self.on_reset = Some(Box::new(restore));
         self
     }
 
+    /// Runs after the body when the binding's check refuses the values that it left ([`FormOutput::values_refused`]), for
+    /// what the body changed in its own memory together with them.
+    pub(super) fn on_refused(mut self, restore: impl FnMut(&mut BodyCx<'_>) + 'a) -> Self {
+        self.on_refused = Some(Box::new(restore));
+        self
+    }
+
     /// Says whether what the body keeps in its own memory (what [`on_reset`](FormDialog::on_reset) restores) differs from
-    /// the opening: it counts as an edit, so Reset is enabled when only that changed.
+    /// the opening: it counts as an edit, so Alt's Reset is enabled when only that changed and the binding accepts
+    /// or replaces the Reset target.
     pub fn kept_edited(mut self, edited: impl Fn(&mut BodyCx<'_>) -> bool + 'a) -> Self {
         self.kept_edited = Some(Box::new(edited));
+        self
+    }
+
+    /// Takes a value for refused when the binding's check puts the value before it in its place, for a form that keeps
+    /// parts of its value in the body's memory: Reset then leaves that memory alone, and Alt shows it disabled.
+    pub(super) fn whole_values(mut self) -> Self {
+        self.whole_values = true;
         self
     }
 
@@ -617,7 +671,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             reset_with,
             edited_with,
             on_reset,
+            mut on_refused,
             kept_edited,
+            whole_values,
             opening,
             held: hold,
             automation_key,
@@ -677,8 +733,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             accept = accept.disabled_reason(reason.clone());
         }
         let restored = Rc::new(RefCell::new(None::<V>));
+        let reset_with = reset_with.map(Rc::new);
         let restore = {
-            let (bind, restored) = (Rc::clone(&bind), Rc::clone(&restored));
+            let (bind, restored, reset_with) = (Rc::clone(&bind), Rc::clone(&restored), reset_with.clone());
             let name = name.clone();
             let mut on_reset = on_reset;
             move |cx: &mut BodyCx<'_>| {
@@ -691,11 +748,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 let target = reset_with.as_ref().map_or(opened.clone(), |target| target(&current, &opened, cx));
                 // The form reports what the binding's check leaves of the value, as the write below stores it; a given
                 // binding stores nothing, so the check runs here for it too.
-                *restored.borrow_mut() = match bind.reborrow().validity(&target) {
-                    Validity::Fix(fixed) => Some(fixed),
-                    Validity::Refuse(_) => None,
-                    _ => Some(target.clone()),
-                };
+                let Some(accepted) = taken_value(&mut bind, target.clone(), &current, whole_values) else { return };
+                *restored.borrow_mut() = Some(accepted);
                 let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(current), target, name.clone(), None));
                 if let Some(restore) = on_reset.as_mut() {
                     restore(cx);
@@ -771,7 +825,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         let work = RefCell::new(None::<V>);
         let requests = RefCell::new(HostRequests::new());
         let accepts = Cell::new(ok_enabled);
-        let body_pick = Cell::new(false);
+        let (body_pick, values_refused) = (Cell::new(false), Cell::new(false));
         let shown = dialog.show(ui, |ui, cx| {
             // A measuring run sees no answers and no opening pass: the real run that follows still has both. The dialog
             // measures its body in a run of its own too (a re-layout under a child dialog), inside a real run of the form.
@@ -797,7 +851,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 }
             }
             let history_revision = if history { *cx.memory::<HistoryRevision>() } else { HistoryRevision::default() };
-            let (ok, running, activated) = {
+            let (ok, running, activated, checks) = {
                 let mut requests = requests.borrow_mut();
                 let mut form = FormCx {
                     cx: &mut *cx,
@@ -805,6 +859,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     answers: if measuring { Vec::new() } else { std::mem::take(&mut answers) },
                     requests: &mut requests,
                     accept: false,
+                    checks: false,
                 };
                 let ctx = ui.ctx().clone();
                 let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || {
@@ -816,7 +871,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         |ui| body(ui, &mut form, &mut values),
                     )
                 });
-                (ok, running, form.accept && !measuring && !no_ok)
+                (ok, running, form.accept && !measuring && !no_ok, form.checks)
             };
             match &opening {
                 Some(opening) if !measuring => cx.memory::<Opened<V>>().0 = Some(opening.clone()),
@@ -843,6 +898,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     cx.request_close_as(CloseReason::Activated);
                 }
             }
+            let kept = !measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx));
             // The owner's closure takes `cx` as well, so only it needs a copy of the opening values.
             let differs = match edited_with.as_ref() {
                 Some(edited) => {
@@ -851,11 +907,31 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 }
                 None => cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values),
             };
-            let edited = differs || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
-            ResetFooter::report(cx, edited, can_accept);
-            if values != before || first {
-                let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
-                *changed.borrow_mut() = Some(values.clone());
+            let changed_since_open = kept || differs;
+            let resets = if !measuring && footer_pick.resetting() {
+                cx.memory::<Opened<V>>().0.clone().is_some_and(|opened| {
+                    let target = reset_with.as_ref().map_or(opened.clone(), |target| target(&values, &opened, cx));
+                    taken_value(&mut held, target, &values, whole_values).is_some_and(|goal| kept || goal != values)
+                })
+            } else {
+                changed_since_open
+            };
+            ResetFooter::report_reset(cx, changed_since_open, resets, can_accept);
+            let edited = values != before || first;
+            if edited || checks {
+                let taken = taken_value(&mut held, values.clone(), &before, whole_values);
+                // The check can replace values that the body left as they were.
+                let changes = edited || taken.as_ref().is_some_and(|taken| *taken != before);
+                if taken.is_none() {
+                    values_refused.set(true);
+                    if let Some(restore) = on_refused.as_mut() {
+                        restore(cx);
+                    }
+                }
+                if changes {
+                    let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
+                    *changed.borrow_mut() = taken;
+                }
             }
             if let Some((reason, refused, blocks)) = &refusal
                 && (*blocks || *refused == values)
@@ -911,6 +987,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             response,
             closed,
             picked,
+            values_refused: values_refused.get(),
             ok_refused,
             accepted,
             value: restored.take().or(changed.take()),

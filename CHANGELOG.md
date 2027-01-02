@@ -574,6 +574,55 @@ All crates share the workspace version. See [the versioning policy](docs/version
   check refuses reports none.
 - With `close_unchanged`, the Reset button stays beside Close while nothing changed.
 
+### craft-ui-patterns: automation can run Save PDF's Reset, and the saved summary has its headings
+
+- `HostedPdfExport` has the Reset of its dialog: `DialogHost::reset_by_id` puts the chosen preset's settings back, as
+  holding Alt and pressing Cancel does. Before, a hosted Save PDF dialog had none. There is no Reset while the chosen
+  preset is not listed. The button then leaves the password check boxes and the bleed link as they are, which it cleared
+  before.
+- Alt shows Reset enabled when the dialog opened with settings that are not the chosen preset's, and when only a password
+  check box, the bleed link or custom flattener options differ.
+- In every dialog whose Reset sets values of its own (`FormDialog::reset_with`, `ParamDialog::reset_to`), Alt shows Reset
+  enabled while it would change a value. Before, it compared with the values from when the dialog opened: it stayed
+  enabled after Reset, and was disabled in a dialog that opened with other values than Reset sets. The form calls the
+  closure of `reset_with` for this while Alt is held, so the closure must not change the dialog's memory; `on_reset` does
+  that.
+- A Reset whose value the bind's check refuses changes nothing: `FormDialog::on_reset` does not run, and Alt shows Reset
+  disabled. Before, `on_reset` ran while the value stayed. Save PDF does the same when the check keeps the settings of the
+  dialog in place of the preset's.
+- Reset, a preset and a flattener preset take the place of custom flattener options, also when it is the one the dialog
+  has. An app that turned the options on drops them when `HostedPdfExport::custom_flattener` is `false` again, or when
+  `PdfExportOutput::custom_flattener_replaced` is set.
+- A preset or a standard that the bind's check refuses leaves the chosen preset, the password check boxes and the bleed
+  link of Save PDF as they are. Before, the dialog named the refused preset, and the check boxes were cleared.
+- `FormOutput::value` is the value that the bind's check accepts, its `Fix` in place of the edited one, and `None` for an
+  edit that the check refuses; `PdfExportOutput::settings` with it. Before, an app that keeps the value itself
+  (`Bind::given`) was handed the refused one.
+- `HostedPdfExport::summary_text` and the text of Save Summary… have the Summary's headings, Options, Differences from the
+  preset and Warnings, with their lines under them and an empty line between two groups. Before, the text listed only the
+  differences and the warnings, and was empty without any.
+- The Summary lists Write long pages in points and custom flattener options among the differences. While the chosen
+  preset is not listed, it compares with the app's default preset, and "Every option matches" names that one.
+- The Summary lists the flattener preset under Advanced, in the words of its list. Two names of one built-in flattener
+  preset (`""`, `"high"` and `"High Resolution"`) are no difference, there and in the preset list's "(modified)".
+- Automation can turn the link between the bleed sides off (`bleedLinked`). A write to `bleed`, a preset and Reset turn it
+  on when the sides are equal and off when they differ. New `PdfExportDialog::bleed_linked` binds it.
+- The preset and the artboards that automation sets before the dialog is first drawn stay.
+- Automation sets `preset` by a name in any letter case, and the app's default preset by `default`. A preset of exactly
+  that name comes first, also when the name is given with spaces around it. Before, only the exact name of the list was
+  taken.
+- New… and Rename… of the Preset row refuse `default` in any letter case, which names the app's default preset, and a
+  listed name that differs only in the case of an accented letter. Before, the dialog filed the event and had the name as
+  its chosen preset.
+- `DialogHost::reset_by_id` answers `true` for every `HostedParamDialog` that has a Reset, also when its values are the
+  ones Reset sets; before, it answered `false` there. A read-only dialog, and one with `alt_resets(false)` and no Reset
+  button, have no Reset: it answers `false` and keeps their values, which it reset before.
+- `HostedPropertiesDialog::reset_tab` answers `true` for every tab whose Reset Panel is enabled, also when the values are
+  the tab's defaults; before, it answered `false` there. In a read-only dialog, which has no Reset Panel, `can_reset_tab`
+  and `reset_tab` answer `false`, and the values stay.
+- **Breaking:** `patterns::form_dialogs::summary_text` has been removed. No app uses it: VectorCraft calls the method
+  `HostedPdfExport::summary_text`, which stays. Call that one, or take `PdfExportOutput::save_summary`.
+
 ### craft-color-ui, craft-layers: a press in a corner of the color wheel's square, and stacking keys in a filtered list
 
 - `ColorWheel` with `WheelInner::Square`: the square takes a press on its knob in a corner, where the hue ring took it
