@@ -540,6 +540,8 @@ fn reads_are_bounded_and_refuse_what_is_not_a_regular_file() {
         let fifo = scratch.0.join("fifo");
         if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
             assert!(read_bounded(&fifo, 10).unwrap_err().to_string().contains("not a regular file"));
+        } else {
+            eprintln!("SKIPPED: mkfifo does not run");
         }
     }
 }

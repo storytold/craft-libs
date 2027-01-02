@@ -337,8 +337,8 @@ pub(super) struct Drags<K> {
     /// becomes a drag.
     pub(super) rename: Option<K>,
     /// The row a primary press of an `ActivateOn::Click` collection landed on: it activates when the press ends as a
-    /// click, not when it becomes a drag.
-    pub(super) activate: Option<K>,
+    /// click, not when it becomes a drag. With it, how many presses in a row went down on the row.
+    pub(super) activate: Option<(K, u32)>,
     /// The row a Cmd/Ctrl press of a `command_click` collection landed on: the release as a click reports
     /// `CollectionEvent::CommandClick` with the modifiers held.
     pub(super) command: Option<K>,
@@ -398,7 +398,8 @@ impl<K> crate::runtime::memory::Resting for Drags<K> {
             menu,
         } = self;
         names.is_empty()
-            && [grabbed, moving_row, collapse, pick, rename, activate, command].into_iter().all(Option::is_none)
+            && [grabbed, moving_row, collapse, pick, rename, command].into_iter().all(Option::is_none)
+            && activate.is_none()
             && sweep.is_none()
             && moving.is_none()
             && file_hover.is_none()
@@ -432,6 +433,8 @@ pub(super) struct LabelPress<K> {
     /// Whether the press landed on the label, decided by the first pass that shows the item after the press, so a
     /// scroll while the button is held does not change it; `None` until then.
     pub(super) on_label: Option<bool>,
+    /// How many presses in a row went down on the item.
+    pub(super) presses: u32,
 }
 
 /// A press that opens a rename when it ends as a click on the item's label and no second press follows within the

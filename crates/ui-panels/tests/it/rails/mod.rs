@@ -125,6 +125,37 @@ fn a_first_drag_off_an_opted_in_one_tool_slot_keeps_the_flyout_closed() {
     assert!(fixture.by_role(Role::MENU).is_empty());
 }
 
+/// A click on a button that a tool slot takes the place of, or a right click on the slot, is not the first click of a
+/// double-click on the slot: the next press opens no flyout and reports no double-click, and the one after it does.
+#[trial]
+fn a_press_on_a_slot_that_follows_another_click_is_no_double_click() {
+    use craft_ui::buttons::Button;
+    let (slot, doubles) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0_u32)));
+    let (shows_slot, counted) = (slot.clone(), doubles.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if !shows_slot.get() {
+            let room = ui.max_rect();
+            Button::new("Tools").show_at(ui, room);
+            return;
+        }
+        let out = FlyoutButton::new(&tools(&[UNDO, REDO]), &UNDO).double_click_opens(true).selected(true).show(ui);
+        counted.set(counted.get() + u32::from(out.double_clicked));
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let at = fixture.by_label("Undo").expect("the slot").center();
+    slot.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Tools").expect("the button shows").rect.contains(at), "the button covers the slot's place");
+    fixture.click_at(at);
+    slot.set(true);
+    fixture.idle(2);
+    fixture.click_at(at).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty() && doubles.get() == 0, "one press on the slot");
+    fixture.click_at(at).idle(2);
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "two presses on the slot open its flyout");
+    assert_eq!(doubles.get(), 1, "and report one double-click");
+}
+
 /// A double-click opens a slot's flyout only when the rail opts in, also when its first click selected the tool, and a
 /// one-tool slot shows a one-row flyout; a single click opens nothing.
 #[trial]

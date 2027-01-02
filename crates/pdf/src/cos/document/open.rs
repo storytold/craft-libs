@@ -16,7 +16,7 @@ impl Document {
             endstreams: Arc::default(),
             source_identity: Arc::new(()),
             entries: Arc::new(XrefIndex::empty()),
-            trailer: Dict::new(),
+            trailer: Arc::new(Dict::new()),
             revisions: Arc::new(Vec::new()),
             xref_oddities: Arc::default(),
             located: Arc::default(),
@@ -54,7 +54,7 @@ impl Document {
         catalog.set(b"Type".to_vec(), Object::name("Catalog"));
         catalog.set(b"Pages".to_vec(), Object::Ref(pages));
         let root = doc.add(catalog);
-        doc.trailer.set(b"Root".to_vec(), Object::Ref(root));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(root));
         doc
     }
 
@@ -118,7 +118,7 @@ impl Document {
             endstreams: Arc::default(),
             source_identity: Arc::new(()),
             entries: Arc::new(XrefIndex::empty()),
-            trailer: Dict::new(),
+            trailer: Arc::new(Dict::new()),
             revisions: Arc::new(Vec::new()),
             xref_oddities: Arc::default(),
             located: Arc::default(),
@@ -158,7 +158,7 @@ impl Document {
         let ok = match parsed {
             Ok((entries, trailer, revisions, oddities)) => {
                 doc.entries = Arc::new(entries);
-                doc.trailer = trailer;
+                doc.trailer = Arc::new(trailer);
                 doc.revisions = Arc::new(revisions);
                 doc.xref_oddities = Arc::new(oddities);
                 doc.fill_xref_gaps(&mut log);
@@ -322,7 +322,7 @@ impl Document {
             let mut log = self.repair_log.as_ref().clone();
             log.push("the trailer names an /Encrypt dictionary that does not exist; reading the file as unencrypted".into());
             self.repair_log = Arc::new(log);
-            self.trailer.remove(b"Encrypt");
+            self.trailer_mut().remove(b"Encrypt");
             return Ok(());
         };
         let params = crate::cos::security::encrypt_dict(self, &dict);
@@ -637,7 +637,7 @@ impl Document {
             _ => {
                 let id = crate::crypt::file_id(&params.seed);
                 let s = Object::String(crate::cos::PdfString { bytes: id.clone(), hex: true });
-                self.trailer.set(b"ID".to_vec(), Object::Array(vec![s.clone(), s]));
+                self.trailer_mut().set(b"ID".to_vec(), Object::Array(vec![s.clone(), s]));
                 id
             }
         };
@@ -687,7 +687,7 @@ impl Document {
             self.free(old);
         }
         let r = self.add(e);
-        self.trailer.set(b"Encrypt".to_vec(), Object::Ref(r));
+        self.trailer_mut().set(b"Encrypt".to_vec(), Object::Ref(r));
         // Objects are still read with the original handler; saves use the new one.
         self.out_security = Some(Arc::new(h));
         self.out_encrypt_num = Some(r.num);
@@ -701,7 +701,7 @@ impl Document {
         if let Some(Object::Ref(r)) = self.trailer.get(b"Encrypt").cloned() {
             self.free(r);
         }
-        self.trailer.remove(b"Encrypt");
+        self.trailer_mut().remove(b"Encrypt");
         self.out_security = None;
         self.out_encrypt_num = None;
         self.encryption_changed = true;

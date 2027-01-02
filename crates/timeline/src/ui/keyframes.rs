@@ -414,7 +414,7 @@ impl Component for KeyframeLane<'_> {
             let part = KEY.at(key.id.get());
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
-            if press.double_pressed() {
+            if cx.part_double_pressed(part) {
                 out.double_clicked = Some(key.id);
             }
             if context_menu(cx, part).is_some() {
