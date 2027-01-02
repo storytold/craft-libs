@@ -29,6 +29,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
   name it. No consumer that could be searched uses `DialogSizes`.
 
+### craft-font-catalog: text is shaped with harfrust 0.16, and no function takes or returns its types
+
+- `ShapingFace` is a font face at one setting of its axes. `ShapingFace::new` makes it from a `FaceData`, and its
+  `shape_run` shapes a run. It shares the font's bytes and keeps the face's latest shaping plans, so an app needs no
+  plan cache of its own.
+- An app that shapes runs changes these calls:
+  - `shape_run(&shaper, &input, map, plan)` is now `face.shape_run(&input, map)`.
+  - `FaceData::harfrust` and `ShapePlanCache` are removed. `ShapingFace` replaces both, and
+    `ShapingFace::kept_plans` gives the number of plans.
+  - `RunInput` takes a `RunDirection`, a `RunLanguage` and `RunFeature`s. The end of a feature's range is left out, and
+    a feature applies to every grapheme cluster whose first character starts in its range, or to single characters in
+    a run with `character_clusters`. Of two settings of one feature the later wins, also when it covers the whole run.
+    A language tag that is empty or has other characters than ASCII letters, digits, `-` and `_` is an error when it
+    is parsed.
+  - `ShapeRunError` is an enum. `SourceOffset` is the error it had before. `Limit` is new: a run that needs more steps
+    than the shaper allows is an error, where the incomplete glyphs were returned before.
+  - `ShapingFace::new` gives `None` for an axis setting that is not a finite number.
+- `is_hidden` is true for U+180F, the fourth Mongolian variation selector, which the shaper now hides as it does the
+  other three. Text with it stays in a font that has no glyph for it.
+- `ShaperRules::in_face` composes Hebrew letters and points into presentation forms in more fonts, as the shaper now
+  does: where no GPOS table names the Hebrew script, and where a kerx table takes the place of GPOS.
+- Some complex text is shaped differently, for example Indic conjuncts, Khmer, Arabic stretched letters and vertical
+  kerning. The harfrust release notes for 0.14 to 0.16.2 list the corrections.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
