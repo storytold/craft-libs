@@ -64,8 +64,8 @@ fn split_sizes<P>(node: &Node<P>, paths: &HashMap<Vec<bool>, Vec<bool>>) -> Vec<
     out
 }
 
-/// The layout as shown: the frame of `maximized` alone when it is docked, and `hide`'s panels left out. Protected
-/// panels always stay.
+/// The layout as shown: the frame of `maximized` alone in the docked area when it is docked, with the floating windows
+/// still over it, and `hide`'s panels left out. Protected panels always stay.
 pub fn maximize<'a, P: Clone + Eq + Hash>(
     layout: &'a Layout<P>,
     maximized: Option<&P>,
@@ -95,21 +95,22 @@ pub fn maximize<'a, P: Clone + Eq + Hash>(
     }
     let left_out = layout.panels().into_iter().filter(|panel| hidden(panel)).cloned().collect();
     let mut paths = HashMap::new();
+    // Floating windows stay over a maximized frame, as over the whole layout. A window whose panels are all hidden is
+    // left out.
+    let floating = layout
+        .floating
+        .iter()
+        .filter_map(|window| {
+            let column = prune_column(&window.column, &hidden)?;
+            let mut shown: Floating<P> = window.clone();
+            shown.column = column;
+            Some(shown)
+        })
+        .collect();
     let (shown, kept) = match frame {
-        Some((panel, path, node)) => (Layout::new(prune(&node, path, Vec::new(), &hidden, &mut paths), Vec::new()), Some(panel)),
+        Some((panel, path, node)) => (Layout::new(prune(&node, path, Vec::new(), &hidden, &mut paths), floating), Some(panel)),
         None => {
             let root = layout.root.as_ref().and_then(|root| prune(root, Vec::new(), Vec::new(), &hidden, &mut paths));
-            // A window whose panels are all hidden is left out.
-            let floating = layout
-                .floating
-                .iter()
-                .filter_map(|window| {
-                    let column = prune_column(&window.column, &hidden)?;
-                    let mut shown: Floating<P> = window.clone();
-                    shown.column = column;
-                    Some(shown)
-                })
-                .collect();
             (Layout::new(root, floating), None)
         }
     };

@@ -1433,3 +1433,30 @@ fn a_floating_windows_tab_dropped_on_another_window_groups_or_stacks_with_it() {
         );
     }
 }
+
+/// While a frame is maximized the area shows that frame and the floating windows alone, so a floating tab dropped
+/// beside the frame would land where nothing shows it: the drop takes nothing and the panel stays in its window.
+#[trial]
+fn a_floating_tab_dropped_beside_a_maximized_frame_stays_shown() {
+    let layout = with_window(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![DOCKED], 0), Node::tabs(vec![SECOND], 0))));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let held = Rc::clone(&workspace);
+    let specs = Tracked::new(FloatingSpecs);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let mut panels = Panels;
+        DockArea::new("Maximized dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).maximized(DOCKED).show(ui);
+        *held.borrow_mut() = workspace;
+    });
+    fixture.settle();
+    let tab = fixture.by_role(Role::TAB).into_iter().find(|tab| WINDOW_AT.contains(tab.center())).expect("the window's tab shows over the frame");
+    let beside = Pos2::new(8.0, WINDOW_AT.bottom() + 60.0);
+    press_and_move(&mut fixture, tab.center(), beside - tab.center());
+    fixture.frame(Vec::new());
+    fixture.frame(vec![release(beside)]);
+    fixture.settle();
+    let layout = workspace.borrow().layout().clone();
+    let floating = layout.floating.iter().any(|window| window.panels().any(|panel| *panel == WINDOW));
+    let joined = layout.group(&layout.place(&DOCKED).expect("the maximized panel stays docked")).is_some_and(|group| group.panels.contains(&WINDOW));
+    assert!(floating || joined, "the panel shows over the maximized frame or in it: {layout:?}");
+}
