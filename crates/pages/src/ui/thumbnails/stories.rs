@@ -31,6 +31,14 @@ fn strip_with_picks_beside_the_current_page(ui: &mut Ui, data: &mut StoryData) -
     PageThumbnails::new("Pages", &pages, picked, 3, PAPER).size(zoom).picks_beside_current(true).show(ui).into()
 }
 
+/// The strip in as many columns as fit.
+#[story(PageThumbnails<'static>, covers = [], drive = Drive::Never)]
+fn strip_that_fills_its_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (picked, zoom) = data.value("state", (Selection::new(vec![1_usize], Some(1), Some(1)), 0.5_f64));
+    let pages = DemoPages::new(PAGES);
+    PageThumbnails::new("Pages", &pages, picked, 1, PAPER).size(zoom).fill_width(true).show(ui).into()
+}
+
 /// The actions in each page's band in the Organize stories.
 fn organize_actions() -> [(IconId, CommandRef); 2] {
     [(IconId::new("rotate_cw"), CommandRef::new("pages.rotate")), (IconId::new("trash"), CommandRef::new("pages.delete"))]

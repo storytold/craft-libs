@@ -40,6 +40,12 @@ pub trait ItemLayout {
     /// How arrow keys move through the items.
     fn nav(&self) -> NavShape;
 
+    /// Whether a dragged item goes before or after another by that item's start and end halves; by its upper and lower
+    /// halves where the items lie one below another.
+    fn inserts_across(&self) -> bool {
+        !matches!(self.nav(), NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. })
+    }
+
     /// `NavShape::RaggedGrid`: the number of items in `row`, rows holding consecutive items and a run of hidden items
     /// counting as a row of its own; `None` past the last row.
     fn row_len(&self, _row: usize) -> Option<usize> {

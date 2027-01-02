@@ -4,12 +4,12 @@
 use craft_behavior::{Selection, SelectionChange};
 use craft_pages::ui::PageSource;
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
-use craft_pages::ui::{PageThumbnails, ThumbnailArrangement, ThumbnailEvent, moved_page};
+use craft_pages::ui::{PageThumbnails, ThumbnailArrangement, ThumbnailEvent, ThumbnailSection, moved_page};
 use craft_ui::contract::{ReorderMove, Role, Show as _};
 use craft_ui::primitives::textures::{FakeThumbSource, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft_ui::testing::{Fixture, trial};
 use egui::vec2;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 struct RecordedPages {
@@ -66,6 +66,36 @@ fn a_wide_thumbnail_strip_keeps_pages_in_one_column() {
     let first = fixture.by_label("Page 1").expect("first page").rect;
     let second = fixture.by_label("Page 2").expect("second page").rect;
     assert!(second.top() >= first.bottom(), "the strip stays in page order vertically: {first:?}, {second:?}");
+}
+
+/// A strip that fills its width shows one column as wide as a narrow panel, and pages side by side to the edge of a wide
+/// one or at a smaller size.
+#[trial]
+fn a_strip_that_fills_its_width_puts_pages_side_by_side() {
+    let zoom = Rc::new(Cell::new(1.0));
+    let size = Rc::clone(&zoom);
+    let pages = DemoPages::new(8);
+    let mut picked = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut zoom = size.get();
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).size(&mut zoom).fill_width(true).show(ui);
+    });
+    let page = |fixture: &Fixture, n: usize| fixture.by_label(&format!("Page {n}")).expect("the page").rect;
+    let beside =
+        |fixture: &Fixture| (page(fixture, 2).top() - page(fixture, 1).top()).abs() < 1.0 && page(fixture, 2).left() > page(fixture, 1).right();
+    fixture.room(vec2(250.0, 800.0)).settle();
+    assert!(page(&fixture, 2).top() >= page(&fixture, 1).bottom(), "one column in a narrow panel");
+    let narrow = page(&fixture, 1).width();
+    assert!(narrow > 200.0, "as wide as the panel: {narrow}");
+    zoom.set(0.5);
+    fixture.settle();
+    assert!(beside(&fixture), "side by side at a smaller size");
+    zoom.set(1.0);
+    fixture.room(vec2(700.0, 800.0)).settle();
+    assert!(beside(&fixture), "side by side in a wide panel");
+    let top = page(&fixture, 1).top();
+    let row_end = (1..=8).map(|n| page(&fixture, n)).filter(|r| (r.top() - top).abs() < 1.0).map(|r| r.right()).fold(0.0, f32::max);
+    assert!(row_end > 650.0, "the row reaches the panel's edge: {row_end}");
 }
 
 #[trial]
@@ -233,24 +263,91 @@ fn delete_over_unfocused_thumbnails_uses_the_current_page_when_unpicked() {
     );
 }
 
-#[trial]
-fn strip_drag_inserts_after_the_lower_half_of_a_page() {
+/// What besides pages a dragged strip shows, and how wide its pages are.
+#[derive(Clone, Copy, Debug, Default)]
+struct Dragged {
+    fill_width: bool,
+    sections: bool,
+    new_page_row: bool,
+}
+
+/// A strip of four pages in one column, shown as `with` says, and the drags' landings: the place of the dragged page.
+fn dragged_strip(with: Dragged) -> (Fixture, impl Fn() -> Vec<usize>) {
     let events: Rc<RefCell<Vec<ThumbnailEvent>>> = Rc::default();
     let seen = Rc::clone(&events);
     let pages = DemoPages::new(4);
     let mut picked = Selection::default();
     let mut fixture = Fixture::new(move |ui| {
-        let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
+        let sections = [("First", 0), ("Second", 2)].map(|(name, first)| ThumbnailSection { name: name.to_owned(), first, count: 2, open: true });
+        let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER)
+            .fill_width(with.fill_width)
+            .sections(if with.sections { &sections } else { &[] })
+            .new_page_row(with.new_page_row)
+            .show(ui);
         seen.borrow_mut().extend(out.events);
     });
-    fixture.room(vec2(220.0, 800.0));
-    fixture.settle();
+    fixture.room(vec2(220.0, 1600.0)).settle();
+    let landed = move || {
+        let landed = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                ThumbnailEvent::Reorder(craft_behavior::EditEvent::Set { after, .. } | craft_behavior::EditEvent::Commit { after, .. }) => {
+                    Some(after.to)
+                }
+                _ => None,
+            })
+            .collect();
+        events.borrow_mut().clear();
+        landed
+    };
+    (fixture, landed)
+}
+
+/// One column takes a drop by a page's upper and lower halves, whatever else the strip shows; between two pages there is
+/// no drop.
+#[trial]
+fn strip_drag_inserts_after_the_lower_half_of_a_page() {
+    for fill_width in [false, true] {
+        for (sections, new_page_row) in [(false, false), (true, false), (false, true)] {
+            let with = Dragged { fill_width, sections, new_page_row };
+            let (mut fixture, landed) = dragged_strip(with);
+            let from = tile(&fixture, 1);
+            let rect = fixture.by_label("Page 2").expect("second page").rect;
+            let mut drop = |down: f32| {
+                let to = egui::pos2(rect.left() + rect.width() * 0.25, rect.top() + rect.height() * down);
+                fixture.drag_at(from, to - from).settle();
+                landed()
+            };
+            assert_eq!(drop(0.25), Vec::<usize>::new(), "{with:?}: before the next page, where it is");
+            // A grid's positions count its headers: with sections, the end of the first one.
+            assert_eq!(drop(0.75), [if sections { 2 } else { 1 }], "{with:?}: after the next page");
+        }
+    }
+}
+
+/// In one column a page dropped anywhere on a section's header lands first in the section, and one dropped between two
+/// pages stays.
+#[trial]
+fn a_one_column_strip_keeps_its_headers_and_gaps() {
+    let (mut fixture, landed) = dragged_strip(Dragged { fill_width: true, sections: true, ..Dragged::default() });
     let from = tile(&fixture, 1);
-    let rect = fixture.by_label("Page 3").expect("third page").rect;
-    let to = egui::pos2(rect.left() + rect.width() * 0.25, rect.top() + rect.height() * 0.75);
-    fixture.drag_at(from, to - from).settle();
-    let events = events.borrow();
-    assert!(events.iter().any(|event| matches!(event, ThumbnailEvent::Reorder(craft_behavior::EditEvent::Set { after, .. } | craft_behavior::EditEvent::Commit { after, .. }) if after.to == 2)), "{events:?}");
+    let (above, below) = (fixture.by_label("Page 2").expect("second page").rect, fixture.by_label("Page 3").expect("third page").rect);
+    let header = (above.bottom() + below.top()) / 2.0;
+    let mut drop = |y: f32| {
+        fixture.drag_at(from, egui::pos2(above.center().x, y) - from).settle();
+        landed()
+    };
+    // The first section's header and page, then the second's header: past the end of the first section, which is 2.
+    for half in [-5.0, 5.0] {
+        assert_eq!(drop(header + half), [3], "{half} from the middle of the header");
+    }
+    let (mut fixture, landed) = dragged_strip(Dragged { fill_width: true, ..Dragged::default() });
+    let from = tile(&fixture, 1);
+    let (above, below) = (fixture.by_label("Page 2").expect("second page").rect, fixture.by_label("Page 3").expect("third page").rect);
+    assert!(below.top() - above.bottom() > 1.0, "a gap: {above:?}, {below:?}");
+    fixture.drag_at(from, egui::pos2(above.center().x, (above.bottom() + below.top()) / 2.0) - from).settle();
+    assert_eq!(landed(), Vec::<usize>::new(), "between two pages");
 }
 
 /// A drag the host ends with `cancel_press` (its pages changed under it) lands nothing on its release, and the next
@@ -491,17 +588,19 @@ fn shapes_of_second_page(
 }
 
 /// How a grid is shown: its zoom, the theme's card thumbnail side when it is not the default (the theme allows up to
-/// 512), and the room it has. The room is wide enough for the zoomed card, which a narrow room would shrink.
+/// 512), the room it has and whether the strip fills it. The room is wide enough for the zoomed card, which a narrow
+/// room would shrink.
 #[derive(Clone, Copy)]
 struct View {
     zoom: f64,
     card: Option<f32>,
     room: egui::Vec2,
+    fill_width: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 1.0, card: None, room: vec2(300.0, 800.0) }
+        Self { zoom: 1.0, card: None, room: vec2(300.0, 800.0), fill_width: false }
     }
 }
 
@@ -702,7 +801,7 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
 /// limit, so there the page is 1:50, which the limit still allows.
 #[trial]
 fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
-    let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0) };
+    let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0), ..View::default() };
     // The tolerance on the frame's short side: the default view keeps the old one. In the large view the picture is
     // snapped to whole pixels over a taller frame, so its short side is off by up to a pixel.
     for (view, long_side, short_side, slack) in [(View::default(), 60000.0, 612.0, 0.25), (large, 60000.0, 1200.0, 1.0)] {
@@ -731,7 +830,7 @@ fn a_very_long_page_keeps_its_tile_at_the_largest_zoom_and_card() {
             &format!("{width} x {height}"),
             pages,
             ThumbnailArrangement::Organize,
-            View { zoom: 3.0, card: Some(512.0), room: vec2(4000.0, 6000.0) },
+            View { zoom: 3.0, card: Some(512.0), room: vec2(4000.0, 6000.0), ..View::default() },
         );
         assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
     }
@@ -744,7 +843,11 @@ fn first_card(first: kurbo::Size, view: View) -> Option<egui::Rect> {
     let mut picked = Selection::default();
     let mut zoom = view.zoom;
     let mut fixture = Fixture::new(move |ui| {
-        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).size(&mut zoom).show(ui);
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER)
+            .arrangement(ThumbnailArrangement::Strip)
+            .size(&mut zoom)
+            .fill_width(view.fill_width)
+            .show(ui);
     });
     let mut root = craft_ui::runtime::env::RootEnv::default();
     if let Some(card) = view.card {
@@ -768,7 +871,7 @@ fn first_card_height(first: kurbo::Size) -> f32 {
 #[trial]
 fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
     for (zoom, width, height) in [(1.5, 1.0, 64.0), (1.5, 1.0, 1000.0), (0.5, 1.0, 1000.0)] {
-        let view = View { zoom, card: Some(512.0), room: vec2(4000.0, 6000.0) };
+        let view = View { zoom, card: Some(512.0), room: vec2(4000.0, 6000.0), ..View::default() };
         let tile = first_card(kurbo::Size::new(width, height), view);
         assert!(
             tile.is_some_and(|tile| tile.height() > tile.width()),
@@ -793,6 +896,19 @@ fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
                 "zoom {zoom}: the card {small:?} is taller for its width than the unzoomed {full:?}"
             );
         }
+    }
+}
+
+/// A strip that fills its width draws a card wider than the zoomed side, nearly twice as wide just before a second
+/// column fits: a very long first page keeps its card there too.
+#[trial]
+fn a_very_long_first_page_keeps_its_card_widened_to_fill_the_strip() {
+    for room in [900.0, 1500.0, 4000.0] {
+        let view = View { zoom: 1.5, card: Some(512.0), room: vec2(room, 6000.0), fill_width: true };
+        let card = |view: View| first_card(kurbo::Size::new(1.0, 1000.0), view).unwrap_or_else(|| panic!("a card in a panel {room} wide"));
+        let (tile, plain) = (card(view), card(View { fill_width: false, ..view }));
+        assert!(tile.width() > plain.width() + 10.0, "{room}: {tile:?} is wider than {plain:?}");
+        assert!(tile.height() > tile.width() && tile.height() <= craft_ui::contract::MAX_EXTENT, "{room}: {tile:?}");
     }
 }
 
