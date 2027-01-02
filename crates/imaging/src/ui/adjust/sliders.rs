@@ -700,7 +700,8 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// (`lifted`).
     pub(super) fn finish(self) -> EditResponse<V> {
         let mut edit = self.scaffold.expect("an editor shows at least one part");
-        let shown = match self.events.value() {
+        // What the binding holds after the pass: a cancel's restored value, not the proposal it withdrew.
+        let shown = match self.events.landed() {
             Some(value) => value.clone(),
             None => self.now,
         };

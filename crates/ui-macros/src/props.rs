@@ -224,6 +224,11 @@ const COLLECTION: &[Forwarded] = &[
     ),
     ("select_all", "bool", "Select All on the focused multi-select collection selects its rows; off, it stays with the commands around it."),
     ("lead_on_open", "$ui::contract::LeadOnOpen", "Where the lead lands when rows first show."),
+    (
+        "settled_lead",
+        "$ui::contract::SettledLead",
+        "What is reported when the row of a lead that no key had placed leaves the source and the lead goes to the row now in its place.",
+    ),
     ("hover_lead", "$ui::contract::HoverLead", "What the pointer moving over the rows changes: nothing, the lead, or the lead and the selection."),
     ("arrows_select", "bool", "The arrow keys select the row they move the lead to; off, they move the lead only."),
     ("arrows_wrap", "bool", "The arrow keys wrap from the last item to the first and back."),

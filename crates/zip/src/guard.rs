@@ -156,6 +156,51 @@ pub fn check_entry_count_seekable<R: Read + Seek>(reader: &mut R, max_entries: u
     Ok(())
 }
 
+/// An archive of one entry, `name`, that is marked as deflated, declares no bytes and has no compressed data,
+/// not even an empty DEFLATE stream. `crc` is the checksum it declares; that of no bytes is 0. For the tests of
+/// this crate and, through the `test-support` feature, of the readers that use `zip` themselves.
+///
+/// # Panics
+///
+/// When `name` is longer than the 65,535 bytes that a ZIP header can declare.
+#[cfg(any(test, feature = "test-support"))]
+pub fn deflated_entry_without_data_sample(name: &str, crc: u32) -> Vec<u8> {
+    assert!(name.len() <= usize::from(u16::MAX), "a ZIP entry name has at most 65,535 bytes, not {}", name.len());
+    let name_len = u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes();
+    // Bit 11 of the flags marks the name as UTF-8 (§4.4.4).
+    let flags: u16 = if name.is_ascii() { 0 } else { 1 << 11 };
+    // Version 20, the flags, method 8 (deflated), 1980-01-01 00:00; then the checksum and two sizes of 0.
+    let shared = |f: &mut Vec<u8>| {
+        f.extend_from_slice(&[20, 0]);
+        f.extend_from_slice(&flags.to_le_bytes());
+        f.extend_from_slice(&[8, 0, 0, 0, 0x21, 0]);
+        f.extend_from_slice(&crc.to_le_bytes());
+        f.extend_from_slice(&[0; 8]);
+        f.extend_from_slice(&name_len);
+    };
+    // Local file header (APPNOTE.TXT §4.3.7).
+    let mut f = b"PK\x03\x04".to_vec();
+    shared(&mut f);
+    f.extend_from_slice(&[0; 2]); // extra length
+    f.extend_from_slice(name.as_bytes());
+    let cd_at = f.len();
+    // Its central header (§4.3.12).
+    f.extend_from_slice(CENTRAL_HEADER);
+    f.extend_from_slice(&[20, 0]); // version made by
+    shared(&mut f);
+    f.extend_from_slice(&[0; 16]); // extra, comment, disk, attributes, local header offset
+    f.extend_from_slice(name.as_bytes());
+    let cd_len = f.len() - cd_at;
+    // End of central directory record (§4.3.16).
+    f.extend_from_slice(EOCD);
+    f.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]); // disks, entries
+    for number in [cd_len, cd_at] {
+        f.extend_from_slice(&u32::try_from(number).unwrap_or(u32::MAX).to_le_bytes());
+    }
+    f.extend_from_slice(&[0; 2]); // comment length
+    f
+}
+
 /// A package of one empty stored file, `a`, whose central directory lists it `entries` times (at
 /// most as many as fit in 64 MiB) under a ZIP64 end record that declares them all: `zip`
 /// parses and keeps every one of them before its caller can count them. Regression input for the
@@ -207,7 +252,9 @@ pub fn zip64_entry_count_sample(entries: u64) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CENTRAL_HEADER, EOCD, check_entry_count as check, check_entry_count_seekable, zip64_entry_count_sample};
+    use super::{
+        CENTRAL_HEADER, EOCD, check_entry_count as check, check_entry_count_seekable, deflated_entry_without_data_sample, zip64_entry_count_sample,
+    };
 
     use crate::Error;
 
@@ -224,6 +271,18 @@ mod tests {
         f.extend_from_slice(&(comment.len() as u16).to_le_bytes());
         f.extend_from_slice(comment);
         f
+    }
+
+    #[test]
+    fn the_sample_of_an_entry_without_data_marks_a_name_that_is_not_ascii_as_utf8() {
+        for (name, flags) in [("a.txt", [0, 0]), ("é/한글.txt", [0, 8])] {
+            let sample = deflated_entry_without_data_sample(name, 0);
+            let archive = zip::ZipArchive::new(std::io::Cursor::new(&sample)).unwrap();
+            assert_eq!(archive.file_names().collect::<Result<Vec<_>, _>>().unwrap(), [name]);
+            // The flags are 6 bytes into the local header and 8 into the central one, which follows the name.
+            let central = 30 + name.len();
+            assert_eq!([&sample[6..8], &sample[central + 8..central + 10]], [&flags, &flags], "{name}");
+        }
     }
 
     #[test]

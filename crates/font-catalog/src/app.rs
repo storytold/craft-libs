@@ -22,6 +22,11 @@
 //!     // (all of them when `changes.full`), and lay out the documents where one now resolves
 //!     // differently or uses a removed or changed family.
 //! }
+//!
+//! // When the app quits, after the last window has closed and before `main` returns.
+//! if !app::stop() {
+//!     eprintln!("The font scan did not end in time.");
+//! }
 //! ```
 //!
 //! - Desktop: [`start`] adds the app's folders, scans on a background thread and waits for the
@@ -31,6 +36,9 @@
 //!   folder, rescans when a font service (Adobe Fonts, FontBase) turned a font on or off
 //!   ([`Catalog::font_services_changed`]), and runs a full [`Catalog::rescan`] at most every
 //!   [`AppFonts::full_rescan_every`]. [`Catalog::watch`] hears of those changes without an activation.
+//!   [`stop`] ends all of it when the app quits. When it returns `true`, no thread of the catalog is inside the font
+//!   service any more. `false` means that some work of the catalog had not ended after [`STOP_LIMIT`]: a call of the
+//!   font service, or [`AppFonts::on_change`], which runs as part of an activation's rescan.
 //! - CLI: [`configure`] instead of [`start`]: the first lookup scans and waits for it, and nothing
 //!   watches the store.
 //! - wasm: there are no folders, no font service and no threads. Fonts come in through
@@ -53,6 +61,9 @@ pub const FULL_RESCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 /// them, by default ([`AppFonts::store_poll`]). A check reads the modification time of each folder in
 /// the store, one per installed family.
 pub const STORE_POLL: Duration = Duration::from_secs(1);
+
+/// How long [`stop`] waits at most for the catalog's running work.
+pub const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// Called on a worker thread after a family was added, removed or changed.
 pub type OnChange = Arc<dyn Fn(&Catalog) + Send + Sync>;
@@ -132,6 +143,14 @@ pub fn changes_since(generation: u64) -> Changes {
     Catalog::global().changes_since(generation)
 }
 
+/// For the end of the app: [`Catalog::stop`] of the global catalog, which ends its scans, the rescan of an activation
+/// and the watches, and waits at most [`STOP_LIMIT`] for them. Returns whether all have ended. Call it after the last
+/// window has closed and before `main` returns, not from [`AppFonts::on_change`]. It also works for an app that uses
+/// [`Catalog::global`] without [`start`]. A test program that starts the scan calls it at its end.
+pub fn stop() -> bool {
+    Catalog::global().stop(STOP_LIMIT)
+}
+
 static REFRESH: OnceLock<Arc<Refresh>> = OnceLock::new();
 
 fn refresh() -> &'static Arc<Refresh> {
@@ -184,6 +203,7 @@ impl Refresh {
         if !self.catalog.is_ready() {
             return false;
         }
+        let Some(work) = self.catalog.begin_work() else { return false };
         let (full, last_full) = {
             let mut state = lock(&self.state);
             if state.running {
@@ -199,6 +219,7 @@ impl Refresh {
         };
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("font-catalog-refresh".into()).spawn(move || {
+            let _work = work;
             let _running = Running(&me);
             let before = me.catalog.generation();
             if full || !me.catalog.rescan_if_changed() && me.catalog.font_services_changed() {

@@ -159,6 +159,41 @@ This module comes from dotCooCoo's VectorCraft `crates/cad/src/hpgl/lex.rs`,
 commit `74ea25cd6c4dffa4cd41f6ee9a76f7afd4225622` (MIT OR Apache-2.0),
 with public visibility for reuse. Existing plotter encoders and their device limits are unchanged.
 
+## Ending a plot that is cut off
+
+`hpgl::ending::PlotFollower` follows a file while it is sent and says at any byte what ends the
+plot. `ending(next)` takes the bytes of the file after the sent ones, at least
+`hpgl::ending::LOOKAHEAD` (1,024) or all that are left. It returns how many more bytes of the file
+go out (`more`) and the bytes to send after them (`closing`):
+
+- `PU`, `PD`, `PA`, `PR` and `PE` end after a whole coordinate pair, `BZ` and `BR` after a whole
+  curve. Any other instruction gets the rest of its parameters.
+- A label ends with the terminator that `DT` set. In mode 0 of `DT` the plotter draws the terminator,
+  so there the label gets the rest of its text. A quoted string ends with its quote.
+- Polygon mode ends with `PM2;`, which draws nothing.
+- `PU;SP0;` lifts the pen and puts it away.
+- A file that switches the printer language also gets the Universal Exit Language, and `@PJL EOJ`
+  when it started a PJL job.
+
+```rust
+use craft_plotter::hpgl::ending::PlotFollower;
+
+let mut plot = PlotFollower::new();
+plot.read(sent);                       // after every write, with the bytes that were taken
+let ending = plot.ending(next);        // when the plot is cut off
+// Send `ending.more` more bytes of the file, then `ending.closing`.
+```
+
+An instruction that is still open after 1,024 bytes ends there. The data of a printer escape
+sequence, such as a raster row, is always sent whole, so `more` can be larger than `next`.
+`complete` is `false` when an instruction was cut short that way, or when the file itself ends
+inside an escape sequence, its data, a PJL line, a mnemonic, a pair, a curve or a label whose
+terminator is drawn. Treat a `more` that is larger than the rest of the file the same way. The plotter
+can then take the closing bytes as a part of what is open, so tell the user that the pen may still be
+down.
+In PCL or HP RTL, only the Universal Exit Language is sent: it resets the plotter, which lifts the
+pen. The endings were not tried on a plotter.
+
 ## HP-GL import
 
 `hpgl::read::read` plays an HP-GL or HP-GL/2 file into the shapes it paints, and `hpgl::is_hpgl`

@@ -155,8 +155,31 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if self.in_view { 0.0 } else { f64::from((self.extent_x(view) - view.width()).max(0.0)) }
     }
 
+    /// The height of the first row that shows: the unit of a page and of the bands a drag scrolls at. Zero when no row
+    /// shows.
+    pub(super) fn first_row_height(&self, layout: &C::ItemLayout) -> f32 {
+        let len = self.source.len();
+        let height = |at: usize| if layout.shown(at) { layout.rect(at, ScrollPos::default()).height() } else { 0.0 };
+        if len == 0 {
+            return 0.0;
+        }
+        let first = height(0);
+        if first > 0.0 {
+            return first;
+        }
+        if layout.content_size().y <= 0.0 {
+            return 0.0;
+        }
+        // The layout finds the row at the top of the content without a visit to each hidden row before it. The point
+        // lies just inside that row: a hidden row can hold the top edge itself.
+        let top = Pos2::new(0.0, f32::MIN_POSITIVE);
+        let found = layout.hit(top, ScrollPos::default()).filter(|&at| at < len).map(height).filter(|&height| height > 0.0);
+        found.or_else(|| (1..len).map(height).find(|&height| height > 0.0)).unwrap_or(0.0)
+    }
+
+    /// The rows Page Up and Page Down move by in a view `view` high: one less than fit it, and at least one.
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
-        let row = if self.source.is_empty() { 0.0 } else { layout.rect(0, ScrollPos::default()).height() };
+        let row = self.first_row_height(layout);
         if row > 0.0 { ((view / row) as usize).saturating_sub(1).max(1) } else { 1 }
     }
 

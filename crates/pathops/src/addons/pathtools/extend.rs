@@ -5,9 +5,9 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use craft_geom::{Anchor, AnchorKind, SubPath};
-use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, Point, Vec2};
+use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveDeriv, Point, Vec2};
 
-use super::{ACCURACY, TINY, nearest_on};
+use super::{ACCURACY, SAME_LENGTH, TINY, nearest_on};
 use crate::fit::end_tangent;
 
 /// How an end carries on.
@@ -93,8 +93,11 @@ fn extend_end(s: SubPath, length: f64, mode: ExtendMode) -> Option<SubPath> {
 }
 
 /// The length (pt) [`extend_open`] takes to bring the end of `sp` nearest `to`: positive along the
-/// way `mode` carries the end on, negative back along the path (never all of it). `None` when there
-/// is no such end.
+/// way `mode` carries the end on, negative back along the path (never all of it). When a place on
+/// the path is as near as the nearest one on the extension, or `to` lies on the path within a
+/// ten-thousandth of a point, the end goes back to it. The length is
+/// 0 when the end is less than a ten-thousandth of a point away from its place. `None` when there is
+/// no such end.
 pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMode) -> Option<f64> {
     if !(to.x.is_finite() && to.y.is_finite()) {
         return None;
@@ -110,11 +113,20 @@ pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMod
     if !valid_extension(&s, probe) {
         return None;
     }
-    let ext = extend_end(s, probe, mode)?;
-    let (seg, t, _) = nearest_on(&ext, to)?;
-    let before: f64 = (0..seg).map(|k| ext.segment(k).arclen(ACCURACY)).sum();
-    let along = before + ext.segment(seg).subsegment(0.0..t).arclen(ACCURACY);
-    Some((along - total).max(MIN_LEFT - total))
+    // An arc is measured on its circle, so only the path itself is searched.
+    let arc = if mode == ExtendMode::Arc { arc_to(&last_segment(&s)?, to) } else { None };
+    let ext = if arc.is_some() { s } else { extend_end(s, probe, mode)? };
+    let (seg, t, off) = nearest_on(&ext, to)?;
+    let change = match arc {
+        // The path itself is the place of a point on it, although the distance measured there is not exactly 0.
+        Some((len, left)) if left < off && off > SAME_LENGTH => len,
+        _ => {
+            let before: f64 = (0..seg).map(|k| ext.segment(k).arclen(ACCURACY)).sum();
+            let along = before + ext.segment(seg).subsegment(0.0..t).arclen(ACCURACY);
+            (along - total).max(MIN_LEFT - total)
+        }
+    };
+    Some(if change.abs() < SAME_LENGTH { 0.0 } else { change })
 }
 
 /// `s` with `cut` pt taken off its end.
@@ -142,13 +154,23 @@ fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
             let p = s.segment_point(seg, t);
             *s.anchors.last_mut()? = Anchor::corner(p);
         } else {
-            let part = c.subsegment(0.0..t);
+            let part = c.subsegment(0.0..closer_cut(&c, len - left, t));
             s.anchors[seg].h_out = part.p1;
             *s.anchors.last_mut()? = Anchor { p: part.p3, h_in: part.p2, h_out: part.p3, kind: AnchorKind::Corner };
         }
         break;
     }
     (s.anchors.len() >= 2).then_some(s)
+}
+
+/// The parameter at distance `want` along `c`, one step nearer to it than `t`, which is about there.
+/// It is `t` when the step would leave the curve or end no nearer to `want`, as it can beside a cusp.
+/// The direction of the end depends on the place of the cut, and with it how near a straight line
+/// from there passes a far point.
+pub(super) fn closer_cut(c: &CubicBez, want: f64, t: f64) -> f64 {
+    let rest = |t: f64| want - c.subsegment(0.0..t).arclen(ACCURACY);
+    let next = t + rest(t) / c.deriv().eval(t).to_vec2().hypot();
+    if (0.0..=1.0).contains(&next) && rest(next).abs() < rest(t).abs() { next } else { t }
 }
 
 /// `sp` with a straight segment `len` pt long added at its end, along its end's direction.
@@ -202,17 +224,33 @@ fn rot(v: Vec2, a: f64) -> Vec2 {
     Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
 }
 
-/// `sp` carried on by an arc `len` pt long (at most half a circle) of the circle that leaves its
-/// end in its direction with the curvature it ends with; straight where it ends straight.
+/// The circle that leaves the end of `c` in its direction with the curvature it ends with: its
+/// center and its [`signed_radius`]. `None` where `c` ends straight.
+fn end_circle(c: &CubicBez) -> Option<(Point, f64)> {
+    let r = signed_radius(c.eval(0.96), c.eval(0.98), c.p3).filter(|r| r.abs() <= MAX_RADIUS)?;
+    let dir = end_tangent(c);
+    Some((c.p3 + Vec2::new(-dir.y, dir.x) * r, r))
+}
+
+/// The length (pt) of the arc from the end of `c` along its circle, at most half way round, to the
+/// place nearest `to`, and the distance from there to `to`. `None` where `c` ends straight.
+fn arc_to(c: &CubicBez, to: Point) -> Option<(f64, f64)> {
+    let (center, r) = end_circle(c)?;
+    let (from, aim) = (c.p3 - center, to - center);
+    // How far round the circle `to` lies, in the direction of the arc.
+    let turn = (from.cross(aim) * r.signum()).atan2(from.dot(aim));
+    // Beside the other half of the circle, the nearer of the arc's two ends is the place.
+    let turn = if turn < -FRAC_PI_2 { PI } else { turn.max(0.0) };
+    Some((turn * r.abs(), to.distance(center + rot(from, turn.copysign(r)))))
+}
+
+/// `sp` carried on by an arc `len` pt long (at most half a circle) of its end's circle
+/// ([`end_circle`]); straight where it ends straight.
 fn arc_end(mut s: SubPath, len: f64) -> Option<SubPath> {
     let c = last_segment(&s)?;
-    let dir = end_tangent(&c);
-    let Some(r) = signed_radius(c.eval(0.96), c.eval(0.98), c.p3).filter(|r| r.abs() <= MAX_RADIUS) else { return straight_end(s, len) };
-    let radius = r.abs();
+    let Some((centre, r)) = end_circle(&c) else { return straight_end(s, len) };
+    let (p, dir, radius) = (c.p3, end_tangent(&c), r.abs());
     let turn = (len / radius).min(PI).copysign(r);
-    let normal: Vec2 = Vec2::new(-dir.y, dir.x) * r.signum();
-    let p = c.p3;
-    let centre = p + normal * radius;
     let pieces = (turn.abs() / FRAC_PI_2).ceil().max(1.0) as usize;
     let step = turn / pieces as f64;
     let h = 4.0 / 3.0 * (step.abs() / 4.0).tan() * radius;

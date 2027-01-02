@@ -32,6 +32,18 @@ use crate::object::dict::keys::*;
 use crate::object::stream::{DecodeFailure, FilterResult, ImageDecodeParams};
 use core::ops::Deref;
 
+/// Craft patch: what `call`, a call into an image decoder, returns, or `None` when the decoder
+/// panics. A panic is caught with the `std` feature, where panics unwind.
+#[cfg(all(feature = "images", feature = "std"))]
+fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
+}
+
+#[cfg(all(feature = "images", not(feature = "std")))]
+fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
+    Some(call())
+}
+
 /// JPX opacity patch (pdfcraft #7292): what `/SMaskInData` says of the opacity in a JPEG 2000 stream.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JpxOpacity {

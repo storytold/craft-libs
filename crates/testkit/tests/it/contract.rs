@@ -56,6 +56,11 @@ enum Fault {
     SevenFails,
     /// A size of 7 always panics. Any other one takes text for the switch.
     SevenPanics,
+    /// A call that changes nothing clears the selection, which no snapshot holds. Without it the sizes stay as they are, and
+    /// with it a change adds no step.
+    NoChangeClearsTheSelection,
+    /// A call that is refused clears the selection. Without it every call is refused, and with it the range is not checked.
+    RefusalClearsTheSelection,
     WrongTypeIsADefault,
     FractionIsRounded,
     RangeIsNotChecked,
@@ -84,6 +89,10 @@ enum Fault {
     WritesNothing,
     /// The name of the file to write has a folder in it.
     FileInAFolder,
+    /// A save makes a folder with the name of the file to write, and a file in it.
+    FolderForTheFile,
+    /// A write that is to stop is not made. No fault.
+    CannotBeStopped,
     /// A save under another name writes the document's own file too.
     OwnFileRewritten,
     /// A package leaves out the file that is there already.
@@ -103,6 +112,16 @@ enum Fault {
     /// The same bounds as with [`Fault::LargeBounds`], around a shape that clips the square. No fault.
     LargeClip,
     PartsDiffer,
+    /// Only two of eight dots in a diagonal row are in the parts of the picture.
+    DotsMissingInParts,
+    /// None of three such dots is.
+    FewDotsMissingInParts,
+    /// The only dot is faint, and no part of the picture has it.
+    FaintDotMissingInParts,
+    /// The only dot is just strong enough to count as paint, and a part rounds it down. No fault.
+    FaintDotRoundedInParts,
+    /// The four corner pixels of the square have another color in the parts. No fault.
+    CornersRoundedInParts,
     /// A part of the picture ends with a row too many, which is painted.
     PartHasARowMore,
     /// The pixels of that row are there, and the height does not count it.
@@ -112,6 +131,8 @@ enum Fault {
     Hidden,
     /// Hidden art of which a part of the picture shows a faint pixel.
     HiddenOnlyInTheWhole,
+    /// The app has a second scene, whose name begins with that of the first one. No fault.
+    SecondScene,
 }
 
 /// A document of sizes, with a command that sets them all or adds to them all.
@@ -124,6 +145,8 @@ struct Session {
     in_front: bool,
     /// Whether neither undo nor redo panicked, as with a lock that a panic leaves unusable.
     usable: bool,
+    /// Whether the sizes are selected.
+    selected: bool,
     own: Option<(PathBuf, Vec<u8>)>,
     beside: PathBuf,
 }
@@ -146,7 +169,8 @@ impl App for Small {
             "one size" => vec![4],
             _ => vec![1, 2, 3],
         };
-        Session { redo: vec![vec![9; sizes.len()]], sizes, undo: vec![], in_front: true, usable: true, own: None, beside: PathBuf::new() }
+        let redo = vec![vec![9; sizes.len()]];
+        Session { redo, sizes, undo: vec![], in_front: true, usable: true, selected: true, own: None, beside: PathBuf::new() }
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -162,8 +186,12 @@ impl App for Small {
     }
 
     fn calls(&self, _: &Session, command: &Command) -> Vec<Value> {
-        let known: &[i64] = if command.id == "size.set" && self.seven() { &[7, 8] } else { &[] };
-        known.iter().map(|size| json!({"size": size})).collect()
+        match self.0 {
+            _ if command.id != "size.set" => vec![],
+            Fault::SevenFails | Fault::SevenPanics => vec![json!({"size": 7}), json!({"size": 8})],
+            Fault::NoChangeClearsTheSelection => vec![json!({"size": 0, "grow": true}), json!({"size": 8})],
+            _ => vec![],
+        }
     }
 
     fn run(&self, s: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
@@ -185,13 +213,19 @@ impl App for Small {
             }
             _ => return Err("there are no names, or not one size".into()),
         }
+        if self.0 == Fault::RefusalClearsTheSelection && !s.selected {
+            return Err("nothing is selected".into());
+        }
         let rounded = params["size"].as_f64().filter(|_| self.0 == Fault::FractionIsRounded).map(|size| size.round() as i64);
         let size = match params["size"].as_i64().or(rounded) {
             Some(size) => size,
             None if self.0 == Fault::WrongTypeIsADefault && !params["size"].is_number() => 5,
-            None => return Err("`size` must be a whole number".into()),
+            None => {
+                s.selected = self.0 != Fault::RefusalClearsTheSelection;
+                return Err("`size` must be a whole number".into());
+            }
         };
-        if !(0..=10).contains(&size) && self.0 != Fault::RangeIsNotChecked {
+        if !(0..=10).contains(&size) && !matches!(self.0, Fault::RangeIsNotChecked | Fault::RefusalClearsTheSelection) {
             return Err("`size` must be from 0 to 10".into());
         }
         if size == 7 && self.seven() {
@@ -215,12 +249,18 @@ impl App for Small {
         if params.get("grow").is_some_and(|grow| !grow.is_boolean()) && !self.seven() {
             return Err("`grow` must be true or false".into());
         }
+        if self.0 == Fault::NoChangeClearsTheSelection {
+            s.selected &= before != after;
+            if !s.selected {
+                return Ok(Value::Null);
+            }
+        }
         if self.0 == Fault::SecondChangeShowsAnother && before != after && !s.undo.is_empty() {
             s.in_front = false;
         }
         let steps = match self.0 {
             Fault::StepWithoutChange => 1,
-            Fault::NoStep => 0,
+            Fault::NoStep | Fault::NoChangeClearsTheSelection => 0,
             Fault::SecondChangeAddsNoStep if !s.undo.is_empty() => 0,
             Fault::StepForEachObject => before.iter().zip(&after).filter(|(old, new)| old != new).count(),
             _ => usize::from(before != after),
@@ -330,6 +370,8 @@ fn each_fault_of_a_command_breaks_its_rule() {
         (Fault::ChangeBeforeTheCheck, FAILED),
         (Fault::RepeatChangesAndFails, FAILED),
         (Fault::RepeatFailsElsewhere, FAILED),
+        (Fault::NoChangeClearsTheSelection, ONE_STEP),
+        (Fault::RefusalClearsTheSelection, OUT_OF_RANGE),
         (Fault::WrongTypeIsADefault, WRONG_TYPE),
         (Fault::FractionIsRounded, FRACTION),
         (Fault::RangeIsNotChecked, OUT_OF_RANGE),
@@ -382,10 +424,95 @@ fn a_known_fault_is_named_once_it_no_longer_fails() {
 }
 
 #[test]
+fn a_known_fault_is_not_named_as_corrected_when_its_check_did_not_run() {
+    const LOCKED: &str = "save / locked-folder";
+    const OWN: &str = "save / own-file";
+    // The row that was not checked, that of a new failure, the row of the known fault, and whether its entry has to go.
+    let cases = [
+        (Some(LOCKED), None, &[LOCKED], false),
+        (Some("save"), None, &[LOCKED], false),
+        (Some("save"), None, &["save"], false),
+        (Some(LOCKED), None, &[OWN], true),
+        (Some(LOCKED), None, &["save"], true),
+        (None, Some(OWN), &[OWN], false),
+        (None, Some("save"), &[OWN], true),
+        (None, None, &[OWN], true),
+    ];
+    for (unchecked, new, rows, goes) in cases {
+        let [row] = rows;
+        let mut report = Report::new(["save"]);
+        report.unchecked.extend(unchecked.map(|row| (row.to_string(), "a reason".to_string())));
+        if let Some(new) = new {
+            report.fail(COMPLETE, new, "", "half of it");
+        }
+        let known = Known { rule: LEFTOVER, rows, cause: "a file stays" };
+        let mut wanted: Vec<String> = new.iter().map(|new| format!("{COMPLETE}: {new}: half of it")).collect();
+        wanted.extend(goes.then(|| format!("{LEFTOVER}: {row} no longer fails: remove it from the known faults")));
+        assert_eq!(report.problems(&[known]), wanted, "{row} with {unchecked:?} unchecked and {new:?} new");
+    }
+}
+
+/// The rows that `report` has as unchecked, without those of a locked folder, which depend on the user.
+fn unchecked(report: &Report) -> Vec<&str> {
+    report.unchecked.keys().map(String::as_str).filter(|row| !row.ends_with("locked-folder")).collect()
+}
+
+#[test]
+fn a_writer_or_a_scene_whose_check_ends_early_is_unchecked() {
+    const KNOWN: &[Known] = &[
+        Known { rule: OTHERS, rows: &["package / own-file", "save / own-file"], cause: "the file is written in place" },
+        Known { rule: TIGHT, rows: &["square"], cause: "the square is measured by its box" },
+    ];
+    // The rule and the row of each problem.
+    let start = |line: &String| line.splitn(3, ": ").take(2).collect::<Vec<_>>().join(": ");
+    let named = |report: &Report| report.problems(KNOWN).iter().map(start).collect::<Vec<_>>();
+    for (fault, rule) in [(Fault::WritesNothing, WRITES), (Fault::EachWritePanics, writers::PANIC)] {
+        let report = writers::check(&Small(fault), Part::WHOLE);
+        assert_eq!(unchecked(&report), ["package", "save"], "{fault:?}");
+        assert_eq!(named(&report), [format!("{rule}: save"), format!("{rule}: package")], "{fault:?}");
+    }
+    for (fault, rule) in [(Fault::PaintsNothing, SCENE), (Fault::Panic, painting::PANIC)] {
+        let report = painting::check(&Small(fault), Part::WHOLE);
+        assert_eq!(unchecked(&report), ["square"], "{fault:?}");
+        assert_eq!(named(&report), [format!("{rule}: square")], "{fault:?}");
+    }
+}
+
+#[test]
+fn a_write_that_cannot_be_stopped_is_unchecked_at_each_step() {
+    const KNOWN: &[Known] = &[Known { rule: LEFTOVER, rows: &["save / canceled-at-1"], cause: "a canceled write leaves its file" }];
+    let report = writers::check(&Small(Fault::CannotBeStopped), Part::WHOLE);
+    assert_eq!(report.problems(KNOWN), Vec::<String>::new());
+    let stops = || std::iter::once("canceled".to_string()).chain(FAILURES.iter().map(|kind| format!("failure-{kind:?}")));
+    let first: Vec<&str> = unchecked(&report).into_iter().filter_map(|row| row.strip_suffix("-at-0")).collect();
+    let mut wanted: Vec<String> = ["package", "save"].iter().flat_map(|writer| stops().map(move |stop| format!("{writer} / {stop}"))).collect();
+    wanted.sort_unstable();
+    assert_eq!(first, wanted);
+}
+
+#[test]
 fn a_scene_is_not_taken_for_another_whose_name_starts_with_its_name() {
     const KNOWN: &[Known] = &[Known { rule: TIGHT, rows: &["square in a symbol"], cause: "the symbol is measured by its box" }];
     assert_eq!(painting::check(&Small(Fault::None), Part::WHOLE).problems(KNOWN), Vec::<String>::new());
     assert_eq!(unknown_rows(KNOWN, ["square"]), ["square in a symbol"]);
+}
+
+#[test]
+fn a_scene_with_a_detail_in_its_name_is_a_row_of_its_own() {
+    const KNOWN: &[Known] = &[Known { rule: TIGHT, rows: &["square / clipped"], cause: "the clip is not measured" }];
+    let gone = [format!("{TIGHT}: square / clipped no longer fails: remove it from the known faults")];
+    // The row that was not checked, and the number of problems.
+    for (unchecked, count) in [("square", 1), ("square / clipped", 0)] {
+        let mut report = Report::new(["square", "square / clipped"]);
+        report.unchecked.insert(unchecked.to_string(), "a reason".to_string());
+        assert_eq!(report.problems(KNOWN), gone[..count], "{unchecked} is unchecked");
+    }
+    // Only the part with the scene tells that its fault is gone.
+    for (index, count) in [(0, 0), (1, 1)] {
+        let report = painting::check(&Small(Fault::SecondScene), Part { index, of: 2 });
+        assert_eq!(report.rows().len(), 1, "part {index} has one scene");
+        assert_eq!(report.problems(KNOWN), gone[..count], "part {index}");
+    }
 }
 
 /// What the app writes: a head and many bytes.
@@ -425,6 +552,9 @@ impl WritesFiles for Small {
     }
 
     fn write_stopped(&self, s: &mut Session, writer: &Writer, to: &Path, stop: Stop) -> Stopped {
+        if self.0 == Fault::CannotBeStopped && stop != Stop::Canceled(usize::MAX) {
+            return Stopped::Before;
+        }
         let files = self.files(s, writer, to);
         let written = match self.0 {
             Fault::InTurn => files.chunks(1).enumerate().try_for_each(|(done, file)| self.written(s, file, after(stop, done))),
@@ -487,10 +617,21 @@ impl Small {
         matches!(self.0, Fault::SevenFails | Fault::SevenPanics)
     }
 
+    /// How many dots in a diagonal row, five pixels apart, are in the whole picture and in its parts, for an app that
+    /// paints them in place of the square.
+    fn dots(&self) -> Option<(i32, i32)> {
+        match self.0 {
+            Fault::DotsMissingInParts => Some((8, 2)),
+            Fault::FewDotsMissingInParts => Some((3, 0)),
+            _ => None,
+        }
+    }
+
     /// What `writer` writes. A package has a short list of names, and a folder with the colors and the sizes.
     fn files(&self, s: &Session, writer: &Writer, to: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         if writer.file.is_some() {
-            return vec![(to.to_path_buf(), content(s))];
+            let file = if self.0 == Fault::FolderForTheFile { to.join("payload") } else { to.to_path_buf() };
+            return vec![(file, content(s))];
         }
         let to: &Path = if self.0 == Fault::PackageBeside { &s.beside } else { to };
         let names = (to.join("names.txt"), b"one, two, three".to_vec());
@@ -600,6 +741,7 @@ fn each_fault_of_a_writer_breaks_its_rule() {
         (Fault::OldFileRemoved, REFUSED),
         (Fault::WritesNothing, WRITES),
         (Fault::FileInAFolder, WRITES),
+        (Fault::FolderForTheFile, WRITES),
         (Fault::OwnFileRewritten, OTHERS),
         (Fault::OldFileStays, COMPLETE),
         (Fault::FileIsMissing, COMPLETE),
@@ -649,7 +791,8 @@ impl Paints for Small {
     type Scene = ();
 
     fn scenes(&self) -> Vec<String> {
-        vec!["square".into()]
+        let second = (self.0 == Fault::SecondScene).then(|| "square / clipped".to_string());
+        std::iter::once("square".to_string()).chain(second).collect()
     }
 
     fn scene(&self, _: &str) {}
@@ -659,8 +802,13 @@ impl Paints for Small {
     }
 
     fn bounds(&self, (): &()) -> Option<Area> {
+        if let Some((dots, _)) = self.dots() {
+            let side = f64::from(5 * dots - 4);
+            return Some(Area::new(0.0, 0.0, side, side));
+        }
         let past = match self.0 {
             Fault::Hidden | Fault::HiddenOnlyInTheWhole => return None,
+            Fault::FaintDotMissingInParts | Fault::FaintDotRoundedInParts => return Some(Area::new(3.0, 3.0, 4.0, 4.0)),
             Fault::PaintOutside => -3.0,
             Fault::LargeBounds | Fault::LargeClip => 9.0,
             _ => 1.0,
@@ -674,16 +822,23 @@ impl Paints for Small {
         let (columns, rows) = (side(area.x0, area.x1), side(area.y0, area.y1));
         let whole = columns.len() == 60;
         let shade = if self.0 == Fault::PartsDiffer && !whole { 100 } else { 200 };
-        let blank = matches!(self.0, Fault::PaintsNothing | Fault::Hidden | Fault::HiddenOnlyInTheWhole);
-        // The alpha of one pixel of hidden art.
+        let dot = matches!(self.0, Fault::FaintDotMissingInParts | Fault::FaintDotRoundedInParts);
+        let blank = dot || matches!(self.0, Fault::PaintsNothing | Fault::Hidden | Fault::HiddenOnlyInTheWhole);
+        // The alpha of one pixel of hidden art, or of the faint dot.
         let faint = match self.0 {
             Fault::Hidden => 8 - u8::from(whole),
+            Fault::FaintDotRoundedInParts => 7 + u8::from(whole),
             Fault::HiddenOnlyInTheWhole if !whole => 16,
+            Fault::FaintDotMissingInParts if whole => 16,
             _ => 0,
         };
-        let paints = |x: i32, y: i32| !blank && (0..20).contains(&x) && (0..20).contains(&y);
+        let paints = |x: i32, y: i32| match self.dots() {
+            Some((all, in_parts)) => x == y && x % 5 == 0 && (0..5 * if whole { all } else { in_parts }).contains(&x),
+            None => !blank && (0..20).contains(&x) && (0..20).contains(&y),
+        };
         let pixel = |x, y| match (x, y) {
             (3, 3) if blank => [0, 0, 0, faint],
+            (0 | 19, 0 | 19) if self.0 == Fault::CornersRoundedInParts && !whole => [100, 0, 0, 255],
             _ if paints(x, y) => [shade, 0, 0, 255],
             _ => [0; 4],
         };
@@ -706,9 +861,10 @@ impl Paints for Small {
 
 #[test]
 fn a_sound_app_breaks_no_rule_on_painting() {
-    for sound in [Fault::None, Fault::LargeClip, Fault::Hidden] {
+    for sound in [Fault::None, Fault::LargeClip, Fault::Hidden, Fault::CornersRoundedInParts, Fault::FaintDotRoundedInParts] {
         let report = painting::check(&Small(sound), Part::WHOLE);
         assert_eq!(report.problems(&[]), Vec::<String>::new(), "{sound:?}");
+        assert_eq!(unchecked(&report), Vec::<&str>::new(), "{sound:?}");
         assert_eq!(report.calls, 1);
     }
 }
@@ -719,6 +875,9 @@ fn each_fault_of_a_scene_breaks_its_rule() {
         (Fault::PaintOutside, INSIDE),
         (Fault::LargeBounds, TIGHT),
         (Fault::PartsDiffer, PARTS),
+        (Fault::DotsMissingInParts, PARTS),
+        (Fault::FewDotsMissingInParts, PARTS),
+        (Fault::FaintDotMissingInParts, PARTS),
         (Fault::PartHasARowMore, PARTS),
         (Fault::PartHasBytesMore, PARTS),
         (Fault::HiddenOnlyInTheWhole, PARTS),

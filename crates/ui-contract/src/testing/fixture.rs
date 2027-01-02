@@ -14,7 +14,7 @@ use craft_behavior::{MotionMode, PartRef};
 use craft_host::target::Os;
 use craft_theme::{Contrast, Mode, Size, TextSize, ThemeId};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -108,6 +108,71 @@ fn probed_pass(
     output
 }
 
+/// How well a node answers to a label, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Match {
+    /// An interactive node that the label names and that labels no other node.
+    Interactive,
+    /// A disabled node that the label names and that labels no other node.
+    Disabled,
+    /// A node that carries the text.
+    Text,
+}
+
+/// What the lookups of a [`Fixture`] read from the tree of one frame. Each part is built by the first lookup that needs
+/// it and serves every later lookup in the same tree.
+#[derive(Default)]
+struct TreeIndex {
+    /// The reported nodes in tree order.
+    order: OnceCell<Vec<NodeKey>>,
+    /// How each node answers to a label ([`label_of`]), sorted by the label, then the best match, then tree order.
+    labels: OnceCell<Vec<(Match, NodeKey)>>,
+}
+
+/// The label that the node answers to with a match of `rank`.
+fn label_of(tree: &AccessTree, (rank, key): (Match, NodeKey)) -> Option<&str> {
+    match rank {
+        Match::Interactive | Match::Disabled => super::access::name(tree, key),
+        Match::Text => tree.name_of(key),
+    }
+}
+
+impl TreeIndex {
+    /// The nodes of `tree` in tree order: depth first from the root, children in their declared order.
+    fn order(&self, tree: &AccessTree) -> &[NodeKey] {
+        self.order.get_or_init(|| tree.keys())
+    }
+
+    /// The node of `tree` that `label` finds ([`Fixture::by_label`]).
+    fn labelled(&self, tree: &AccessTree, label: &str) -> Option<NodeKey> {
+        let labels = self.labels.get_or_init(|| self.sorted_labels(tree));
+        let first = labels.partition_point(|entry| label_of(tree, *entry) < Some(label));
+        labels.get(first).filter(|entry| label_of(tree, **entry) == Some(label)).map(|(_, key)| *key)
+    }
+
+    /// The matches of every label of `tree`, in the order of [`TreeIndex::labels`].
+    fn sorted_labels(&self, tree: &AccessTree) -> Vec<(Match, NodeKey)> {
+        let order = self.order(tree);
+        let captions: HashSet<NodeKey> = order.iter().flat_map(|key| tree.labelled_by_key(*key)).collect();
+        let mut matches: Vec<(&str, Match, NodeKey)> = Vec::with_capacity(order.len());
+        let mut offer = |rank: Match, key: NodeKey| matches.extend(label_of(tree, (rank, key)).map(|label| (label, rank, key)));
+        for &key in order {
+            offer(Match::Text, key);
+            if tree.role_of(key) == Some(Role::LABEL) || captions.contains(&key) {
+                continue;
+            }
+            if super::access::is_interactive(tree, key) {
+                offer(Match::Interactive, key);
+            } else if tree.is_disabled_key(key) {
+                offer(Match::Disabled, key);
+            }
+        }
+        // A stable sort: equal matches stay in tree order.
+        matches.sort_by_key(|(label, rank, _)| (*label, *rank));
+        matches.into_iter().map(|(_, rank, key)| (rank, key)).collect()
+    }
+}
+
 /// A closure or story shown frame by frame.
 #[non_exhaustive]
 pub struct Fixture {
@@ -119,6 +184,8 @@ pub struct Fixture {
     states: Tracked<CommandStates>,
     room: Vec2,
     tree: AccessTree,
+    /// The lookups in `tree`.
+    index: TreeIndex,
     platform_tree: AccessTree,
     shown: Rect,
     data: Rc<RefCell<StoryData>>,
@@ -160,6 +227,7 @@ impl Fixture {
             states: Tracked::default(),
             room: Vec2::new(400.0, 300.0),
             tree: AccessTree::none(),
+            index: TreeIndex::default(),
             platform_tree: AccessTree::none(),
             shown: Rect::NOTHING,
             data: Rc::default(),
@@ -540,6 +608,7 @@ impl Fixture {
             *shown = used;
         });
         self.tree = self.frames.tree();
+        self.index = TreeIndex::default();
         self.platform_tree = self.frames.platform_tree();
         self
     }
@@ -663,38 +732,13 @@ impl Fixture {
     /// through `labelled_by`) and that labels no other node, so a field's control comes before its caption link;
     /// else such a node that is disabled; else the first node that carries the text.
     pub fn by_label(&self, label: &str) -> Option<Target> {
-        let tree = &self.tree;
-        let reported: HashSet<NodeKey> = tree.keys().into_iter().collect();
-        let labels: HashSet<NodeKey> = reported.iter().flat_map(|key| tree.labelled_by_key(*key)).collect();
-        let ordered = self.in_tree_order(&reported);
-        let named = |key: NodeKey| super::access::name(tree, key) == Some(label) && tree.role_of(key) != Some(Role::LABEL) && !labels.contains(&key);
-        let node = ordered
-            .iter()
-            .copied()
-            .find(|key| named(*key) && super::access::is_interactive(tree, *key))
-            .or_else(|| ordered.iter().copied().find(|key| named(*key) && tree.is_disabled_key(*key)))
-            .or_else(|| ordered.iter().copied().find(|key| tree.name_of(*key) == Some(label)))?;
-        self.target(node)
-    }
-
-    /// The nodes of `wanted` in tree order: depth first from the root, children in their declared order. `by_label`
-    /// takes the first match in this order, so repeated labels resolve to the first on screen.
-    fn in_tree_order(&self, wanted: &HashSet<NodeKey>) -> Vec<NodeKey> {
-        let mut ordered = Vec::with_capacity(wanted.len());
-        let mut pending: Vec<NodeKey> = self.tree.root_key().into_iter().collect();
-        while let Some(key) = pending.pop() {
-            if wanted.contains(&key) {
-                ordered.push(key);
-            }
-            pending.extend(self.tree.children_of(key).into_iter().rev());
-        }
-        ordered
+        self.target(self.index.labelled(&self.tree, label)?)
     }
 
     /// The nodes of `role` in tree order.
     pub fn by_role(&self, role: Role) -> Vec<Target> {
-        let wanted: HashSet<NodeKey> = self.tree.with_role(role).into_iter().collect();
-        self.in_tree_order(&wanted).into_iter().filter_map(|node| self.target(node)).collect()
+        let order = self.index.order(&self.tree).iter().copied();
+        order.filter(|key| self.tree.role_of(*key) == Some(role)).filter_map(|node| self.target(node)).collect()
     }
 
     /// The sub-node of `part` below the component `component`.
@@ -911,5 +955,40 @@ impl Fixture {
             self.frame(Vec::new());
         }
         self.frame(Vec::new())
+    }
+}
+
+#[cfg(any(test, feature = "suite"))]
+pub(crate) mod index_tests {
+    use super::{Fixture, Role};
+    use crate::runtime::egui::fixture::host_named_button;
+    use crate::testing::trial;
+    use std::cell::OnceCell;
+
+    /// The lookups of one frame share one index, and the next frame starts without one.
+    #[trial]
+    fn the_lookups_of_one_frame_share_one_index() {
+        let mut fixture = Fixture::new(|ui| {
+            host_named_button(ui, "Open");
+            host_named_button(ui, "Close");
+        });
+        fixture.settle();
+        assert!(fixture.index.order.get().is_none() && fixture.index.labels.get().is_none(), "a frame without a lookup builds nothing");
+
+        assert_eq!(fixture.by_role(Role::BUTTON).len(), 2);
+        let order = fixture.index.order.get().map(|order| order.as_ptr());
+        assert!(order.is_some(), "the lookup by role built the order");
+        assert!(fixture.index.labels.get().is_none(), "a lookup by role needs no labels");
+        let [open, close, save] = ["Open", "Close", "Save"].map(|label| fixture.by_label(label).map(|target| target.node));
+        assert!(open.is_some() && close.is_some() && open != close && save.is_none(), "{open:?} {close:?} {save:?}");
+        assert_eq!(fixture.index.order.get().map(|order| order.as_ptr()), order, "the labels read the same order");
+
+        // Building the labels reads the order, so an order that stays empty shows that nothing built them again.
+        fixture.index.order = OnceCell::new();
+        assert_eq!(["Open", "Close", "Save"].map(|label| fixture.by_label(label).map(|target| target.node)), [open, close, save]);
+        assert!(fixture.index.order.get().is_none(), "later lookups read the kept labels");
+
+        fixture.frame(Vec::new());
+        assert!(fixture.index.order.get().is_none() && fixture.index.labels.get().is_none(), "the next frame has a tree of its own");
     }
 }

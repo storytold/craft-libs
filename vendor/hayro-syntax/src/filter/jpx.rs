@@ -1,6 +1,6 @@
 use crate::bit_reader::{BitWriter, bit_mask};
 use crate::byte_reader::Reader;
-use crate::filter::{FilterResult, JpxOpacity};
+use crate::filter::{FilterResult, JpxOpacity, guarded};
 use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -75,18 +75,6 @@ enum Read {
     Opacity(bool),
     /// The decoded image.
     Image(FilterResult<'static>),
-}
-
-/// Craft patch: what `call`, a call into the decoder, returns, or `None` when the decoder panics. A
-/// panic is caught with the `std` feature, where panics unwind.
-#[cfg(feature = "std")]
-fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
-}
-
-#[cfg(not(feature = "std"))]
-fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
-    Some(call())
 }
 
 /// Craft patch: the image that the headers of raw codestream or JP2 file `data` describe, or the

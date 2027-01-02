@@ -530,23 +530,10 @@ fn media_matches(query: &str) -> Option<bool> {
     (list.media() != "not all").then(|| list.matches())
 }
 
-/// Whether the session is GNOME, by the same rules as `kind_from_env` in craft-window's
-/// `desktop.rs` (the crates don't depend on each other, so change both together): a compositor
-/// socket or a tiling entry means no; otherwise the first set of `XDG_CURRENT_DESKTOP`,
-/// `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION` decides by containing "gnome"; with none set,
-/// `KDE_FULL_SESSION` means no and `GNOME_DESKTOP_SESSION_ID` means yes.
+/// Whether the session is GNOME, as [`DesktopKind::from_vars`](craft_host::target::DesktopKind::from_vars) reads it.
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 fn is_gnome_session(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    const TILING: &[&str] =
-        &["sway", "hyprland", "i3", "niri", "river", "bspwm", "awesome", "dwl", "qtile", "herbstluftwm", "leftwm", "xmonad", "dwm"];
-    if ["SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"].iter().any(|k| var(k).is_some_and(|v| !v.is_empty())) {
-        return false;
-    }
-    for key in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"] {
-        let Some(v) = var(key).map(|v| v.to_ascii_lowercase()).filter(|v| !v.trim().is_empty()) else { continue };
-        return !v.split(':').map(str::trim).any(|entry| TILING.contains(&entry)) && v.contains("gnome");
-    }
-    var("KDE_FULL_SESSION").is_none() && var("GNOME_DESKTOP_SESSION_ID").is_some()
+    craft_host::target::DesktopKind::from_vars(var) == craft_host::target::DesktopKind::Gnome
 }
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]

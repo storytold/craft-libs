@@ -98,12 +98,31 @@ pub struct SliceItem {
     pub rect: Rect,
     /// Where the slice comes from.
     pub origin: SliceOrigin,
+    /// The badge carries an image icon after the number: the slice's content is an image. Off by default.
+    pub image_icon: bool,
+    /// The badge carries a link icon after the number and the image icon: the slice is linked to others, as an app's
+    /// auto slices are. Off by default.
+    pub link_icon: bool,
 }
 
 impl SliceItem {
-    /// The slice numbered `number` at `rect`.
+    /// The slice numbered `number` at `rect`, its badge without icons.
     pub fn new(number: usize, id: Option<u32>, rect: Rect, origin: SliceOrigin) -> Self {
-        SliceItem { number, id, rect, origin }
+        SliceItem { number, id, rect, origin, image_icon: false, link_icon: false }
+    }
+
+    /// Whether the badge carries an image icon after the number, for a slice whose content is an image. The slice's
+    /// accessible name says so too.
+    pub fn image_icon(mut self, on: bool) -> Self {
+        self.image_icon = on;
+        self
+    }
+
+    /// Whether the badge carries a link icon after the number and the image icon, for a slice that is linked to
+    /// others (an app's auto slices). The slice's accessible name says so too.
+    pub fn link_icon(mut self, on: bool) -> Self {
+        self.link_icon = on;
+        self
     }
 }
 
@@ -538,6 +557,8 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     snap_both(by.y, x_at, y_at, x_holds).to_vec2()
 }
 
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod badge_icon_tests;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod modifier_tests;
 #[cfg(test)]

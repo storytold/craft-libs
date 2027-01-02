@@ -677,6 +677,9 @@ impl<R: std::io::Read + std::io::Seek> SeekArchive<R> {
         if file.size() > max_bytes {
             return Err(craft_zip::Error::EntryTooLarge { name: name.to_owned(), limit: max_bytes });
         }
+        if craft_zip::entry::zip_file_has_no_data(&file) {
+            return Ok(Some(Vec::new()));
+        }
         let mut bytes = Vec::new();
         let mut limited = std::io::Read::take(&mut file, max_bytes.saturating_add(1));
         let read = std::io::Read::read_to_end(&mut limited, &mut bytes);
@@ -747,6 +750,23 @@ mod seek_archive_tests {
         assert_eq!(reader.read_member("document.json", 16).unwrap(), Some(b"payload".to_vec()));
         assert_eq!(reader.declared_size("document.json"), Some(7));
         assert!(reader.read_member("document.json", 3).is_err());
+    }
+
+    #[test]
+    fn a_deflated_member_without_data_is_empty_in_both_readers() {
+        let sample = |crc| craft_zip::deflated_entry_without_data_sample("thumbnail.png", crc);
+        for max_bytes in [0, 16] {
+            let bytes = sample(0);
+            let mut in_memory = Archive::open(&bytes, ArchiveLimits { max_entries: 1, max_total_bytes: 16 }).unwrap();
+            assert_eq!(in_memory.read_member("thumbnail.png", max_bytes).unwrap(), Some(Vec::new()));
+            let mut seekable = SeekArchive::open(std::io::Cursor::new(&bytes), 1).unwrap();
+            assert_eq!(seekable.read_member("thumbnail.png", max_bytes).unwrap(), Some(Vec::new()));
+        }
+        assert_eq!(read_preview_thumbnail(std::io::Cursor::new(sample(0))).unwrap(), Some(Vec::new()));
+
+        // A checksum that is not the one of no bytes.
+        let mut damaged = SeekArchive::open(std::io::Cursor::new(sample(1)), 1).unwrap();
+        assert!(matches!(damaged.read_member("thumbnail.png", 16), Err(craft_zip::Error::Entry { .. })));
     }
 }
 

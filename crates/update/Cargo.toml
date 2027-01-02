@@ -71,7 +71,12 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs", "
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+craft-zip = { workspace = true, features = ["test-support"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
+# Which entries of a portable ZIP have no data to unpack.
+craft-zip = { workspace = true }
 winreg = "0.55"
 dunce = "1"
 # `deflate-flate2` with flate2's default miniz_oxide backend, not zip's `deflate` (zopfli and

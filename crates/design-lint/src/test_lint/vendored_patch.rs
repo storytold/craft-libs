@@ -1,11 +1,12 @@
 //! `vendor/stale-hash`: a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records, and
-//! a Rust source of the copy that has no entry there.
+//! a Rust source of the copy that has no entry there. A folder directly in `vendor` with a `Cargo.toml` and no
+//! `SOURCE.json` is reported too.
 //! `vendor/unlisted-patch`: a patched file of a vendored copy that the copy's `README.craft.md` does not name.
 //!
 //! `SOURCE.json` has the hash of each file in the package and the one here. The README tells a reader which files differ.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
@@ -20,11 +21,13 @@ use crate::time_bounds::read_source;
 
 const README: &str = "README.craft.md";
 const SOURCES: &str = "SOURCE.json";
+const MANIFEST: &str = "Cargo.toml";
 /// The start of a `CACHEDIR.TAG` file, which marks a folder of generated files.
 const CACHE_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
-/// The findings of the copies in the folders of `<root>/vendor` that have a `SOURCE.json`. Only a copy that also has a
-/// `README.craft.md` is checked for patched files that the README does not name.
+/// The findings of the copies in the folders of `<root>/vendor`. A folder without a `SOURCE.json` is one finding when it
+/// has a `Cargo.toml`, and passes otherwise. Only a copy that also has a `README.craft.md` is checked for patched files
+/// that the README does not name.
 pub(super) fn check(root: &Path) -> Result<Vec<Finding>, Error> {
     let vendor = root.join("vendor");
     let io_error = |source| Error::Io { path: vendor.clone(), source };
@@ -42,7 +45,16 @@ pub(super) fn check(root: &Path) -> Result<Vec<Finding>, Error> {
         let mut add = |path: &Path, found: Vec<Finding>| {
             findings.extend(found.into_iter().map(|finding| Finding { path: path.to_owned(), ..finding }));
         };
-        if !root.join(&sources).is_file() {
+        let here = root.join(&folder);
+        let names = names_in(&here)?;
+        if !has_file(&here, &names, SOURCES)? {
+            let manifest = folder.join(MANIFEST);
+            if has_file(&here, &names, MANIFEST)? {
+                let message = format!(
+                    "this copy has no `{SOURCES}`, so a local change to it is not recorded; add one with the `path`, the `source_sha256` in the package and the `sha256` here of each file"
+                );
+                add(&manifest, vec![Finding::new(STALE_HASH, 1, 1, 1, message)]);
+            }
             continue;
         }
         let sources_text = match read(root, &sources)? {
@@ -59,11 +71,10 @@ pub(super) fn check(root: &Path) -> Result<Vec<Finding>, Error> {
             add(&sources, vec![Finding::new(STALE_HASH, 1, 1, 1, message)]);
         }
         let Some(files) = files else { continue };
-        let here = root.join(&folder);
         let here = std::fs::canonicalize(&here).map_err(|source| Error::Io { path: here, source })?;
         add(&sources, stale(&here, &files)?);
         add(&sources, without_entry(&here, &files)?);
-        if !root.join(&readme).is_file() {
+        if !has_file(&here, &names, README)? {
             continue;
         }
         match read(root, &readme)? {
@@ -73,6 +84,30 @@ pub(super) fn check(root: &Path) -> Result<Vec<Finding>, Error> {
         }
     }
     Ok(findings)
+}
+
+/// The names of the entries directly in `folder`, as they are stored. A `folder` that is missing or is a file has none.
+fn names_in(folder: &Path) -> Result<Vec<OsString>, Error> {
+    let io_error = |source| Error::Io { path: folder.to_owned(), source };
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.file_name())).collect::<io::Result<_>>().map_err(io_error),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(Vec::new()),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
+/// Whether `name` is one of `names`, the result of [`names_in`] for `folder`, and is a file. A file system that ignores
+/// case gives the same answer as one that does not.
+fn has_file(folder: &Path, names: &[OsString], name: &str) -> Result<bool, Error> {
+    if !names.iter().any(|stored| stored == name) {
+        return Ok(false);
+    }
+    let path = folder.join(name);
+    match std::fs::metadata(&path) {
+        Ok(file) => Ok(file.is_file()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::Io { path, source }),
+    }
 }
 
 /// A finding for each entry that does not have the hash of its file in `folder`, a path from `std::fs::canonicalize`.
@@ -143,7 +178,7 @@ fn without_entry(folder: &Path, files: &[(usize, Value)]) -> Result<Vec<Finding>
 
 /// Returns the sorted paths of files below `folder`. The walk skips links to folders and folders with a valid
 /// `CACHEDIR.TAG`, such as the `target` of a build in the copy.
-fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut files = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(next) = folders.pop() {
