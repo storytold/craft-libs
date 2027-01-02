@@ -44,7 +44,7 @@ still resolves to crates.io. `craft-font-instructions` also has a 0.47 copy with
 The package's own tests read fonts from the `font-test-data` crate. `Cargo.toml.orig` names it as a
 dev-dependency, but the published `Cargo.toml` leaves it out, so the tests do not build from the
 archive. The workspace's tests build against this copy through the patch
-entry. No workflow runs clippy on this copy. Check that the copy builds on its own from this
+entry, and `scripts/test-pdf-backends.sh` builds the tests of `vendor/usvg` against it. No workflow runs clippy on this copy. Check that the copy builds on its own from this
 directory:
 
 ```sh

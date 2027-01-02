@@ -124,10 +124,16 @@ The Shared PDF workflow runs native and WebAssembly facade contracts, an indepen
 keeps interpreter-bearing dev-dependencies out of the shipping `read` feature graph.
 Run `bash scripts/test-pdf-backends.sh` from the repository root to test the vendored
 backends, the syntax doctest, syntax-only configuration and alternate `unsafe` codec implementation.
-Name one or more of its parts to run only those: `hayro`, `krilla`, `linesweeper`,
-`linesweeper-slow-asserts`, `linesweeper-lint` or `kurbo`. CI runs them in five jobs.
+It needs Clippy and the standard library for Wasm
+(`rustup component add clippy`, `rustup target add wasm32-unknown-unknown`).
+Name one or more of its parts to run only those: `hayro`, `hayro-32-bit`, `krilla`, `svg`, `linesweeper`,
+`linesweeper-slow-asserts`, `linesweeper-lint` or `kurbo`. CI runs them in six jobs.
+`hayro-32-bit` compiles the unit tests of `hayro-syntax` for `wasm32-unknown-unknown`, which has 32-bit
+pointers, and does not run them. Only this part needs the Wasm target, and only `hayro` and
+`linesweeper-lint` need Clippy. `svg` tests `vendor/simplecss` and `vendor/usvg`.
 The script uses temporary
-source copies and the complete local patch set, preserving the vendored lockfiles.
+source copies and the complete local patch set, preserving the vendored lockfiles. Clippy
+for `vendor/linesweeper` runs in that folder, with `--locked`.
 Run `cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked` for the
 read-only consumer, then repeat with `--target wasm32-unknown-unknown` and the test runner.
 These backend checks supplement the root workspace gates; excluded vendor crates are not

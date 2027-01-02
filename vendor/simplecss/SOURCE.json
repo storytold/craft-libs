@@ -13,7 +13,8 @@
     "In `src/lib.rs` and `src/selector.rs`, `StyleSheet::parse_more` sorts the new rules and the ones that belong after the first of them, where it sorted the whole sheet for every text, and a selector works out its specificity once, when it is parsed. The same tests cover it.",
     "In `src/selector.rs`, a run of comments in a selector is skipped in a loop, where each comment was one more nested call. The same tests cover it.",
     "In `src/selector.rs`, `Selector::matches` follows the `>` and `+` steps of a selector in a loop, where each step was one more nested call, and stops looking for an ancestor once no farther one can match, where it tried the rest of the selector again from every ancestor. The same tests cover it.",
-    "In `src/index.rs`, `src/lib.rs` and `src/selector.rs`, the new method `StyleSheet::index` makes a `RuleIndex` of the rules by one thing that each asks of the element it styles, and `RuleIndex::candidates` gives the rules that an element may match. The types of a selector are `Eq` and `Hash`. The same tests cover it."
+    "In `src/index.rs`, `src/lib.rs` and `src/selector.rs`, the new method `StyleSheet::index` makes a `RuleIndex` of the rules by one thing that each asks of the element it styles, and `RuleIndex::candidates` gives the rules that an element may match. The types of a selector are `Eq` and `Hash`. The same tests cover it.",
+    "In `tests/warnings.rs`, the tests read the logged warnings themselves, so they work with any target folder and build target. The tests of the package start the example `parse` from a fixed path."
   ],
   "files": [
     { "path": ".cargo_vcs_info.json", "source_sha256": "5b04d14f82b0898ab4c0ca46847d5cd8c5b83a9d37556e445aa99c7a9f747b29", "source_git_blob": null, "sha256": "5b04d14f82b0898ab4c0ca46847d5cd8c5b83a9d37556e445aa99c7a9f747b29" },
@@ -37,6 +38,6 @@
     { "path": "tests/selector_tokenizer.rs", "source_sha256": "45c32806e8857bd6cf560d4c787aa6fb872f40505159a2643a254c664ec85ec9", "source_git_blob": null, "sha256": "45c32806e8857bd6cf560d4c787aa6fb872f40505159a2643a254c664ec85ec9" },
     { "path": "tests/specificity.rs", "source_sha256": "f3d2c6532238602d616073c321313013fc1965af8df79b8cf6d49a7ad1073378", "source_git_blob": null, "sha256": "f3d2c6532238602d616073c321313013fc1965af8df79b8cf6d49a7ad1073378" },
     { "path": "tests/stylesheet.rs", "source_sha256": "ebef9d5edef430fa44032e86a276b9f4d06a5eb3b25a47b7acb1e03a68218429", "source_git_blob": null, "sha256": "ebef9d5edef430fa44032e86a276b9f4d06a5eb3b25a47b7acb1e03a68218429" },
-    { "path": "tests/warnings.rs", "source_sha256": "b93bb7e1ac75575aeb19302de8570738576e7c4aae8b4ef9a8b6d0c5b9330a6f", "source_git_blob": null, "sha256": "b93bb7e1ac75575aeb19302de8570738576e7c4aae8b4ef9a8b6d0c5b9330a6f" }
+    { "path": "tests/warnings.rs", "source_sha256": "b93bb7e1ac75575aeb19302de8570738576e7c4aae8b4ef9a8b6d0c5b9330a6f", "source_git_blob": null, "sha256": "0d260018cd70c9c6571ebe1a0de4a19c2c5e5b6a49a8d85db6b3aa8e96c37de5" }
   ]
 }

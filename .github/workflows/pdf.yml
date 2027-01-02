@@ -3,9 +3,9 @@ name: Shared PDF
 on:
   push:
     branches: [main]
-    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "clippy.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
+    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "crates/svg/**", "crates/font-subset/tests/data/abel/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/krilla-svg/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/simplecss/**", "vendor/skrifa/**", "vendor/usvg/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "clippy.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
   pull_request:
-    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "clippy.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
+    paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "crates/svg/**", "crates/font-subset/tests/data/abel/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/krilla-svg/**", "vendor/kurbo/**", "vendor/linesweeper/**", "vendor/simplecss/**", "vendor/skrifa/**", "vendor/usvg/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", ".config/cargo-dev.toml", ".config/cargo-ci.toml", "clippy.toml", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
   workflow_dispatch:
 
 permissions:
@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         # The parts of the script, each in one job.
-        parts: [hayro, krilla, linesweeper, linesweeper-slow-asserts, kurbo linesweeper-lint]
+        parts: [hayro, krilla, svg hayro-32-bit, linesweeper, linesweeper-slow-asserts, kurbo linesweeper-lint]
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -78,6 +78,8 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          # For the part hayro-32-bit.
+          targets: wasm32-unknown-unknown
       - run: |
           read -ra parts <<<"$PARTS"
           bash scripts/test-pdf-backends.sh "${parts[@]}"

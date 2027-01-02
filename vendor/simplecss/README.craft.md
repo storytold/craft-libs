@@ -5,8 +5,8 @@ This is the crates.io simplecss 0.2.2 package (MIT OR Apache-2.0) with the local
 `6eacb39ca5c4c2390bfde374ed0651f0e35c9d8d`, in
 [linebender/simplecss](https://github.com/linebender/simplecss/tree/6eacb39ca5c4c2390bfde374ed0651f0e35c9d8d).
 
-The patched files are `src/lib.rs`, `src/selector.rs` and `src/stream.rs`. `src/index.rs` and
-`src/craft_tests.rs` are new. The second holds the tests of the patches.
+The patched files are `src/lib.rs`, `src/selector.rs`, `src/stream.rs` and `tests/warnings.rs`.
+`src/index.rs` and `src/craft_tests.rs` are new. The second holds the tests of the patches.
 
 Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
 the file in the `.crate` archive. `SOURCE.json` records the hash of the `.crate` download
@@ -24,6 +24,7 @@ of the package is left out.
 | `src/selector.rs` | A run of comments in a selector is skipped in a loop, where each comment was one more nested call. Code comments label the change `Craft patch (runs of comments)`. |
 | `src/selector.rs` | `Selector::matches` follows the `>` and `+` steps of a selector in a loop, where each step was one more nested call, and stops looking for an ancestor once no farther one can match, where it tried the rest of the selector again from every ancestor. What matches is the same. Code comments label the change `Craft patch (steps of a selector)`. |
 | `src/index.rs`, `src/lib.rs`, `src/selector.rs` | The new method `StyleSheet::index` makes a `RuleIndex` of the rules, by one thing that each asks of the element it styles: the value of an attribute or a word in it (an id and a class among them), an attribute or a name. `RuleIndex::candidates` gives the rules that an element may match, so a caller need not try all of them. The types of a selector are `Eq` and `Hash`. Code comments label the change `Craft patch (index of a sheet)`. |
+| `tests/warnings.rs` | The tests read the logged warnings themselves, so they work with any target folder and build target. The tests of the package start the example `parse` from a fixed path. A code comment labels the change `Craft patch (warnings read in the test)`. |
 
 `StyleSheet` has private fields for the second and third change, so code outside the crate makes one
 with `StyleSheet::new`, `StyleSheet::with_limit` or `StyleSheet::parse` and not with a struct
@@ -47,8 +48,9 @@ package, so a crate that calls one of them builds only with the entry.
 
 ## Tests
 
-No workflow runs this copy's tests or clippy on it. Run the tests from this directory, without
-`CARGO_TARGET_DIR`, because `tests/warnings.rs` runs the example in `target/debug/examples`:
+The `svg` part of `scripts/test-pdf-backends.sh` runs the two commands below on a copy of this
+directory, and `pdf.yml` runs the script for a pull request that changes files here. No workflow runs
+clippy on this copy. Run the commands from this directory:
 
 ```sh
 cargo test --locked

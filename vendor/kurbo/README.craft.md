@@ -40,7 +40,7 @@ resolves to crates.io.
 ## Tests
 
 `scripts/test-pdf-backends.sh` runs the package's unit and doc tests with every feature, and builds
-its `hayro` and `hayro-interpret` tests against this copy. The workspace's own tests also build
+its `hayro`, `hayro-interpret` and `usvg` tests against this copy. The workspace's own tests also build
 against it through the patch entry. No workflow runs clippy on this copy. Run the tests and the
 builds without `std` and for Wasm from this directory:
 
