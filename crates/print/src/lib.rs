@@ -343,7 +343,9 @@ impl DriverSettings {
 /// What the user chose in the driver's own dialog for options a job also sets itself
 /// ([`driver_settings_dialog_choices`], [`DriverSettings::choices`]). An app shows them in its
 /// own controls, so the job asks for what the dialog shows: while [`Job::grayscale`] is on, the
-/// job prints grey whatever colour the dialog's settings hold, and a `Some` [`Job::duplex`] wins
+/// job asks the driver for grey whatever colour the dialog's settings hold (with the `pdf-rewrite`
+/// feature a colour that stays is refused; without it the job prints in the colour the driver keeps,
+/// and the receipt says so), and a `Some` [`Job::duplex`] wins
 /// over the dialog's two-sided setting. `None`: the dialog's settings leave that option to the
 /// driver's others.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
