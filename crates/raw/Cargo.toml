@@ -73,6 +73,7 @@ craft-jxl = { workspace = true, optional = true, features = ["container"] }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
+serde_json = { workspace = true }
 proptest = { workspace = true }
 # The SHA-256 of the SR2 keystream known answer.
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
