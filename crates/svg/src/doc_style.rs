@@ -299,7 +299,7 @@ pub fn parse_opacity(s: &str) -> Option<f64> {
 /// Parse an SVG `font-size` (keyword, relative `em`/`ex`/`%` to `parent`, or strict length).
 pub fn parse_font_size(s: &str, parent: f64, reference: f64) -> Option<f64> {
     let v = s.trim();
-    let keyword = match v {
+    let keyword = match v.to_ascii_lowercase().as_str() {
         "xx-small" => Some(9.0),
         "x-small" => Some(10.0),
         "small" => Some(13.0),
@@ -307,6 +307,7 @@ pub fn parse_font_size(s: &str, parent: f64, reference: f64) -> Option<f64> {
         "large" => Some(18.0),
         "x-large" => Some(24.0),
         "xx-large" => Some(32.0),
+        "xxx-large" => Some(48.0),
         "larger" => Some(parent * 1.2),
         "smaller" => Some(parent / 1.2),
         _ => None,
@@ -622,6 +623,8 @@ mod tests {
         assert_eq!(length("12FURLONG", 'x', 20.0, 200.0, 100.0), Some(12.0));
         assert_eq!(length_strict("12PT", 100.0), None);
         assert_eq!(parse_font_size("2EM", 20.0, 100.0), None);
+        // Three times `medium`, whatever the parent has.
+        assert_eq!(parse_font_size("xxx-large", 20.0, 100.0), Some(48.0));
         assert_eq!(parse_dash_array("1PT 2PT", 100.0), None);
 
         let opaque = roxmltree::Document::parse(
@@ -683,6 +686,13 @@ mod tests {
         assert_eq!(attr_len(rect, "x", 'x', &st, 200.0, 100.0), 100.0);
         assert_eq!(attr_len(rect, "y", 'y', &st, 200.0, 100.0), 0.0);
         assert_eq!(attr_len(rect, "width", 'x', &st, 200.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn a_named_font_size_is_read_in_any_case() {
+        for (name, size) in [("xxx-large", 48.0), (" XXX-Large ", 48.0), ("LARGER", 12.0)] {
+            assert_eq!(parse_font_size(name, 10.0, 100.0), Some(size), "{name}");
+        }
     }
 
     #[test]

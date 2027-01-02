@@ -31,6 +31,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and `AgentLink::disconnected` take a sender that gets this id when the connection has ended. Apps that use neither
   see no change.
 
+### craft-svg, usvg: what is in a symbol is measured by its `viewBox`, and named font sizes follow CSS
+
+- A percentage in a `<symbol>` with a `viewBox` is of that `viewBox`. Before, it was of the size of the `<use>` element,
+  so the shape came out too large or too small.
+- A percentage in the size of a `<use>` element that shows a symbol is taken once. The symbol's own `width` and `height`
+  count where the `<use>` has none, also in `craft_svg::paths`, which goes on with the `viewBox` where neither has one.
+  It does the same for a size of the symbol that it cannot read, such as `50%`, with a line in `Imported::warnings`.
+- The size of a `<use>` element that shows an `<svg>` no longer goes to every `<svg>` inside it. A nested `<svg>` with
+  only one of `width` and `height` is clipped, with the other as 100%.
+- A symbol or a nested `<svg>` with a `width` or `height` of 0 is not drawn. A negative one is read as `auto`.
+- The font sizes `xx-small` to `xxx-large` are the parts of the default size that CSS Fonts 4 gives, in place of powers
+  of 1.2 of the parent's size. `doc_style::parse_font_size` reads `xxx-large` too.
+- The limit on attribute work (`guard::too_wide`, `Limits::attribute_work`) also counts namespaces, so a file with very
+  many of them can be refused.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

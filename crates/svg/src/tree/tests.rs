@@ -53,6 +53,23 @@ fn embed(inner: &str) -> String {
     format!(r#"<image width="5" height="5" xlink:href="data:image/svg+xml,{encoded}"/>"#)
 }
 
+/// A percentage is of the nearest viewport, and a named font size a part of the default size (12).
+#[test]
+fn lengths_are_measured_by_the_viewport_and_the_default_font_size() {
+    let symbol = r#"<symbol id="s" viewBox="0 0 10 10"><rect width="50%" height="50%"/></symbol>"#;
+    let nested = r#"<defs><svg id="o"><svg width="1" height="1"><rect width="100%" height="100%"/></svg></svg></defs>"#;
+    for (body, side) in [
+        (format!(r##"{symbol}<use href="#s" width="4" height="4"/>"##), 2.0),
+        (format!(r##"{symbol}<use href="#s" width="50%" height="50%"/>"##), 2.5),
+        (format!(r##"{nested}<use href="#o" width="4" height="4"/>"##), 1.0),
+        (r#"<g font-size="50"><rect font-size="x-large" width="1em" height="1em"/></g>"#.to_string(), 18.0),
+    ] {
+        let tree = try_parse(&svg(&body), &shallow()).unwrap();
+        let shape = tree.root().abs_bounding_box();
+        assert_eq!((shape.x(), shape.y(), shape.width(), shape.height()), (0.0, 0.0, side, side), "{body}");
+    }
+}
+
 #[test]
 fn an_svg_and_an_svgz_parse_to_the_same_tree() {
     let text = svg("<g><rect width='4' height='2' fill='red'/></g>");
@@ -77,6 +94,10 @@ fn every_limit_refuses_the_file_past_it() {
     // Depth in the text: the root, four groups and the rectangle are six levels.
     assert!(try_parse(&text, &Limits { depth: 6, ..shallow() }).is_ok());
     assert_eq!(try_parse(&text, &Limits { depth: 5, ..shallow() }).err(), Some(Error::TooDeep(5)));
+    // The depth is the reason also where more elements declare a namespace than the next check follows.
+    let declaring = svg(&format!("{}{}", "<g xmlns='x'>".repeat(70_000), "</g>".repeat(70_000)));
+    assert!(guard::too_wide(&declaring, usize::MAX, usize::MAX));
+    assert_eq!(try_parse(&declaring, &shallow()).err(), Some(Error::TooDeep(24)));
     // Depth by reference: no element is nested, each <use> holds the next.
     let chain: String = (0..20).map(|i| format!("<g id='g{i}'><use xlink:href='#g{}'/></g>", i + 1)).collect();
     let uses = svg(&format!("<defs>{chain}<rect id='g20' width='1' height='1'/></defs><use xlink:href='#g0'/>"));
