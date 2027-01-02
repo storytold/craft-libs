@@ -309,6 +309,59 @@ fn a_refused_preset_keeps_the_custom_flattener_options() {
     }
 }
 
+/// A preset with the settings that the dialog has is picked after an input of their check changed. When the check now
+/// replaces the settings, the dialog writes and reports the replacement once, for settings that it writes and for settings
+/// that the app applies. When the check leaves them as they are, nothing is reported.
+#[trial]
+fn a_picked_preset_with_the_same_settings_takes_the_replacement_of_a_changed_check() {
+    let words = PdfExportWords::default();
+    for (given, requires, registration, replacements) in [
+        (false, true, false, 1),
+        (false, true, true, 0),
+        (false, false, false, 0),
+        (true, true, false, 1),
+        (true, true, true, 0),
+        (true, false, false, 0),
+    ] {
+        let what = format!("given {given}, registration marks {registration}, the check requires them: {requires}");
+        let mut settings = mine().settings;
+        settings.marks.registration = registration;
+        let presets = [PdfPreset { settings: settings.clone(), ..mine() }];
+        let state = Rc::new(RefCell::new((settings, false, Vec::new())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (settings, required, reports) = &mut *shown.borrow_mut();
+            let bind = if given { Bind::given(settings.clone()) } else { Bind::bound(settings) };
+            let bind = bind.check_with(*required, |required, settings| {
+                let mut marked = settings.clone();
+                marked.marks.registration |= *required;
+                if marked == *settings { Validity::Ok } else { Validity::Fix(marked) }
+            });
+            let output = PdfExportDialog::new("VectorCraft", bind).saved_presets(&presets).show(ui);
+            if let Some(reported) = output.settings {
+                reports.push(reported.marks.registration);
+                if given {
+                    *settings = reported;
+                }
+            }
+        });
+        fixture.window(Vec2::new(1400.0, 1000.0));
+        fixture.settle();
+        {
+            let (_, required, reports) = &mut *state.borrow_mut();
+            *required = requires;
+            reports.clear();
+        }
+        for name in [words.preset.as_str(), "Mine"] {
+            let target = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown: {:?}", fixture.texts()));
+            fixture.click(&target).settle();
+        }
+        let (settings, _, reports) = &*state.borrow();
+        assert_eq!(*reports, vec![true; replacements], "{what}: the registration marks of each report");
+        assert_eq!(settings.marks.registration, registration || requires, "{what}: the registration marks after the pick");
+    }
+}
+
 /// A preset that the settings do not take leaves the chosen preset, the password check boxes and the bleed link as they
 /// were. The row names the preset from before also in a dialog without bindings for these. A preset that the settings
 /// take, as it is or changed, replaces all three.

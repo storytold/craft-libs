@@ -159,7 +159,8 @@ impl FormCx<'_, '_> {
     }
 
     /// Something was picked that can leave the values as they are: [`FormOutput::values_refused`] tells about them in this
-    /// pass also when the body did not change them.
+    /// pass also when the body did not change them, and a value that the binding's check puts in their place is written and
+    /// reported as [`FormOutput::value`].
     pub(super) fn check_values(&mut self) {
         self.checks = true;
     }
@@ -195,7 +196,8 @@ pub struct FormOutput<V> {
     pub accepted: Option<V>,
     /// The value after the pass when it differs from the bind's at the start of the pass, the dialog opened in this pass or
     /// Reset was picked in it: a bind that does not write through applies it. It is the value the bind's check accepted (its
-    /// `Fix` in place of the edited or the reset value); an edit or a reset the check refuses reports none.
+    /// `Fix` in place of the edited or the reset value); an edit or a reset the check refuses reports none. Picking a preset
+    /// that has the values already also reports the `Fix` that the check has for them.
     pub value: Option<V>,
     /// The bind's check refuses the values that the body left in this pass: a bind that writes through keeps its own. With
     /// [`FormDialog::whole_values`] also when the check puts the values before them in their place. Values that the body did
@@ -915,9 +917,11 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 changed_since_open
             };
             ResetFooter::report_reset(cx, changed_since_open, resets, can_accept);
-            let changes = values != before || first;
-            if changes || checks {
+            let edited = values != before || first;
+            if edited || checks {
                 let taken = taken_value(&mut held, values.clone(), &before, whole_values);
+                // The check can replace values that the body left as they were.
+                let changes = edited || taken.as_ref().is_some_and(|taken| *taken != before);
                 if taken.is_none() {
                     values_refused.set(true);
                     if let Some(restore) = on_refused.as_mut() {
