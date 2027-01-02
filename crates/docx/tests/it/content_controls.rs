@@ -318,6 +318,28 @@ fn deeply_nested_controls_are_bounded() {
     assert_eq!(controls(&back).len(), 60);
 }
 
+/// Rows and cells stay, with their controls, however many controls are around them: a report's
+/// table has a repeating section and its item per level of the data ([MS-DOCX] 2.5.1.6).
+#[test]
+fn rows_and_cells_in_many_nested_controls_are_kept() {
+    const LEVELS: usize = 12;
+    let (mut rows, mut tc) = (String::new(), cell("core"));
+    for i in (0..LEVELS).rev() {
+        let item =
+            sdt(&format!(r#"<w:id w:val="{}"/><w15:repeatingSectionItem/>"#, 100 + i), &format!("<w:tr>{}</w:tr>{rows}", cell(&format!("row{i}"))));
+        rows = sdt(&format!(r#"<w:id w:val="{i}"/><w15:repeatingSection/>"#), &item);
+        tc = sdt(&format!(r#"<w:id w:val="{}"/>"#, 200 + i), &tc);
+    }
+    let d = read(&package(&format!("<w:tbl><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>{rows}<w:tr>{tc}</w:tr></w:tbl>{}", p("")))).unwrap();
+    let back = read(&write(&d).unwrap()).unwrap();
+    for d in [&d, &back] {
+        let text = d.plain_text(StoryRef::Body);
+        assert!((0..LEVELS).all(|i| text.contains(&format!("row{i}"))) && text.contains("core"), "{text}");
+        assert_eq!(controls(d).len(), 3 * LEVELS);
+    }
+    assert_eq!(controls(&back), controls(&d));
+}
+
 /// A control's `w:rPr` (ECMA-376 §17.5.2.27) is read as the formatting entered text takes, and
 /// still written back as it was.
 #[test]
