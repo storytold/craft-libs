@@ -15,8 +15,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A click with Cmd+Shift (Ctrl+Shift on Windows and Linux) in a list or tree keeps the anchor in every case: on the anchor
   row itself, and where the anchor row is not selected. A Shift click after it selects from the same anchor. Where the
-  anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. A click that leaves the
-  selection as it was reports no `SelectionChange`.
+  anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. A click that changes neither
+  the selected rows nor the anchor reports no `SelectionChange`.
 - An app that kept an anchor of its own beside the list for these clicks can remove it.
 
 ### craft-timeline: a secondary click on an angle has the modifiers of its press

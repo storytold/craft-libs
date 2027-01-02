@@ -132,8 +132,16 @@ impl HeldInput {
     /// Moves the keys, text and clipboard events out of `events` for the input hook of `popup`. The keys in `down`, whose
     /// presses this window read before, stay with their repeats, the text of a repeat and their releases. A modifier change
     /// goes to both windows. A clipboard event has no modifiers of its own, so `mods`, the ones held before `events`, go
-    /// ahead of the first one that no modifier change precedes. Returns whether any event left.
-    pub(crate) fn hand_over(&mut self, popup: ViewportId, events: &mut Vec<Arrived>, mut down: Vec<Key>, mods: egui::Modifiers) -> bool {
+    /// ahead of the first one that no modifier change precedes. A paste stays where `paste_requested`: a command of this
+    /// window asked for it. Returns whether any event left.
+    pub(crate) fn hand_over(
+        &mut self,
+        popup: ViewportId,
+        events: &mut Vec<Arrived>,
+        mut down: Vec<Key>,
+        mods: egui::Modifiers,
+        paste_requested: bool,
+    ) -> bool {
         let mut handed: Vec<Arrived> = Vec::new();
         let mut text_stays = false;
         let mut mods_handed = false;
@@ -148,6 +156,7 @@ impl HeldInput {
                     held.is_none()
                 }
                 Event::Text(_) => !std::mem::take(&mut text_stays),
+                Event::Paste(_) | Event::PasteImage(_) if paste_requested => false,
                 Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => {
                     if !std::mem::replace(&mut mods_handed, true) {
                         handed.push(Arrived { event: Event::ModifiersChanged(mods), ..arrived.clone() });
@@ -179,8 +188,12 @@ impl HeldInput {
     /// Takes back what a popup window that did not run any more left: this window reads it first in its next frame.
     pub(crate) fn take_back(&mut self) {
         if let Some((_, mut events)) = self.handed.take() {
-            // This window has read the modifier changes.
-            events.retain(|arrived| !matches!(arrived.event, Event::ModifiersChanged(_)));
+            // This window has read the modifier changes. A clipboard event is read with the modifiers before it, so they
+            // come back with one; they end with the ones this window read last.
+            let clip = |arrived: &Arrived| matches!(arrived.event, Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_));
+            if !events.iter().any(clip) {
+                events.retain(|arrived| !matches!(arrived.event, Event::ModifiersChanged(_)));
+            }
             self.hold_ahead(events);
         }
     }

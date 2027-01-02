@@ -1059,6 +1059,11 @@ fn shift_cmd_keeps_an_anchor_that_is_clicked_or_not_selected() {
     let start = Selection::new(vec![5], Some(0), Some(0));
     let (selected, _) = selected_by(start, &[0], &[(2, both), (3, SHIFT)]);
     assert_eq!(selected, vec![vec![1, 2, 5], vec![1, 2, 3]], "the selectable row nearest to the anchor takes its place");
+
+    // The second row is the anchor and cannot be selected, and the clicked row is the only other one of the range.
+    let start = Selection::new(vec![2, 5], Some(5), Some(1));
+    let (selected, _) = selected_by(start, &[1], &[(2, both), (0, SHIFT)]);
+    assert_eq!(selected, vec![vec![2, 5], vec![0, 2]], "a clicked row that is selected already takes the anchor's place");
 }
 
 /// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.

@@ -204,8 +204,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// Shift+Cmd: the rows from the anchor to `at` join the selection. `Set` takes its first key as the anchor and its
     /// last as the lead, so the anchor's key goes first and the key of `at` last. A selected anchor stays the anchor, also
     /// while its row cannot be picked. An anchor that is not selected and cannot be picked gives its place to the row of
-    /// the range nearest to it. Where that first row is the row at `at` itself, as for a click
-    /// on the anchor, the row joins as the anchor and the lead, and a row that is selected already changes nothing.
+    /// the range nearest to it, which is the row at `at` where no other can be picked. Where the first key is the key of
+    /// `at`, a row that is not selected joins as the anchor and the lead, and a click on a selected anchor changes nothing.
     fn add_range(&mut self, at: usize, by: PickBy) {
         let anchor = self.anchor_at(self.lead.at);
         let range = self.range(self.layout.as_deref(), anchor, at);
@@ -221,15 +221,17 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         keys.extend(added);
         let place = |wanted: &C::Key| keys.iter().position(|key| key == wanted);
         if let Some(first) = place(&anchor_key).or_else(|| place(&nearest)) {
-            if keys[first] == end {
-                if !self.holds(at) {
-                    self.change_by(SelectionChange::Toggle(end), by);
-                }
+            if keys[first] == end && !self.holds(at) {
+                self.change_by(SelectionChange::Toggle(end), by);
+                return;
+            }
+            if anchor_key == end {
                 return;
             }
             keys[..=first].rotate_right(1);
         }
-        if let Some(held) = keys.iter().position(|key| *key == end) {
+        // The key of `at` stays first where it takes the anchor's place.
+        if let Some(held) = keys.iter().position(|key| *key == end).filter(|held| *held > 0) {
             keys[held..].rotate_left(1);
         }
         self.change_by(SelectionChange::Set(keys), by);

@@ -17,7 +17,9 @@ use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::{Popover, PopupList};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope, request_paste_at};
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, EditCommands, Scope, request_paste_at,
+};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
@@ -83,6 +85,8 @@ struct Held {
     lead: Option<usize>,
     /// The palette asks for the clipboard in the next frame.
     paste_asked: bool,
+    /// The palette no longer shows its control.
+    gone: bool,
 }
 
 impl Held {
@@ -161,6 +165,8 @@ struct Palette {
     seen: RefCell<Vec<ViewportId>>,
     /// The commands the keys ran.
     ran: Cell<usize>,
+    /// The ones of them that are the plain Paste.
+    pasted: Cell<usize>,
 }
 
 impl Palette {
@@ -184,6 +190,7 @@ impl Palette {
             focused: Cell::new(ViewportId::ROOT),
             seen: RefCell::default(),
             ran: Cell::new(0),
+            pasted: Cell::new(0),
         };
         bed.focus(ViewportId::ROOT);
         let out = bed.frames(4);
@@ -211,6 +218,9 @@ impl Palette {
         let held = &mut *self.held.borrow_mut();
         if std::mem::take(&mut held.paste_asked) {
             request_paste_at(ui.ctx(), Pos2::new(20.0, 20.0));
+        }
+        if held.gone {
+            return;
         }
         let entries: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
         match self.control {
@@ -257,7 +267,9 @@ impl Palette {
         let out = self.windows.frame(vec![], vec![], |ui| {
             Floating::palette().show(ui, |ui, _| self.show(ui));
         });
-        self.ran.set(self.ran.get() + take_output(&self.windows.ctx).fired.len());
+        let fired = take_output(&self.windows.ctx).fired;
+        self.ran.set(self.ran.get() + fired.len());
+        self.pasted.set(self.pasted.get() + fired.iter().filter(|fired| fired.command.id == EditCommands::Paste.id()).count());
         let mut seen = self.seen.borrow_mut();
         let opened = out.builders.iter().filter(|(id, _)| !seen.contains(id)).map(|(id, builder)| (*id, builder.active)).collect::<Vec<_>>();
         seen.retain(|id| out.builders.iter().any(|(shown, _)| shown == id));
@@ -543,17 +555,43 @@ fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
 #[trial]
 fn a_requested_paste_behind_an_opening_key_goes_to_the_command_that_asked() {
     for os in EVERY_OS {
+        for with_opener in [true, false] {
+            let case = format!("{os:?}, the answer in the frame of the key: {with_opener}");
+            let bed = Palette::new(os, Control::Searchable);
+            bed.key(Key::Tab, Modifiers::NONE);
+            bed.held.borrow_mut().paste_asked = true;
+            bed.frame();
+            assert_eq!(bed.ran.get(), 0, "{case}: the command waits for the clipboard");
+            let opener = [key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)];
+            bed.windows.send(bed.palette.get(), opener.to_vec());
+            if !with_opener {
+                bed.frame();
+            }
+            // The answer comes to the window that asked, also after the list's window opened.
+            bed.windows.send(bed.palette.get(), vec![Event::Paste("arial".into())]);
+            bed.frames(PAST_THE_WAIT);
+            let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+            assert_eq!(bed.ran.get(), 1, "{case}: the command that asked runs once");
+            assert!(bed.text_at(popup, "arial").is_none(), "{case}: the search field stays empty");
+        }
+    }
+}
+
+/// A paste on its way to the search field of a list that goes away in the same frame comes back to the palette with the
+/// modifiers of its chord, so the chord's own command runs and not the plain Paste.
+#[trial]
+fn a_paste_for_a_list_that_goes_away_runs_the_command_of_its_chord() {
+    for os in EVERY_OS {
         let bed = Palette::new(os, Control::Searchable);
         bed.key(Key::Tab, Modifiers::NONE);
-        bed.held.borrow_mut().paste_asked = true;
+        let chord = Mods { cmd: true, shift: true, ..Mods::NONE }.to_egui(os);
+        let opener = [key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE), Event::ModifiersChanged(chord)];
+        bed.windows.send(bed.palette.get(), opener.to_vec());
         bed.frame();
-        assert_eq!(bed.ran.get(), 0, "{os:?}: the command waits for the clipboard");
-        let events = vec![key_press(Key::Enter, Modifiers::NONE), Event::Paste("arial".into()), key_release(Key::Enter, Modifiers::NONE)];
-        bed.windows.send(bed.palette.get(), events);
+        bed.held.borrow_mut().gone = true;
+        bed.windows.send(bed.palette.get(), vec![Event::Paste("arial".into()), Event::ModifiersChanged(Modifiers::NONE)]);
         bed.frames(PAST_THE_WAIT);
-        let popup = bed.popup().expect("the list is open");
-        assert_eq!(bed.ran.get(), 1, "{os:?}: the command that asked runs once");
-        assert!(bed.text_at(popup, "arial").is_none(), "{os:?}: the search field stays empty");
+        assert_eq!((bed.ran.get(), bed.pasted.get()), (1, 0), "{os:?}: the commands that ran, and the plain Pastes among them");
     }
 }
 
