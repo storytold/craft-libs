@@ -2033,6 +2033,12 @@ Each is off, or as before, unless the app sets it.
 - A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
   `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
 
+### craft-y4m, craft-media-source: a Y4M file with an unknown frame rate opens
+
+- A `.y4m` file whose header says that its frame rate is unknown (`F0:0`) opens. Before, it was refused as damaged
+  ("invalid frame rate"). `Header::frame_rate` is `None` for it, as for a file that names no rate, and
+  `craft-media-source` plays it at 25 frames per second.
+
 ### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
 
 - After an install that was cut short, the old file of a font could go back into the family's folder although the font

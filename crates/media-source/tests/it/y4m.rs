@@ -101,6 +101,19 @@ fn plays_exact_odd_10_bit_frames_on_cfr_boundaries() -> TestResult<()> {
     Ok(())
 }
 
+/// A file whose frame rate is unknown (`F0:0`) plays at 25 frames per second, like one that names no rate.
+#[test]
+fn an_unknown_frame_rate_plays_at_25() -> TestResult<()> {
+    for rate in ["", " F0:0"] {
+        let bytes = format!("YUV4MPEG2 W1 H1{rate} Cmono\nFRAME\n1FRAME\n2").into_bytes();
+        let length = bytes.len() as u64;
+        let source = Y4mSource::open("unknown-rate.y4m", Tracked::new(bytes, length))?;
+        let video = source.info().video.as_ref().ok_or("expected Y4M video")?;
+        assert_eq!((video.frame_rate, source.info().duration), (FrameRate::FPS_25, Tick::from_rational(2, 1, 25)), "{rate:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn defaults_and_special_planes_remain_distinct() -> TestResult<()> {
     let cases = [
