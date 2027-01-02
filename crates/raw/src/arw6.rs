@@ -893,6 +893,17 @@ mod tests {
     }
 
     #[test]
+    fn an_arw6_keeps_to_the_callers_sample_limit() {
+        let (tile, _) = one_tile(64, 48, 3, Qis::REAL);
+        let file = arw6_file(&[(0, 0, 64, 48, tile)], 64, 48);
+        let limits = |max_samples| crate::Limits { max_samples, ..Default::default() };
+        assert!(crate::decode_with(&file, &limits(64 * 48)).is_ok());
+        assert!(crate::probe_info_with(&file, &limits(64 * 48)).is_ok());
+        assert!(matches!(crate::decode_with(&file, &limits(64 * 48 - 1)), Err(RawError::Limit(_))));
+        assert!(matches!(crate::probe_info_with(&file, &limits(64 * 48 - 1)), Err(RawError::Limit(_))));
+    }
+
+    #[test]
     fn garbage_streams_import_then_fail() {
         let (mut tile, _) = one_tile(64, 48, 0, Qis::REAL);
         let h = parse_tile_header(&tile, 64, 48).unwrap();

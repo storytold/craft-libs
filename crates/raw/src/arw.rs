@@ -650,7 +650,8 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
     // the cap (≤ 2^30) keeps every downstream usize product (w·h·2, w·h·3/2, y·w) inside range on 32-bit targets
-    let samples = crate::checked_pixel_count(w as u64, h as u64).ok_or(RawError::Limit("image too large"))?;
+    let samples =
+        crate::checked_pixel_count(w as u64, h as u64).filter(|&n| n <= limits.samples() as u64).ok_or(RawError::Limit("image too large"))?;
     let bits = info.bits() as u32;
     let linear_rgb = info.compression == 7 && info.photometric == photometric::YCBCR;
     let chunks = info.chunks(bytes.len() as u64);
@@ -1090,6 +1091,21 @@ mod tests {
         let mut row = vec![0u16; 2];
         unpack_row12(&[0x12, 0xa3, 0x45], &mut row);
         assert_eq!(row, [0x312, 0x45a]);
+    }
+
+    #[test]
+    fn one_strip_arws_keep_to_the_callers_sample_limit() {
+        let (w, h) = (32usize, 4usize);
+        let limits = |max_samples| Limits { max_samples, ..Limits::default() };
+        // one byte per pixel (ARW2) and one and a half (packed 12-bit)
+        for strip in [w * h, w * h * 3 / 2] {
+            let file = packed_arw(w as u32, h as u32, vec![0u8; strip]);
+            for mode in [Mode::Header, Mode::Full] {
+                assert!(decode(&file, mode, &limits(w * h)).is_ok(), "{strip} {mode:?}");
+                let err = decode(&file, mode, &limits(w * h - 1)).unwrap_err();
+                assert!(matches!(err, RawError::Limit(_)), "{strip} {mode:?}: {err:?}");
+            }
+        }
     }
 
     #[test]
