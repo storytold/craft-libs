@@ -426,13 +426,6 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "1934b1694837761
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit ={ git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }
 
-# symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
-# 32-bit stream the prediction can leave the i32 range while the sum does not, so a debug build
-# panics where a release build wraps to the right sample. Apps that decode 32-bit FLAC through
-# craft-audio's `decode` need the same override in their own workspace.
-[profile.dev.package.symphonia-bundle-flac]
-overflow-checks = false
-
 # Codec hot loops: the oracle and conformance tests of a debug build take minutes below opt-level 3.
 [profile.dev.package.craft-video]
 opt-level = 3

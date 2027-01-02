@@ -7527,6 +7527,13 @@ default, and without them everything is drawn as before.
 - Gain and fade handles, line keys, bends, levels and strokes commit the edit at the release, so a last move in the
   release's own frame counts. A handle, key, bend or level dragged by a single move used to commit no change.
 
+### craft-audio: 32-bit FLAC decodes
+
+- `decode` and `Decoder` read FLAC of more than 24 bits per sample in `.flac`, MP4, Matroska and Ogg. Stereo at 32 bits
+  was refused as malformed audio where a frame codes the difference of its channels, as ffmpeg's encoder does.
+- An app that decodes 32-bit FLAC no longer needs the `symphonia-bundle-flac` override of `overflow-checks` in its
+  workspace.
+
 ### craft-audio: a key, pad or clip slot releases what it struck
 
 - `PianoKeys`, `PadGrid` and `ClipLauncher` release the key the pointer struck. A press on a piano key that came up over

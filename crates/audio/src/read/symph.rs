@@ -5,6 +5,7 @@ use std::io::{Cursor, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
@@ -15,6 +16,7 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Duration, TimeBase, Timestamp};
 
+use crate::flac_decode;
 use crate::pcm::{MAX_DECODE_SAMPLES, be_u32};
 use crate::{AudioBuffer, AudioError, AudioInfo, ChannelLayout, CodecId, Container, Result};
 
@@ -178,11 +180,42 @@ fn corrupt_packet(errors: usize, frames: u64, msg: &str) -> Result<()> {
     Ok(())
 }
 
+/// One decoded packet.
+enum Block<'a> {
+    /// Planes of this crate's own decoder.
+    Planar(Vec<Vec<f32>>),
+    /// symphonia's buffer.
+    Buffer(GenericAudioBufferRef<'a>),
+}
+
+/// The crate's own decoder for a FLAC track of more than 24 bits per sample, which symphonia's does not always
+/// decode: it panics on a 33-bit side channel. `extra` is the track's codec data: the STREAMINFO body, or
+/// the metadata blocks with or without their `fLaC` marker.
+fn deep_flac(codec: CodecId, extra: Option<&[u8]>) -> Option<flac_decode::Decoder> {
+    let extra = extra.filter(|_| codec == CodecId::Flac)?;
+    let blocks = extra.strip_prefix(b"fLaC").unwrap_or(extra);
+    let body = match blocks {
+        [0 | 0x80, 0, 0, 34, body @ ..] if blocks.len() >= 38 => body,
+        _ => blocks,
+    };
+    let info = flac_decode::StreamInfo::parse(body).ok()?;
+    (info.bits_per_sample > 24).then(|| flac_decode::Decoder::new(info))
+}
+
+/// The samples of the one FLAC frame in `packet`, full scale to ±1.
+fn deep_flac_block(decoder: &flac_decode::Decoder, packet: &[u8]) -> std::result::Result<Vec<Vec<f32>>, SymError> {
+    let frame = decoder.decode_frame(packet).map_err(|_| SymError::DecodeError("invalid FLAC frame"))?;
+    let scale = 2f64.powi(1 - i32::from(frame.bits_per_sample));
+    Ok(frame.channels.into_iter().map(|plane| plane.into_iter().map(|sample| (f64::from(sample) * scale) as f32).collect()).collect())
+}
+
 /// A file decoded by symphonia, block by block.
 pub(crate) struct Symph {
     /// `None` for a stream with no audio frames (a zero-frame FLAC).
     reader: Option<Box<dyn FormatReader>>,
     decoder: Option<Box<dyn AudioDecoder>>,
+    /// Decodes the packets in place of `decoder`.
+    deep_flac: Option<flac_decode::Decoder>,
     track_id: u32,
     time_base: Option<TimeBase>,
     info: AudioInfo,
@@ -225,6 +258,7 @@ impl Symph {
                     return Ok(Symph {
                         reader: None,
                         decoder: None,
+                        deep_flac: None,
                         track_id: 0,
                         time_base: None,
                         info,
@@ -265,6 +299,7 @@ impl Symph {
             {
                 return Err(AudioError::Malformed("the file declares packets far longer than any codec uses".into()));
             }
+            let deep_flac = deep_flac(info.codec, params.extra_data.as_deref());
             let decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &decoder_options()).map_err(map_err)?;
             let frames_known = info.frames > 0 && info.channels > 0;
             // Native FLAC timestamps count frames from 0.
@@ -275,6 +310,7 @@ impl Symph {
                 time_base: t.time_base,
                 reader: Some(reader),
                 decoder: Some(decoder),
+                deep_flac,
                 track_id,
                 info,
                 frames_known,
@@ -369,33 +405,43 @@ impl Symph {
                 }
                 self.flac_next = Some(pts.saturating_add(packet.dur.get()));
             }
-            let block = match decoder.decode(&packet) {
+            let decoded = match &self.deep_flac {
+                Some(flac) => deep_flac_block(flac, &packet.data).map(Block::Planar),
+                None => decoder.decode(&packet).map(Block::Buffer),
+            };
+            let block = match decoded {
                 Ok(decoded) => {
-                    // The interleaved copy below is laid out by planes: use their count so a
-                    // decoder whose channel spec disagrees with its planes cannot trip the copy's
-                    // length assertion.
-                    let ch = decoded.num_planes();
-                    if ch == 0 {
-                        continue;
-                    }
-                    let n = decoded.frames();
-                    let needed = n
-                        .checked_mul(ch)
-                        .filter(|&t| t as u64 <= MAX_DECODE_SAMPLES)
-                        .ok_or_else(|| AudioError::TooLarge(format!("a decoded block exceeds the {MAX_DECODE_SAMPLES}-sample decode limit")))?;
-                    if self.interleaved.len() < needed {
-                        self.interleaved
-                            .try_reserve(needed - self.interleaved.len())
-                            .map_err(|_| AudioError::TooLarge("cannot allocate decoded audio".into()))?;
-                        self.interleaved.resize(needed, 0.0);
-                    }
-                    decoded.copy_to_slice_interleaved(&mut self.interleaved[..needed]);
-                    let mut planar = crate::pcm::planar(ch, n)?;
-                    for frame in self.interleaved[..needed].chunks_exact(ch) {
-                        for (dst, &s) in planar.iter_mut().zip(frame) {
-                            dst.push(if s.is_finite() { s } else { 0.0 });
+                    let planar = match decoded {
+                        Block::Planar(planar) => planar,
+                        Block::Buffer(decoded) => {
+                            // The interleaved copy below is laid out by planes: use their count so a
+                            // decoder whose channel spec disagrees with its planes cannot trip the copy's
+                            // length assertion.
+                            let ch = decoded.num_planes();
+                            if ch == 0 {
+                                continue;
+                            }
+                            let n = decoded.frames();
+                            let needed = n.checked_mul(ch).filter(|&t| t as u64 <= MAX_DECODE_SAMPLES).ok_or_else(|| {
+                                AudioError::TooLarge(format!("a decoded block exceeds the {MAX_DECODE_SAMPLES}-sample decode limit"))
+                            })?;
+                            if self.interleaved.len() < needed {
+                                self.interleaved
+                                    .try_reserve(needed - self.interleaved.len())
+                                    .map_err(|_| AudioError::TooLarge("cannot allocate decoded audio".into()))?;
+                                self.interleaved.resize(needed, 0.0);
+                            }
+                            decoded.copy_to_slice_interleaved(&mut self.interleaved[..needed]);
+                            let mut planar = crate::pcm::planar(ch, n)?;
+                            for frame in self.interleaved[..needed].chunks_exact(ch) {
+                                for (dst, &s) in planar.iter_mut().zip(frame) {
+                                    dst.push(if s.is_finite() { s } else { 0.0 });
+                                }
+                            }
+                            planar
                         }
-                    }
+                    };
+                    let (ch, n) = (planar.len(), planar.first().map_or(0, Vec::len));
                     // The decoded stream is authoritative for the channel count.
                     if usize::from(self.info.channels) != ch {
                         self.info.channels = u16::try_from(ch).map_err(|_| AudioError::Unsupported("too many channels".into()))?;
