@@ -93,7 +93,9 @@ pub enum Fit {
 pub struct LayoutOptions {
     #[allow(missing_docs)]
     pub display: PageDisplay,
-    /// [`PageDisplay::TwoUp`]: the first page alone, as a cover.
+    /// [`PageDisplay::TwoUp`]: the first page alone, as a cover. It takes the slot of a spread's
+    /// second page, and the content is at least two cover widths and a gap wide, so the cover
+    /// keeps its side of the centre line however wide it is.
     pub cover: bool,
     /// Every page scrolls past; off shows one row (a page or a spread) at a time ([`shown_row`]).
     pub continuous: bool,
@@ -105,15 +107,22 @@ pub struct LayoutOptions {
     pub markup: f64,
     /// [`PageDisplay::Columns`]: at least this many pages across.
     pub min_columns: usize,
+    /// Right-to-left reading order. [`PageDisplay::Columns`]: rows run right to left (the first
+    /// page in the right-hand slot, and a short last row sits under it). [`PageDisplay::TwoUp`]:
+    /// the mirror image of left to right: the earlier page of each spread sits on the right, the
+    /// cover sits alone left of the centre line, and a page left alone at the end is centred, as
+    /// it is left to right; so is the only page without a cover, while with one the only page is
+    /// the cover and keeps its slot.
+    pub rtl: bool,
 }
 
 impl LayoutOptions {
     /// PdfCraft's: single page, continuous, page gaps.
     pub const ACROBAT: LayoutOptions =
-        LayoutOptions { display: PageDisplay::Single, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
+        LayoutOptions { display: PageDisplay::Single, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1, rtl: false };
     /// WordCraft's: as many across as fit, continuous, page gaps.
     pub const WORD: LayoutOptions =
-        LayoutOptions { display: PageDisplay::Columns, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
+        LayoutOptions { display: PageDisplay::Columns, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1, rtl: false };
 }
 
 /// The spacing of a page layout: screen points, except [`white_space_pad`](Self::white_space_pad),
@@ -158,8 +167,12 @@ pub struct PagedLayout {
 ///   left, `gap` below the one before (none with [`page_gaps`](LayoutOptions::page_gaps) off),
 ///   from `margin` at the top.
 /// - [`PageDisplay::TwoUp`]: pages in pairs, each pair centred and a shorter page centred vertically
-///   on the taller one; with a cover the first
-///   page sits alone right of the centre line.
+///   on the taller one; with a cover the first page sits alone right of the centre line (the
+///   content is at least two cover widths and a gap wide, so it stays clear of the line and
+///   inside), and a page alone at the end, or the only page without a cover, is centred. With
+///   [`rtl`](LayoutOptions::rtl) the rows are the mirror image: the earlier page of a pair sits on
+///   the right and the cover alone left of the centre line; a page alone at the end stays centred,
+///   and the only page, when it is the cover, keeps the cover's slot.
 /// - [`PageDisplay::Columns`]: rows of as many slots as fit (`(width - gap) / (slot + gap)`,
 ///   at least `min_columns`, at most the page count), each slot as wide as the widest page plus
 ///   the markup area; a narrower page is centred in its slot, keeping its markup area beside it.
@@ -203,14 +216,33 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
                 _ => shown.chunks(2).collect(),
             };
             let row_width = |row: &[Size]| row.iter().map(|s| s.width).sum::<f64>() + gap * (row.len() as f64 - 1.0);
-            content_w = (rows.iter().map(|r| row_width(r)).fold(0.0, f64::max) + 2.0 * spacing.side).max(vw);
+            // A cover takes one slot of a spread, so the content has room for two of them about the centre line: a
+            // cover wider than half the widest spread, or the only page, stays on its side of the line and inside.
+            let cover_pair = if options.cover { shown.first().map_or(0.0, |cover| 2.0 * cover.width + gap) } else { 0.0 };
+            content_w = (rows.iter().map(|r| row_width(r)).fold(cover_pair, f64::max) + 2.0 * spacing.side).max(vw);
             for (index, row) in rows.into_iter().enumerate() {
                 let row_h = row.iter().map(|s| s.height).fold(0.0, f64::max);
                 let mut x = if options.cover && index == 0 {
-                    (content_w / 2.0 + gap / 2.0).max(spacing.side)
+                    // The cover sits alone in the slot the second page of a spread takes: right of
+                    // the centre line, or left of it in right-to-left order.
+                    if options.rtl {
+                        (content_w / 2.0 - gap / 2.0 - row_width(row)).max(spacing.side)
+                    } else {
+                        (content_w / 2.0 + gap / 2.0).max(spacing.side)
+                    }
                 } else {
                     ((content_w - row_width(row)) / 2.0).max(spacing.side)
                 };
+                if let [first, second] = row
+                    && options.rtl
+                {
+                    // The earlier page is the one a right-to-left reader meets first, so it
+                    // sits on the right. Widths can differ, so this is not a swap of origins.
+                    rects.push(Rect::from_origin_size(Point::new(x + second.width + gap, y + (row_h - first.height) / 2.0), *first));
+                    rects.push(Rect::from_origin_size(Point::new(x, y + (row_h - second.height) / 2.0), *second));
+                    y += row_h + gap;
+                    continue;
+                }
                 for size in row {
                     rects.push(Rect::from_origin_size(Point::new(x, y + (row_h - size.height) / 2.0), *size));
                     x += size.width + gap;
@@ -229,8 +261,10 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
             for row in shown.chunks(columns).zip(dims.chunks(columns)) {
                 let row_h = row.0.iter().map(|s| s.height).fold(0.0, f64::max);
                 for (i, (size, dim)) in row.0.iter().zip(row.1).enumerate() {
+                    // A short last row keeps the columns above it, starting from the first one.
+                    let col = if options.rtl { columns.saturating_sub(i + 1) } else { i };
                     let centred = ((widest - dim.width) * scale / 2.0).max(0.0);
-                    let x = (content_w - row_w) / 2.0 + i as f64 * (slot + gap) + centred;
+                    let x = (content_w - row_w) / 2.0 + col as f64 * (slot + gap) + centred;
                     rects.push(Rect::from_origin_size(Point::new(x, y), *size));
                 }
                 y += row_h + gap;
