@@ -130,12 +130,8 @@ impl Writer<'_> {
         w.close("w:p");
     }
 
-    fn para_content(&mut self, w: &mut W, p: &Paragraph, rels: &mut PartRels, depth: usize) {
-        // Taken first: a text box in this paragraph writes paragraphs of its own.
-        let inline = std::mem::take(&mut self.inline_controls);
-        // Split into pieces with their props.
-        let mut pieces: Vec<(Piece, &CharProps)> = Vec::new();
-        let mut k = 0usize;
+    /// The runs of `p` as they are written: split where their direction changes, and marked `w:cs`.
+    fn run_spans<'p>(&self, p: &'p Paragraph) -> Vec<(std::ops::Range<usize>, std::borrow::Cow<'p, CharProps>)> {
         // Runs of mixed direction are split so Word orders them as WordCraft does (#1543).
         let rtl_para = self.doc.styles.resolve_para(&p.props).bidi;
         let styles = &self.doc.styles;
@@ -144,6 +140,17 @@ impl Writer<'_> {
         let spans = crate::write::bidi::direction_spans(&p.text, rtl_para, p.run_ranges(), |c| {
             para_lang || crate::write::bidi::char_style_has_lang_bidi(styles, c)
         });
+        // Runs get `w:cs` where Word would draw them in other formatting than WordCraft does.
+        if self.mark_complex { crate::write::bidi::complex_script_spans(&p.text, spans, styles, para_style, self.table_chr.as_ref()) } else { spans }
+    }
+
+    fn para_content(&mut self, w: &mut W, p: &Paragraph, rels: &mut PartRels, depth: usize) {
+        // Taken first: a text box in this paragraph writes paragraphs of its own.
+        let inline = std::mem::take(&mut self.inline_controls);
+        // Split into pieces with their props.
+        let mut pieces: Vec<(Piece, &CharProps)> = Vec::new();
+        let mut k = 0usize;
+        let spans = self.run_spans(p);
         for (range, props) in &spans {
             let props: &CharProps = props;
             let range = range.clone();

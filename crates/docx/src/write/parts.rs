@@ -7,11 +7,65 @@ use super::{
     BTreeMap, Blocks, CT_WML, Document, DocxError, Flavor, HashMap, MAX_VBA_RELATED, PartRels, VBA_PROJECT_PART, VBA_RELATED, W, WriteOptions,
     Writer, embed, glossary, mail_merge, rt, settings_merge, watermark, xml,
 };
-use crate::package::FONT_TABLE_PART;
+use crate::package::{FONT_TABLE_PART, MAX_PART, MAX_TOTAL};
+
+/// What the reader accepts of a package: over any of these it refuses the document, or leaves a
+/// part of it out.
+struct ReadLimits {
+    /// Bytes of one part, and of all of them.
+    part: u64,
+    total: u64,
+    /// XML elements of one part, and of all of them.
+    elements: usize,
+    elements_total: usize,
+}
+
+const READ_LIMITS: ReadLimits = ReadLimits { part: MAX_PART, total: MAX_TOTAL, elements: xml::MAX_ELEMENTS, elements_total: xml::MAX_ELEMENTS_TOTAL };
+
+impl ReadLimits {
+    /// Are `parts` within the limits?
+    fn hold(&self, parts: &[(String, Vec<u8>)]) -> bool {
+        let sizes = || parts.iter().map(|(_, b)| b.len() as u64);
+        if sizes().any(|n| n > self.part) || sizes().sum::<u64>() > self.total {
+            return false;
+        }
+        let xml = || parts.iter().filter(|(name, _)| name.ends_with(".xml")).map(|(_, b)| b.as_slice());
+        // An element takes at least four bytes (`<a/>`), so all but huge documents need no count.
+        if xml().map(|b| b.len() / 4).sum::<usize>() <= self.elements.min(self.elements_total) {
+            return true;
+        }
+        let mut left = self.elements_total;
+        xml().all(|b| {
+            let n = b.windows(2).filter(|w| matches!(w, [b'<', c] if !matches!(c, b'/' | b'!' | b'?'))).count();
+            let fits = n <= self.elements.min(left);
+            left = left.saturating_sub(n);
+            fits
+        })
+    }
+}
 
 /// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
 /// without the leading `/`, bytes).
 pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    write_parts_within(doc, flavor, options, &READ_LIMITS)
+}
+
+/// [`write_parts`], without the complex-script marks when the package with them is over `limits`:
+/// the marks split runs, and a document that opens again matters more than how Word draws and
+/// breaks its Thai.
+fn write_parts_within(doc: &Document, flavor: Flavor, options: WriteOptions, limits: &ReadLimits) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    let parts = package_parts(doc, flavor, options, true)?;
+    if limits.hold(&parts) {
+        return Ok(parts);
+    }
+    drop(parts);
+    log::warn!("docx: the document is over the reader's limits with its complex-script text marked; written without the marks");
+    package_parts(doc, flavor, options, false)
+}
+
+/// The parts for [`write_parts`], with complex-script text marked `w:cs` where Word needs it when
+/// `mark_complex`.
+fn package_parts(doc: &Document, flavor: Flavor, options: WriteOptions, mark_complex: bool) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
     // A checkbox SDT has no radio-group semantics. Never silently turn mutually exclusive
     // choices into independently editable boxes.
     if doc.has_radio_controls() && !options.flatten_radio_controls {
@@ -80,6 +134,8 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         used_media: Default::default(),
         boxes: craft_wordmodel::BoxBudget::default(),
         written_boxes: std::collections::HashSet::new(),
+        table_chr: None,
+        mark_complex,
         embeds,
         txbx_links,
         box_del: None,
@@ -557,5 +613,45 @@ pub(super) fn sniff(bytes: &[u8]) -> &'static str {
         "svg"
     } else {
         "bin"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::{Package, zip_entries};
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Paragraph, para_block};
+
+    /// Thai and digits by turns make a run of their own each once marked. Where that takes the
+    /// main part over the reader's element or size limit, which refuses the whole document, it is
+    /// written without the marks and opens again.
+    #[test]
+    fn complex_script_marks_never_take_a_document_over_the_readers_limits() {
+        let text = "ก1".repeat(500);
+        let mut doc = Document::new();
+        doc.body = vec![para_block(Paragraph::with_text(&text, CharProps { bold: Some(true), ..Default::default() }))];
+        let main = |parts: &[(String, Vec<u8>)]| parts.iter().find(|(n, _)| n == "word/document.xml").map(|(_, b)| b.len() as u64).unwrap();
+        let write = |limits: &ReadLimits| write_parts_within(&doc, Flavor::Document, WriteOptions::default(), limits).unwrap();
+        let marked = write(&READ_LIMITS);
+        let plain = package_parts(&doc, Flavor::Document, WriteOptions::default(), false).unwrap();
+        assert!(main(&marked) > 20 * main(&plain), "the marks split the text: {} and {} bytes", main(&marked), main(&plain));
+        // The other parts have a few hundred elements, the marked text several thousand.
+        for (what, limits) in [
+            ("elements", ReadLimits { elements: 2_000, elements_total: 2_000, ..READ_LIMITS }),
+            ("bytes", ReadLimits { part: main(&marked) - 1, ..READ_LIMITS }),
+        ] {
+            let read = |parts: &[(String, Vec<u8>)]| {
+                let zip = zip_entries(parts).unwrap();
+                let pkg = Package::open_limited_within(&zip, limits.part, limits.total, limits.elements_total)?;
+                crate::read::read_opened(&pkg, None)
+            };
+            assert!(matches!(read(&marked), Err(DocxError::Limit(_))), "{what}: marked, the reader refuses it");
+            let saved = read(&write(&limits)).unwrap_or_else(|e| panic!("{what}: the saved document opens again: {e}"));
+            assert_eq!(saved.body.first().and_then(|b| b.as_para()).map(|p| p.text.as_str()), Some(text.as_str()), "{what}");
+        }
+        // Exactly at the limit the marks stay.
+        let at = ReadLimits { part: main(&marked), ..READ_LIMITS };
+        assert_eq!(main(&write(&at)), main(&marked));
     }
 }
