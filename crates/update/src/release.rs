@@ -110,10 +110,10 @@ pub fn safe_release_html_url(repo: &str, url: &str) -> Option<String> {
         return None;
     }
     let releases = format!("https://github.com/{repo}/releases");
-    if url == releases {
+    if url.eq_ignore_ascii_case(&releases) {
         return Some(url.to_string());
     }
-    let rest = url.strip_prefix(&releases)?;
+    let rest = strip_prefix_ignore_ascii_case(url, &releases)?;
     let path = rest.strip_prefix('/')?;
     if path.is_empty() || path.contains(['?', '#', '\\']) {
         return None;
@@ -124,6 +124,13 @@ pub fn safe_release_html_url(repo: &str, url: &str) -> Option<String> {
         }
     }
     Some(url.to_string())
+}
+
+/// `strip_prefix` that ignores ASCII case, for GitHub repository names (GitHub treats `Owner/Repo` and
+/// `owner/repo` as the same repository). Never splits a multi-byte character.
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
 }
 
 /// The prefix every download of `repo` must start with.
@@ -211,7 +218,7 @@ fn contains_encoded_separator(rest: &str) -> bool {
 fn tag_version(tag: &str, repo: &str) -> Option<version::Version> {
     version::parse(tag).or_else(|| {
         let name = repo.rsplit('/').next()?;
-        let suffix = tag.strip_prefix(name)?.strip_prefix('-')?;
+        let suffix = strip_prefix_ignore_ascii_case(tag, name)?.strip_prefix('-')?;
         version::parse(suffix)
     })
 }
@@ -310,7 +317,7 @@ pub fn release_from_sums(repo: &str, tag: &str, sums: &[(String, String)]) -> Re
 
 /// The tag in a `https://github.com/<repo>/releases/tag/<tag>` redirect target.
 pub fn tag_from_redirect(location: &str, repo: &str) -> Option<String> {
-    let rest = location.strip_prefix(&format!("https://github.com/{repo}/releases/tag/"))?;
+    let rest = strip_prefix_ignore_ascii_case(location, &format!("https://github.com/{repo}/releases/tag/"))?;
     valid_tag(rest).then(|| rest.to_string())
 }
 
@@ -414,6 +421,28 @@ pub(crate) mod tests {
         let release = parse_github_release(&json.to_string(), repo).unwrap();
         assert_eq!(release.assets.len(), 1);
         assert_eq!(release.assets[0].url, canonical);
+    }
+
+    #[trial]
+    fn mixed_case_repository_matches_canonical_lowercase_release_pages_tags_and_redirects() {
+        let repo = "Storytold/PdfCraft";
+        let page = "https://github.com/storytold/pdfcraft/releases/tag/v0.22.0";
+        assert_eq!(safe_release_html_url(repo, page).as_deref(), Some(page));
+        assert!(safe_release_html_url(repo, "https://github.com/storytold/pdfcraft/releases").is_some());
+        assert!(safe_release_html_url(repo, "https://github.com/storytold/elsewhere/releases/tag/v1").is_none());
+        assert!(safe_release_html_url(repo, "https://github.com/storytold/pdfcraft/releases/tag/../x").is_none());
+        let json = serde_json::json!({ "tag_name": "v0.22.0", "html_url": page, "assets": [] });
+        assert_eq!(parse_github_release(&json.to_string(), repo).unwrap().html_url, page);
+
+        let redirect = "https://github.com/storytold/pdfcraft/releases/tag/v0.22.0";
+        assert_eq!(tag_from_redirect(redirect, repo).as_deref(), Some("v0.22.0"));
+        assert!(tag_from_redirect("https://github.com/storytold/other/releases/tag/v0.22.0", repo).is_none());
+
+        let release = parse_github_release(r#"{"tag_name":"pdfcraft-v0.22.0","assets":[]}"#, repo).unwrap();
+        assert_eq!(release.version, version::parse("0.22.0"));
+        assert!(parse_github_release(r#"{"tag_name":"other-v0.22.0","assets":[]}"#, repo).unwrap().version.is_none());
+        // A cut inside a multi-byte character is a mismatch, not a panic.
+        assert!(tag_from_redirect("https://github.com/storytold/pdfcraft/releases/tagé", repo).is_none());
     }
 
     #[trial]
