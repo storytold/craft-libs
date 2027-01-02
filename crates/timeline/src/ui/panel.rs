@@ -631,11 +631,24 @@ struct Held {
     move_capture: Option<MoveCapture>,
     /// The clips a Track Select press picked: its drag moves them.
     track_select: Option<Vec<ClipId>>,
+    /// The starts those clips stood at, captured across lanes at the press.
+    track_select_bounds: Option<Vec<(ClipId, Tick)>>,
     /// Where the running marquee began, in the content's terms.
     marquee: Option<MarqueeAnchor>,
     /// The running clip gesture's latest proposal was refused: the drag shows not-allowed, also in passes that
     /// propose nothing, until a proposal is allowed or the gesture ends.
     refused: bool,
+}
+
+impl Held {
+    /// `start` holding the clips a Track Select press picked, when this press is one: the capture then knows
+    /// the clips its drag moves from its first update, so the drag snaps from the start and not a pass later.
+    fn moving_start(&self, mut start: MoveStart) -> MoveStart {
+        if let Some(picked) = &self.track_select {
+            start.set_moving(picked, self.track_select_bounds.as_deref().unwrap_or(&[]));
+        }
+        start
+    }
 }
 
 /// Where a marquee began, in terms that survive a scroll or a zoom: the time under it and the row it was over with the
@@ -1427,6 +1440,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let picked = track_select_picks(model, &tracks, only_track, at, backward);
                     let change = if picked.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(picked.clone()) };
                     edits.push(TimelineEdit::Select { change, unlinked: false });
+                    held.track_select_bounds = Some(clip_starts(model, &tracks, &picked));
                     held.track_select = Some(picked);
                 }
                 if let Some(picked) = &held.track_select {
@@ -1447,8 +1461,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let sources = move_sources(model, &placed, &tracks, *track, clips);
                     let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
-                    held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
-                    cx.take_part_drag(MOVE_CAPTURE, start.origin);
+                    let mut start = held.moving_start(start.clone());
+                    if held.track_select.is_none() {
+                        start.merge_moving(clips, &clip_starts(model, &tracks, clips));
+                    }
+                    let origin = start.origin;
+                    held.move_capture = Some(MoveCapture { start, track: *track, row, sources, before, await_selection });
+                    cx.take_part_drag(MOVE_CAPTURE, origin);
                     memory.taken.push(id);
                 }
                 if reports.move_start.is_none()
@@ -1456,7 +1475,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     && let Some(capture) = held.move_capture.as_mut().filter(|capture| capture.await_selection)
                 {
                     capture.await_selection = false;
-                    capture.start.set_moving(&selection);
+                    capture.start.merge_moving(&selection, &clip_starts(model, &tracks, &selection));
                     capture.sources = move_sources(model, &placed, &tracks, capture.track, &selection);
                 }
                 if let (Some(capture), Some((id, _)), Some(axis)) = (&held.move_capture, &memory.moving, axis) {
@@ -1520,6 +1539,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // The picks go with the press: a pass with no press held and no new pick has none.
                 if !pressed && reports.track_select.is_none() {
                     held.track_select = None;
+                    held.track_select_bounds = None;
                 }
                 if let (Some(last), Some(axis)) = (selection.last(), &axis) {
                     selected_clip = clip_rect(&placed, &clips, &tracks, axis, *last);
@@ -1682,6 +1702,18 @@ fn track_select_picks<M: TimelineModel>(model: &M, tracks: &[TrackInfo<'_>], onl
         .flat_map(|info| model.clips(info.id, everything))
         .filter(|clip| if backward { clip.range.start < at } else { clip.range.end() > at })
         .map(|clip| clip.id)
+        .collect()
+}
+
+/// The starts `ids` stand at on every track, captured before a drag moves them: a shared move delta is
+/// limited by the earliest of them, on any lane.
+fn clip_starts<M: TimelineModel>(model: &M, tracks: &[TrackInfo<'_>], ids: &[ClipId]) -> Vec<(ClipId, Tick)> {
+    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+    tracks
+        .iter()
+        .flat_map(|info| model.clips(info.id, everything))
+        .filter(|clip| ids.contains(&clip.id))
+        .map(|clip| (clip.id, clip.range.start))
         .collect()
 }
 
