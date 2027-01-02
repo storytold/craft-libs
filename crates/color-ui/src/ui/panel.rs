@@ -1487,7 +1487,14 @@ impl Body<'_> {
             let value = f64::from(current.values[i]) * scale;
             let shown = if rule.round_trip_f32 || rule.typed_decimals.is_some() { value } else { (value * places).round() / places };
             let exact = rule.round_trip_f32;
-            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(self.shown(shown)), rule).short(ch.label).unit(unit).track(track);
+            // An exact row's slider has no step of its own. A Web Color slider lands on the web levels itself: a value
+            // between them, which the edit below moves to a level, would come back as the host's change and end the drag.
+            let pointer_step = (web && exact).then_some(rule.step);
+            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(self.shown(shown)), rule)
+                .short(ch.label)
+                .unit(unit)
+                .track(track)
+                .pointer_step(pointer_step);
             let edit = if rgb && self.rgb_units && !exact {
                 let row = row.show_with_units(ui);
                 if row.units_double_clicked {

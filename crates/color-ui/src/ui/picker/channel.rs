@@ -276,6 +276,8 @@ pub struct ChannelRow<'a> {
     checker: bool,
     unit: ChannelUnit,
     marks: &'a [f64],
+    /// The step the slider's pointer lands on, for a rule whose exact floats leave the slider without one.
+    pointer_step: Option<f64>,
 }
 
 /// What [`ChannelRow::show_with_units`] reports.
@@ -291,7 +293,17 @@ pub struct ChannelRowOutput {
 impl<'a> ChannelRow<'a> {
     /// A row named `label` over `value`, ruled by `rule`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, rule: ChannelRule) -> Self {
-        ChannelRow { label: label.into(), short: None, value, rule, track: None, checker: false, unit: ChannelUnit::None, marks: &[] }
+        ChannelRow {
+            label: label.into(),
+            short: None,
+            value,
+            rule,
+            track: None,
+            checker: false,
+            unit: ChannelUnit::None,
+            marks: &[],
+            pointer_step: None,
+        }
     }
 
     /// Shows `short` at the line's start in place of the label, which stays the row's name.
@@ -326,6 +338,13 @@ impl<'a> ChannelRow<'a> {
         self
     }
 
+    /// Lands a press or drag of the slider on multiples of `step`, passed to `SliderField::pointer_model_step`. The
+    /// number field stays as the rule has it.
+    pub(crate) fn pointer_step(mut self, step: Option<f64>) -> Self {
+        self.pointer_step = step;
+        self
+    }
+
     /// Shows the row; the edit of the slider or the field, `None` when the row did not run.
     pub fn show(self, ui: &mut Ui) -> Option<EditResponse<f64>> {
         self.show_row(ui, false).edit
@@ -342,7 +361,7 @@ impl<'a> ChannelRow<'a> {
     }
 
     fn show_row(self, ui: &mut Ui, units_cell: bool) -> ChannelRowOutput {
-        let ChannelRow { label, short, mut value, rule, track, checker, unit, marks } = self;
+        let ChannelRow { label, short, mut value, rule, track, checker, unit, marks, pointer_step } = self;
         let side = match short {
             Some(short) => SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Label::from(short)))),
             None => SideLabel::new(),
@@ -351,13 +370,12 @@ impl<'a> ChannelRow<'a> {
             Field::new(label.clone())
                 .side(side.clone().scrub(true))
                 .show(ui, |ui, _| {
-                    channel_slider(label.clone(), value.reborrowed(), &rule, unit, track.clone().map(|stops| (stops, checker)))
-                        .marks(marks)
-                        .layout(SliderFieldLayout::Inline)
-                        .field_sizing(Sizing::Content)
-                        .thumb(SliderThumb::Triangle)
-                        .show(ui)
-                        .edit
+                    let slider = channel_slider(label.clone(), value.reborrowed(), &rule, unit, track.clone().map(|stops| (stops, checker)));
+                    let slider = match pointer_step {
+                        Some(step) => slider.pointer_model_step(step),
+                        None => slider,
+                    };
+                    slider.marks(marks).layout(SliderFieldLayout::Inline).field_sizing(Sizing::Content).thumb(SliderThumb::Triangle).show(ui).edit
                 })
                 .inner
         };

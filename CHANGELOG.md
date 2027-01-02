@@ -1912,6 +1912,10 @@ Each is off, or as before, unless the app sets it.
   counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
   the style sheet from the options of the conversion.
 
+### craft-color-ui: a Web Color slider of a Float32 model keeps its drag
+
+- With a Float32 working RGB model, a drag of a Web Color slider in the Color panel ended in a cancel (`HostChanged`) as soon as it passed between two web levels, so an app that applies only commits lost it. The slider now lands on the web levels itself, and the release commits ([#6022](https://github.com/storytold/craft-libs/issues/6022)).
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
