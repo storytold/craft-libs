@@ -40,6 +40,19 @@ fn profile_missing_with_long_profile_names(ui: &mut Ui, data: &mut StoryData) ->
     })
 }
 
+/// Any profile to assign: the standard spaces, a rule, the installed profiles; the list takes a pick under every
+/// choice, and the convert box under it waits for Assign profile.
+#[story(ProfileMismatchDialog, covers = [], drive = Drive::Never)]
+fn profile_missing_assign_and_convert(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    hosted(ui, data, (), || {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        missing_with(&[])
+            .profile_groups([names(&["sRGB IEC61966-2.1", "Display P3"]), names(&["Flatbed Scanner", "Studio Monitor"])])
+            .list_always_enabled(true)
+            .convertible(true)
+    })
+}
+
 #[story(ProfileMismatchDialog, covers = [], drive = Drive::Never)]
 fn profile_missing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let question = ProfileQuestion::Missing { working: "sRGB IEC61966-2.1".into() };
