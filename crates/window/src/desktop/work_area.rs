@@ -15,6 +15,8 @@ use egui::{Rect, Vec2, ViewportInfo, pos2, vec2};
 pub const TASKBAR: f32 = 48.0;
 /// Below this, the guess about where the monitor is went wrong: use the whole window.
 const MIN_VISIBLE: f32 = 160.0;
+/// How much larger than its monitor a maximized window may be: Windows puts the resize borders outside, 8 pt a side.
+const MAXIMIZED_OVERHANG: f32 = 16.0;
 
 /// Whether a window of outer size `outer` fits `monitor`: `outer.x <= monitor.x + 0.5` and
 /// `outer.y <= monitor.y - TASKBAR + 0.5`.
@@ -79,10 +81,20 @@ pub fn visible_part(content: Rect, monitor: Option<Vec2>, inner: Option<Rect>, s
     let c = inner.center();
     let origin = pos2((c.x / m.x).floor() * m.x, (c.y / m.y).floor() * m.y);
     let screen = Rect::from_min_size(origin, m);
+    if state == WindowState::Maximized && lies_elsewhere(inner, screen) {
+        return content;
+    }
     let usable = Rect::from_min_max(screen.min, pos2(screen.max.x, screen.max.y - TASKBAR));
     // Desktop → window coordinates.
     let shift = content.min - inner.min;
     trusted(content, usable.translate(shift))
+}
+
+/// Whether a maximized window at `inner` shows that its monitor is not at `screen`: it fits a monitor of that size, but
+/// not there.
+fn lies_elsewhere(inner: Rect, screen: Rect) -> bool {
+    let fits = inner.width() <= screen.width() + MAXIMIZED_OVERHANG && inner.height() <= screen.height() + MAXIMIZED_OVERHANG;
+    fits && !screen.expand(MAXIMIZED_OVERHANG).contains_rect(inner)
 }
 
 /// The visible part when the host knows the actual desktop layout. Monitor positions
@@ -190,6 +202,27 @@ mod tests {
             assert_eq!(visible_part(fitted, Some(monitor), Some(fitted), Maximized), fitted, "at {scale}×");
             // Full screen is meant to cover the panel.
             assert_eq!(visible_part(content, Some(monitor), Some(content), FullScreen), content, "at {scale}×");
+        }
+    }
+
+    #[test]
+    fn a_maximized_window_on_a_staggered_monitor_is_all_visible() {
+        // A 1920 × 1080 monitor right of and below a portrait one: no grid of its size puts a screen there.
+        let (content, inner) = window(1080.0, 628.0 + 24.0, 1920.0, 1080.0 - 24.0);
+        assert_eq!(visible_part(content, Some(vec2(1920.0, 1080.0)), Some(inner), Maximized), content);
+        // On a second monitor of the same size, with the borders Windows puts past it, the taskbar is still cut.
+        let (content, inner) = window(1920.0 - 8.0, -8.0, 1936.0, 1096.0);
+        let visible = visible_part(content, Some(vec2(1920.0, 1080.0)), Some(inner), Maximized);
+        assert_eq!(visible, Rect::from_min_max(pos2(8.0, 8.0), pos2(1928.0, 1080.0 - TASKBAR + 8.0)));
+        // A window kept larger than its monitor by its smallest size is cut at the screen's edges.
+        let (content, inner) = window(-8.0, -8.0, 1024.0, 640.0);
+        let visible = visible_part(content, Some(vec2(911.0, 512.0)), Some(inner), Maximized);
+        assert_eq!(visible, Rect::from_min_max(pos2(8.0, 8.0), pos2(919.0, 512.0 - TASKBAR + 8.0)));
+        // Also when it is only a little too tall, or too wide.
+        for (w, h) in [(1366.0, 768.0 + 20.0), (1366.0 + 20.0, 768.0)] {
+            let (content, inner) = window(0.0, 0.0, w, h);
+            let visible = visible_part(content, Some(MONITOR), Some(inner), Maximized);
+            assert_eq!(visible, Rect::from_min_max(pos2(0.0, 0.0), pos2(1366.0, 768.0 - TASKBAR)));
         }
     }
 

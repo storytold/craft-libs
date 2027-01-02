@@ -2,6 +2,7 @@
 
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::shift::Shift;
+use craft_behavior::{Monitor, MonitorKey};
 #[cfg(feature = "testing")]
 use egui::Ui;
 use egui::emath::TSTransform;
@@ -675,17 +676,22 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     });
     if state != craft_window::desktop::WindowState::FullScreen
         && let Some(window) = inner
-        && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
-            content,
-            window,
-            ctx.pixels_per_point(),
-            &crate::runtime::windows::WindowHost::of(ctx).monitors(),
-        )
+        && let Some(visible) = craft_window::desktop::visible_part_on_monitors(content, window, ctx.pixels_per_point(), &monitors_for_placement(ctx))
     {
         return visible;
     }
 
     craft_window::desktop::visible_part(content, size, inner, state)
+}
+
+/// The monitors the system lists, else the places it tells of them, each at scale 1 and with no name.
+fn monitors_for_placement(ctx: &Context) -> Vec<Monitor> {
+    let host = crate::runtime::windows::WindowHost::of(ctx);
+    let listed = host.monitors();
+    if !listed.is_empty() {
+        return listed;
+    }
+    host.monitor_areas().into_iter().map(|(pos, size)| Monitor::new(MonitorKey::new("", size), pos, size, 1.0)).collect()
 }
 
 /// Makes each of `layers` click-through for egui's next hit test and every reader of the layers under a point

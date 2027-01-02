@@ -594,6 +594,11 @@ impl WindowHost {
         monitors(&self.ctx)
     }
 
+    /// Where the monitors are, for a system that lists none in [`Self::monitors`].
+    pub(crate) fn monitor_areas(&self) -> Vec<craft_window::system::MonitorArea> {
+        shared(&self.ctx, |shared| shared.system.clone()).map(|system| system.monitor_areas()).unwrap_or_default()
+    }
+
     /// The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the
     /// platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`])
     /// falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the

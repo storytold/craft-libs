@@ -5768,6 +5768,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   the inset of `WindowHost::frame` by the zoom itself no longer does.
 - `MacInset::at_zoom` converts an inset.
 
+### craft-window, craft-ui-contract: menus open under their title on every monitor of an X11 desktop
+
+- On X11 the runtime reads where the monitors are from RandR, in an app that lists no monitors too. It used to guess from
+  the size of the window's monitor alone, so on a monitor right of a portrait one, or below one of another size, a menu
+  opened up to half a window away from its title.
+- Where no system tells the place, a maximized window that would fit its monitor but not the guessed place is taken as
+  wholly visible.
+- `WindowSystem::monitor_areas` is new, with an empty default: `SystemWindows` answers it on X11.
+
 ### craft-ui-widgets, craft-review: faint translucent and tinted buttons have an edge at high contrast
 
 - At high contrast a button with a translucent fill is judged by the color that fill makes on the panel. A look without

@@ -1,11 +1,13 @@
 //! The X11 side of craft-window: the process's connection to the X server, the order of its windows ([`order`]), the
-//! window of [`RectsWindow`](crate::system::RectsWindow) ([`rects`]), and the owner of a floating window:
-//! `WM_TRANSIENT_FOR`, which winit does not set. A window manager keeps such a window above the window it belongs to,
-//! whichever app is active, and minimizes the two together.
+//! window of [`RectsWindow`](crate::system::RectsWindow) ([`rects`]), where the monitors are ([`monitors`]), and the
+//! owner of a floating window: `WM_TRANSIENT_FOR`, which winit does not set. A window manager keeps such a window above
+//! the window it belongs to, whichever app is active, and minimizes the two together.
 
+mod monitors;
 mod order;
 mod rects;
 
+pub(crate) use monitors::monitor_areas;
 pub(crate) use order::listed_front_to_back;
 pub(crate) use rects::Rects;
 

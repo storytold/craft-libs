@@ -27,6 +27,8 @@ pub(crate) mod icon_row;
 
 pub(crate) mod native;
 
+pub(crate) mod offset_monitor;
+
 pub(crate) mod openers;
 
 pub(crate) mod overflow;
