@@ -253,7 +253,7 @@ impl Cr3<'_> {
     }
 }
 
-const CANON_UUID: [u8; 16] = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48];
+pub(crate) const CANON_UUID: [u8; 16] = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48];
 /// The `uuid` of the top-level box holding the XMP packet.
 pub const XMP_UUID: [u8; 16] = [0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac];
 const MAX_DEPTH: usize = 12;
@@ -323,6 +323,54 @@ pub(crate) fn boxes(bytes: &[u8], from: usize, to: usize, budget: &mut usize) ->
         at = end;
     }
     out
+}
+
+/// Walk every box in `[from, to)`, refusing a malformed header, a box outside the range, or a
+/// walk that runs out of box budget instead of stopping early.
+pub(crate) fn checked_boxes(bytes: &[u8], from: usize, to: usize, budget: &mut usize) -> Result<Vec<BoxRef>, &'static str> {
+    if from > to || to > bytes.len() {
+        return Err("box range is outside the file");
+    }
+    let mut out = Vec::new();
+    let mut at = from;
+    while at < to {
+        if at.checked_add(8).is_none_or(|end| end > to) {
+            return Err("truncated box header");
+        }
+        if *budget == 0 {
+            return Err("box count limit exceeded");
+        }
+        *budget -= 1;
+        let size = be32(bytes, at).ok_or("truncated box header")?;
+        let kind = bytes.get(at + 4..at + 8).ok_or("truncated box header")?;
+        let mut kind4 = [0u8; 4];
+        kind4.copy_from_slice(kind);
+        let (len, mut hdr) = match size {
+            0 => (to - at, 8usize),
+            1 => {
+                let len = be64(bytes, at + 8).and_then(|v| usize::try_from(v).ok()).ok_or("truncated 64-bit box size")?;
+                (len, 16usize)
+            }
+            n => (n as usize, 8usize),
+        };
+        if len < hdr {
+            return Err("box is smaller than its header");
+        }
+        let end = at.checked_add(len).filter(|&end| end <= to).ok_or("box extends past its container")?;
+        let mut uuid = None;
+        if &kind4 == b"uuid" {
+            let start = at.checked_add(hdr).ok_or("box offset overflow")?;
+            let stop = start.checked_add(16).filter(|&stop| stop <= end).ok_or("truncated uuid box")?;
+            let u = bytes.get(start..stop).ok_or("truncated uuid box")?;
+            let mut a = [0u8; 16];
+            a.copy_from_slice(u);
+            uuid = Some(a);
+            hdr += 16;
+        }
+        out.push(BoxRef { kind: kind4, body: at + hdr, end, uuid });
+        at = end;
+    }
+    Ok(out)
 }
 
 fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) {
@@ -412,7 +460,7 @@ fn trak<'a>(bytes: &'a [u8], t: &BoxRef, budget: &mut usize) -> Option<(Cr3Track
         let table = match &b.kind {
             // full box: version/flags, entry count, entries
             b"stsd" if be32(body, 4)? > 0 => {
-                kind = boxes(bytes, b.body + 8, b.end, budget).first().map(|e| sample_entry(bytes, e, budget));
+                kind = boxes(bytes, b.body + 8, b.end, budget).first().and_then(|e| sample_entry(bytes, e, budget, false).ok());
                 continue;
             }
             b"stsc" => &mut mapping,
@@ -460,16 +508,24 @@ fn trak<'a>(bytes: &'a [u8], t: &BoxRef, budget: &mut usize) -> Option<(Cr3Track
     Some((Cr3Track { kind: kind?, data }, tables))
 }
 
-fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
+fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize, strict: bool) -> Result<Cr3TrackKind, &'static str> {
     if &e.kind != b"CRAW" {
-        return Cr3TrackKind::Other(e.kind);
+        return Ok(Cr3TrackKind::Other(e.kind));
     }
-    let Some(body) = bytes.get(e.body..e.end) else { return Cr3TrackKind::Other(e.kind) };
+    if strict && e.end.saturating_sub(e.body) < CRAW_CHILDREN_AT {
+        return Err("truncated CRAW sample entry");
+    }
+    let Some(body) = bytes.get(e.body..e.end) else { return Ok(Cr3TrackKind::Other(e.kind)) };
     let (Some(width), Some(height)) = (be16(body, 24), be16(body, 26)) else {
-        return Cr3TrackKind::Other(e.kind);
+        return Ok(Cr3TrackKind::Other(e.kind));
+    };
+    let children = |from, to, budget: &mut usize| {
+        if strict { checked_boxes(bytes, from, to, budget) } else { Ok(boxes(bytes, from, to, budget)) }
     };
     let (mut cmp1, mut iad1, mut rendered) = (None, None, None);
-    for c in boxes(bytes, e.body.saturating_add(CRAW_CHILDREN_AT), e.end, budget) {
+    let mut codecs = 0usize;
+    for c in children(e.body.saturating_add(CRAW_CHILDREN_AT), e.end, budget)? {
+        codecs += usize::from(matches!(&c.kind, b"JPEG" | b"HEVC" | b"CMP1"));
         match &c.kind {
             b"JPEG" => rendered = Some(Cr3TrackKind::Jpeg),
             // HDR-capable cameras also put an HEVC preview in a CRAW entry,
@@ -477,7 +533,7 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
             b"HEVC" => rendered = Some(Cr3TrackKind::Other(c.kind)),
             b"CMP1" => cmp1 = Some((c.body, c.end - c.body)),
             b"CDI1" => {
-                for area in boxes(bytes, c.body.saturating_add(4), c.end, budget) {
+                for area in children(c.body.saturating_add(4), c.end, budget)? {
                     if &area.kind == b"IAD1" {
                         iad1 = Some((area.body, area.end - area.body));
                     }
@@ -486,15 +542,201 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
             _ => {}
         }
     }
+    if strict && codecs > 1 {
+        return Err("ambiguous CRAW sample entry codec");
+    }
     // A present, malformed CMP1 must remain a raw descriptor so its corruption
     // is reported. Only an explicitly identified rendered codec can establish
     // that a CRAW entry without CMP1 is a preview rather than a broken raw.
     if cmp1.is_none()
         && let Some(kind) = rendered
     {
-        return kind;
+        return Ok(kind);
     }
-    Cr3TrackKind::Raw { width, height, cmp1, iad1 }
+    Ok(Cr3TrackKind::Raw { width, height, cmp1, iad1 })
+}
+
+/// Every sample byte range of a `trak` box, strictly, for complete metadata inventories.
+/// Returns the track kind and all samples in order; malformed or partially mapped sample tables
+/// are refused instead of exposing only the first sample.
+const MAX_TRACK_SAMPLES: usize = 1 << 18;
+
+pub(crate) struct Cr3TrackSamples {
+    pub kind: Cr3TrackKind,
+    pub samples: Vec<(usize, usize)>,
+}
+
+/// The size of a full box body holding `count` entries of `entry` bytes; `None` when it overflows.
+fn table_len(count: usize, entry: usize) -> Option<usize> {
+    count.checked_mul(entry)?.checked_add(8)
+}
+
+pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Result<Cr3TrackSamples, &'static str> {
+    let mut stbl = None;
+    let mut stack = vec![(t.body, t.end, 0usize)];
+    while let Some((from, to, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err("track nesting depth exceeded");
+        }
+        for b in checked_boxes(bytes, from, to, budget)? {
+            if &b.kind == b"mdia" || &b.kind == b"minf" {
+                stack.push((b.body, b.end, depth + 1));
+            } else if &b.kind == b"stbl" && stbl.replace(b).is_some() {
+                return Err("track has multiple sample tables");
+            }
+        }
+    }
+    let stbl = stbl.ok_or("track has no sample table")?;
+    let (mut kind, mut sizes, mut constant_size, mut sample_count, mut chunk_offsets, mut stsc) = (None, None, None, None, None, None);
+    for b in checked_boxes(bytes, stbl.body, stbl.end, budget)? {
+        let body = bytes.get(b.body..b.end).ok_or("truncated track box")?;
+        // Choosing one of two tables could hide the samples the other one describes.
+        let repeated = match &b.kind {
+            b"stsd" => kind.is_some(),
+            b"stsc" => stsc.is_some(),
+            b"stsz" => sample_count.is_some(),
+            b"stco" | b"co64" => chunk_offsets.is_some(),
+            _ => false,
+        };
+        if repeated {
+            return Err("track repeats a sample table");
+        }
+        match &b.kind {
+            b"stsd" => {
+                if be32(body, 0).ok_or("truncated stsd")? != 0 || be32(body, 4).ok_or("truncated stsd")? != 1 {
+                    return Err("unsupported track sample description table");
+                }
+                let entries = checked_boxes(bytes, b.body.checked_add(8).ok_or("stsd overflow")?, b.end, budget)?;
+                let entry = entries.first().ok_or("track stsd has no sample entry")?;
+                if entries.len() != 1 {
+                    return Err("track sample description must have one entry");
+                }
+                kind = Some(sample_entry(bytes, entry, budget, true)?);
+            }
+            b"stsc" => {
+                let count = be32(body, 4).ok_or("truncated stsc")? as usize;
+                if be32(body, 0).ok_or("truncated stsc")? != 0
+                    || count == 0
+                    || count > body.len().saturating_sub(8) / 12
+                    || body.len() != 8 + count * 12
+                {
+                    return Err("malformed stsc table");
+                }
+                let mut table = Vec::with_capacity(count);
+                let mut previous_first = 0u32;
+                for i in 0..count {
+                    let at = 8 + i * 12;
+                    let first = be32(body, at).ok_or("truncated stsc")?;
+                    let per_chunk = be32(body, at + 4).ok_or("truncated stsc")?;
+                    let description = be32(body, at + 8).ok_or("truncated stsc")?;
+                    if first == 0 || (i == 0 && first != 1) || (i > 0 && first <= previous_first) || per_chunk == 0 || description != 1 {
+                        return Err("malformed stsc entry");
+                    }
+                    previous_first = first;
+                    table.push((first as usize, per_chunk as usize));
+                }
+                stsc = Some(table);
+            }
+            b"stsz" => {
+                if be32(body, 0).ok_or("truncated stsz")? != 0 {
+                    return Err("unsupported stsz version");
+                }
+                let fixed = be32(body, 4).ok_or("truncated stsz")? as usize;
+                let count = be32(body, 8).ok_or("truncated stsz")? as usize;
+                if count > MAX_TRACK_SAMPLES {
+                    return Err("track sample count limit exceeded");
+                }
+                if count == 0 {
+                    sizes = Some(Vec::new());
+                    sample_count = Some(0);
+                    constant_size = Some(0);
+                } else if fixed == 0 {
+                    if body.len() != 12 + count * 4 {
+                        return Err("malformed stsz table");
+                    }
+                    let mut table = Vec::with_capacity(count);
+                    for i in 0..count {
+                        table.push(be32(body, 12 + i * 4).ok_or("truncated stsz")? as usize);
+                    }
+                    sizes = Some(table);
+                    sample_count = Some(count);
+                } else {
+                    if body.len() != 12 {
+                        return Err("malformed stsz box");
+                    }
+                    constant_size = Some(fixed);
+                    sample_count = Some(count);
+                }
+            }
+            b"co64" => {
+                let count = be32(body, 4).ok_or("truncated co64")? as usize;
+                if be32(body, 0).ok_or("truncated co64")? != 0 || count == 0 || table_len(count, 8) != Some(body.len()) {
+                    return Err("malformed co64 table");
+                }
+                let mut offsets = Vec::with_capacity(count);
+                for i in 0..count {
+                    offsets.push(be64(body, 8 + i * 8).ok_or("truncated co64")?);
+                }
+                chunk_offsets = Some(offsets);
+            }
+            b"stco" => {
+                let count = be32(body, 4).ok_or("truncated stco")? as usize;
+                if be32(body, 0).ok_or("truncated stco")? != 0 || count == 0 || table_len(count, 4) != Some(body.len()) {
+                    return Err("malformed stco table");
+                }
+                let mut offsets = Vec::with_capacity(count);
+                for i in 0..count {
+                    offsets.push(u64::from(be32(body, 8 + i * 4).ok_or("truncated stco")?));
+                }
+                chunk_offsets = Some(offsets);
+            }
+            _ => {}
+        }
+    }
+    let kind = kind.ok_or("track has no sample description")?;
+    let count = sample_count.ok_or("track has no sample sizes")?;
+    if let Some(table) = &sizes {
+        if table.len() != count {
+            return Err("malformed sample sizes");
+        }
+    } else if constant_size.is_none() {
+        return Err("track has no sample sizes");
+    }
+    let offsets = chunk_offsets.ok_or("track has no chunk offsets")?;
+    let stsc = stsc.ok_or("track has no sample-to-chunk table")?;
+    let mut samples = Vec::with_capacity(count);
+    let mut sample_index = 0usize;
+    for (entry_index, &(first_chunk, per_chunk)) in stsc.iter().enumerate() {
+        let next_first = stsc.get(entry_index + 1).map_or(offsets.len() + 1, |&(first, _)| first);
+        if first_chunk > offsets.len() || next_first <= first_chunk {
+            return Err("malformed stsc chunk range");
+        }
+        let last_chunk = next_first.saturating_sub(1).min(offsets.len());
+        for chunk in first_chunk..=last_chunk {
+            let mut offset = offsets.get(chunk - 1).copied().ok_or("chunk offset missing")?;
+            if per_chunk > count.saturating_sub(sample_index) {
+                return Err("more samples mapped than sized");
+            }
+            for _ in 0..per_chunk {
+                let size = match &sizes {
+                    Some(table) => *table.get(sample_index).ok_or("more samples mapped than sized")?,
+                    None => constant_size.ok_or("track has no sample sizes")?,
+                };
+                let start = usize::try_from(offset).map_err(|_| "sample offset does not fit")?;
+                let end = start.checked_add(size).ok_or("sample range overflow")?;
+                if end > bytes.len() {
+                    return Err("track sample lies outside the file");
+                }
+                samples.push((start, end));
+                sample_index += 1;
+                offset = offset.checked_add(u64::try_from(size).map_err(|_| "sample size overflow")?).ok_or("sample offset overflow")?;
+            }
+        }
+    }
+    if sample_index != count {
+        return Err("track samples are not fully mapped");
+    }
+    Ok(Cr3TrackSamples { kind, samples })
 }
 
 /// A big-endian `u16` at `at`, or `None` when the buffer is shorter than that.
@@ -623,6 +865,70 @@ mod tests {
         file.extend(uuid(&XMP_UUID, b"<x:xmpmeta/>"));
         file.resize(payload_at as usize + 64, 0);
         file
+    }
+
+    #[test]
+    fn strict_tracks_refuse_broken_children_and_overmapped_fixed_samples() {
+        let read = |file: &[u8]| {
+            let mut budget = MAX_BOXES;
+            let track = &checked_boxes(file, 0, file.len(), &mut budget).unwrap()[0];
+            trak_samples(file, track, &mut budget)
+        };
+        let mut child = bx(b"JPEG", &[0; 4]);
+        let valid = trak(craw(16, 16, &child), 0, 1);
+        assert!(matches!(read(&valid).unwrap().kind, Cr3TrackKind::Jpeg));
+        child.pop();
+        assert!(read(&trak(craw(16, 16, &child), 0, 1)).is_err());
+
+        let fixed = [1u32, 1].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+        let mut file = trak_with_table(craw(16, 16, &[]), 0, 1, b"stsz", &fixed);
+        let at = file.windows(4).position(|w| w == b"stsc").unwrap() + 16;
+        file[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(read(&file), Err("more samples mapped than sized")));
+    }
+
+    #[test]
+    fn strict_tracks_refuse_ambiguous_tables_and_codecs() {
+        let read = |file: &[u8]| {
+            let mut budget = MAX_BOXES;
+            let track = &checked_boxes(file, 0, file.len(), &mut budget).unwrap()[0];
+            trak_samples(file, track, &mut budget)
+        };
+        // The later raw description would otherwise hide the timed metadata samples.
+        let table = |kind: &[u8; 4], words: &[u32]| full(kind, &words.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>());
+        let raw = full(b"stsd", &[&1u32.to_be_bytes()[..], &craw(16, 16, &bx(b"CMP1", &[0; 4]))].concat());
+        let extras = [
+            raw,
+            table(b"stsc", &[1, 1, 1, 1]),
+            table(b"stsz", &[1, 1]),
+            table(b"co64", &[1, 0, 0]),
+            table(b"stco", &[1, 0]),
+            // Not a sample table: an unrelated extra box stays acceptable.
+            table(b"stts", &[0]),
+        ];
+        let valid = trak(bx(b"CTMD", &[]), 0, 1);
+        let stbl_body = valid.windows(4).position(|w| w == b"stbl").unwrap() + 4;
+        for (i, extra) in extras.iter().enumerate() {
+            let stbl = [&valid[stbl_body..], extra].concat();
+            let track = read(&bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &stbl)))));
+            assert_eq!(track.is_ok(), i == 5, "extra table {i}");
+        }
+        for codecs in [[b"JPEG", b"HEVC"], [b"JPEG", b"CMP1"], [b"CMP1", b"JPEG"]] {
+            assert!(read(&trak(craw(16, 16, &codecs.map(|kind| bx(kind, &[0; 4])).concat()), 0, 1)).is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_jpeg_tracks_cannot_rescan_unbounded_media() {
+        let mut file = bx(b"ftyp", b"crx \0\0\0\0crx ");
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xda, 0, 2];
+        jpeg.resize(4096, 1);
+        jpeg.extend([0xff, 0xd9]);
+        let track = trak(craw(16, 16, &bx(b"JPEG", &[])), (file.len() + 8) as u64, jpeg.len() as u32);
+        file.extend(bx(b"mdat", &jpeg));
+        crate::inventory(&[file.clone(), bx(b"moov", &track)].concat()).unwrap();
+        file.extend(bx(b"moov", &track.repeat(2)));
+        assert!(matches!(crate::inventory(&file), Err(crate::InventoryError::Incomplete(_))));
     }
 
     #[test]

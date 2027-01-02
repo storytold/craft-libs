@@ -4520,6 +4520,7 @@ dependencies = [
  "craft-tiff",
  "craft-xml",
  "jiff",
+ "miniz_oxide 0.8.9",
  "proptest",
  "quick-xml 0.41.0",
  "serde",

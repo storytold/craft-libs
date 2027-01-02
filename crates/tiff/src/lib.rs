@@ -37,7 +37,7 @@ pub mod tags;
 pub mod writer;
 pub mod ycbcr;
 
-pub use reader::{DirectoryEntries, EntrySpan, ParseOptions, decode as decode_value, directory_entries, entry_span, parse_ifd_at};
+pub use reader::{DirectoryEntries, EntrySpan, ParseOptions, decode as decode_value, directory_entries, entry_span, inventory_ifd, parse_ifd_at};
 pub use writer::{IfdBuilder, ImageData, TiffWriter};
 
 use serde::{Deserialize, Serialize};
@@ -467,6 +467,17 @@ impl Tiff {
     /// IFD, entry value, pointer target, or IFD-chain link could not be fully inspected.
     pub fn parse_with_status(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
         reader::parse_with_status(data, opts)
+    }
+    /// Like [`Self::parse_with_status`], but also report incomplete metadata when a child
+    /// directory links to further directories the reader does not follow. Pixel preflight
+    /// only needs the ordinary directory walk.
+    pub fn parse_for_inventory(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+        reader::parse_directories(data, opts, true)
+    }
+    /// Like [`Self::parse_for_inventory`], for a block whose writer can leave out the next-directory
+    /// field of its only directory, as Canon's timed metadata does.
+    pub fn parse_unlinked_for_inventory(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+        reader::parse_unlinked(data, opts)
     }
     /// Header check only: returns the byte order and BigTIFF flag.
     pub fn sniff(data: &[u8]) -> Option<(ByteOrder, bool)> {

@@ -123,6 +123,43 @@ pub fn parse_iptc(b: &[u8]) -> Metadata {
     m
 }
 
+/// Whether an IPTC-IIM stream contains a non-blank location dataset: City (2:90), Sub-location (2:92),
+/// Province/State (2:95), Country Code (2:100) or Country Name (2:101). Malformed or truncated
+/// datasets are returned as errors so a caller proving absence can refuse the file.
+pub fn iptc_has_location(b: &[u8]) -> Result<bool, String> {
+    let mut utf8 = false;
+    let mut located = false;
+    let mut i = 0usize;
+    while i < b.len() {
+        if b.get(i) == Some(&0) && b.get(i..).is_some_and(|tail| tail.iter().all(|&byte| byte == 0)) {
+            break;
+        }
+        if i + 5 > b.len() || b[i] != 0x1c {
+            return Err("malformed IPTC-IIM dataset header".into());
+        }
+        let (rec, ds) = (b[i + 1], b[i + 2]);
+        let mut size = usize::from(u16::from_be_bytes([b[i + 3], b[i + 4]]));
+        let mut at = i + 5;
+        if size & 0x8000 != 0 {
+            let n = size & 0x7fff;
+            if n == 0 || n > 4 || at + n > b.len() {
+                return Err("malformed extended IPTC-IIM dataset length".into());
+            }
+            size = b[at..at + n].iter().fold(0usize, |a, &c| (a << 8) | usize::from(c));
+            at += n;
+        }
+        let end = at.checked_add(size).filter(|&end| end <= b.len()).ok_or_else(|| "truncated IPTC-IIM dataset".to_string())?;
+        let data = &b[at..end];
+        match (rec, ds) {
+            (1, 90) => utf8 = data == b"\x1b%G",
+            (2, 90 | 92 | 95 | 100 | 101) if !decode(data, utf8).is_empty() => located = true,
+            _ => {}
+        }
+        i = end;
+    }
+    Ok(located)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -172,6 +209,28 @@ pub(crate) mod tests {
         assert_eq!(m.credit.as_deref(), Some("Agency"));
         assert_eq!(m.caption.as_deref(), Some("A caption"));
         assert_eq!(m.capture_time.unwrap().to_iso(), "2021-03-04T10:11:12+01:00");
+    }
+
+    #[test]
+    fn iptc_location_datasets_are_detected_and_malformed_streams_refused() {
+        let mut city = Vec::new();
+        ds(&mut city, 1, 90, b"\x1b%G");
+        ds(&mut city, 2, 90, b"Rome");
+        assert!(iptc_has_location(&city).unwrap());
+        let mut blank = Vec::new();
+        ds(&mut blank, 2, 90, b"  ");
+        ds(&mut blank, 2, 101, b"");
+        assert!(!iptc_has_location(&blank).unwrap());
+        let mut after = Vec::new();
+        ds(&mut after, 2, 5, b"Title");
+        ds(&mut after, 2, 95, b"Lazio");
+        assert!(iptc_has_location(&after).unwrap());
+        assert!(iptc_has_location(&[0x1c, 2, 90, 0, 9, b'R']).is_err());
+        assert!(iptc_has_location(b"not iptc").is_err());
+        // trailing all-zero padding is tolerated
+        let mut padded = city;
+        padded.extend_from_slice(&[0, 0]);
+        assert!(iptc_has_location(&padded).unwrap());
     }
 
     fn capture_time(time: Option<&[u8]>) -> Metadata {

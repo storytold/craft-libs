@@ -151,8 +151,8 @@ pub fn embedded_ref(bytes: &[u8]) -> EmbeddedRef<'_> {
     }
 }
 
-const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+pub(crate) const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(crate) const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
 /// JPEG frame, marker and metadata details collected before the first scan.
 #[derive(Debug, Default)]
@@ -496,7 +496,7 @@ fn verified_extension_guid(headers: &[(&[u8], u32)], chunks_by_offset: &[(u32, V
 }
 
 /// IPTC-IIM block (resource 0x0404) from a Photoshop image-resource stream (`8BIM` records).
-fn photoshop_iptc(mut b: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn photoshop_iptc(mut b: &[u8]) -> Option<Vec<u8>> {
     while b.len() >= 12 && &b[..4] == b"8BIM" {
         let id = u16::from_be_bytes([b[4], b[5]]);
         let name_len = b[6] as usize;

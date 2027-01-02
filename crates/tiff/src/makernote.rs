@@ -47,8 +47,41 @@ pub struct MakerNote {
 /// start is the enclosing TIFF header. `order` is the enclosing stream's byte order. `make` (the Exif Make) is
 /// used only as a hint for header-less notes. Returns `None` for unknown or unparsable notes.
 pub fn parse_makernote(data: &[u8], offset: u64, len: u64, order: ByteOrder, make: &str) -> Option<MakerNote> {
+    parse_note(data, offset, len, order, make, false)
+}
+
+/// Inspect a maker note and its optional PreviewIFD with exhaustive directory checks.
+/// An unrecognized note or incomplete directory cannot establish preview coverage.
+pub fn inventory_makernote(data: &[u8], offset: u64, len: u64, order: ByteOrder, make: &str) -> Option<(MakerNote, Option<Ifd>)> {
+    let note = parse_note(data, offset, len, order, make, true)?;
+    let nikon = matches!(note.kind, MakerNoteKind::NikonV1 | MakerNoteKind::NikonV3);
+    let preview = if let Some(entry) = note.ifd.get(0x0011) {
+        // Other vendors reuse this tag for settings. Only follow it outside Nikon
+        // when it actually resolves to a directory, as in the RAW preview reader.
+        let at = note.ifd.u64(0x0011).and_then(|off| note.base.checked_add(off));
+        let opts = ParseOptions::default();
+        if nikon {
+            if entry.count() != 1 {
+                return None;
+            }
+            Some(crate::reader::inventory_ifd(data, at?, note.order, note.base, &opts).ok()?)
+        } else if let Some(at) = at
+            && parse_ifd_at(data, at, note.order, note.base, false, &opts).is_ok()
+        {
+            Some(crate::reader::inventory_ifd(data, at, note.order, note.base, &opts).ok()?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Some((note, preview))
+}
+
+fn parse_note(data: &[u8], offset: u64, len: u64, order: ByteOrder, make: &str, strict: bool) -> Option<MakerNote> {
     let start = usize::try_from(offset).ok()?;
-    let end = start.checked_add(usize::try_from(len).ok()?)?.min(data.len());
+    let end = start.checked_add(usize::try_from(len).ok()?)?;
+    let end = if strict { end } else { end.min(data.len()) };
     let note = data.get(start..end)?;
     let order_at = |i: usize| match note.get(i..i + 2) {
         Some(b"II") => Some(ByteOrder::Little),
@@ -61,7 +94,16 @@ pub fn parse_makernote(data: &[u8], offset: u64, len: u64, order: ByteOrder, mak
     // kilobytes are loaded, would decode allocations no actual data backs).
     let opts = ParseOptions { max_ifds: 64, max_depth: 3, value_budget: Some(1 << 20), ..Default::default() };
     let try_parse = |kind: MakerNoteKind, ifd_at: u64, base: u64, ord: ByteOrder| -> Option<MakerNote> {
-        let (ifd, _) = parse_ifd_at(data, ifd_at, ord, base, false, &opts).ok()?;
+        let ifd = if strict {
+            // The directory itself belongs to the note. Its values may live
+            // elsewhere in the enclosing TIFF, so keep the full buffer for them.
+            let relative = usize::try_from(ifd_at).ok()?.checked_sub(start)?;
+            let count = usize::from(ord.read_u16(note, relative)?);
+            note.get(relative..relative.checked_add(6 + count * 12)?)?;
+            crate::reader::inventory_ifd(data, ifd_at, ord, base, &opts).ok()?
+        } else {
+            parse_ifd_at(data, ifd_at, ord, base, false, &opts).ok()?.0
+        };
         (!ifd.entries.is_empty()).then_some(MakerNote { kind, order: ord, base, ifd })
     };
     if note.starts_with(b"Nikon\0") {
@@ -98,10 +140,16 @@ pub fn parse_makernote(data: &[u8], offset: u64, len: u64, order: ByteOrder, mak
         let ord = order_at(8).unwrap_or(order);
         return try_parse(MakerNoteKind::Pentax, offset + 10, offset, ord);
     }
-    if (note.starts_with(b"SONY") || note.starts_with(b"VHAB     \0"))
-        && let Some(m) = try_parse(MakerNoteKind::Sony, offset + 12, 0, order)
-    {
-        return Some(m);
+    if note.starts_with(b"SONY") || note.starts_with(b"VHAB     \0") {
+        let sony = try_parse(MakerNoteKind::Sony, offset + 12, 0, order);
+        if strict || sony.is_some() {
+            return sony;
+        }
+    }
+    // Offsets count from the note's start. `MakerNoteKind` has no entry for this layout, and readers take
+    // `Plain` for camera fields it does not have, so only the exhaustive walk opens it.
+    if strict && note.starts_with(b"Apple iOS\0") {
+        return try_parse(MakerNoteKind::Plain, offset + 14, offset, order_at(12)?);
     }
     let _ = make;
     try_parse(MakerNoteKind::Plain, offset, 0, order)

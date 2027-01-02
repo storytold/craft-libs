@@ -14,7 +14,7 @@ use std::borrow::Cow;
 const SIGNATURE: &[u8; 12] = b"\0\0\0\x0cJXL \r\n\x87\n";
 
 /// A decompressed `brob` payload larger than this is left out, as too large for metadata.
-const MAX_BROB: usize = 32 << 20;
+pub(crate) const MAX_BROB: usize = 32 << 20;
 
 /// The per-file `brob` budget for bytes read and one maximum standard window per read error.
 const MAX_BROB_TOTAL: usize = 4 * MAX_BROB;
@@ -93,6 +93,11 @@ fn metadata_within(bytes: &[u8], mut brob_left: usize) -> Embedded {
 pub(crate) fn exif_tiff(payload: &[u8]) -> Option<&[u8]> {
     let skip = be32(payload, 0).and_then(|v| usize::try_from(v).ok())?.checked_add(4)?;
     payload.get(skip..).filter(|b| !b.is_empty())
+}
+
+/// Decompress a `brob` stream like [`unbrotli`], to at most `max` bytes.
+pub(crate) fn unbrotli_limit(stream: &[u8], mut max: usize) -> Option<Vec<u8>> {
+    unbrotli(stream, &mut max)
 }
 
 /// Decompress a `brob` stream with a standard window and at most [`MAX_BROB`] bytes of output, or

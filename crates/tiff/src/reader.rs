@@ -177,8 +177,13 @@ pub(crate) fn parse(data: &[u8], opts: &ParseOptions) -> Result<Tiff> {
 }
 
 pub(crate) fn parse_with_status(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+    parse_directories(data, opts, false)
+}
+
+pub(crate) fn parse_directories(data: &[u8], opts: &ParseOptions, inventory: bool) -> Result<(Tiff, bool)> {
     let (order, big, first) = header_with(data, opts.accept_raw_magic)?;
     let mut ctx = Ctx::new(data, order, big, opts);
+    ctx.inventory = inventory;
     let mut ifds = Vec::new();
     let mut off = first;
     // the top-level chain stops at an IFD it already holds (a `next` pointer looping back)
@@ -209,12 +214,51 @@ pub(crate) fn parse_with_status(data: &[u8], opts: &ParseOptions) -> Result<(Tif
     Ok((Tiff { order, bigtiff: big, ifds }, ctx.complete))
 }
 
+/// [`parse_directories`] for an inventory, for writers that leave the next-directory field out of a
+/// block's only directory (Canon's timed metadata). The field is taken as left out only when its place
+/// is past the block's end or belongs to a value; otherwise it is a link like any other.
+pub(crate) fn parse_unlinked(data: &[u8], opts: &ParseOptions) -> Result<(Tiff, bool)> {
+    let (order, big, first) = header_with(data, opts.accept_raw_magic)?;
+    let dir = directory_entries(data, first, order, big, opts.max_entries)?;
+    let end = dir.table.saturating_add(dir.read.saturating_mul(dir.entry_size));
+    let left_out = !big
+        && reads_every_entry(dir.declared, dir.read)
+        && (end == data.len()
+            || dir.positions().filter_map(|at| entry_span(data, at, order, big, 0)).any(|span| span.len > 4 && span.start == end as u64));
+    if !left_out {
+        return parse_directories(data, opts, true);
+    }
+    let mut ctx = Ctx::new(data, order, big, opts);
+    ctx.inventory = true;
+    ctx.unlinked = Some(first);
+    let (ifd, _) = ctx.ifd(first, 0, 0)?;
+    // A value's bytes that also lead to another directory could be either. Most small numbers lead to
+    // bytes that can pass for the start of one, so it counts only when all of it can be read.
+    let links = order.read_u32(data, end).map(u64::from).filter(|&next| next != 0 && next != first).is_some_and(|next| {
+        directory_entries(data, next, order, big, opts.max_entries)
+            .is_ok_and(|dir| reads_every_entry(dir.declared, dir.read) && dir.positions().all(|at| entry_span(data, at, order, big, 0).is_some()))
+    });
+    Ok((Tiff { order, bigtiff: big, ifds: vec![ifd] }, ctx.complete && !links))
+}
+
 /// Parse one IFD at absolute `offset` whose value offsets (and child IFD pointers) are relative to
 /// `base` (absolute position = `base + stored offset`). Returns the IFD and the absolute offset of the
 /// next IFD (0 when there is none). Used for maker notes, which often use their own offset base.
 pub fn parse_ifd_at(data: &[u8], offset: u64, order: ByteOrder, base: u64, bigtiff: bool, opts: &ParseOptions) -> Result<(Ifd, u64)> {
     let mut ctx = Ctx::new(data, order, bigtiff, opts);
     ctx.ifd(offset, base, 0)
+}
+
+/// Like [`parse_ifd_at`] for a directory that a private tag points to, but only when it is read whole:
+/// a damaged entry, a next directory or a child directory is an error.
+pub fn inventory_ifd(data: &[u8], offset: u64, order: ByteOrder, base: u64, opts: &ParseOptions) -> Result<Ifd> {
+    let mut ctx = Ctx::new(data, order, false, opts);
+    ctx.inventory = true;
+    let (ifd, next) = ctx.ifd(offset, base, 0)?;
+    if !ctx.complete || next != 0 || !ifd.sub_ifds.is_empty() || ifd.exif.is_some() || ifd.gps.is_some() || ifd.interop.is_some() {
+        return Err(TiffError::Invalid("incomplete private directory".into()));
+    }
+    Ok(ifd)
 }
 
 struct Ctx<'a> {
@@ -236,6 +280,9 @@ struct Ctx<'a> {
     entries_total: usize,
     /// False once an IFD, entry, pointer target or chain link could not be fully inspected.
     complete: bool,
+    inventory: bool,
+    /// The directory without a next-directory field.
+    unlinked: Option<u64>,
 }
 
 /// What parsing one IFD and its children used up: a copy of it is charged the same.
@@ -256,7 +303,20 @@ struct Parsed {
 impl<'a> Ctx<'a> {
     fn new(data: &'a [u8], order: ByteOrder, big: bool, opts: &'a ParseOptions) -> Self {
         let budget = opts.budget_for(data.len());
-        Self { data, order, big, opts, ancestors: Vec::new(), visits: 0, parsed: HashMap::new(), budget, entries_total: 0, complete: true }
+        Self {
+            data,
+            order,
+            big,
+            opts,
+            ancestors: Vec::new(),
+            visits: 0,
+            parsed: HashMap::new(),
+            budget,
+            entries_total: 0,
+            complete: true,
+            inventory: false,
+            unlinked: None,
+        }
     }
 
     fn read_off(&self, pos: usize) -> Option<u64> {
@@ -334,7 +394,9 @@ impl<'a> Ctx<'a> {
         entries.dedup_by_key(|e| e.tag);
         // the next-IFD pointer follows the last entry, read only when every declared entry was (checked: a BigTIFF
         // count can be anything up to u64::MAX)
-        let next = if reads_every_entry(dir.declared, dir.read) {
+        let next = if self.unlinked == Some(offset) {
+            0
+        } else if reads_every_entry(dir.declared, dir.read) {
             match dir.read.checked_mul(dir.entry_size).and_then(|n| n.checked_add(dir.table)).and_then(|p| self.read_off(p)) {
                 Some(0) => 0,
                 None => {
@@ -369,8 +431,13 @@ impl<'a> Ctx<'a> {
                 self.complete = false;
             }
             for o in offs {
-                match base.checked_add(o).and_then(|abs| self.ifd(abs, base, depth + 1).ok().map(|(sub, _)| sub)) {
-                    Some(sub) => ifd.sub_ifds.push(sub),
+                match base.checked_add(o).and_then(|abs| self.ifd(abs, base, depth + 1).ok()) {
+                    Some((sub, next)) => {
+                        if self.inventory && next != 0 {
+                            self.complete = false;
+                        }
+                        ifd.sub_ifds.push(sub);
+                    }
                     None => self.complete = false,
                 }
             }
@@ -395,14 +462,19 @@ impl<'a> Ctx<'a> {
         if value.count() != 1 {
             self.complete = false;
         }
-        let parsed = value
-            .get_u64(0)
-            .and_then(|offset| base.checked_add(offset))
-            .and_then(|offset| self.ifd(offset, base, depth + 1).ok().map(|(child, _)| Box::new(child)));
-        if parsed.is_none() {
-            self.complete = false;
+        let parsed = value.get_u64(0).and_then(|offset| base.checked_add(offset)).and_then(|offset| self.ifd(offset, base, depth + 1).ok());
+        match parsed {
+            Some((child, next)) => {
+                if self.inventory && next != 0 {
+                    self.complete = false;
+                }
+                Some(Box::new(child))
+            }
+            None => {
+                self.complete = false;
+                None
+            }
         }
-        parsed
     }
 
     fn entry(&mut self, p: usize, base: u64) -> Option<Entry> {
@@ -583,6 +655,15 @@ mod tests {
         let t = Tiff::parse(&shared_children(38, 56, 56, 56)).unwrap();
         assert_eq!(t.ifds.len(), 2);
         assert_eq!(t.ifds[1].u64(0x0101), Some(56));
+    }
+
+    #[test]
+    fn unvisited_child_chain_only_blocks_exhaustive_inventory() {
+        let mut bytes = shared_children(38, 38, 38, 0);
+        bytes[52..56].copy_from_slice(&56u32.to_le_bytes());
+        let opts = ParseOptions::default();
+        assert!(Tiff::parse_with_status(&bytes, &opts).unwrap().1);
+        assert!(!Tiff::parse_for_inventory(&bytes, &opts).unwrap().1);
     }
 
     #[test]
