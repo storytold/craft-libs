@@ -4,6 +4,11 @@
 //! The options serialize with camelCase names, so an app's command takes the same object its automation sends and
 //! the window remembers. Unknown fields are refused, so a request is never answered as done for an option that was not
 //! read. The file names come from [`craft_naming`]: up to four parts, one serial counter across the list.
+//!
+//! A format's own options are read by some writers only; so far TIFF has one, its compression. The app names the
+//! formats whose own options its writer reads, to the window and to [`SaveImagesOptions::problem_for`]; options that
+//! set the own option of any other format are refused, as an unknown field is. JPEG's options are not part of this:
+//! the window shows them for every app.
 
 use serde::{Deserialize, Serialize};
 
@@ -295,6 +300,20 @@ impl QualityBand {
     }
 }
 
+/// How a TIFF's pixel data is compressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum TiffCompression {
+    /// No compression.
+    #[default]
+    None,
+    /// LZW.
+    Lzw,
+    /// ZIP (Deflate).
+    Zip,
+}
+
 /// What Save Images writes: the Save Options window's settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -354,6 +373,8 @@ pub struct SaveImagesOptions {
     pub sharpen_for: SharpenFor,
     /// How strong the sharpening is.
     pub amount: SharpenAmount,
+    /// TIFF: how the pixel data is compressed.
+    pub tiff_compression: TiffCompression,
 }
 
 impl Default for SaveImagesOptions {
@@ -386,6 +407,8 @@ impl Default for SaveImagesOptions {
             sharpen: false,
             sharpen_for: SharpenFor::Screen,
             amount: SharpenAmount::Standard,
+            // Measured in the reference application (photocraft#28753): no compression.
+            tiff_compression: TiffCompression::None,
         }
     }
 }
@@ -491,8 +514,16 @@ impl SaveImagesOptions {
     }
 
     /// Why the options can't be saved with, or `None`: Save in New Location needs a folder, the quality and the sizes
-    /// must be in range.
+    /// must be in range, and the TIFF compression must be none. This is the check of a writer that does not read the
+    /// compression; one that does asks [`problem_for`](Self::problem_for).
     pub fn problem(&self) -> Option<String> {
+        self.problem_for(&[])
+    }
+
+    /// [`problem`](Self::problem) for a writer that reads the own options of `formats`. So far TIFF has one,
+    /// [`tiff_compression`](Self::tiff_compression): unless TIFF is among `formats` it must be none, so a save is
+    /// never answered as done for an option that was not read. JPEG's options are not part of this check.
+    pub fn problem_for(&self, formats: &[SaveFormat]) -> Option<String> {
         if self.destination == SaveDestination::NewLocation && self.folder.trim().is_empty() {
             return Some("Save in New Location needs a folder".to_owned());
         }
@@ -519,6 +550,26 @@ impl SaveImagesOptions {
         if self.resolution == 0 {
             return Some("the resolution must be above zero".to_owned());
         }
+        self.unread_options(formats)
+    }
+
+    /// The last refusal of [`problem_for`](Self::problem_for) alone: the TIFF compression is set, and the writer, which
+    /// reads the own options of `formats`, does not read TIFF's.
+    pub(crate) fn unread_options(&self, formats: &[SaveFormat]) -> Option<String> {
+        if self.tiff_compression != TiffCompression::None && !formats.contains(&SaveFormat::Tiff) {
+            return Some("the TIFF compression is not read by this writer yet: leave tiffCompression at none".to_owned());
+        }
         None
+    }
+
+    /// `self` as a writer that reads the own options of `formats` can be given it: the TIFF compression is none again
+    /// unless it reads TIFF's. For options kept from a writer that read more.
+    #[cfg(feature = "ui")]
+    #[must_use]
+    pub(crate) fn without_unread_options(mut self, formats: &[SaveFormat]) -> Self {
+        if !formats.contains(&SaveFormat::Tiff) {
+            self.tiff_compression = TiffCompression::None;
+        }
+        self
     }
 }

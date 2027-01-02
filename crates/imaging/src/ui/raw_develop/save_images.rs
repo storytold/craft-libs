@@ -1,10 +1,10 @@
 //! Save Images: the Save Options window, the Save Image rows of the filmstrip's right-click menu, and the words of both.
 //!
-//! The window edits a draft of [`SaveImagesOptions`]: Preset, Destination, File Naming, Format (with the JPEG options),
-//! Color Space, Image Sizing and Output Sharpening, then Save or Cancel. The workspace keeps the options a Save used
-//! (with Begin Numbering moved on) in a saved slot, so the next window starts from them; Cancel keeps nothing. A
-//! format the app has no writer for is listed but disabled, with the reason, and the JPEG metadata choices, which the
-//! app does not write yet, show disabled with a note.
+//! The window edits a draft of [`SaveImagesOptions`]: Preset, Destination, File Naming, Format (with the JPEG options,
+//! or the TIFF ones where the app's writer reads them), Color Space, Image Sizing and Output Sharpening, then Save or
+//! Cancel. The workspace keeps the options a Save used (with Begin Numbering moved on) in a saved slot, so the next
+//! window starts from them; Cancel keeps nothing. A format the app has no writer for is listed but disabled, with the
+//! reason, and the JPEG metadata choices, which the app does not write yet, show disabled with a note.
 
 use craft_behavior::IconId;
 use craft_theme::TypeRole;
@@ -27,7 +27,7 @@ use egui::Ui;
 use super::commands::RawDevelopCommands;
 use crate::save_images::{
     DateOrder, ExtensionCase, MAX_QUALITY, NAME_PARTS, NameCase, NameInput, NamePart, QualityBand, SaveDepth, SaveDestination, SaveFit, SaveFormat,
-    SaveImagesOptions, SaveIntent, SaveMetadata, SavePreset, SaveSpace, SharpenAmount, SharpenFor,
+    SaveImagesOptions, SaveIntent, SaveMetadata, SavePreset, SaveSpace, SharpenAmount, SharpenFor, TiffCompression,
 };
 
 craft_ui::words! {
@@ -148,6 +148,18 @@ craft_ui::words! {
         limit_size: "rawDevelopSave.limitSize" = "Limit File Size To";
         /// The size limit field, in kilobytes.
         limit_kb: "rawDevelopSave.limitKb" = "File size limit (K)";
+        /// The TIFF Compression list.
+        tiff_compression: "rawDevelopSave.tiffCompression" = "Compression";
+        /// TIFF compression: none.
+        compression_none: "rawDevelopSave.compressionNone" = "None";
+        /// TIFF compression: LZW.
+        compression_lzw: "rawDevelopSave.compressionLzw" = "LZW";
+        /// TIFF compression: ZIP.
+        compression_zip: "rawDevelopSave.compressionZip" = "ZIP";
+        /// TIFF: Save Transparency.
+        tiff_transparency: "rawDevelopSave.tiffTransparency" = "Save Transparency";
+        /// Why Save Transparency is disabled.
+        tiff_transparency_note: "rawDevelopSave.tiffTransparencyNote" = "No empty areas to keep transparent";
         /// The Color Space section.
         color_space: "rawDevelopSave.colorSpace" = "Color Space";
         /// The Space list.
@@ -257,6 +269,8 @@ pub(super) enum SaveOutcome {
 pub(super) struct SaveView<'a> {
     /// The formats the app writes.
     pub(super) formats: &'a [SaveFormat],
+    /// The formats whose own options the app's writer reads: only for these does a format show its own rows.
+    pub(super) format_options: &'a [SaveFormat],
     /// The first photo saved, for the Example line.
     pub(super) first: Option<&'a NameInput>,
     /// A save is running: Save waits until it has ended.
@@ -376,7 +390,7 @@ pub(super) fn show_window(
     common: &CommonWords,
 ) -> Option<SaveOutcome> {
     let format_ok = view.formats.contains(&window.draft.format);
-    let ready = format_ok && window.draft.problem().is_none() && !view.running;
+    let ready = format_ok && window.draft.problem_for(view.format_options).is_none() && !view.running;
     let buttons =
         [FooterButton::new(words.save.clone(), DialogRole::Accept).enabled(ready), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
     let mut open = true;
@@ -501,7 +515,8 @@ fn naming_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
     );
 }
 
-/// Format: the list (formats without a writer disabled, with the reason) and the JPEG options.
+/// Format: the list (formats without a writer disabled, with the reason), the JPEG options and, where the app's writer
+/// reads them, the TIFF options.
 fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) {
     let entries: Vec<Entry<SaveFormat>> = SaveFormat::ALL
         .iter()
@@ -514,6 +529,9 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
         draft.format = *picked;
     }
     if draft.format != SaveFormat::Jpeg {
+        if draft.format == SaveFormat::Tiff && view.format_options.contains(&SaveFormat::Tiff) {
+            tiff_rows(ui, draft, words);
+        }
         return;
     }
     let metadata: Vec<(SaveMetadata, Label)> = SaveMetadata::ALL
@@ -559,6 +577,31 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
     Row::new().id_salt("limit").show(ui, |ui, _| {
         check(ui, &words.limit_size, &mut draft.limit_size, true, "limit-size");
         whole(ui, &words.limit_kb, &mut draft.limit_kb, 1.0..=1_000_000.0, draft.limit_size, "limit-kb");
+    });
+}
+
+/// The TIFF options: Compression, under its name, and Save Transparency. Save Transparency is listed so the window
+/// reads as the reference's, but greyed, as it is there for a photo without empty areas: nothing in RAW Develop leaves
+/// any yet (its Geometry section, photocraft#27267, and a crop past the picture, photocraft#28606, will), and the
+/// option comes with what fills them (photocraft#28654).
+fn tiff_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWords) {
+    let compressions = [
+        Entry::new(TiffCompression::None, words.compression_none.clone()),
+        Entry::new(TiffCompression::Lzw, words.compression_lzw.clone()),
+        Entry::new(TiffCompression::Zip, words.compression_zip.clone()),
+    ];
+    // Bound to the draft, so Escape in the open list gives back the compression it opened with.
+    Field::new(words.tiff_compression.clone()).id_salt("tiff-compression").show(ui, |ui, _| {
+        Select::new(words.tiff_compression.clone(), Bind::bound(&mut draft.tiff_compression), &compressions).id_salt("list").show(ui);
+    });
+    Row::new().id_salt("tiff-transparency").show(ui, |ui, _| {
+        Checkbox::new(Bind::given(false))
+            .label(words.tiff_transparency.clone())
+            .enabled(false)
+            .description(words.tiff_transparency_note.as_str().to_owned())
+            .id_salt("box")
+            .show(ui);
+        Text::new(words.tiff_transparency_note.clone()).role(TypeRole::Caption).show(ui);
     });
 }
 
