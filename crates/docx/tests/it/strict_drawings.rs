@@ -180,3 +180,172 @@ fn strict_shapes_are_saved_and_reopened() {
     assert_eq!(objects(&reopened), objects(&strict));
     assert_eq!(box_texts(&reopened), ["Strict text box"]);
 }
+
+/// `xml`, written with Transitional URIs, as a Strict producer names them.
+fn strictly(xml: &str) -> String {
+    xml.replace("schemas.openxmlformats.org/drawingml/2006/", "purl.oclc.org/ooxml/drawingml/")
+        .replace("schemas.openxmlformats.org/officeDocument/2006/", "purl.oclc.org/ooxml/officeDocument/")
+}
+
+const CUSTOM_DATA: &[u8] = br#"<data xmlns="http://purl.oclc.org/ooxml/drawingml/chart">mine</data>"#;
+const WORKBOOK: &[u8] = b"PK not really a workbook \x00\xff http://purl.oclc.org/ooxml/drawingml/main";
+
+/// An inline bar chart (with shapes drawn on it and an embedded workbook) and a SmartArt diagram. A
+/// glossary entry has the same chart, as after inserting the entry in the document.
+fn objects_package(strict: bool) -> Vec<u8> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const DML: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+    const DSP: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
+    const DRAWING_REL: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
+    const CT: &str = "application/vnd.openxmlformats-officedocument";
+    let n = if strict { &STRICT_WORD } else { &TRANSITIONAL };
+    let named = |xml: String| if strict { strictly(&xml) } else { xml };
+    let rels = |list: &[(&str, String, &str)]| {
+        let list: String = list.iter().map(|(id, kind, target)| format!(r#"<Relationship Id="{id}" Type="{kind}" Target="{target}"/>"#)).collect();
+        named(format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{list}</Relationships>"#))
+    };
+    let rel = |id, kind: &str, target| (id, format!("{REL}/{kind}"), target);
+    let inline = |id: u32, uri: &str, payload: String| {
+        named(format!(
+            r#"<w:r><w:drawing><wp:inline><wp:extent cx="2743200" cy="1828800"/><wp:docPr id="{id}" name="Object {id}"/><a:graphic xmlns:a="{DML}/main"><a:graphicData uri="{DML}/{uri}">{payload}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        ))
+    };
+    let chart_ref = inline(1, "chart", format!(r#"<c:chart xmlns:c="{DML}/chart" xmlns:r="{REL}" r:id="rIdChart"/>"#));
+    let diagram_ref = inline(
+        2,
+        "diagram",
+        format!(r#"<dgm:relIds xmlns:dgm="{DML}/diagram" xmlns:r="{REL}" r:dm="rIdData" r:lo="rIdLayout" r:qs="rIdStyle" r:cs="rIdColors"/>"#),
+    );
+    let document =
+        format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:document {}><w:body><w:p>{chart_ref}{diagram_ref}</w:p></w:body></w:document>"#, n.ns);
+    let chart = named(format!(
+        r#"<c:chartSpace xmlns:c="{DML}/chart" xmlns:a="{DML}/main" xmlns:r="{REL}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart><c:externalData r:id="rIdBook"/><c:userShapes r:id="rIdShapes"/></c:chartSpace>"#
+    ));
+    let shapes = named(format!(r#"<c:userShapes xmlns:c="{DML}/chart" xmlns:cdr="{DML}/chartDrawing"/>"#));
+    let data = named(format!(
+        r#"<dgm:dataModel xmlns:dgm="{DML}/diagram" xmlns:a="{DML}/main"><dgm:ptLst/><dgm:extLst><a:ext uri="{DSP}"><dsp:dataModelExt xmlns:dsp="{DSP}" relId="rIdDrawing"/></a:ext></dgm:extLst></dgm:dataModel>"#
+    ));
+    let empty = |root: &str| named(format!(r#"<dgm:{root} xmlns:dgm="{DML}/diagram"/>"#));
+    let drawing = named(format!(
+        r#"<dsp:drawing xmlns:dsp="{DSP}" xmlns:a="{DML}/main"><dsp:spTree><dsp:sp><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{}</dsp:spPr></dsp:sp></dsp:spTree></dsp:drawing>"#,
+        solid("2E86C1")
+    ));
+    let glossary = named(format!(
+        r#"<w:glossaryDocument {}><w:docParts><w:docPart><w:docPartPr><w:name w:val="Sales"/><w:category><w:name w:val="General"/><w:gallery w:val="autoTxt"/></w:category></w:docPartPr><w:docPartBody><w:p>{}</w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#,
+        n.ns,
+        inline(3, "chart", format!(r#"<c:chart xmlns:c="{DML}/chart" xmlns:r="{REL}" r:id="rIdChart"/>"#))
+    ));
+    let glossary_rels = rels(&[rel("rIdChart", "chart", "../charts/chart1.xml")]);
+    let parts = [
+        ("word/charts/chart1.xml", format!("{CT}.drawingml.chart+xml"), chart),
+        // Typed only by the default for `.xml`, as some producers leave it.
+        ("word/drawings/drawing1.xml", "application/xml".to_string(), shapes),
+        ("word/glossary/document.xml", format!("{CT}.wordprocessingml.document.glossary+xml"), glossary),
+        ("word/diagrams/data1.xml", format!("{CT}.drawingml.diagramData+xml"), data),
+        ("word/diagrams/layout1.xml", format!("{CT}.drawingml.diagramLayout+xml"), empty("layoutDef")),
+        ("word/diagrams/quickStyle1.xml", format!("{CT}.drawingml.diagramStyle+xml"), empty("styleDef")),
+        ("word/diagrams/colors1.xml", format!("{CT}.drawingml.diagramColors+xml"), empty("colorsDef")),
+        ("word/diagrams/drawing1.xml", "application/vnd.ms-office.drawingml.diagramDrawing+xml".to_string(), drawing),
+    ];
+    let overrides: String = parts.iter().map(|(name, ct, _)| format!(r#"<Override PartName="/{name}" ContentType="{ct}"/>"#)).collect();
+    let types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="xlsx" ContentType="{CT}.spreadsheetml.sheet"/>{overrides}</Types>"#
+    );
+    let document_rels = rels(&[
+        rel("rIdChart", "chart", "charts/chart1.xml"),
+        rel("rIdData", "diagramData", "diagrams/data1.xml"),
+        rel("rIdLayout", "diagramLayout", "diagrams/layout1.xml"),
+        rel("rIdStyle", "diagramQuickStyle", "diagrams/quickStyle1.xml"),
+        rel("rIdColors", "diagramColors", "diagrams/colors1.xml"),
+        ("rIdDrawing", DRAWING_REL.to_string(), "diagrams/drawing1.xml"),
+        rel("rIdCustom", "customXml", "../customXml/item1.xml"),
+        rel("rIdGlossary", "glossaryDocument", "glossary/document.xml"),
+    ]);
+    let chart_rels = rels(&[
+        rel("rIdBook", "package", "../embeddings/book.xlsx"),
+        rel("rIdShapes", "chartUserShapes", "../drawings/drawing1.xml"),
+        rel("rIdStore", "customXml", "../../customXml/item1.xml"),
+    ]);
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", n.rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", document_rels.as_bytes()),
+        ("word/charts/_rels/chart1.xml.rels", chart_rels.as_bytes()),
+        ("word/embeddings/book.xlsx", WORKBOOK),
+        ("customXml/item1.xml", CUSTOM_DATA),
+        ("word/glossary/_rels/document.xml.rels", glossary_rels.as_bytes()),
+    ];
+    entries.extend(parts.iter().map(|(name, _, xml)| (*name, xml.as_bytes())));
+    zip(&entries)
+}
+
+#[test]
+fn strict_charts_and_diagrams_read_like_their_transitional_twins() {
+    let transitional = craft_docx::read(&objects_package(false)).unwrap();
+    let want = objects(&transitional);
+    assert_eq!(want.len(), 2, "{want:#?}");
+    for o in &want {
+        assert!(matches!(o, InlineObject::Graphic { graphic, .. } if !graphic.items.is_empty() && graphic.source.is_some()), "{o:?}");
+    }
+    let strict = craft_docx::read(&objects_package(true)).unwrap();
+    assert_eq!(objects(&strict), want);
+}
+
+#[test]
+fn strict_charts_and_diagrams_are_saved_as_transitional() {
+    let strict = craft_docx::read(&objects_package(true)).unwrap();
+    let saved = craft_docx::write(&strict).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&saved[..])).unwrap();
+    let mut files = std::collections::BTreeMap::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).unwrap();
+        let name = f.name().unwrap().into_owned();
+        files.insert(name, bytes);
+    }
+    let text = |name: &str| String::from_utf8(files[name].clone()).unwrap();
+
+    let xml = document_xml(&saved);
+    let rels = text("word/_rels/document.xml.rels");
+    for tag in ["<c:chart", "<dgm:relIds"] {
+        let element = xml.split_once(tag).unwrap_or_else(|| panic!("{tag} is missing: {xml}")).1.split_once('>').unwrap().0;
+        let ids: Vec<&str> = element.split(" r:").skip(1).map(|a| a.split('"').nth(1).unwrap()).collect();
+        assert!(!ids.is_empty(), "{element}");
+        for id in ids {
+            let rel = rels.split("<Relationship ").find(|r| r.contains(&format!(r#"Id="{id}""#))).unwrap_or_else(|| panic!("{id}: {rels}"));
+            let target = rel.split_once(r#"Target=""#).unwrap().1.split('"').next().unwrap();
+            assert!(files.contains_key(&format!("word/{target}")), "{target}");
+        }
+    }
+    for uri in ["chart", "diagram"] {
+        assert!(xml.contains(&format!(r#"uri="http://schemas.openxmlformats.org/drawingml/2006/{uri}""#)), "{xml}");
+    }
+    let drawn = ["word/document.xml", "word/charts/chart1.xml", "word/charts/_rels/chart1.xml.rels", "word/drawings/drawing1.xml", "word/diagrams/"];
+    for (name, bytes) in files.iter().filter(|(name, _)| drawn.iter().any(|d| name.starts_with(d))) {
+        assert!(!String::from_utf8_lossy(bytes).contains("purl.oclc.org/ooxml"), "{name}");
+    }
+    for kind in ["chart", "diagramData", "diagramLayout", "diagramQuickStyle", "diagramColors"] {
+        assert!(rels.contains(&format!("schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\"")), "{kind}: {rels}");
+    }
+    assert_eq!(files["word/embeddings/book.xlsx"], WORKBOOK);
+    // The chart has a relationship to the document's custom XML too: that one keeps its bytes.
+    let store = rels.split("<Relationship ").find(|r| r.contains("/customXml\"")).unwrap();
+    let store = store.split_once(r#"Target="../"#).unwrap().1.split('"').next().unwrap();
+    assert_eq!(files[store], CUSTOM_DATA, "{store}");
+    // The glossary keeps its own namespaces, so it has the chart as the file had it.
+    assert!(text("word/glossary/document.xml").contains("http://purl.oclc.org/ooxml/drawingml/chart"));
+    let rels = text("word/glossary/_rels/document.xml.rels");
+    let chart = rels.split_once(r#"Target="../"#).unwrap().1.split('"').next().unwrap();
+    assert!(text(&format!("word/{chart}")).contains(r#"<c:chartSpace xmlns:c="http://purl.oclc.org/ooxml/drawingml/chart""#), "{chart}");
+    // Saving renumbers the relationship ids, so compare what is drawn.
+    let drawn_items = |d: &Document| {
+        let of = |o: InlineObject| match o {
+            InlineObject::Graphic { graphic, .. } => (graphic.kind, graphic.items.clone(), graphic.source.is_some()),
+            other => panic!("{other:?}"),
+        };
+        objects(d).into_iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(drawn_items(&craft_docx::read(&saved).unwrap()), drawn_items(&strict));
+}

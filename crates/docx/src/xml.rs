@@ -62,6 +62,8 @@ pub const DECORATIVE_NS: &str = "http://schemas.microsoft.com/office/drawing/201
 const OTHER_NAMESPACES: &[(&str, &str)] = &[
     // A locked canvas, read into a drawing group (wordcraft#5060).
     ("lc", "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"),
+    // Shapes drawn on a chart, in a kept part of their own.
+    ("cdr", "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing"),
     ("b", "http://schemas.openxmlformats.org/officeDocument/2006/bibliography"),
     ("rel", "http://schemas.openxmlformats.org/package/2006/relationships"),
     ("ct", "http://schemas.openxmlformats.org/package/2006/content-types"),
@@ -83,7 +85,61 @@ const STRICT: &[(&str, &str)] = &[
     ("a", "http://purl.oclc.org/ooxml/drawingml/main"),
     ("pic", "http://purl.oclc.org/ooxml/drawingml/picture"),
     ("m", "http://purl.oclc.org/ooxml/officeDocument/math"),
+    ("c", "http://purl.oclc.org/ooxml/drawingml/chart"),
+    ("cdr", "http://purl.oclc.org/ooxml/drawingml/chartDrawing"),
+    ("dgm", "http://purl.oclc.org/ooxml/drawingml/diagram"),
+    ("lc", "http://purl.oclc.org/ooxml/drawingml/lockedCanvas"),
 ];
+
+/// The Transitional URI for a Strict namespace, or for a relationship type under the Strict
+/// relationships namespace; `None` for any other value.
+pub(crate) fn transitional(uri: &str) -> Option<String> {
+    STRICT.iter().find_map(|(p, strict)| {
+        let rest = uri.strip_prefix(strict).filter(|rest| rest.is_empty() || (*p == "r" && rest.starts_with('/')))?;
+        let (_, u) = NAMESPACES.iter().chain(OTHER_NAMESPACES).find(|(q, _)| q == p)?;
+        Some(format!("{u}{rest}"))
+    })
+}
+
+/// `xml` with each attribute value that is a Strict URI made Transitional; `None` when there is
+/// none. Text, comments, CDATA and processing instructions are left as they are, and so is a part
+/// in UTF-16 or with a DOCTYPE, which a package's parts can't have.
+pub(crate) fn transitional_xml(xml: &[u8]) -> Option<Vec<u8>> {
+    const STRICT_MARK: &[u8] = b"purl.oclc.org/ooxml";
+    if xml.starts_with(&[0xFF, 0xFE]) || xml.starts_with(&[0xFE, 0xFF]) || !xml.windows(STRICT_MARK.len()).any(|w| w == STRICT_MARK) {
+        return None;
+    }
+    // The offset just past the next `end` at or after `from`.
+    let past = |from: usize, end: &[u8]| {
+        xml.get(from..).and_then(|rest| rest.windows(end.len()).position(|w| w == end)).map_or(xml.len(), |n| from + n + end.len())
+    };
+    let (mut out, mut copied, mut at, mut in_tag) = (Vec::with_capacity(xml.len()), 0, 0, false);
+    while let Some(rest @ [b, ..]) = xml.get(at..) {
+        if rest.starts_with(b"<!DOCTYPE") {
+            return None;
+        } else if rest.starts_with(b"<!--") {
+            at = past(at + 4, b"-->");
+        } else if rest.starts_with(b"<?") {
+            at = past(at + 2, b"?>");
+        } else if !in_tag && rest.starts_with(b"<![CDATA[") {
+            at = past(at + 9, b"]]>");
+        } else if in_tag && matches!(b, b'"' | b'\'') {
+            let end = past(at + 1, &[*b]);
+            let value = xml.get(at + 1..end - 1).and_then(|v| std::str::from_utf8(v).ok());
+            if let Some(uri) = value.and_then(transitional) {
+                out.extend_from_slice(xml.get(copied..=at)?);
+                out.extend_from_slice(uri.as_bytes());
+                copied = end - 1;
+            }
+            at = end;
+        } else {
+            in_tag = *b == b'<' || (in_tag && *b != b'>');
+            at += 1;
+        }
+    }
+    out.extend_from_slice(xml.get(copied..)?);
+    (copied > 0).then_some(out)
+}
 
 fn prefix_for(uri: &[u8], extra: &[(&'static str, &str)]) -> &'static str {
     if let Some((p, _)) = extra.iter().find(|(_, u)| u.as_bytes() == uri) {
@@ -648,6 +704,28 @@ mod tests {
         out.push(e.name.clone());
         for c in e.els() {
             names(c, out);
+        }
+    }
+
+    #[test]
+    fn only_attribute_values_become_transitional() {
+        let xml = r#"<?xml version='1.0'?><?note don't?><c xmlns='URI' a="URI/x" b="see URI"><!-- "URI" --><![CDATA[<c d="URI">]]>"URI"<lc:x xmlns:lc="URI"/></c>"#;
+        let strict = "http://purl.oclc.org/ooxml/drawingml/chart";
+        let want = xml
+            .replacen("URI", "http://schemas.openxmlformats.org/drawingml/2006/chart", 1)
+            .replace(r#"xmlns:lc="URI""#, r#"xmlns:lc="http://schemas.openxmlformats.org/drawingml/2006/chart""#);
+        let got = transitional_xml(xml.replace("URI", strict).as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(got).unwrap(), want.replace("URI", strict));
+        // An apostrophe in an instruction opens no value.
+        assert!(transitional_xml(format!("<?note don't?><c a=\"{strict}\"/>").as_bytes()).is_some());
+        // UTF-16 text can hold the same bytes, and a DOCTYPE quoted values that are no attribute's.
+        let tag = format!("<c a=\"{strict}\"/>");
+        for start in [&b"\xff\xfe"[..], b"\xfe\xff", b"<!DOCTYPE c SYSTEM \"x\">"] {
+            assert_eq!(transitional_xml(&[start, tag.as_bytes()].concat()), None);
+        }
+        // Nothing to change, and markup that ends inside a value.
+        for xml in [format!("<c>{strict}</c>"), format!("<c a=\"{strict}"), format!("<c a=\"{strict}/\"><!-- "), format!("{strict}<c a=\"")] {
+            assert_eq!(transitional_xml(xml.as_bytes()), None, "{xml}");
         }
     }
 
