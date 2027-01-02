@@ -23,6 +23,8 @@ mod codecs;
 #[cfg(feature = "cms")]
 mod display;
 mod error;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod esm;
 pub mod exif_color;
 #[cfg(feature = "exr")]
 pub mod exr_stream;
