@@ -343,6 +343,267 @@ fn horizontal_bar_labels_wrap_in_a_column_of_forty_percent() {
     assert!(labels.iter().filter(|(t, _)| long.contains(t)).count() > 1, "wrapped: {labels:?}");
 }
 
+// Original synthetic chart parts. Only the relevant axis or series data changes between cases.
+fn bar_value_axis_plot(direction: &str, grouping: &str, orientation: &str, (min, max): (i32, i32), series: &[String]) -> String {
+    let title = r#"<c:title><c:tx><c:rich><a:p><a:r><a:t>Region</a:t></a:r></a:p></c:rich></c:tx></c:title>"#;
+    format!(
+        r#"<c:barChart><c:barDir val="{direction}"/><c:grouping val="{grouping}"/>{}<c:dLbls><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/>{title}<c:crosses val="autoZero"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling>{orientation}<c:max val="{max}"/><c:min val="{min}"/></c:scaling><c:majorGridlines/></c:valAx>"#,
+        series.concat()
+    )
+}
+
+const MIN_MAX: &str = r#"<c:orientation val="minMax"/>"#;
+const MAX_MIN: &str = r#"<c:orientation val="maxMin"/>"#;
+
+/// `plot` with `crossing` (a `c:crosses` or `c:crossesAt`) in its category axis.
+fn with_category_crossing(plot: &str, crossing: &str) -> String {
+    plot.replace(r#"<c:crosses val="autoZero"/></c:catAx>"#, &format!("{crossing}</c:catAx>"))
+}
+
+fn bar_chart_items(plot: &str) -> Vec<GraphicItem> {
+    chart_items(&space(plot), &theme(), 300.0, 200.0)
+}
+
+fn chart_label(items: &[GraphicItem], name: &str) -> [f32; 4] {
+    items
+        .iter()
+        .find_map(|it| match it {
+            GraphicItem::Text { rect, text, .. } if text == name => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected chart label {name}"))
+}
+
+fn has_vertical_chart_line(items: &[GraphicItem], color: Rgb, x: f32) -> bool {
+    items.iter().any(|it| {
+        matches!(it, GraphicItem::Path { segs, stroke: Some(c), .. } if *c == color
+            && matches!(segs.as_slice(), [PathSeg::Move(x0, _), PathSeg::Line(x1, _)] if (x0 - x).abs() < 0.001 && (x1 - x).abs() < 0.001))
+    })
+}
+
+#[test]
+fn horizontal_bar_value_axis_reversal_moves_the_ticks_grid_bars_and_labels_together() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    let render = |o| bar_chart_items(&bar_value_axis_plot("bar", "clustered", o, (0, 10), &series));
+    let normal = render(MIN_MAX);
+    assert_eq!(render(""), normal);
+    let reversed = render(MAX_MIN);
+    for (items, reverse) in [(&normal, false), (&reversed, true)] {
+        let [left, _, right, _] = plot_box(items);
+        let x = |v: f32| if reverse { right - v / 10.0 * (right - left) } else { left + v / 10.0 * (right - left) };
+        let zero = x(0.0);
+        assert!(has_vertical_chart_line(items, AXIS, zero), "category axis at zero");
+        let bars = painted(items, RED);
+        assert_eq!(bars.len(), 2);
+        assert!(bars[0][1] > bars[1][1], "category order");
+        for (bar, (name, value, text)) in bars.iter().zip([("Cedar", 3.0, "3"), ("Willow", 7.0, "7")]) {
+            let end = x(value);
+            let category = chart_label(items, name);
+            let [label_x, _, label_w, _] = chart_label(items, text);
+            assert!((bar[0] - zero.min(end)).abs() < 0.001 && (bar[2] - zero.max(end)).abs() < 0.001, "bar for {name}");
+            let category_y = category[1] + category[3] / 2.0;
+            assert!((bar[1]..bar[3]).contains(&category_y), "category follows its bar");
+            if reverse {
+                assert!(category[0] > right && label_x + label_w < end, "opposite-side category and outside label");
+            } else {
+                assert!(category[0] + category[2] < left && label_x > end, "ordinary category and outside label");
+            }
+        }
+        let [title_x, _, title_w, _] = chart_label(items, "Region");
+        assert!(if reverse { title_x >= right } else { title_x + title_w <= left }, "title stays beside its axis");
+        for (v, text) in [(0.0, "0"), (4.0, "4"), (10.0, "10")] {
+            let [label_x, _, label_w, _] = chart_label(items, text);
+            assert!((label_x + label_w / 2.0 - x(v)).abs() < 0.001, "tick {text}");
+            assert!(has_vertical_chart_line(items, GRID, x(v)), "grid at tick {text}");
+        }
+    }
+}
+
+#[test]
+fn reversed_horizontal_category_axis_honors_the_value_axis_crossing() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    let render = |orientation, crossing: &str| {
+        let plot = bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series);
+        bar_chart_items(&with_category_crossing(&plot, crossing))
+    };
+    let automatic = render(MAX_MIN, r#"<c:crosses val="autoZero"/>"#);
+    let [left, _, right, _] = plot_box(&automatic);
+    let baseline = painted(&automatic, RED);
+    assert_eq!(baseline.len(), 2);
+    assert!(has_vertical_chart_line(&automatic, AXIS, right));
+    assert_eq!(render(MAX_MIN, ""), automatic);
+
+    let fraction = |bar: &[f32; 4], left: f32, right: f32| [(right - bar[2]) / (right - left), (right - bar[0]) / (right - left)];
+    let expected_bars: Vec<_> = baseline.iter().map(|bar| fraction(bar, left, right)).collect();
+    for (crossing, at) in [
+        (r#"<c:crosses val="max"/>"#, 1.0),
+        (r#"<c:crosses val="min"/>"#, 0.0),
+        (r#"<c:crossesAt val="4.25"/>"#, 0.425),
+        (r#"<c:crossesAt val="12"/>"#, 1.0),
+        (r#"<c:crossesAt val="NaN"/>"#, 0.0),
+    ] {
+        // The plot's own edges move when the category labels change sides.
+        let items = render(MAX_MIN, crossing);
+        let [left, _, right, _] = plot_box(&items);
+        let expected = right - at * (right - left);
+        assert!(has_vertical_chart_line(&items, AXIS, expected), "{crossing} at {expected}");
+        let bars = painted(&items, RED);
+        assert_eq!(bars.len(), expected_bars.len());
+        for (bar, want) in bars.iter().zip(&expected_bars) {
+            let got = fraction(bar, left, right);
+            assert!((got[0] - want[0]).abs() < 0.001 && (got[1] - want[1]).abs() < 0.001, "bars keep their own zero baseline");
+        }
+    }
+
+    // The value axis's own crossing places the value axis along the categories, not this axis.
+    for crossing in [r#"<c:crosses val="max"/>"#, r#"<c:crosses val="min"/>"#, r#"<c:crossesAt val="1"/>"#] {
+        let unrelated = bar_value_axis_plot("bar", "clustered", MAX_MIN, (0, 10), &series).replace("</c:valAx>", &format!("{crossing}</c:valAx>"));
+        assert_eq!(bar_chart_items(&unrelated), automatic, "{crossing} in the value axis");
+    }
+    assert_eq!(render(MIN_MAX, r#"<c:crosses val="max"/>"#), render(MIN_MAX, ""));
+}
+
+#[test]
+fn horizontal_category_tick_labels_follow_the_crossing_or_requested_edge() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    for (orientation, reversed) in [(MIN_MAX, false), (MAX_MIN, true)] {
+        let plot = with_category_crossing(&bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series), r#"<c:crossesAt val="4.25"/>"#);
+        let render = |position: &str| bar_chart_items(&plot.replace("</c:catAx>", &format!(r#"<c:tickLblPos val="{position}"/></c:catAx>"#)));
+        let next_to = render("nextTo");
+        assert_eq!(bar_chart_items(&plot), next_to, "omitted and explicit nextTo");
+
+        for position in ["nextTo", "high", "low", "none"] {
+            assert_horizontal_category_tick_label_geometry(&render(position), reversed, position);
+        }
+    }
+}
+
+#[test]
+fn reversed_category_labels_stay_outside_the_plot_when_the_crossing_is_its_left_edge() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    let cases = [
+        ((0, 10), r#"<c:crosses val="max"/>"#),
+        ((0, 10), r#"<c:crossesAt val="10"/>"#),
+        ((0, 10), r#"<c:crossesAt val="12"/>"#),
+        ((-10, 0), ""),
+        ((-10, 0), r#"<c:crosses val="autoZero"/>"#),
+    ];
+    for (bounds, crossing) in cases {
+        let values: &[&str] = if bounds.1 == 0 { &["-3", "-7"] } else { &["3", "7"] };
+        let series = if bounds.1 == 0 { [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], values)] } else { series.clone() };
+        let plot = with_category_crossing(&bar_value_axis_plot("bar", "clustered", MAX_MIN, bounds, &series), crossing);
+        let items = bar_chart_items(&plot);
+        let [left, _, _, _] = plot_box(&items);
+        let [title_x, _, title_w, _] = chart_label(&items, "Region");
+        assert!(title_x + title_w <= left && title_x >= 0.0, "{bounds:?} {crossing}: the title sits left of the plot with its axis");
+        assert!(has_vertical_chart_line(&items, AXIS, left), "{bounds:?} {crossing} crossing at the left edge");
+        for name in ["Cedar", "Willow"] {
+            let [x, _, w, _] = chart_label(&items, name);
+            assert!((left - (x + w) - GAP).abs() < 0.001, "{bounds:?} {crossing}: {name} sits left of the plot");
+            assert!(x >= 0.0, "label stays in the chart");
+        }
+    }
+}
+
+fn assert_horizontal_category_tick_label_geometry(items: &[GraphicItem], reversed: bool, position: &str) {
+    let [left, _, right, _] = plot_box(items);
+    let project = |value: f32| {
+        if reversed { right - value / 10.0 * (right - left) } else { left + value / 10.0 * (right - left) }
+    };
+    let crossing = if reversed { project(4.25) } else { left };
+    assert!(has_vertical_chart_line(items, AXIS, crossing), "{position} keeps the category stroke at {crossing}");
+    let bars = painted(items, RED);
+    assert_eq!(bars.len(), 2);
+    for (bar, (name, value)) in bars.iter().zip([("Cedar", 3.0), ("Willow", 7.0)]) {
+        let (zero, end) = (project(0.0), project(value));
+        assert!((bar[0] - zero.min(end)).abs() < 0.001 && (bar[2] - zero.max(end)).abs() < 0.001, "{position} keeps {name} zero-based");
+        if position == "none" {
+            assert!(!texts(items).contains(&name));
+            continue;
+        }
+
+        let (anchor, on_right) = match position {
+            "high" => (project(10.0), !reversed),
+            "low" => (project(0.0), reversed),
+            _ => (crossing, reversed),
+        };
+        let [x, y, w, h] = chart_label(items, name);
+        let gap = if on_right { x - anchor } else { anchor - (x + w) };
+        assert!((gap - GAP).abs() < 0.001, "{position} label {name} must sit beside {anchor}: {x} + {w}");
+        assert!(x >= 0.0 && x + w <= 300.0, "label stays in the chart");
+        assert!((bar[1]..bar[3]).contains(&(y + h / 2.0)), "label stays in its category band");
+        if reversed && position == "nextTo" {
+            assert!((left..right).contains(&x), "the label follows the interior crossing");
+        }
+    }
+}
+
+#[test]
+fn horizontal_value_endpoint_labels_fit_when_category_labels_use_the_other_side() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["-300000", "-700000"])];
+    for (orientation, reversed) in [(MIN_MAX, false), (MAX_MIN, true)] {
+        let plot = bar_value_axis_plot("bar", "clustered", orientation, (-1_000_000, 0), &series);
+        let (before_title, titled) = plot.split_once("<c:title>").unwrap();
+        let (_, after_title) = titled.split_once("</c:title>").unwrap();
+        let plot = format!("{before_title}{after_title}").replace("</c:catAx>", r#"<c:tickLblPos val="high"/></c:catAx>"#);
+        let items = bar_chart_items(&plot);
+        let [left, _, right, _] = plot_box(&items);
+        let (min, zero) = if reversed { (right, left) } else { (left, right) };
+        for (label, endpoint) in [("-1000000", min), ("0", zero)] {
+            let [x, _, w, _] = chart_label(&items, label);
+            assert!(x >= PAD - 0.001 && x + w <= 300.0 - PAD + 0.001, "{orientation}: {label} is inside the chart padding");
+            assert!((x + w / 2.0 - endpoint).abs() < 0.001, "{orientation}: {label} remains centered on its endpoint");
+        }
+        let [x, _, w, _] = chart_label(&items, "Cedar");
+        let gap = if reversed { zero - (x + w) } else { x - zero };
+        assert!((gap - GAP).abs() < 0.001, "the category label still uses the high edge");
+        let bars = painted(&items, RED);
+        assert_eq!(bars.len(), 2);
+        for (bar, fraction) in bars.iter().zip([0.3, 0.7]) {
+            let end = zero + fraction * (min - zero);
+            assert!((bar[0] - zero.min(end)).abs() < 0.001 && (bar[2] - zero.max(end)).abs() < 0.001, "the bar still starts at zero");
+        }
+    }
+}
+
+#[test]
+fn reversed_stacked_bars_keep_signed_segments_connected_to_the_same_zero() {
+    let categories = ["North", "South"];
+    let series = [ser(0, "First", Some("FF0000"), &categories, &["2", "-3"]), ser(1, "Second", Some("0000FF"), &categories, &["3", "-2"])];
+    let items = bar_chart_items(&bar_value_axis_plot("bar", "stacked", MAX_MIN, (-6, 6), &series));
+    let [left, _, right, _] = plot_box(&items);
+    let x = |v: f32| right - (v + 6.0) / 12.0 * (right - left);
+    let zero = x(0.0);
+    assert!(has_vertical_chart_line(&items, AXIS, zero), "category axis at the mixed-sign baseline");
+    let first = painted(&items, RED);
+    let second = painted(&items, BLUE);
+    assert_eq!((first.len(), second.len()), (2, 2));
+    for (bar, (lo, hi)) in first.iter().chain(&second).zip([(x(2.0), zero), (zero, x(-3.0)), (x(5.0), x(2.0)), (x(-3.0), x(-5.0))]) {
+        assert!((bar[0] - lo).abs() < 0.001 && (bar[2] - hi).abs() < 0.001, "{bar:?} vs {lo}..{hi}");
+    }
+    assert_eq!(first[0][1], second[0][1]);
+    assert_eq!(first[1][1], second[1][1]);
+}
+
+#[test]
+fn horizontal_value_axis_reversal_leaves_other_chart_axes_unchanged() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["North", "South"], &["3", "7"])];
+    let col = |o| bar_chart_items(&bar_value_axis_plot("col", "clustered", o, (0, 10), &series));
+    assert_eq!(col(MIN_MAX), col(MAX_MIN));
+
+    let bar = bar_value_axis_plot("bar", "clustered", MIN_MAX, (0, 10), &series);
+    let cat_id = r#"<c:catAx><c:axId val="1"/>"#;
+    let reversed_category = bar.replace(cat_id, &format!("{cat_id}<c:scaling>{MAX_MIN}</c:scaling>"));
+    assert_eq!(bar_chart_items(&bar), bar_chart_items(&reversed_category));
+
+    let scatter = scatter("", false);
+    let reversed_scatter = [1, 2].into_iter().fold(scatter.clone(), |plot, id| {
+        let axis = format!(r#"<c:valAx><c:axId val="{id}"/>"#);
+        plot.replace(&axis, &format!("{axis}<c:scaling>{MAX_MIN}</c:scaling>"))
+    });
+    assert_eq!(bar_chart_items(&scatter), bar_chart_items(&reversed_scatter));
+}
+
 #[test]
 fn stacked_lines_add_up_like_areas() {
     let stacked = format!(
