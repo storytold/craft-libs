@@ -31,6 +31,8 @@ pub struct DashSpec {
     /// dash; a closed subpath with no corner holds whole periods. Otherwise the lengths are exact
     /// and the last piece of each run is what is left. A rest shorter than a ten-thousandth of a
     /// point belongs to the piece before it, so a piece divided again by the same lengths stays whole.
+    /// A dash shorter than a five-thousandth of a point lowers this limit to half of its length, and
+    /// so does such a gap, unless it is 0.
     pub fit: bool,
 }
 
