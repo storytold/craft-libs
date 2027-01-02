@@ -3576,8 +3576,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                 let spec = scene.spec(panel);
                                 let closable = scene.permissions(panel).closable;
                                 let mut documents = spec.documents.clone();
-                                // The strip derives both its close button and middle-click permission from each document.
-                                if !closable {
+                                // A panel can stay open while its documents close. Locking the dock disables both.
+                                if scene.locked {
                                     for document in &mut documents {
                                         document.closable = false;
                                     }
@@ -3950,11 +3950,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some((panel, document)) = document {
             self.report.events.push(DockEvent::DocumentPicked { panel: panel.clone(), document });
         }
-        for (panel, document) in output
-            .closed_documents
-            .into_iter()
-            .filter_map(|(key, document)| Some((scene.panel(key)?, document)))
-            .filter(|(panel, _)| scene.permissions(panel).closable)
+        for (panel, document) in
+            output.closed_documents.into_iter().filter_map(|(key, document)| Some((scene.panel(key)?, document))).filter(|_| !scene.locked)
         {
             self.report.events.push(DockEvent::DocumentClosed { panel: panel.clone(), document });
         }

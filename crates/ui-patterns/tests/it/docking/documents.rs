@@ -1,7 +1,7 @@
 //! A panel's documents are tabs of its group's strip after the panel tabs; a tab's swatch is a data colour before its
 //! name.
 
-use craft_behavior::dock::{Action, Layout, Node, Workspace};
+use craft_behavior::dock::{Action, Layout, Node, Permissions, Workspace};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
 use craft_ui::docking::{DockConfig, DockEvent, DockPanels, DockSource, PanelDocument, PanelSpec, PanelSpecs, SourceKind};
@@ -20,6 +20,8 @@ const TIMELINE: u32 = 1;
 const OTHER: u32 = 2;
 /// A second panel with documents, beside the Timeline in the same group.
 const TAKES: u32 = 3;
+/// The panel stays open, but one of its two documents may close.
+const ARCHIVE: u32 = 4;
 
 /// The Timeline lists two compositions and Takes two takes; the other panel has none.
 #[derive(PlainData)]
@@ -32,8 +34,14 @@ impl PanelSpecs<u32> for Specs {
                 .documents(vec![PanelDocument::new(1, "Comp 1").closable(true).shown(true), PanelDocument::new(2, "Comp 2").closable(true)]),
             TAKES => PanelSpec::new("Takes")
                 .documents(vec![PanelDocument::new(3, "Take 1").closable(true), PanelDocument::new(4, "Take 2").closable(true)]),
+            ARCHIVE => PanelSpec::new("Archive")
+                .documents(vec![PanelDocument::new(5, "Index").closable(false).shown(true), PanelDocument::new(6, "Notes").closable(true)]),
             _ => PanelSpec::new("Effects"),
         }
+    }
+
+    fn permissions(&self, panel: &u32) -> Permissions {
+        Permissions::ALL.closable(*panel != ARCHIVE)
     }
 }
 
@@ -256,6 +264,26 @@ fn a_tabs_swatch_comes_before_its_name_and_is_not_part_of_it() {
     assert!(with.rect.width() > without.rect.width(), "the tab with the swatch is wider: {with:?} {without:?}");
     let (with_text, without_text) = (label_left(with).expect("the first label shows"), label_left(without).expect("the second label shows"));
     assert!(with_text - with.rect.left() > without_text - without.rect.left(), "its label starts later in the tab");
+}
+
+#[trial]
+fn a_panel_that_stays_open_can_host_a_closable_document() {
+    let mut bed = group_bed(600.0, false, Node::tabs(vec![ARCHIVE, OTHER], 0));
+    assert!(bed.fixture.by_label("Close Archive").is_none());
+    assert!(bed.fixture.by_label("Close Index").is_none());
+    let close = bed.fixture.by_label("Close Notes").expect("Notes can close independently of Archive");
+    bed.fixture.click(&close).settle();
+    let closed = DockEvent::DocumentClosed { panel: ARCHIVE, document: 6 };
+    assert!(bed.events.borrow().contains(&closed));
+
+    bed.events.borrow_mut().clear();
+    for name in ["Index", "Notes"] {
+        let at = tab(&bed.fixture, name).rect.center();
+        bed.fixture.frame(vec![moved(at)]).frame(vec![middle(at, true)]).frame(vec![middle(at, false)]).settle();
+    }
+    assert!(bed.events.borrow().contains(&closed));
+    assert!(!bed.events.borrow().contains(&DockEvent::DocumentClosed { panel: ARCHIVE, document: 5 }));
+    assert!(bed.actions.borrow().iter().all(|action| !matches!(action, Action::Close { .. })));
 }
 
 #[trial]
