@@ -8,14 +8,17 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, FirePhase, Scope};
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, resting, take_for_bar};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, key_release, pop_scope, push_scope};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::{NumberField, NumberPick, StepArrows, TextField, ZoomField};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const FAMILIES: [&str; 3] = ["Garamond", "Georgia", "Arial"];
@@ -899,26 +902,134 @@ fn a_step_on_a_borrowing_field_applies_at_once() {
     }
 }
 
-/// The repeats of a key held since before the press on the arrow, such as the Space of the Hand, are no text of the field:
-/// the list stays open, and the focus goes back once it is closed. A fresh press types.
+/// The repeats of a key held since before the press on the arrow, such as the Space of the Hand or the arrow key of a nudge,
+/// reach neither the field nor its list: the text and the lead row stay, the list stays open, and the focus goes back once
+/// it is closed. A fresh press of the key is the field's.
 #[trial]
-fn a_key_held_from_before_the_press_types_nothing() {
-    for (key, text) in [(Key::Space, " "), (Key::V, "v")] {
+fn a_key_held_from_before_the_press_reaches_neither_the_field_nor_its_list() {
+    let keys = [
+        (Key::Space, " "),
+        (Key::V, "v"),
+        (Key::Backspace, ""),
+        (Key::Delete, ""),
+        (Key::ArrowDown, ""),
+        (Key::ArrowUp, ""),
+        (Key::PageUp, ""),
+        (Key::Home, ""),
+        (Key::Enter, ""),
+        (Key::Tab, ""),
+    ];
+    for (key, text) in keys {
         let mut scene = Scene::new(false);
-        let down = |event: Event| vec![event, Event::Text(text.to_owned())];
+        let down = |event: Event| {
+            let typed = (!text.is_empty()).then(|| Event::Text(text.to_owned()));
+            std::iter::once(event).chain(typed).collect::<Vec<_>>()
+        };
         scene.fixture.frame(down(key_press(key, Modifiers::NONE)));
+        let lender = scene.focused();
         scene.click_arrow(FONT, "chevron");
         for _ in 0..4 {
             scene.fixture.frame(down(key_repeat(key, Modifiers::NONE)));
         }
-        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", Some(FONT)), "{key:?}: the repeats type nothing");
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", Some(FONT)), "{key:?}: with its repeats");
         assert!(list_open(&mut scene.fixture), "{key:?}: the list is open");
         scene.fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
         scene.type_text("v");
-        assert_eq!(scene.font(), "Arialv", "{key:?}: a fresh press types");
-        scene.key(Key::Escape);
-        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", None), "{key:?}");
+        assert_eq!(scene.font(), "Arialv", "{key:?}: the field's text and its caret are as they were");
+        scene.key(Key::Backspace);
+        assert_eq!(scene.font(), "Arial", "{key:?}: a fresh Backspace is the field's");
+        for _ in 0..2 {
+            scene.key(Key::Escape);
+        }
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", lender), "{key:?}: after Escape");
     }
+}
+
+/// A Backspace or Delete held since before the press on the arrow of a number field, which selects its text as it gets the
+/// focus, leaves the number.
+#[trial]
+fn a_delete_held_from_before_the_press_leaves_the_number() {
+    for key in [Key::Backspace, Key::Delete] {
+        let mut scene = Scene::new(false);
+        scene.fixture.frame(vec![key_press(key, Modifiers::NONE)]);
+        scene.click_arrow(SIZE, "presets");
+        for _ in 0..3 {
+            scene.fixture.frame(vec![key_repeat(key, Modifiers::NONE)]);
+        }
+        scene.fixture.frame(vec![key_release(key, Modifiers::NONE)]);
+        scene.click(EMPTY);
+        assert_eq!((scene.held.borrow().size, scene.focused()), (Some(12.0), None), "{key:?}");
+    }
+}
+
+/// A key held in the list past a pick with the mouse is not for the control that gets the focus back.
+#[trial]
+fn a_key_held_past_the_end_of_the_list_leaves_the_lender() {
+    let mut scene = Scene::new(false);
+    scene.focus(Some(SIZE));
+    scene.click_arrow(FONT, "chevron");
+    scene.fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
+    scene.click_text("Georgia");
+    assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", Some(SIZE)), "the pick gives the focus back");
+    for _ in 0..3 {
+        scene.fixture.frame(vec![key_repeat(Key::ArrowUp, Modifiers::NONE)]);
+    }
+    assert_eq!(scene.held.borrow().size, Some(12.0), "the repeats step no number");
+    scene.fixture.frame(vec![key_release(Key::ArrowUp, Modifiers::NONE)]);
+    scene.key(Key::ArrowUp);
+    assert_eq!(scene.held.borrow().size, Some(13.0), "a fresh press does");
+}
+
+/// The chord of a command that repeats while it is held, such as Zoom In, goes on over the press on the arrow.
+#[trial]
+fn a_held_commands_chord_repeats_over_the_press() {
+    let mut scene = Scene::new(false);
+    let mut root = RootEnv::new();
+    root.shortcuts_repeat = true;
+    scene.fixture.root(root);
+    let zoom = CommandDef::new("arrowTrial.zoom", "Zoom In", Scope::app()).with_default(Binding::parse("Cmd+J").expect("the trial's chord parses"));
+    scene.fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![zoom], 1).expect("the trial's catalog is taken")));
+    scene.fixture.settle();
+    scene.fixture.hold(Modifiers::COMMAND).frame_held(vec![key_press(Key::J, Modifiers::COMMAND)]);
+    let arrow = scene.fixture.part_rect(scene.id(FONT), PartKey::new("chevron")).expect("the arrow").center();
+    for event in [moved(arrow), press(arrow), release(arrow)] {
+        scene.fixture.frame_held(vec![event]);
+    }
+    assert_eq!(scene.focused(), Some(FONT), "the field has the focus on loan");
+    take_output(scene.fixture.ctx());
+    let mut phases = Vec::new();
+    for _ in 0..2 {
+        scene.fixture.frame_held(vec![key_repeat(Key::J, Modifiers::COMMAND)]);
+        phases.extend(take_output(scene.fixture.ctx()).fired.into_iter().map(|fired| fired.phase));
+    }
+    assert_eq!(phases, [FirePhase::Repeat, FirePhase::Repeat]);
+    assert_eq!(scene.font(), "Arial");
+}
+
+thread_local! {
+    /// What the view of [`a_settled_view_learns_where_a_borrowed_focus_belongs`] was told in its last run.
+    static ASKED: Cell<Option<FocusTarget>> = const { Cell::new(None) };
+}
+
+/// A settled view that asks where the focus belongs runs again when the field's text becomes typed text.
+#[trial]
+fn a_settled_view_learns_where_a_borrowed_focus_belongs() {
+    let mut font = "Arial".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        MemoView::new("bar", 1_u32, |_, ui| ASKED.set(resting(ui.ctx()))).show(ui);
+        let options = FAMILIES.map(|family| Entry::new(family.to_owned(), family));
+        ComboBox::new("Font", Bind::bound(&mut font), &options).show(ui);
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Options").expect("the arrow's node").center();
+    fixture.click_at(arrow).settle();
+    let (field, _) = fixture.focused_stop().expect("the field has the focus on loan");
+    assert_eq!(ASKED.get(), None, "nothing lent the focus");
+    for text in ["x", "y"] {
+        fixture.type_text(text);
+    }
+    fixture.settle();
+    assert_eq!(ASKED.get(), Some(FocusTarget::Id(field)), "the typed text makes it the field's");
 }
 
 /// An app's own widget that takes the focus and gives it back later asks where it belongs: to the lender, or to the field

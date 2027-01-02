@@ -134,6 +134,10 @@ fn a_list_opened_with_the_arrow_leaves_the_current_group() {
     fixture.click_at(arrow).settle();
     assert!(fixture.by_label("Georgia").is_some(), "the arrow opens the list");
     assert_eq!(kept.get(), Some(0), "the host is told of no focus in B");
+    assert!(!body_outlines(&mut fixture, "Panel 0").is_empty(), "A is the current group while the list is open");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(!body_outlines(&mut fixture, "Panel 0").is_empty(), "A is still the current group");
+    fixture.click_at(arrow).settle();
+    fixture.type_text("zz").settle();
+    assert_eq!(kept.get(), Some(1), "typed text makes the focus the field's, and its group the focused one");
 }

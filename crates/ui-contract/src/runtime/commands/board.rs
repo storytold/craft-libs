@@ -1873,6 +1873,15 @@ pub fn focus_within(ctx: &Context, id: Id) -> bool {
     with(ctx, |board| board.here.focused.iter().any(|(_, chain)| chain.contains(&id)))
 }
 
+/// [`focus_within`] for a focus that is not on loan for an open list (`focus::on_loan`), in whichever window it is.
+#[doc(hidden)]
+pub fn focus_rests_within(ctx: &Context, id: Id) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    let windows: Vec<ViewportId> =
+        with(ctx, |board| board.here.focused.iter().filter(|(_, chain)| chain.contains(&id)).map(|(viewport, _)| *viewport).collect());
+    windows.into_iter().any(|viewport| !focus::lent_in(ctx, viewport))
+}
+
 /// Whether the container instance `id` ran, or was replayed, in the latest pass of its viewport; during a pass of that
 /// viewport, also when it ran in the pass before.
 pub(crate) fn instance_shows(ctx: &Context, id: Id) -> bool {
@@ -2978,6 +2987,7 @@ pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     drop_ended_holds(ctx);
     let focused = focus::record(ctx, viewport).focused;
+    let lent = focus::lent_in(ctx, viewport);
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
     let external_modal = frame::external_modal_open(ctx);
@@ -3023,7 +3033,8 @@ pub(crate) fn begin(ctx: &Context) {
             _ => chain,
         };
         let view = board.views.entry(viewport).or_default();
-        if !chain.is_empty() && view.last_focused != chain {
+        // A focus on loan for an open list goes back, so the chain before it stays the last one.
+        if !chain.is_empty() && !lent && view.last_focused != chain {
             view.last_focused.clone_from(&chain);
             view.gens.focus += 1;
         }

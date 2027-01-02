@@ -11,7 +11,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use loan::{borrower, lend, lender, note_popup, resting_stop, set_draft_typed};
+pub(crate) use loan::{lend, lender, lent_in, note_popup, resting_stop, set_draft_typed};
 pub use loan::{on_loan, resting};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
@@ -230,8 +230,8 @@ pub(crate) struct FocusedRecord {
     pub(crate) pages: bool,
     /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
     pub(crate) typed: bool,
-    /// The focused stop has the focus on loan (`loan::lend`): a press or a key that closes its list moves the focus.
-    pub(crate) on_loan: bool,
+    /// The component that has the focus on loan (`loan::lend`): a press or a key that closes its list moves the focus.
+    pub(crate) borrower: Option<Id>,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
@@ -2373,9 +2373,11 @@ pub(crate) fn scope_chain(ctx: &Context, rec: &StopRec) -> Vec<Id> {
     })
 }
 
-/// Where key focus is, as the tracked input `Focus` compares it: the focused widget and whether its ring shows.
-pub(crate) fn focus_state(ctx: &Context) -> (Option<Id>, bool) {
-    (egui_focus::focused(ctx), with(ctx, |state| state.visible))
+/// Where key focus is, as the tracked input `Focus` compares it: the focused widget, whether its ring shows, and where a
+/// focus on loan belongs (`loan::on_loan`, `loan::resting`).
+pub(crate) fn focus_state(ctx: &Context) -> (Option<Id>, bool, bool, Option<StopKey>) {
+    let lent = lent_in(ctx, viewport(ctx));
+    (egui_focus::focused(ctx), with(ctx, |state| state.visible), lent, lent.then(|| lender(ctx)).flatten())
 }
 
 /// Whether focus sits inside a menu and arrived by keyboard.

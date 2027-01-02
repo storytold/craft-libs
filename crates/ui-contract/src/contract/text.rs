@@ -1665,7 +1665,8 @@ impl<C: Component> Cx<'_, C> {
     }
 
     /// Whether the key focus is on loan for an open list (`PartBuilder::borrows_focus`). A focused component that it is
-    /// true for got the focus from the arrow of its list, and nobody has clicked into it or asked for it since.
+    /// true for got the focus from the arrow of its list, nobody has clicked into it or asked for it since, and it holds no
+    /// typed text.
     pub fn focus_on_loan(&self) -> bool {
         crate::runtime::focus::on_loan(&self.core.ctx)
     }

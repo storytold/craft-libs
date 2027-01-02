@@ -118,16 +118,16 @@ pub(crate) fn lender(ctx: &Context) -> Option<StopKey> {
 }
 
 /// Whether the focus is on loan to a field for its open list (`PartBuilder::borrows_focus`): it goes back to where it was
-/// once the list is closed. What follows the focus for longer than that, such as which panel is the current one, leaves
-/// such a focus out.
+/// once the list is closed. False while the field holds typed text, which keeps the focus there. What follows the focus
+/// for longer than the list is open, such as which panel is the current one, leaves a focus on loan out.
 pub fn on_loan(ctx: &Context) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
-    borrower(ctx).is_some()
+    lent_in(ctx, super::viewport(ctx))
 }
 
-/// The component that has the focus on loan; `None` without a loan.
-pub(crate) fn borrower(ctx: &Context) -> Option<Id> {
-    with(ctx, |state| state.loan_in_use().map(|loan| loan.borrower))
+/// [`on_loan`] for the focus of `viewport`.
+pub(crate) fn lent_in(ctx: &Context, viewport: egui::ViewportId) -> bool {
+    super::with_viewport(ctx, viewport, |state| state.loan_in_use().is_some_and(|loan| !state.holds_typing(&loan)))
 }
 
 /// Where the focus goes back to from an app's own widget that takes it now and gives it back later with [`request`]

@@ -28,11 +28,11 @@ use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::HostStyle;
 use crate::runtime::Shift;
-use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, focus_within};
+use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, focus_rests_within};
 use crate::runtime::derived::derived;
 use crate::runtime::drag;
 use crate::runtime::env::{BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
-use crate::runtime::focus::{FocusPolicy, on_loan};
+use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{Facts, Remember as _};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
@@ -284,7 +284,7 @@ pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     raise: Option<P>,
     /// The panel the host's commands act on, where it keeps one of its own (a press in an app's egui body is the app's,
     /// so key focus does not follow it): with `DockConfig::current_outline`, the group showing it is outlined. None: the
-    /// group that last held key focus (`DockAreaOutput::focused`) is the current one.
+    /// group that last held key focus (`DockAreaOutput::focused`, which leaves out a focus on loan) is the current one.
     #[prop]
     current_panel: Option<P>,
     /// Adds the host's fixed trailing controls to the docked rail containing `panel`. The panel identifies the
@@ -2736,18 +2736,16 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     memory.in_flyout = shown.filter(|panel| current.layout().opens_in_flyout(panel));
     // The group holding key focus, by the panel it shows, or the one it picked in this pass: a replayed group reports
-    // focus as a run does.
+    // focus as a run does. A field that has the focus only while its list is open makes its group neither the current one
+    // here nor the host's.
     let focused = report
         .shown
         .iter()
         .filter_map(|group| {
-            let id = group.id.filter(|id| focus_within(ctx, *id))?;
+            let id = group.id.filter(|id| focus_rests_within(ctx, *id))?;
             Some(report.picks.iter().find(|(picked, _)| *picked == id).map_or(&group.panel, |(_, panel)| panel).clone())
         })
-        .last()
-        // A field that has the focus only while its list is open makes its group neither the current one here nor the
-        // host's.
-        .filter(|_| !on_loan(ctx));
+        .last();
     // Key focus that leaves every group (a dialog, the menu bar) leaves the last group current.
     if focused.is_some() {
         memory.focused = focused.clone();

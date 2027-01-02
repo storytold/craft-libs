@@ -24,8 +24,6 @@ pub use board::clear_focus_vantage;
 #[doc(hidden)]
 pub use board::declare_child;
 pub(crate) use board::discard as discard_for_instance;
-#[doc(hidden)]
-pub use board::focus_within;
 pub(crate) use board::instance_shows;
 pub use board::keymap;
 #[doc(hidden)]
@@ -49,6 +47,8 @@ pub(crate) use board::{
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
 pub(crate) use board::{fire_bound, fire_resolved, resolve_bound, resolve_scoped};
+#[doc(hidden)]
+pub use board::{focus_rests_within, focus_within};
 pub(crate) use board::{keymap_built, queued_for};
 pub use board::{take_key_fired, take_leading_key_fired};
 

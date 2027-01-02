@@ -17,7 +17,7 @@ use craft_ui::docking::{
 };
 use craft_ui::menu::{GroupItem, Menu, MenuItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
-use craft_ui::pickers::Select;
+use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FirePhase, Scope};
@@ -4589,6 +4589,49 @@ impl DockPanels<u32> for Fielded {
     fn body(&mut self, _: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.at.set(TextField::new("Name", Bind::bound(&mut self.text)).show(ui).response.rect);
     }
+}
+
+/// Palettes whose body is a combo box. `at` is where it showed.
+struct Fonts {
+    font: String,
+    at: Rc<Cell<Rect>>,
+}
+
+impl DockPanels<u32> for Fonts {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == 1 {
+            let options = ["Arial", "Georgia"].map(|family| Entry::new(family.to_owned(), family));
+            self.at.set(ComboBox::new("Font", Bind::bound(&mut self.font), &options).show(ui).edit.response.rect);
+        }
+    }
+}
+
+/// A field in a native float that has the focus only for the list of its arrow does not make the float the focused panel,
+/// though the focus is in another window than the dock's; a click into its text does.
+#[trial]
+fn a_list_opened_with_the_arrow_in_a_native_float_reports_no_focused_panel() {
+    let windows = Windows::new();
+    windows.root_info(info(true, ROOT_AT));
+    windows.child_info(info(true, PALETTE_AT));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![float()])));
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let mut panels = Fonts { font: "Arial".to_owned(), at: at.clone() };
+    let mut focused_after = |events: Vec<Event>| {
+        let mut focused = None;
+        for event in events.into_iter().map(Some).chain([None, None]) {
+            windows.frame(vec![], event.into_iter().collect(), |ui| {
+                let config = DockConfig::default().native_windows(true);
+                focused =
+                    DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut panels, config).show(ui).focused;
+            });
+        }
+        focused
+    };
+    focused_after(vec![]);
+    let field = at.get();
+    let click = |at: Pos2| vec![moved(at), press(at), release(at)];
+    assert_eq!(focused_after(click(Pos2::new(field.right() - 8.0, field.center().y))), None, "with the list open");
+    assert_eq!(focused_after(click(Pos2::new(field.left() + 20.0, field.center().y))), Some(1), "after a click into the text");
 }
 
 /// A key pressed in a native float's own OS window that nothing there took reaches `DockAreaOutput::forwarded_events`, with the
