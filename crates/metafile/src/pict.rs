@@ -23,7 +23,7 @@ use crate::canvas::{Raw, RawClip, RawTile};
 use crate::dib::Rgba;
 use crate::geom::Op;
 use crate::parts::{Body, Input};
-use crate::text::{Font, HAlign, Text, VAlign};
+use crate::text::{Font, HAlign, SYMBOL_CHARSET, Text, VAlign};
 use crate::{Cap, Error, Frame, Join, Limits, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, MAX_ITEMS, MAX_PIXELS, Picture, clip, dib, f, limits};
 
 /// Why a picture's decode stopped early.
@@ -1348,12 +1348,16 @@ impl Pict {
             }
         }
         let n = usize::from(r.u8()?);
-        let s: String = r.bytes(n)?.iter().map(|&b| mac_roman(b)).filter(|c| !c.is_control() && *c != '\0').collect();
+        let face = self.names.get(&self.font).cloned().unwrap_or_else(|| font_family(self.font).to_string());
+        // The bytes of Symbol are its own codes, not letters of Mac OS Roman.
+        let symbol = face.eq_ignore_ascii_case("Symbol");
+        let char_of = |&b: &u8| if symbol { char::from_u32(0xF000 | u32::from(b)).unwrap_or(char::REPLACEMENT_CHARACTER) } else { mac_roman(b) };
+        let s: String = r.bytes(n)?.iter().filter(|b| !b.is_ascii_control()).map(char_of).collect();
         if s.is_empty() {
             return Some(());
         }
         // Spaces draw no glyphs, but their cells and their underline show.
-        let blank = s.trim().is_empty();
+        let blank = s.chars().all(|c| c.is_whitespace() || c == '\u{F020}');
         let (color, background, mix) = self.text_ink();
         let inked = color[3] > 0 && (!blank || self.face & 4 != 0);
         if !inked && background.is_none() {
@@ -1362,7 +1366,6 @@ impl Pict {
             return Some(());
         }
         let size = if self.text_size > 0 { self.text_size as f32 } else { 12.0 };
-        let face = self.names.get(&self.font).cloned().unwrap_or_else(|| font_family(self.font).to_string());
         let font = Font {
             family: face,
             height: -size,
@@ -1371,7 +1374,7 @@ impl Pict {
             italic: self.face & 2 != 0,
             underline: self.face & 4 != 0,
             strike: false,
-            charset: 0,
+            charset: if symbol { SYMBOL_CHARSET } else { 0 },
         };
         let pt = self.xf() * self.text_loc;
         let c = self.xf().as_coeffs();
