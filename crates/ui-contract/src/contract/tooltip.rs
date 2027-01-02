@@ -371,7 +371,8 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
 }
 
 /// Shows `tooltip` for a raw egui response during the app migration: the same delay, grace and placement as a
-/// component's tooltip, none of its pipeline.
+/// component's tooltip, none of its pipeline. On the response of a component, it has a timer and a layer apart from those
+/// of the component's own tooltip, and text typed into the component does not hide it.
 pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
     let ctx = &response.ctx;
     let Some(env) = Env::root_of(ctx) else { return };
@@ -381,7 +382,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
     let call = TipCall {
         ctx,
         owner: response.id,
-        id: response.id,
+        id: sub(response.id, "attached tip"),
         env: &env,
         layer: response.layer_id,
         rect: response.rect,
@@ -501,9 +502,9 @@ fn show_tip(call: TipCall<'_>) {
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
     // The hovered hint is the same text whether or not popups show, so it is written before the tooltips gate.
-    // A pointer tip's own id names no shape: the pointer is on its owner.
+    // The own id of a pointer tip or an attached tooltip names no shape: the pointer is on the node it describes.
     if pointer_on && let Some(hint) = text() {
-        note_hint(ctx, if at_pointer { owner } else { id }, hint);
+        note_hint(ctx, describes.unwrap_or(id), hint);
     }
     // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves, except
     // rich content the tooltip spec shows independently of them.

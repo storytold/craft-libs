@@ -337,6 +337,8 @@ fn a_refused_preset_keeps_what_belongs_to_the_settings() {
             let target = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown: {:?}", fixture.texts()));
             fixture.click(&target).settle();
         }
+        // The closed list shows its rows until it has faded out.
+        fixture.advance(1.0).settle();
         let named = fixture.texts().iter().filter(|run| run.text == "Other").count();
         assert_eq!(named, usize::from(!taken), "{what}: how often the dialog names the preset from before");
         if bound {

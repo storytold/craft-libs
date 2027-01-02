@@ -4941,6 +4941,30 @@ fn shift_enter_on_an_untouched_name_selects_it_again() {
     assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
 }
 
+/// The reason for a refused name shows at the rename field while the name is typed and after Enter, and goes with the
+/// next name that the check takes.
+#[trial]
+fn the_reason_for_a_refused_name_shows_while_it_is_typed_and_after_enter() {
+    use egui::{Key, Modifiers};
+    const REASON: &str = "This name is taken.";
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key).with_text(|key| NAMES[*key].into());
+        let list = List::new("Artboards").id(list_id()).rename(true).rename_check(|_, name| (name == "Taken").then(|| REASON.into()));
+        let _ = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let reasons = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == REASON).count();
+    assert_eq!(reasons(&fixture), 0, "the name that the row has is not refused");
+    fixture.type_text("Taken").settle();
+    assert_eq!(reasons(&fixture), 1, "the refused name is typed");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(reasons(&fixture), 1, "Enter keeps the field open and the reason at it");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("Free").settle();
+    assert_eq!(reasons(&fixture), 0, "the check takes the next name");
+}
+
 /// Every Enter in a rename field is the rename's, also one that leaves the field open: on a refused name, or with Shift.
 /// The default button of a dialog around the list takes none of them.
 #[trial]
