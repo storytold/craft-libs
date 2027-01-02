@@ -85,7 +85,10 @@ impl TryFrom<&VideoFrame> for crate::dnx::Frame {
     type Error = FrameError;
     /// Copy YCbCr 4:2:2/4:4:4 or RGB into DNx's Y/Cb/Cr or G/B/R planes. Alpha is unsupported
     /// by this encoder. CID is unset (selected by encoder profile). Colour volume and pixel
-    /// aspect are copied where representable; encoder signalling is configured separately.
+    /// aspect are copied where representable; encoder signalling is configured separately. A
+    /// matrix of 1 or 2 (unspecified) becomes colour volume 0, which says BT.709 or nothing, so a
+    /// decoded frame whose colour volume was 0 keeps it; a matrix no colour volume names becomes
+    /// `OutOfBand`.
     fn try_from(f: &VideoFrame) -> Result<Self, FrameError> {
         use crate::dnx::{ChromaFormat, ColorVolume, Interlace};
         if f.alpha.is_some() {
@@ -118,7 +121,7 @@ impl TryFrom<&VideoFrame> for crate::dnx::Frame {
             (y, cb, cr) = (cb, cr, y);
         }
         let color_volume = match f.color.matrix {
-            1 => ColorVolume::Bt709,
+            1 | 2 => ColorVolume::Bt709,
             9 => ColorVolume::Bt2020Ncl,
             10 => ColorVolume::Bt2020Cl,
             _ => ColorVolume::OutOfBand,

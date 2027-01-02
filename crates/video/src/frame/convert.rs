@@ -457,8 +457,10 @@ impl TryFrom<crate::dnx::Frame> for VideoFrame {
 
     /// A YCbCr frame, or an RGB one whose stored G, B, R planes are reordered to R, G, B; optional
     /// alpha, 16-bit storage. The colour volume (`CLV`) gives only the matrix; primaries, transfer
-    /// and range are not signalled. An RGB frame is tagged full range, as an RGB frame that does
-    /// not signal a range is.
+    /// and range are not signalled. Colour volume 0 ([`crate::dnx::ColorVolume::Bt709`]) is also
+    /// what headers without the field carry, so, like colour described out of band, it leaves a
+    /// Y′CbCr frame's matrix unspecified (2) for the container or the reader's default to give. An
+    /// RGB frame is tagged full range, as an RGB frame that does not signal a range is.
     fn try_from(p: crate::dnx::Frame) -> Result<Self, FrameError> {
         use crate::dnx::{ChromaFormat, ColorVolume, Interlace};
         let sub = match p.chroma {
@@ -475,10 +477,9 @@ impl TryFrom<crate::dnx::Frame> for VideoFrame {
         let mut f = VideoFrame::new(p.width, p.height, family, sub, planes, alpha)?;
         f.color.matrix = match p.color_volume {
             _ if p.rgb => 0,
-            ColorVolume::Bt709 => 1,
+            ColorVolume::Bt709 | ColorVolume::OutOfBand => 2,
             ColorVolume::Bt2020Ncl => 9,
             ColorVolume::Bt2020Cl => 10,
-            ColorVolume::OutOfBand => 2,
         };
         f.sar = sar(p.par.0.into(), p.par.1.into());
         f.field_order = match p.interlace {

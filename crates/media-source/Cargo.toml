@@ -26,6 +26,6 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# FFV1 round trips for the decoded-picture conversion's tests.
-craft-video = { workspace = true, features = ["ffv1"] }
+# FFV1 round trips and DNx frames for the decoded-picture conversion's tests.
+craft-video = { workspace = true, features = ["ffv1", "dnx"] }
 serde_json = { workspace = true }
