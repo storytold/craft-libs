@@ -18,8 +18,8 @@ use crate::runtime::pointer;
 use crate::runtime::pointer::PassPointer;
 use crate::runtime::{pass_state, replay};
 use craft_behavior::{
-    Cursor, HitLevel, HitPriority, HitShape, PartKey, PartRef, PassInput, PointerButton, PointerSample, PressMachine, PressPhase, PressPick,
-    PressStart, PressState, Sense, Shape, Winner,
+    Cursor, HitLevel, HitPriority, HitShape, PartKey, PartRef, PassInput, PointerButton, PointerSample, PressAside, PressMachine, PressPhase,
+    PressPick, PressStart, PressState, Sense, Shape, Winner,
 };
 use craft_keymap::Mods;
 use craft_theme::Flags;
@@ -285,9 +285,8 @@ pub(crate) struct Outcome {
     final_move: bool,
     /// The press winner released as a click this pass.
     pub activated: Option<Hit>,
-    /// The target of a secondary press made beside the open press that came up this pass, and where
-    /// (`PressStep::aside`).
-    pub aside: Option<(Hit, Pos2)>,
+    /// The secondary press made during an open primary press that came up this pass (`PressStep::aside`).
+    pub aside: Option<PressAside<Hit>>,
     xf: Option<LayerMap>,
 }
 
@@ -362,12 +361,54 @@ struct ArenaState {
     outcome: Option<Outcome>,
     /// The host asked to end the open press (`cancel_press_of`), and why: the arena's next lifecycle run ends it.
     host_cancel: Option<craft_behavior::PressCancel>,
+    /// The host asked to end the secondary press that went down during an open primary press: the arena's next lifecycle
+    /// run ends it.
+    host_ends_aside: bool,
     /// The part the open press was handed to (`hand_over_press`) and the pass that handed it: it reads the press in
     /// that pass, though it was first declared then.
     handed: Option<(PartRef, u64)>,
     /// The owner and part the open press is on, with the bounds the part last had when it was declared: a part that
     /// stops being declared while it holds the press still reads the press, over these bounds (`part_results_in`).
     held_rect: Option<(Id, PartRef, Rect)>,
+}
+
+impl ArenaState {
+    /// Marks each press that `owner` holds here for an end at the arena's next lifecycle run, the open one with `reason`.
+    /// A press of another owner goes on. Returns whether `owner` holds the open one.
+    fn end_presses_of(&mut self, owner: Id, reason: craft_behavior::PressCancel) -> bool {
+        self.host_ends_aside |= self.machine.aside_target().is_some_and(|target| target.owner == owner);
+        let open = self.machine.target().is_some_and(|target| target.owner == owner);
+        if open {
+            self.host_cancel = Some(reason);
+        }
+        open
+    }
+
+    /// Whether `owner`, the root or a member, is enabled in the pass `pass_nr`; `None` when it was not drawn in it. The
+    /// root counts as enabled: a disabled one ends its presses at its lifecycle run.
+    fn drawn_enabled(&self, owner: Id, pass_nr: u64) -> Option<bool> {
+        if self.pass != pass_nr {
+            return None;
+        }
+        if self.root.is_none_or(|root| root.id == owner) {
+            return Some(true);
+        }
+        self.members.iter().find(|member| member.id == owner).map(|member| member.enabled)
+    }
+
+    /// Whether `target` can still take the release of a secondary press: its owner was drawn enabled in the pass
+    /// `pass_nr`, and its part was declared in it and takes context clicks.
+    fn takes_context(&self, target: &Hit, pass_nr: u64) -> bool {
+        if self.drawn_enabled(target.owner, pass_nr) != Some(true) {
+            return false;
+        }
+        let Some(part) = target.part else { return true };
+        let takes = |decl: &PartDecl| decl.part_ref() == part && decl.sense.contains(Sense::CONTEXT_CLICK);
+        match self.members.iter().find(|member| member.id == target.owner) {
+            Some(member) => member.parts.iter().any(takes),
+            None => self.own.iter().any(takes),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -506,15 +547,14 @@ pub fn member_gesture_running(ctx: &Context, viewport: ViewportId, arena: Id) ->
 /// Ends the press `owner` holds open the way Escape ends a captured press: the next lifecycle run of the arena it is
 /// open in reports `PressPhase::Cancel` with `PressCancel::Host`, and step 9 cancels the gesture the press carries
 /// (`CancelReason::HostChanged`). For a host whose own state no longer matches what the press acts on; it may ask
-/// inside or outside a pass. A drag session `owner` started ends with its press, without a drop. Nothing happens when
-/// `owner` holds no open press.
+/// inside or outside a pass. A drag session `owner` started ends with its press, without a drop. A secondary press that
+/// `owner` took while a primary press was open ends too, and its release asks for no menu; a press of another owner goes
+/// on. Nothing happens when `owner` holds no press.
 pub fn cancel_press_of(ctx: &Context, owner: Id) {
     crate::runtime::drag::cancel_of(ctx, owner);
     PerViewport::<Arenas>::each(ctx, |arenas| {
         for state in arenas.by_root.values_mut() {
-            if state.machine.target().is_some_and(|target| target.owner == owner) {
-                state.host_cancel = Some(craft_behavior::PressCancel::Host);
-            }
+            state.end_presses_of(owner, craft_behavior::PressCancel::Host);
         }
     });
 }
@@ -526,10 +566,7 @@ fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: 
     PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
         let mut found = false;
         for state in arenas.by_root.values_mut() {
-            if state.machine.target().is_some_and(|target| target.owner == owner) {
-                state.host_cancel = Some(reason);
-                found = true;
-            }
+            found |= state.end_presses_of(owner, reason);
         }
         found
     })
@@ -589,7 +626,7 @@ fn hand_over(ctx: &Context, owner: Id, part: PartRef, origin: Pos2, handover: Ha
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
         match handover {
             Handover::Ends => state.machine.let_go(origin),
-            Handover::Carried => state.machine = PressMachine::default(),
+            Handover::Carried => state.machine.carry_off(),
         }
         state.host_cancel = None;
         Held::Taken(start.time)
@@ -1282,8 +1319,10 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         .as_ref()
         .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
     let time = pass_pointer.frame.as_ref().map(|frame| frame.time);
-    let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
-    let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
+    let (body_layer, host_cancel, host_ends_aside) =
+        with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel), std::mem::take(&mut state.host_ends_aside)));
+    // What ends every press of the arena. The host ends the presses of one owner (`cancel_press_of`).
+    let cancel = if enabled { pointer::cancel_of_pass(ctx) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
     // What the viewport's one resolution of the pointer puts on this arena (`pointer::Under`): hover shows where a press
     // would go.
@@ -1294,10 +1333,12 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         });
         (hovered, under.is_some_and(|under| under.contains(arena.0)), captured)
     });
-    let (mut cancelled, mut release_held) = (false, false);
+    let (mut cancelled, mut release_held, mut secondary_ends) = (false, false, false);
     let outcome = with_arena(ctx, arena, pass_nr, |state| {
-        // A press open when the pass began, on another arena, takes the hover from this one.
-        let others_press = captured && state.machine.target().is_none();
+        let host_ends = if state.machine.aside_target().is_some() { host_ends_aside } else { host_cancel.is_some() };
+        secondary_ends = (cancel.is_some() || host_ends) && state.machine.holds_secondary();
+        // A press held when the pass began, on another arena, takes the hover from this one.
+        let others_press = captured && !state.machine.holds_press();
         let pos = pos.unwrap_or(Pos2::ZERO);
         let mut input = PassInput::new(
             &pass_pointer.events,
@@ -1306,11 +1347,15 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             pass_pointer.primary_down || buttons.intersects(craft_behavior::Buttons::MIDDLE | craft_behavior::Buttons::SECONDARY),
         )
         .delta(delta)
-        .cancel(cancel);
+        .cancel(cancel)
+        .cancel_open(host_cancel);
         if let Some(time) = time {
             input = input.time(time);
         }
         let mut machine = std::mem::take(&mut state.machine);
+        if host_ends_aside {
+            machine.end_aside();
+        }
         let step = machine.step(input, |at, button| {
             // The press-target rule (8.3): a press's click and its drag each start on one root, the one whose shape
             // is on top under it for that kind (`pointer::press_winners`); the root starts it for the kinds it won. A
@@ -1356,7 +1401,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         // press split gave it at the press (`pointer::press_winners` at the press's origin, with the press's own
         // targets). When that shape is this root's, the press carries on there from its start; another root's took the
         // drag at the press, and this press, no click any more, is abandoned.
-        let aside = step.aside.map(|aside| (aside.target, aside.pos));
+        let aside = step.aside;
         let step = match step.passes {
             Some(start) => {
                 let root = state.root.map(|root| root.id);
@@ -1401,6 +1446,9 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
     if cancelled {
         crate::runtime::frame::note_cancelled_press(ctx);
     }
+    if secondary_ends {
+        pointer::end_secondary_press(ctx);
+    }
     if release_held {
         crate::runtime::egui::repaint::request(ctx);
     }
@@ -1421,16 +1469,19 @@ fn sweep_undrawn(ctx: &Context) {
                 .as_ref()
                 .is_some_and(|frame| frame.buttons.intersects(craft_behavior::Buttons::MIDDLE | craft_behavior::Buttons::SECONDARY))
     });
-    let gone = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
-        let mut gone = false;
+    let (gone, secondary_ends) = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        let (mut gone, mut secondary_ends) = (false, false);
         for state in arenas.by_root.values_mut() {
-            let orphaned = |state: &ArenaState| {
-                state.machine.target().is_some_and(|target| {
-                    state.pass != pass_nr
-                        || (state.root.is_some_and(|root| root.id != target.owner) && !state.members.iter().any(|member| member.id == target.owner))
-                })
-            };
-            if orphaned(state) {
+            // The secondary press beside a primary one has an owner of its own, and each press ends with its own owner. A
+            // secondary press reports nothing before its release, so it ends here also where its owner is disabled or no
+            // longer declares its part.
+            if state.machine.aside_target().is_some_and(|target| !state.takes_context(&target, pass_nr)) {
+                state.machine.end_aside();
+                state.host_ends_aside = false;
+                secondary_ends = true;
+            }
+            if state.machine.target().is_some_and(|target| state.drawn_enabled(target.owner, pass_nr).is_none()) {
+                secondary_ends |= state.machine.button() == Some(PointerButton::Secondary) && !state.machine.release_held();
                 state.machine.remove();
                 state.host_cancel = None;
                 gone = true;
@@ -1439,15 +1490,18 @@ fn sweep_undrawn(ctx: &Context) {
                 state.machine = PressMachine::default();
             }
         }
-        gone
+        (gone, secondary_ends)
     });
     if gone {
         crate::runtime::frame::note_cancelled_press(ctx);
     }
+    if secondary_ends {
+        pointer::end_secondary_press(ctx);
+    }
 }
 
 fn any_press_open(ctx: &Context, viewport: ViewportId) -> bool {
-    PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.by_root.values().any(|state| state.machine.target().is_some()))
+    PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.by_root.values().any(|state| state.machine.holds_press()))
 }
 
 /// The begin hook's note of the parts holding a press as the pass starts, which `pointer::active_part` reads for the
@@ -1550,7 +1604,7 @@ fn known_member(state: &mut ArenaState, owner: Id) -> Known {
         || state.outcome.as_ref().is_some_and(|outcome| {
             outcome.target.as_ref().is_some_and(mine)
                 || outcome.hover.find(mine).is_some()
-                || outcome.aside.as_ref().is_some_and(|(hit, _)| mine(hit))
+                || outcome.aside.as_ref().is_some_and(|aside| mine(&aside.target))
         })
     {
         known_in(state, owner)
@@ -1660,21 +1714,20 @@ fn part_press_in(
         _ => PressPhase::Idle,
     };
     let captured = won.is_some() && outcome.dragging && phase.is_drag();
-    let context = aside_at(outcome, mine);
     let dragged = won.is_some() && outcome.dragging && !matches!(phase, PressPhase::Release { .. });
     let final_move = won.is_some() && outcome.final_move;
-    let press =
-        PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged).with_final_move(final_move);
-    PartPress { press, hovered, hover_pos }
+    let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).with_dragged(dragged).with_final_move(final_move);
+    PartPress { press: with_aside(press, outcome, mine), hovered, hover_pos }
 }
 
-/// Where the aside secondary press of the pass came up, in its target's space, when `mine` takes its target.
-fn aside_at(outcome: &Outcome, mine: impl Fn(&Hit) -> bool) -> Option<Pos2> {
-    let (hit, at) = outcome.aside.filter(|(hit, _)| mine(hit))?;
-    Some(match outcome.xf {
-        Some(map) if hit.local => map.to_layer(at),
-        _ => at,
-    })
+/// `press` with the aside secondary press of the pass, in its target's space, when `mine` takes its target.
+fn with_aside(press: PressState, outcome: &Outcome, mine: impl Fn(&Hit) -> bool) -> PressState {
+    let Some(aside) = outcome.aside.filter(|aside| mine(&aside.target)) else { return press };
+    let at = match outcome.xf {
+        Some(map) if aside.target.local => map.to_layer(aside.pos),
+        _ => aside.pos,
+    };
+    press.context(Some(at)).with_context_click(aside.click)
 }
 
 /// The owner's own shape's press state: a member's root shape or the root background. `Idle` unless it won.
@@ -1686,10 +1739,10 @@ fn shape_press_in(outcome: &Outcome, mods: Mods, sample: Option<PointerSample>, 
         _ => PressPhase::Idle,
     };
     let captured = won.is_some() && phase.is_drag();
-    let context = aside_at(outcome, |hit| hit.owner == owner && hit.part.is_none());
     let dragged = won.is_some() && outcome.dragging && !matches!(phase, PressPhase::Release { .. });
     let final_move = won.is_some() && outcome.final_move;
-    PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged).with_final_move(final_move)
+    let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).with_dragged(dragged).with_final_move(final_move);
+    with_aside(press, outcome, |hit| hit.owner == owner && hit.part.is_none())
 }
 
 /// The cursor a hovered part of `decls` declares, if any: the sensing core's request for the cursor service.

@@ -3677,6 +3677,13 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
         assert_eq!(menus.take(), [(hidden, click, Some(inside))], "the secondary press went down on the tab: {click}");
     }
 
+    // A secondary press that moves farther on the tab than a click may still asks for the menu there, and is no click.
+    assert!(inside.distance(edge) > 10.0, "the part in sight is wide enough for a drag: {inside:?} to {edge:?}");
+    fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![press(inside)]).frame(vec![secondary(inside, true)]);
+    fixture.frame(vec![moved(edge), secondary(edge, false)]);
+    assert_eq!(menus.take(), [(hidden, false, Some(edge))], "a secondary drag on the tab during a primary press");
+    fixture.frame(vec![release(edge)]).settle();
+
     // The tab under the secondary press counts, not the one that peeked out where the primary button went down.
     for (at_release, under, click) in [(None, hidden, false), (Some(hidden), hidden + 1, true)] {
         swapped.set(None);
@@ -3687,6 +3694,67 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
         swapped.set(at_release);
         fixture.frame(vec![]).frame(vec![release(inside), secondary(inside, false)]).settle();
         assert_eq!(menus.take(), [(under, click, Some(inside))], "the tab under the release is the one under the secondary press: {click}");
+    }
+}
+
+/// A secondary press on the tab that peeks out asks for no menu where the tab is clipped away by the release, or where the
+/// host ended the press before it. Both hold with and without the primary button down on the tab.
+#[trial]
+fn a_secondary_press_on_the_tab_that_peeks_out_asks_for_no_menu_once_the_tab_is_clipped_or_the_press_ended() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let menus = Rc::new(Cell::new(0));
+    let clip_end = Rc::new(Cell::new(f32::INFINITY));
+    let cancel = Rc::new(Cell::new(false));
+    let (asked, clip, ends) = (menus.clone(), clip_end.clone(), cancel.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(900.0);
+        let mut shown = ui.clip_rect();
+        shown.max.x = shown.max.x.min(clip.get());
+        ui.set_clip_rect(shown);
+        let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        if ends.take() {
+            craft_ui::primitives::cancel_press_of(ui.ctx(), out.response.id);
+        }
+        asked.set(asked.get() + out.events.iter().filter(|event| matches!(event, DocumentTabsEvent::ContextMenu(_))).count());
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let peek = peek_node(&fixture, hidden);
+    let at = peek.center();
+    for primary in [false, true] {
+        // Whether the tab is clipped away in the frame before the release, or in the release's own frame.
+        let cases = [(false, false, false, 1), (true, false, false, 0), (false, true, false, 0), (false, false, true, 0)];
+        for (clipped_before, clipped_with, cancelled, expected) in cases {
+            fixture.advance(1.0).frame(vec![moved(at)]);
+            if primary {
+                fixture.frame(vec![press(at)]);
+            }
+            fixture.frame(vec![secondary(at, true)]);
+            if clipped_before {
+                clip_end.set(peek.left() - 10.0);
+            }
+            cancel.set(cancelled);
+            fixture.frame(vec![]).frame(vec![]);
+            if clipped_with {
+                clip_end.set(peek.left() - 10.0);
+            }
+            fixture.frame(vec![secondary(at, false)]);
+            if primary {
+                fixture.frame(vec![release(at)]);
+            }
+            fixture.settle();
+            let clipped = clipped_before || clipped_with;
+            assert_eq!(
+                menus.take(),
+                expected,
+                "primary button down: {primary}, clipped: {clipped} (with the release: {clipped_with}), ended by the host: {cancelled}"
+            );
+            clip_end.set(f32::INFINITY);
+            fixture.settle();
+        }
     }
 }
 

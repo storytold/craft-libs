@@ -495,8 +495,8 @@ impl<'a> Layers<'a> {
     /// What `press` on the part of `key` adds to `events`: a drag runs a `Move`, or a `Resize` of the backdrop at
     /// `resize`, as Begin, Update, then Commit or Cancel, in document units. A resize reports the rect at the press as
     /// its `before` and the press rect plus the drag as each proposal, whatever preview the app shows on the rect it
-    /// hands the graph mid-drag, so the app applies the commit once and undoes to the press rect. A secondary click
-    /// asks for the menu at the
+    /// hands the graph mid-drag, so the app applies the commit once and undoes to the press rect. A secondary click,
+    /// also one made while the primary button is down on another part or on this one, asks for the menu at the
     /// release point, in the graph's layer space, which is its parent's. A press that comes up where it went down
     /// changes nothing. The parts' phases read in the rows' space, document units from the graph's top left at
     /// `origin`, so an offset is a difference of two of them and the menu's point goes through `zoom` to the layer.
@@ -513,6 +513,7 @@ impl<'a> Layers<'a> {
         let active = held.filter(|active| Some(active.id) == id && active.key == key && active.resize_from.is_some() == resize.is_some());
         let offset = |start: PressStart, pos: Pos2| pos - start.origin;
         let before = || Mixed::Same(Vec2::ZERO);
+        let menu_at = |pos: Pos2| origin + zoom.to_layer((pos - origin).to_pos2()).to_vec2();
         match press.phase {
             PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                 let id = gesture_of(start);
@@ -539,7 +540,7 @@ impl<'a> Layers<'a> {
                 }
             }
             PressPhase::Release { start, pos, click: true, .. } if start.button == PointerButton::Secondary => {
-                events.push(AnnotationEvent::ContextMenu { key, at: origin + zoom.to_layer((pos - origin).to_pos2()).to_vec2() });
+                events.push(AnnotationEvent::ContextMenu { key, at: menu_at(pos) });
             }
             PressPhase::Cancel { reason, .. } => {
                 if let Some(active) = active {
@@ -548,6 +549,9 @@ impl<'a> Layers<'a> {
                 }
             }
             _ => {}
+        }
+        if let Some(at) = press.context.filter(|_| press.context_is_click()) {
+            events.push(AnnotationEvent::ContextMenu { key, at: menu_at(at) });
         }
     }
 }
