@@ -3704,6 +3704,8 @@ fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
         let system = Arc::new(FakeSystem::new());
         let mut frames = Frames::uninstalled();
         craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        // The whole strip is inside the window, so a press at its end lands on it.
+        frames.screen(egui::vec2(1100.0, 600.0));
         let (strip, hovered) = (Cell::new(Rect::NOTHING), Cell::new(None));
         let clicks = RefCell::new(Vec::new());
         let mut show = |ui: &mut Ui| {

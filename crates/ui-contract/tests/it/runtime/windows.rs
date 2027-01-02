@@ -1000,26 +1000,31 @@ fn a_placed_window_without_a_position_takes_a_new_size_once_open() {
 
 /// A window the platform reports no scale for takes the scale of the monitor under its corner, found from its rects at
 /// zoom 1. At zoom 2 a window at (600, 100) points is at (1200, 200) at zoom 1, on the first of two monitors at scale 1,
-/// and is recorded there at scale 1, not on the scale-2 monitor that starts at 1920 pixels.
+/// and is recorded there at scale 1, not on the scale-2 monitor right of it. That monitor starts at pixel 1920. On macOS,
+/// where the desktop is laid out in points, it starts at point 1920, which is pixel 3840 at its scale.
 #[trial]
 fn a_window_without_its_own_scale_is_recorded_on_the_monitor_under_it_at_any_interface_zoom() {
     use craft_behavior::{Monitor, MonitorKey};
-    let system = Arc::new(FakeSystem::new());
-    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
-    let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [1920, 0], [2880, 1800], 2.0);
-    system.set_monitors(vec![first.clone(), second]);
-    let store = Arc::new(Mutex::new(Store::in_memory()));
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system).placement(store.clone()));
-    windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
-    let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
-    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
-    (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
-    let stored = main_entry(&store).expect("the recorded placement");
-    assert_eq!(
-        (stored.scale, stored.position_px, stored.monitor),
-        (first.scale, Some([1200, 200]), Some(first.key)),
-        "recorded on the monitor under the corner at zoom 1"
-    );
+    let mac = ShellInfo::default().os(Os::Mac).runtime(Runtime::Native).caps(Caps::native(Os::Mac));
+    for (shell, seam) in [(linux_on(Backend::X11), 1920), (mac, 3840)] {
+        let os = shell.os;
+        let system = Arc::new(FakeSystem::new());
+        let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+        let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [seam, 0], [2880, 1800], 2.0);
+        system.set_monitors(vec![first.clone(), second]);
+        let store = Arc::new(Mutex::new(Store::in_memory()));
+        let windows = Windows::with(InstallSpec::new(shell, system).placement(store.clone()));
+        windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
+        let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
+        (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+        let stored = main_entry(&store).expect("the recorded placement");
+        assert_eq!(
+            (stored.scale, stored.position_px, stored.monitor),
+            (first.scale, Some([1200, 200]), Some(first.key)),
+            "{os:?}: recorded on the monitor under the corner at zoom 1"
+        );
+    }
 }
 
 /// photocraft#20682: the placement store's file write syncs the file to the disk, which held the UI thread 10-400 ms

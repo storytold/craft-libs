@@ -110,19 +110,22 @@ fn a_low_ink_limit_keeps_blues_near_their_source() {
 /// Printable colors and hues other than blue and violet keep the inks of the CIELAB match.
 #[test]
 fn printable_colors_and_other_hues_keep_their_inks() {
+    const PRINTABLE: f32 = 1e-4;
+    // The search for the inks of a color that no build prints ends at slightly different ones on each platform.
+    const UNPRINTABLE: f32 = 1e-3;
     let press = &presses()[0];
-    for (color, inks) in [
-        (0x87_ceeb, [0.436_576, 0.028_987, 0.048_556, 0.0]),
-        (0x5a_7d9a, [0.702_336, 0.463_939, 0.273_601, 0.001_476]),
-        (0x80_8080, [0.505_193, 0.422_055, 0.420_323, 0.074_751]),
-        (0xf1_c27d, [0.058_455, 0.256_613, 0.564_754, 0.0]),
-        (0x00_ffff, [0.747_620, 0.0, 0.314_442, 0.0]),
-        (0xc0_00a0, [0.260_649, 1.0, 0.0, 0.0]),
-        (0xff_6600, [0.0, 0.728_752, 1.0, 0.0]),
+    for (color, inks, within) in [
+        (0x87_ceeb, [0.436_576, 0.028_987, 0.048_556, 0.0], PRINTABLE),
+        (0x5a_7d9a, [0.702_336, 0.463_939, 0.273_601, 0.001_476], PRINTABLE),
+        (0x80_8080, [0.505_193, 0.422_055, 0.420_323, 0.074_751], PRINTABLE),
+        (0xf1_c27d, [0.058_455, 0.256_613, 0.564_754, 0.0], PRINTABLE),
+        (0x00_ffff, [0.747_620, 0.0, 0.314_442, 0.0], UNPRINTABLE),
+        (0xc0_00a0, [0.260_649, 1.0, 0.0, 0.0], UNPRINTABLE),
+        (0xff_6600, [0.0, 0.728_752, 1.0, 0.0], UNPRINTABLE),
     ] {
         let got = press.from_srgb(rgb(color), Intent::RelativeColorimetric, true);
         let moved = (0..4).map(|ink| (got[ink] - inks[ink]).abs()).fold(0.0, f32::max);
-        assert!(moved < 1e-4, "#{color:06x}: {got:?}, not {inks:?}");
+        assert!(moved < within, "#{color:06x}: {got:?}, not {inks:?}");
     }
 }
 
