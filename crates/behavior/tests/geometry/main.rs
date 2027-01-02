@@ -17,4 +17,5 @@ mod move_gesture;
 mod outside;
 mod quad;
 mod quad_corner_shear;
+mod quad_mode_side_handles;
 mod snap;
