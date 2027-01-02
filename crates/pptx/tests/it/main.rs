@@ -8,4 +8,5 @@ mod comments;
 mod notes;
 mod read;
 mod timing;
+mod wav;
 mod write;
