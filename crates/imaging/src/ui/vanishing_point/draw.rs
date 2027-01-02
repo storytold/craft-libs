@@ -63,9 +63,8 @@ impl Snapshot {
 /// Draws the editor over the image, in this order (the paste, an overlay of the canvas, lies under all of it, so a
 /// plane's lines stay visible across it):
 ///
-/// 1. Each plane (not one the scene could not rebuild): an invalid plane only its outline; the others their grid (cells
-///    of `grid_size` at the nearest edge, at most `MAX_GRID_LINES` a direction) and outline, in the check's colour; the
-///    outline over the halo.
+/// 1. Each rebuilt plane's outline in the check's colour. Only the selected plane shows a grid, and only if valid
+///    or questionable (cells of `grid_size` at the nearest edge, at most `MAX_GRID_LINES` a direction).
 /// 2. The selected plane's nodes: corners and edge middles as handle squares with the plane's colour outline.
 /// 3. Create Plane's pending corners as squares with the rubber band to the pointer.
 /// 4. Stamp: the source cross and the foreshortened ring of the diameter, each a line over the halo.
@@ -91,7 +90,8 @@ pub(super) fn paint(
         }
         let check = snap.checks[i];
         let (color, grid) = color_of(check);
-        if check != PlaneCheck::Invalid
+        if selected == Some(i)
+            && check != PlaneCheck::Invalid
             && let Some((h, lu, lv)) = snap.frames[i]
         {
             let at = |u: f64, v: f64| {
