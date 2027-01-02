@@ -9,6 +9,56 @@ use craft_wordmodel::Document;
 use craft_wordmodel::props::{BorderStyle, Rgb};
 use craft_wordmodel::section::{LineNumberRestart, NoteRestart, NumFormat};
 
+#[test]
+fn odt_preserves_a_blank_last_page_across_saves() {
+    let mut doc = Document::new();
+    doc.body.clear();
+    for width in [432.0, 504.0] {
+        let mut p = craft_wordmodel::Paragraph::new();
+        p.section = Some(Box::new(craft_wordmodel::SectionProps { page_w: width, ..Default::default() }));
+        doc.body.push(craft_wordmodel::para_block(p));
+    }
+    doc.last_section.page_w = 576.0;
+    let widths = |d: &Document| d.sections().iter().map(|(_, s)| s.page_w).collect::<Vec<_>>();
+    let expected = widths(&doc);
+    for _ in 0..2 {
+        doc = import(&export(&doc).unwrap()).unwrap();
+        assert_eq!(widths(&doc), expected);
+        assert!(doc.plain_text(craft_wordmodel::StoryRef::Body).trim().is_empty());
+    }
+}
+
+#[test]
+fn odt_ending_in_columns_keeps_its_page_style_and_gains_no_paragraph() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:master-styles>
+        <style:master-page style:name="Opening"/><style:master-page style:name="Other"/>
+        </office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>
+        <style:style style:name="Body" style:family="paragraph" style:master-page-name="Other"/>
+        <style:style style:name="Two" style:family="section"><style:section-properties>
+        <style:columns fo:column-count="2"/></style:section-properties></style:style>
+        </office:automatic-styles><office:body><office:text>
+        <text:p text:style-name="Body">Start</text:p>
+        <text:section text:name="Columns" text:style-name="Two"><text:p>End</text:p></text:section>
+        </office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(doc.last_section.start, craft_wordmodel::section::SectionStart::Continuous);
+    let text = doc.plain_text(craft_wordmodel::StoryRef::Body);
+    let count = doc.body.len();
+    for _ in 0..2 {
+        let saved = export(&doc).unwrap();
+        let xml = crate::text::tests::entry(&saved, "content.xml");
+        assert!(xml.contains(r#"style:master-page-name="Other""#), "{xml}");
+        doc = import(&saved).unwrap();
+        assert_eq!(doc.body.len(), count);
+        assert_eq!(doc.plain_text(craft_wordmodel::StoryRef::Body), text);
+    }
+}
+
 fn open() -> Document {
     let styles = format!(
         r##"<office:document-styles {NS_T}><office:styles>
