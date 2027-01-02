@@ -74,7 +74,9 @@ impl Names {
         packed
     }
 
-    /// The value `packed` holds; `None` when it wasn't packed with this table.
+    /// The value `packed` holds, which must have been packed with this table: another one may give
+    /// other names and texts in their place. `None` when the bytes are damaged or name an entry
+    /// the table doesn't have; neither is a check that the table is the right one.
     pub fn unpack(&self, packed: &Packed) -> Option<Value> {
         let mut r = Bytes(&packed.0);
         let v = self.read(&mut r)?;

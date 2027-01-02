@@ -255,14 +255,31 @@ fn a_file_larger_than_the_limits_is_not_called_damaged() {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     z.write_all(&zeros).unwrap();
     let zlib = z.finish().unwrap();
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&zeros).unwrap();
+    let raw = z.finish().unwrap();
     let zstd = ruzstd::encoding::compress_to_vec(&zeros[..], ruzstd::encoding::CompressionLevel::Fastest);
-    for packed in [&zlib, &zstd] {
+    for packed in [&raw, &zlib, &zstd] {
         assert!(matches!(inflate(packed, 99_999), Err(Error::Oversized(_))));
         assert!(matches!(inflate(&packed[..packed.len() / 2], 100_000), Err(Error::Corrupt(_))));
     }
     let (sc, msg) = decode_canvas(&canvas(&schema(), &message())).unwrap();
     assert!(matches!(decode_without_unread_fields(&sc, &msg, 3), Err(Error::Oversized(_))));
     assert!(matches!(decode_without_unread_fields(&sc, &msg[..msg.len() / 2], 1_000), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn a_zlib_chunk_that_also_reads_as_a_longer_raw_one_opens() {
+    // One stored block of 0x06FE zeros, with its padding bits set. Read as raw deflate, the zlib
+    // header starts a stored block too, of 0xF901 bytes: it takes the rest of the chunk, which is
+    // longer than the zeros.
+    let len = 0x06FE;
+    let mut zlib = vec![0x78, 0x01, 0xF9, 0xFE, 0x06, 0x01, 0xF9];
+    zlib.resize(zlib.len() + len, 0);
+    // The Adler-32 of that many zeros.
+    zlib.extend_from_slice(&[0x06, 0xFE, 0, 1]);
+    assert_eq!(inflate(&zlib, len as u64).unwrap(), vec![0u8; len]);
+    assert!(matches!(inflate(&zlib, len as u64 - 1), Err(Error::Oversized(_))));
 }
 
 #[test]

@@ -366,6 +366,7 @@ impl Schema {
     ) -> Result<Kv<'s>, KiwiError> {
         let mut d = self.decoder(data, budget);
         d.skip = self.defs.iter().map(|def| def.fields.iter().map(|f| def.kind != Kind::Enum && skip(def, f)).collect()).collect();
+        d.kept = d.skip.iter().map(|fields| fields.iter().filter(|skipped| !**skipped).count()).collect();
         d.def(root, 0)
     }
 
@@ -377,6 +378,7 @@ impl Schema {
             passes: data.len().saturating_mul(PASSED_VALUES_PER_BYTE),
             ids: vec![None; self.defs.len()],
             skip: Vec::new(),
+            kept: Vec::new(),
             fields: Vec::new(),
         }
     }
@@ -395,6 +397,8 @@ struct Decoder<'s, 'b> {
     passes: usize,
     /// Per definition, whether each of its fields is left out; empty when none is.
     skip: Vec<Vec<bool>>,
+    /// Per definition, how many of its fields are not left out; empty when none is.
+    kept: Vec<usize>,
     /// The fields read so far of the messages being decoded, the innermost one's last. Each message
     /// takes its own off at its end, in a list of their exact number: lists grown one by one left a
     /// large file's tree taking a good part more.
@@ -448,7 +452,8 @@ impl<'s> Decoder<'s, '_> {
                 Ok(self.field_by_id(i, v).map_or(Kv::Uint(u64::from(v)), |(_, f)| Kv::Enum(f.name.as_str())))
             }
             Kind::Struct => {
-                let mut out = Vec::with_capacity(d.fields.len());
+                // Room for the fields kept only: the budget doesn't count the others.
+                let mut out = Vec::with_capacity(self.kept.get(i).copied().unwrap_or(d.fields.len()));
                 for (j, f) in d.fields.iter().enumerate() {
                     if self.skips(i, j) {
                         self.pass_field(f, depth)?;

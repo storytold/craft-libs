@@ -156,10 +156,16 @@ pub fn inflate(data: &[u8], max: u64) -> Result<Vec<u8>, Error> {
         let mut dec = ruzstd::decoding::StreamingDecoder::new(&mut src).map_err(|e| corrupt(format!("zstd: {e}")))?;
         return capped(&mut dec)?.ok_or_else(|| corrupt("damaged zstd chunk"));
     }
-    if let Some(out) = capped(&mut flate2::read::DeflateDecoder::new(data))? {
+    let raw = capped(&mut flate2::read::DeflateDecoder::new(data));
+    if let Ok(Some(out)) = raw {
         return Ok(out);
     }
-    capped(&mut flate2::read::ZlibDecoder::new(data))?.ok_or_else(|| corrupt("damaged deflate chunk"))
+    // A zlib header can read as the start of raw deflate, even of one that goes past `max`: that
+    // error stands only when the chunk isn't zlib.
+    if let Some(out) = capped(&mut flate2::read::ZlibDecoder::new(data))? {
+        return Ok(out);
+    }
+    raw?.ok_or_else(|| corrupt("damaged deflate chunk"))
 }
 
 /// `canvas.fig` of a design file: [`DESIGN_HEADER`], [`VERSION`] and the two chunks (the encoded

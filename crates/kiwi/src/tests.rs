@@ -265,6 +265,24 @@ fn only_kept_values_count_against_the_budget() {
 }
 
 #[test]
+fn a_struct_reserves_no_room_for_its_skipped_fields() {
+    // Skipped fields don't count against the budget, so their room would be reserved past it.
+    let skipped = (0..1_000).map(|i| format!("bool skipped{i}")).collect::<Vec<_>>().join(", ");
+    let sc = Schema::parse(&format!("struct Wide bool kept, {skipped}\nmessage M Wide[] wides")).unwrap();
+    let mut w = encode::Writer::default();
+    w.var_uint(1);
+    w.var_uint(10);
+    w.0.resize(w.0.len() + 10 * 1_001, 1);
+    w.var_uint(0);
+    let budget = 100;
+    let got = sc.decode_message_without_fields(sc.find("M").unwrap(), &w.0, budget, |_, f| f.name != "kept" && f.name != "wides").unwrap();
+    let wides = got.get("wides").unwrap().list();
+    assert!(wides.iter().all(|wide| *wide == o(vec![("kept", Kv::Bool(true))])));
+    let reserved: usize = wides.iter().map(|wide| if let Kv::Object(fields) = wide { fields.capacity() } else { 0 }).sum();
+    assert!(reserved <= budget, "room for {reserved} fields within a budget of {budget} values");
+}
+
+#[test]
 fn a_skipped_field_is_still_checked() {
     let sc = Schema::parse("struct Empty\nmessage M Empty[] empties, M[] nested, string s").unwrap();
     let m = sc.find("M").unwrap();
