@@ -251,9 +251,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
   file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
   The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
-- A bookmark also opens only when the file Foundation resolved it to has the file identifier the bookmark recorded for
-  its file. A bookmark that records no identifier is refused, so a bookmark from a sender that does not record one
-  opens nothing. Not verified on macOS: which senders record an identifier is not checked here.
+- A bookmark also opens only when the file Foundation resolved it to matches the identity recorded in the bookmark.
+  Bookmarks that explicitly record `NSURLFileResourceIdentifierKey` are verified against that identifier; standard
+  Finder, Dock, and LaunchServices bookmarks omit that key and are verified by matching volume UUID, creation date,
+  and refusing stale path fallbacks. A bookmark recording no verifiable identity is refused.
 - An open request naming more than 4096 items is refused whole, with an error (`-50`) in its Apple event reply. Other
   refusals are silent and send no reply error.
 - A second listener in one process hears nothing and reports no error; the first keeps its events.

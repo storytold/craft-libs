@@ -3,7 +3,7 @@
 //! Finder double-clicks, Open With, drops on the Dock icon and `open -a App file` don't pass paths on the command line:
 //! LaunchServices sends the running (or just-launched) app a `kAEOpenDocuments` ('odoc') Apple event. The handlers are
 //! registered by `craft_appkit::apple_events`, which holds the unsafe Objective-C calls behind a safe API. This file
-//! decides what the events open, with [`super::documents`].
+//! decides what the events open, with `documents`.
 
 use craft_appkit::apple_events::{AppleEvent, DocumentEvents, Inbox};
 

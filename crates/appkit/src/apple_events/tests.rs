@@ -32,14 +32,18 @@ fn list(items: &[&NSAppleEventDescriptor]) -> Retained<NSAppleEventDescriptor> {
     list
 }
 
-/// A `'bmrk'` descriptor that explicitly requests the file's resource identifier. Which keys Finder supplies
-/// must be checked separately on events from Finder.
-fn bookmark(file: &Path) -> Retained<NSAppleEventDescriptor> {
-    bookmark_data(file, true)
+/// A `'bmrk'` descriptor carrying a default Foundation bookmark (matching Finder and LaunchServices, which do not
+/// request `NSURLFileResourceIdentifierKey`).
+fn default_bookmark(file: &Path) -> Retained<NSAppleEventDescriptor> {
+    bookmark_from_data(&bookmark_bytes(file, false))
 }
 
-/// Build a bookmark with or without requesting the file's resource identifier from Foundation.
-fn bookmark_data(file: &Path, identifier: bool) -> Retained<NSAppleEventDescriptor> {
+/// A `'bmrk'` descriptor that explicitly requests `NSURLFileResourceIdentifierKey`.
+fn explicit_id_bookmark(file: &Path) -> Retained<NSAppleEventDescriptor> {
+    bookmark_from_data(&bookmark_bytes(file, true))
+}
+
+fn bookmark_bytes(file: &Path, identifier: bool) -> Vec<u8> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(file.to_str().expect("test paths are UTF-8")));
     // SAFETY: NSURLFileResourceIdentifierKey is an immutable NSString constant that Foundation initializes before any
     // code of the app runs.
@@ -54,13 +58,45 @@ fn bookmark_data(file: &Path, identifier: bool) -> Retained<NSAppleEventDescript
         msg_send![&url, bookmarkDataWithOptions: 0usize, includingResourceValuesForKeys: keys,
             relativeToURL: None::<&NSURL>, error: std::ptr::null_mut::<*mut AnyObject>()]
     };
-    let data = data.expect("bookmark data");
+    data.expect("bookmark data").to_vec()
+}
+
+fn bookmark_from_data(bytes: &[u8]) -> Retained<NSAppleEventDescriptor> {
+    let data = NSData::with_bytes(bytes);
     // SAFETY: +[NSAppleEventDescriptor descriptorWithDescriptorType:data:] takes a DescType (a FourCharCode, whose ABI
     // is u32) and a nullable NSData, and returns a nullable descriptor. objc2-foundation binds it behind its
     // objc2-core-services feature, which this crate does not enable.
     let bookmark: Option<Retained<NSAppleEventDescriptor>> =
         unsafe { msg_send![NSAppleEventDescriptor::class(), descriptorWithDescriptorType: u32::from_be_bytes(*b"bmrk"), data: &*data] };
     bookmark.expect("a 'bmrk' descriptor")
+}
+
+/// Rewrites the TOC tag IDs for creation date (`0x1040`) and volume UUID (`0x2011`) in a bookmark blob so Foundation
+/// still resolves the path while `resourceValuesForKeys:fromBookmarkData:` reports no identity metadata.
+fn strip_bookmark_identity_tags(mut bytes: Vec<u8>) -> Vec<u8> {
+    let u32_le = |buf: &[u8], off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().expect("u32 slice"));
+    let hdr_size = u32_le(&bytes, 12) as usize;
+    let mut toc_off = hdr_size + u32_le(&bytes, hdr_size) as usize;
+    let mut stripped = 0usize;
+    while toc_off != hdr_size && toc_off + 20 <= bytes.len() {
+        let next_toc = u32_le(&bytes, toc_off + 12) as usize;
+        let count = u32_le(&bytes, toc_off + 16) as usize;
+        for i in 0..count {
+            let entry_off = toc_off + 20 + i * 12;
+            let key = u32_le(&bytes, entry_off);
+            if key == 0x1040 || key == 0x2011 {
+                let replacement = key | 0x4000;
+                bytes[entry_off..entry_off + 4].copy_from_slice(&replacement.to_le_bytes());
+                stripped += 1;
+            }
+        }
+        if next_toc == 0 {
+            break;
+        }
+        toc_off = hdr_size + next_toc;
+    }
+    assert!(stripped >= 2, "expected both creation-date and volume-UUID TOC entries in bookmark");
+    bytes
 }
 
 fn file_item(path: PathBuf) -> OpenedItem {
@@ -116,83 +152,123 @@ fn a_null_descriptor_or_an_empty_list_names_no_file() {
     }
 }
 
-/// A bookmark that resolves opens the file it names.
+/// Both default Finder-style bookmarks and bookmarks with an explicit file resource identifier open their file,
+/// including names with spaces and accents and files edited in place.
 #[test]
 fn a_resolved_bookmark_opens_its_file() {
     let directory = scratch("bookmark");
-    let file = directory.join("doc.pdf");
+    let file = directory.join("B café.pdf");
     std::fs::write(&file, b"%PDF-1.4\n").expect("create the file");
-    let direct = bookmark(&file);
-    assert_eq!(items(&direct), Some(vec![bookmark_item(Some(file.clone()))]));
-    assert_eq!(items(&list(&[&direct])), Some(vec![bookmark_item(Some(file.clone()))]));
+    let canonical = file.canonicalize().expect("canonical path");
+    let bookmarks = [default_bookmark(&file), explicit_id_bookmark(&file)];
+    // Editing in place keeps the file identity intact.
+    std::fs::write(&file, b"%PDF-1.4\n%%updated\n").expect("edit the file in place");
+    for direct in bookmarks {
+        for descriptor in [list(&[&direct]), direct] {
+            let opened = items(&descriptor).expect("within the bound");
+            let [item] = opened.as_slice() else { panic!("expected one item, got {opened:?}") };
+            assert!(item.bookmark);
+            let resolved = item.path.as_ref().expect("resolved bookmark path");
+            assert_eq!(resolved.canonicalize().expect("resolved canonical"), canonical);
+        }
+    }
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
-/// A moved file resolves to where it now is, so it opens there.
+/// A moved file resolves to where it now is, so it opens there for both default and explicit-identifier bookmarks.
 #[test]
 fn a_moved_bookmark_opens_the_file_where_it_now_is() {
     let directory = scratch("moved");
     let before = directory.join("before");
     let after = directory.join("after");
     std::fs::create_dir_all(&before).expect("create the directory");
-    std::fs::write(before.join("doc.pdf"), b"%PDF-1.4\n").expect("create the file");
-    let direct = bookmark(&before.join("doc.pdf"));
+    let original = before.join("doc.pdf");
+    std::fs::write(&original, b"%PDF-1.4\n").expect("create the file");
+    let bookmarks = [default_bookmark(&original), explicit_id_bookmark(&original)];
     std::fs::rename(&before, &after).expect("move the directory");
-    assert_eq!(items(&direct), Some(vec![bookmark_item(Some(after.join("doc.pdf")))]));
+    let expected = after.join("doc.pdf");
+    for direct in bookmarks {
+        assert_eq!(items(&direct), Some(vec![bookmark_item(Some(expected.clone()))]));
+        assert_eq!(items(&list(&[&direct])), Some(vec![bookmark_item(Some(expected.clone()))]));
+    }
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
-/// Foundation may return the old name even while the original file still exists at its new name. Both forms of the
-/// event must either open the original document or refuse the bookmark.
+/// Foundation may return the old name even while the original file still exists at its new name. Both default and
+/// explicit-identifier bookmarks, direct or in a list, must either open the original document or refuse the bookmark.
 #[test]
 fn a_moved_bookmark_never_opens_the_replacement_at_its_old_name() {
     let directory = scratch("replaced");
     let original = directory.join("original");
     let moved = directory.join("moved");
     std::fs::write(&original, b"original").expect("create the original");
-    let direct = bookmark(&original);
+    let bookmarks = [default_bookmark(&original), explicit_id_bookmark(&original)];
     std::fs::rename(&original, &moved).expect("move the original");
     std::fs::write(&original, b"replacement").expect("reuse the old name");
 
-    for descriptor in [list(&[&direct]), direct] {
-        let opened = items(&descriptor).expect("within the bound");
-        let [item] = opened.as_slice() else { panic!("expected one item, got {opened:?}") };
-        assert!(item.bookmark);
-        if let Some(path) = &item.path {
-            assert_eq!(path, &moved);
+    for direct in bookmarks {
+        for descriptor in [list(&[&direct]), direct] {
+            let opened = items(&descriptor).expect("within the bound");
+            let [item] = opened.as_slice() else { panic!("expected one item, got {opened:?}") };
+            assert!(item.bookmark);
+            if let Some(path) = &item.path {
+                assert_eq!(path, &moved);
+            }
         }
     }
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
-/// A bookmark that records no file identifier cannot show that its file is the one Foundation resolved it to, so it is
-/// refused even though its file exists where it resolves.
+/// A bookmark that records neither a file resource identifier nor volume/creation-date identity cannot show that the
+/// resolved file is the recorded file, so it is refused even when Foundation still resolves it to the existing file.
 #[test]
-fn a_bookmark_recording_no_identifier_is_refused() {
-    let directory = scratch("no-identifier");
+fn a_bookmark_recording_no_identity_is_refused() {
+    let directory = scratch("no-identity");
     let file = directory.join("doc.pdf");
     std::fs::write(&file, b"%PDF-1.4\n").expect("create the file");
-    let direct = bookmark_data(&file, false);
+    let stripped = strip_bookmark_identity_tags(bookmark_bytes(&file, false));
+    let direct = bookmark_from_data(&stripped);
+    // Confirm Foundation itself still resolves this bookmark to `file`, so refusal proves the identity check fired.
+    let foundation_path = direct.fileURLValue().and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string()));
+    assert_eq!(foundation_path.as_deref(), Some(file.as_path()));
     assert_eq!(items(&direct), Some(vec![bookmark_item(None)]));
     assert_eq!(items(&list(&[&direct])), Some(vec![bookmark_item(None)]));
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
 /// A stale bookmark, whose file is gone and whose recorded path now holds another file, yields no path: the other file
-/// is never opened in its place. Foundation may resolve it to that path, and the identifier check refuses it because
-/// the file there has a different identifier. Checked on macOS only.
+/// is never opened in its place, for both default Finder-style bookmarks and explicit-identifier bookmarks.
 #[test]
 fn a_stale_bookmark_is_not_replaced_by_the_file_now_at_its_path() {
     let directory = scratch("stale");
     let file = directory.join("doc.pdf");
     std::fs::write(&file, b"%PDF-1.4\n").expect("create the file");
-    let direct = bookmark(&file);
+    let bookmarks = [default_bookmark(&file), explicit_id_bookmark(&file)];
     std::fs::remove_file(&file).expect("remove the file");
     std::fs::write(&file, b"a different file\n").expect("create another file at the same path");
-    let items = items(&direct).expect("one item");
-    assert_eq!(items.len(), 1);
-    assert!(items[0].bookmark);
-    assert_ne!(items[0].path.as_deref(), Some(file.as_path()), "the file now at the recorded path was substituted");
+    for direct in bookmarks {
+        for descriptor in [list(&[&direct]), direct] {
+            let opened = items(&descriptor).expect("one item");
+            assert_eq!(opened.len(), 1);
+            assert!(opened[0].bookmark);
+            assert_ne!(opened[0].path.as_deref(), Some(file.as_path()), "the file now at the recorded path was substituted");
+        }
+    }
+    std::fs::remove_dir_all(&directory).expect("clean up");
+}
+
+/// A bookmark whose target file was deleted and whose recorded path is vacant yields no path.
+#[test]
+fn a_deleted_bookmark_with_vacant_path_is_refused() {
+    let directory = scratch("deleted");
+    let file = directory.join("doc.pdf");
+    std::fs::write(&file, b"%PDF-1.4\n").expect("create the file");
+    let bookmarks = [default_bookmark(&file), explicit_id_bookmark(&file)];
+    std::fs::remove_file(&file).expect("remove the file");
+    for direct in bookmarks {
+        assert_eq!(items(&direct), Some(vec![bookmark_item(None)]));
+        assert_eq!(items(&list(&[&direct])), Some(vec![bookmark_item(None)]));
+    }
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
