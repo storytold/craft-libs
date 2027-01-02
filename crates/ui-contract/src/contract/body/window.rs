@@ -90,6 +90,9 @@ impl WindowParts {
 /// below the band, or below the padding where that is deeper. An OS window keeps none: its grips, the platform's or
 /// the app's, lie over its title bar as an OS title bar's resize edge does.
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
+    if props.grips_below_header {
+        return 0.0;
+    }
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
         Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
@@ -1121,6 +1124,14 @@ impl BodyHooks<'_> {
         if edges == ResizeEdges::NONE || !stands.grips {
             return;
         }
+        // A tabbed header's grips lie on the frame below it: its top edge is the line under the tab, and its top-right
+        // corner is not under the tab's transparent header room. The frame keeps a body inset clear for the grips.
+        let grip_rect = if props.grips_below_header && props.header.is_some() {
+            Rect::from_min_max(Pos2::new(rect.min.x, regions.header.max.y), rect.max)
+        } else {
+            rect
+        };
+        let rect = grip_rect;
         // Every grip lies inside the frame, where a window has pixels and a layer's own rect takes the pointer: an edge
         // grip `handle` deep, a corner grip twice that along each of its edges, the edge grips between the corners.
         // They stack above the body (`over`), so a root in the body never covers them (8.3), and each takes exactly its

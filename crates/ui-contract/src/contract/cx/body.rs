@@ -39,6 +39,8 @@ pub struct BodyCx<'a> {
     /// The container whose body this is: the owner of the scroll area its reads of the scroll position and the child
     /// starts name. Not `env.lazy`, which names the enclosing area outside the body's own scroll region.
     pub(crate) container: Id,
+    /// Whether the container's viewport mount shows in an OS window of its own this pass, not its fallback layer.
+    own_window: bool,
 }
 
 impl<'a> BodyCx<'a> {
@@ -53,6 +55,7 @@ impl<'a> BodyCx<'a> {
         gate: Option<&'a mut bool>,
         shared: Option<RegionShare<'a>>,
         container: Id,
+        own_window: bool,
     ) -> Self {
         memory.claim(id);
         let (gate_mixed, field_message, owner) =
@@ -75,6 +78,7 @@ impl<'a> BodyCx<'a> {
             owner,
             memory_base: None,
             container,
+            own_window,
         }
     }
 
@@ -163,6 +167,12 @@ impl<'a> BodyCx<'a> {
     /// then; a region that belongs to the open container (a companion layer) is not shown.
     pub fn is_exiting(&self) -> bool {
         self.exiting
+    }
+
+    /// Whether the container is mounted in an OS window of its own this pass: a viewport mount whose window is open,
+    /// not the layer that stands in for it inside the opener. A mount in the opener itself, or a layer, is not.
+    pub fn in_os_window(&self) -> bool {
+        self.own_window
     }
 
     /// The validity message of the first control in the container's label scope, recorded last frame, with the

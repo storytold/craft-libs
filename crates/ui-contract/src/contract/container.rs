@@ -1157,6 +1157,16 @@ pub struct ContainerProps {
     pub surface: Option<SurfaceKind>,
     /// Paint the surface's fill inside a theme frame instead of using its own edge, corners and shadow.
     pub framed_surface: bool,
+    /// Paint `surface` only below the header region, leaving the header row outside its own content transparent (a
+    /// tabbed window, whose tab paints itself and sits over the body).
+    pub surface_below_header: bool,
+    /// Place the layer's resize grips on the body below the header (the top edge under a tabbed header), and keep no
+    /// band clear above the header for them.
+    pub grips_below_header: bool,
+    /// Inset the body region from the container's outer rect by this many points, leaving the header full width. The
+    /// frame around the body stays clear for a layer's resize grips, away from the body's own scroll bars, and the
+    /// outer size includes the frame. A viewport mount shown in its own OS window keeps no inset.
+    pub body_inset: f32,
     /// The padding tier.
     pub pad: Pad,
     /// The edges the padding tier applies to; a collection pads every edge.
@@ -1305,6 +1315,8 @@ impl ContainerProps {
     pub(crate) fn measures_like(&self, other: &ContainerProps) -> bool {
         self.mount == other.mount
             && self.surface == other.surface
+            && self.grips_below_header == other.grips_below_header
+            && self.body_inset == other.body_inset
             && self.pad == other.pad
             && self.pad_edges == other.pad_edges
             && self.sizing == other.sizing
@@ -1346,6 +1358,9 @@ impl ContainerProps {
             implicit_viewport: None,
             surface: None,
             framed_surface: false,
+            surface_below_header: false,
+            grips_below_header: false,
+            body_inset: 0.0,
             pad: Pad::None,
             pad_edges: PadEdges::All,
             sizing: Sizing::Content,
@@ -1444,6 +1459,18 @@ impl ContainerProps {
     pub const fn surface(mut self, surface: SurfaceKind) -> Self {
         self.surface = Some(surface);
         self.framed_surface = false;
+        self
+    }
+
+    /// Paint the surface only below the header region (a tabbed window).
+    pub const fn surface_below_header(mut self, on: bool) -> Self {
+        self.surface_below_header = on;
+        self
+    }
+
+    /// Lay the resize grips on the body below the header (a tabbed window's top edge under its tab).
+    pub const fn grips_below_header(mut self, on: bool) -> Self {
+        self.grips_below_header = on;
         self
     }
 

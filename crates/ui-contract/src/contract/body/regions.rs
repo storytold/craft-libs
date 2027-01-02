@@ -611,7 +611,10 @@ impl<'b> BodyHooks<'b> {
     /// end edge, one that takes no width, and in a measuring run (not `real`), which offers the body the whole line.
     fn end_spare(&self, props: &ContainerProps, line: f32, cut: f32, real: bool) -> f32 {
         match (props.end, self.measured_body) {
-            (Some(end), Some(body)) if end.after_body && real && cut > 0.0 => (line - cut - body.x).max(0.0),
+            (Some(end), Some(body)) if end.after_body && real && cut > 0.0 => {
+                let body = self.framed_body_size(props, body);
+                (line - cut - body.x).max(0.0)
+            }
             _ => 0.0,
         }
     }
@@ -631,6 +634,22 @@ impl<'b> BodyHooks<'b> {
             under: if inline { None } else { across(header.max.y + rules.under_lead, rules.under) },
             behind: bleed.map(|_| Rect::from_x_y_ranges(sides, above_top + rules.lead..=header.max.y + rules.under_lead)),
         }
+    }
+
+    /// `body` inset by the effective frame on both axes, when it is positive (`Regions::regions`).
+    fn inset_body(&self, props: &ContainerProps, body: Rect) -> Rect {
+        let inset = self.body_inset(props);
+        if inset > 0.0 && body.is_positive() {
+            let (x, y) = (inset.min(body.width() / 2.0), inset.min(body.height() / 2.0));
+            Rect::from_min_max(body.min + Vec2::new(x, y), body.max - Vec2::new(x, y))
+        } else {
+            body
+        }
+    }
+
+    /// `height` with the frame on both sides when it is positive, as the framed body band takes.
+    fn framed_height(&self, props: &ContainerProps, height: f32) -> f32 {
+        if height > 0.0 { height + 2.0 * self.body_inset(props) } else { height }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -661,7 +680,7 @@ impl<'b> BodyHooks<'b> {
             let body_room = (room.y - stacked_h - across_h).max(0.0);
             // A body that fills records the band it was given, which may predate the footer's measure: the line is
             // never taller than the room less header and footer, so the footer stays inside the room.
-            let body_h = (self.body_height() * self.presence.t).min(body_room);
+            let body_h = self.framed_height(props, (self.body_height() * self.presence.t).min(body_room));
             let line_h = if inline { body_h.max(header_h) } else { body_h };
             // A full-height end region stands beside the footer too, so only the part of it under the line counts.
             let end_line = if full { (end_h - across_h).max(0.0) } else { end_h };
@@ -685,7 +704,9 @@ impl<'b> BodyHooks<'b> {
             let body_room = (room.y - stacked_h - across_h).max(0.0);
             let offered = (self.sizing(props) == Sizing::FillWidth && room.y.is_finite()).then(|| {
                 let line = if inline && self.measured_body.is_some() {
-                    header_h.max(end_h).max(self.measured_body.map_or(0.0, |size| size.y)).min(body_room)
+                    let body = self.measured_body.unwrap_or_default();
+                    let body_h = self.framed_height(props, if body.x > 0.0 { body.y } else { 0.0 });
+                    header_h.max(end_h).max(body_h).min(body_room)
                 } else {
                     body_room
                 };
@@ -793,6 +814,7 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
+        let body = self.inset_body(props, body);
         Regions {
             header,
             band: behind,

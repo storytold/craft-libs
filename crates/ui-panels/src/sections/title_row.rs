@@ -54,15 +54,27 @@ pub enum HeaderStrength {
     /// A section heading on a filled band across the section's width: the caption role in capitals, in the normal
     /// ink, a small control high, with no rule. A node inspector's sections ("PARAMETERS").
     Band,
+    /// A document window's header drawn like a document tab: label text, `size.bar.tab` high, and the tab's side
+    /// padding.
+    DocumentTab,
+    /// [`DocumentTab`](Self::DocumentTab) with Large Tabs: `size.bar.tab_large` high.
+    LargeDocumentTab,
 }
 
 impl HeaderStrength {
     /// Whether a header of this weight stands with a rule beside it: every weight but the quiet ones over a group
-    /// of controls (`Caption`, `Subheading`, `Quiet`, `Overline`) and the band, whose fill marks the boundary.
+    /// of controls (`Caption`, `Subheading`, `Quiet`, `Overline`), the band, whose fill marks the boundary, and a
+    /// document tab's header.
     pub(crate) const fn ruled(self) -> bool {
         !matches!(
             self,
-            HeaderStrength::Caption | HeaderStrength::Subheading | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band
+            HeaderStrength::Caption
+                | HeaderStrength::Subheading
+                | HeaderStrength::Quiet
+                | HeaderStrength::Overline
+                | HeaderStrength::Band
+                | HeaderStrength::DocumentTab
+                | HeaderStrength::LargeDocumentTab
         )
     }
 }
@@ -761,15 +773,22 @@ impl Component for TitleRow<'_> {
             HeaderStrength::TitledBar => (cx.tokens.size.row.text, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
+            HeaderStrength::DocumentTab => (cx.tokens.size.bar.tab, TypeRole::Label, text.normal),
+            HeaderStrength::LargeDocumentTab => (cx.tokens.size.bar.tab_large, TypeRole::Label, text.normal),
         };
         let height = if key.bar { cx.control().height } else { height };
         let height = if key.action_look == TitleActionLook::Corner { cx.tokens.size.bar.dialog_title } else { height };
         let shade = key.tone.map_or_else(|| cx.color(shade), |tone| cx.tone_on_fill(tone));
         let (ink, disabled) = (cx.ink(key.icon_ink), cx.color(text.disabled));
+        let side_pad = if matches!(key.strength, HeaderStrength::DocumentTab | HeaderStrength::LargeDocumentTab) {
+            2.0 * cx.tokens.space.pad.control
+        } else {
+            0.0
+        };
         TitleRowStyle {
             metrics: Metrics::new()
                 .min_size(Vec2::new(0.0, if room > 0.0 { 0.0 } else { height }))
-                .padding(Insets::vertical(room))
+                .padding(Insets::new(side_pad, side_pad, room, room))
                 .gap(cx.control().gap),
             text: TextLook::new(role, Stateful::new(shade).off(States::new(shade, shade, shade, disabled))),
             icon: IconLook::new(cx.tokens.size.icon.sm, Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
@@ -1014,9 +1033,12 @@ impl Component for TitleRow<'_> {
                 continue;
             }
             // A heading's actions take the standard glyph, about as tall as its capitals; every other row the small one.
-            let size = if self.strength == HeaderStrength::Heading { ControlSize::Md } else { ControlSize::Sm };
+            // A document window's header uses a document tab's close button, as the tab strip shows it.
+            let tab = matches!(self.strength, HeaderStrength::DocumentTab | HeaderStrength::LargeDocumentTab);
+            let size = if matches!(self.strength, HeaderStrength::Heading) || tab { ControlSize::Md } else { ControlSize::Sm };
             let button = IconButton::new(IconId::new(icon)).label(label).size(size);
             let button = match self.action_look {
+                TitleActionLook::Plain if tab => button,
                 TitleActionLook::Plain => button.shape(IconButtonShape::Round),
                 TitleActionLook::Framed => button.variant(Variant::SECONDARY),
                 TitleActionLook::Corner => button,

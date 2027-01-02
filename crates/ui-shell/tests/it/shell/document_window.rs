@@ -7,16 +7,16 @@ use craft_behavior::canvas::zoom::wrapped_canvas;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::placement::capped;
 use craft_behavior::{Monitor, MonitorKey};
-use craft_host::target::{Caps, Os, ShellInfo};
+use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
-use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Props as _, Role, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::shell::{DocumentWindow, ViewportWindow, Wrapped};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
-use craft_ui_test_kit::windows::Windows;
+use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Pos2, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo, pos2, vec2};
 use std::sync::Arc;
 
@@ -369,6 +369,91 @@ fn a_document_window_body_fills_the_windows_room_and_does_not_scroll() {
         }
         assert!(height < MAX_EXTENT / 2.0, "{mount}: the body's height is the window's room, got {height}");
     }
+}
+
+/// Whether any viewport's tree of `out` shows a heading named `name`.
+fn heading_shown(out: &Out, name: &str) -> bool {
+    out.trees.iter().any(|(_, tree)| tree.with_role(Role::HEADING).into_iter().any(|key| tree.name_of(key) == Some(name)))
+}
+
+/// A full-screen document window in its own OS window has no fallback title row: the app's title bar is in its body.
+/// The fallback title row shows when the opener itself is full screen or maximized on Wayland.
+#[trial]
+fn a_fullscreen_os_document_window_keeps_only_the_app_title_bar() {
+    let inner = Rect::from_min_size(pos2(100.0, 100.0), vec2(600.0, 400.0));
+    for (label, opener) in [("normal", normal(inner)), ("full screen", ViewportInfo { fullscreen: Some(true), ..normal(inner) })] {
+        let windows = Windows::new();
+        windows.root_info(opener);
+        windows.child_info(ViewportInfo { fullscreen: Some(true), ..normal(inner) });
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(windows.frame(vec![], vec![], |ui| {
+                let _ = DocumentWindow::new("Landscape.psd").id_salt("landscape").show(ui, |_, _| {});
+            }));
+        }
+        let out = out.expect("a frame ran");
+        let own_window = out.trees.iter().any(|(viewport, _)| *viewport != ViewportId::ROOT);
+        if label == "normal" {
+            assert!(own_window, "the normal opener gives the document an OS window");
+            assert!(!heading_shown(&out, "Landscape.psd"), "a full-screen OS document window draws no fallback title row");
+        } else {
+            assert!(heading_shown(&out, "Landscape.psd"), "a full-screen opener shows the fallback title row");
+        }
+    }
+
+    let maximized = ViewportInfo { maximized: Some(true), ..normal(inner) };
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland);
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_info(maximized);
+    windows.child_info(normal(inner));
+    let mut out = None;
+    for _ in 0..4 {
+        out = Some(windows.frame(vec![], vec![], |ui| {
+            let _ = DocumentWindow::new("Landscape.psd").id_salt("landscape").show(ui, |_, _| {});
+        }));
+    }
+    let out = out.expect("a frame ran");
+    assert!(heading_shown(&out, "Landscape.psd"), "a Wayland-maximized opener shows the fallback title row");
+}
+
+/// A framed document body keeps its requested size in the fallback layer, and an OS window keeps its frame-less body
+/// filling the window (a frame inset applies only to the fallback layer).
+#[trial]
+fn a_framed_document_window_insets_only_its_fallback_body() {
+    let inner = Rect::from_min_size(pos2(100.0, 100.0), vec2(600.0, 400.0));
+    let shell = {
+        let shell = ShellInfo::default();
+        shell.clone().caps(shell.caps.difference(Caps::VIEWPORTS))
+    };
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (mut layer, mut body) = (Rect::NOTHING, Rect::NOTHING);
+    for _ in 0..4 {
+        let _ = windows.frame(vec![], vec![], |ui| {
+            let shown = DocumentWindow::new("Landscape.psd")
+                .id_salt("landscape")
+                .framed_body(true)
+                .overlay(|overlay| overlay.body_size(vec2(500.0, 100.0)))
+                .show(ui, |_, cx| body = cx.rect);
+            layer = shown.output.response.rect;
+        });
+    }
+    assert!(near(body.size(), vec2(500.0, 100.0)), "the fallback body keeps its requested size inside the frame: {:?}", body.size());
+    assert!(
+        near(Vec2::new(body.left() - layer.left(), layer.right() - body.right()), Vec2::splat(6.0)),
+        "the frame keeps 6 pt at the sides: {layer:?}, {body:?}"
+    );
+    assert!((layer.bottom() - body.bottom() - 6.0).abs() <= TOLERANCE, "the frame keeps 6 pt at the bottom: {layer:?}, {body:?}");
+
+    let windows = Windows::new();
+    windows.root_info(normal(inner));
+    windows.child_info(normal(inner));
+    let mut os_window = Vec2::ZERO;
+    for _ in 0..4 {
+        let _ = windows.frame(vec![], vec![], |ui| {
+            let _ = DocumentWindow::new("Landscape.psd").id_salt("landscape").framed_body(true).show(ui, |_, cx| os_window = cx.rect.size());
+        });
+    }
+    assert!(near(os_window, inner.size()), "an OS window keeps its frame-less body: {os_window:?}");
 }
 
 /// A document window tells its focus and becomes the list's active window as it gains it, also where the window system

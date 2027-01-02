@@ -20,6 +20,10 @@ use craft_host::target::{Os, WindowState};
 use craft_window::{WindowId, WindowList};
 use egui::{Rect, Response, Ui, Vec2, ViewportId};
 
+/// The margin around a framed fallback document body, in points: room for the layer's resize grips away from the
+/// body's scroll bars.
+const FRAMED_BODY_INSET: f32 = 6.0;
+
 /// The style of a document window: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -109,6 +113,13 @@ pub struct DocumentWindow<'a> {
     raise: bool,
     closed: Option<CloseReason>,
     placed: Option<Rect>,
+    /// The app shows Large Tabs: the fallback layer's title row uses the tall document tab height.
+    #[prop]
+    large_tabs: bool,
+    /// Keep a frame of the window's surface around the body, clear for the layer's resize grips and away from the
+    /// body's scroll bars, on the fallback layer.
+    #[prop]
+    framed_body: bool,
 }
 
 impl<'a> DocumentWindow<'a> {
@@ -158,12 +169,24 @@ impl<'a> DocumentWindow<'a> {
         let fallback = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).body_scroll(false);
         let props = ContainerProps::new()
             .surface(SurfaceKind::Background)
+            .surface_below_header(true)
+            .grips_below_header(true)
             .pad(Pad::None)
             .sizing(Sizing::Fill)
             .header(HeaderRegion::new().band(DragBand::Move))
             .mount(Mount::viewport_with(fallback, WindowSpec::document()));
-        DocumentWindow { common: Common::new(), props, open: Bind::given(true), activate: None, raise: false, closed: None, placed: None }
-            .label(title)
+        DocumentWindow {
+            common: Common::new(),
+            props,
+            open: Bind::given(true),
+            activate: None,
+            raise: false,
+            closed: None,
+            placed: None,
+            large_tabs: false,
+            framed_body: false,
+        }
+        .label(title)
     }
 
     /// Changes the layer the window falls back to, for the settings without a setter of their own: the smallest and
@@ -346,13 +369,29 @@ impl Container for DocumentWindow<'_> {
         Some(self.open.reborrow())
     }
 
-    /// The title row of the fallback layer; an OS window has the title bar the app composes in its body.
+    fn adapt(&mut self, _env: &crate::runtime::env::Env) {
+        self.props.body_inset = if self.framed_body { FRAMED_BODY_INSET } else { 0.0 };
+    }
+
+    /// The title row of the layer shown inside another window (no OS viewport, or a viewport open from a window that
+    /// cannot have OS windows over it: Wayland maximized); an OS window has the title bar the app composes in its body.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        if WindowHost::of(cx.memory.ctx()).viewports_available() {
+        // A container mounted in an OS window of its own has no header here, also when that window is full screen or
+        // maximized on Wayland: the app draws that window's title bar in its body. The layer shown in the opener
+        // instead (no OS viewports, or an opener that cannot have OS windows over it) draws its title row like a
+        // document tab.
+        if cx.in_os_window() {
             return;
         }
-        let shown = TitleRow::new(cx.label()).strength(HeaderStrength::Strong).actions([HeaderAction::Close]).show(ui);
-        if shown.action == Some(HeaderAction::Close) {
+        let fill = crate::style::rgba_color(crate::runtime::env::Env::of(ui).tokens.color.surface.panel);
+        let strength = if self.large_tabs { HeaderStrength::LargeDocumentTab } else { HeaderStrength::DocumentTab };
+        let label = cx.label();
+        let mut close = false;
+        egui::Frame::new().fill(fill).show(ui, |ui| {
+            let shown = TitleRow::new(label).strength(strength).fill(false).actions([HeaderAction::Close]).show(ui);
+            close = shown.action == Some(HeaderAction::Close);
+        });
+        if close {
             cx.request_close();
         }
     }
