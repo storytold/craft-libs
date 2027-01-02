@@ -5361,7 +5361,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let least = least_of(standing);
             let height = divided.as_ref().map_or(least, |divided| divided.height.max(least));
             let was_tight = divided.as_ref().filter(|divided| divided.tight);
-            let saved = was_tight.map_or_else(|| stacked_saved_height(standing, &spec, &scene.sizes), |divided| divided.saved);
+            let saved = was_tight.map_or_else(|| stacked_saved_height(column, &spec, &scene.sizes), |divided| divided.saved);
+            // Whether the last group shows shorter than the height saved for it, under the other groups as the drag shows
+            // them.
+            let last_shortened = column_scrolls(stacked_saved_height(standing, &spec, &scene.sizes) + around, cell.height());
             let was_tight = was_tight.is_some();
             let scrolls = column_scrolls(height, cell.height());
             // The window grew past the height the drag holds, or the column did not scroll when it began: the groups whose
@@ -5401,7 +5404,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 }
                 // The saved heights are taller than the column, which shows its last group shorter than the height saved for
                 // it instead of scrolling. A move there saves the height that group shows.
-                let shortened = !scrolls && !output.resized.is_empty() && column_scrolls(saved + around, cell.height());
+                let shortened = !scrolls && !output.resized.is_empty() && last_shortened;
                 // The column drew its held heights as saved ones, so it does not report those groups: the drag's record has
                 // them, also when a key moves a divider in the pass of the release.
                 let holding = held.is_some();
@@ -5482,7 +5485,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // not the one to save.
                 let sized_to_groups = || column.panels().all(|panel| spec(panel).float_fits_content) || scene.sizes.stepped(column, &spec).is_some();
                 if in_window
-                    && (scrolls || was_tight || column_scrolls(saved, cell.height()))
+                    && (scrolls || was_tight || last_shortened)
                     && !output.resized.is_empty()
                     && sized_to_groups()
                     && let Some(last) = column.groups.iter().rfind(|group| !group.minimized)
