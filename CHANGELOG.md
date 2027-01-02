@@ -127,6 +127,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The body of a popover or a dialog stays where it is scrolled to while the layer fades out. Before, it went to the top
   during the fade.
 
+### craft-cms: light tints stay light with the Perceptual and Saturation intents in the built-in ink spaces
+
+- This is about the models of `press_generic` and `measured`: the SWOP-like one, FOGRA51 and FOGRA52. With the Perceptual
+  and Saturation intents, a light tint or a light gray prints about as light as its source, and a ramp to white has no step
+  back in lightness. Before, such colors could print as a middle gray. A light color with more chroma than the press has
+  at that lightness still prints darker.
+- A strong blue or violet that the press cannot print keeps looking blue or violet with every intent. Before, it turned
+  purple. The correction fades out for light tints and for dark colors, and ends at 30% black ink. Printable
+  colors, grays and other hues keep their inks with the two colorimetric intents, and `gamut_error` still measures the
+  nearest CIELAB match.
+- The ICC profiles in `builtin` come from another model and do not change. An app that stored inks or tables computed
+  with `GenericCmyk::from_lab`, `from_srgb` or `separate` has to compute them again to get the new inks.
+
 ### craft-draw: artboard Size preset groups and the stored preset
 
 - `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
