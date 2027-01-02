@@ -9,7 +9,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Popover::move_grip(name)` puts a grip at the start of the popover's line and makes the popover movable, for a
   one-row popover with no room for the band and rule of `Popover::header`. A drag of the grip, or of a point of the
   line that no control takes, moves it; so does the `window.Move` command with the arrow keys.
-- The grip is the `grip` icon, level with a row of controls. It is an image named `name`, which also shows as its
+- The grip is the `grip` icon, level with a row one control high. It is an image named `name`, which also shows as its
   tooltip. Its look is the new `MoveGripStyle`.
 - A popover that does not call it is unchanged.
 

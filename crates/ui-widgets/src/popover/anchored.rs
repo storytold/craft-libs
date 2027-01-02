@@ -2,8 +2,8 @@
 
 use crate::contract::overlay::{Anchor, Dismiss, OverlayFit};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MeasureCx, Mount, NoValue, Outcome, Overlay,
-    POPOVER_PAD, Pad, PaintUi, Props as _, Role, SaveKey, Show as _, Styled as _, Trigger,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MeasureCx, Mount, NoValue, Outcome,
+    Overlay, POPOVER_PAD, Pad, PaintUi, Props as _, Role, SaveKey, Show as _, Styled as _, Trigger,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
@@ -172,7 +172,8 @@ impl<'a> Popover<'a> {
     /// room for one (a single row of controls over the canvas): the popover becomes movable.
     ///
     /// - The grip is the `grip` icon, centred on a line as high as a control: an image named `name` ("Move") that shows
-    ///   the name as its tooltip.
+    ///   the name as its tooltip. It is level with a row one control high; beside a higher row it stands at the top of
+    ///   the line.
     /// - A drag of the grip moves the popover, and so does a drag of any point of its line that no control takes: the
     ///   move band lies under the whole line, as a task bar's does.
     /// - By keyboard, the `window.Move` command moves it with the arrow keys, as it does a popover with a header.
@@ -315,6 +316,7 @@ struct MoveGrip {
 impl Component for MoveGrip {
     const ROLE: Role = Role::IMAGE;
     const PARTS: bool = false;
+    const ALT_ROLES: &'static [Role] = &[Role::None];
     const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
     const SHOWS_LABEL: bool = false;
     const OVERLAYS: bool = false;
@@ -334,6 +336,13 @@ impl Component for MoveGrip {
 
     fn sense(&self) -> Sense {
         Sense::HOVER
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        // As `Icon`: a grip with no name is decoration, not an unnamed image.
+        if cx.resolved.label.is_empty() {
+            access.role(Role::None);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
