@@ -145,7 +145,8 @@ pub fn format_feet_frames(frame: i64, frames_per_foot: i64) -> String {
 ///   sign counts from `current` as in the other displays) and a bare number as frames.
 ///
 /// The result is the first tick of the frame; [`TimeDisplay::AudioSamples`] gives the sample's
-/// tick.
+/// tick. It reads hours, minutes, seconds and samples, and a shorter entry fills from the right:
+/// `480` is 480 samples, `1:0` one second, `+480` 480 samples later.
 // soundcraft: crates/time/src/format.rs:90 `parse_position` (samples and seconds).
 pub fn parse_time(input: &str, format: &TimeFormat, current: Tick) -> Result<Tick, TimecodeError> {
     let rate = format.rate;
@@ -157,7 +158,10 @@ pub fn parse_time(input: &str, format: &TimeFormat, current: Tick) -> Result<Tic
             let (relative, body) = split_sign(input)?;
             let bad = || TimecodeError::NotATime(input.to_string());
             let parts: Vec<i64> = body.split([':', ';', '.', ',']).map(parse_digits).collect::<Option<_>>().ok_or_else(bad)?;
-            let [h, m, s, samples] = parts[..] else { return Err(bad()) };
+            let mut fields = [0; 4];
+            let short = fields.len().checked_sub(parts.len()).and_then(|at| fields.get_mut(at..)).ok_or_else(bad)?;
+            short.copy_from_slice(&parts);
+            let [h, m, s, samples] = fields;
             let seconds = i128::from(h) * 3600 + i128::from(m) * 60 + i128::from(s);
             let ticks = seconds
                 .saturating_mul(i128::from(TICKS_PER_SECOND))

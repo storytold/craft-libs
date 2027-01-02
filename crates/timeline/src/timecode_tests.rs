@@ -44,6 +44,18 @@ fn parses_premiere_input() {
 }
 
 #[trial]
+fn a_short_audio_sample_entry_fills_from_the_right() {
+    let format = TimeFormat::timecode(FrameRate::FPS_25).display(TimeDisplay::AudioSamples);
+    let samples = |input: &str| parse_time(input, &format, Tick(TICKS_PER_SECOND));
+    for (short, full) in [("480", "00:00:00:00480"), ("1:00", "00:00:01:00000"), ("1:2:3", "00:01:02:00003"), ("+480", "00:00:01:00480")] {
+        assert!(samples(short).is_ok(), "{short}");
+        assert_eq!(samples(short), samples(full), "{short}");
+    }
+    assert!(samples("1:2:3:4:5").is_err());
+    assert!(samples("1:").is_err());
+}
+
+#[trial]
 fn feet_frames_roll_over_at_the_foot() {
     let r = FrameRate::FPS_24;
     let f = |frame: i64, d| format_time(r.tick_of(frame), &TimeFormat::timecode(r).drop_frame(false).display(d));
