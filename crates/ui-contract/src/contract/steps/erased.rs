@@ -215,9 +215,12 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
                 return;
             }
         }
-        // `part_write` belongs to the parts with a drag of their own, not to a handle that steps the field.
-        let part_write = scrub.part_write.as_ref().filter(|_| !stepped && super::label::part_pressed(&scrub.parts, self.vals.core));
-        let next = part_write.unwrap_or(&scrub.write)(start, at);
+        let next = if stepped {
+            scrub.stepped_write.as_ref().map_or_else(|| (scrub.write)(start, at), |write| write(at))
+        } else {
+            let write = scrub.part_write.as_ref().filter(|_| super::label::part_pressed(&scrub.parts, self.vals.core)).unwrap_or(&scrub.write);
+            write(start, at)
+        };
         self.vals.take_proposal(next);
     }
 

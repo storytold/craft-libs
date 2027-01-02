@@ -178,7 +178,8 @@ pub enum NumberFace {
     /// Pair with `Sizing::Content` to hold the range without the usual minimum cell width.
     ToolbarSplitFraction,
     /// A display you drag: one run of the display text, centred by default, in a sunken well with no step arrows. A press focuses
-    /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit.
+    /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit. Where the
+    /// root's [`ScrubDrags`] leaves body drags out, only its side label ([`scrub_by_label`](NumberField::scrub_by_label)) drags it.
     /// Unlike a typed face it is a member of a roving group around it.
     Readout,
 }
@@ -2663,9 +2664,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change. With
         // `truncate_scrubbed` the fraction past those decimals is dropped instead.
         let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
-        // A drag in steps has rounded already; here it only loses the noise of a unit conversion.
-        let decimals = if self.handles && self.step_keeps_decimals { decimals.max(KEPT_DECIMALS) } else { decimals };
-        let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
+        let committed = |decimals: usize| self.commit_places().map_or(decimals, |places| places.min(decimals));
+        let stepped_decimals = committed(if self.step_keeps_decimals { decimals.max(KEPT_DECIMALS) } else { decimals });
+        let decimals = committed(decimals);
         let offset_precision = self.offset_precision;
         let scale = self.scale;
         let whole_only = self.whole_only;
@@ -2678,6 +2679,24 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let range = self.range.clone();
         let stored_rule = Rule::new(range.as_ref(), None);
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
+        // A drag in steps (`handle_drag`) gives a number rounded on its way, which cut toward the start would fall back by
+        // a step: here it only loses the noise of a unit conversion, and the decimals the field does not commit.
+        let (stepped_range, stepped_field, stepped_stored) = (self.range.clone(), rule.clone(), stored_rule.clone());
+        let stepped_write = move |number: f64| {
+            if exact {
+                in_f32_range(number / scale, stepped_range.as_ref()).unwrap_or(fallback)
+            } else if let OffsetPrecision::Stored(places) = offset_precision {
+                let stored = stepped_stored.store_shown(number, scale);
+                let ends = stepped_stored.bounds();
+                if whole_popup || (whole_only && stored != *ends.start() && stored != *ends.end()) {
+                    stepped_stored.store_whole_offset(round_to(number, 0), scale, places, None)
+                } else {
+                    stepped_stored.store_offset(number, scale, places)
+                }
+            } else {
+                stepped_stored.store_shown(stepped_field.settle(round_to(number, stepped_decimals)), scale)
+            }
+        };
         // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
         // positive or a negative value, drops the fraction of a step instead of moving a whole one.
         let write = Arc::new(move |start: f64, number: f64| {
@@ -2712,7 +2731,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             },
             move |number| V::of_number(plain(number, number)),
         )
-        .write_from_start(move |start, number| V::of_number(write(start, number)));
+        .write_from_start(move |start, number| V::of_number(write(start, number)))
+        .stepped_write(move |number| V::of_number(stepped_write(number)));
         if !self.label_scrub_only {
             scrub = scrub.on_field();
         }
