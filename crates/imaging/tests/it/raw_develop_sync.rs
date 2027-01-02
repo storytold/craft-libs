@@ -10,7 +10,8 @@ use craft_behavior::{Mixed, PixelSize};
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::scopes::ClippingMask;
 use craft_imaging::ui::raw_develop::{
-    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawPreviewRequest, RawTarget, SettingsGroup, group_fields,
+    RawDevelopCommands, RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawPreviewRequest, RawTarget,
+    SettingsGroup, group_fields,
 };
 use craft_imaging::ui::scopes::{ScopeFrame, ScopeReadout};
 use craft_imaging::ui::wide_angle::PreviewDone;
@@ -18,6 +19,7 @@ use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::runtime::pending::Job;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
@@ -398,6 +400,50 @@ fn a_right_click_on_an_unselected_tile_keeps_the_selection_for_the_settings_menu
     harness.fixture.frame(vec![egui::Event::PointerMoved(at)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(4);
     assert_eq!(selected(&harness), vec![0, 1], "the menu acts on the selection, so the right-click leaves it as it was");
     assert!(harness.named(Role::MENU_ITEM, "Copy Edit Settings").is_some(), "the right-click menu has the settings rows");
+}
+
+#[trial]
+fn the_menu_of_an_unselected_tile_marks_that_photo_and_leaves_the_selection_unmarked() {
+    let mut harness = Harness::new(open());
+    harness.select(&[1]);
+    let marks = |harness: &Harness| {
+        harness.with(|hosted| hosted.workspace().items().iter().map(|item| (item.delete, item.rejected)).collect::<Vec<(bool, bool)>>())
+    };
+    let right_click = |harness: &mut Harness, index: usize| {
+        let at = tile(harness, index).center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        harness.fixture.frame(vec![egui::Event::PointerMoved(at)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(4);
+    };
+    // The menu's Mark for Deletion row, not the bar's button of the same name.
+    let row = |harness: &Harness, name: &str| {
+        [Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM].into_iter().find_map(|role| harness.named(role, name)).unwrap_or_else(|| panic!("no row {name}"))
+    };
+
+    right_click(&mut harness, 3);
+    assert_eq!(selected(&harness), vec![0, 1], "the selection stays as it was");
+    assert!(!harness.events().iter().any(|event| matches!(event, RawDevelopEvent::Show(_))), "and no other raw is shown");
+    let copy = row(&harness, "Copy Edit Settings");
+    assert!(harness.fixture.tree().is_disabled_key(copy.node), "a row that acts on the selection is greyed on a tile outside it");
+    let delete = row(&harness, "Mark for Deletion");
+    harness.fixture.click(&delete).idle(4);
+    assert_eq!(marks(&harness), [(false, false), (false, false), (false, false), (true, false)], "the row marks the photo under the pointer alone");
+
+    assert!(harness.named(Role::MENU_ITEM, "Copy Edit Settings").is_none(), "the row closed the menu");
+    // With the menu closed, a mark is the selection's again.
+    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(marks(&harness), [(false, true), (false, true), (false, false), (true, false)], "the key rejects the two selected photos");
+    // So is a mark another menu sends: the tile went with the menu it belonged to.
+    assert!(commands::fire(harness.fixture.ctx(), RawDevelopCommands::MarkForDeletion, FireSource::Menu));
+    harness.fixture.idle(4);
+    assert_eq!(marks(&harness), [(true, true), (true, true), (false, false), (true, false)], "it marks the two selected photos");
+
+    // On a tile inside the selection the menu acts on all of it.
+    right_click(&mut harness, 1);
+    let copy = row(&harness, "Copy Edit Settings");
+    assert!(!harness.fixture.tree().is_disabled_key(copy.node), "and its copy rows are live");
+    let reject = row(&harness, "Set as Reject");
+    harness.fixture.click(&reject).idle(4);
+    assert_eq!(marks(&harness), [(true, false), (true, false), (false, false), (true, false)], "the row takes the reject off both");
 }
 
 #[trial]
