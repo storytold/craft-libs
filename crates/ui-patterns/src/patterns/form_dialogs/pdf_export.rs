@@ -24,8 +24,8 @@ use crate::form::{Field, FieldGroup};
 use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::presets::{
-    NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource,
-    PresetState, PresetWords, same_name,
+    NameCheck, NameRefuses, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetPicker, PresetRow, PresetSource, PresetState,
+    PresetWords, same_name,
 };
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label, Message, UnitKind};
@@ -646,9 +646,12 @@ impl<'a> PdfExportDialog<'a> {
             }
 
             // The preset row; the editor names the one preset it edits instead.
-            let names: Vec<(String, String)> =
-                presets.iter().map(|preset| (preset.name.clone(), words.preset_name(&preset.name, &app).as_str().to_owned())).collect();
-            let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
+            let listed: Vec<PresetRow<String>> = presets
+                .iter()
+                .map(|preset| PresetRow::item(preset.name.clone(), words.preset_name(&preset.name, &app).as_str().to_owned(), 0))
+                .collect();
+            let names: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
+            let rows = PresetSource::named(&listed, &built_in, (names.clone(), app.as_str()), name_error, &preset_words);
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
             // Custom flattener options also mark the chosen preset as modified.
             let modified = selected.is_some_and(|preset| custom_flattener || !same_options(work, &preset.settings));
@@ -679,19 +682,12 @@ impl<'a> PdfExportDialog<'a> {
                     if modified {
                         picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
                     }
-                    let listed: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
                     NamedPresetRow::new(words.preset.clone(), picker)
                         .suggest_name(words.new_preset_name.as_str().to_owned())
-                        .check_name(NameCheck::new((listed, app.as_str()), |(listed, app), typed| {
-                            if listed.iter().any(|name| same_name(name, typed)) {
-                                return Some(PresetError::NameTaken);
-                            }
-                            // `default`, in any letter case, names the app's default preset.
-                            builtin_preset(typed, app).is_some().then_some(PresetError::InvalidName)
-                        }))
+                        .check_name(NameCheck::new((names.clone(), app.as_str()), name_error))
                         .built_in(|key| built_in.contains(key))
                         .show(ui)
-                        .events
+                        .into_events(|key| built_in.contains(key))
                 };
                 for event in named_events {
                     match event {
@@ -889,7 +885,11 @@ impl<'a> PdfExportDialog<'a> {
     }
 }
 
-/// One preset row per (name, shown name), keyed by the name.
-fn preset_rows(names: &&[(String, String)], _: &Env) -> Vec<PresetRow<String>> {
-    names.iter().map(|(name, shown)| PresetRow::item(name.clone(), shown.clone(), 0)).collect()
+/// Why a preset cannot have the name `typed`, given the listed names and the app's name: a listed preset has it, or it is
+/// `default` in any letter case, which names the app's default preset.
+fn name_error((names, app): &(Vec<&str>, &str), typed: &str) -> Option<PresetError> {
+    if names.iter().any(|name| same_name(name, typed)) {
+        return Some(PresetError::NameTaken);
+    }
+    builtin_preset(typed, app).is_some().then_some(PresetError::InvalidName)
 }

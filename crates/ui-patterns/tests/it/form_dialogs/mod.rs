@@ -33,6 +33,7 @@ pub(crate) mod path_row;
 pub(crate) mod pdf_export;
 pub(crate) mod pdf_export_reset;
 pub(crate) mod picker;
+pub(crate) mod preset_list;
 pub(crate) mod preview;
 pub(crate) mod preview_width;
 pub(crate) mod properties;

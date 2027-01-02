@@ -1,7 +1,9 @@
 //! `PresetSource`: the presets a browser or a picker shows, as the host's inputs and the `fn`s that build the rows
 //! from them, so a memoized view keys on the inputs and builds the rows in its own run.
 
-use super::model::{PresetRow, ThumbInfo};
+use super::model::{PresetError, PresetRow, ThumbInfo};
+use super::named::{name_refusal, own_and_others};
+use super::words::PresetWords;
 use crate::contract::{ListDrag, MemoKey, MemoProps};
 use crate::primitives::ContentPainterCx;
 use crate::runtime::derived::derived;
@@ -167,6 +169,59 @@ impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<
     /// name shows the change.
     pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
         PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
+    }
+
+    /// The prebuilt `rows` of a [`NamedPresetRow`](super::NamedPresetRow), whose open list renames and deletes every
+    /// preset but the `built_in` ones. The list refuses a new name for which `check` gives an error, with the message of
+    /// `words`. `check` reads `inputs`, such as the names already taken. A preset can take its own name in another case,
+    /// unless another preset has that one.
+    pub fn named<I: MemoProps + Send + 'a>(
+        rows: &'a [PresetRow<K>],
+        built_in: &'a [K],
+        inputs: I,
+        check: fn(&I, &str) -> Option<PresetError>,
+        words: &PresetWords,
+    ) -> Self {
+        let named =
+            NamedRows { rows: ListedRows(rows), built_in, inputs, check, taken: words.name_taken.clone(), invalid: words.name_invalid.clone() };
+        let fns = PresetFns::new(|named: &NamedRows<'a, K, I>, _| named.rows.0.to_vec())
+            .can_rename(|named, key| named.editable(key))
+            .can_delete(|named, key| named.editable(key))
+            .rename_problem(|named, key, name| named.problem(key, name));
+        PresetSource::new(named, fns)
+    }
+}
+
+/// The inputs of [`PresetSource::named`].
+struct NamedRows<'a, K, I> {
+    rows: ListedRows<'a, K>,
+    built_in: &'a [K],
+    inputs: I,
+    check: fn(&I, &str) -> Option<PresetError>,
+    taken: Label,
+    invalid: Label,
+}
+
+impl<K: PartialEq, I> NamedRows<'_, K, I> {
+    fn editable(&self, key: &K) -> bool {
+        !self.built_in.contains(key)
+    }
+
+    fn problem(&self, key: &K, name: &str) -> Option<Label> {
+        let (own, others) = own_and_others(self.rows.0, key);
+        name_refusal(own, &others, name.trim(), |name| (self.check)(&self.inputs, name), &self.taken, &self.invalid)
+    }
+}
+
+/// By its rows, its inputs, its messages and its `fn`.
+impl<K: MemoProps, I: MemoProps> MemoProps for NamedRows<'_, K, I> {
+    fn key(&self, key: &mut MemoKey) {
+        self.rows.key(key);
+        self.built_in.key(key);
+        self.inputs.key(key);
+        self.taken.key(key);
+        self.invalid.key(key);
+        key.write(&(self.check as usize).to_le_bytes());
     }
 }
 

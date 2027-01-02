@@ -530,6 +530,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   check refuses reports none.
 - With `close_unchanged`, the Reset button stays beside Close while nothing changed.
 
+### craft-ui-patterns, craft-print: Rename… and Delete work in the open preset list of four dialogs
+
+- In Save PDF, Save for Web, Export As and Print, Rename… and Delete in the menu of a row of the open preset list, and F2
+  and Delete on it, report the same events as the commands of the closed field. Before, nothing happened. Both are grayed
+  for a built-in preset.
+- The open list refuses a name that another preset has and shows the reason at the field. In Print, a new name from the
+  list that the app's `check_name` refuses files no event, and the reason shows under the preset row.
+- `NamedPresetOutput::into_events` gives the events of a `NamedPresetRow` together with the renames and deletes from its
+  open list. An app with its own `NamedPresetRow` that reads `events` alone can call it instead.
+- `PresetSource::named` lists the presets of such a row: built-in presets cannot be renamed or deleted in the open list,
+  and a name check refuses new names there.
+- The rename prompt of a `NamedPresetRow` refuses another case of the preset's own name when another preset has that name,
+  or when the app's check refuses it for another reason than a taken name. `Naming::renaming` is this check.
+- Print also locks a built-in preset whose row has a key other than its name.
+
 ### craft-ui-patterns: automation can run Save PDF's Reset, and the saved summary has its headings
 
 - `HostedPdfExport` has the Reset of its dialog: `DialogHost::reset_by_id` puts the chosen preset's settings back, as

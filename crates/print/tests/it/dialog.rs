@@ -252,6 +252,111 @@ fn a_refused_print_keeps_the_dialog_open_and_presets_are_named() {
     assert_eq!(dialog.take_preset_events(), vec![NamedPresetEvent::Apply("saved-7".to_owned())], "by its row's key");
 }
 
+/// Rename… and Delete in the menu of a row of the open preset list reach the app by the preset's key. A listed name and
+/// one that the app's check refuses, another case of the preset's own name included, file nothing and show the reason,
+/// which goes with the row's next event. Both items are grayed for a built-in preset, which the app names by its name.
+#[trial]
+fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
+    use craft_ui::contract::Role;
+    use craft_ui::patterns::presets::{PresetError, PresetWords};
+    let words = PresetWords::default();
+    let (taken, invalid) = (words.name_taken.as_str(), words.name_invalid.as_str());
+    let open = || {
+        let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("Marks", Vec::new())])
+            .layout(PrintLayout::Sections)
+            .check_name(|name| name.starts_with(['.', 'p']).then_some(PresetError::InvalidName));
+        let rows = vec![PresetRow::item("builtin-1".to_owned(), "Default", 0), PresetRow::item("saved-7".to_owned(), "Proof", 0)];
+        dialog.set_presets(rows, None, vec!["Default".to_owned()]);
+        let (mut fixture, host) = hosted_dialog(dialog);
+        let field = fixture.by_label("Print Preset").expect("the preset field");
+        fixture.click(&field).settle();
+        (fixture, host)
+    };
+    let open_menu = |fixture: &mut Fixture, preset: &str| {
+        let rows = fixture.by_role(Role::TREE_ITEM);
+        let row = rows.into_iter().find(|row| fixture.tree().name_of(row.node) == Some(preset)).expect("the preset's row");
+        let at = row.rect.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]);
+        fixture.settle();
+    };
+    let item = |fixture: &Fixture, name: &str| {
+        let items = fixture.by_role(Role::MENU_ITEM);
+        items.into_iter().find(|item| fixture.tree().name_of(item.node) == Some(name)).expect("the menu item")
+    };
+    let delete = |fixture: &mut Fixture| {
+        open_menu(fixture, "Proof");
+        let delete = item(fixture, "Delete");
+        fixture.click(&delete).settle();
+    };
+    let events = |host: &Rc<RefCell<DialogHost>>| on_print(host, HostedPrint::take_preset_events).expect("the dialog is open");
+    let shown = |fixture: &Fixture| [taken, invalid].map(|why| fixture.texts().iter().any(|run| run.text == why));
+
+    for (typed, refused) in
+        [("Draft", [false; 2]), ("PROOF", [false; 2]), ("default", [true, false]), ("proof", [false, true]), (".draft", [false, true])]
+    {
+        let (mut fixture, host) = open();
+        open_menu(&mut fixture, "Proof");
+        let rename = item(&fixture, "Rename…");
+        fixture.click(&rename).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        fixture.type_text(typed).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(shown(&fixture), refused, "{typed}");
+        let filed = events(&host);
+        if refused == [false; 2] {
+            assert!(matches!(filed.as_slice(), [NamedPresetEvent::Rename { key, text, .. }] if key == "saved-7" && text == typed), "{filed:?}");
+        } else {
+            assert!(filed.is_empty(), "{typed}: {filed:?}");
+        }
+        if typed == ".draft" {
+            delete(&mut fixture);
+            assert_eq!(events(&host), vec![NamedPresetEvent::Delete("saved-7".to_owned())]);
+            assert_eq!(shown(&fixture), [false; 2], "the deletion takes the reason away");
+        }
+    }
+
+    for (preset, grayed) in [("Default", true), ("Proof", false)] {
+        let (mut fixture, _host) = open();
+        open_menu(&mut fixture, preset);
+        for name in ["Rename…", "Delete"] {
+            assert_eq!(fixture.tree().is_disabled_key(item(&fixture, name).node), grayed, "{preset}: {name}");
+        }
+    }
+}
+
+/// A group that matches a built-in name by label or key cannot take the preset's lock.
+#[trial]
+fn a_group_cannot_take_a_built_in_print_presets_lock() {
+    use craft_ui::contract::Role;
+
+    for (group_key, group_label) in [("group-1", "Default"), ("Default", "Saved Presets")] {
+        let mut dialog =
+            HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("Marks", Vec::new())]).layout(PrintLayout::Sections);
+        let rows = vec![
+            PresetRow::group(group_key.to_owned(), group_label, 0),
+            PresetRow::item("saved-7".to_owned(), "Proof", 1),
+            PresetRow::item("builtin-1".to_owned(), "Default", 0).accessible_name("Default print preset"),
+        ];
+        dialog.set_presets(rows, None, vec!["Default".to_owned()]);
+        let (mut fixture, _host) = hosted_dialog(dialog);
+        let field = fixture.by_label("Print Preset").expect("the preset field");
+        fixture.click(&field).settle();
+        let preset = fixture.by_label("Default print preset").expect("the built-in preset row");
+        let at = preset.rect.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]);
+        fixture.settle();
+        for name in ["Rename…", "Delete"] {
+            let item =
+                fixture.by_role(Role::MENU_ITEM).into_iter().find(|item| fixture.tree().name_of(item.node) == Some(name)).expect("the menu item");
+            assert!(fixture.tree().is_disabled_key(item.node), "{name} on the preset with group {group_key}: {group_label}");
+        }
+    }
+}
+
 /// The sections layout of a hosted print dialog shows its list of sections beside the shown section, and a click on
 /// another section shows that one. The list sat inside the dialog's scrolling body, where a collection may not.
 #[trial]

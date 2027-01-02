@@ -3,6 +3,7 @@
 //! labels and shown states, reopening under the same key, the
 //! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
+use super::preset_list::{delete, open_list, rename};
 use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
@@ -3520,6 +3521,30 @@ fn a_preset_row_fills_the_values_and_names_new_presets() {
     fixture.idle(4);
     assert_eq!(preset(&host), Some(json!(null)), "after an edit the values are no preset's");
     assert!(on_dialog(&host, HostedParamDialog::take_preset_events).is_some_and(|events| events.is_empty()), "a pick reports no edit of the presets");
+}
+
+// Rename… and Delete in the menu of a row of the open preset list report that preset by its key, and a listed name is
+// refused.
+#[trial]
+fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
+    let run = |act: fn(&mut Fixture)| {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), blur));
+        let rows = vec![PresetRow::item("soft".to_owned(), "Soft", 0), PresetRow::item("hard".to_owned(), "Hard", 0)];
+        on_dialog(&host, |dialog| dialog.set_presets(rows, Vec::new(), vec!["soft".to_owned()]));
+        fixture.idle(6);
+        open_list(&mut fixture, "Preset");
+        act(&mut fixture);
+        on_dialog(&host, HostedParamDialog::take_preset_events).expect("the dialog is open")
+    };
+    let renamed = run(|fixture| rename(fixture, "Hard", "Rough"));
+    assert!(matches!(renamed.as_slice(), [NamedPresetEvent::Rename { key, text, .. }] if key == "hard" && text == "Rough"), "{renamed:?}");
+    let taken = run(|fixture| rename(fixture, "Hard", "SOFT"));
+    assert!(taken.is_empty(), "{taken:?}");
+    let deleted = run(|fixture| delete(fixture, "Hard"));
+    assert!(matches!(deleted.as_slice(), [NamedPresetEvent::Delete(key)] if key == "hard"), "{deleted:?}");
 }
 
 // A preset saved before its rows took fewer decimals applies as the rows show it, from the picker or by automation,

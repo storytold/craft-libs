@@ -3,8 +3,7 @@
 
 use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource,
-    PresetWords,
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource, PresetWords,
 };
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
@@ -1264,12 +1263,8 @@ fn show_presets(
         name_taken: Label,
     }
     let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
-    let rename_problem = |listed: &Listed<'_>, key: &String, name: &str| {
-        let name = name.trim().to_lowercase();
-        let used = listed.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
-            || listed.rows.iter().any(|row| row.key != *key && row.label.trim().to_lowercase() == name);
-        used.then(|| listed.name_taken.clone())
-    };
+    let rename_problem =
+        |listed: &Listed<'_>, key: &String, name: &str| name_used(listed.rows, listed.built_in, key, name).then(|| listed.name_taken.clone());
     let source = PresetSource::new(
         Listed { rows: presets.rows, built_in: presets.built_in, name_taken: Env::of(ui).words::<PresetWords>().name_taken.clone() },
         PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
@@ -1281,10 +1276,12 @@ fn show_presets(
         taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
     let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
-    if !shown.events.is_empty() {
-        *rename_clash = false;
-    }
-    for event in shown.events {
+    for event in shown.into_events(|key| presets.built_in.contains(key)) {
+        // A list whose presets changed while a name was typed can report one that is taken now.
+        *rename_clash = matches!(&event, NamedPresetEvent::Rename { key, text, .. } if name_used(presets.rows, presets.built_in, key, text));
+        if *rename_clash {
+            continue;
+        }
         match event {
             NamedPresetEvent::Apply(name) => {
                 if let Some((_, preset)) = presets.values.iter().find(|(preset, _)| *preset == name) {
@@ -1305,29 +1302,17 @@ fn show_presets(
             _ => {}
         }
     }
-    // Browser actions identify their row by name even when it cannot be applied.
-    for event in shown.picker {
-        match event {
-            PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
-                let name = text.to_lowercase();
-                let used = presets.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
-                    || presets.rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name);
-                *rename_clash = used;
-                if !used {
-                    events.push(NamedPresetEvent::Rename { key, text });
-                }
-            }
-            PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
-                *rename_clash = false;
-                events.push(NamedPresetEvent::Delete(key));
-            }
-            _ => {}
-        }
-    }
     if *rename_clash {
         let words = Env::of(ui).words::<PresetWords>();
         Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
     }
+}
+
+/// Whether a built-in preset, or a row other than that of `key`, has `name` in any letter case.
+fn name_used(rows: &[PresetRow<String>], built_in: &[String], key: &str, name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+        || rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name)
 }
 
 /// The current preset of `values`. While they hold the `applied` one as it applies, it is that one, under a new name

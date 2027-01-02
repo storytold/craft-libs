@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, FieldLayout, Role, Show as _, ShowContainer as _}
 use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{
-    BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetFns,
-    PresetPicker, PresetRow, PresetSource, PresetState,
+    BuiltInMark, NameCheck, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetError, PresetExport, PresetFileRequest,
+    PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
 };
 use craft_ui::runtime::env::{Scale, with_env};
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -74,6 +74,34 @@ fn f2_on_the_picker_renames_a_user_preset_and_enter_reports_the_name() {
         events.iter().any(|event| matches!(event, NamedPresetEvent::Rename { key: MINE, text, .. } if text == "Ridge")),
         "Enter renamed the preset: {events:?}"
     );
+}
+
+/// The rename prompt takes another case of the preset's own name unless another preset has it or the host refuses it for
+/// another reason.
+#[trial]
+fn the_rename_prompt_checks_another_case_of_the_presets_own_name() {
+    for (typed, other, renames) in [("MINE", "Ridge", true), ("MINE", "mine", false), ("mine", "mine", false), ("mINE", "Ridge", false)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let (mut value, mut state) = (Some(MINE), PresetState::<u32>::new());
+        let rows = PresetSource::new(other, PresetFns::new(|other: &&str, _| vec![PresetRow::item(MINE, "Mine", 0), PresetRow::item(3, *other, 0)]));
+        let mut fixture = Fixture::new(move |ui| {
+            let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+            let check = NameCheck::new((), |_, name| match name {
+                "mINE" => Some(PresetError::InvalidName),
+                name => name.eq_ignore_ascii_case("mine").then_some(PresetError::NameTaken),
+            });
+            seen.borrow_mut().extend(NamedPresetRow::new("Contour preset", picker).check_name(check).show(ui).events);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        fixture.type_text(typed).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let events = events.borrow();
+        let renamed = matches!(events.as_slice(), [NamedPresetEvent::Rename { key: MINE, text, .. }] if text == typed);
+        assert_eq!((renamed, events.len()), (renames, usize::from(renames)), "{typed} beside {other}: {events:?}");
+    }
 }
 
 /// A rename prompt closes once its preset left the list, so it cannot rename a preset deleted from outside the row.
