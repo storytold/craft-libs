@@ -48,6 +48,9 @@ for &child in &cf.entries[vba].children { /* its children, in sibling order */ }
 - Spare FAT sectors (writers reserve them for growth) and DIFAT sectors padded with zeros.
 - Garbage in the high half of a stream size before version 4.
 - A version field that does not match the sector size (the sector shift decides).
+- A Mini Stream Cutoff Size field other than 4096: §2.2 fixes the cutoff, and streams are placed
+  by 4096 rather than by the header's copy of it. The exception is a field of 0 in a file with
+  neither a mini FAT nor a mini stream, where every stream is read from regular sectors.
 
 ### What the reader refuses
 
