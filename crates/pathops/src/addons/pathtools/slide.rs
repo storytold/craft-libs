@@ -3,8 +3,10 @@
 //! that point (an exact split) with the old one removed by the shared keep-shape refit.
 
 use craft_geom::SubPath;
-use kurbo::{CubicBez, ParamCurve, ParamCurveDeriv, ParamCurveNearest, Point};
+use kurbo::common::solve_quadratic;
+use kurbo::{CubicBez, ParamCurveNearest, Point, Vec2};
 
+use super::crossings::at_end;
 use super::{ACCURACY, TINY, insert_at, neighbours};
 use crate::addons::keep_shape::remove_anchor_keep_shape;
 use crate::fit::is_straight;
@@ -13,12 +15,15 @@ use crate::fit::is_straight;
 /// keeps a segment between them.
 pub const MAX_SLIDE: f64 = 0.98;
 
-/// Steps of the search for the places on a curve where the tangent is at a snapping angle.
-const STOP_SAMPLES: usize = 64;
-/// Bisection steps that pin one of those places down.
-const STOP_STEPS: usize = 40;
-/// A stop this close to the anchor is the anchor itself.
-const MIN_STOP: f64 = 1e-6;
+/// What rounding leaves of a tangent vector that is 0, as a part of the longest one of the three that give the
+/// curve's tangents.
+const TANGENT_ROUNDING: f64 = 128.0 * f64::EPSILON;
+/// The tangent at an end of a segment is at a snapping angle when the sine of four times its angle from the base
+/// is within this of 0, which is what rounding leaves. Where the tangent turns back, this is compared with the
+/// distance of its tip from the line at the snapping angle, as a part of its length.
+const END_TURN: f64 = 1e-13;
+/// How far from an end of a segment, as a parameter, a place can be found for the end itself.
+const END_REACH: f64 = 1e-6;
 
 /// The indices of the anchors beside anchor `i`; `None` for an end of an open subpath.
 fn both_neighbours(sp: &SubPath, i: usize) -> Option<(usize, usize)> {
@@ -70,42 +75,57 @@ pub fn slide_t_at(sp: &SubPath, index: usize, p: Point) -> Option<f64> {
 /// multiple of 45° from `base` degrees, in order.
 pub fn slide_stops(sp: &SubPath, index: usize, base: f64) -> Vec<f64> {
     let Some((prev, _)) = both_neighbours(sp, index) else { return vec![] };
-    let before = tangent_stops(&sp.segment(prev), base).into_iter().map(|t| t - 1.0);
-    before.chain(tangent_stops(&sp.segment(index), base)).filter(|t| (MIN_STOP..=MAX_SLIDE).contains(&t.abs())).collect()
+    let (before, after) = (sp.segment(prev), sp.segment(index));
+    // A stop that is one place with the anchor is no slide, as in `insert_at`.
+    let back = tangent_stops(&before, base).into_iter().filter(|&t| at_end(&before, t) < 1.0).map(|t| t - 1.0);
+    let forward = tangent_stops(&after, base).into_iter().filter(|&t| at_end(&after, t) > 0.0);
+    back.chain(forward).filter(|t| t.abs() <= MAX_SLIDE).collect()
 }
 
 /// The parameters of `c` inside 0..1 where its tangent is at a multiple of 45° from `base`
 /// degrees, in order. A straight segment has none: its tangent never reaches one or never leaves.
+/// A place where the curve has no tangent, as at the tip of a cusp, is none either.
 fn tangent_stops(c: &CubicBez, base: f64) -> Vec<f64> {
     if is_straight(c, TINY) {
         return vec![];
     }
-    let d = c.deriv();
-    let base = base.to_radians();
-    // Zero at each multiple, and it doesn't jump where the angle wraps round or the curve reverses.
-    let f = |t: f64| {
-        let v = d.eval(t).to_vec2();
-        (v.hypot() > TINY).then(|| ((v.y.atan2(v.x) - base) * 4.0).sin())
-    };
-    let mut out = vec![];
-    let mut previous = f(0.0);
-    for k in 0..STOP_SAMPLES {
-        let (mut a, mut b) = (k as f64 / STOP_SAMPLES as f64, (k + 1) as f64 / STOP_SAMPLES as f64);
-        // The next interval starts at this interval's right sample, even if its tangent is undefined.
-        let right = f(b);
-        let left = std::mem::replace(&mut previous, right);
-        let (Some(fa), Some(fb)) = (left, right) else { continue };
-        if (fa < 0.0) == (fb < 0.0) {
-            continue;
-        }
-        for _ in 0..STOP_STEPS {
-            let m = (a + b) / 2.0;
-            match f(m) {
-                Some(fm) if (fm < 0.0) == (fa < 0.0) => a = m,
-                _ => b = m,
-            }
-        }
-        out.push(b);
-    }
+    // The tangent vectors are a quadratic curve with these control points, here turned so that `base` is level.
+    let (sin, cos) = (base % 45.0).to_radians().sin_cos();
+    let hull = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].map(|v| Vec2::new(v.x * cos + v.y * sin, v.y * cos - v.x * sin));
+    let slack = hull.iter().fold(0.0, |longest: f64, v| longest.max(v.hypot())) * TANGENT_ROUNDING;
+    // Each is 0 for a vector at two opposite multiples of 45°.
+    let off_multiple: [fn(Vec2) -> f64; 4] = [|v| v.y, |v| v.x, |v| v.x - v.y, |v| v.x + v.y];
+    let zeros = off_multiple.into_iter().flat_map(|off| places_at(&hull, off, slack));
+    let mut out: Vec<f64> = zeros.filter(|&t| t > 0.0 && t < 1.0 && vector_at(&hull, t).hypot() > slack).collect();
+    out.sort_by(f64::total_cmp);
+    // Rounding can put a place beside an end of `c` whose own tangent is at a multiple.
+    let at_multiple = |v: Vec2| v.hypot() > slack && (v.y.atan2(v.x) * 4.0).sin().abs() <= END_TURN;
+    let [first, _, last] = hull;
+    let (start, end) = (at_multiple(first), at_multiple(last));
+    out.retain(|&t| !(start && t <= END_REACH) && !(end && t >= 1.0 - END_REACH));
     out
+}
+
+/// The vector at the parameter `t` of the quadratic Bézier curve with the control points `hull`.
+fn vector_at(&[first, middle, last]: &[Vec2; 3], t: f64) -> Vec2 {
+    let s = 1.0 - t;
+    first * (s * s) + middle * (2.0 * s * t) + last * (t * t)
+}
+
+/// The parameters at which `off`, a linear function of a vector, is 0 on the quadratic Bézier curve with the control
+/// points `hull`. A length within `slack` of 0 is what rounding leaves of 0. Some parameters can lie outside 0..1.
+fn places_at(hull: &[Vec2; 3], off: fn(Vec2) -> f64, slack: f64) -> Vec<f64> {
+    let [a, b, c] = hull.map(off);
+    let bend = a - 2.0 * b + c;
+    let zeros: Vec<f64> = solve_quadratic(a, 2.0 * (b - a), bend).into_iter().collect();
+    // Where `off` stops growing or falling. It is no number, or far outside, when `off` changes evenly.
+    let turn = (a - b) / bend;
+    if !(-END_REACH..=1.0 + END_REACH).contains(&turn) {
+        return zeros;
+    }
+    let (least, length) = ((a + (b - a) * turn).abs(), vector_at(hull, turn).hypot());
+    let touches = least <= length * END_TURN;
+    // Rounding can make two zeros of one, or none.
+    let one = least <= slack && (touches || length <= slack);
+    if one || (touches && zeros.is_empty()) { vec![turn] } else { zeros }
 }

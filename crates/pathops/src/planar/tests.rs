@@ -407,6 +407,125 @@ fn small_pieces_far_apart_have_an_interior_point() {
     assert!(0.0 < p.x && p.x < 2.0 && 100.0 < p.y && p.y < 102.0, "{p:?}");
 }
 
+/// Teeth 99 high on a bar 1 high, `n` of them. Tooth `i` is `tooth(i)` wide, and the gap after it `gap(i)`.
+fn comb(n: usize, tooth: impl Fn(f64) -> f64, gap: impl Fn(f64) -> f64) -> PathData {
+    let mut points = vec![];
+    let mut x = 0.0;
+    for i in 1..=n {
+        let (from, to) = (x, x + tooth(i as f64));
+        points.extend([(from, 99.0), (from, 0.0), (to, 0.0), (to, 99.0)].map(|(x, y)| Point::new(x, y)));
+        x = to + gap(i as f64);
+    }
+    points.extend([Point::new(x, 99.0), Point::new(x, 100.0), Point::new(0.0, 100.0)]);
+    PathData::single(SubPath::polyline(&points, true))
+}
+
+/// However many runs of a line are wider than the ones before, inside the path or outside, one point is
+/// tested against the whole path.
+#[test]
+fn a_comb_has_its_interior_point_tested_once() {
+    const TEETH: usize = 500;
+    let same = |_| 1.0;
+    let wider = |i: f64| i;
+    let much_wider = |i: f64| 4.0 * i;
+    let combs = [
+        ("wider teeth", comb(TEETH, wider, same), 500.0),
+        ("wider teeth and much wider gaps", comb(TEETH, wider, much_wider), 500.0),
+        ("wider gaps", comb(TEETH, same, wider), 1.0),
+    ];
+    for (name, path, width) in combs {
+        map::POINTS_TESTED.with(|n| n.set(0));
+        let p = interior_point(&path).unwrap_or_else(|| panic!("{name}: no point"));
+        assert_eq!(map::POINTS_TESTED.with(std::cell::Cell::get), 1, "{name}");
+        // The tooth around the point is the widest.
+        let corners: Vec<f64> = path.subpaths[0].anchors.iter().filter(|a| a.p.y == 0.0).map(|a| a.p.x).collect();
+        let from = corners.iter().copied().filter(|&x| x < p.x).fold(f64::NEG_INFINITY, f64::max);
+        let to = corners.iter().copied().filter(|&x| x > p.x).fold(f64::INFINITY, f64::min);
+        assert_eq!((to - from, (from + to) / 2.0), (width, p.x), "{name}");
+    }
+}
+
+/// The point is the middle of the widest run whose own winding number, counted over the whole path, is not 0,
+/// and the first such run on the lines when several are as wide.
+#[test]
+fn the_interior_point_is_in_the_widest_run_that_the_path_winds_around() {
+    let square = |x: f64, y: f64, size: f64| rect(x, y, x + size, y + size, 0).path.subpaths;
+    let reversed = |mut subpaths: Vec<SubPath>| {
+        subpaths.iter_mut().for_each(SubPath::reverse);
+        subpaths
+    };
+    let polygon = |points: &[(f64, f64)]| PathData::single(SubPath::polyline(&points.iter().map(|&p| p.into()).collect::<Vec<Point>>(), true));
+    let star: Vec<(f64, f64)> = (0..5).map(|i| f64::from(i) * 0.8 * std::f64::consts::PI).map(|a| (50.0 * a.sin(), -50.0 * a.cos())).collect();
+    let paths = [
+        ("square", PathData::new(square(0.0, 0.0, 10.0))),
+        ("square the other way round", PathData::new(reversed(square(0.0, 0.0, 10.0)))),
+        ("squares as wide as each other", PathData::new([square(0.0, 0.0, 10.0), square(20.0, 0.0, 10.0)].concat())),
+        ("overlap in one direction", PathData::new([square(0.0, 0.0, 10.0), square(4.0, 3.0, 10.0)].concat())),
+        ("overlap in opposite directions", PathData::new([square(0.0, 0.0, 10.0), reversed(square(4.0, 3.0, 10.0))].concat())),
+        ("hole", PathData::new([square(0.0, 0.0, 10.0), reversed(square(1.0, 1.0, 7.0))].concat())),
+        ("no hole", PathData::new([square(0.0, 0.0, 10.0), square(1.0, 1.0, 7.0)].concat())),
+        ("figure eight", polygon(&[(0.0, 0.0), (30.0, 20.0), (30.0, 0.0), (0.0, 20.0)])),
+        ("star over its own middle", polygon(&star)),
+        ("open triangle", open(&[(0.0, 0.0), (100.0, 50.0), (0.0, 100.0)], 0).path),
+        ("thin ring", thin_ring(1000.0, 0.05)),
+        ("circle", PathData::from_bezpath(&turned_circle(50.0, 0.3))),
+    ];
+    for (name, path) in paths {
+        let bp = crate::offset::close_all(&path.to_bezpath());
+        let bb = path.bounds().unwrap();
+        let heights = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375].map(|f| bb.y0 + bb.height() * (f + 0.0061803));
+        let mut widest: Option<(f64, Point)> = None;
+        for (y, xs) in heights.into_iter().zip(crate::scanline::crossings(&bp, heights)) {
+            for w in xs.windows(2) {
+                let (from, to) = (w[0].0, w[1].0);
+                let p = Point::new((from + to) / 2.0, y);
+                if to - from > widest.map_or(0.0, |(width, _)| width) && bp.winding(p) != 0 {
+                    widest = Some((to - from, p));
+                }
+            }
+        }
+        assert!(widest.is_some(), "{name}");
+        assert_eq!(interior_point(&path), widest.map(|(_, p)| p), "{name}");
+    }
+}
+
+/// The middle of the wider bar rounds to its right edge, as no number lies between its two edges. The point
+/// is then in the narrower bar.
+#[test]
+fn a_run_without_a_number_inside_does_not_hide_a_narrower_one() {
+    let unit = 2f64.powi(-12);
+    let far = 2f64.powi(40) + unit;
+    assert_eq!((far + (far + unit)) / 2.0, far + unit);
+    let bars = [rect(0.0, 0.0, unit / 2.0, 10.0, 0), rect(far, 0.0, far + unit, 10.0, 0)];
+    let p = interior_point(&PathData::new(bars.into_iter().flat_map(|b| b.path.subpaths).collect())).unwrap();
+    assert!(0.0 < p.x && p.x < unit / 2.0 && 0.0 < p.y && p.y < 10.0, "{p:?}");
+}
+
+/// Far from 0, rounding puts the middle of each run of the slanted bars on the wrong side of an edge. The point
+/// is then in the narrower upright bar, also when the slanted bars have more runs than the search can test.
+#[test]
+fn runs_that_rounding_puts_outside_do_not_hide_a_narrower_one() {
+    let (y, height) = (2f64.powi(40), 2f64.powi(-8));
+    let (wide, narrow) = (2f64.powi(-10), 2f64.powi(-11));
+    for slanted_bars in [8, 300] {
+        let mut bars = rect(-1.0, y, -1.0 + narrow, y + height, 0).path.subpaths;
+        for i in 0..slanted_bars {
+            let offset = 2.0 * f64::from(i);
+            let slanted = [(0.0, y), (1.0, y + height), (1.0 + wide, y + height), (wide, y)].map(|(x, y)| Point::new(x + offset, y));
+            bars.push(SubPath::polyline(&slanted, true));
+        }
+        let path = PathData::new(bars);
+        map::POINTS_TESTED.with(|n| n.set(0));
+        let p = interior_point(&path).unwrap_or_else(|| panic!("{slanted_bars} slanted bars: no point"));
+        assert!(-1.0 < p.x && p.x < -1.0 + narrow && y < p.y && p.y < y + height, "{slanted_bars} slanted bars: {p:?}");
+        // Each of the nine lines crosses every slanted bar once, and those runs are wider than the upright bar's.
+        let tested = map::POINTS_TESTED.with(std::cell::Cell::get);
+        let wider = 9 * slanted_bars as usize;
+        assert_eq!(tested > wider, slanted_bars == 8, "{slanted_bars} slanted bars: {tested} points tested");
+        assert!(tested * path.to_bezpath().elements().len() <= 4_000_000, "{slanted_bars} slanted bars: {tested} points tested");
+    }
+}
+
 /// A path that encloses nothing has no interior point.
 #[test]
 fn a_path_without_an_inside_has_no_interior_point() {

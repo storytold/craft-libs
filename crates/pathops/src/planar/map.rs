@@ -753,7 +753,8 @@ fn chains_by(edges: &[Edge], around: &[Vec<usize>], keys: impl Fn(&Edge) -> Vec<
 
 /// A point strictly inside a filled path (non-zero rule, open subpaths closed with a straight line),
 /// well away from its edges where it can be (for re-finding a Live Paint face after a rebuild).
-/// `None` when no such point is found, as in a path that encloses nothing.
+/// `None` when no such point is found, as in a path that encloses nothing. In a path of many pieces far from 0,
+/// where rounding moves edges, only some of the places that could be inside are tried.
 pub fn interior_point(path: &PathData) -> Option<Point> {
     let bp = close_all(&path.to_bezpath());
     widest_inside(&bp, path.bounds()?).or_else(|| {
@@ -779,20 +780,51 @@ pub fn interior_point(path: &PathData) -> Option<Point> {
 /// point unless others cancel it, and each costs as much as the look across the whole path.
 const MAX_PIECES_SEARCHED: usize = 16;
 
+/// Runs that [`widest_inside`] can test against a path of any size. The first one passes unless rounding far
+/// from 0 moves the edges beside it.
+const MIN_RUN_BUDGET: usize = 64;
+/// Path elements that [`widest_inside`] can go through to test more runs than [`MIN_RUN_BUDGET`].
+const RUN_ELEMENT_BUDGET: usize = 4_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// The passes over a whole path that [`interior_point`] has made on this thread to test a point.
+    pub(super) static POINTS_TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the non-zero rule fills `p` in `bp`, in one pass over the whole path.
+fn is_filled(bp: &BezPath, p: Point) -> bool {
+    #[cfg(test)]
+    POINTS_TESTED.with(|n| n.set(n.get() + 1));
+    bp.winding(p) != 0
+}
+
 /// The middle of the widest run inside `bp`, whose subpaths are closed, on lines at nine heights of `bb`.
+/// The directions in which `bp` passes a line tell which runs are inside. They are tested against the whole
+/// path, the widest first, until one passes. When there are more runs than the budget of the search allows, half
+/// of it goes to the widest runs and the other half to runs spread evenly over the rest, down to the narrowest.
 fn widest_inside(bp: &BezPath, bb: kurbo::Rect) -> Option<Point> {
     // A little off the round fractions, which on art drawn to a grid fall on the height of some
     // corner, where testing the point against other paths is unreliable.
     let lines = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375].map(|f| bb.y0 + bb.height() * (f + 0.0061803));
-    let mut best: Option<(f64, Point)> = None;
+    let mut runs: Vec<(f64, Point)> = vec![];
     for (y, xs) in lines.into_iter().zip(crossings(bp, lines)) {
+        let mut winding = 0;
         for w in xs.windows(2) {
-            let m = Point::new((w[0] + w[1]) / 2.0, y);
-            let width = w[1] - w[0];
-            if width > best.map_or(0.0, |b| b.0) && bp.winding(m) != 0 {
-                best = Some((width, m));
+            let &[(from, turn), (to, _)] = w else { continue };
+            winding += turn;
+            let middle = (from + to) / 2.0;
+            // Far from 0, a run can be too narrow for a number between its ends.
+            if winding != 0 && from < middle && middle < to {
+                runs.push((to - from, Point::new(middle, y)));
             }
         }
     }
-    best.map(|b| b.1)
+    // Of runs as wide as each other, the first one on the first line stays first.
+    runs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let limit = MIN_RUN_BUDGET.max(RUN_ELEMENT_BUDGET / bp.elements().len().max(1));
+    let widest = if runs.len() <= limit { runs.len() } else { limit / 2 };
+    let (rest, picks) = (runs.len() - widest, limit - widest);
+    let spread = (1..=picks.min(rest)).map(|k| widest + k * rest / picks - 1);
+    (0..widest).chain(spread).filter_map(|i| runs.get(i)).map(|&(_, p)| p).find(|&p| is_filled(bp, p))
 }

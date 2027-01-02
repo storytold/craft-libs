@@ -81,18 +81,78 @@ fn the_other_operations_and_stacks_without_areas_are_the_plain_ones() {
     }
 }
 
+/// 1,100 bars across or down a square with its first corner at (`x`, 0) and sides of 550.
+fn bars(across: bool, x: f64) -> PathData {
+    let bar = |i: u32| {
+        let at = f64::from(i) * 0.5;
+        let bar = if across { rect(x, at, x + 550.0, at + 0.25) } else { rect(x + at, 0.0, x + at + 0.25, 550.0) };
+        bar.subpaths
+    };
+    PathData::new((0..1100).flat_map(bar).collect())
+}
+
+/// An area of 1,100 bars across and 1,100 down is more than one sweep takes. The shapes are then combined in
+/// their plain order, which the outcome tells. Where the area reaches over no shape, nothing is left out.
+#[test]
+fn raised_areas_that_are_left_out_are_reported() {
+    let shapes = [shape(rect(0.0, 0.0, 300.0, 300.0), 1), shape(rect(100.0, 100.0, 400.0, 400.0), 2)];
+    let grid = |x: f64| [weave(0, 2, vec![raised(0, PathData::new([bars(true, x), bars(false, x)].map(|p| p.subpaths).concat()))])];
+    let (over, beside) = (grid(0.0), grid(1000.0));
+    let simple = [weave(0, 2, vec![raised(0, rect(0.0, 0.0, 200.0, 550.0))])];
+    for op in [Op::Divide, Op::Trim, Op::Merge, Op::Crop, Op::HardMix, Op::SoftMix] {
+        let plain = pathfinder_with(op, &shapes, 0.01);
+        assert!(!plain.is_empty(), "{op:?}");
+        assert_eq!(pathfinder_woven_outcome(op, &shapes, &over, 0.01), (plain.clone(), Err(PathOpsError::TooComplex)), "{op:?}");
+        assert_eq!(pathfinder_woven(op, &shapes, &over, 0.01), plain, "{op:?}");
+        assert_eq!(try_pathfinder_woven(op, &shapes, &over, 0.01), Ok(plain.clone()), "{op:?}");
+        assert_eq!(pathfinder_woven_outcome(op, &shapes, &beside, 0.01), (plain.clone(), Ok(())), "{op:?}");
+        let (pieces, outcome) = pathfinder_woven_outcome(op, &shapes, &simple, 0.01);
+        assert_eq!(outcome, Ok(()), "{op:?}");
+        // Crop crops to the last shape, and shows the first one whether it is raised or not.
+        assert_eq!(areas(&pieces) == areas(&plain), op == Op::Crop, "{op:?}");
+    }
+    // The other operations take each shape as a whole, so no area is missing from them.
+    assert_eq!(pathfinder_woven_outcome(Op::Unite, &shapes, &over, 0.01), (pathfinder_with(Op::Unite, &shapes, 0.01), Ok(())));
+    for split in [WovenSplit::Front, WovenSplit::Order] {
+        let plain = regions_woven(&shapes, &[], 0.01, split);
+        assert_eq!(plain.len(), 3);
+        assert_eq!(regions_woven_outcome(&shapes, &over, 0.01, split), (plain.clone(), Err(PathOpsError::TooComplex)), "{split:?}");
+        assert_eq!(try_regions_woven(&shapes, &over, 0.01, split), Ok(plain.clone()), "{split:?}");
+        assert_eq!(regions_woven_outcome(&shapes, &beside, 0.01, split), (plain, Ok(())), "{split:?}");
+        let (faces, outcome) = regions_woven_outcome(&shapes, &simple, 0.01, split);
+        assert_eq!((faces.len(), outcome), (4, Ok(())), "{split:?}");
+    }
+}
+
+/// An area between two shapes of one part raises neither, however many edges it has.
+#[test]
+fn an_area_between_the_shapes_of_its_part_is_no_error() {
+    let shapes = [shape(rect(0.0, 0.0, 300.0, 300.0), 1), shape(rect(2000.0, 0.0, 2300.0, 300.0), 1), shape(rect(100.0, 100.0, 2200.0, 400.0), 2)];
+    let grid = PathData::new([bars(true, 1000.0), bars(false, 1000.0)].map(|p| p.subpaths).concat());
+    let weaves = [Weave { parts: vec![0..2, 2..3], raised: vec![raised(0, grid)] }];
+    for op in [Op::Divide, Op::Trim, Op::Merge, Op::Crop, Op::HardMix, Op::SoftMix] {
+        assert_eq!(pathfinder_woven_outcome(op, &shapes, &weaves, 0.01), (pathfinder_with(op, &shapes, 0.01), Ok(())), "{op:?}");
+    }
+    for split in [WovenSplit::Front, WovenSplit::Order] {
+        assert_eq!(regions_woven_outcome(&shapes, &weaves, 0.01, split), (regions_woven(&shapes, &[], 0.01, split), Ok(())), "{split:?}");
+    }
+}
+
+/// Unite leaves a shape that is refused out of the union, and the outcome tells why.
+#[test]
+fn the_outcome_of_unite_keeps_the_shapes_that_are_not_refused() {
+    let square = shape(rect(0.0, 0.0, 10.0, 10.0), 1);
+    let broken = SubPath::polyline(&[Point::ZERO, Point::new(f64::NAN, 0.0), Point::new(9.0, 9.0)], true);
+    let broken = shape(PathData::single(broken), 2);
+    let (pieces, outcome) = pathfinder_woven_outcome(Op::Unite, &[square, broken], &[], 0.01);
+    assert_eq!((areas(&pieces), outcome), (vec![(2, 100.0)], Err(PathOpsError::NonFinite)));
+}
+
 /// Shapes of 1,100 bars across and 1,100 down have more pairs of edges that meet than one sweep takes.
 /// The operations then report that instead of giving nothing, with and without a raised area.
 #[test]
 fn shapes_too_complex_to_combine_are_reported() {
-    let bars = |across: bool| {
-        let bar = |i: u32| {
-            let at = f64::from(i) * 0.5;
-            let bar = if across { rect(0.0, at, 550.0, at + 0.25) } else { rect(at, 0.0, at + 0.25, 550.0) };
-            bar.subpaths
-        };
-        PathData::new((0..1100).flat_map(bar).collect())
-    };
+    let bars = |across: bool| bars(across, 0.0);
     let shapes = [shape(bars(true), 1), shape(bars(false), 2)];
     for weaves in [vec![], vec![weave(0, 2, vec![raised(0, rect(0.0, 0.0, 100.0, 100.0))])]] {
         for op in EVERY_OP {
@@ -115,6 +175,7 @@ fn shapes_that_can_be_combined_report_no_error() {
     for op in EVERY_OP {
         let pieces = pathfinder_woven(op, &shapes, &weaves, 0.01);
         assert!(!pieces.is_empty(), "{op:?}");
+        assert_eq!(pathfinder_woven_outcome(op, &shapes, &weaves, 0.01), (pieces.clone(), Ok(())), "{op:?}");
         assert_eq!(try_pathfinder_woven(op, &shapes, &weaves, 0.01), Ok(pieces), "{op:?}");
     }
     for (split, faces) in [(WovenSplit::Front, 4), (WovenSplit::Order, 4)] {
@@ -290,12 +351,16 @@ fn divide_with_open_paths_reports_refusals_and_keeps_the_complexity_fallback() {
     shapes.push(line);
     assert_eq!(try_pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01), Err(PathOpsError::NonFinite));
     assert_eq!(areas(&pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01)), divided);
+    let (pieces, outcome) = pathfinder_woven_outcome(Op::Divide, &shapes, &weaves, 0.01);
+    assert_eq!((areas(&pieces), outcome), (divided, Err(PathOpsError::NonFinite)));
 
     let retraced: Vec<_> = [Point::new(0.0, 0.0), Point::new(9.0, 9.0)].into_iter().cycle().take(1_501).collect();
     let line = SubPath::polyline(&retraced, false);
     let shapes = [square, shape(PathData::single(line), 2)];
     let divide = || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01).map(|pieces| pieces.len());
     assert_eq!(divide(), Ok(1));
+    let (pieces, outcome) = pathfinder_woven_outcome(Op::Divide, &shapes, &[], 0.01);
+    assert_eq!((areas(&pieces), outcome), (vec![(1, 100.0)], Err(PathOpsError::TooComplex)));
     // The filled area is missing when its contour passes fail, which is an error.
     assert_eq!(crate::boolean::with_failing_passes(0..usize::MAX, divide), Err(PathOpsError::Degenerate));
 }
@@ -457,6 +522,10 @@ fn divide_counts_the_areas_that_miss_every_piece() {
         let gaps = (1..AREAS).map(|_| raised(0, rect(12.0, 0.0, 18.0, 10.0)));
         let weaves = [weave(0, 2, std::iter::once(near).chain(gaps).collect())];
         assert_eq!(pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01), plain, "piece {i}");
+        if i == 0 {
+            assert_eq!(pathfinder_woven_outcome(Op::Divide, &shapes, &weaves, 0.01), (plain.clone(), Err(PathOpsError::TooComplex)));
+            assert_eq!(try_pathfinder_woven(Op::Divide, &shapes, &weaves, 0.01), Ok(plain.clone()));
+        }
     }
 }
 
@@ -584,17 +653,26 @@ fn divide_counts_the_edges_that_areas_make() {
         // The points of a sweep past the limit are not gathered.
         let welded = crate::weld::WELDED_PIECES.with(std::cell::Cell::get);
         assert!(welded <= crate::SHAPE_BUILDER_MAX_MAP_EDGES, "{pieces} pieces: {welded} edges");
+        let outcome = pathfinder_woven_outcome(Op::Divide, &shapes, &many, 0.01);
+        assert_eq!(outcome, (plain, Err(PathOpsError::TooComplex)), "{pieces} pieces");
     }
 }
 
-/// An area that can't be swept leaves the shapes as they lie in the stack. One with points that are not
-/// finite takes no other area with it.
+/// An area that can't be swept leaves the shapes as they lie in the stack, which the outcome tells, also for
+/// Divide with an open path. One with points that are not finite takes no other area with it and is no error.
 #[test]
 fn an_area_out_of_range_is_left_out() {
     let (shapes, good) = two();
+    let line = PathData::single(SubPath::polyline(&[Point::new(-1.0, 7.0), Point::new(16.0, 7.0)], false));
+    let cut = [shapes.as_slice(), &[shape(line, 3)]].concat();
     for far in [f64::NAN, f64::INFINITY, 1e15] {
         let triangle = SubPath::polyline(&[Point::ZERO, Point::new(far, 0.0), Point::new(9.0, far)], true);
         let weaves = [weave(0, 2, vec![raised(0, PathData::single(triangle))])];
+        let outcome = if far.is_finite() { Err(PathOpsError::Degenerate) } else { Ok(()) };
+        for shapes in [shapes.as_slice(), &cut] {
+            let plain = pathfinder_with(Op::Divide, shapes, 0.01);
+            assert_eq!(pathfinder_woven_outcome(Op::Divide, shapes, &weaves, 0.01), (plain, outcome), "{far} {} shapes", shapes.len());
+        }
         for op in [Op::Divide, Op::Trim, Op::Merge, Op::Crop, Op::HardMix] {
             assert_eq!(pathfinder_woven(op, &shapes, &weaves, 0.01), pathfinder_with(op, &shapes, 0.01), "{far} {op:?}");
             if !far.is_finite() {
