@@ -367,6 +367,20 @@ impl Stream {
         self.decode_chain(max, decode).map(|(v, _)| v).map_err(|(e, _)| CosError::Filter(e.to_string()))
     }
 
+    /// [`Stream::decoded_within`], with the bytes read and decoded counted as reading done on this
+    /// thread ([`crate::cos::read_work`]), on failure too.
+    pub(crate) fn decoded_within_noting(&self, max: usize) -> Result<Vec<u8>, CosError> {
+        let decode = |chain: &[(Filter, Params)], data: &[u8], max| {
+            crate::filters::decode_tolerant_counted_each(chain, data, max, usize::MAX).map(|(v, _, spent)| (v, spent))
+        };
+        let decoded = self.decode_chain(max, decode);
+        let (Ok((_, spent)) | Err((_, spent))) = &decoded;
+        // A filter stopped at the limit has made that much, which `spent` leaves out.
+        let stopped = if let Err((crate::filters::FilterError::LimitExceeded(limit), _)) = &decoded { *limit } else { 0 };
+        crate::cos::read_work::note(self.raw.len().saturating_add(*spent).saturating_add(stopped));
+        decoded.map(|(v, _)| v).map_err(|(e, _)| CosError::Filter(e.to_string()))
+    }
+
     /// [`Stream::decoded_within`] for a caller charging an allowance: the filter error is kept
     /// typed, so a caller can tell a spent limit from corrupt data, `max` bounds all filter
     /// stages together, and the result gives whether the data stopped at damage (it is then what
