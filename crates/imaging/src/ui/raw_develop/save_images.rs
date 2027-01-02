@@ -334,9 +334,10 @@ fn choose<T: craft_behavior::Value + Copy>(ui: &mut Ui, name: &Label, value: &mu
     }
 }
 
-/// A whole-number field over `value` in `range`, named `name`.
+/// A whole-number field over `value`, named `name`. A typed number is kept in `range`; an edit that is canceled or left empty
+/// gives back the exact value from before it, also one outside `range`.
 fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclusive<f64>, enabled: bool, salt: &str) {
-    Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
+    Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, cx| {
         let typed = NumberField::new(name.clone(), Bind::given(Some(f64::from(*value))))
             .range(range.clone())
             .step(1.0)
@@ -344,19 +345,18 @@ fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclu
             .commit_decimals(0)
             .id_salt("field")
             .show(ui);
-        if let Some(next) = typed.edit.events.landed_number() {
-            *value = next.round().clamp(*range.start(), *range.end()) as u32;
-        }
+        let set = |value: &mut u32, next: f64| *value = next.round().clamp(*range.start(), *range.end()) as u32;
+        cx.memory::<EditedPart<u32>>().land_whole(&typed.edit.events, typed.empty_draft, value, set);
     });
 }
 
-/// A number field over `value` in `range`, named `name`.
+/// A number field over `value`, named `name`. A typed number is kept in `range`; an edit that is canceled or left empty gives
+/// back the exact value from before it, also one outside `range`.
 fn decimal(ui: &mut Ui, name: &Label, value: &mut f64, range: std::ops::RangeInclusive<f64>, enabled: bool, salt: &str) {
-    Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
+    Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, cx| {
         let typed = NumberField::new(name.clone(), Bind::given(Some(*value))).range(range.clone()).step(1.0).id_salt("field").show(ui);
-        if let Some(next) = typed.edit.events.landed_number() {
-            *value = next.clamp(*range.start(), *range.end());
-        }
+        let set = |value: &mut f64, next: f64| *value = next.clamp(*range.start(), *range.end());
+        cx.memory::<EditedPart<f64>>().land_whole(&typed.edit.events, typed.empty_draft, value, set);
     });
 }
 

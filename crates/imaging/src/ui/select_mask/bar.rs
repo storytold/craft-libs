@@ -83,7 +83,12 @@ impl<'a> SelectMaskBar<'a> {
             if tool.brushes() {
                 let size = options.sizes.get(tool);
                 let field = Field::new(words.size.clone()).show(ui, |ui, _| {
-                    NumberField::new(words.size.clone(), Bind::given(Some(size))).range(BrushSizes::RANGE).unit_kind(UnitKind::Pixels).show(ui)
+                    // Each tool has a size of its own: an edit ends without a change when the bar shows another tool.
+                    NumberField::new(words.size.clone(), Bind::given(Some(size)))
+                        .range(BrushSizes::RANGE)
+                        .unit_kind(UnitKind::Pixels)
+                        .edit_target(tool)
+                        .show(ui)
                 });
                 for event in field.inner.into_iter().flat_map(|number| number.edit.events.filter_map_or_cancel(|size| size)) {
                     if let Some(value) = event.landed()

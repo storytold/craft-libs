@@ -2,9 +2,13 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
-use craft_imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView, PinSolver, PinWarp, PinWarpBar, PinWarpOptions, PinWarpSession, PinWarpSettings};
+use craft_imaging::ui::warp::pin::{
+    Pin, PinDensity, PinEdit, PinMeshView, PinMode, PinSolver, PinWarp, PinWarpBar, PinWarpOptions, PinWarpSession, PinWarpSettings,
+};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
@@ -141,6 +145,50 @@ fn typed_rotation_ends(new: Option<Pin>) {
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     let angles = held.borrow().pins().iter().map(|pin| pin.angle).collect::<Vec<_>>();
     assert_eq!(angles, [Some(45.0), Some(90.0)], "the app replaces the pin with {new:?}");
+}
+
+/// Two controls of the bar change something in the same pass: one by a request of assistive technology, and the open list by
+/// Escape. Both changes stay, for the options and for the selected pin.
+#[trial]
+fn two_controls_of_the_bar_used_in_one_pass_both_apply() {
+    let mut turned = pin(50.0, 50.0);
+    turned.angle = Some(30.0);
+    let (normal, more, angle) = (PinDensity::Normal, PinDensity::More, Some(30.0));
+    let (mode, forward) = ((Role::COMBO_BOX, "Mode"), (Role::BUTTON, "Bring the selected pin forward"));
+    for (list, key, applied, other, request, end) in [
+        ("Density", Key::ArrowDown, (PinMode::Normal, more, 0, angle), mode, AccessActionKind::Decrement, (PinMode::Rigid, normal, 0, angle)),
+        ("Rotate", Key::ArrowUp, (PinMode::Normal, normal, 0, None), forward, AccessActionKind::Click, (PinMode::Normal, normal, 1, angle)),
+    ] {
+        let mut start = PinWarpSession::from_pins(vec![turned], &PinWarpSettings::default());
+        start.apply(PinEdit::Select(vec![0]), &mut Fake::flat()).expect("the session selects the pin");
+        let held = Rc::new(RefCell::new(start));
+        let shown = Rc::clone(&held);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = PinWarpBar::new(&shown.borrow()).show(ui);
+            for edit in out.edits {
+                shown.borrow_mut().apply(edit, &mut Fake::flat()).expect("the session takes the edit");
+            }
+        });
+        fixture.room(egui::Vec2::new(1600.0, 300.0));
+        fixture.settle();
+        let named = |fixture: &Fixture, (role, name): (Role, &str)| {
+            let mut controls = fixture.by_role(role).into_iter();
+            let found = controls.find(|control| fixture.tree().name_of(control.node).is_some_and(|text| text.starts_with(name)));
+            found.unwrap_or_else(|| panic!("a control named {name}"))
+        };
+        let state = || {
+            let session = held.borrow();
+            (session.options().mode, session.options().density, session.pins()[0].depth, session.pins()[0].angle)
+        };
+        assert_eq!(state(), (PinMode::Normal, normal, 0, angle), "{list}: the start");
+        let open = named(&fixture, (Role::COMBO_BOX, list));
+        fixture.click(&open).settle();
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(state(), applied, "{list}: the arrow key applies an entry");
+        let control = named(&fixture, other);
+        fixture.frame(vec![access_request_on(request, &control), key_press(Key::Escape, Modifiers::NONE)]).settle();
+        assert_eq!(state(), end, "{} with Escape in the {list} list", other.1);
+    }
 }
 
 /// A canceled gesture leaves the pins only when the app changed them since. An Undo that ends the gesture, which gives no

@@ -64,8 +64,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   value with its unit. Before, the typed number stayed in the crop bar, and a percentage of a guide layout became a
   length in the ruler unit.
 - Two controls of an editor that report in the same pass both apply. Before, the later one replaced the earlier one, or
-  only the first one was reported. This is so in `StrokeEditor`, the artboard bar and the panels of Fill, Liquify, Select
-  and Mask, raw development, Wide Angle and Vanishing Point.
+  only the first one was reported. This is so in `StrokeEditor`, the artboard bar, `PinWarpBar` and the panels of Fill,
+  Liquify, Select and Mask, raw development, Wide Angle and Vanishing Point.
 - `StrokeEditorOutput::event_fields` names the field of each event. An app that reads `field` for every event of a pass
   uses `event_fields` instead.
 - In the Tabs dialog, a cleared position stays cleared when a typed number only passes it. Before, the first digits of a
@@ -104,12 +104,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
 - A canceled edit gives back the exact value also where the field shows a rounded or limited one: the pixels and the
   scale of Export As, the size of Save for Web, both sides of a linked size, the alpha of a color row, and the zoom of
-  Content-Aware Fill when the view is outside the range of its field.
+  Content-Aware Fill and the numbers of Save Images when they are outside the range of their field.
 - Number fields of dialogs and bars that store the number themselves give back the number from before the typing when
   the deletion and Enter arrive in the same frame, and after Escape. Before, they kept the typed number. These are the
   fields of Export As, Save for Web, Save PDF, Image Size, New Guide, New Guide Layout, the shape size and slice
-  dialogs, Tabs, Save Images, the new plane of Vanishing Point, the full window zoom of Content-Aware Fill, `FillBar`,
-  `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of
+  dialogs, Tabs, Save Images, the bar and the new plane of Vanishing Point, the full window zoom of Content-Aware Fill,
+  `FillBar`, `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of
   `AnnotationToolbar`, the votes of a voting session and the numbers of `ConditionBuilder`, only the deletion in the
   same frame as Enter kept the typed number.
 - A field of `CurveEditor` in percent gives a point its own level back when the typed number is deleted. Before, the

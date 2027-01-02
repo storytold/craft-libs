@@ -14,7 +14,7 @@ use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::text::NumberField;
 use egui::Ui;
 
-use super::{Pin, PinDensity, PinEdit, PinMode, PinWarpOptions, PinWarpSession};
+use super::{Pin, PinDensity, PinEdit, PinMode, PinWarpSession};
 
 craft_ui::words! {
     /// The words of [`PinWarpBar`] (PhotoCraft's Puppet Warp bar).
@@ -104,7 +104,8 @@ fn captioned<R>(ui: &mut Ui, caption: &craft_ui::runtime::env::Label, mut add: i
 /// The options: Mode, Density, Expansion, Show Mesh, the notice and the selected pin's controls, then Remove All
 /// Pins.
 fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: Option<&str>, edits: &mut Vec<PinEdit>) {
-    let options = *session.options();
+    // Each edit holds every option, so it goes on from the options that the controls before it leave.
+    let mut options = *session.options();
     let pins = session.pins();
     let picked = session.selected().first().copied().filter(|&i| i < pins.len());
     let modes = [
@@ -115,7 +116,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     captioned(ui, &words.mode, |ui| {
         let picked = Select::new(words.mode.clone(), Bind::given(options.mode), &modes).sizing(Sizing::Content).show(ui);
         if let Some(&mode) = picked.landed().filter(|&&mode| mode != options.mode) {
-            edits.push(PinEdit::Options(PinWarpOptions { mode, ..options }));
+            options.mode = mode;
+            edits.push(PinEdit::Options(options));
         }
     });
     let densities = [
@@ -126,7 +128,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     captioned(ui, &words.density, |ui| {
         let picked = Select::new(words.density.clone(), Bind::given(options.density), &densities).sizing(Sizing::Content).show(ui);
         if let Some(&density) = picked.landed().filter(|&&density| density != options.density) {
-            edits.push(PinEdit::Options(PinWarpOptions { density, ..options }));
+            options.density = density;
+            edits.push(PinEdit::Options(options));
         }
     });
     captioned(ui, &words.expansion, |ui| {
@@ -141,7 +144,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
             if let EditEvent::Commit { after: Some(expansion), .. } | EditEvent::Set { after: Some(expansion), .. } = event
                 && *expansion != options.expansion
             {
-                edits.push(PinEdit::Options(PinWarpOptions { expansion: *expansion, ..options }));
+                options.expansion = *expansion;
+                edits.push(PinEdit::Options(options));
             }
         }
     });
@@ -154,7 +158,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     }
     Divider::vertical().show(ui);
     if let Some(i) = picked {
-        let pin = pins[i];
+        // Each edit holds the whole pin, so it goes on from the pin that the controls before it leave.
+        let mut pin = pins[i];
         // An edit ends without a change when the bar shows another pin, also one that took the place of the edited pin in the
         // list. The attachment point of a pin never moves, so it tells the pins apart.
         let target = (i, pin.rest.x.to_bits(), pin.rest.y.to_bits());
@@ -163,7 +168,9 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
             Row::new().show(ui, |ui, _| {
                 for (icon, name, by, salt) in [("plus", &words.forward, 1, "forward"), ("minus", &words.backward, -1, "backward")] {
                     if clicked(&IconButton::new(IconId::new(icon)).id_salt(salt).label(name.clone()).show(ui)) {
-                        edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { depth: pin.depth + by, ..pin }), words.pin_depth.as_str()));
+                        let moved = Pin { depth: pin.depth + by, ..pin };
+                        edits.push(PinEdit::replace(&with_pin(pins, i, pin), with_pin(pins, i, moved), words.pin_depth.as_str()));
+                        pin = moved;
                     }
                 }
             });
@@ -178,10 +185,12 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
                 }
             });
             if applied != Applied::Unchanged {
-                edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { angle, ..pin }), words.rotate.as_str()));
+                let turned = Pin { angle, ..pin };
+                edits.push(PinEdit::replace(&with_pin(pins, i, pin), with_pin(pins, i, turned), words.rotate.as_str()));
+                pin = turned;
             }
         });
-        if let Some(angle) = pin.angle {
+        if let Some(angle) = pins[i].angle {
             captioned(ui, &words.rotation, |ui| {
                 let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees);
                 let field = field.edit_target(target).show(ui);

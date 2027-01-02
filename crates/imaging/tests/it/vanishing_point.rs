@@ -20,6 +20,7 @@ use craft_ui::contract::Job;
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Vec2};
 
@@ -122,6 +123,8 @@ impl VanishingScene for Flat {
 struct Layer {
     scene: Flat,
     renders: Arc<AtomicUsize>,
+    /// The clipboard holds an image, a copy of the layer.
+    clip: bool,
 }
 
 impl RasterSource for Layer {
@@ -156,7 +159,7 @@ impl VanishingPointSource for Layer {
     }
 
     fn paste(&self) -> Option<&dyn RasterSource> {
-        None
+        self.clip.then_some(self as &dyn RasterSource)
     }
 
     fn preview_job(&self, _: &VanishingPreviewRequest) -> Job<PreviewDone, String> {
@@ -185,23 +188,17 @@ fn with_workspace<T>(app: &Rc<RefCell<App>>, f: impl FnOnce(&VanishingPointWorks
 
 /// The workspace over `session` with `tool` picked and `verdicts` for the planes, settled.
 fn open_with(tool: VanishingTool, session: VanishingPointSession, verdicts: Vec<PlaneCheck>, limits: StampLimits) -> (Fixture, Rc<RefCell<App>>) {
-    open_hosted(tool, session, verdicts, limits, false)
+    open_hosted(tool, session, Layer { scene: Flat { verdicts }, renders: Arc::default(), clip: false }, limits, false)
 }
 
-/// [`open_with`], with the host holding OK for the app's answer when `held`.
-fn open_hosted(
-    tool: VanishingTool,
-    session: VanishingPointSession,
-    verdicts: Vec<PlaneCheck>,
-    limits: StampLimits,
-    held: bool,
-) -> (Fixture, Rc<RefCell<App>>) {
+/// [`open_with`] over `layer`, with the host holding OK for the app's answer when `held`.
+fn open_hosted(tool: VanishingTool, session: VanishingPointSession, layer: Layer, limits: StampLimits, held: bool) -> (Fixture, Rc<RefCell<App>>) {
     let open = VanishingPointOpen::new(LAYER, "Photo", limits).session(session).navigation(momentary_zoom::navigation());
     let mut workspace = VanishingPointWorkspace::new(open);
     workspace.tool(tool);
     let mut host = DialogHost::new();
-    let renders = Arc::new(AtomicUsize::new(0));
-    let hosted = HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts }, renders: Arc::clone(&renders) }));
+    let renders = Arc::clone(&layer.renders);
+    let hosted = HostedWorkspace::new(workspace, Arc::new(layer));
     host.open(if held { hosted.held_ok() } else { hosted });
     let app = Rc::new(RefCell::new(App { host, events: Vec::new(), closed: None, renders, rerun: false }));
     let shown = Rc::clone(&app);
@@ -391,7 +388,8 @@ fn delete_removes_the_plane_and_escape_drops_a_half_plane_first() {
 // and keeps the workspace open until the app answers, and the accepted answer closes it with that command.
 #[trial]
 fn a_held_ok_click_files_the_command_for_the_app() {
-    let (mut fixture, app) = open_hosted(VanishingTool::CreatePlane, VanishingPointSession::default(), Vec::new(), LIMITS, true);
+    let layer = Layer { scene: Flat { verdicts: Vec::new() }, renders: Arc::default(), clip: false };
+    let (mut fixture, app) = open_hosted(VanishingTool::CreatePlane, VanishingPointSession::default(), layer, LIMITS, true);
     draw_plane(&mut fixture);
     let ok = fixture.by_label("OK").expect("the OK button");
     fixture.click(&ok).idle(4);
@@ -553,10 +551,48 @@ fn a_tool_set_during_a_momentary_zoom_drag_removes_its_marquee() {
     assert!(!has_marquee(&fixture.frame_shapes(), rect), "the ended drag draws no marquee while its key is held");
 }
 
+/// Escape in a number field of the bar gives the workspace the number from before the edit. So does deleting the text as the
+/// field loses the focus.
+#[trial]
+fn a_canceled_number_of_the_bar_comes_back_in_the_workspace() {
+    for (tool, name, pointer, start, typed, kept) in [
+        (VanishingTool::EditPlane, "Grid Size", "/gridSize", 64.0, "80", 80.0),
+        (VanishingTool::EditPlane, "Width", "/pasteWidth", 0.5, "75", 0.75),
+        (VanishingTool::Stamp, "Diameter", "/stamp/diameter", 64.0, "80", 80.0),
+    ] {
+        for ending in [vec![Key::Escape], vec![Key::Backspace, Key::Tab]] {
+            let case = format!("{name}, ended with {ending:?}");
+            let layer = Layer { scene: Flat { verdicts: Vec::new() }, renders: Arc::default(), clip: true };
+            let (mut fixture, app) = open_hosted(tool, VanishingPointSession::default(), layer, LIMITS, false);
+            let fields = [
+                ("paste", serde_json::json!(true)),
+                ("pasteWidth", serde_json::json!(0.5)),
+                ("gridSize", serde_json::json!(64.0)),
+                ("stamp", serde_json::json!({"diameter": 64.0})),
+            ];
+            assert_eq!(set_list(&fixture, &app, &fields), Ok(()), "{case}: the workspace takes the numbers");
+            fixture.settle();
+            let now = || {
+                let app = app.borrow();
+                let fields = app.host.get::<Hosted>().expect("the workspace is open").json_fields().expect("the fields of the workspace");
+                fields.pointer(pointer).and_then(serde_json::Value::as_f64)
+            };
+            assert_eq!(now(), Some(start), "{case}: the start");
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name));
+            fixture.click(&field.expect("the number field")).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            assert_eq!(now(), Some(kept), "{case}: the typed number applies");
+            fixture.key(Key::A, Modifiers::COMMAND);
+            fixture.frame(ending.iter().map(|&key| key_press(key, Modifiers::NONE)).collect()).settle();
+            assert_eq!(now(), Some(start), "{case}");
+        }
+    }
+}
+
 #[trial]
 fn the_command_writes_and_reads_the_engines_planes_and_strokes() {
     let (mut fixture, app) = open(VanishingTool::EditPlane);
-    let layer = Layer { scene: Flat { verdicts: Vec::new() }, renders: Arc::default() };
+    let layer = Layer { scene: Flat { verdicts: Vec::new() }, renders: Arc::default(), clip: false };
     let ctx = fixture.ctx().clone();
     let set = |field: &str, value: serde_json::Value| {
         let mut app = app.borrow_mut();

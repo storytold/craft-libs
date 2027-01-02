@@ -5,6 +5,8 @@ use craft_behavior::PixelSize;
 use craft_imaging::save_images::{ExtensionCase, NameCase, NameInput, NamePart, SaveFit, SaveFormat, SaveImagesOptions, SavePreset};
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawFilmItem, RawTarget, SaveProgress};
 use craft_ui::runtime::access::Role;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -152,6 +154,33 @@ fn a_number_that_the_app_sets_while_the_preset_list_is_open_stays() {
     harness.fixture.key(Key::Escape, Modifiers::NONE).settle();
     start["quality"] = of_preset;
     assert_eq!(options(&harness), start, "the last quality of the app");
+}
+
+/// The options can hold a number outside the range of its field. A typed number is kept in the range, and an edit that is
+/// canceled, or whose text is deleted as the field loses the focus, gives back the exact number from before it.
+#[trial]
+fn a_canceled_number_of_the_save_options_keeps_its_exact_value() {
+    let percentage = |percent: f64| json!({"resize": true, "fit": "percentage", "percent": percent});
+    for (name, field, options, start, typed, kept) in [
+        ("Resolution", "resolution", json!({"resolution": 1200}), json!(1200), "300", json!(300)),
+        ("Percent", "percent", percentage(0.5), json!(0.5), "70", json!(70.0)),
+    ] {
+        for ending in [vec![Key::Escape], vec![Key::Backspace, Key::Tab]] {
+            let case = format!("{name}, ended with {ending:?}");
+            let mut harness = Harness::new(open());
+            harness.set("saveImages", json!(true)).expect("the window opens");
+            harness.set("saveOptions", options.clone()).expect("the window takes the options");
+            let now = |harness: &Harness| harness.fields()["saveImages"]["options"][field].clone();
+            assert_eq!(now(&harness), start, "{case}: the options hold the number");
+            let number = harness.named(Role::SPIN_BUTTON, name).expect("the number field");
+            harness.fixture.access(AccessActionKind::Focus, &number).settle();
+            harness.fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            assert_eq!(now(&harness), kept, "{case}: the typed number applies");
+            harness.fixture.key(Key::A, Modifiers::COMMAND);
+            harness.fixture.frame(ending.iter().map(|&key| key_press(key, Modifiers::NONE)).collect()).settle();
+            assert_eq!(now(&harness), start, "{case}");
+        }
+    }
 }
 
 #[trial]
