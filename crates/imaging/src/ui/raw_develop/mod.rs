@@ -1927,6 +1927,20 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         if let Some(index) = asked {
             events.extend(self.ask_for(index));
         }
+        // Queued fields and history steps can request a switch before later edits.
+        // The host applies Settings to the photo on screen until it receives Show.
+        let mut destination = None;
+        events.retain(|event| {
+            if let RawDevelopEvent::Show(index) = event {
+                destination = Some(*index);
+                return false;
+            }
+            true
+        });
+        if let Some(index) = destination {
+            self.stepping = self.stepping.filter(|&step| step == index);
+            events.push(RawDevelopEvent::Show(index));
+        }
         self.save_scope(&ctx);
         self.save_browse(&ctx);
         self.announce_selection(&ctx, &words);

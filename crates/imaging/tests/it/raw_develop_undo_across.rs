@@ -440,3 +440,42 @@ fn undo_of_a_step_before_the_shown_photo_joined_keeps_its_own_exposure() {
     assert_eq!(workspace.session().exposure, 0.75);
     assert_eq!(workspace.item_settings(0).map(|item| item.exposure).unwrap_or_default(), 0.0);
 }
+
+#[trial]
+fn edits_queued_after_navigation_still_belong_to_the_photo_on_screen() {
+    for (field, value, destination) in [("showNext", json!(true), 1), ("show", json!(2), 2)] {
+        let mut app = App::new();
+        app.set_all(&[(field, value), ("contrast", json!(20))]);
+        assert_eq!(app.now(), (json!(destination), [20.0, 0.0, 0.0]));
+    }
+}
+
+#[trial]
+fn an_edit_queued_after_cross_photo_undo_targets_the_still_shown_photo() {
+    let mut app = App::new();
+    app.set("contrast", json!(30)).set("show", json!(1));
+    app.set_all(&[("undo", json!(true)), ("contrast", json!(15))]);
+    assert_eq!(app.now(), (json!(0), [0.0, 15.0, 0.0]));
+}
+
+#[trial]
+fn only_the_last_queued_photo_is_requested_after_reporting_the_edit() {
+    let mut app = App::new();
+    let ctx = app.fixture.ctx().clone();
+    let fields = [("show".to_owned(), json!(2)), ("contrast".to_owned(), json!(12)), ("show".to_owned(), json!(1))];
+    assert_eq!(app.host.borrow_mut().set_json_fields(&ctx, dialog_id(RawDevelopWorkspace::KEY), &fields), Ok(()));
+    app.fixture.idle(2);
+    let events = app.host.borrow_mut().get_mut::<Hosted>().expect("open").take_events();
+    assert!(matches!(events.last(), Some(RawDevelopEvent::Show(1))));
+    assert_eq!(events.iter().filter(|event| matches!(event, RawDevelopEvent::Show(_))).count(), 1);
+}
+
+#[trial]
+fn a_later_explicit_pick_supersedes_a_step_within_a_selection() {
+    let mut app = App::new();
+    app.set("select", json!([1]));
+    app.set_all(&[("showNext", json!(true)), ("show", json!(2)), ("contrast", json!(9))]);
+    assert_eq!(app.now(), (json!(2), [9.0, 9.0, 0.0]));
+    app.set("contrast", json!(17));
+    assert_eq!(app.now(), (json!(2), [9.0, 9.0, 17.0]));
+}
