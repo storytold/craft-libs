@@ -57,6 +57,7 @@ pub(crate) mod photo_filter_properties;
 pub(crate) mod pin_warp;
 pub(crate) mod posterize_field_input;
 pub(crate) mod posterize_levels_text;
+pub(crate) mod raw_curve_histogram;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;

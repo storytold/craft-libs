@@ -394,6 +394,10 @@ enum Action {
 /// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
 /// Esc Cancel.
 ///
+/// The graph of the Curve section draws the picture's histogram behind its curve: the composite channel, the first, of
+/// the frame [`RawDevelopSource::scope`] shows for the scope, so it is the picture the scope shows. While the scope
+/// floats, the settings column asks the source for that frame as well, with no point to mark.
+///
 /// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
 /// ([`RawDevelopEvent::Item`]); Open's result names the selected raws. The title reads "name (2 of 4)", or "name (3/4
@@ -1267,12 +1271,22 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         actions.borrow_mut().push(Action::StopSaving);
                     }
                     let mut floating = floating_now;
+                    // The Curve section draws the picture's histogram behind its curve: the composite counts of the frame
+                    // the scope shows, so nothing is counted for it. Docked, that is the strip's frame. While the scope
+                    // floats the column has no strip and asks the source for the same picture itself, with no point to
+                    // mark.
+                    let mut curve_histogram = None;
+                    if floating_now {
+                        let region = w.scope.as_ref().is_some_and(|state| state.settings.selected_region);
+                        source.scope(before, region, None, &mut |frame| curve_histogram = frame.as_ref().and_then(controls::histogram_of));
+                    }
                     if let Some(state) = w.scope.as_mut()
                         && !floating_now
                     {
                         let region = state.settings.selected_region;
                         let mut out = None;
                         source.scope(before, region, at, &mut |frame| {
+                            curve_histogram = frame.as_ref().and_then(controls::histogram_of);
                             let strip = RawScopeStrip::new(&mut *state, frame.as_ref(), Bind::given(settings.clone()))
                                 .floating(Bind::bound(&mut floating))
                                 .has_selection(has_selection)
@@ -1298,6 +1312,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
                                 if let Some(demosaic) = demosaic {
                                     panel = panel.demosaic(demosaic);
+                                }
+                                if let Some(histogram) = &curve_histogram {
+                                    panel = panel.curve_histogram(histogram);
                                 }
                                 panel.show(ui)
                             },
