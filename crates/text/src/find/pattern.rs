@@ -1,6 +1,9 @@
 //! Find what text: options, errors and the compiled [`FindPattern`].
 
 use std::ops::Range;
+use std::time::Duration;
+
+use craft_host::time::Instant;
 
 use super::PageMatches;
 
@@ -15,9 +18,22 @@ pub const SECTION_MARK: char = '\u{1D}';
 pub const MAX_PATTERN: usize = 1024;
 
 /// The steps the backtracking engine (expressions with look-around or back-references) may take
-/// for one search before it gives up with [`RegexError::TooComplex`]. One search finds one match,
-/// so a call that finds many may take this many steps for each.
+/// at one start position before the search gives up with [`RegexError::TooComplex`]. Every start
+/// position has its own count, so the length of the text alone never reaches the limit. The whole
+/// call, over all its start positions and matches, has [`SEARCH_TIME`].
 pub const BACKTRACK_LIMIT: usize = 1_000_000;
+
+/// The time one call may search with the backtracking engine before it gives up with
+/// [`RegexError::TooComplex`]: many start positions, each within [`BACKTRACK_LIMIT`], can still add
+/// up, and one step can read to the end of the text. It is checked between start positions, so a
+/// call can pass it by the time one position takes. On a host without a clock (see
+/// `craft_host::time`) only [`BACKTRACK_LIMIT`] applies.
+pub const SEARCH_TIME: Duration = Duration::from_secs(2);
+
+/// The steps the backtracking engine first gets for a search over many start positions at once,
+/// which is fast for an expression that needs few. Few enough that the search soon goes on
+/// position by position, where [`SEARCH_TIME`] is checked.
+const SWEEP_STEPS: usize = 100;
 
 /// The most instructions the backtracking engine's program may hold. Without subroutine calls
 /// (refused) its program grows with the expression, which [`MAX_PATTERN`] bounds far below this;
@@ -127,7 +143,8 @@ pub enum RegexError {
     /// match something else).
     Recursion,
     /// The expression backtracks too much on this text (look-around and back-references use a
-    /// backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps in the search for one match).
+    /// backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps at one start position and after
+    /// [`SEARCH_TIME`] in one call).
     TooComplex,
     /// A flag group (`(?i)`) the engine does not read.
     BadFlag,
@@ -270,7 +287,63 @@ pub struct FindPattern {
 #[derive(Clone, Debug)]
 enum Engine {
     Linear(regex::Regex),
-    Backtracking(fancy_regex::Regex),
+    Backtracking(Backtracking),
+}
+
+/// An expression compiled for the backtracking engine.
+#[derive(Clone, Debug)]
+struct Backtracking {
+    /// Stopped after [`BACKTRACK_LIMIT`] steps; tried at one start position at a time.
+    regex: fancy_regex::Regex,
+    /// The same expression stopped after [`SWEEP_STEPS`]; searches from a position onwards. What
+    /// the engine turns into a linear-time expression (`\w+(?=:)`) takes no steps and never stops.
+    sweep: fancy_regex::Regex,
+}
+
+/// A search with a [`Backtracking`] expression: its matches that are not empty, in order.
+struct BacktrackingSearch<'a, Expired> {
+    engine: &'a Backtracking,
+    text: &'a str,
+    /// Where the next match is searched from, in bytes.
+    from: usize,
+    /// The sweep gave up, so the search tries one start position at a time.
+    by_position: bool,
+    /// Whether the call's time is over.
+    expired: Expired,
+}
+
+impl<Expired: FnMut() -> bool> BacktrackingSearch<'_, Expired> {
+    /// The byte range of the next match, or [`RegexError::TooComplex`].
+    fn next(&mut self) -> Result<Option<Range<usize>>, RegexError> {
+        while let Some(rest) = self.text.get(self.from..).filter(|rest| !rest.is_empty()) {
+            if (self.expired)() {
+                return Err(RegexError::TooComplex);
+            }
+            let found = if self.by_position {
+                let here = fancy_regex::RegexInput::new(self.text).from_pos(self.from).anchored(true);
+                self.engine.regex.find_input(here).map_err(|_| RegexError::TooComplex)?
+            } else {
+                match self.engine.sweep.find_from_pos(self.text, self.from) {
+                    Ok(None) => return Ok(None),
+                    Ok(found) => found,
+                    Err(_) => {
+                        self.by_position = true;
+                        continue;
+                    }
+                }
+            };
+            match found {
+                Some(found) if found.start() < found.end() => {
+                    self.from = found.end();
+                    return Ok(Some(found.range()));
+                }
+                // An empty match, or none at this position: on from the next character.
+                Some(found) => self.from = found.end() + self.text.get(found.end()..).and_then(|rest| rest.chars().next()).map_or(1, char::len_utf8),
+                None => self.from += rest.chars().next().map_or(1, char::len_utf8),
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl FindPattern {
@@ -351,8 +424,8 @@ impl FindPattern {
     }
 
     /// [`find_all`](Self::find_all), or [`RegexError::TooComplex`] when the backtracking engine
-    /// gave up before the end of `text` (its matches would be incomplete). The step limit,
-    /// [`BACKTRACK_LIMIT`], holds for each match's search, not for the whole call.
+    /// gave up before the end of `text` (its matches would be incomplete): after
+    /// [`BACKTRACK_LIMIT`] steps at one start position, or after [`SEARCH_TIME`] for the whole call.
     pub fn try_find_all(&self, text: &str, limit: usize) -> Result<Vec<Range<usize>>, FindError> {
         match self.find_until(text, limit) {
             (_, Some(error)) => Err(error),
@@ -362,6 +435,13 @@ impl FindPattern {
 
     /// The matches, and the error that stopped the search early.
     fn find_until(&self, text: &str, limit: usize) -> (Vec<Range<usize>>, Option<FindError>) {
+        let mut started = None;
+        self.find_while(text, limit, || started.get_or_insert_with(Instant::now).elapsed() >= SEARCH_TIME)
+    }
+
+    /// [`find_until`](Self::find_until), with the backtracking engine stopped once `expired`, which
+    /// it asks before each start position (or each sweep over many).
+    pub(crate) fn find_while(&self, text: &str, limit: usize, expired: impl FnMut() -> bool) -> (Vec<Range<usize>>, Option<FindError>) {
         if limit == 0 {
             return (Vec::new(), None);
         }
@@ -384,16 +464,14 @@ impl FindPattern {
                     }
                 }
             }
-            Some(Engine::Backtracking(regex)) => {
-                for found in regex.find_iter(text) {
-                    match found {
-                        Ok(m) if m.start() == m.end() => {}
-                        Ok(m) => {
-                            if push(m.start(), m.end()) {
-                                break;
-                            }
-                        }
-                        Err(_) => return (out, Some(FindError::Regex(RegexError::TooComplex))),
+            Some(Engine::Backtracking(engine)) => {
+                let mut search = BacktrackingSearch { engine, text, from: 0, by_position: false, expired };
+                loop {
+                    match search.next() {
+                        Ok(Some(found)) if push(found.start, found.end) => break,
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(kind) => return (out, Some(FindError::Regex(kind))),
                     }
                 }
             }
@@ -422,7 +500,7 @@ impl FindPattern {
     pub fn group_names(&self) -> Vec<(usize, &str)> {
         let names: Box<dyn Iterator<Item = Option<&str>>> = match &self.regex {
             Some(Engine::Linear(regex)) => Box::new(regex.capture_names()),
-            Some(Engine::Backtracking(regex)) => Box::new(regex.capture_names()),
+            Some(Engine::Backtracking(engine)) => Box::new(engine.regex.capture_names()),
             None => return Vec::new(),
         };
         names.enumerate().filter_map(|(index, name)| name.map(|name| (index, name))).collect()
@@ -444,7 +522,7 @@ impl FindPattern {
                 Some(captures) => captures.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect(),
                 None => return whole,
             },
-            Some(Engine::Backtracking(regex)) => match regex.captures_from_pos(text, start) {
+            Some(Engine::Backtracking(engine)) => match engine.regex.captures_from_pos(text, start) {
                 Ok(Some(captures)) => captures.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect(),
                 _ => return whole,
             },
@@ -579,19 +657,19 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
                 return Err(FindError::Regex(kind));
             }
         }
-        let built = fancy_regex::RegexBuilder::new(&pattern)
-            .backtrack_limit(BACKTRACK_LIMIT)
-            .max_prog_size(MAX_PROGRAM)
-            .delegate_size_limit(MAX_AUTOMATON)
-            .build();
-        let regex = built.map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))?;
+        let build = |steps: usize| {
+            let built =
+                fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(steps).max_prog_size(MAX_PROGRAM).delegate_size_limit(MAX_AUTOMATON).build();
+            built.map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))
+        };
+        let regex = build(BACKTRACK_LIMIT)?;
         // The engine takes a repeated group name (and looks names up by the last group) and names
         // regex-syntax refuses, such as digits; refused, as the linear-time engine refuses them.
         let names: Vec<&str> = regex.capture_names().flatten().collect();
         if names.iter().enumerate().any(|(i, name)| !is_group_name(name) || names.iter().take(i).any(|before| before == name)) {
             return Err(FindError::Regex(RegexError::BadGroupName));
         }
-        Ok(Engine::Backtracking(regex))
+        Ok(Engine::Backtracking(Backtracking { sweep: build(SWEEP_STEPS)?, regex }))
     };
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
         Ok(_) if options.regex && linear_recursion(&pattern) => return Err(FindError::Regex(RegexError::Recursion)),
@@ -603,6 +681,8 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
             // regex-syntax reads `\k<name>` as an unknown escape and `(?P=name)` as an unknown
             // flag, not as back-references.
             RegexError::BadEscape | RegexError::BadFlag if named_reference(&pattern) => backtracking(&pattern)?,
+            // Nor does it know `\K`, `\G` and subroutine calls, which are refused as what they are.
+            RegexError::BadEscape | RegexError::BadFlag if unsupported_form(&pattern) => return Err(FindError::Regex(RegexError::Unsupported)),
             kind => return Err(FindError::Regex(kind)),
         },
     };
@@ -645,6 +725,13 @@ fn refusal(e: &fancy_regex::Expr) -> Option<RegexError> {
         | E::BackrefExistsCondition { .. }
         | E::BacktrackingControlVerb(_) => None,
     }
+}
+
+/// Whether `pattern`, which the linear-time engine refuses for an escape or a flag, holds a form
+/// that only the backtracking engine reads and this search refuses ([`refusal`]): `\K`, `\G` or a
+/// subroutine call. An expression with a mistake neither engine reads is not one.
+fn unsupported_form(pattern: &str) -> bool {
+    fancy_regex::Expr::parse_tree(pattern).is_ok_and(|tree| refusal(&tree.expr) == Some(RegexError::Unsupported))
 }
 
 /// Whether regex-syntax takes `name` as a group name: a letter or `_`, then letters, digits, `_`,

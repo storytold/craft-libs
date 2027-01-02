@@ -8,8 +8,8 @@
 //!   `( )`) and regular expressions. Wildcards and expressions compile to a linear-time engine,
 //!   so no pattern can backtrack catastrophically; only an expression with look-around
 //!   (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`, `\k<name>`, `(?P=name)`)
-//!   compiles to a backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps in the search for
-//!   any one match ([`FindPattern::try_find_all`] and [`FindPattern::try_find_page`] report it).
+//!   compiles to a backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps at any one
+//!   start position and after [`SEARCH_TIME`] in one call ([`FindPattern::try_find_all`] and [`FindPattern::try_find_page`] report it).
 //!   `(?R)` (recursion) and subroutine calls are refused.
 //! - [`parse_replacement`] and [`expand_replacement`] read and expand Replace with text: `^&`
 //!   (the text found), `^c` (the clipboard), `\1`–`\9` with wildcards, `$n` and `${name}` with an
@@ -27,6 +27,7 @@ mod replace;
 
 pub use matches::{FindMatch, FindMatches, PageMatches};
 pub use pattern::{
-    BACKTRACK_LIMIT, FindError, FindOptions, FindPattern, MAX_COUNT, MAX_PATTERN, PARAGRAPH_MARK, RegexError, SECTION_MARK, WildcardError,
+    BACKTRACK_LIMIT, FindError, FindOptions, FindPattern, MAX_COUNT, MAX_PATTERN, PARAGRAPH_MARK, RegexError, SEARCH_TIME, SECTION_MARK,
+    WildcardError,
 };
 pub use replace::{ReplacePiece, expand_replacement, parse_replacement, resolve_group_names};

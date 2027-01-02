@@ -99,6 +99,41 @@ fn recursion_is_refused_and_runaway_backtracking_is_reported() {
     assert!(compile(r"a(?=a)", regex).try_find_all(&text, 10).is_ok_and(|found| !found.is_empty()));
 }
 
+// The step limit is for one start position, so a long text without a match does not use it up.
+// Slow for a unit test because the text has to be longer than the limit.
+#[trial]
+fn a_long_text_between_two_matches_is_searched_to_its_end() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    for (query, found) in [(r"(?<=\\)section", r"\section"), (r"foo(?!bar)", "foo")] {
+        let text = format!("{found}{}{found}", "-".repeat(crate::find::BACKTRACK_LIMIT + 1));
+        let matches = compile(query, regex).try_find_all(&text, 10).unwrap();
+        assert_eq!(matches.len(), 2, "{query}");
+        assert_eq!(matches[1].end, text.len(), "{query}");
+    }
+}
+
+// Matches and start positions that each stay within the step limit add up, so the call as a whole
+// has a limit too. The clock is the test's, so the result does not depend on the machine.
+#[trial]
+fn many_expensive_matches_or_positions_are_stopped_when_the_calls_time_is_over() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    let too_complex = Some(FindError::Regex(crate::find::RegexError::TooComplex));
+    let matching = "aaaaaaaa x\n".repeat(20);
+    let without_match = "a".repeat(1000);
+    for (query, text, matches) in [(r"(a+)+\1b|x", &matching, 20), (r"(?s)(?=.*zzz)a", &without_match, 0)] {
+        let pattern = compile(query, regex);
+        let (found, error) = pattern.find_while(text, 100, || false);
+        assert_eq!((found.len(), error), (matches, None), "{query} with time enough");
+        let mut asked = 0;
+        let (found, error) = pattern.find_while(text, 100, || {
+            asked += 1;
+            asked > 50
+        });
+        assert_eq!(error, too_complex, "{query}");
+        assert!(found.len() <= matches / 2, "{query} kept on after its time");
+    }
+}
+
 // An expression the backtracking engine refuses names what is wrong with it, as the linear-time
 // engine does for the same mistake without look-around.
 #[trial]
@@ -153,11 +188,13 @@ fn a_look_behind_too_big_to_build_is_refused() {
 }
 
 // A subroutine call, which the backtracking engine inlines while compiling (each call doubling the
-// program here), is refused before anything is built.
+// program in the first), is refused before anything is built; `\K` and `\G` are refused the same way.
+// All are `Unsupported` also without a look-around, where regex-syntax reads an unknown escape or flag.
 #[trial]
-fn subroutine_calls_are_refused() {
+fn subroutine_calls_and_match_start_escapes_are_refused() {
     let regex = FindOptions { regex: true, ..Default::default() };
-    for call in [r"(?=a)(a|b\g<1>\g<1>)", r"(?=a)(a)\g<1>", r"(?=a)(?<w>a)(?P>w)"] {
+    for call in [r"(?=a)(a|b\g<1>\g<1>)", r"(?=a)(a)\g<1>", r"(?=a)(?<w>a)(?P>w)", r"(a)\g<1>", r"(?P<w>a)(?P>w)", r"(?=a)a\K", r"a\K", r"\Ga"] {
         assert_eq!(FindPattern::compile(call, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Unsupported), "{call}");
     }
+    assert_eq!(FindPattern::compile(r"a\q\K", &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::BadEscape), "a mistake is still one");
 }
