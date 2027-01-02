@@ -707,7 +707,7 @@ fn a_commit_right_behind_a_pick_stays_out_of_the_field() {
 /// commits nothing of the old text, and a letter starts new typing.
 #[trial]
 fn input_right_after_a_pick_finds_the_picked_value() {
-    for (typed, preset, then) in [("+8", "12 pt", None), ("20", "24 pt", Some("5"))] {
+    for (typed, preset, then, committed) in [("+8", "12 pt", None, 12.0), ("20", "24 pt", Some("5"), 245.0)] {
         let value = Rc::new(RefCell::new(Mixed::Same(Some(12.0))));
         let (mut fixture, field) = sized(&value, Sizes::Plain);
         request(fixture.ctx(), FocusTarget::Id(field));
@@ -719,11 +719,11 @@ fn input_right_after_a_pick_finds_the_picked_value() {
         fixture.frame(vec![moved(row)]).frame(vec![press(row)]).frame(vec![release(row)]);
         if let Some(text) = then {
             fixture.frame(vec![Event::Text(text.to_owned())]).settle();
-            assert!(fixture.texts().iter().any(|shown| shown.text.contains(text)), "{typed:?}: {text:?} is typed in the field");
-        } else {
-            fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]).settle();
-            assert_eq!(*value.borrow(), Mixed::Same(Some(12.0)), "{typed:?}: the pick stays");
+            let texts: Vec<_> = fixture.texts().iter().map(|shown| shown.text.clone()).collect();
+            assert!(texts.iter().any(|shown| *shown == committed.to_string()), "{typed:?}: {text:?} goes behind the pick: {texts:?}");
         }
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]).settle();
+        assert_eq!(*value.borrow(), Mixed::Same(Some(committed)), "{typed:?}: after Enter");
     }
 }
 
