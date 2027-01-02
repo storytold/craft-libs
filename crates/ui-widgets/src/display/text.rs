@@ -86,7 +86,8 @@ pub struct TextStyle {
 }
 
 /// Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone. It wraps at the room's width unless
-/// `elide` keeps it on one line; a line that is cut shows whole in a tooltip. It takes no focus and cannot be
+/// `elide` keeps it on one line; a line that is cut shows whole in a tooltip. `one_line` keeps it on one line at its
+/// own width, neither wrapped nor cut. It takes no focus and cannot be
 /// selected; `SelectableText` is the focusable form, and `DetailText` the Tab-stop readout whose tooltip holds details.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Text {
@@ -111,6 +112,8 @@ pub struct Text {
     /// Where text that does not fit is cut.
     #[prop]
     elide: Elide,
+    /// Whether the text stays on one line at its own width (`one_line`).
+    one_line: bool,
     /// The styled spans that replace the label's text; empty for plain text.
     spans: Vec<DocRun<'static>>,
     /// The interface spans that replace the label's text, in the type role, shade and tone of the text; empty for plain text.
@@ -189,6 +192,7 @@ impl Text {
             hue: None,
             role: TypeRole::Body,
             elide: Elide::Off,
+            one_line: false,
             spans: Vec::new(),
             styled: Vec::new(),
             sample: None,
@@ -225,6 +229,20 @@ impl Text {
         self
     }
 
+    /// Keeps the text on one line at its own width: it neither wraps at the room's width nor is cut, so a room sized
+    /// from its content grows with it and a narrower room lets it run past its edge. For a short text that has to
+    /// stay whole where a column would wrap it. An `elide` other than `Off` cuts the line instead, and the document
+    /// spans of [`Text::spans`] still wrap.
+    pub fn one_line(mut self) -> Self {
+        self.one_line = true;
+        self
+    }
+
+    /// Whether the text is one whole line: `one_line` under `Elide::Off`.
+    fn whole_line(&self) -> bool {
+        self.one_line && self.elide == Elide::Off
+    }
+
     fn doc(&self) -> DocText<'_> {
         let doc = DocText::new(&self.spans);
         if self.elide == Elide::Off { doc } else { doc.elide() }
@@ -242,7 +260,7 @@ impl Text {
     /// The run of the whole text in `look`.
     fn run<'a>(&self, look: &TextLook, label: &'a str) -> TextRun<'a> {
         let run = if self.styled.is_empty() && !self.italic { TextRun::new(label) } else { TextRun::spans(self.spans_of(label)) };
-        run.look(look).wrap(self.elide.wrap())
+        run.look(look).wrap(if self.whole_line() { Wrap::Line } else { self.elide.wrap() })
     }
 
     /// `look` in the largest role `room` holds up to `largest` (`grown_look`), as `layout` lays a run out at a width.
@@ -310,6 +328,11 @@ impl Component for Text {
         };
         let look: &TextLook = &look;
         let sample = self.sample.as_ref().map(|sample| cx.layout_at(&self.run(look, sample.as_str()), f32::INFINITY).size().x);
+        // A whole line is as wide as it is in every room, and no narrower than its sample.
+        if self.whole_line() {
+            let line = cx.layout_at(&self.run(look, cx.resolved.label), f32::INFINITY).size();
+            return Vec2::new(line.x.max(sample.unwrap_or(0.0)), line.y);
+        }
         if let Some(width) = sample
             && matches!(cx.proposal, Proposal::Ideal | Proposal::Min)
         {
