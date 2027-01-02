@@ -9,7 +9,7 @@
 //! resolved), user-defined cell styles, merged cells, column and row records, sheet display
 //! flags, calculation settings, defined names, print areas and print titles, data validation
 //! rules, cell comments, conditional formats ("cell value is" and "formula is"), pictures with
-//! their cell anchors, the AutoFilter range, and the 1904 date flag. Widths, heights and anchors
+//! their cell anchors, the AutoFilter range and its column criteria, and the 1904 date flag. Widths, heights and anchors
 //! stay in the file's units.
 //!
 //! Everything else (charts, other shapes, newer conditional formats, hyperlinks,
@@ -39,6 +39,7 @@ mod crypt;
 mod drawing;
 mod dv;
 mod expr;
+mod filter;
 mod formula;
 mod ftab;
 mod model;
@@ -56,6 +57,7 @@ pub use model::{
     ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula, HAlign, Note, Operator, Pattern,
     Picture, Range, Row, Script, Sheet, Underline, VAlign, ValidationType, Value, View, Visibility, Workbook,
 };
+pub use model::{FilterColumn, FilterCondition, FilterCriteria, FilterValue};
 pub use read::{is_encrypted, is_xls, read, read_with, read_with_password};
 
 /// Why a workbook could not be read.
