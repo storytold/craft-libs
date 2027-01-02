@@ -261,33 +261,70 @@ fn drop_window_input(ctx: &Context, input: &mut egui::RawInput) {
 /// What the platform's menu reports about itself, per viewport: whether a menu is open, whether the next closing
 /// press may still be taken from the window, and whether the platform is to close its menu.
 #[derive(Clone, Copy)]
-struct MenuState {
+pub struct NativeMenuInput {
     open: bool,
     armed: bool,
     close: bool,
 }
 
-impl Default for MenuState {
+impl Default for NativeMenuInput {
     fn default() -> Self {
-        MenuState { open: false, armed: true, close: false }
+        NativeMenuInput { open: false, armed: true, close: false }
+    }
+}
+
+impl NativeMenuInput {
+    /// A raw-input host uses the same dismissal filter as a window host. Returns whether
+    /// the platform menu is to close, including when its tracking state is stale.
+    pub fn dismiss(&mut self, tracking: bool, input: &mut egui::RawInput) -> bool {
+        self.menu_open(tracking);
+        self.filter(input);
+        self.take_close()
+    }
+
+    /// Record whether the native menu is tracking. Closed menus re-arm the dismissal filter.
+    /// Returns true when the menu just opened.
+    pub fn menu_open(&mut self, open: bool) -> bool {
+        let opened = open && !self.open;
+        self.open = open;
+        self.armed |= !open;
+        opened
+    }
+
+    /// Take the pending request to cancel native menu tracking.
+    pub fn take_close(&mut self) -> bool {
+        std::mem::take(&mut self.close)
+    }
+
+    /// Drop the pointer/escape events that dismiss a tracked menu once. Pointer moves stay;
+    /// a platform that continues reporting an open menu cannot consume every later press.
+    pub fn filter(&mut self, input: &mut egui::RawInput) -> bool {
+        let dismissing = input
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PointerButton { pressed: true, .. } | Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+        if !dismissing {
+            return false;
+        }
+        self.close = true;
+        let drop = self.open && self.armed;
+        self.armed &= !drop;
+        if drop {
+            input.events.retain(|e| !matches!(e, Event::PointerButton { .. } | Event::Key { key: egui::Key::Escape, .. }));
+        }
+        drop
     }
 }
 
 #[derive(Default)]
 struct Menus {
-    by_viewport: HashMap<ViewportId, MenuState>,
+    by_viewport: HashMap<ViewportId, NativeMenuInput>,
 }
 
 /// Records whether the platform's menu of `viewport` is open. A report of "closed" re-arms the filter: a menu that
 /// keeps reporting itself open costs the window one press, not every press.
 pub(crate) fn set_menu_open(ctx: &Context, viewport: ViewportId, open: bool) {
-    let opened = Service::<Menus>::run(ctx, |menus| {
-        let state = menus.by_viewport.entry(viewport).or_default();
-        let opened = open && !state.open;
-        state.open = open;
-        state.armed |= !open;
-        opened
-    });
+    let opened = Service::<Menus>::run(ctx, |menus| menus.by_viewport.entry(viewport).or_default().menu_open(open));
     // A menu that opens after the pass took its input: the repeat drops the click that belongs to the menu.
     if opened {
         repeat_running_pass(ctx, viewport, "craft_ui: the platform's menu opened after the pass took its input");
@@ -296,29 +333,12 @@ pub(crate) fn set_menu_open(ctx: &Context, viewport: ViewportId, open: bool) {
 
 /// Whether the filter saw a press or Escape since the last call: the platform's menu is to close.
 pub(crate) fn take_menu_close(ctx: &Context, viewport: ViewportId) -> bool {
-    Service::<Menus>::run(ctx, |menus| menus.by_viewport.get_mut(&viewport).is_some_and(|state| std::mem::take(&mut state.close)))
+    Service::<Menus>::run(ctx, |menus| menus.by_viewport.get_mut(&viewport).is_some_and(|state| state.take_close()))
 }
 
 /// The input hook's dismiss step: a press or Escape in `input` asks the platform's menu to close, and while one is
 /// open (and not already taken from the window once) the pointer and Escape events are dropped, since they belong
 /// to the menu. Pointer moves stay.
 fn dismiss_input(ctx: &Context, input: &mut egui::RawInput) -> bool {
-    let dismissing = input
-        .events
-        .iter()
-        .any(|e| matches!(e, Event::PointerButton { pressed: true, .. } | Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-    if !dismissing {
-        return false;
-    }
-    let drop = Service::<Menus>::run(ctx, |menus| {
-        let state = menus.by_viewport.entry(input.viewport_id).or_default();
-        state.close = true;
-        let drop = state.open && state.armed;
-        state.armed &= !drop;
-        drop
-    });
-    if drop {
-        input.events.retain(|e| !matches!(e, Event::PointerButton { .. } | Event::Key { key: egui::Key::Escape, .. }));
-    }
-    drop
+    Service::<Menus>::run(ctx, |menus| menus.by_viewport.entry(input.viewport_id).or_default().filter(input))
 }

@@ -429,11 +429,7 @@ impl NativeMenu {
     /// reads a ⌘V release without a press as an image paste, two made ⌘V paste three times.
     /// ⌘C, ⌘X and ⌘V follow [`ClipboardKeys`].
     pub fn poll(&mut self, ctx: &egui::Context) {
-        let panel_keys = self.backend.system_panel_has_keys();
-        if panel_keys != self.panel_keys {
-            self.panel_keys = panel_keys;
-            self.push();
-        }
+        self.refresh_system_panel();
         let host = WindowHost::of(ctx);
         let root = egui::ViewportId::ROOT;
         if host.take_menu_close(root) {
@@ -442,21 +438,62 @@ impl NativeMenu {
             self.backend.cancel_tracking();
         }
         host.menu_open(root, self.backend.tracking());
-        for e in self.backend.drain() {
-            match e {
+        for event in self.drain_backend_events() {
+            match event {
                 Event::Key(chord) | Event::Tap(chord) => self.add_key(&host, &chord, false),
                 Event::Repeat(chord) => self.add_key(&host, &chord, true),
                 Event::Click(command) => self.clicks.push(command),
-                Event::Handled(_) => {}
-                // A menu opening changes nothing the layout reads, so it does not lay the menus out again. With
-                // `update_while_open` the next `sync_with` re-syncs them, since tracking changes what they show.
-                Event::Opened => {
-                    self.opened = true;
-                    continue;
-                }
+                Event::Handled(_) | Event::Opened => {}
             }
-            self.dirty = true;
         }
+    }
+
+    /// Drain native events for an app that owns its raw input handling and has no Craft
+    /// `WindowHost`. Call from its input hook instead of [`NativeMenu::poll`], then let the app
+    /// route key/tap/repeat events (including clipboard input), and process clicks on its UI
+    /// thread. Clicks already handled by a hook or disallowed by the current gate are omitted.
+    /// Built-in Quit and Minimize come back as clicks: the app must implement its own guarded
+    /// close and minimize behavior. The app must also revalidate command enablement when it
+    /// executes a click. Do not combine this method with `poll` or `take_clicks` for one driver.
+    /// `sync_with` and `take_opened` keep working, including resetting native check marks.
+    /// The raw-input host supplies a dismissal callback, called with the platform tracking state.
+    /// Return true when the input filter asks the platform to close its menu. The egui adapter
+    /// provides `runtime::egui::input_filter::NativeMenuInput::dismiss` for this callback.
+    pub fn poll_raw_events(&mut self, dismiss: impl FnOnce(bool) -> bool) -> Vec<Event> {
+        self.refresh_system_panel();
+        if dismiss(self.backend.tracking()) {
+            self.backend.cancel_tracking();
+        }
+        self.drain_backend_events()
+            .into_iter()
+            .filter(|event| match event {
+                Event::Click(command) => self.gate.allows_under(&self.rules, command),
+                Event::Key(_) | Event::Tap(_) | Event::Repeat(_) => true,
+                Event::Handled(_) | Event::Opened => false,
+            })
+            .collect()
+    }
+
+    fn refresh_system_panel(&mut self) {
+        let panel_keys = self.backend.system_panel_has_keys();
+        if panel_keys != self.panel_keys {
+            self.panel_keys = panel_keys;
+            self.push();
+        }
+    }
+
+    fn drain_backend_events(&mut self) -> Vec<Event> {
+        let events = self.backend.drain();
+        for event in &events {
+            // A menu opening changes nothing the layout reads. With update_while_open the next
+            // sync refreshes the displayed state, but the layout itself need not be built again.
+            if matches!(event, Event::Opened) {
+                self.opened = true;
+            } else {
+                self.dirty = true;
+            }
+        }
+        events
     }
 
     /// Whether a backend reported [`Event::Opened`] since the last call; reports it once and clears it.
