@@ -1117,6 +1117,37 @@ fn each_tool_starts_its_trim_at_an_edge() {
     }
 }
 
+/// A clip's edge trims at every height of its row with a fade in or out on it: the fade ends on that edge and cannot
+/// leave it, so its own outer end would take the press and do nothing. The fade's inner end still resizes the fade.
+#[trial]
+fn an_edge_under_a_one_sided_fade_still_trims_the_clip() {
+    use craft_timeline::ui::{TransitionEnds, TransitionInfo};
+    let mut panel = panel();
+    let reach = span(2.0, 6.0);
+    let fade_in = TransitionInfo::new(1, span(2.0, 3.0), secs(2.0)).name("In").reach(reach).ends(TransitionEnds::NoOutgoing);
+    let fade_out = TransitionInfo::new(2, span(5.0, 6.0), secs(6.0)).name("Out").reach(reach).ends(TransitionEnds::NoIncoming);
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(1), V1, reach)];
+        sequence.transitions = vec![fade_in, fade_out];
+    });
+    let low = panel.shown_row(V1).rect.bottom() - EDGE_INSET * 2.0;
+    let at = |panel: &Panel, seconds: f64, inset: f32| Pos2::new(panel.at(V1, seconds).x + inset, low);
+    let faded = |panel: &Panel| panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::Transition(_)));
+    for (seconds, inset) in [(2.0, EDGE_INSET), (6.0, -EDGE_INSET)] {
+        panel.clear();
+        let from = at(&panel, seconds, inset);
+        panel.fixture.drag_at(from, Vec2::new(TRIM_TRAVEL, 0.0));
+        let got = panel.clip_events().iter().find_map(|event| event.value().and_then(started));
+        assert_eq!((got, faded(&panel)), (Some(Started::Trim(TrimKind::Trim)), false), "the clip's edge at {seconds} s");
+    }
+    for (seconds, inset) in [(3.0, -EDGE_INSET), (5.0, EDGE_INSET)] {
+        panel.clear();
+        let from = at(&panel, seconds, inset);
+        panel.fixture.drag_at(from, Vec2::new(TRIM_TRAVEL, 0.0));
+        assert!(faded(&panel) && panel.clip_events().is_empty(), "the fade's inner end at {seconds} s");
+    }
+}
+
 /// A click on an edge picks its edit point (Shift adds), a wobble inside the click threshold is still a click and
 /// trims nothing, and a click on the empty space between clips picks the gap there and clears the clip selection.
 #[trial]
