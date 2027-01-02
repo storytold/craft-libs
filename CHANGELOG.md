@@ -7483,6 +7483,11 @@ default, and without them everything is drawn as before.
   frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
   gets a discard pass and the view runs in it at the new size.
 
+### craft-image-codecs: a DICOM file with several frames says so
+
+- Decoding a DICOM file that holds more than one frame still gives the first frame, and now adds
+  `DecodeWarning::MoreFrames` with the number of frames, as an animated GIF or PNG does.
+
 ### craft-automation: actions and sets in the Actions panel can have a dialog cell
 
 - `StepCells::IncludeAndGroupDialog` gives action and set rows a dialog cell beside the one of their steps: on when every
