@@ -372,7 +372,7 @@ fn xmp_with_conformance(body: &[u8]) -> Option<Vec<u8>> {
     Some(format!("\n{}\nstream\n{xml}\nendstream\n", dict.trim()).into_bytes())
 }
 
-fn find(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn find(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from <= bytes.len()).then(|| bytes.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|at| at + from))?
 }
 
@@ -386,7 +386,7 @@ fn int_after(text: &str, key: &str) -> Option<usize> {
 }
 
 /// Where the objects of a single-revision file with a classic cross-reference table are.
-struct Layout {
+pub(crate) struct Layout {
     /// (object number, start, end), by start: from `n 0 obj` up to the next object or the table.
     objects: Vec<(usize, usize, usize)>,
     /// Where the cross-reference table starts.
@@ -397,7 +397,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn read(pdf: &[u8]) -> Option<Layout> {
+    pub(crate) fn read(pdf: &[u8]) -> Option<Layout> {
         let sx = rfind(pdf, b"startxref")?;
         let table: usize = std::str::from_utf8(pdf.get(sx + b"startxref".len()..)?).ok()?.split_whitespace().next()?.parse().ok()?;
         let section = pdf.get(table..sx)?;
@@ -451,9 +451,14 @@ impl Layout {
 
     /// Object `n` between `n 0 obj` and `endobj`.
     fn body<'p>(&self, pdf: &'p [u8], n: usize) -> Option<&'p [u8]> {
+        pdf.get(self.range(pdf, n)?)
+    }
+
+    /// Where [`Self::body`] is in `pdf`.
+    pub(crate) fn range(&self, pdf: &[u8], n: usize) -> Option<std::ops::Range<usize>> {
         let &(_, start, end) = self.objects.iter().find(|(m, _, _)| *m == n)?;
-        let obj = pdf.get(start..end)?;
-        obj.get(format!("{n} 0 obj").len()..rfind(obj, b"endobj")?)
+        let close = rfind(pdf.get(start..end)?, b"endobj")?;
+        Some(start + format!("{n} 0 obj").len()..start + close)
     }
 
     /// The file with the objects in `bodies` replaced and those in `dropped` left out, and a new
