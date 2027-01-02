@@ -63,7 +63,8 @@ pub struct KeptXml {
     /// paragraph holding comments is written as read only while they are as read.
     pub comment_fps: HashMap<u32, u64>,
     /// Named definitions the kept markup refers to (styles, font faces…), by a key the format
-    /// chooses (`"auto:P12"`, `"style:Heading_20_1"`), as read.
+    /// chooses (`"auto:P12"`, `"style:Heading_20_1"`), as read. A shape's id in the file is under
+    /// its drawing id (`"shape:3"`), which no new shape gets ([`crate::Document::next_shape_id`]).
     pub defs: BTreeMap<String, Arc<str>>,
     /// While reading: paragraph [`Paragraph::rev`] → its markup, until [`Kept::seal`] turns
     /// them into fingerprints.

@@ -307,20 +307,44 @@ impl Defs {
 /// The named definitions a writer's graphic styles use, for `styles.xml`.
 #[derive(Default)]
 pub(super) struct DrawDefs {
-    /// Each definition's name by its content (one name for equal definitions).
+    /// Each definition's name by its content (one name for equal definitions), the file's own too.
     names: std::collections::BTreeMap<String, String>,
+    /// The names of the file's own.
+    taken: std::collections::BTreeSet<String>,
+    /// The number in the last name made.
+    last: usize,
     /// Name → definition.
     pub(super) defs: std::collections::BTreeMap<String, String>,
 }
 
 impl DrawDefs {
+    /// For a document read with the definitions `kept` (see `super::kept`), which are all written
+    /// back as read. A dash or gradient equal to one of them takes its name, so that no save adds a
+    /// copy; any other takes a name that none of them has, as drawings written as read go by those.
+    pub(super) fn next_to(kept: &std::collections::BTreeMap<String, Arc<str>>) -> Self {
+        let mut out = DrawDefs::default();
+        for def in kept.iter().filter(|(key, _)| key.starts_with("common:")).map(|(_, def)| def) {
+            if let Some(name) = super::kept::raw_attr(def, "draw:name") {
+                out.names.insert(def.replacen(&format!("draw:name=\"{name}\""), "draw:name=\"\"", 1), name.to_string());
+                out.taken.insert(super::kept::attr_text(name).into_owned());
+            }
+        }
+        out
+    }
+
     /// The name of the definition `make` writes for `kind` (with this writer's `prefix`).
     fn named(&mut self, kind: &str, prefix: &str, make: impl Fn(&str) -> Option<String>) -> Option<String> {
         let key = make("")?;
         if let Some(n) = self.names.get(&key) {
             return Some(n.clone());
         }
-        let name = format!("WordCraft_20_{kind}_20_{prefix}{}", self.names.len() + 1);
+        let name = loop {
+            self.last += 1;
+            let name = format!("WordCraft_20_{kind}_20_{prefix}{}", self.last);
+            if !self.taken.contains(&name) {
+                break name;
+            }
+        };
         let def = make(&name)?;
         self.names.insert(key, name.clone());
         self.defs.insert(name.clone(), def);

@@ -404,7 +404,7 @@ impl Writer {
     pub(in crate::text) fn text_box(&mut self, size: (f32, f32), place: Place<'_>, look: &model::BoxLook, blocks: &[FBlock], out: &mut String) {
         let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
         self.close_ins(out);
-        let frame = box_look_attrs(look, &mut self.draw_defs, self.prefix);
+        let frame = box_look_attrs(look, &mut self.draw_defs, &self.prefix);
         let (anchor, props, xy) = placement(place, size.0, size.1);
         let style = self.graphic_style(format!("{}{props}{frame}", super::FRAME_PARENT));
         let mut body = self.story(blocks);
@@ -455,7 +455,7 @@ impl Writer {
         self.close_ins(out);
         let float = place.float();
         let (anchor, props, xy) = placement(place, size.0, size.1);
-        let look_attrs = shape_look_attrs(look, &mut self.draw_defs, self.prefix);
+        let look_attrs = shape_look_attrs(look, &mut self.draw_defs, &self.prefix);
         let style = self.graphic_style(format!("{props}{look_attrs}"));
         let body = self.story(blocks);
         self.boxes += 1;
@@ -541,6 +541,13 @@ impl Writer {
         }
     }
 
+    /// The id in the file of the shape with drawing id `id`. One that was read keeps the id it has there,
+    /// as what is written as read may name it.
+    pub(in crate::text) fn shape_name(&self, id: u32) -> String {
+        let read = self.kept_defs.get(&format!("shape:{id}")).and_then(|d| crate::text::kept::raw_attr(d, "xml:id"));
+        read.map_or_else(|| format!("{}shape{id}", self.prefix), str::to_string)
+    }
+
     /// A shape's drawing id as the id connectors name (`xml:id`, `draw:id`), and a connector's
     /// type and glued ends (§19.228–19.229), each end's site as the ODF glue point of the shape it
     /// is glued to (an end glued to a shape not written, or to a site ODF has no glue point for,
@@ -552,14 +559,14 @@ impl Writer {
         }
         let Some(c) = look.conn.as_deref() else { return a };
         if c.id != 0 {
-            a.push_str(&format!(" xml:id=\"{0}shape{1}\" draw:id=\"{0}shape{1}\"", self.prefix, c.id));
+            a.push_str(&format!(" xml:id=\"{0}\" draw:id=\"{0}\"", self.shape_name(c.id)));
         }
         if kind.is_connector() {
             for (which, end) in [("start", c.start), ("end", c.end)] {
                 let glue =
                     end.and_then(|e| self.conn_kinds.get(&e.id).and_then(|k| crate::text::shapes::glue_of_site(*k, e.site)).map(|g| (e.id, g)));
                 if let Some((id, g)) = glue {
-                    a.push_str(&format!(" draw:{which}-shape=\"{}shape{id}\" draw:{which}-glue-point=\"{g}\"", self.prefix));
+                    a.push_str(&format!(" draw:{which}-shape=\"{}\" draw:{which}-glue-point=\"{g}\"", self.shape_name(id)));
                 }
             }
         }
