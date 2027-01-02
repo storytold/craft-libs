@@ -22,7 +22,7 @@ use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Places that differ by less are the same place: the rounding of the layout.
 const SAME: f32 = 0.5;
@@ -1604,7 +1604,8 @@ fn a_press_on_a_part_of_a_merged_cell_acts_on_all_of_it() {
     rig.select(first);
     rig.idle(2);
     let part = Vec2::new(2.5 * CELL_W, 2.5 * ROW_H);
-    for (held, selected) in [(false, true), (true, false), (true, true)] {
+    let parts = BTreeSet::from([(1, 1), (1, 2), (2, 1), (2, 2)]);
+    for (held, wanted) in [(false, parts.clone()), (true, BTreeSet::new()), (true, parts)] {
         if held {
             rig.frames.hold(Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
         }
@@ -1612,7 +1613,8 @@ fn a_press_on_a_part_of_a_merged_cell_acts_on_all_of_it() {
         rig.frames.hold(Modifiers::NONE);
         rig.idle(2);
         assert_eq!(rig.active(), first, "Ctrl held {held}");
-        assert_eq!(!rig.log.selected_cells.borrow().is_empty(), selected, "Ctrl held {held}: {:?}", rig.log.selected_cells.borrow());
+        let selected: BTreeSet<_> = rig.log.selected_cells.borrow().iter().map(|cell| (cell.row, cell.column)).collect();
+        assert_eq!(selected, wanted, "Ctrl held {held}: the parts that show as selected");
     }
     rig.press(Key::PageDown, Modifiers::NONE);
     assert_eq!(rig.active(), CellAt::new(first.row + page, first.column), "Page Down from the merged cell");
