@@ -651,13 +651,13 @@ impl<M: Value> Pass<'_, M> {
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
         // the events, the commit's alert, and the live keystroke's alert.
-        type Collected = (EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>);
+        type Collected = (EditEvents<f64>, Option<RangeAlert>, Option<RangeAlert>);
         let collected: RefCell<Collected> = RefCell::new((EditEvents::new(), None, None));
         // The range is in shown percent; the values themselves are fractions 0..1.
         let (low, high) = (*range.start() / 100.0, *range.end() / 100.0);
         // A field that shows empty when disabled keeps its stored value: only what the field paints changes.
         let shown = if enabled || !blank_when_disabled { Some(current * 100.0) } else { None };
-        let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
+        let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, cx| {
             let field = NumberField::new(caption.clone(), Bind::given(shown))
                 .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
@@ -680,7 +680,10 @@ impl<M: Value> Pass<'_, M> {
             };
             let field = field.show(ui);
             let mut sink = collected.borrow_mut();
-            for event in field.edit.events.clone() {
+            // Only a typed number is held to the range. A cancel and a field left empty give the stored fraction back.
+            let (mut fraction, part) = (current, cx.memory::<EditedPart<f64>>());
+            let typed = |fraction: &mut f64, percent: f64| *fraction = (percent / 100.0).clamp(low, high);
+            for event in part.lift(&field.edit.events, field.empty_draft, &mut fraction, |fraction| fraction, typed) {
                 sink.0.push(event);
             }
             let alert = field.out_of_range.or(field.emptied.filter(|_| alert_emptied));
@@ -698,8 +701,7 @@ impl<M: Value> Pass<'_, M> {
         if live.is_some() {
             self.live_out_of_range = live;
         }
-        // A field left empty keeps its value.
-        self.emit(events.filter_map_or_cancel(|percent| percent), move |v, percent| set(v, (percent / 100.0).clamp(low, high)));
+        self.emit(events, set);
     }
 
     /// The brush tip's Angle: whole degrees in [`ANGLE_RANGE`] behind an angle icon, the caption its accessible name.

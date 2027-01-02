@@ -104,6 +104,25 @@ fn opened_pair(styles: [StrokeStyle; 2]) -> (Fixture, Rc<RefCell<Pair>>) {
     (fixture, pair)
 }
 
+/// Over strokes that differ, a line style that is set in the pass in which a number is canceled or deleted stays. It sets
+/// the whole style of both strokes, without the number.
+#[trial]
+fn a_line_style_set_while_a_number_over_mixed_strokes_is_canceled_stays() {
+    let style = |miter_limit: f32| StrokeStyle { miter_limit, ..StrokeStyle::default() };
+    for end in [Key::Escape, Key::Backspace] {
+        let (mut fixture, pair) = opened_pair([style(3.0), style(8.0)]);
+        let offset = fixture.by_label("Dash offset").expect("the editor shows the dash offset");
+        fixture.click(&offset);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        let typed = StrokeStyle { dash_offset: 7.0, ..StrokeStyle::default() };
+        assert_eq!(pair.borrow().styles, [typed.clone(), typed], "{end:?}: both strokes take the typed number");
+        let check = fixture.by_label("Dashed line").expect("the editor shows the check");
+        fixture.frame(vec![access_request_on(AccessActionKind::Click, &check), key_press(end, Modifiers::NONE)]).settle();
+        let dashed = StrokeStyle::default().with_line_style(LineStyle::Dashed);
+        assert_eq!(pair.borrow().styles, [dashed.clone(), dashed], "{end:?}");
+    }
+}
+
 /// A number typed over two strokes goes to both. While the field is empty each stroke has its own style again, with a
 /// mixed style too. Enter or Escape in the empty field changes neither stroke and leaves the popover open.
 #[trial]

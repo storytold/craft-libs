@@ -102,6 +102,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   of Export As or Save for Web are linked during the edit, the height follows the width that is given back. When
   another control changes one of two linked sides during the edit, both sides keep that change. When the page of
   `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
+- A field of `TransformFields` that is canceled or left empty gives back only what it changed: another value of the row
+  that the app changed after the last typed number stays. In the crop bar each side of a ratio comes back on its own, with
+  every digit, also when the preset list is closed with Escape.
+- A line style picked in `StrokeEditor` in the pass in which a dash, a gap or the dash offset is canceled keeps its
+  pattern. In the popover of a `StrokeButton` over a mixed style, a control that is set in the pass in which a number is
+  canceled applies to every item. Before, it was lost.
+- The percent fields of `PaintBar` give back exactly the stored fraction, also one below the range of the field. Before,
+  a Load or Flow of 0 became 1 %.
 - A canceled edit gives back the exact value also where the field shows a rounded or limited one: the pixels and the
   scale of Export As, the size of Save for Web, both sides of a linked size, the alpha of a color row, and the zoom of
   Content-Aware Fill when the view is outside the range of its field.

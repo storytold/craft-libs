@@ -72,7 +72,9 @@ fn same_but_width(held: Option<&StrokeStyle>, seen: Option<&StrokeStyle>) -> boo
 /// - The editor opens from the value, or from [`StrokeStyle::default`] when the value is mixed or fails
 ///   [`StrokeStyle::validate`]. An edit is the button's edit of the value. While the user has deleted the text of a
 ///   number field, the value is the one from before the typing, so a mixed value is mixed again. A value that fails
-///   `validate` is the style that the editor opened from until Enter or Escape ends the edit.
+///   `validate` is the style that the editor opened from until Enter or Escape ends the edit. What another control of
+///   the editor sets during an edit stays when that edit is canceled. Over a mixed value it sets the whole style of every
+///   item, as any other pick does.
 ///
 /// ```ignore
 /// let out = StrokeButton::new("Stroke", Bind::bound(&mut style), Bind::bound(&mut open)).closed(true).target(layer).show(ui);
@@ -137,6 +139,23 @@ impl<'a> StrokeButton<'a> {
             Some(style) => StrokePreview::sized(&style, rect).paint(cx, rect),
             None => StrokePreview::paint_off(cx, rect),
         })
+    }
+
+    /// Cancels the running edit, which gives the whole value from before it back. `left` is the editor's style without
+    /// the canceled number: what the editor's other controls changed in it during the edit is set again.
+    fn cancel_number(cx: &mut Cx<'_, Self>, reason: CancelReason, left: Option<StrokeStyle>) {
+        let before = cx.gesture_before();
+        cx.cancel(reason);
+        let Some(left) = left.filter(|left| left.validate().is_ok()) else { return };
+        let is_changed = match &before {
+            Some(Mixed::Same(held)) if held.validate().is_ok() => cx.value() != Some(&left),
+            // Over a mixed or an invalid value the editor opens from the default style.
+            Some(_) => !same_but_width(Some(&left), Some(&StrokeStyle::default())),
+            None => false,
+        };
+        if is_changed {
+            cx.set(left);
+        }
     }
 }
 
@@ -220,24 +239,15 @@ impl Component for StrokeButton<'_> {
                 EditEvent::Set { after, .. } => cx.set(after),
                 EditEvent::Begin { .. } => cx.begin(),
                 // Items that differ have no one style to go back to, so the edit ends and each has its own style again.
-                EditEvent::Update { .. } if emptied && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => cx.cancel(CancelReason::Dismissed),
+                EditEvent::Update { value, .. } if emptied && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => {
+                    Self::cancel_number(cx, CancelReason::Dismissed, Some(value));
+                }
                 EditEvent::Update { value, .. } => cx.propose(value),
                 EditEvent::Commit { after, .. } => {
                     cx.propose(after);
                     cx.commit();
                 }
-                EditEvent::Cancel { reason, before, .. } => {
-                    // The editor gives the style from before the canceled number, with what its other controls set since.
-                    // The button's own cancel gives the whole style from before, so those settings are set again.
-                    let is_shown = matches!(cx.gesture_before(), Some(Mixed::Same(held)) if held.validate().is_ok());
-                    let left = before.and_then(|before| before.same().cloned()).filter(|left| is_shown && left.validate().is_ok());
-                    cx.cancel(reason);
-                    if let Some(left) = left
-                        && cx.value() != Some(&left)
-                    {
-                        cx.set(left);
-                    }
-                }
+                EditEvent::Cancel { reason, before, .. } => Self::cancel_number(cx, reason, before.and_then(|before| before.same().cloned())),
                 _ => {}
             }
             // The value after the editor's edit is what the host holds next: recorded, so it does not count as a change

@@ -257,8 +257,8 @@ fn one_value_of_the_size_that_the_app_sets_under_the_preset_list_stays() {
 }
 
 /// A value that the app sets beside the one that an edit shows stays after Escape, which takes back the edit alone: the other
-/// side of a typed ratio, the unit of a typed resolution, the resolution under an open unit list and the size under an open
-/// preset list.
+/// side of a typed or previewed ratio, the unit of a typed resolution, the resolution under an open unit list and the size
+/// under an open preset list. The side that comes back has every digit.
 #[trial]
 fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
     /// What begins the edit: text typed into a field, or a list's next entry.
@@ -273,7 +273,17 @@ fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
     let (inch, centimetre) = (ResolutionUnit::PixelsPerInch, ResolutionUnit::PixelsPerCentimetre);
     type Change = fn(&mut CropSettings);
     let resolution: Change = |settings| settings.size.resolution = "50".to_owned();
-    let cases: [(&str, CropSettings, Edit, Change, CropSettings); 4] = [
+    let sides = |width, height| CropSettings { ratio: CropRatio::Sides { width, height }, ratio_fields: [width, height], ..CropSettings::default() };
+    let cases: [(&str, CropSettings, Edit, Change, CropSettings); 6] = [
+        (
+            "the height of a ratio whose width has more decimals than the field shows",
+            sides(1.234_56, 600.0),
+            Edit::Typed("Width", "3"),
+            |settings| settings.set_ratio_field(1, 9.0),
+            sides(1.234_56, 9.0),
+        ),
+        // 2 : 3 follows 5 : 7 in the list.
+        ("the height of a previewed ratio", sides(5.0, 7.0), Edit::Next(""), |settings| settings.set_ratio_field(1, 9.0), sides(5.0, 9.0)),
         (
             "the height of a ratio whose width is typed",
             CropSettings::default(),

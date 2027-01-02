@@ -2,7 +2,9 @@
 
 use super::bar_words::CropBarWords;
 use super::menus::{CropOptionsMenu, CropOverlayMenu};
-use super::options::{CropFill, CropRatio, CropSettings, CropSizeFields, CropUserPreset, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP};
+use super::options::{
+    CropFill, CropRatio, CropSettings, CropSizeFields, CropUserPreset, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP, valid_sides,
+};
 use super::preset_list::CropPresetList;
 use super::session::CropDocument;
 use super::size_cells::{self, SizeLimits};
@@ -354,11 +356,29 @@ fn ratio_parts(settings: &CropSettings) -> RatioParts {
 }
 
 /// The two sides of a ratio that the fields set; `None` for a ratio with a name and for a size.
-fn typed_sides((ratio, fields, _): &RatioParts) -> Option<[f64; 2]> {
+fn typed_sides((ratio, fields): (CropRatio, [f64; 2])) -> Option<[f64; 2]> {
     match ratio {
-        CropRatio::Sides { width, height } => Some([*width, *height]),
-        CropRatio::Free => Some(*fields),
+        CropRatio::Sides { width, height } => Some([width, height]),
+        CropRatio::Free => Some(fields),
         _ => None,
+    }
+}
+
+/// The ratio and its fields that Escape puts back: the ones of `start`, with what the app changed in `now` since the edit
+/// left them as `left`. Each side of a typed ratio comes back on its own, with every digit. A ratio with a name and a size
+/// come back as a whole.
+pub(super) fn merged_ratio(start: (CropRatio, [f64; 2]), left: (CropRatio, [f64; 2]), now: (CropRatio, [f64; 2])) -> (CropRatio, [f64; 2]) {
+    let whole = newer_or_start(&start, &left, &now);
+    let (Some(old), Some(edited), Some(new)) = (typed_sides(start), typed_sides(left), typed_sides(now)) else { return whole };
+    let sides @ [width, height] = [0, 1].map(|side| newer_or_start(&old[side], &edited[side], &new[side]));
+    if sides == old {
+        start
+    } else if sides == new {
+        now
+    } else if valid_sides(width, height) {
+        (CropRatio::Sides { width, height }, sides)
+    } else {
+        (CropRatio::Free, sides)
     }
 }
 
@@ -370,17 +390,7 @@ impl RatioEdit {
             return;
         }
         let (start, left) = (&self.start, &self.left);
-        let (ratio, fields) = match [start, left, &now].map(typed_sides) {
-            // Each typed side comes back on its own.
-            [Some(start), Some(left), Some(now_sides)] if (now.0, now.1) != (self.left.0, self.left.1) => {
-                let mut sides = CropSettings { ratio: CropRatio::Free, ratio_fields: start, ..CropSettings::default() };
-                for side in [0, 1] {
-                    sides.set_ratio_field(side, newer_or_start(&start[side], &left[side], &now_sides[side]));
-                }
-                (sides.ratio, sides.ratio_fields)
-            }
-            _ => newer_or_start(&(start.0, start.1), &(left.0, left.1), &(now.0, now.1)),
-        };
+        let (ratio, fields) = merged_ratio((start.0, start.1), (left.0, left.1), (now.0, now.1));
         self.start = (ratio, fields, CropSizeFields::merged(&start.2, &left.2, &now.2));
         self.left = now;
         self.from_selection = false;

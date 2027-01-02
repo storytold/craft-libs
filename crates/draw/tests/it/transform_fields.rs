@@ -1056,6 +1056,72 @@ fn a_scrub_ended_by_an_undo_keeps_the_undone_box() {
     assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the release emits no commit: {:?}", events.borrow());
 }
 
+/// Escape in a field, and Enter in an emptied one, take back what the field changed. What the app changed in the row after the
+/// last typed number stays: a turn, a move, the side that follows through the link and the reference point.
+#[trial]
+fn a_value_that_the_app_changes_during_a_field_edit_stays() {
+    type Change = fn(&BoxState) -> BoxState;
+    let turned: Change = |state| state.turned_about_pivot(0.5);
+    let moved: Change = |state| state.moved(Vec2::new(10.0, 5.0));
+    let higher: Change = |state| state.scaled_about_pivot(1.0, 3.0);
+    let corner: Change = |state| BoxState::new(state.quad, state.quad[0]);
+    // The last column is the box after Escape, made from the one before the edit.
+    let cases: [(&str, &str, Change, Change); 5] = [
+        ("X position", "50", turned, turned),
+        ("X position", "50", corner, corner),
+        ("Width", "50", turned, turned),
+        // The linked height was at a half when the app made it three times as high.
+        ("Width", "50", higher, |state| state.scaled_about_pivot(1.0, 1.5)),
+        ("Angle", "30", moved, moved),
+    ];
+    for (row, (label, text, app, escaped)) in cases.into_iter().enumerate() {
+        for end in [Key::Escape, Key::Enter] {
+            let case = format!("row {row}, {text} in {label}, {end:?}");
+            let mut h = harness();
+            let start = h.row();
+            let field = h.target(label);
+            h.fixture.click(&field);
+            h.fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+            assert_ne!(h.row().state, start.state, "{case}: the typed number applies");
+            let emptied = end == Key::Enter;
+            if emptied {
+                h.fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(h.row().state, start.state, "{case}: the emptied field gives the box back");
+            }
+            let changed = app(&h.row().state);
+            h.host.borrow_mut().row.state = changed;
+            h.fixture.settle();
+            h.fixture.key(end, Modifiers::NONE).settle();
+            let (left, wanted) = (h.row().state, if emptied { app(&start.state) } else { escaped(&start.state) });
+            let off = left.quad.iter().zip(&wanted.quad).map(|(a, b)| a.distance(*b)).fold(left.pivot.distance(wanted.pivot), f64::max);
+            assert!(off < 1e-6, "{case}: {left:?} against {wanted:?}");
+            assert!(matches!(h.host.borrow().events.last(), Some(EditEvent::Cancel { .. })), "{case}: the edit ends as a cancel");
+        }
+    }
+}
+
+/// An app that stores whole units changes each value it is given. Escape still gives the box from before the edit back, with
+/// the side that followed through the link.
+#[trial]
+fn escape_gives_the_box_back_to_an_app_that_rounds_it() {
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let row = Rc::new(RefCell::new(first));
+    let shown = Rc::clone(&row);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let row = &mut *shown.borrow_mut();
+        let _ = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).show(ui);
+        *row = TransformRow::new(BoxState::new(row.state.quad.map(Point::round), row.state.pivot), row.skew_v);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Width").expect("the fields show Width");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.3").settle();
+    assert_ne!(row.borrow().state, first.state, "the typed number applies");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(row.borrow().state, first.state);
+}
+
 /// Four decimals for millimetres and one for everything else, as a host might ask.
 fn four_for_millimetres(kind: UnitKind) -> usize {
     if kind == UnitKind::Millimetres { 4 } else { 1 }
