@@ -1604,7 +1604,7 @@ mod tests {
     fn assert_cut_on_predictor_failure(filter: Filter, input: &[u8]) {
         let params = Dict::from_bytes(b"<< /Predictor 15 /Columns 0 >>").unwrap();
         let mut cut = false;
-        let decoded = filter.apply(input, &params, &ImageDecodeParams::default(), 1, u64::MAX, None, None, JpxOpacity::Ignore, &mut cut);
+        let decoded = filter.apply(input, &params, &ImageDecodeParams::default(), false, 1, u64::MAX, None, None, JpxOpacity::Ignore, &mut cut);
         assert!(matches!(decoded, Err(DecodeFailure::StreamDecode)));
         assert!(cut);
     }

@@ -147,9 +147,9 @@ pub(crate) struct DecodedImageKey {
 /// entry take in the map.
 const FAILED_DECODE_BYTES: usize = 128;
 
-/// PdfCraft patch (91): with the warnings of a failure kept, that it left out a JBIG2 mask for a
-/// limit its stream reaches by itself ([`note_stream_limited`]); no warning's flag. Craft patch
-/// (cut images): or, with those of any decode kept, that such a limit cut an image.
+/// PdfCraft patch (91): with the warnings of a failure kept, that it left out a JBIG2 image or mask
+/// for a limit its stream reaches by itself ([`note_stream_limited`]); no warning's flag. Craft
+/// patch (cut images): or, with those of any decode kept, that such a limit cut an image.
 const STREAM_LIMITED: u8 = 128;
 
 std::thread_local! {
@@ -157,10 +157,11 @@ std::thread_local! {
 }
 
 /// PdfCraft patch (73): note, wherever a decode reports `ContentTruncated` for an image or a kept
-/// failure replays it, whether that left out a JBIG2 mask for a limit its stream reaches by itself
-/// (`hayro_syntax::jbig2_limited_by_stream`): its failure, and the failure of the image it takes
-/// along, is then the stream's to keep, since decoding it again refuses it again. Craft patch (cut
-/// images): an image cut at a decode limit is cut there each time, so it is noted as limited too.
+/// failure replays it, whether that left out a JBIG2 image or mask for a limit its stream reaches by
+/// itself (`hayro_syntax::jbig2_limited_by_stream`): its failure, and the failure of any image a
+/// mask takes along, is then the stream's to keep, since decoding it again refuses it again. Craft
+/// patch (cut images): an image cut at a decode limit is cut there each time, so it is noted as
+/// limited too.
 pub(crate) fn note_stream_limited(limited: bool) {
     LEFT_OUT_BY_STREAM_LIMIT.with(|left_out| left_out.set(limited));
 }
@@ -215,7 +216,8 @@ struct DecodedImageCacheInner {
 
 /// Craft patch (JBIG2 samples): what the samples of a JBIG2 stream depend on: the stream, as in
 /// [`DecodedImageKey`], whether they stay packed for an Indexed image, and the components of its
-/// color space, which the decode limit follows.
+/// color space, which the decode limit follows. PdfCraft patch (113): and whether they were decoded
+/// reduced past the full-size bound (`ImageXObject::reduces_past_full_size`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Jbig2Key {
     pub(crate) dict_at: usize,
@@ -224,6 +226,7 @@ pub(crate) struct Jbig2Key {
     pub(crate) obj: Option<(i32, i32)>,
     pub(crate) is_indexed: bool,
     pub(crate) num_components: Option<u8>,
+    pub(crate) reduced: bool,
 }
 
 /// Craft patch (JBIG2 samples): the bytes of samples kept for a document, apart from the budget of
@@ -470,7 +473,8 @@ impl DecodedImageCache {
                 let limited = if truncated && stream_limited() { STREAM_LIMITED } else { 0 };
                 DecodedEntry::Decoded(Box::new(val.clone()), reported | limited)
             }
-            // Here only when a limit of its stream refused the mask that left it out (above).
+            // Here only when a limit of its stream refused the JBIG2 image, or the mask, that left
+            // it out (above).
             None if truncated => DecodedEntry::Failed(reported | STREAM_LIMITED),
             None => DecodedEntry::Failed(reported),
         };
@@ -602,7 +606,7 @@ mod jbig2_samples_tests {
     }
 
     fn key(dict_at: usize) -> Jbig2Key {
-        Jbig2Key { dict_at, dict_len: 1, dict_hash: 0, obj: None, is_indexed: false, num_components: Some(1) }
+        Jbig2Key { dict_at, dict_len: 1, dict_hash: 0, obj: None, is_indexed: false, num_components: Some(1), reduced: false }
     }
 
     #[test]
