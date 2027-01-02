@@ -25,7 +25,8 @@ fn a_temporary_folder_that_cannot_be_opened_is_not_swept() {
     set_mode(0o000);
     if std::fs::metadata(&stage.dir).is_ok() {
         set_mode(0o755);
-        return; // Modes don't hold root back.
+        eprintln!("SKIPPED: file modes do not limit root");
+        return;
     }
     let is_kept = is_waiting(&staging, name);
     set_mode(0o755);
@@ -51,7 +52,8 @@ fn a_failed_removal_whose_record_cannot_be_reached_is_marked() {
             set_mode(0o000);
             if std::fs::metadata(&record).is_ok() {
                 set_mode(0o700);
-                return; // Modes don't hold root back.
+                eprintln!("SKIPPED: file modes do not limit root");
+                return;
             }
         }
         forget_failed(&opened, &stage.dir);
@@ -268,7 +270,8 @@ fn a_font_that_went_back_counts_when_its_staged_name_stays() {
     let set_mode = |mode| std::fs::set_permissions(&stopped, std::fs::Permissions::from_mode(mode)).unwrap();
     set_mode(0o500);
     if std::fs::write(stopped.join("probe"), b"").is_ok() {
-        return; // Modes don't hold root back.
+        eprintln!("SKIPPED: file modes do not limit root");
+        return;
     }
     let changed = [(); 2].map(|()| store.lock().unwrap().settled.changed);
     let is_staged = stopped.join("A.ttf.new").exists();

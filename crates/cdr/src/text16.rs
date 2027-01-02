@@ -524,7 +524,7 @@ mod tests {
             let _ = txsm(&bytes, usize::MAX);
             let t = crate::synth::Tx16Text::plain("text", true);
             let mut b = crate::synth::txsm16(crate::synth::V(version), &t);
-            prop_assert!(txsm(&b, usize::MAX).0.is_ok());
+            txsm(&b, usize::MAX).0.unwrap();
             let n = b.len();
             for (at, v) in edits {
                 b[at % n] = v;

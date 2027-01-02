@@ -187,12 +187,10 @@ struct DoubleOpen {
 
 impl DoubleOpen {
     /// Whether this pass is the second press of a plain primary double-click on an `eligible` button, which opens the
-    /// flyout whether or not the first click selected the tool.
-    fn opens(&mut self, phase: PressPhase, plain: bool, eligible: bool) -> bool {
-        let opens = matches!(
-            phase,
-            PressPhase::Down { start, .. } if start.button == PointerButton::Primary && plain && start.clicks == 2 && eligible
-        );
+    /// flyout whether or not the first click selected the tool. `presses` counts the presses in a row on the button
+    /// (`Cx::press_count`): a click on something else is not the first.
+    fn opens(&mut self, phase: PressPhase, presses: u32, plain: bool, eligible: bool) -> bool {
+        let opens = plain && presses == 2 && eligible;
         if matches!(phase, PressPhase::Down { .. }) {
             self.click_opening = opens;
         }
@@ -627,7 +625,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         // the shown one is not; activation below still needs the shown tool enabled.
         let any_enabled = laid.resolved.iter().flatten().any(|resolved| resolved.enabled);
         let eligible = self.double_click_opens && any_enabled;
-        let double_open = cx.memory::<DoubleOpen>().opens(phase, plain, eligible);
+        let presses = cx.press_count();
+        let double_open = cx.memory::<DoubleOpen>().opens(phase, presses, plain, eligible);
         // Only a held double-click needs the buttons: the read runs the view again on every press in the window.
         let down = cx.memory::<DoubleOpen>().click_opening
             && crate::runtime::pointer::press_state(&cx.ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
@@ -718,7 +717,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         };
         self.open = open;
         self.held = held;
-        self.double = cx.press().double_pressed() && cx.press().mods.is_none();
+        self.double = presses >= 2 && plain;
         // The second click of a double-click that opened the flyout is still a click, not a hold.
         self.activated = activated && (!held || click_opening);
         if alt {

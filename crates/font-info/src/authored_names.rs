@@ -140,6 +140,15 @@ pub fn published_language(subtag: &str) -> &str {
     OTHER_SUBTAG.iter().find(|(other, _)| subtag.eq_ignore_ascii_case(other)).map_or(subtag, |&(_, published)| published)
 }
 
+/// The published tag of the numeric Windows ID under which the writers store the only name of a field
+/// when it is tagged `tag`: `es-ES` for `es`, `zh-TW` for `zh-Hant`, and `sr-Cyrl-RS` for `sr-RS`.
+/// `None` for an invalid tag and for one that stays a language tag, as [`record_language_ids`]
+/// describes.
+pub fn record_language(tag: &str) -> Option<&'static str> {
+    let name = (canonical_language(tag).ok()?, NameField::Family as u16);
+    record_ids(std::iter::once(&name)).get(&name).and_then(|&id| windows_language(id))
+}
+
 /// The numeric Windows ID of each name's record in the tables that [`write_name_table`] and
 /// [`write_name_records`] encode, or `None` for a name whose record has a language tag and for a
 /// name with an invalid tag.
@@ -149,7 +158,8 @@ pub fn published_language(subtag: &str) -> &str {
 /// `ja-JP`, and `zh-Hant` that of `zh-TW`. A tag that leaves out or adds a script takes the ID of
 /// the published tag, as `sr-RS` takes that of `sr-Cyrl-RS`. So does a tag with another language
 /// subtag than the published one ([`published_language`]), as `no` takes that of `nb-NO`. `en` keeps
-/// its tag, because the default names are in US English.
+/// its tag, because the default names are in US English. `ku` keeps its tag too: without a region it
+/// is in Latin script, and the one ID of Kurdish is for Arabic script.
 ///
 /// Only one name of a field can have a given ID. The name whose tag it is published for comes first,
 /// then a tag that names the region, then one that names the script, then the others in the order of
@@ -274,6 +284,10 @@ fn windows_id(tag: &str) -> Option<u16> {
 /// The ID of the language, script and region that a tag names. When several regions fit, it is that of
 /// the first one in [`MAIN_REGION`], or `None`.
 fn regional_id(named: &LanguageIdentifier) -> Option<u16> {
+    // Kurdish without a script or a region is in Latin script, and the one published region is in Arabic script.
+    if named.language.as_str() == "ku" && named.script.is_none() && named.region.is_none() {
+        return None;
+    }
     let language = published_language(named.language.as_str());
     let fits = |tag: &str| {
         let Some(listed) = language_script_region(tag) else { return false };
@@ -506,6 +520,8 @@ mod tests {
             ("qu-BO", 0x046b),
             ("tl", 0x0464),
             // These leave out or add the script of the published tag.
+            ("ku-Arab", 0x0492),
+            ("ku-IQ", 0x0492),
             ("az", 0x042c),
             ("sr-RS", 0x281a),
             ("sr-BA", 0x1c1a),
@@ -531,8 +547,11 @@ mod tests {
 
     #[test]
     fn a_tag_that_no_published_id_fits_keeps_its_language_tag() -> Result<(), Box<dyn std::error::Error>> {
-        // The ID of US English is that of the default names. Two scripts are published for `tzm-MA`.
-        for tag in ["en", "en-Latn-US", "eo", "de-BE", "de-1996", "fr-x-proof", "ca-valencia", "ja-Latn", "zh-Hans-TW", "tzm-MA"] {
+        // The ID of US English is that of the default names. Two scripts are published for `tzm-MA`, and only Arabic script
+        // for Kurdish, which is in Latin script without a region.
+        for tag in
+            ["en", "en-Latn-US", "eo", "de-BE", "de-1996", "fr-x-proof", "ca-valencia", "ja-Latn", "zh-Hans-TW", "tzm-MA", "ku", "ku-Latn", "ku-TR"]
+        {
             let names = [translation(tag)];
             assert_eq!(record_language_ids(&names), [None], "{tag}");
             assert_eq!(localized_records(&names)?, [format!("{tag} 1 B")], "{tag}");
@@ -566,13 +585,35 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_tag_of_a_stored_name_is_that_of_its_numeric_id() {
+        for (tag, published) in [
+            ("es", "es-ES"),
+            ("ES", "es-ES"),
+            ("es-MX", "es-MX"),
+            ("no", "nb-NO"),
+            ("sr-RS", "sr-Cyrl-RS"),
+            ("sr-Latn", "sr-Latn-RS"),
+            ("zh-Hant", "zh-TW"),
+            ("ckb", "ku-Arab-IQ"),
+            // The one ID of Kashmiri in Arabic script has no region, and two tags are published for that of `ff-Latn-NG`.
+            ("ks", "ks-Arab"),
+            ("ff-Latn-NG", "ff-NG"),
+        ] {
+            assert_eq!(record_language(tag), Some(published), "{tag}");
+        }
+        for tag in ["en", "ku", "eo", "de-BE", "fr-x-proof", "not a language"] {
+            assert_eq!(record_language(tag), None, "{tag}");
+        }
+    }
+
     /// A language with several listed regions needs a row in `MAIN_REGION`, also when it has an ID without a region, as
-    /// `sma` does.
+    /// `sma` does. `ku` has no region in its own script.
     #[test]
     fn each_published_language_has_a_main_region() {
         let language = |tag: &'static str| tag.split('-').next();
         for &(_, listed) in WINDOWS_LCID {
-            let Some(tag) = language(listed).filter(|tag| !matches!(*tag, "en" | "qps")) else { continue };
+            let Some(tag) = language(listed).filter(|tag| !matches!(*tag, "en" | "ku" | "qps")) else { continue };
             let id = record_language_ids(&[translation(tag)])[0];
             assert_eq!(id.and_then(windows_language).and_then(language), Some(tag), "{listed}");
             assert_eq!(language_script_region(tag).as_ref().and_then(regional_id), id, "{listed}");

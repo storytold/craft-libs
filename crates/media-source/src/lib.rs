@@ -507,6 +507,8 @@ mod tests {
         if std::process::Command::new("mkfifo").arg(&path).status().is_ok_and(|s| s.success()) {
             assert!(open_path(&path, &[], &[]).is_err());
             std::fs::remove_file(&path).unwrap();
+        } else {
+            eprintln!("SKIPPED: mkfifo does not run");
         }
         std::fs::remove_dir(&root).unwrap();
     }

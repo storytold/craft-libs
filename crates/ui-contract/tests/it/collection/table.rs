@@ -709,6 +709,44 @@ fn sideways_bar_moves_the_header_with_the_rows() {
     }
 }
 
+/// The bottom thumb moves columns that run past the view until the last one is clear of a docked vertical bar. Columns
+/// that fit the view do not scroll, also where the gutter cuts their rows.
+#[trial]
+fn sideways_bar_shows_the_last_column_clear_of_a_docked_bar() {
+    for columns in [6, 4] {
+        let (rows, source) = (Rows::default(), Count(100));
+        let clear = std::cell::Cell::new(Rect::NOTHING);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let specs = ["a", "b", "c", "d", "e", "f"]
+                    .into_iter()
+                    .take(columns)
+                    .map(|name| ColumnSpec::new(ColumnKey::new(name), name, ColumnWidth::Fixed(COL)))
+                    .collect();
+                let table = Table::new(CollectionProps::new().columns(specs).docked_bar(true)).id_salt("docked");
+                let out = table.show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                clear.set(out.shown.first().expect("a row shows").visible_rect);
+            });
+        };
+        frames.idle(3, &mut show);
+        let before = rows.row(0);
+        assert!(clear.get().right() < ORIGIN.x + VIEW.x - 1.0, "premise: the gutter cuts the rows: {:?}", clear.get());
+        pointer::drag(&mut frames, ORIGIN + Vec2::new(45.0, VIEW.y - 3.0), Vec2::new(VIEW.x, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let after = rows.row(0);
+        if columns == 6 {
+            let end = after.left() + 6.0 * COL;
+            assert!((end - clear.get().right()).abs() < SAME, "the last column ends at {end}, and the rows show in {:?}", clear.get());
+        } else {
+            assert!((after.left() - before.left()).abs() < SAME, "columns that fit stay: {before:?} -> {after:?}");
+        }
+    }
+}
+
 #[trial]
 fn sideways_bar_adds_room_under_capped_rows_and_owns_the_track_at_a_grip() {
     use craft_ui::contract::{LeastWidth, Sizing};

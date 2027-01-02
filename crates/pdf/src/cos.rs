@@ -21,6 +21,7 @@ mod linearize;
 mod object;
 pub mod page_labels;
 mod parser;
+mod read_work;
 mod security;
 mod writer;
 
@@ -35,10 +36,14 @@ pub use crate::crypt::{
 };
 pub use budget::{DecodeBudget, ImageBudget, MAX_PAGE_DECODED, MAX_PAGE_FORMS, MAX_REDACTED_IMAGE_PIXELS};
 pub use bytes::Bytes;
+#[cfg(feature = "optional-content")]
+pub(crate) use document::held_bytes;
 pub use document::{DECODE_PARMS_KEYS, Document, OpenLimits, ReadState, Revision, SourceIdentity, XrefEntry};
 pub use linearize::write_linearized;
 pub use object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, Name, ObjRef, Object, PdfString, Stream, TextChars};
 pub use parser::{Lexer, is_whitespace, parse_indirect};
+#[cfg(feature = "optional-content")]
+pub(crate) use read_work::measured;
 pub use writer::{SaveOptions, civil_from_days, new_file_id, pdf_date, reachable_objects, serialize, write_full, write_full_to, write_incremental};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]

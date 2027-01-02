@@ -2,7 +2,8 @@
 //! the window sizes itself to its rail's measured height and records that size in the workspace. A compact window is
 //! its title band and its rail's rows.
 
-use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Permissions, Workspace};
+use craft_behavior::Axis;
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Tracked, Validity};
 use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, PanelKey, PanelSpec, PanelSpecs, SourceKind};
 use craft_ui::patterns::dock::DockArea;
@@ -10,7 +11,7 @@ use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::windows::ResizeEdge;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, audit_replays, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -599,7 +600,10 @@ struct Recorded {
 impl DockPanels<usize> for Recorded {
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
 
-    fn group_view(&mut self, _: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&RAIL) {
+            return None;
+        }
         let rail = ToolRail::new("Toolbar", &self.slots, &0u8, &self.last);
         match at {
             GroupAt::Measure(width) => {
@@ -629,6 +633,24 @@ struct RailWindow {
     band: Rc<Cell<f32>>,
     /// Where the dock reported the rail's grip strip (`SourceKind::GroupBar`) in the latest pass.
     grip: Rc<Cell<Option<Rect>>>,
+    /// The id of that strip.
+    grip_id: Rc<Cell<Option<Id>>>,
+    /// The height of a minimized group (`DockSizes::strip`).
+    strip: Rc<Cell<f32>>,
+}
+
+impl RailWindow {
+    /// Minimizes or opens the rail's group in the workspace, as a saved layout or the app does.
+    fn set_minimized(&self, on: bool) {
+        let mut workspace = self.workspace.borrow_mut();
+        let _ = Arc::make_mut(&mut *workspace).apply(Action::set_minimized(RAIL, on), false, |_| Permissions::ALL).expect("the group takes it");
+    }
+
+    fn minimized(&self) -> bool {
+        let workspace = self.workspace.borrow();
+        let layout = workspace.layout();
+        layout.place(&RAIL).and_then(|place| layout.group(&place)).is_some_and(|group| group.minimized)
+    }
 }
 
 /// A settled dock whose one floating window holds a [`Recorded`] rail of four tools in `steps` columns (a column with
@@ -640,13 +662,17 @@ fn rail_window(steps: Option<u16>, compact: bool) -> (Fixture, RailWindow) {
 /// [`rail_window`] with a rail that measures `rows` tall when given, in a dock with `config` whose windows show in the
 /// app window.
 fn rail_window_with(steps: Option<u16>, compact: bool, rows: Option<f32>, config: DockConfig) -> (Fixture, RailWindow) {
-    let config = config.native_windows(false);
     let column = Column::new(vec![Group::new(vec![RAIL], 0)]);
     let column = match steps {
         Some(steps) => column.with_steps(steps),
         None => column,
     };
-    let layout = Layout::new(None, vec![Floating::new(1, column, WINDOW_AT)]);
+    rail_dock(Layout::new(None, vec![Floating::new(1, column, WINDOW_AT)]), compact, rows, config)
+}
+
+/// The settled dock of `layout`, which holds a [`Recorded`] rail, as [`rail_window_with`] makes it.
+fn rail_dock(layout: Layout<usize>, compact: bool, rows: Option<f32>, config: DockConfig) -> (Fixture, RailWindow) {
+    let config = config.native_windows(false);
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let specs = Tracked::new(StripSpecs { compact });
     let (measured, shown) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(Rect::NOTHING)));
@@ -658,17 +684,80 @@ fn rail_window_with(steps: Option<u16>, compact: bool, rows: Option<f32>, config
         shown: Rc::clone(&shown),
     };
     let (band, grip) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
-    let (edited, chrome, strip) = (Rc::clone(&workspace), Rc::clone(&band), Rc::clone(&grip));
+    let (strip, grip_id) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(None)));
+    let (edited, chrome, bar, low) = (Rc::clone(&workspace), Rc::clone(&band), Rc::clone(&grip), Rc::clone(&strip));
+    let bar_id = Rc::clone(&grip_id);
     let mut fixture = Fixture::new(move |ui| {
         chrome.set(DockSizes::of_scope(ui).window_chrome_ruled(true, false));
+        low.set(DockSizes::of_scope(ui).strip);
         let mut shown = edited.borrow().clone();
         let output = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).show(ui);
-        strip.set(output.sources.iter().find(|source| matches!(source.kind, SourceKind::GroupBar(RAIL))).map(|source| source.rect));
+        let source = output.sources.iter().find(|source| matches!(source.kind, SourceKind::GroupBar(RAIL)));
+        bar.set(source.map(|source| source.rect));
+        bar_id.set(source.map(|source| source.id));
         *edited.borrow_mut() = shown;
     });
     fixture.room(Vec2::new(600.0, 900.0));
     fixture.settle();
-    (fixture, RailWindow { workspace, measured, shown, band, grip })
+    (fixture, RailWindow { workspace, measured, shown, band, grip, grip_id, strip })
+}
+
+/// While its group is minimized, a rail that the host draws shows its grip alone, as tall as the tab strip of any other
+/// minimized group: in an ordinary and in a compact floating window, which are then that much lower, and in a docked
+/// column. A double click on that grip, or Enter or Space on it, opens the group, and the rail shows where it did. On the
+/// grip of an open rail a double click changes nothing.
+#[trial]
+fn a_minimized_rail_the_host_draws_shows_its_grip_alone() {
+    let floating = |steps: u16| {
+        let column = Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(steps);
+        Layout::new(None, vec![Floating::new(1, column, WINDOW_AT)])
+    };
+    let rail = Column::new(vec![Group::new(vec![RAIL], 0), Group::new(vec![OTHER], 0)]).with_steps(1);
+    let docked = Layout::new(
+        Some(Node::split(Axis::X, SplitSize::FixedFirst(WINDOW_AT.width()), Node::dock(DockEdge::Start, vec![rail]), Node::tabs(vec![BESIDE], 0))),
+        Vec::new(),
+    );
+    let cases = [("one step", floating(1), false), ("four steps", floating(4), false), ("compact", floating(1), true), ("docked", docked, false)];
+    for (case, layout, compact) in cases {
+        let (mut fixture, dock) = rail_dock(layout, compact, None, DockConfig::default());
+        let (open, grip) = (dock.shown.get(), dock.grip.get().unwrap_or_else(|| panic!("{case}: the open rail shows its grip strip")));
+        let strip = dock.strip.get();
+        assert!(open.height() > strip, "{case}: the open rail ({open:?}) is taller than a strip ({strip})");
+        fixture.click_at(grip.center()).click_at(grip.center()).settle();
+        assert!(!dock.minimized(), "{case}: a double click on the grip of an open rail does not minimize it");
+
+        dock.set_minimized(true);
+        fixture.settle();
+        dock.shown.set(Rect::NOTHING);
+        fixture.idle(3);
+        assert_eq!(dock.shown.get(), Rect::NOTHING, "{case}: the host's view does not show while its group is minimized");
+        let shut = dock.grip.get().unwrap_or_else(|| panic!("{case}: the minimized rail shows its grip"));
+        assert!((shut.height() - strip).abs() <= 0.5, "{case}: the grip ({shut:?}) is as tall as a strip ({strip})");
+        assert!((shut.min - grip.min).length() <= 0.5, "{case}: the grip stays where it was: {grip:?} to {shut:?}");
+        if case != "docked" {
+            let window = surface_at(&fixture.frame_clipped_shapes(), WINDOW_AT.min);
+            assert!((window.bottom() - shut.bottom()).abs() <= 0.5, "{case}: the window ({window:?}) ends under the grip ({shut:?})");
+        }
+
+        fixture.click_at(shut.center()).click_at(shut.center()).settle();
+        assert!(!dock.minimized(), "{case}: a double click on the grip opens the group");
+        assert!((dock.shown.get().min - open.min).length() <= 0.5, "{case}: the rail shows where it did: {open:?} to {:?}", dock.shown.get());
+        assert!((dock.shown.get().size() - open.size()).length() <= 0.5, "{case}: the rail has its size back: {open:?}");
+
+        for key in [Key::Enter, Key::Space] {
+            dock.set_minimized(true);
+            fixture.settle();
+            let on_grip = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(id, _)| Some(id) == dock.grip_id.get());
+            for _ in 0..16 {
+                if !on_grip(&fixture) {
+                    fixture.key(Key::Tab, Modifiers::NONE).settle();
+                }
+            }
+            assert!(on_grip(&fixture), "{case}, {key:?}: Tab reaches the grip");
+            fixture.key(key, Modifiers::NONE).settle();
+            assert!(!dock.minimized(), "{case}: {key:?} on the grip opens the group");
+        }
+    }
 }
 
 /// A rail alone in a compact window whose band holds the grip mark, at two steps and at four, shows at the height it
