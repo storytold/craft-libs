@@ -161,11 +161,11 @@ class CrwTests(unittest.TestCase):
                     self.fetch(URL)
                 self.assertEqual(self.urlopen.call_count, 7)
 
-    def test_a_missing_file_is_not_retried(self):
+    def test_a_file_that_no_host_has_is_not_retried(self):
         self.urlopen.side_effect = self.busy(404)
         with self.assertRaises(urllib.error.HTTPError):
-            self.fetch(URL)
-        self.assertEqual(self.urlopen.call_count, 1)
+            self.fetch(URL, MIRROR)
+        self.assertEqual(self.asked(), [URL, MIRROR])
         self.sleep.assert_not_called()
 
     def test_a_sample_the_first_host_does_not_serve_comes_from_the_second(self):
@@ -190,6 +190,12 @@ class CrwTests(unittest.TestCase):
         self.urlopen.side_effect = [self.busy(), self.busy(404), io.BytesIO(b"raw")]
         self.assertEqual(self.fetch(URL, MIRROR), b"raw")
         self.assertEqual(self.asked(), [URL, MIRROR, URL])
+
+    def test_a_host_that_answers_404_is_asked_again_while_the_other_is_down(self):
+        down = TimeoutError("timed out")
+        self.urlopen.side_effect = [down, self.busy(404), down, io.BytesIO(b"raw")]
+        self.assertEqual(self.fetch(URL, MIRROR), b"raw")
+        self.assertEqual(self.asked(), [URL, MIRROR, URL, MIRROR])
 
     def test_other_bytes_from_every_host_are_refused(self):
         self.serve({URL: b"other", MIRROR: b"other"})
