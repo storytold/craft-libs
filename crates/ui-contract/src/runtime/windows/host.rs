@@ -31,9 +31,12 @@ pub struct WindowFacts {
     pub inner: Rect,
     /// The outer rect, where the platform tells.
     pub outer: Option<Rect>,
-    /// Physical pixels per point of the monitor the window is on: the platform's report, else the scale of the
-    /// monitor the window lies on. `None` for a window on no known monitor.
+    /// Physical pixels per point of the monitor the window is on, without the interface zoom: the platform's report,
+    /// else the scale of the monitor the window lies on. `None` for a window on no known monitor.
     pub scale: Option<f32>,
+    /// The interface zoom that `inner` and `outer` are points at. A point of them is `scale * zoom` pixels. In the pass
+    /// in which the zoom changes it is the zoom from before.
+    pub zoom: f32,
     /// Normal, minimized, maximized or full screen.
     pub state: WindowState,
     /// Whether the window has OS focus.
@@ -514,7 +517,14 @@ impl WindowHost {
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let info = window_info(&self.ctx, viewport, &base_shell(&self.ctx));
-        Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
+        Some(WindowFacts {
+            inner: facts.inner?,
+            outer: facts.outer,
+            scale: scale_of(&self.ctx, &facts),
+            zoom: facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor()),
+            state: info.state,
+            focused: facts.focused,
+        })
     }
 
     /// Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike
@@ -591,6 +601,14 @@ impl WindowHost {
     pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         monitor_of(&self.ctx, &facts)
+    }
+
+    /// The monitor of `monitors` that shows most of a window at `rect`, or the nearest one where none shows it. `rect`
+    /// is in points at the interface zoom `zoom`, and `scale` is the window's, as [`WindowFacts`] gives them. On macOS,
+    /// where the points of every window are the desktop's, each monitor is compared at its own scale.
+    #[doc(hidden)]
+    pub fn monitor_showing<'m>(&self, monitors: &'m [Monitor], rect: Rect, scale: f32, zoom: f32) -> Option<&'m Monitor> {
+        monitor_showing(monitors, super::shell::os_of(&self.ctx) == Os::Mac, rect, (scale, zoom))
     }
 
     /// Places `viewport`'s outer rect at `outer`: its position, and the inner size that leaves the window's
@@ -983,6 +1001,18 @@ pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Moni
     let inside = |rect: Rect, point: Pos2| rect.min.x <= point.x && point.x < rect.max.x && rect.min.y <= point.y && point.y < rect.max.y;
     let pixel = |monitor: &Monitor| own.map_or(corner * monitor.scale, |scale| (corner * scale).round());
     monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), pixel(monitor)))
+}
+
+/// The monitor of `monitors` that shows most of a window at `rect`, or the nearest one where none shows it. `rect` is in
+/// points at the interface zoom `zoom` of a window with the scale `scale`. With `mac`, where the points of every window
+/// are the desktop's, the window and the monitors are compared in those points, each monitor at its own scale.
+pub(super) fn monitor_showing(monitors: &[Monitor], mac: bool, rect: Rect, (scale, zoom): (f32, f32)) -> Option<&Monitor> {
+    let scaled = |by: f32| Rect::from_min_max(rect.min * by, rect.max * by);
+    if mac {
+        craft_behavior::placement::monitor_of_points(monitors, scaled(zoom))
+    } else {
+        craft_behavior::placement::monitor_of(monitors, scaled(scale * zoom))
+    }
 }
 
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).

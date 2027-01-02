@@ -9160,6 +9160,67 @@ fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_des
     assert_eq!(found.as_deref(), Some("second"), "Windows at scale 1.25 and zoom 0.9: a window at the seam is on the monitor it starts");
 }
 
+/// A placement names the monitor that shows most of the window. At an interface zoom the desktop pixels of the window are
+/// its points times the zoom and the scale. On macOS, where points are the desktop's, the monitors are compared in points,
+/// whatever scale the window reports. The facts of the window tell the zoom. The geometry kept for a graceful restart
+/// names the same monitor.
+#[trial]
+fn a_placement_names_the_monitor_showing_most_of_the_window_at_an_interface_zoom() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let side_by_side = || {
+        vec![
+            Monitor::new(MonitorKey::new("first", [1000, 1000]), [0, 0], [1000, 1000], 1.0),
+            Monitor::new(MonitorKey::new("second", [1000, 1000]), [1000, 0], [1000, 1000], 1.0),
+        ]
+    };
+    // In points, 1600 wide at scale 1, and 800 wide at scale 2 right of it.
+    let mixed = vec![
+        Monitor::new(MonitorKey::new("first", [1600, 1000]), [0, 0], [1600, 1000], 1.0),
+        Monitor::new(MonitorKey::new("second", [1600, 1200]), [3200, 0], [1600, 1200], 2.0),
+    ];
+    // In points, 0 to 1000 and 1200 to 2200, with a gap between them.
+    let apart = vec![
+        Monitor::new(MonitorKey::new("first", [2000, 1000]), [0, 0], [2000, 1000], 2.0),
+        Monitor::new(MonitorKey::new("second", [1000, 1000]), [1200, 0], [1000, 1000], 1.0),
+    ];
+    let cases = [
+        // Pixels 1200 to 1600.
+        (Os::Windows, side_by_side(), 2.0, 600.0, 200.0, "second"),
+        // Pixels 800 to 950.
+        (Os::Windows, side_by_side(), 0.5, 1600.0, 300.0, "first"),
+        // Points 1500 to 1900, of which 300 are right of the seam at 1600.
+        (Os::Mac, mixed, 1.0, 1500.0, 400.0, "second"),
+        // Points 1180 to 1190, in the gap and nearest to the second one.
+        (Os::Mac, apart, 1.0, 1180.0, 10.0, "second"),
+    ];
+    for (os, monitors, zoom, left, width, expected) in cases {
+        let case = format!("{os:?} at zoom {zoom}, from {left}");
+        let system = Arc::new(FakeSystem::new());
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let placed = Rect::from_min_size(Pos2::new(left, 50.0), Vec2::new(width, 200.0));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..reported_root(placed, false, false) });
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |_| {});
+        }
+        let host = WindowHost::of(&windows.ctx);
+        assert_eq!(host.facts(ViewportId::ROOT).map(|facts| facts.zoom), Some(zoom), "{case}: the facts tell the zoom");
+        let named = host.placement(ViewportId::ROOT, None).and_then(|placement| placement.monitor).map(|key| key.name);
+        assert_eq!(named.as_deref(), Some(expected), "{case}: the host's placement");
+
+        windows.frame(vec![], vec![], |_| {
+            assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+        });
+        windows.root_info(reported_root(placed, false, true));
+        windows.frame(vec![], vec![], |_| {});
+        windows.ctx.on_exit();
+        let kept = host.standard_for_graceful_restart().and_then(|standard| standard.placement).and_then(|placement| placement.monitor);
+        assert_eq!(kept.map(|key| key.name).as_deref(), Some(expected), "{case}: the geometry from before full screen");
+    }
+}
+
 /// The monitor of the main window asked in its own pass while the interface zoom changes from 1 to 2. The window's
 /// corner at pixel 1100 on the first of two scale-1 monitors is listed at 1100 points in the input measured before the
 /// pass applies the new zoom, and at 550 points after.
@@ -9179,7 +9240,10 @@ fn the_main_windows_monitor_across_a_zoom_change_stays_the_monitor_under_it() {
     let seen = std::cell::RefCell::new(Vec::new());
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            let found = WindowHost::of(ui.ctx()).monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            let host = WindowHost::of(ui.ctx());
+            let found = host.monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            let named = host.placement(egui::ViewportId::ROOT, None).and_then(|placement| placement.monitor).map(|key| key.name);
+            assert!(named.is_none() || named == found, "the placement names the monitor under the window: {named:?}, {found:?}");
             seen.borrow_mut().push((ui.ctx().zoom_factor(), found));
         })
     };

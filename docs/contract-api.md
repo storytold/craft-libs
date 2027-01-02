@@ -1745,6 +1745,7 @@ Where windows go on the desktop: where a saved window opens ([`place`]), which m
 - `craft_behavior::placement::cascade`: `pub fn cascade(previous: Rect, size: Vec2, bounds: Rect, step: f32) -> Rect`. Where a window of `size` opens after the one at `previous`: one `step` right and down.
 - `craft_behavior::placement::cascade_rects`: `pub fn cascade_rects(area: Rect, size: Vec2, n: usize, step: f32) -> Vec<Rect>`. `n` windows of `size` in a cascade inside `area`: the first at its top left, each next one [`cascade`]d from the one before.
 - `craft_behavior::placement::monitor_of`: `pub fn monitor_of(monitors: &[Monitor], window_px: Rect) -> Option<&Monitor>`. The monitor the window at `window_px` (desktop pixels) is on: the one showing most of it or, when none shows it, the nearest.
+- `craft_behavior::placement::monitor_of_points`: `pub fn monitor_of_points(monitors: &[Monitor], window: Rect) -> Option<&Monitor>`. [`monitor_of`] for the window at `window` in desktop points that every window shares, as on macOS: each monitor is compared in points at its own scale, and an invalid scale counts as 1.
 - `craft_behavior::placement::place`: `pub fn place(saved: Option<&Placement>, monitors: &[Monitor], home: Option<usize>, d: &Defaults) -> Placement`. Where a window opens: `saved` kept on a connected monitor, else the default size on `home` (index into `monitors` of the monitor the system opens it on; the one at the origin, else the first, when `None`).
 
 ## `craft_behavior::press`
@@ -5723,7 +5724,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
 - `craft_ui::runtime::windows::ScreenshotSlot`: re-export of `craft_ui::runtime::egui::screenshot::ScreenshotSlot`.
 - `craft_ui::runtime::windows::StandardRestart`: `pub struct StandardRestart { pub placement: Option<Placement>, pub maximized: bool }`. The root window's state just before it entered full screen, available at graceful shutdown.
 - `craft_ui::runtime::windows::WindowAction`: `pub enum WindowAction { Close, Minimize, ToggleMaximize, ToggleFullscreen, SetFullscreen(bool), SetMaximized(bool), Focus, Raise, StartMove, StartResize(ResizeEdge), SetOuterPosition(Pos2), SetInnerSize(Vec2), Restore, SetMinInnerSize(Vec2), SetLevel(WindowLevel), SetTitle(String), SetOpacity(f32) }`. A window command `act` sends.
-- `craft_ui::runtime::windows::WindowFacts`: `pub struct WindowFacts { pub inner: Rect, pub outer: Option<Rect>, pub scale: Option<f32>, pub state: WindowState, pub focused: bool }`. What the OS tells about a window, in desktop points.
+- `craft_ui::runtime::windows::WindowFacts`: `pub struct WindowFacts { pub inner: Rect, pub outer: Option<Rect>, pub scale: Option<f32>, pub zoom: f32, pub state: WindowState, pub focused: bool }`. What the OS tells about a window, in desktop points.
 - `craft_ui::runtime::windows::WindowHit`: `pub enum WindowHit { Move, Resize(ResizeEdge), Caption(Button) }`. What a part of the window does for the operating system: a press on it moves the window, resizes it from an edge, or is a caption button.
 - `craft_ui::runtime::windows::WindowHost`: `pub struct WindowHost`. The multi-window driver of one context.
   - `pub fn of(ctx: &Context) -> Self`. The window host of `ctx`.

@@ -49,7 +49,8 @@ const PALETTE_TITLE: &str = "Tools";
 
 /// The palettes are named `PALETTE_TITLE` and have `rights`. `least` sets their minimum size to `PALETTE_LEAST`.
 /// `most` sets their maximum size to `PALETTE_MOST`, except panel 2's. `stepped` lays panel 1's content in a grid, as a
-/// toolbar's that never collapses, beside a canvas. `sized` floats them at `PALETTE_FLOAT`.
+/// toolbar's that never collapses, beside a canvas. `sized` floats them at `PALETTE_FLOAT`. `fits` makes their windows
+/// fit their content (`PanelSpec::float_fits_content`).
 #[derive(Clone, Copy, PlainData)]
 struct Specs {
     rights: Permissions,
@@ -57,12 +58,13 @@ struct Specs {
     most: bool,
     stepped: bool,
     sized: bool,
+    fits: bool,
 }
 
 impl Specs {
     /// Palettes with `rights`.
     fn with(rights: Permissions) -> Tracked<Specs> {
-        Tracked::new(Specs { rights, least: false, most: false, stepped: false, sized: false })
+        Tracked::new(Specs { rights, least: false, most: false, stepped: false, sized: false, fits: false })
     }
 }
 
@@ -74,6 +76,7 @@ impl PanelSpecs<u32> for Specs {
             _ if self.least => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_least(PALETTE_LEAST)),
             _ if self.most && *panel != 2 => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_most(PALETTE_MOST)),
             _ if self.sized => PanelSpec::new(PALETTE_TITLE).float_size(PALETTE_FLOAT),
+            _ if self.fits => PanelSpec::new(PALETTE_TITLE).float_fits_content(),
             _ => PanelSpec::new(PALETTE_TITLE),
         }
     }
@@ -290,6 +293,10 @@ const OVER_GROUP: Pos2 = Pos2::new(550.0, 400.0);
 /// How far from the pressed point the trials' drags on Windows are when the app hands the move to the OS.
 const HANDED_AFTER: Vec2 = Vec2::new(30.0, 20.0);
 
+/// The count of cells that stands for content of a fixed size, and that size.
+const BLOCK: usize = usize::MAX;
+const BLOCK_SIZE: Vec2 = Vec2::new(200.0, 600.0);
+
 /// The grid of the stepped palette's content, as a toolbar's.
 fn tools_grid() -> DockGrid {
     DockGrid::new(40.0, 32.0, 6)
@@ -297,7 +304,7 @@ fn tools_grid() -> DockGrid {
 
 /// A palette whose content lays out in a grid (a toolbar): its column has steps and its window fits its content. With
 /// `cells`, the content is that many tool cells in as many grid columns as its width holds, so fewer steps make it
-/// taller; without, two lines of text.
+/// taller; without, two lines of text. With [`BLOCK`] cells it is one block of [`BLOCK_SIZE`] at any width.
 struct SteppedPalette {
     cells: usize,
 }
@@ -310,6 +317,10 @@ impl DockPanels<u32> for SteppedPalette {
         if self.cells == 0 {
             Text::new("One").show(ui);
             Text::new("Two").show(ui);
+            return;
+        }
+        if self.cells == BLOCK {
+            ui.allocate_space(BLOCK_SIZE);
             return;
         }
         // The body is the grid's width less the column's insets: one cell per step.
@@ -391,7 +402,7 @@ impl NativeDock {
         let windows = Windows::with(InstallSpec::new(shell, system));
         windows.root_info(info(true, MAIN_AT));
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette])));
-        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped, sized: false });
+        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped, sized: false, fits: false });
         NativeDock {
             windows,
             workspace,
@@ -507,7 +518,7 @@ fn a_locked_native_palette_records_its_size_for_the_app_window_and_no_move() {
     for os in [Os::Windows, Os::Mac] {
         let rect_after = |locked: bool, rights: Permissions, places: &[Rect]| {
             let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
-            dock.specs = Tracked::new(Specs { rights, least: false, most: false, stepped: false, sized: false });
+            dock.specs = Tracked::new(Specs { rights, least: false, most: false, stepped: false, sized: false, fits: false });
             dock.holds_sizes = locked;
             dock.frame(vec![]);
             let start = dock.workspace.layout().floating[0].rect;
@@ -2443,6 +2454,54 @@ fn a_native_stepped_palette_saved_below_the_work_area_opens_inside_it() {
     }
 }
 
+/// A native palette whose content sets its size is never taller than the work area of its monitor: one that fits its
+/// content, and a toolbar whose content is too tall at its most steps. It opens as tall as the work area and inside it.
+/// Moved to a monitor with more room it takes the height of its content, and moved back it is as tall as the first work
+/// area again.
+#[trial]
+fn a_native_palette_with_taller_content_is_as_tall_as_its_monitors_work_area() {
+    const LOW: f32 = 300.0;
+    // The cells of the toolbar are 60 rows at its most steps.
+    for (fits, cells) in [(true, BLOCK), (false, 360)] {
+        for zoom in [1.0, 2.0] {
+            let case = format!("fits its content: {fits}, zoom {zoom}");
+            // The work areas in pixels are points times the zoom, at a scale of 1. The second one is taller than any content.
+            let (low, tall) = ((LOW * zoom) as u32, 6000);
+            let monitors = vec![
+                Monitor::new(MonitorKey::new("Low", [4000, 6000]), [0, 0], [4000, 6000], 1.0).with_work_px([0, 0], [4000, low]),
+                Monitor::new(MonitorKey::new("Tall", [4000, 6001]), [4000, 0], [4000, 6001], 1.0).with_work_px([4000, 0], [4000, tall]),
+            ];
+            let system = Arc::new(FakeSystem::new());
+            system.set_monitors(monitors);
+            let group = Column::new(vec![Group::new(vec![1], 0)]);
+            let column = if fits { group } else { group.with_steps(1) };
+            let palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+            let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, cells);
+            if fits {
+                dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped: false, sized: false, fits: true });
+            }
+            dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+            let mut at = opened_palette(&mut dock);
+            assert!((at.height() - LOW).abs() <= 0.5, "{case}: the palette opens as tall as the work area: {at:?}");
+            assert!(at.top() >= -0.5 && at.bottom() <= LOW + 0.5, "{case}: the palette is inside the work area: {at:?}");
+
+            for (left, name) in [(4000.0, "tall"), (0.0, "low")] {
+                at = Rect::from_min_size(Pos2::new(left / zoom + 40.0, 0.0), at.size());
+                dock.windows.child_info(scaled(true, at, 1.0));
+                for _ in 0..6 {
+                    placed_frame(&mut dock, vec![], &mut at);
+                }
+                let height = at.height();
+                if name == "low" {
+                    assert!((height - LOW).abs() <= 0.5, "{case}: back on the low monitor the palette is as tall as its work area: {at:?}");
+                } else {
+                    assert!(height > LOW + 100.0, "{case}: on the tall monitor the palette shows more of its content: {at:?}");
+                }
+            }
+        }
+    }
+}
+
 /// At an interface zoom too, a native stepped palette saved outside the work area of its monitor opens inside it and its
 /// new place is recorded: the saved place and the place it opens at are both in points at that zoom, of which the work
 /// area holds fewer.
@@ -2941,7 +3000,7 @@ fn an_app_width_in_the_frame_of_an_os_move_keeps_the_reported_place_and_height()
 #[trial]
 fn an_app_width_above_a_native_palettes_limit_is_clamped_in_the_model() {
     let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
-    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false });
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false, fits: false });
     let resized = Rect::from_min_size(FLOAT_AT.min, FLOAT_AT.size() + Vec2::new(0.0, 40.0));
     dock.windows.child_info(info(true, resized));
     dock.windows.child_listed(Some(info(true, FLOAT_AT)));
@@ -4006,7 +4065,7 @@ fn a_native_palette_is_never_sized_below_its_limits() {
             let _ = DockArea::new(
                 "Native dock",
                 Bind::bound(workspace),
-                &Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false }),
+                &Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false, fits: false }),
                 &mut Least,
                 DockConfig::default().native_windows(true),
             )
@@ -4045,7 +4104,7 @@ fn a_native_palettes_least_height_counts_its_strip_inside_the_work_area() {
         }
         let palette = Floating::single(101, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size()));
         let mut dock = NativeDock::unopened(Os::Linux, system, palette, false, 0);
-        dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false });
+        dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false, fits: false });
         dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
         dock.windows.child_info(scaled(true, FLOAT_AT, viewport_scale));
         for _ in 0..3 {
@@ -4082,7 +4141,7 @@ fn saved_palette_on(os: Os, monitors: Vec<Monitor>, saved: Option<(MonitorKey, [
         saved
     });
     let mut dock = NativeDock::unopened(os, system, palette, false, 0);
-    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false });
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false, fits: false });
     dock
 }
 
@@ -4120,6 +4179,38 @@ fn a_native_palettes_least_height_fits_the_work_area_of_the_monitor_it_is_on() {
             let (least, whole) = (least_of(&dock), whole_palette(&dock));
             assert!((least - whole).abs() <= 0.5, "saved on {saved_on:?}: on the main monitor at x={left} the least height is {whole}: {least}");
         }
+    }
+}
+
+/// The least height of an open native palette with the frame that the system draws around it is no more than the work area
+/// of the monitor under its corner. On macOS that is in desktop points at the monitor's own scale, whatever scale the
+/// window reports.
+#[trial]
+fn a_native_palettes_least_height_leaves_room_for_its_frame_in_its_monitors_points() {
+    for (os, reported, zoom, frame) in
+        [(Os::Mac, 2.0, 1.0, 0.0), (Os::Mac, 2.0, 1.0, 30.0), (Os::Windows, 1.0, 1.0, 30.0), (Os::Windows, 1.0, 0.5, 60.0)]
+    {
+        let low = MonitorKey::new("Low", [1000, 1000]);
+        let monitors = vec![
+            Monitor::new(low.clone(), [0, 0], [1000, 1000], 1.0).with_work_px([0, 0], [1000, (180.0 * zoom) as u32]),
+            Monitor::new(MonitorKey::new("Dense", [2000, 2000]), [2000, 0], [2000, 2000], 2.0),
+        ];
+        let size = Vec2::new(300.0, 250.0);
+        let mut dock = saved_palette_on(os, monitors, Some((low, [900, 100])), size);
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        dock.frame(vec![]);
+        let model = Arc::clone(&dock.workspace);
+        let inner = Rect::from_min_size(Pos2::new(900.0, 100.0), size);
+        let outer = Rect::from_min_max(inner.min - Vec2::new(0.0, frame), inner.max);
+        for _ in 0..3 {
+            // The fake window takes the dock's commands with no frame, so it gets its frame back before each pass.
+            dock.windows.child_info(ViewportInfo { outer_rect: Some(outer), ..scaled(true, inner, reported) });
+            dock.workspace = Arc::clone(&model);
+            dock.frame(vec![]);
+        }
+        let least = dock.builder.as_ref().and_then(|builder| builder.min_inner_size).expect("a least size").y;
+        let expected = 180.0 - frame;
+        assert!((least - expected).abs() <= 0.5, "{os:?} at scale {reported}, zoom {zoom} and frame {frame}: {expected}: {least}");
     }
 }
 
@@ -4300,6 +4391,8 @@ fn an_unsaved_native_palette_fits_the_monitor_of_the_main_window() {
         let mut dock = saved_palette_on(os, monitors, None, Vec2::new(300.0, 900.0) / zoom);
         dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
         dock.windows.root_info(info(true, Rect::from_min_size(Pos2::new(left, 10.0), Vec2::new(1000.0, 400.0) / zoom)));
+        // The main window's place is measured at the zoom from the frame after the zoom is set.
+        dock.windows.frame(vec![], vec![], |_| {});
         dock.frame(vec![]);
         let height = dock.builder.as_ref().and_then(|builder| builder.inner_size).expect("an opening size").y;
         let expected = 600.0 / zoom;
@@ -4314,7 +4407,7 @@ fn a_native_palette_caps_its_height_only_while_all_open_groups_are_capped() {
     let column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![3], 0)]);
     let palette = Floating::new(101, column, FLOAT_AT);
     let mut dock = NativeDock::unopened(Os::Linux, Arc::new(FakeSystem::new()), palette, false, 0);
-    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false });
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false, fits: false });
     opened_palette(&mut dock);
     let sizes = DockSizes::of(&dock.windows.ctx);
     let expected = Vec2::new(PALETTE_MOST.x, sizes.window_chrome(false) + 2.0 * (sizes.open_strip() + PALETTE_MOST.y));
@@ -5517,7 +5610,7 @@ fn a_minimized_native_palettes_tab_torn_off_floats_it_with_room_for_its_body() {
 fn a_native_palettes_tab_torn_off_floats_it_at_its_own_float_size() {
     let system = Arc::new(FakeSystem::new());
     let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
-    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped: false, sized: true });
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped: false, sized: true, fits: false });
     dock.frame(vec![]);
     let window = window_rect(&dock, dock.palette.expect("the palette has its window"));
     assert!((window.size() - PALETTE_FLOAT).length() > 1.0, "the window's size is not the palette's float size: {window:?}");
