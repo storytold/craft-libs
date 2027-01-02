@@ -124,8 +124,8 @@ pub(super) fn index_built() {
 }
 
 /// Sets `data`'s variation coordinates to `coords`, each clamped to its axis's range, plus the
-/// optical size if the face has that axis. Axes the face lacks are skipped, and so is a tag that
-/// comes again.
+/// optical size if the face has that axis. Axes the face lacks are skipped, and so are a tag that
+/// comes again and an axis whose minimum is above its maximum.
 #[cfg(all(feature = "system_fonts", not(target_arch = "wasm32")))]
 pub(super) fn instance(mut data: FontData, coords: impl IntoIterator<Item = ([u8; 4], f32)>) -> FontData {
     let axes = data.variation_axes();
@@ -135,8 +135,9 @@ pub(super) fn instance(mut data: FontData, coords: impl IntoIterator<Item = ([u8
         if data.tweak.coords.as_ref().iter().any(|(t, _)| *t == tag_value) {
             continue;
         }
-        if let Some(axis) = axes.iter().find(|axis| axis.tag == tag_value) {
-            data.tweak.coords.push(tag, value.clamp(axis.range.min, axis.range.max));
+        let axis = axes.iter().find(|axis| axis.tag == tag_value);
+        if let Some(value) = axis.and_then(|axis| crate::fonts::faces::within_axis(value, axis.range)) {
+            data.tweak.coords.push(tag, value);
         }
     }
     data

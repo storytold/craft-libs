@@ -1,5 +1,6 @@
 //! Where rows sit: the rows' rect and scroll range, which rows a pass builds, and rows on the screen.
 
+use super::hooks::bar_look;
 use super::{ItemsHooks, ROW};
 use crate::contract::{Collection, Cx, PartsCx};
 use craft_behavior::{Flow, HitLevel, HitPriority, ItemLayout, ScrollPos, SelectionModel};
@@ -131,11 +132,27 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let first = (comp.items().lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
             .then(|| layout.rect(0, ScrollPos::default()).height());
         self.lead_room = first.unwrap_or(0.0).max(0.0);
+        // Columns under a header share the width they are given, so their rows end at the view's end.
+        self.own_columns =
+            self.sheet && !self.header.has_columns() && (0..layout.column_count()).any(|column| layout.column_extent(column).is_some());
     }
 
-    /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
-    pub(super) fn max_offset_x(&self, view: f32) -> f64 {
-        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
+    /// What the rows scroll over sideways in the rows' rect `view`: the width of their content, and the gutter of a docked
+    /// scroll bar that shows, which cuts the rows. Rows that fit the view have no such room, except in a sheet, where the
+    /// gutter cuts the last columns also when they end inside the view.
+    pub(super) fn extent_x(&self, view: Rect) -> f32 {
+        let content = self.content.x;
+        if !self.docked_bar {
+            return content;
+        }
+        let gutter = view.width() - self.clear_of_bar(view, bar_look(&self.scroll_look(), true).lane(), false).width();
+        let room = if self.own_columns { view.width() - gutter } else { view.width() };
+        if f64::from(content - room) > OVERFLOW_TOLERANCE { content + gutter } else { content }
+    }
+
+    /// How far the rows scroll sideways in the rows' rect `view`: nowhere in a view's body, as `max_offset`.
+    pub(super) fn max_offset_x(&self, view: Rect) -> f64 {
+        if self.in_view { 0.0 } else { f64::from((self.extent_x(view) - view.width()).max(0.0)) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {

@@ -45,6 +45,10 @@ fn stitching_functions_use_the_declared_bounds_for_encoding() {
 }
 
 #[cfg(feature = "interpret")]
+#[path = "interpretation/symbolic_truetype_named_encoding.rs"]
+mod symbolic_truetype_named_encoding;
+
+#[cfg(feature = "interpret")]
 mod device {
     use craft_pdf::interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,

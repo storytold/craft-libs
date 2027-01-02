@@ -102,3 +102,29 @@ fn a_double_click_resets_a_pointer_control_and_not_a_text_field() {
     assert_eq!(value, 7, "the text field keeps its value");
     assert!(events.is_empty(), "and reports no edit: {events:?}");
 }
+
+/// A click on one knob that puts another in its place is not the first click of a double click on the other: the next
+/// press there resets nothing, and the one after it does.
+#[trial]
+fn a_press_on_a_knob_that_follows_a_click_on_another_resets_nothing() {
+    let mut frames = Frames::new();
+    let mut value = 7;
+    let mut at = Pos2::ZERO;
+    let mut pass = |frames: &mut Frames, input: Vec<egui::Event>, salt: &str| {
+        frames.frame(input, |ui| {
+            at = Knob { common: Common::new(), value: Bind::bound(&mut value).reset(0) }.id_salt(salt).show(ui).response.rect.center();
+        });
+        (at, value)
+    };
+    let (center, _) = pass(&mut frames, vec![], "first");
+    pass(&mut frames, vec![pointer::moved(center)], "first");
+    pass(&mut frames, vec![pointer::press(center)], "first");
+    pass(&mut frames, vec![pointer::release(center)], "first");
+    let (moved_to, _) = pass(&mut frames, vec![], "second");
+    assert_eq!(moved_to, center, "the second knob stands where the first did");
+    for expected in [7, 0] {
+        pass(&mut frames, vec![pointer::press(center)], "second");
+        let (_, value) = pass(&mut frames, vec![pointer::release(center)], "second");
+        assert_eq!(value, expected, "the value after this press on the second knob");
+    }
+}

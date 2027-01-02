@@ -1,11 +1,13 @@
 //! Saved window placement: reading, writing and recording it in the placement store.
 
-use super::host::{monitors, scale_of};
+use super::host::{monitor_showing, monitors, scale_of};
+use super::shell::os_of;
 use super::{Geometry, Record, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::Monitor;
-use craft_behavior::placement::{Placement, monitor_of};
+use craft_behavior::placement::Placement;
+use craft_host::target::Os;
 use egui::{Context, Rect, ViewportId, ViewportInfo};
 
 /// The root window's state just before it entered full screen, available at graceful shutdown.
@@ -64,16 +66,16 @@ impl RootStandardRestart {
 fn root_standard_facts(ctx: &Context) -> Option<(bool, Option<bool>, Option<Placement>)> {
     let zoom = ctx.zoom_factor();
     // Read before `ctx.input`, which holds the context while the closure runs.
-    let monitors = monitors(ctx);
+    let (monitors, mac) = (monitors(ctx), os_of(ctx) == Os::Mac);
     ctx.input(|input| {
         // A really minimized window has no rects. macOS keeps `minimized` set after a restore from the Dock, so the
         // flag alone does not drop a report that carries its inner rect.
         let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true) || info.inner_rect.is_some())?;
-        Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors)))
+        Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors, mac)))
     })
 }
 
-fn normal_placement(info: &ViewportInfo, zoom: f32, monitors: &[Monitor]) -> Option<Placement> {
+fn normal_placement(info: &ViewportInfo, zoom: f32, monitors: &[Monitor], mac: bool) -> Option<Placement> {
     if info.fullscreen != Some(false) || info.maximized != Some(false) {
         return None;
     }
@@ -86,8 +88,7 @@ fn normal_placement(info: &ViewportInfo, zoom: f32, monitors: &[Monitor]) -> Opt
         normal.normal.pos = [pos.x, pos.y];
         normal.position_px = Some([(pos.x * scale).round() as i32, (pos.y * scale).round() as i32]);
         // The monitor showing most of the window, as `placement_of` records it.
-        let outer_px = Rect::from_min_max(outer.min * zoom * scale, outer.max * zoom * scale);
-        if let Some(monitor) = monitor_of(monitors, outer_px) {
+        if let Some(monitor) = monitor_showing(monitors, mac, outer, (scale, zoom)) {
             normal.monitor = Some(monitor.key.clone());
         }
     }
@@ -201,7 +202,7 @@ pub(super) fn content_room(ctx: &Context) -> Option<Rect> {
 
 /// `previous` (or a new record) updated to where the window with `facts` is: its scale, its state, its size and
 /// outer position unless it is maximized or full screen (which keep the last normal ones), and the monitor showing
-/// most of it, all in the points of `facts`. App windows record their placement with this at zoom 1
+/// most of it at the zoom of `facts`. The size and the position are in the points of `facts`. App windows record their placement with this at zoom 1
 /// ([`record_placement`]); the dock model keeps its native windows' placements in egui points
 /// (`WindowHost::placement`). `None` before the window has an inner rect and a scale.
 pub(super) fn placement_of(ctx: &Context, facts: &viewports::Facts, previous: Option<Placement>) -> Option<Placement> {
@@ -216,8 +217,8 @@ pub(super) fn placement_of(ctx: &Context, facts: &viewports::Facts, previous: Op
         if let Some(outer) = facts.outer {
             next.normal.pos = [outer.min.x, outer.min.y];
             next.position_px = Some([(outer.min.x * scale).round() as i32, (outer.min.y * scale).round() as i32]);
-            let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);
-            if let Some(monitor) = monitor_of(&monitors(ctx), outer_px) {
+            let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+            if let Some(monitor) = monitor_showing(&monitors(ctx), os_of(ctx) == Os::Mac, outer, (scale, zoom)) {
                 next.monitor = Some(monitor.key.clone());
             }
         }
