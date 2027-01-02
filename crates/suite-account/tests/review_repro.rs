@@ -2,15 +2,8 @@
 //! reproduction gist for this crate (skylartaylor, rev `2e9c84f`). Each test asserts the behaviour
 //! the crate's docs and RFC-0025 promise.
 //!
-//! The first two tests below once drove their race through a hook on the [`Memory`] keychain's
-//! `put`, timed to land between [`Store::update_token`]'s keychain write and its second, locked
-//! check. That write now happens only inside the lock, in the second check's own success arm (see
-//! the module docs). Nothing sits between the two checks to hook into any more. A hook that tried
-//! would be asking `update_token` to take a lock it already holds. Real threads racing on a
-//! [`std::sync::Barrier`] replace it, the same device [`concurrent_sign_ins_from_two_threads_lose_no_rows`]
-//! already uses below. The lock makes both outcomes this PR promises hold for every interleaving,
-//! never only the one picked in advance. A race no longer needs to land in one exact window to
-//! prove it.
+//! The tests with two threads or two processes that compete for the accounts lock are in
+//! `src/race_tests.rs`, where a wait for the lock can have no time limit.
 //!
 //! Not adapted here: the gist's `review_h2_forget_during_refresh_is_undone`. `forget` is, by
 //! RFC-0025's "Cross-app lifecycle guarantees" (point 4), a deliberately generation-agnostic,
@@ -18,8 +11,6 @@
 //! in a locked read-change-write over that list can observe it racing a refresh. Fixing that
 //! interleaving would mean giving `forget` list/generation semantics it does not have today, a
 //! broader behaviour change than the three gates this PR closes (see the PR comment).
-
-use std::sync::{Arc, Barrier};
 
 use craft_suite_account::{Error, Memory, NewAccount, Secret, Store, TokenStore};
 
@@ -34,182 +25,7 @@ fn tok(s: &str) -> Secret {
     Secret::new(s.to_owned())
 }
 
-// ---- gate: locked read-change-write on every list mutation -----------------
-
-/// H1b: app A refreshes X while app B signs in Y, on real threads racing to start at the same
-/// moment. A's write must not land a stale copy of the list that was read before B's sign-in, or
-/// Y's row is lost even though Y's token sits in the keychain. `update_token`'s own lock always
-/// re-reads the list fresh right before it commits. That holds for either thread landing first.
-#[test]
-fn refresh_racing_another_sign_in_does_not_lose_that_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let keychain = Memory::new();
-    let app_a = Store::at(Some(dir.path().to_owned()), keychain.clone());
-    let app_b = Store::at(Some(dir.path().to_owned()), keychain.clone());
-
-    let x = app_a.sign_in(&acct("x"), &tok("x1"), NOW).unwrap();
-
-    let start = Arc::new(Barrier::new(2));
-    let (a_start, b_start) = (start.clone(), start.clone());
-    let a_id = x.id.clone();
-    let a = std::thread::spawn(move || {
-        a_start.wait();
-        app_a.update_token(&a_id, x.generation, &tok("x2"), NOW + 1)
-    });
-    let b = std::thread::spawn(move || {
-        b_start.wait();
-        app_b.sign_in(&acct("y"), &tok("y1"), NOW)
-    });
-    a.join().unwrap().unwrap();
-    let y = b.join().unwrap().unwrap();
-
-    let list = Store::at(Some(dir.path().to_owned()), Memory::new()).accounts().unwrap();
-    let ids: Vec<_> = list.accounts.iter().map(|a| a.user.clone()).collect();
-    assert!(
-        list.get(&y.id).is_some(),
-        "Y signed in successfully but its row is gone after X's refresh: accounts on file = {ids:?}, \
-         Y token in keychain = {}",
-        keychain.has(&y.id)
-    );
-}
-
-/// H1c: the same lost update with no hook at all: real threads, separate `Store`s over one folder
-/// (as two applications in one process would be), each signing in its own account. Every sign-in
-/// that returned Ok must be on the list afterwards, and none should fail.
-#[test]
-fn concurrent_sign_ins_from_two_threads_lose_no_rows() {
-    let rounds = 200;
-    let (mut lost, mut failed) = (0, 0);
-    let mut examples = Vec::new();
-    for round in 0..rounds {
-        let dir = tempfile::tempdir().unwrap();
-        let keychain = Memory::new();
-        let start = Arc::new(Barrier::new(2));
-        let handles: Vec<_> = ["a", "b"]
-            .into_iter()
-            .map(|who| {
-                let (path, kc, start) = (dir.path().to_owned(), keychain.clone(), start.clone());
-                std::thread::spawn(move || {
-                    let store = Store::at(Some(path), kc);
-                    start.wait();
-                    store.sign_in(&acct(&format!("{who}-{round}")), &tok(who), NOW)
-                })
-            })
-            .collect();
-        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        let list = Store::at(Some(dir.path().to_owned()), Memory::new()).accounts().unwrap();
-        for r in &results {
-            match r {
-                Ok(a) if list.get(&a.id).is_none() => {
-                    lost += 1;
-                    if examples.len() < 3 {
-                        examples.push(format!("round {round}: sign_in Ok but row missing ({} of 2 rows on file)", list.accounts.len()));
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    failed += 1;
-                    if examples.len() < 3 {
-                        examples.push(format!("round {round}: sign_in Err({e})"));
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        lost == 0 && failed == 0,
-        "{rounds} rounds x 2 concurrent sign-ins: {lost} Ok sign-ins lost their row, {failed} sign-ins failed; e.g. {examples:#?}"
-    );
-}
-
-/// Helper for the two-process case below: when REVIEW_DIR is set, sign in REVIEW_N accounts named
-/// REVIEW_WHO-i into that folder. Does nothing in a normal run.
-#[test]
-fn concurrent_sign_in_helper() {
-    let (Ok(dir), Ok(who)) = (std::env::var("REVIEW_DIR"), std::env::var("REVIEW_WHO")) else { return };
-    let n: usize = std::env::var("REVIEW_N").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
-    let store = Store::at(Some(dir.into()), Memory::new());
-    for i in 0..n {
-        store.sign_in(&acct(&format!("{who}-{i}")), &tok(&who), NOW).unwrap();
-    }
-}
-
-/// The gate's named case: two OS processes (this test binary re-run as the helper above), each
-/// signing in 100 distinct accounts into one suite folder. All 200 succeed (Ok), so 200 rows must
-/// be on file: real processes rather than simulated interleaving, since this crate's own test
-/// binary can spawn itself and CI here can run child processes.
-#[test]
-fn concurrent_sign_ins_from_two_processes_lose_no_rows() {
-    if std::env::var("REVIEW_DIR").is_ok() {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let exe = std::env::current_exe().unwrap();
-    let children: Vec<_> = ["p", "q"]
-        .into_iter()
-        .map(|who| {
-            std::process::Command::new(&exe)
-                .args(["--exact", "concurrent_sign_in_helper", "--test-threads=1"])
-                .env("REVIEW_DIR", dir.path())
-                .env("REVIEW_WHO", who)
-                .env("REVIEW_N", "100")
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    for mut c in children {
-        assert!(c.wait().unwrap().success(), "a helper process failed a sign_in");
-    }
-    let list = Store::at(Some(dir.path().to_owned()), Memory::new()).accounts().unwrap();
-    assert_eq!(
-        list.accounts.len(),
-        200,
-        "two processes each completed 100 successful sign_in calls, but only {} rows are on file",
-        list.accounts.len()
-    );
-}
-
 // ---- gate: generations monotonic across removal and re-add -----------------
-
-/// The gate's named case "refresh-racing-discard": app A refreshes X's token while app B signs X
-/// out (`discard`), on real threads racing to start at the same moment. Removal must win (RFC-0025
-/// lifecycle guarantee 2) whichever one actually lands first: neither the row nor the keychain
-/// entry may come back, whether the refresh commits before the discard removes it, or the discard
-/// lands first and the refresh's own second check then refuses a tombstoned account.
-#[test]
-fn refresh_racing_discard_resurrects_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let keychain = Memory::new();
-    let app_a = Store::at(Some(dir.path().to_owned()), keychain.clone());
-    let app_b = Store::at(Some(dir.path().to_owned()), keychain.clone());
-
-    let x = app_a.sign_in(&acct("x"), &tok("x-session-1"), NOW).unwrap();
-
-    let start = Arc::new(Barrier::new(2));
-    let (a_start, b_start) = (start.clone(), start.clone());
-    let a_id = x.id.clone();
-    let a = std::thread::spawn(move || {
-        a_start.wait();
-        app_a.update_token(&a_id, x.generation, &tok("x-session-1-refreshed"), NOW + 1)
-    });
-    let b_id = x.id.clone();
-    let b = std::thread::spawn(move || {
-        b_start.wait();
-        app_b.discard(&b_id)
-    });
-    let refreshed = a.join().unwrap();
-    b.join().unwrap().unwrap();
-
-    let after = Store::at(Some(dir.path().to_owned()), Memory::new()).accounts().unwrap();
-    let row_back = after.get(&x.id).is_some();
-    let token_back = keychain.has(&x.id);
-    assert!(
-        !row_back && !token_back,
-        "sign-out (discard) must win over an in-flight refresh; instead update_token returned {:?}, \
-         row present after discard = {row_back}, keychain entry present after discard = {token_back}",
-        refreshed.as_ref().map(|a| a.generation)
-    );
-}
 
 /// The gate's named case "stale-refresh-after-discard-and-re-add": a refresh that started under
 /// session 1 lands after the account was discarded and signed in again (session 2). Generations

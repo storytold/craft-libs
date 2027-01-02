@@ -140,8 +140,8 @@ impl Settings {
         }
     }
 
-    /// Regions with fewer pixels merge into a neighbour: the smallest squares that stay are 6 px
-    /// wide at Simplicity 0–2, 12 px at 4, 48 px at 6 and 96 px at 7, whatever the image's size.
+    /// Regions with fewer pixels merge into a neighbour: the smallest squares that stay are 5 px
+    /// wide at Simplicity 0–2, 10 px at 4, 39 px at 6 and 71 px at 7, whatever the image's size.
     fn min_area(&self) -> u32 {
         const AREA: [f32; 11] = [25.0, 25.0, 25.0, 50.0, 100.0, 400.0, 1500.0, 5000.0, 10000.0, 16000.0, 30000.0];
         by_simplicity(&AREA, self.simplicity).round() as u32
@@ -668,5 +668,21 @@ mod tests {
         let r = Rect::new(0, 0, w as i32, h as i32);
         assert_eq!(trace(&c, r, &settings(6, 0.0, 2.0)).regions.len(), 2, "the speck stays at simplicity 0");
         assert_eq!(trace(&c, r, &settings(6, 10.0, 2.0)).regions.len(), 1, "the speck merges at simplicity 10");
+    }
+
+    #[test]
+    fn a_square_stays_from_the_documented_width_on() {
+        // The area around the largest square is itself too large to merge.
+        let r = Rect::new(0, 0, 200, 200);
+        let shapes = |side: usize, simplicity: f32| {
+            let inside = 10..10 + side;
+            let c: Vec<Px> =
+                (0..200 * 200).map(|i| if inside.contains(&(i % 200)) && inside.contains(&(i / 200)) { [0.9; 3] } else { [0.1; 3] }).collect();
+            trace(&c, r, &settings(4, simplicity, 2.0)).regions.len()
+        };
+        for (simplicity, smallest) in [(0.0, 5), (2.0, 5), (4.0, 10), (6.0, 39), (7.0, 71)] {
+            assert_eq!(shapes(smallest, simplicity), 2, "{smallest} px stay at simplicity {simplicity}");
+            assert_eq!(shapes(smallest - 1, simplicity), 1, "{} px merge at simplicity {simplicity}", smallest - 1);
+        }
     }
 }
