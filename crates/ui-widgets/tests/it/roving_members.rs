@@ -142,6 +142,46 @@ fn right_moves_past_a_readout_in_a_roving_row_and_cmd_z_on_it_runs_the_app_undo(
     assert_eq!(fixture.focused_stop(), on_field, "Left comes back to the readout");
 }
 
+/// The items of a command strip in a bar are members of the bar: the arrows go through them to the button after the strip,
+/// and back to the button before it.
+#[trial]
+fn the_arrows_go_through_a_command_strip_in_a_bar() {
+    use craft_behavior::IconId;
+    use craft_ui::bars::{Bar, BarItem, BarItems, BarKind};
+    use craft_ui::buttons::IconButton;
+    use craft_ui::runtime::commands::{CommandState, EditCommands};
+    for kind in [BarKind::Tool, BarKind::Options] {
+        let ids = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&ids);
+        let mut fixture = Fixture::new(move |ui| {
+            Bar::new("Tools", kind).show(ui, |ui, _| {
+                let first = IconButton::new(IconId::new("settings")).label("First").show(ui).id;
+                let strip = BarItems::new(vec![BarItem::new(EditCommands::Undo), BarItem::new(EditCommands::Redo)]).show(ui).response.id;
+                let last = IconButton::new(IconId::new("close")).label("Last").show(ui).id;
+                seen.set(Some((first, strip, last)));
+            });
+        });
+        for command in [EditCommands::Undo, EditCommands::Redo] {
+            fixture.command_state(command, CommandState::new().enabled(true));
+        }
+        fixture.room(vec2(600.0, 80.0)).settle();
+        let (first, strip, last) = ids.get().expect("the bar ran");
+        let at = |fixture: &Fixture| fixture.focused_stop().map(|(id, part)| (id, part.and_then(|part| part.index)));
+        let members = [(first, None), (strip, Some(0)), (strip, Some(1)), (last, None)];
+        request(fixture.ctx(), FocusTarget::Id(first));
+        fixture.settle();
+        assert_eq!(at(&fixture), Some(members[0]), "{kind:?}: the first button has the focus");
+        for member in &members[1..] {
+            fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+            assert_eq!(at(&fixture), Some(*member), "{kind:?}: Right goes to the next member");
+        }
+        for member in members[..3].iter().rev() {
+            fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+            assert_eq!(at(&fixture), Some(*member), "{kind:?}: Left goes to the member before");
+        }
+    }
+}
+
 /// L-245 (journey 6): an Escape nothing took left a button in a roving row holding the keyboard, so Space kept pressing
 /// the button and never reached the app's transport. Escape lets the keyboard go (a second Escape where the first went
 /// back to the row), and Space then reaches the app reading the keys nothing took.

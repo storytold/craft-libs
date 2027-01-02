@@ -263,6 +263,12 @@ pub trait CustomImage: Hash + Clone + Send + Sync + 'static {
     fn separation_space(&self) -> Option<SeparationSpace> {
         None
     }
+    /// Return whether viewers are asked to smooth the alpha channel, which is written as the
+    /// soft mask of the image. `None` uses the setting that [`Image::from_custom`] gets for the
+    /// image. Ignored for an image without an alpha channel.
+    fn interpolate_alpha(&self) -> Option<bool> {
+        None
+    }
 }
 
 struct ImageMetadata {
@@ -295,6 +301,14 @@ struct ImageRepr {
     metadata: ImageMetadata,
     sip: u128,
     interpolate: bool,
+    /// Whether the soft mask asks for smoothing. Without an alpha channel, the same as `interpolate`.
+    interpolate_alpha: bool,
+}
+
+/// The identity of an image in an encoded file. Images of the same file are written as one image
+/// only when their color profile and smoothing are the same too.
+fn encoded_hash(data: &[u8], metadata: &ImageMetadata, interpolate: bool) -> u128 {
+    (data.sip_hash(), metadata.icc.clone(), interpolate).sip_hash()
 }
 
 impl ImageRepr {
@@ -340,27 +354,29 @@ pub struct Image(Arc<ImageRepr>);
 impl Image {
     /// Create a new bitmap image from a `.png` file.
     pub fn from_png(data: Data, interpolate: bool) -> Result<Image, String> {
-        let hash = data.as_ref().sip_hash();
         let metadata = png_metadata(data.as_ref())?;
+        let hash = encoded_hash(data.as_ref(), &metadata, interpolate);
 
         Ok(Self(Arc::new(ImageRepr {
             inner: Deferred::new(move || decode_png(data.as_ref())),
             metadata,
             sip: hash,
             interpolate,
+            interpolate_alpha: interpolate,
         })))
     }
 
     /// Create a new bitmap image from a `.jpg` file.
     pub fn from_jpeg(data: Data, interpolate: bool) -> Result<Image, String> {
-        let hash = data.as_ref().sip_hash();
         let metadata = jpeg_metadata(data.as_ref())?;
+        let hash = encoded_hash(data.as_ref(), &metadata, interpolate);
 
         Ok(Self(Arc::new(ImageRepr {
             inner: Deferred::new(move || decode_jpeg(data)),
             metadata,
             sip: hash,
             interpolate,
+            interpolate_alpha: interpolate,
         })))
     }
 
@@ -371,30 +387,32 @@ impl Image {
         icc_profile: Option<Data>,
         interpolate: bool,
     ) -> Result<Image, String> {
-        let hash = data.as_ref().sip_hash();
         let mut metadata = jpeg_metadata(data.as_ref())?;
         let icc_profile =
             icc_profile.and_then(|d| get_icc_profile_type(d.as_ref(), metadata.color_space));
         metadata.icc = icc_profile;
+        let hash = encoded_hash(data.as_ref(), &metadata, interpolate);
 
         Ok(Self(Arc::new(ImageRepr {
             inner: Deferred::new(move || decode_jpeg(data)),
             metadata,
             sip: hash,
             interpolate,
+            interpolate_alpha: interpolate,
         })))
     }
 
     /// Create a new bitmap image from a `.gif` file.
     pub fn from_gif(data: Data, interpolate: bool) -> Result<Image, String> {
-        let hash = data.as_ref().sip_hash();
         let metadata = gif_metadata(data.as_ref())?;
+        let hash = encoded_hash(data.as_ref(), &metadata, interpolate);
 
         Ok(Self(Arc::new(ImageRepr {
             inner: Deferred::new(move || decode_gif(data)),
             metadata,
             sip: hash,
             interpolate,
+            interpolate_alpha: interpolate,
         })))
     }
 
@@ -402,14 +420,15 @@ impl Image {
     ///
     /// Returns `None` if krilla was unable to parse the file.
     pub fn from_webp(data: Data, interpolate: bool) -> Result<Image, String> {
-        let hash = data.as_ref().sip_hash();
         let metadata = webp_metadata(data.as_ref())?;
+        let hash = encoded_hash(data.as_ref(), &metadata, interpolate);
 
         Ok(Self(Arc::new(ImageRepr {
             inner: Deferred::new(move || decode_webp(data)),
             metadata,
             sip: hash,
             interpolate,
+            interpolate_alpha: interpolate,
         })))
     }
 
@@ -418,7 +437,11 @@ impl Image {
     /// Returns an error if the dimensions of the image and the length of the
     /// data don't match.
     pub fn from_custom<T: CustomImage>(image: T, interpolate: bool) -> Result<Image, String> {
-        let hash = (image.clone(), interpolate).sip_hash();
+        let interpolate_alpha = image
+            .alpha_channel()
+            .and_then(|_| image.interpolate_alpha())
+            .unwrap_or(interpolate);
+        let hash = (image.clone(), interpolate, interpolate_alpha).sip_hash();
         let mut metadata = ImageMetadata {
             size: image.size(),
             color_space: image.color_space(),
@@ -482,12 +505,13 @@ impl Image {
             metadata,
             sip: hash,
             interpolate,
+            interpolate_alpha,
         })))
     }
 
     /// Create a new RGB image from raw RGBA pixels.
     pub fn from_rgba8(data: Vec<u8>, width: u32, height: u32) -> Self {
-        let hash = data.sip_hash();
+        let hash = (data.as_slice().sip_hash(), width, height).sip_hash();
         let metadata = ImageMetadata {
             has_alpha: true,
             size: (width, height),
@@ -511,6 +535,7 @@ impl Image {
             metadata,
             sip: hash,
             interpolate: false,
+            interpolate_alpha: false,
         }))
     }
 
@@ -566,7 +591,7 @@ impl Image {
             }
         });
 
-        if self.0.interpolate {
+        if self.0.interpolate || self.0.interpolate_alpha {
             sc.register_validation_error(ValidationError::ImageInterpolation(sc.location));
         }
 
@@ -632,7 +657,7 @@ impl Image {
                         DEVICE_GRAY.to_pdf_name(),
                     );
 
-                    if self.0.interpolate {
+                    if self.0.interpolate_alpha {
                         s_mask.interpolate(true);
                     }
 

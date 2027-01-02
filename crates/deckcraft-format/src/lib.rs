@@ -213,6 +213,9 @@ impl<'a> Package<'a> {
         if f.size() > max {
             return Err(FormatError::Damaged(format!("{name} is too large")));
         }
+        if craft_zip::entry::zip_file_has_no_data(&f) {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::with_capacity(usize::try_from(f.size().min(64 << 20)).unwrap_or(0));
         let mut f = f.take(max.saturating_add(1));
         let read = f.read_to_end(&mut out);

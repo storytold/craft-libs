@@ -4,7 +4,9 @@
 use craft_behavior::PixelSize;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{HostedSaveForWeb, SaveForWebOptions, WantedVariant, WebFormat, WebPreset, WebPresetEvent, WebVariant};
+use craft_ui::patterns::form_dialogs::{
+    HostedSaveForWeb, SaveForWebOptions, WantedVariant, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
+};
 use craft_ui::testing::{Fixture, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Vec2};
@@ -217,6 +219,35 @@ fn choosing_save_settings_again_keeps_the_typed_name() {
     assert!(
         events.iter().any(|event| matches!(event, WebPresetEvent::Saved(preset) if preset.name == "Mine")),
         "the typed name is saved: {events:?}"
+    );
+}
+
+/// A picked matte of the colour saved in a Foreground Color preset is another setting for a host with its own
+/// foreground: Save Settings… opens its name rows, and they stay until the name is saved.
+#[trial]
+fn the_name_rows_stay_open_for_a_picked_matte_of_a_foreground_presets_saved_colour() {
+    let mut saved = SaveForWebOptions::default();
+    saved.matte_kind = WebMatte::Foreground;
+    saved.matte = [200, 0, 0];
+    let mut picked = saved.clone();
+    picked.matte_kind = WebMatte::Other;
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture())
+        .matte_colors([10, 20, 30], [4, 5, 6])
+        .options(picked)
+        .presets(vec![WebPreset::new("Over foreground", saved)]);
+    let (host, _, mut fixture) = open(web);
+    open_menu(&mut fixture);
+    assert!(enabled(&fixture, "Save Settings…"), "no preset holds the picked matte");
+    choose(&mut fixture, "Save Settings…");
+    fixture.idle(4);
+    assert!(fixture.by_label("Settings name").is_some(), "the name rows stay open");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("Red").key(Key::Enter, Modifiers::NONE).idle(4);
+    let events = with_web(&host, HostedSaveForWeb::take_preset_events);
+    assert!(
+        matches!(events.as_slice(), [WebPresetEvent::Saved(preset)]
+            if preset.name == "Red" && preset.options.matte_kind == WebMatte::Other && preset.options.matte == [200, 0, 0]),
+        "the picked matte is saved: {events:?}"
     );
 }
 

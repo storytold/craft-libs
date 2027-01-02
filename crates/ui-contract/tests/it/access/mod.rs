@@ -2,6 +2,7 @@
 
 pub(crate) mod behind_modal;
 pub(crate) mod bounds;
+pub(crate) mod by_label;
 pub(crate) mod controls;
 pub(crate) mod disabled_actions;
 pub(crate) mod face_record;

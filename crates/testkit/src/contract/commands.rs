@@ -185,10 +185,10 @@ struct Ran {
 
 /// Runs the commands of `part` in each document of the app, each with valid parameters and then with one invalid
 /// parameter in a call that it takes. A command that takes none of the valid calls is in [`Report::unchecked`], and so is
-/// each one when the app gives no document.
+/// each one when the app gives no document. Each call gets a session of its own from [`App::open`], except that a call
+/// which changed the document runs again in the same one.
 pub fn check<A: App>(app: &A, part: Part) -> Report {
-    let commands: Vec<Command> = app.commands().into_iter().enumerate().filter(|(at, _)| part.takes(*at)).map(|(_, c)| c).collect();
-    let mut report = Report::new(commands.iter().map(|c| c.id.clone()));
+    let (commands, mut report) = Report::on_part(app.commands(), part, |command| &command.id);
     let mut refusals: BTreeMap<String, Option<String>> = BTreeMap::new();
     let common = app.fixtures().into_iter().map(|fixture| (fixture, false));
     for (fixture, special) in common.chain(app.special().into_iter().map(|fixture| (fixture, true))) {
@@ -244,14 +244,12 @@ impl<A: App> Suite<'_, A> {
 
     /// Runs a call that the command should take, and runs it again when it changed the document and left it in front. The
     /// second call finds the state that it asks for, is refused, or changes the document once more, and the same rules hold
-    /// for it. An error tells why the command did not take the first call. The session is as before afterwards.
+    /// for it. An error tells why the command did not take the first call. The session is a new one afterwards, also when
+    /// the document is as before: the call can have changed what no snapshot holds, such as the selection or the tool.
     fn valid(&mut self, command: &Command, call: &Value) -> Result<(), String> {
         let first = self.run(command, call, "");
-        if first.same {
-            return first.taken;
-        }
         // An undo that failed can have left another document in front, where the call is not repeated.
-        if first.taken.is_ok() && !first.panicked && self.app.in_front(&self.session) {
+        if !first.same && first.taken.is_ok() && !first.panicked && self.app.in_front(&self.session) {
             self.run(command, call, "the second time: ");
         }
         self.session = self.app.open(self.fixture);
@@ -349,7 +347,7 @@ impl<A: App> Suite<'_, A> {
         }
     }
 
-    /// Runs a call that the command has to refuse, leaving everything as it was.
+    /// Runs a call that the command has to refuse, leaving everything as it was. The session is a new one afterwards.
     fn refused(&mut self, command: &Command, rule: &'static str, row: &str, call: &Value) {
         let app = self.app;
         let (before, steps) = (app.snapshot(&self.session), app.steps(&self.session));
@@ -362,9 +360,7 @@ impl<A: App> Suite<'_, A> {
             Ok(Err(why)) if !same => self.fail(FAILED, row, call, &format!("the document or its steps changed; refused with: {why}")),
             Ok(Err(_)) => {}
         }
-        if !same {
-            self.session = app.open(self.fixture);
-        }
+        self.session = app.open(self.fixture);
     }
 }
 
