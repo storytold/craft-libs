@@ -13,7 +13,7 @@ ignore = [
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error arrives through fmt-derive. It runs only at compile time. Remove when nothing depends on it." },
     { id = "RUSTSEC-2024-0436", reason = "paste arrives through gemm and pulp (candle-core) and rav1e. It runs only at compile time. Remove when nothing depends on it." },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser arrives through rustybuzz, and craft-prepress and the tests of the font and PDF crates depend on it. Remove when nothing depends on it." },
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz arrives through the vendored krilla, and the tests of the font crates depend on it. Remove when nothing depends on it." },
+    { id = "RUSTSEC-2026-0206", reason = "The tests of the font crates depend on rustybuzz. Remove when nothing depends on it." },
     { id = "RUSTSEC-2026-0370", reason = "zvariant arrives through zbus. Remove when zbus replaces it." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names arrives through zbus. Remove when zbus replaces it." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive arrives through zbus. Remove when zbus replaces it." },

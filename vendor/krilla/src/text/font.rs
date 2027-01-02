@@ -13,7 +13,7 @@ use yoke::{Yoke, Yokeable};
 
 use crate::geom::Rect;
 use crate::text::GlyphId;
-use crate::util::Prehashed;
+use crate::util::{stable_hash128, Prehashed};
 use crate::Data;
 
 /// An OpenType font. Can be a TrueType, OpenType font or a TrueType collection.
@@ -39,6 +39,8 @@ impl Font {
 
     /// Like [`Font::new`], creates a new font from some data, but allows you to specify
     /// variation coordinates in case the font is variable.
+    ///
+    /// Also returns `None` if a coordinate is infinite or not a number.
     pub fn new_variable(data: Data, index: u32, variation_coords: &[(Tag, f32)]) -> Option<Self> {
         let font_info = FontInfo::new(data.as_ref(), index, variation_coords)?;
 
@@ -73,6 +75,22 @@ impl Font {
 
     pub(crate) fn postscript_name(&self) -> Option<&str> {
         self.0.font_info.postscript_name.as_deref()
+    }
+
+    /// The name of the instance, when it is not the name of the default instance.
+    pub(crate) fn instance_name(&self) -> Option<&str> {
+        self.postscript_name()
+            .filter(|_| self.0.font_info.is_named_as_instance)
+    }
+
+    /// Whether the PostScript name of the default instance tells of a serif font.
+    pub(crate) fn is_serif(&self) -> bool {
+        self.0.font_info.is_serif
+    }
+
+    /// Whether the outlines are italic or oblique.
+    pub(crate) fn is_italic(&self) -> bool {
+        self.0.font_info.is_italic
     }
 
     /// Return the index of the font.
@@ -220,6 +238,9 @@ pub(crate) struct FontInfo {
     global_bbox: Rect,
     num_glyphs: u32,
     postscript_name: Option<String>,
+    is_named_as_instance: bool,
+    is_serif: bool,
+    is_italic: bool,
     ascent: FiniteF32,
     descent: FiniteF32,
     cap_height: Option<FiniteF32>,
@@ -251,6 +272,9 @@ impl Hash for Repr {
 
 impl FontInfo {
     pub(crate) fn new(data: &[u8], index: u32, var_coords: &[(Tag, f32)]) -> Option<Self> {
+        if var_coords.iter().any(|(_, value)| !value.is_finite()) {
+            return None;
+        }
         let font_ref = FontRef::from_index(data, index).ok()?;
         let location = font_ref.axes().location(
             var_coords
@@ -275,9 +299,29 @@ impl FontInfo {
         )?;
         let is_monospaced = metrics.is_monospace;
         let cap_height = metrics.cap_height.map(|n| FiniteF32::new(n).unwrap());
-        let italic_angle = FiniteF32::new(metrics.italic_angle).unwrap();
-        let weight = FiniteF32::new(font_ref.attributes().weight.value())?;
-        let stretch = FiniteF32::new(font_ref.attributes().stretch.ratio())?;
+        // The tables describe the default instance, so an axis away from its default replaces
+        // what they say.
+        let axis_values = AxisValue::all(&font_ref, var_coords);
+        let axis = |tag: &[u8; 4]| axis_values.iter().find(|a| &a.tag.to_be_bytes() == tag);
+        let moved = |tag: &[u8; 4]| axis(tag).filter(|a| !a.is_default).map(|a| a.value);
+        // The axis `ital` goes from 0, upright, to 1, italic.
+        let made_upright = moved(b"ital").is_some_and(|italic| italic < 0.5);
+        let default_angle = if made_upright {
+            axis(b"slnt").map_or(0.0, |a| a.value)
+        } else {
+            metrics.italic_angle
+        };
+        let italic_angle =
+            FiniteF32::new(moved(b"slnt").unwrap_or(default_angle)).unwrap_or_default();
+        let is_italic = italic_angle.get() != 0.0 || axis(b"ital").is_some_and(|a| a.value >= 0.5);
+        let weight = FiniteF32::new(moved(b"wght").map_or_else(
+            || font_ref.attributes().weight.value(),
+            |weight| weight.clamp(1.0, 1000.0),
+        ))?;
+        let stretch = FiniteF32::new(moved(b"wdth").map_or_else(
+            || font_ref.attributes().stretch.ratio(),
+            |percent| percent / 100.0,
+        ))?;
         let units_per_em = metrics.units_per_em;
 
         let global_bbox = metrics
@@ -295,7 +339,8 @@ impl FontInfo {
                 name.name_record().iter().find_map(|n| {
                     if n.name_id.get() == NameId::POSTSCRIPT_NAME {
                         if let Ok(string) = n.string(name.string_data()) {
-                            return Some(string.to_string());
+                            // A PDF name can't have a null character.
+                            return Some(string.to_string().replace('\0', ""));
                         }
                     }
 
@@ -305,6 +350,16 @@ impl FontInfo {
                 None
             }
         };
+        let is_serif = postscript_name
+            .as_ref()
+            .is_some_and(|name| name.contains("Serif"));
+        let instance_name = if axis_values.iter().all(|a| a.is_default) {
+            None
+        } else {
+            instance_name(&font_ref, &axis_values)
+        };
+        let is_named_as_instance = instance_name.is_some();
+        let postscript_name = instance_name.or(postscript_name);
 
         let has_glyf = font_ref.glyf().is_ok();
         let has_cff = font_ref.cff().is_ok();
@@ -322,6 +377,9 @@ impl FontInfo {
             num_glyphs,
             units_per_em,
             postscript_name,
+            is_named_as_instance,
+            is_serif,
+            is_italic,
             ascent,
             cap_height,
             has_glyf,
@@ -339,6 +397,149 @@ impl FontInfo {
     pub(crate) fn can_be_cid_font(&self) -> bool {
         self.has_cff || self.has_glyf || self.has_cff2
     }
+}
+
+/// The value of one axis of a variable font.
+struct AxisValue {
+    tag: skrifa::Tag,
+    /// The value in the units of the axis, inside its range.
+    value: f32,
+    is_default: bool,
+    /// Values whose 16.16 fixed-point numbers differ by less than this are the same.
+    tolerance: f64,
+}
+
+impl AxisValue {
+    fn is_at(&self, value: f32) -> bool {
+        (fixed_point(self.value) - fixed_point(value)).abs() < self.tolerance
+    }
+
+    /// The values of all axes of `font` at the coordinates `var_coords`, in the order of the font.
+    /// As for the outlines, the last coordinate of an axis counts, and an axis without one has
+    /// its default.
+    fn all(font: &FontRef<'_>, var_coords: &[(Tag, f32)]) -> Vec<Self> {
+        font.axes()
+            .iter()
+            .map(|axis| {
+                let tag = axis.tag();
+                let coord = var_coords
+                    .iter()
+                    .rev()
+                    .find(|(t, _)| *t.get() == tag.to_be_bytes());
+                let default = axis.default_value();
+                let value = coord.map_or(default, |(_, value)| {
+                    value.max(axis.min_value()).min(axis.max_value())
+                });
+                // One step of the normalized coordinates, which have 14 bits after the point, but
+                // at most a thousandth. On a very short axis only equal numbers are the same.
+                let range = fixed_point(axis.max_value()) - fixed_point(axis.min_value());
+                let mut axis_value = Self {
+                    tag,
+                    value,
+                    is_default: false,
+                    tolerance: (range / 16384.0).clamp(1.0, 65.0),
+                };
+                axis_value.is_default = axis_value.is_at(default);
+                axis_value
+            })
+            .collect()
+    }
+}
+
+/// The 16.16 fixed-point number of `value`, the form in which a font stores it, as a whole number.
+fn fixed_point(value: f32) -> f64 {
+    (f64::from(value) * 65536.0).round()
+}
+
+/// Whether `name` can be the PostScript name of an instance: not too long, and only printable ASCII characters without a space or one of
+/// the delimiters `[](){}<>/%`.
+fn is_postscript_name(name: &str) -> bool {
+    (1..=MAX_INSTANCE_NAME_LEN).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"[](){}<>/%".contains(&b))
+}
+
+/// The longest name of an instance. The writers keep a name of this length whole beside the tag
+/// of a subset and the name of the encoding.
+const MAX_INSTANCE_NAME_LEN: usize = 109;
+
+/// The longest start of a name that Technical Note #5902 allows for the instances.
+const MAX_PREFIX_LEN: usize = 63;
+
+/// The PostScript name of the instance of `font` at `axis_values`, by Technical Note #5902,
+/// "Generating PostScript Names for Fonts Using OpenType Font Variations".
+///
+/// A named instance has the name that the font gives it, or the prefix of the font and the name
+/// of its style: `Family-Bold`. Another instance has the prefix and each value that is not the
+/// default: `Family_650wght`. A name that is too long ends with a hash of its values instead.
+/// Returns `None` when the font has no family name with an ASCII letter or digit.
+fn instance_name(font: &FontRef<'_>, axis_values: &[AxisValue]) -> Option<String> {
+    let text = |id: NameId| {
+        let string = font.localized_strings(id).english_or_first()?.to_string();
+        (!string.is_empty()).then_some(string)
+    };
+    let letters = |string: String| {
+        let kept: String = string.chars().filter(char::is_ascii_alphanumeric).collect();
+        (!kept.is_empty()).then_some(kept)
+    };
+
+    let instance = font.named_instances().iter().find(|instance| {
+        let same = instance
+            .user_coords()
+            .zip(axis_values)
+            .filter(|(coord, axis)| axis.is_at(*coord));
+        same.count() == axis_values.len()
+    });
+    if let Some(name) = instance
+        .as_ref()
+        .and_then(|i| i.postscript_name_id())
+        .and_then(text)
+        .filter(|name| is_postscript_name(name))
+    {
+        return Some(name);
+    }
+
+    let mut prefix = [
+        NameId::VARIATIONS_POSTSCRIPT_NAME_PREFIX,
+        NameId::TYPOGRAPHIC_FAMILY_NAME,
+        NameId::FAMILY_NAME,
+    ]
+    .into_iter()
+    .find_map(|id| text(id).and_then(letters))?;
+    prefix.truncate(MAX_PREFIX_LEN);
+
+    let style = instance.and_then(|i| text(i.subfamily_name_id()).and_then(letters));
+    let name = if let Some(style) = style {
+        format!("{prefix}-{style}")
+    } else {
+        let mut name = prefix.clone();
+        for axis in axis_values.iter().filter(|a| !a.is_default) {
+            let tag = letters(axis.tag.to_string()).unwrap_or_default();
+            name.push_str(&format!("_{}{tag}", axis_number(axis.value)));
+        }
+        name
+    };
+    if name.len() > MAX_INSTANCE_NAME_LEN {
+        return Some(format!("{prefix}-{:032X}...", stable_hash128(&name)));
+    }
+    Some(name)
+}
+
+/// The shortest decimal number that gives `value` or its 16.16 fixed-point number, the form in
+/// which a font stores it.
+fn axis_number(value: f32) -> String {
+    let fixed = |value: f64| (value * 65536.0).round();
+    // Adding zero takes the sign from a negative zero.
+    let rounded = fixed(f64::from(value)) / 65536.0 + 0.0;
+    let same = |s: &String| {
+        s.parse()
+            .is_ok_and(|v: f64| v as f32 == value || fixed(v) == fixed(rounded))
+    };
+    (0..5)
+        .map(|digits| format!("{rounded:.digits$}"))
+        .find(same)
+        .unwrap_or_else(|| format!("{rounded:.5}"))
 }
 
 /// A yoke so that we can attach a `FontRef` object to the corresponding `Font`,
