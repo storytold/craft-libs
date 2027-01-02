@@ -175,7 +175,7 @@ fn panel_with_demosaic(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     RawDevelopPanel::new(settings_at.bind(settings)).demosaic(Demosaic::Ahd).show(ui).into()
 }
 
-/// A click on the Color Mixer's Saturation tab, the second of its three.
+/// A click on the Color Mixer's Saturation tab, the second of its four.
 fn saturation_tab(fixture: &mut Fixture) {
     if let Some(tab) = fixture.by_role(Role::TAB).get(1).cloned() {
         fixture.click(&tab);
