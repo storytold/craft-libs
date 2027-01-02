@@ -1461,10 +1461,11 @@ impl<'a> PianoRoll<'a> {
                 draw.stroke(&shape, row_edge(draw, self.fit_keyboard, rect, StrokeWidth::Hairline), style.outline);
             }
         }
-        // A held resize changes no note yet: each note it holds shows its new length see-through over the note.
+        // A held resize changes no note yet: each note it holds shows its new length see-through over the note, and a
+        // note already shorter than the least one never grows from a shortening drag.
         if let Some((held, dlen, least)) = &self.resizing {
             for note in self.notes.iter().filter(|note| held.contains(&note.id)) {
-                let resized = PianoNote { len: (note.len + *dlen).max(*least), ..note.clone() };
+                let resized = PianoNote { len: (note.len + *dlen).max(note.len.min(*least)), ..note.clone() };
                 let Some(rect) = layout.shown(&resized, axis) else { continue };
                 let shape = PaintShape::Rect(rect, square);
                 draw.faded(Opacity::TINT, |draw| draw.fill(&shape, ink_for(note).unwrap_or(style.note)));
@@ -1548,8 +1549,9 @@ pub enum NoteEdit {
     },
     /// Resizes the ends of the notes an end drag took hold of: the selection when the grabbed note is in it, else that
     /// note. The roll previews the drag itself and changes no note: the host applies the commit, every note's length
-    /// changed by `dlen` and none shorter than `least`, as one edit. A release back within reach of where the drag
-    /// began commits `dlen` zero; Escape and a lost keyboard cancel.
+    /// changed by `dlen` and none made shorter than `least`, as one edit. A note already shorter than `least` keeps its
+    /// length when `dlen` shortens and grows by `dlen` when it lengthens, as the preview shows it. A release back within
+    /// reach of where the drag began commits `dlen` zero; Escape and a lost keyboard cancel.
     Resize {
         /// The id of the note whose end was grabbed.
         note: u64,
@@ -1557,7 +1559,7 @@ pub enum NoteEdit {
         notes: Vec<u64>,
         /// The change of length: the grabbed note's, its end on the snapped time and its length at least `least`.
         dlen: Tick,
-        /// The shortest a note becomes: the grid cell at the grabbed note's start.
+        /// The shortest a note becomes, unless it was shorter before: the grid cell at the grabbed note's start.
         least: Tick,
     },
     /// Lengthens notes by a cell: the + and − keys.
