@@ -141,8 +141,8 @@ pub enum GoToPlace {
     /// view's top.
     #[default]
     AfterRowAbove,
-    /// PdfCraft's, as production places it: the page gap above the page's top, or above the fraction of it, never
-    /// above the document's start.
+    /// Leave a page gap above the requested page or fraction, stopping at the document's start.
+    /// In continuous two-page view, a jump to a page's top shows the whole spread if it fits with the gap.
     GapAbove,
 }
 
@@ -1124,7 +1124,7 @@ fn run_pass(
     // Switching fit or display also places the current page at the top. Use that same
     // destination for this paint, before the normal go-to processing commits it.
     if reposition && let Some(top) = state.go_to {
-        state.offset = go_to_offset(top, &geo, state.continuous, state.offset, (vw, vh), &build.spacing, build.go_to_place);
+        state.offset = go_to_offset(top, &geo, &build.layout_options(&state), state.offset, (vw, vh), &build.spacing, build.go_to_place);
     }
     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
 
@@ -1546,7 +1546,7 @@ impl Pending {
         let went = go_to.is_some();
         if let Some(go_to) = go_to {
             geo = place_go_to(build, &mut state, go_to, (vw, vh));
-            want = go_to_offset(go_to, &geo, state.continuous, want, (vw, vh), &build.spacing, build.go_to_place);
+            want = go_to_offset(go_to, &geo, &options, want, (vw, vh), &build.spacing, build.go_to_place);
         }
         // Turned by Left or Right at an edge, a row wider than the view starts at the edge the reader comes from, so
         // the next key scrolls across it rather than turning again.
@@ -1647,7 +1647,7 @@ fn place_go_to(build: &Geometry, state: &mut PageViewState, go_to: GoTo, (vw, vh
 fn go_to_offset(
     go_to: GoTo,
     geo: &Placed,
-    continuous: bool,
+    options: &LayoutOptions,
     want: (f64, f64),
     (vw, vh): (f64, f64),
     spacing: &PageSpacing,
@@ -1662,10 +1662,21 @@ fn go_to_offset(
         GoTo::Top { fraction, .. } => {
             let (top, bottom) = geo.layout.bands[page];
             let start = r.y0 + top;
-            // Production's place: the page gap above the page's top, or above the fraction of it, never above the
-            // document's start; out of a continuous view a page's own top is the top of its row.
             let gap_above = match place {
-                GoToPlace::GapAbove if continuous || fraction > 0.0 => Some((start + fraction * (bottom - top) - spacing.gap).max(geo.doc.y0)),
+                GoToPlace::GapAbove if options.continuous || fraction > 0.0 => {
+                    // Pages are centred vertically in a spread. Aligning the shorter one clips its neighbour.
+                    // Keep explicit positions and, at high zoom, keep the requested page in view.
+                    let target = if fraction == 0.0
+                        && options.display == PageDisplay::TwoUp
+                        && let Some(row) = row_rect(geo, page, options)
+                        && row.height() + spacing.gap <= vh
+                    {
+                        row.y0
+                    } else {
+                        start + fraction * (bottom - top)
+                    };
+                    Some((target - spacing.gap).max(geo.doc.y0))
+                }
                 GoToPlace::GapAbove => Some(geo.doc.y0),
                 _ => None,
             };
@@ -1673,7 +1684,7 @@ fn go_to_offset(
                 y
             } else if fraction > 0.0 {
                 start + fraction * (bottom - top)
-            } else if continuous {
+            } else if options.continuous {
                 geo.layout.rects.iter().zip(&geo.layout.bands).map(|(r, band)| r.y0 + band.1).filter(|&end| end <= start).fold(geo.doc.y0, f64::max)
             } else {
                 geo.doc.y0

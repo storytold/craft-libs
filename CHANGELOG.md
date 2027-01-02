@@ -889,6 +889,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A piece that a cut takes from a path keeps the exact points of the path's anchors.
 - Shape Builder no longer cuts a subpath that strays from the piece at an anchor.
 
+### craft-pages: keep both pages in view when jumping to the shorter one
+
+- In continuous two-page view with `GoToPlace::GapAbove`, fitting or jumping to a page shows the whole spread
+  when it fits with the gap above it. Taller spreads keep the requested page in view.
+
 ### craft-ui-contract, craft-ui-widgets: focus, text fields and accessibility in passes that are discarded
 
 - An accessibility tree with a fault is reported only when its pass is shown. A pass that is discarded, also by an output

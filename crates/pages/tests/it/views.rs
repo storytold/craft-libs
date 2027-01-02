@@ -3407,6 +3407,126 @@ fn go_to_puts_the_point_at_the_top_by_default_and_a_gap_above_it_when_asked() {
     assert!((offset - (top - gap)).abs() < 0.5, "the page gap ({gap}) stands above the quarter: offset {offset}, point {top}");
 }
 
+type SpreadFrames = Rc<RefCell<Vec<Out>>>;
+
+/// PdfCraft's continuous two-page view, including the first paint after a fit change.
+/// As in a document, the source reports sizes with the view rotation applied.
+fn gap_spreads(sizes: Vec<kurbo::Size>) -> (Fixture, Rc<RefCell<PageViewState>>, SpreadFrames) {
+    use craft_pages::ui::{GoToPlace, PageInsets};
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.continuous = true;
+        s.fit = Fit::None;
+    })));
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let (kept, drawn) = (Rc::clone(&state), Rc::clone(&frames));
+    let mut pages = Recording::new(DemoPages::new(sizes.len()), sizes.clone(), &Rc::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = kept.borrow_mut();
+        for (size, original) in pages.sizes.iter_mut().zip(&sizes) {
+            *size = if now.rotation == 90 { kurbo::Size::new(original.height, original.width) } else { *original };
+        }
+        let offset = now.offset;
+        let out =
+            PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).go_to_place(GoToPlace::GapAbove).show(ui, |_, _| ());
+        drawn.borrow_mut().push(Out { offset, rects: out.layout.rects, pages: out.pages, view: out.canvas.response.rect, ..Out::default() });
+    });
+    fixture.set(ComponentSet::Creative);
+    fixture.root_value(PageInsets::Theme);
+    fixture.room(vec2(1100.0, 700.0));
+    fixture.idle(3);
+    (fixture, state, frames)
+}
+
+fn check_spread(out: &Out, first: usize) {
+    for page in first..first + 2 {
+        let rect = out.pages.iter().find(|p| p.page == page).expect("both pages visible").rect;
+        assert!(out.view.expand(0.5).contains_rect(rect), "page {page} clipped: {rect:?} in {:?}", out.view);
+    }
+}
+
+#[trial]
+fn gap_above_fits_both_pages_from_the_first_paint() {
+    let wide = kurbo::Size::new(792.0, 612.0);
+    for (pair, short) in [([wide, LETTER], 0), ([LETTER, wide], 1)] {
+        let (mut fixture, state, frames) = gap_spreads(vec![pair[0], pair[1], LETTER, LETTER]);
+        state.borrow_mut().go_to(short);
+        fixture.idle(3);
+        frames.borrow_mut().clear();
+        state.borrow_mut().fit = Fit::Page;
+        fixture.idle(3);
+        check_spread(&frames.borrow()[0], 0);
+        check_spread(frames.borrow().last().unwrap(), 0);
+        let offset = state.borrow().offset.1;
+        state.borrow_mut().go_to(1 - short);
+        fixture.idle(3);
+        assert!((state.borrow().offset.1 - offset).abs() < 0.5, "either page shows the same spread");
+        state.borrow_mut().rotation = 90;
+        fixture.idle(3);
+        check_spread(frames.borrow().last().unwrap(), 0);
+    }
+}
+
+#[trial]
+fn gap_above_keeps_the_whole_spread_on_steps_and_page_destinations() {
+    let wide = kurbo::Size::new(792.0, 612.0);
+    let (mut fixture, state, frames) = gap_spreads(vec![LETTER, LETTER, wide, LETTER, LETTER, LETTER]);
+    state.borrow_mut().fit = Fit::Width;
+    fixture.idle(3);
+    check_spread(frames.borrow().last().unwrap(), 0);
+    for forward in [true, false] {
+        state.borrow_mut().step(forward);
+        fixture.idle(3);
+        check_spread(frames.borrow().last().unwrap(), 2);
+        state.borrow_mut().go_to(5);
+        fixture.idle(3);
+        check_spread(frames.borrow().last().unwrap(), 4);
+        let frames = frames.borrow();
+        let end = frames.last().unwrap();
+        assert!(end.offset.1 + f64::from(end.view.height()) <= end.rects[5].y1 + end.rects[0].y0 + 0.5, "stop at the last margin");
+    }
+    // A /Fit destination picks a page and sets Fit Page together.
+    state.borrow_mut().go_to(2);
+    state.borrow_mut().fit = Fit::Page;
+    fixture.idle(3);
+    check_spread(frames.borrow().last().unwrap(), 2);
+}
+
+#[trial]
+fn gap_above_keeps_a_page_target_for_tall_spreads_and_explicit_positions() {
+    let short = kurbo::Size::new(612.0, 200.0);
+    let tall = kurbo::Size::new(612.0, 2000.0);
+    // Leave a full row below the target so the document end never clamps the requested offset.
+    let (mut fixture, state, frames) = gap_spreads(vec![LETTER, LETTER, short, tall, tall, LETTER]);
+    let check_target = |fraction: f64| {
+        let frames = frames.borrow();
+        let out = frames.last().unwrap();
+        let gap = out.rects[3].y0 - out.rects[0].y1;
+        let target = out.rects[2].y0 + fraction * out.rects[2].height();
+        assert!((target - out.offset.1 - gap).abs() < 0.5, "fraction {fraction} target {target} offset {} gap {gap}", out.offset.1);
+    };
+    state.borrow_mut().go_to(2);
+    fixture.idle(3);
+    check_target(0.0);
+    state.borrow_mut().fit = Fit::Page;
+    state.borrow_mut().go_to_fraction(2, 0.25);
+    fixture.idle(3);
+    check_target(0.25);
+    state.borrow_mut().go_to = Some(GoTo::Corner { page: 2, at: kurbo::Point::new(0.0, short.height / 2.0) });
+    fixture.idle(3);
+    {
+        let frames = frames.borrow();
+        let out = frames.last().unwrap();
+        assert!((out.offset.1 - out.rects[2].center().y).abs() < 0.5, "an explicit point stays at the top");
+    }
+    state.borrow_mut().display = PageDisplay::Single;
+    state.borrow_mut().go_to(2);
+    fixture.idle(3);
+    let frames = frames.borrow();
+    let out = frames.last().unwrap();
+    assert!((out.offset.1 - out.rects[1].y1).abs() < 0.5, "one page per row keeps its gap");
+}
+
 /// Continuous Fit Page across PdfCraft's theme insets (`GapAbove`), standard creative insets, and WordCraft's
 /// productivity spacing shows one whole page at the top and after Go To, with no neighbouring page peeking in.
 #[trial]
