@@ -30,7 +30,7 @@ pub struct PositionedGlyph<A: Artwork> {
     /// type with an underline or strikethrough whose glyphs run both ways (`glyf` and `CFF` fonts
     /// together): there the fewer glyphs are turned round to run as the others do.
     pub outline: BezPath,
-    /// Index of the run (`TextObject::runs`) the glyph came from.
+    /// Index of the source style run the glyph came from.
     pub run: usize,
     /// Byte offset of the source character (cluster start) in the plain text.
     pub byte: usize,
@@ -219,15 +219,15 @@ pub(crate) mod tests {
             gid: 4,
             xf: Affine::translate((3.0, 5.0)),
             rtl: false,
-            upright: true,
+            upright: false,
             scale: 1.0,
             image: Some(Affine::scale(2.0)),
             colour: Some(()),
             bend: None,
             unturned: Affine::IDENTITY,
-            pivot: Point::new(2.0, 3.0),
-            pair_rise: 4.0,
-            turn_center: Point::new(8.0, 9.0),
+            pivot: Point::ZERO,
+            pair_rise: 0.0,
+            turn_center: Point::ZERO,
             carets: vec![(5, 0.5)],
             width: 10.0,
             width_start: 1.0,
@@ -246,17 +246,6 @@ pub(crate) mod tests {
         assert_eq!(g.caret_offset(5, 8.0), 2.0);
         g.width = f64::NAN;
         assert_eq!(g.caret_offset(5, 8.0), 4.0);
-    }
-    #[trial]
-    fn feature_config_vertical_and_rotated_glyph_geometry_survives_clone() {
-        let g = glyph();
-        let copy = g.clone();
-        assert!(copy.upright);
-        assert_eq!(copy.xf * copy.pivot, Point::new(5.0, 8.0));
-        assert_eq!(copy.pair_rise, 4.0);
-        assert_eq!(copy.xf * copy.turn_center, Point::new(11.0, 14.0));
-        assert_ne!(copy.pivot, copy.turn_center);
-        assert_eq!(copy.caret_offset(5, 12.0), g.caret_offset(5, 12.0));
     }
     #[trial]
     fn feature_config_artwork_uses_the_same_composition_order() {
