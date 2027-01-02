@@ -5,12 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::PixelSize;
+use craft_host::target::Os;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use craft_ui::testing::{Fixture, trial, windows::set_os};
+use egui::{Event, Key, Modifiers, Vec2};
 use serde_json::{Value, json};
 
 use super::raw_develop::{Hosted, Source, fixture, focus_canvas};
@@ -86,6 +87,14 @@ impl Harness {
         self.answer()
     }
 
+    /// Moves the focus alone to the last tile with the keys of `os`.
+    fn focus_last(&mut self, os: Os) -> &mut Self {
+        set_os(self.fixture.ctx(), os);
+        let key = if os == Os::Mac { Key::ArrowDown } else { Key::End };
+        self.fixture.key(key, Modifiers::COMMAND).idle(2);
+        self
+    }
+
     fn focused(&self) -> String {
         let tree = self.fixture.tree();
         tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
@@ -134,19 +143,70 @@ fn a_key_in_the_filmstrip_and_the_grid_shows_the_photo_it_moves_to() {
     }
 }
 
-/// Ctrl/Cmd+End moves the focus alone: the next arrow goes on from the tile it is on, not from the photo shown.
+/// The keys that move the focus alone to the last tile: Ctrl+End, on macOS Cmd+Down. The next arrow goes on from the tile it
+/// is on, not from the photo shown.
 #[trial]
 fn an_arrow_after_a_move_of_the_focus_alone_goes_on_from_the_focus() {
+    for os in [Os::Windows, Os::Mac] {
+        for grid in [false, true] {
+            for (beside, to) in [(json!([4]), 0), (json!([2, 4]), 2)] {
+                let mut harness = Harness::new();
+                harness.set("browse", json!({"grid": grid}));
+                harness.click_tile(1).click_tile(0).set("select", beside.clone()).focus_last(os);
+                assert_eq!(harness.answer().at().0, json!(0), "{os:?}, grid {grid}: the photo shown stays");
+                assert!(harness.focused().contains(NAMES[4]), "{os:?}, grid {grid}: the focus is on the last: {}", harness.focused());
+                let previous = if grid { Key::ArrowLeft } else { Key::ArrowUp };
+                let shown = harness.press(previous).at().0;
+                assert_eq!(shown, json!(to), "{os:?}, grid {grid}: the selected photo before the last, of {beside} and the first");
+            }
+        }
+    }
+}
+
+/// The filter hides the photo the focus is on: the focus goes to the photo shown, and the next arrow goes on from there.
+#[trial]
+fn an_arrow_after_the_filter_hid_the_focused_photo_goes_on_from_the_photo_shown() {
     for grid in [false, true] {
-        for (beside, to) in [(json!([4]), 0), (json!([2, 4]), 2)] {
-            let mut harness = Harness::new();
-            harness.set("browse", json!({"grid": grid}));
-            harness.click_tile(1).click_tile(0).set("select", beside.clone());
-            harness.fixture.key(Key::End, Modifiers::COMMAND).idle(2);
-            assert_eq!(harness.answer().at().0, json!(0), "grid {grid}: the photo shown stays");
-            assert!(harness.focused().contains(NAMES[4]), "grid {grid}: the focus is on the last: {}", harness.focused());
-            let previous = if grid { Key::ArrowLeft } else { Key::ArrowUp };
-            assert_eq!(harness.press(previous).at().0, json!(to), "grid {grid}: the selected photo before the last, of {beside} and the first");
+        let mut harness = Harness::new();
+        harness.set("browse", json!({"grid": grid}));
+        harness.set("rating", json!(3)).set("show", json!(2)).set("rating", json!(3));
+        harness.click_tile(2).set("select", json!([0])).focus_last(Os::Windows);
+        assert!(harness.answer().focused().contains(NAMES[4]), "grid {grid}: the focus is on the last: {}", harness.focused());
+        harness.set("browse", json!({"filter": {"stars": 3}}));
+        assert!(harness.focused().contains(NAMES[2]), "grid {grid}: the focus is on the photo shown: {}", harness.focused());
+        let previous = if grid { Key::ArrowLeft } else { Key::ArrowUp };
+        assert_eq!(harness.press(previous).at().0, json!(0), "grid {grid}: the selected photo before it");
+    }
+}
+
+/// Keys that come in one frame go where the same keys go one by one, the selected photos included.
+#[trial]
+fn keys_in_one_frame_go_where_they_go_one_by_one() {
+    for grid in [false, true] {
+        let (next, previous) = if grid { (Key::ArrowRight, Key::ArrowLeft) } else { (Key::ArrowDown, Key::ArrowUp) };
+        let runs: [&[Key]; 6] =
+            [&[next, next], &[next, previous], &[previous, next, next], &[next, next, previous], &[Key::End, previous], &[next, Key::Home]];
+        let mut harness = Harness::new();
+        harness.set("browse", json!({"grid": grid}));
+        for beside in [json!([]), json!([0, 4])] {
+            for keys in runs {
+                let mut ends = Vec::new();
+                for at_once in [false, true] {
+                    harness.click_tile(2).set("select", beside.clone());
+                    if at_once {
+                        let event =
+                            |key: &Key, pressed| Event::Key { key: *key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+                        harness.fixture.frame(keys.iter().flat_map(|key| [event(key, true), event(key, false)]).collect()).idle(2);
+                        harness.answer();
+                    } else {
+                        for key in keys {
+                            harness.press(*key);
+                        }
+                    }
+                    ends.push(harness.at());
+                }
+                assert_eq!(ends[1], ends[0], "grid {grid}, {beside} selected beside the third: {keys:?}");
+            }
         }
     }
 }

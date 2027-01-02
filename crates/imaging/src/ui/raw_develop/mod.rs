@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
+use craft_behavior::{CancelReason, DocKey, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
@@ -348,6 +348,34 @@ struct Develop {
     shown: usize,
 }
 
+/// A drag owns the selection at the press. A Synchronize during it can advance the baseline for
+/// just some of those raws, so they share one baseline until a command separates them.
+#[derive(Clone)]
+struct Drag {
+    start: RawDevelopSettings,
+    last_command: Option<RawDevelopSettings>,
+    name: Arc<str>,
+    groups: Vec<(Vec<usize>, RawDevelopSettings)>,
+}
+
+impl Drag {
+    fn synced(&mut self, selected: &[usize], now: &RawDevelopSettings, fields: &sync::Fields) {
+        let mut moved = Vec::new();
+        for (indices, baseline) in &mut self.groups {
+            let next = sync::copy_fields(now, baseline, fields);
+            if next == *baseline {
+                continue;
+            }
+            let picked: Vec<usize> = indices.extract_if(.., |index| selected.contains(index)).collect();
+            if !picked.is_empty() {
+                moved.push((picked, next));
+            }
+        }
+        self.groups.retain(|(indices, _)| !indices.is_empty());
+        self.groups.extend(moved);
+    }
+}
+
 /// The tool the canvas runs; the Hand tool is the canvas's own navigation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum RawTool {
@@ -487,9 +515,9 @@ pub struct RawDevelopWorkspace {
     sampler_cache: SamplerCache,
     /// The Alt-drag of Exposure, Whites or Blacks that shows the clipping overlay while it lasts.
     diagnostic: Option<ClippingDiagnostic>,
-    /// The drag under way on a control: the history's value before it, and its step's name.
-    gesture: Option<(Develop, Arc<str>)>,
-    /// Another raw showed during a drag: the next pass ends it, as it would go on with this raw's settings.
+    /// The control's drag and the raws it started on.
+    gesture: Option<Drag>,
+    /// Navigation or a history step finished a drag. End pointer tracking before the next pass.
     gesture_moved: bool,
     status: Option<Label>,
     last_done: Option<(Duration, Option<Label>)>,
@@ -727,8 +755,7 @@ impl RawDevelopWorkspace {
         let left = self.current;
         if current != left {
             // The app brings the settings of `current` itself: a drag it did not hear the end of leaves that one alone.
-            let beside = self.beside().into_iter().filter(|index| *index != current).collect();
-            let events = self.settle_gesture(beside);
+            let events = self.settle_gesture(Some(current));
             self.queued.extend(events);
         }
         let items = Arc::make_mut(&mut self.items);
@@ -747,6 +774,7 @@ impl RawDevelopWorkspace {
             item.demosaic = demosaic;
         }
         if !held {
+            self.gesture = None;
             self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone(), shown: current });
         }
         self.stored = settings.clone();
@@ -832,25 +860,58 @@ impl RawDevelopWorkspace {
         self.stepping = (self.selected.items.len() > 1 && self.selected.contains(&picked)).then_some(picked);
     }
 
-    /// Another raw is about to show: a drag still under way ends here, as a step of the raw it changed. The raws selected
-    /// `beside` it get its change in the same step, as they do at its release. Returns their reports, which the app takes
-    /// in before it shows the other raw.
-    fn settle_gesture(&mut self, beside: Vec<usize>) -> Vec<RawDevelopEvent> {
-        let Some((was, name)) = self.gesture.take() else { return Vec::new() };
+    /// Navigation or a history step ends a drag just as a release would. An unsolicited host
+    /// switch supplies its own settings for the destination, so exclude that raw.
+    fn settle_gesture(&mut self, exclude: Option<usize>) -> Vec<RawDevelopEvent> {
+        let Some(drag) = self.gesture.take() else { return Vec::new() };
         self.gesture_moved = true;
-        // A command or a step that ran during the drag closed it and kept what it had changed.
-        if !self.history.is_open() {
-            return Vec::new();
+        self.finish_drag(drag, self.settings.clone(), exclude)
+    }
+
+    fn finish_drag(&mut self, drag: Drag, after: RawDevelopSettings, exclude: Option<usize>) -> Vec<RawDevelopEvent> {
+        let was = if self.history.is_open() { self.develop_with(drag.start) } else { self.develop() };
+        let mut events = Vec::new();
+        for (mut indices, baseline) in drag.groups {
+            indices.retain(|index| Some(*index) != exclude);
+            events.extend(self.sync_with(indices, &baseline, &after));
         }
-        let now = self.settings.clone();
-        let events = self.sync_with(beside, &was.settings, &now);
-        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
+        self.settings = after;
+        self.diagnostic = None;
+        let now = self.develop();
+        // If only the shown raw moved since the last command there is no peer change to
+        // carry its release. Keep that movement independently undoable.
+        let before = match drag.last_command {
+            Some(start) if was == now => self.develop_with(start),
+            _ => was,
+        };
+        self.history.record(&EditEvent::set(Mixed::Same(before), now, drag.name, None));
         events
     }
 
-    /// Asks the app for raw `index`, once a drag under way has ended for the shown raw and the ones selected `beside` it.
-    fn ask_for(&mut self, index: usize, beside: Vec<usize>) -> Vec<RawDevelopEvent> {
-        let mut events = self.settle_gesture(beside);
+    /// Records the step `name` of a settings command, or of an edit that is no drag, which changed the workspace from
+    /// `was`. During a drag, what the drag had changed on the shown raw until then is a step of its own before it, and the
+    /// command's change is none of the drag's.
+    fn command_ran(&mut self, was: Develop, name: Arc<str>, doc_key: Option<DocKey>) {
+        if let Some(drag) = &self.gesture
+            && self.history.is_open()
+        {
+            // The command may already have changed peer settings. Reconstruct the press from its pre-command snapshot.
+            let start = self.develop_from(drag.start.clone(), was.items.clone());
+            self.history.record(&EditEvent::set(Mixed::Same(start), was.clone(), drag.name.clone(), None));
+        }
+        if let Some(drag) = &mut self.gesture {
+            drag.last_command = Some(self.settings.clone());
+            carry_change(&was.settings, &self.settings, &mut drag.start);
+            for (_, baseline) in &mut drag.groups {
+                carry_change(&was.settings, &self.settings, baseline);
+            }
+        }
+        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, doc_key));
+    }
+
+    /// Ask for the new raw only after reporting the drag's other edits.
+    fn ask_for(&mut self, index: usize) -> Vec<RawDevelopEvent> {
+        let mut events = self.settle_gesture(None);
         events.push(RawDevelopEvent::Show(index));
         events
     }
@@ -867,7 +928,10 @@ impl RawDevelopWorkspace {
 
     /// The history's value with `settings` for the shown raw.
     fn develop_with(&self, settings: RawDevelopSettings) -> Develop {
-        let mut items = self.items.clone();
+        self.develop_from(settings, self.items.clone())
+    }
+
+    fn develop_from(&self, settings: RawDevelopSettings, mut items: Arc<ItemSettings>) -> Develop {
         if items.get(self.current).is_some_and(|held| held.as_deref() != Some(&settings))
             && let Some(slot) = Arc::make_mut(&mut items).get_mut(self.current)
         {
@@ -1016,7 +1080,7 @@ impl RawDevelopWorkspace {
         let was = self.develop();
         let items = self.sync(&was.settings, &next);
         self.settings = next;
-        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
+        self.command_ran(was, name, None);
         self.queued.push(RawDevelopEvent::Settings(Box::new(event)));
         self.queued.extend(items);
         true
@@ -1024,12 +1088,17 @@ impl RawDevelopWorkspace {
 
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says. A
     /// finished edit changes the other selected raws too, in the same history step.
-    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>) -> Vec<RawDevelopEvent> {
+    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>, beside: &[usize]) -> Vec<RawDevelopEvent> {
         let mut items = Vec::new();
         match &event {
             EditEvent::Begin { id, label, doc_key, .. } => {
                 let now = self.develop();
-                self.gesture = Some((now.clone(), label.clone()));
+                self.gesture = Some(Drag {
+                    start: self.settings.clone(),
+                    last_command: None,
+                    name: label.clone(),
+                    groups: vec![(beside.to_vec(), self.settings.clone())],
+                });
                 self.history.record(&EditEvent::begin(*id, Mixed::Same(now), label.clone(), *doc_key));
             }
             EditEvent::Update { value, .. } => {
@@ -1040,21 +1109,17 @@ impl RawDevelopWorkspace {
                 let was = self.develop_with(before.same().cloned().unwrap_or_else(|| self.settings.clone()));
                 items = self.sync(&was.settings, after);
                 self.settings = after.clone();
-                self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), label.clone(), *doc_key));
+                self.command_ran(was, label.clone(), *doc_key);
                 self.diagnostic = None;
             }
-            EditEvent::Commit { id, before, after, .. } => {
-                self.gesture = None;
-                let before_release = self.develop();
-                let was = self.develop_with(before.same().cloned().unwrap_or_else(|| self.settings.clone()));
-                items = self.sync(&was.settings, after);
-                self.settings = after.clone();
-                // A settings command, or a step, that ran during the gesture closed it: the commit is its own step then,
-                // so what it changed on the other raws can be undone.
-                if self.history.is_open() {
-                    self.history.record(&EditEvent::commit(*id, Mixed::Same(was), self.develop()));
+            EditEvent::Commit { before, after, .. } => {
+                if let Some(drag) = self.gesture.take() {
+                    items = self.finish_drag(drag, after.clone(), None);
                 } else {
-                    self.history.record(&EditEvent::set(Mixed::Same(before_release), self.develop(), name.clone(), None));
+                    let was = self.develop_with(before.same().cloned().unwrap_or_else(|| self.settings.clone()));
+                    items = self.sync(&was.settings, after);
+                    self.settings = after.clone();
+                    self.command_ran(was, name.clone(), None);
                 }
                 self.diagnostic = None;
             }
@@ -1079,6 +1144,7 @@ impl RawDevelopWorkspace {
     /// one of them that asks for a raw goes, as this step's settings are the ones of the raw shown now and the latest step says
     /// which raw to show.
     fn step(&mut self, step: Step, name: Arc<str>, events: &mut Vec<RawDevelopEvent>) {
+        events.extend(self.settle_gesture(None));
         let before = self.settings.clone();
         let mut now = self.develop();
         // The value left behind stands for the same step the other way: it keeps the step's raw, not the one shown now.
@@ -1089,7 +1155,8 @@ impl RawDevelopWorkspace {
         }
         events.retain(|event| !matches!(event, RawDevelopEvent::Show(_)));
         self.diagnostic = None;
-        // An earlier step predates the filmstrip or a later arrival. Preserve each photo's initial settings.
+        // A step can predate the tile on screen. Restore the late arrivals before
+        // choosing the settings to display, including the original single-photo view.
         if now.items.is_empty() && !self.filmstrip.is_empty() {
             Arc::make_mut(&mut now.items).push(Some(Arc::new(now.settings.clone())));
         }
@@ -1106,6 +1173,7 @@ impl RawDevelopWorkspace {
         // A request to show a raw from before this step is gone; the one the step asks for keeps the raws selected, as
         // an arrow key does.
         self.stepping = None;
+
         if now.shown != self.current && now.shown < self.filmstrip.len() {
             self.note_step(now.shown);
             events.push(RawDevelopEvent::Show(now.shown));
@@ -1220,6 +1288,20 @@ fn diagnostic_of(before: &RawDevelopSettings, after: &RawDevelopSettings) -> Opt
     }
 }
 
+/// Gives `target` what changed from `before` to `after`.
+fn carry_change(before: &RawDevelopSettings, after: &RawDevelopSettings, target: &mut RawDevelopSettings) {
+    if before == after {
+        return;
+    }
+    let (Ok(old), Ok(new), Ok(mut merged)) = (serde_json::to_value(before), serde_json::to_value(after), serde_json::to_value(&*target)) else {
+        return;
+    };
+    merge_changes(&old, &new, &mut merged);
+    if let Ok(next) = serde_json::from_value(merged) {
+        *target = next;
+    }
+}
+
 /// `target` with what changed from `old` to `new`: one number at a time, so a slider, one band of the Color Mixer or one
 /// part of a grading wheel changes alone; a point curve whole. Ported from texjer's filmstrip sync in photocraft#12273.
 fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut serde_json::Value) {
@@ -1278,7 +1360,7 @@ struct Checkpoint {
     save_progress: Option<SaveProgress>,
     /// Whole, as a step takes back an earlier request to show a raw.
     queued: Vec<RawDevelopEvent>,
-    gesture: Option<(Develop, Arc<str>)>,
+    gesture: Option<Drag>,
     gesture_moved: bool,
     requested: Option<RawFinish>,
     diagnostic: Option<ClippingDiagnostic>,
@@ -1393,9 +1475,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let (kinds, buttons): (Vec<Footer>, Vec<FooterButton>) = plan.into_iter().unzip();
 
         let settings_hash_key = settings_hash(&[format!("{:?}", (&self.settings, self.demosaic)).as_bytes()]);
-        let can_step = (self.history.can_undo(), self.history.can_redo());
+        let can_step = (self.history.can_undo() || self.history.is_open(), self.history.can_redo());
         let actions = RefCell::new(Vec::<Action>::new());
-        // A pick in this pass selects the raw picked, which a drag under way did not change.
+
+        // A filmstrip pick in this pass can change selection before the panel events are delivered.
         let beside = self.beside();
         let ws = RefCell::new(&mut *self);
 
@@ -1820,7 +1903,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let mut asked = None;
         for action in actions.into_inner() {
             match action {
-                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()))),
+                // The pass collected these edits before the history step finished the drag.
+                Action::Edit(event) if self.gesture_moved && !matches!(*event, EditEvent::Set { .. }) => {}
+                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()), &beside)),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => asked = Some(index),
@@ -1840,7 +1925,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         events.append(&mut self.queued);
         // Last, as the other events are about the raw still shown.
         if let Some(index) = asked {
-            events.extend(self.ask_for(index, beside));
+            events.extend(self.ask_for(index));
         }
         self.save_scope(&ctx);
         self.save_browse(&ctx);
@@ -2003,7 +2088,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 if index != self.current {
                     self.stepping = None;
-                    let events = self.ask_for(index, self.beside());
+                    let events = self.ask_for(index);
                     self.queued.extend(events);
                 }
                 Ok(())
@@ -2014,7 +2099,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if flag(field, &value)?
                     && let Some(index) = self.step_photo(field == "showNext")
                 {
-                    let events = self.ask_for(index, self.beside());
+                    let events = self.ask_for(index);
                     self.queued.extend(events);
                 }
                 Ok(())
@@ -2275,7 +2360,7 @@ impl RawDevelopWorkspace {
         }
         self.diagnostic = None;
         let before = was.settings.clone();
-        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name.clone(), None));
+        self.command_ran(was, name.clone(), None);
         if self.settings != before {
             self.queued.push(RawDevelopEvent::Settings(Box::new(EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None))));
         }
@@ -2342,7 +2427,11 @@ impl RawDevelopWorkspace {
         match purpose {
             sync::Purpose::Sync => {
                 let plan = self.sync_plan(&fields);
+                let selected = self.settings_targets();
                 self.apply_changes(plan.changes, Arc::from(words.sync_title.as_str()));
+                if let Some(drag) = &mut self.gesture {
+                    drag.synced(&selected, &self.settings, &fields);
+                }
             }
             sync::Purpose::Copy => self.copy(ctx, fields, words),
         }

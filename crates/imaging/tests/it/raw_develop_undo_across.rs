@@ -217,6 +217,87 @@ fn a_drag_cut_short_by_another_photo_reaches_the_photos_selected_beside_its_own(
     }
 }
 
+impl App {
+    /// Presses the Contrast slider and drags it a little way down.
+    fn hold(&mut self) -> &mut Self {
+        let at = slider(&self.fixture, "Contrast").rect.center();
+        self.fixture.frame(vec![pointer::moved(at + Vec2::new(20.0, 0.0))]).frame(vec![pointer::press(at + Vec2::new(20.0, 0.0))]);
+        self.fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::moved(at - Vec2::new(20.0, 0.0))]).idle(2);
+        self.take();
+        self
+    }
+
+    /// Drags on to its low end.
+    fn end(&mut self) -> egui::Pos2 {
+        let contrast = slider(&self.fixture, "Contrast").rect;
+        let left = pos2(contrast.left() - 50.0, contrast.center().y);
+        self.fixture.frame(vec![pointer::moved(left)]).idle(2);
+        self.take();
+        left
+    }
+
+    fn release(&mut self, at: egui::Pos2) {
+        self.fixture.frame(vec![pointer::release(at)]).idle(4);
+        self.take();
+    }
+
+    fn temperatures(&self) -> [f32; 3] {
+        self.kept.each_ref().map(|kept| kept.temperature)
+    }
+}
+
+/// A settings command that leaves the dragged value alone ends no drag. What the drag changes after it still reaches the
+/// photos selected beside its own, and every state can be undone, whether the drag ends by its release or by another photo.
+#[trial]
+fn a_drag_goes_on_after_a_settings_command_to_the_photos_beside_it_and_undo_takes_back_each_part() {
+    for (way, moves_on) in [("showNext", true), ("show", true), ("app", true), ("release", true), ("showNext", false), ("release", false)] {
+        let case = format!("{way}, moved on: {moves_on}");
+        let mut app = App::new();
+        app.set("temperature", json!(30)).set("contrast", json!(20)).set("select", json!([1])).hold();
+        let held = app.now().1[0];
+        assert!((-100.0..20.0).contains(&held), "{case}: the drag has moved the slider: {held}");
+        app.set("syncSettings", json!(["whiteBalance"]));
+        assert_eq!((app.now().1, app.temperatures()), ([held, 0.0, 0.0], [30.0, 30.0, 0.0]), "{case}: the sync leaves the drag alone");
+        let at = if moves_on { app.end() } else { slider(&app.fixture, "Contrast").rect.center() - Vec2::new(20.0, 0.0) };
+        let dragged = if moves_on { -100.0 } else { held };
+        assert_eq!(app.now().1, [dragged, 0.0, 0.0], "{case}: the drag goes on");
+        match way {
+            "showNext" => {
+                app.set("showNext", json!(true));
+            }
+            "show" => {
+                app.set("show", json!(2));
+            }
+            "app" => app.show(2, None),
+            _ => {}
+        }
+        app.release(at);
+        assert_eq!((app.now().1, app.temperatures()), ([dragged, dragged, 0.0], [30.0, 30.0, 0.0]), "{case}");
+        assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [dragged, 0.0, 0.0]), "{case}: the change of the other photo");
+        assert_eq!(app.set("undo", json!(true)).now().1, [held, 0.0, 0.0], "{case}: the sync");
+        assert_eq!(app.temperatures(), [30.0, 0.0, 0.0], "{case}");
+        assert_eq!(app.set("undo", json!(true)).now().1, [20.0, 0.0, 0.0], "{case}: the drag until the sync");
+        assert_eq!(app.set("undo", json!(true)).now().1, [0.0; 3], "{case}: the edit before it");
+        for _ in 0..4 {
+            app.set("redo", json!(true));
+        }
+        assert_eq!((app.now().1, app.temperatures()), ([dragged, dragged, 0.0], [30.0, 30.0, 0.0]), "{case}: and forward again");
+    }
+}
+
+/// Undo during a drag takes back what it takes back: another photo shown after it brings nothing of the drag to the photos
+/// selected beside its own.
+#[trial]
+fn an_undo_during_a_drag_leaves_nothing_of_it_for_another_photo_to_settle() {
+    let mut app = App::new();
+    app.set("contrast", json!(20)).set("select", json!([1])).hold();
+    let undone = app.set("undo", json!(true)).now();
+    app.set("show", json!(2));
+    assert_eq!(app.now().1, undone.1);
+    app.release(egui::Pos2::ZERO);
+    assert_eq!(app.now(), (json!(2), undone.1));
+}
+
 /// An assistive technology's click on a tile while the pointer holds a slider.
 #[trial]
 fn a_photo_picked_during_a_drag_on_another_does_not_take_its_change() {
@@ -266,4 +347,96 @@ fn undo_after_an_arrow_key_went_through_the_selected_photos_keeps_them_selected(
     app.set("show", json!(1));
     assert_eq!(app.set("redo", json!(true)).now(), (json!(0), [20.0; 3]));
     assert_eq!(selected(&app), Some(vec![0]), "a photo outside the selection is selected alone");
+}
+
+/// The selection can change before the pointer goes up. Neither a late pick nor Select All
+/// gives a photo a drag it was not part of; the photos selected at the press keep their edit.
+#[trial]
+fn a_drag_keeps_the_photos_it_started_on() {
+    for (select_all, navigate) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut app = App::new();
+        app.set("contrast", json!(20)).set("select", json!([1])).hold();
+        let at = app.end();
+        if select_all {
+            app.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).idle(2);
+            app.take();
+        } else {
+            app.set("select", json!([2]));
+        }
+        let picked = app.host.borrow().get::<Hosted>().expect("open").workspace().selected();
+        assert_eq!(picked, if select_all { vec![0, 1, 2] } else { vec![0, 2] });
+        if navigate {
+            app.set("show", json!(2));
+        }
+        app.release(at);
+        assert_eq!(app.now().1, [-100.0, -100.0, 0.0], "select all: {select_all}, navigate: {navigate}");
+        assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [20.0, 0.0, 0.0]));
+        assert_eq!(app.set("redo", json!(true)).now().1, [-100.0, -100.0, 0.0]);
+    }
+}
+
+/// The release must not reapply an undone drag, or skip the value that was on screen at the press.
+#[trial]
+fn undo_during_a_drag_keeps_the_preceding_step() {
+    let mut app = App::new();
+    app.set("contrast", json!(10)).set("contrast", json!(20)).set("select", json!([1])).hold();
+    let at = app.end();
+    assert_eq!(app.now().1, [-100.0, 0.0, 0.0]);
+    app.set("undo", json!(true));
+    app.release(at);
+    assert_eq!(app.now().1, [20.0, 0.0, 0.0]);
+    assert_eq!(app.set("redo", json!(true)).now().1, [-100.0, -100.0, 0.0]);
+    assert_eq!(app.set("undo", json!(true)).set("undo", json!(true)).now().1, [10.0, 0.0, 0.0]);
+}
+
+/// Synchronize writes the dragged field to the other raw. Returning the slider to its
+/// starting value is still a change for that raw, whether a release or a switch ends it.
+#[trial]
+fn a_drag_returning_to_the_start_after_sync_restores_both_photos() {
+    for navigate in [false, true] {
+        let mut app = App::new();
+        app.set("contrast", json!(100)).set("select", json!([1, 2])).hold();
+        let held = app.now().1[0];
+        assert_ne!(held, 100.0);
+        app.set("select", json!([1])).set("syncSettings", json!(["light"]));
+        assert_eq!(app.now().1, [held, held, 0.0]);
+        let contrast = slider(&app.fixture, "Contrast").rect;
+        let at = pos2(contrast.right() + 50.0, contrast.center().y);
+        app.fixture.frame(vec![pointer::moved(at)]).idle(2);
+        app.take();
+        assert_eq!(app.now().1, [100.0, held, 0.0]);
+        if navigate {
+            app.set("show", json!(2));
+        }
+        app.release(at);
+        assert_eq!(app.now().1, [100.0, 100.0, 0.0]);
+        assert_eq!(app.set("undo", json!(true)).now().1, [100.0, held, 0.0]);
+        assert_eq!(app.set("undo", json!(true)).now().1, [held, 0.0, 0.0]);
+        assert_eq!(app.set("undo", json!(true)).now().1, [100.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.set("redo", json!(true));
+        }
+        assert_eq!(app.now().1, [100.0, 100.0, 0.0]);
+    }
+}
+
+#[trial]
+fn undo_of_a_step_before_the_shown_photo_joined_keeps_its_own_exposure() {
+    let mut app = App::new();
+    app.set("exposure", json!(1.0));
+    let late = RawDevelopSettings { exposure: 0.75, ..Default::default() };
+    {
+        let mut host = app.host.borrow_mut();
+        let workspace = host.get_mut::<Hosted>().expect("open workspace").workspace_mut();
+        workspace.push_item(RawFilmItem::new("late.CR3").settings(late.clone()), craft_imaging::save_images::NameInput::new("late.CR3"));
+        workspace.show_item(3, late.clone(), late, Some(Demosaic::Ahd));
+    }
+    // Inspect the settings before the host answers the request to show the first photo.
+    let ctx = app.fixture.ctx().clone();
+    let undo = [("undo".to_string(), json!(true))];
+    assert_eq!(app.host.borrow_mut().set_json_fields(&ctx, dialog_id(RawDevelopWorkspace::KEY), &undo), Ok(()));
+    let host = app.host.borrow();
+    let workspace = host.get::<Hosted>().expect("open workspace").workspace();
+    assert_eq!(workspace.session().exposure, 0.75);
+    assert_eq!(workspace.item_settings(0).map(|item| item.exposure).unwrap_or_default(), 0.0);
 }

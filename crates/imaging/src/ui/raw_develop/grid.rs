@@ -18,7 +18,7 @@ use craft_ui::runtime::memory::Remember as _;
 use craft_ui::tile_grid::{GridEvent, GridZoom, ThumbnailSlider, TileGrid, TileZoom};
 use egui::Ui;
 
-use super::filmstrip::{LeadPlace, Order, RawFilmItem, keep_current, key_moved, moved_target, tile_of};
+use super::filmstrip::{LeadPlace, Order, RawFilmItem, keep_current, tile_of};
 use super::words::RawDevelopWords;
 
 /// A photo's colour label, with the reference application's names and keys (6 to 9, Ctrl+Shift+0).
@@ -571,7 +571,7 @@ pub(crate) fn grid_view(
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
         keep_current(selection, current);
         let before = selection.clone();
-        let stamp = cx.memory::<LeadPlace>().follow(current, selection);
+        let stamp = cx.memory::<LeadPlace>().follow(current, order, selection);
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
@@ -585,9 +585,8 @@ pub(crate) fn grid_view(
         let held = craft_ui::runtime::pointer::mods(ui.ctx());
         let modified = held.shift || held.cmd;
         // A key shows the raw it moves to; with several selected it goes through those and keeps them selected.
-        let from = cx.memory::<LeadPlace>().follow_moves(current, &grid.response.events);
-        if let Some(key) = key_moved(&grid.response.events).filter(|_| !modified) {
-            out.picked = moved_target(order, &before, from, key);
+        if let Some(target) = cx.memory::<LeadPlace>().follow_moves(current, order, &before, &grid.response.events).filter(|_| !modified) {
+            out.picked = Some(target);
             cx.memory::<LeadPlace>().moved();
             if before.items.len() > 1 {
                 *selection = before;

@@ -226,27 +226,43 @@ pub(crate) struct LeadPlace {
 }
 
 impl LeadPlace {
-    /// The `rows_stamp` that puts the lead on the raw shown, `at`, when that changed; `selection` leads there then.
-    pub(crate) fn follow(&mut self, at: usize, selection: &mut Selection<usize>) -> u64 {
+    /// The `rows_stamp` that puts the lead on the raw shown, `at`, when that changed; `selection` leads there then. A lead
+    /// on a raw that left `order`, the raws the grid shows, is on the raw shown again: the grid moves it there and reports
+    /// nothing.
+    pub(crate) fn follow(&mut self, at: usize, order: &[usize], selection: &mut Selection<usize>) -> u64 {
         if self.at != Some(at) {
             self.at = Some(at);
             self.stamp = self.stamp.wrapping_add(1);
             selection.lead = Some(at);
             self.lead = Some(at);
+        } else if self.lead.is_some_and(|lead| !order.contains(&lead)) && order.contains(&at) {
+            self.lead = Some(at);
         }
         self.stamp
     }
 
-    /// Follows the lead through a pass's `events`. Returns the raw it was on before its last move, `at` when it was on
-    /// none.
-    pub(crate) fn follow_moves<E>(&mut self, at: usize, events: &[CollectionEvent<usize, E>]) -> usize {
-        let mut from = self.lead;
-        for event in events {
-            if let CollectionEvent::LeadMoved { key, .. } = event {
-                from = self.lead.replace(*key);
-            }
+    /// Follows the lead through a pass's `events` and returns the raw the keys among them go to, each from where the one
+    /// before it led: through the raws of `selected` with several of `order` in it. `None` without a key's move, or when
+    /// something else moved the lead after it.
+    ///
+    /// A key's move is a `LeadMoved` by keys with its `Rested` right after it. A lead whose tile left the grid (the filter
+    /// hides it) can move on its own and reports that as a key's move too, without the rest.
+    pub(crate) fn follow_moves<E>(
+        &mut self,
+        at: usize,
+        order: &[usize],
+        selected: &Selection<usize>,
+        events: &[CollectionEvent<usize, E>],
+    ) -> Option<usize> {
+        let mut picked = None;
+        for (place, event) in events.iter().enumerate() {
+            let CollectionEvent::LeadMoved { key, by } = event else { continue };
+            let from = self.lead.replace(*key).unwrap_or(at);
+            let rested = matches!(events.get(place + 1), Some(CollectionEvent::Rested(rested)) if rested == key);
+            picked =
+                if *by == LeadSource::Keys && rested { moved_target(order, selected, (picked.unwrap_or(from), from), *key).or(picked) } else { None };
         }
-        from.unwrap_or(at)
+        picked
     }
 
     /// A key moved the lead to a tile that may not be the one shown next: the lead goes to that one.
@@ -356,7 +372,7 @@ impl<'a> RawFilmstrip<'a> {
             // An unmodified key shows the raw it moves to and leaves the selection as it was.
             let before = selection.clone();
             let mut stepped = false;
-            let stamp = cx.memory::<LeadPlace>().follow(at, selection);
+            let stamp = cx.memory::<LeadPlace>().follow(at, order, selection);
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(columns)
@@ -373,9 +389,8 @@ impl<'a> RawFilmstrip<'a> {
                 .selection(Bind::bound(&mut *selection))
                 .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
-            let from = cx.memory::<LeadPlace>().follow_moves(at, &grid.response.events);
-            if let Some(key) = key_moved(&grid.response.events).filter(|_| !modified) {
-                picked = moved_target(order, &before, from, key);
+            if let Some(target) = cx.memory::<LeadPlace>().follow_moves(at, order, &before, &grid.response.events).filter(|_| !modified) {
+                picked = Some(target);
                 stepped = before.items.len() > 1;
                 cx.memory::<LeadPlace>().moved();
             }
@@ -470,21 +485,19 @@ pub(crate) fn key_target(order: &[usize], selected: &Selection<usize>, to: usize
     order.get(*reached).copied()
 }
 
-/// The tile a key moved the lead to in this pass. A lead whose tile left the grid (the filter hides it) moves on its own
-/// and reports that as a key's move too, without the rest that follows a key.
-pub(crate) fn key_moved<E>(events: &[CollectionEvent<usize, E>]) -> Option<usize> {
-    let moved = |to: usize| events.iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, by: LeadSource::Keys } if *key == to));
-    events.iter().find_map(|event| match event {
-        CollectionEvent::Rested(key) if moved(*key) => Some(*key),
-        _ => None,
-    })
-}
-
-/// [`key_target`] for a key that moved the focus from raw `from` to raw `key`.
-pub(crate) fn moved_target(order: &[usize], selected: &Selection<usize>, from: usize, key: usize) -> Option<usize> {
+/// [`key_target`] for a key that moved the focus from raw `from` to raw `key`, when the keys before it in the pass led to
+/// raw `shown`: as far from that one, or to the end the key reached.
+fn moved_target(order: &[usize], selected: &Selection<usize>, (shown, from): (usize, usize), key: usize) -> Option<usize> {
     let place = |raw: usize| order.iter().position(|index| *index == raw);
     let to = place(key)?;
-    key_target(order, selected, to, place(from).is_none_or(|from| to > from))
+    let last = order.len().saturating_sub(1);
+    let Some(from) = place(from) else { return key_target(order, selected, to, true) };
+    let reached = match place(shown) {
+        Some(shown) if to > from && to < last => shown.saturating_add(to - from).min(last),
+        Some(shown) if to < from && to > 0 => shown.saturating_sub(from - to),
+        _ => to,
+    };
+    key_target(order, selected, reached, to > from)
 }
 
 /// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.
