@@ -381,8 +381,9 @@ impl TextColumnsDialog {
 
 impl TextColumnsDialog {
     /// Applies a field's events: every `Update` shows in the dialog. Escape, an end without a number and deleted text take
-    /// back what the gesture changed. `get` reads the field's number from the columns, and `set` writes it into them. The
-    /// number is `None` where the columns of the selection differ.
+    /// back what the gesture changed. A gesture that ends because something else changed its number leaves the columns as
+    /// they are. `get` reads the field's number from the columns, and `set` writes it into them. The number is `None` where
+    /// the columns of the selection differ.
     fn edit(&mut self, (events, is_empty): Typed, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, Option<f64>)) {
         for (at, event) in events.iter().enumerate() {
             let is_emptied = is_empty && at + 1 == events.len();
@@ -408,8 +409,8 @@ impl TextColumnsDialog {
                 EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => {
                     self.write(&previous, *number, &get, &set);
                 }
-                // The app changed the columns during the edit, and its change stays.
-                EditEvent::Cancel { before: None, .. } => {}
+                // The columns changed under the gesture, and a revert would take that change back too.
+                EditEvent::Cancel { reason, before, .. } if before.is_none() || reason.document_moved() => {}
                 EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
                     if let Some(run) = running {
                         self.put_back(&run, &get, &set);

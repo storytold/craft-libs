@@ -2017,6 +2017,97 @@ fn escape_in_a_number_row_gives_its_number_back() {
     }
 }
 
+/// Escape, or leaving the field empty, gives a row exactly the value from before the typing where the number in the field
+/// cannot hold it: an integer too large for an `f64`, and a length that changes when it is converted to inches and back.
+#[trial]
+fn a_canceled_edit_gives_back_a_value_that_the_field_rounds() {
+    const LARGE: i64 = (1 << 53) + 1;
+    assert_ne!(LARGE as f64 as i64, LARGE, "an f64 rounds the integer");
+    let length = FieldValue::Number(10.08);
+    assert_ne!(10.08 / 72.0 * 72.0, 10.08, "the conversion changes the length");
+    let inches = || vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)];
+    let row = |kind: ParamKind| Param::new("row", "Row", kind);
+    let range = || row(ParamKind::range(0.0, 1e16, 50.0, SliderScale::Linear));
+    let press = |key| key_press(key, Modifiers::NONE);
+    let endings = [("the deletion and Tab in one frame", vec![press(Key::Backspace), press(Key::Tab)]), ("Escape", vec![press(Key::Escape)])];
+    for (kind, param, start, has_events) in [
+        ("a whole number", row(ParamKind::int(None, None, 0)), FieldValue::Int(LARGE), true),
+        ("a slider", range(), FieldValue::Int(LARGE), true),
+        ("a popup slider", range().popup_slider(), FieldValue::Int(LARGE), true),
+        ("a cell of a grid", row(ParamKind::grid(9, 0)), FieldValue::Grid(vec![LARGE; 9]), false),
+        ("a number with a unit menu", Param::number_with_units("row", "Row", 72.0, 1.0, 0, inches()), length.clone(), true),
+        ("a number in a shared unit", Param::number_in_units("row", "Row", 72.0, 1.0, 0, "units", inches()), length.clone(), true),
+    ] {
+        for (ending, events) in &endings {
+            let case = format!("{kind}, {ending}");
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            values.borrow_mut().set("row", start.clone());
+            let (mut fixture, log) = logged_rows(vec![param.clone()], &values, false);
+            let held = || values.borrow().get("row").cloned();
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+            assert_ne!(held(), Some(start.clone()), "{case}: the typed number applies");
+            fixture.frame(events.clone()).settle();
+            assert_eq!(held(), Some(start.clone()), "{case}: the row has its value");
+            if has_events {
+                let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.get("row").cloned());
+                assert_eq!(given, Some(start.clone()), "{case}: the cancel gives that value");
+            }
+        }
+    }
+}
+
+/// Escape, or leaving the field empty, makes a mixed number row mixed again. The cancel gives no number.
+#[trial]
+fn a_canceled_edit_of_a_mixed_row_leaves_it_mixed() {
+    let press = |key| key_press(key, Modifiers::NONE);
+    let endings = [("the deletion and Tab in one frame", vec![press(Key::Backspace), press(Key::Tab)]), ("Escape", vec![press(Key::Escape)])];
+    for (kind, param, typed) in number_rows() {
+        for (ending, events) in &endings {
+            let case = format!("{kind}, {ending}");
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            values.borrow_mut().set_mixed("row");
+            let (mut fixture, log) = logged_rows(vec![param.clone()], &values, false);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+            assert_eq!(values.borrow().number("row"), Some(typed), "{case}: the typed number applies");
+            fixture.frame(events.clone()).settle();
+            assert!(values.borrow().is_mixed("row") && !values.borrow().contains("row"), "{case}: the row is mixed again");
+            let log = log.borrow();
+            let last = log.last();
+            assert!(matches!(last, Some(EditEvent::Cancel { before: Some(craft_behavior::Mixed::Mixed), .. })), "{case}: {last:?}");
+        }
+    }
+}
+
+/// An angle that assistive technology sets in the dial stays when the typing in the field of the same row ends without a
+/// number in the same frame. The row's last event gives that angle too.
+#[trial]
+fn an_angle_from_the_dial_stays_when_the_typing_in_its_field_is_canceled() {
+    let press = |key| key_press(key, Modifiers::NONE);
+    let endings = [("the deletion and Tab", vec![press(Key::Backspace), press(Key::Tab)]), ("Escape", vec![press(Key::Escape)])];
+    for (ending, keys) in endings {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let (mut fixture, log) = logged_rows(vec![Param::new("row", "Row", ParamKind::angle(START))], &values, false);
+        let first = |role| fixture.by_role(role).into_iter().next();
+        let (field, dial) = (first(Role::SPIN_BUTTON).expect("the row's field"), first(Role::SLIDER).expect("the row's dial"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        assert_eq!(values.borrow().number("row"), Some(7.0), "{ending}: the typed angle applies");
+
+        // Setting the dial moves the focus to it. The focus returns in the same frame, so the keys reach the field.
+        let set = access_request_on(AccessActionKind::SetValue(30.0), &dial);
+        let mut events = vec![set, access_request_on(AccessActionKind::Focus, &field)];
+        events.extend(keys);
+        fixture.frame(events).settle();
+        assert_eq!(values.borrow().number("row"), Some(30.0), "{ending}: the dial's angle stays");
+        let given = log.borrow().iter().rev().find_map(|event| event.landed()?.number("row"));
+        assert_eq!(given, Some(30.0), "{ending}: the last event gives the dial's angle");
+    }
+}
+
 /// A number row whose typed text is deleted has its number from before the typing. The key that leaves the field ends
 /// the edit as a cancel that gives this number, also when it arrives in the same frame as the deletion.
 #[trial]
@@ -2136,6 +2227,46 @@ fn a_canceled_drag_of_a_range_row_gives_every_digit_of_its_number_back() {
         fixture.release_at(slider + by);
         assert_eq!(held(), Some(start.clone()), "{places} decimals: the release keeps that number");
     }
+}
+
+/// Escape during a drag of an angle row's dial gives the row the angle from before the drag, in the values and in the
+/// cancel.
+#[trial]
+fn a_canceled_drag_of_a_dial_gives_its_angle_back() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let (mut fixture, log) = logged_rows(vec![Param::new("row", "Row", ParamKind::angle(START))], &values, false);
+    let held = || values.borrow().number("row");
+    let dial = fixture.by_role(Role::SLIDER).into_iter().next().expect("the row's dial");
+    // From above the center of the dial to the right of it and below.
+    let (from, by) = (dial.center() + Vec2::new(0.0, -10.0), Vec2::new(15.0, 18.0));
+    fixture.drag_hold_at(from, by);
+    assert!(held().is_some_and(|angle| angle != START), "the drag changes the angle: {:?}", held());
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held(), Some(START), "the row has its angle again");
+    let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.number("row"));
+    assert_eq!(given, Some(START), "the cancel gives that angle");
+    fixture.release_at(from + by);
+    assert_eq!(held(), Some(START), "the release keeps that angle");
+}
+
+/// An angle that assistive technology sets in the field stays when Escape ends a drag of the dial in the same frame.
+#[trial]
+fn an_angle_from_the_field_stays_when_a_drag_of_the_dial_is_canceled() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let (mut fixture, log) = logged_rows(vec![Param::new("row", "Row", ParamKind::angle(START))], &values, false);
+    let first = |role| fixture.by_role(role).into_iter().next();
+    let (field, dial) = (first(Role::SPIN_BUTTON).expect("the row's field"), first(Role::SLIDER).expect("the row's dial"));
+    let (from, by) = (dial.center() + Vec2::new(0.0, -10.0), Vec2::new(15.0, 18.0));
+    fixture.drag_hold_at(from, by);
+    assert!(values.borrow().number("row").is_some_and(|angle| angle != START && angle != 30.0), "the drag changes the angle");
+
+    let set = access_request_on(AccessActionKind::SetValue(30.0), &field);
+    fixture.frame(vec![set, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    fixture.release_at(from + by).settle();
+    assert_eq!(values.borrow().number("row"), Some(30.0), "the field's angle stays");
+    let given = log.borrow().iter().rev().find_map(|event| event.landed()?.number("row"));
+    assert_eq!(given, Some(30.0), "the last event gives the field's angle");
 }
 
 /// Leaving a number field empty restores its number from before the edit in a color, grid, point or optional number

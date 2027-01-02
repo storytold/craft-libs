@@ -1633,15 +1633,21 @@ impl<C: Component> Cx<'_, C> {
     /// Changes the text part's draft. `Some(text)` puts `text` in at the start of the next pass, as a change of the typing
     /// run (one that begins the run when none is under way), the caret at its end. `None` ends the run at once with the
     /// text from before it, without the run's Escape reaching the host, so text typed in the next pass edits the value's
-    /// own text. A combo box's keys in its open list put the active option's text in, and its list's Escape puts the typed
-    /// text back.
+    /// own text. The field's Undo history starts again when something other than the typing set the value in this pass, such
+    /// as a pick from a list. A combo box's keys in its open list put the active option's text in, and its list's Escape
+    /// puts the typed text back.
     pub fn set_draft(&mut self, text: Option<String>) {
         let state_id = state_id(self.core.id);
-        let state = &mut self.core.memory.shown::<TextMemory>(state_id).text;
+        let value = self.shown.clone();
+        let TextMemory { text: state, part, .. } = self.core.memory.shown::<TextMemory>(state_id);
         let ended = text.is_none() && state.end_run();
         state.change = text;
         if ended {
             state.access_edits = None;
+            let seen = state.seen.as_ref().and_then(|seen| seen.downcast_ref::<ValueOf<C>>());
+            if let Some(part) = part.filter(|_| seen != value.as_deref()) {
+                adapter::clear_history(&self.core.ctx, adapter::text_id(self.core.id, part), state);
+            }
             apply_events(self, vec![TextEvent::Cancel(CancelReason::Escape)]);
             self.core.memory.shown::<TextMemory>(state_id).text.seen = shown_copy(self);
         }
