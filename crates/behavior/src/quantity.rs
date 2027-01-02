@@ -207,6 +207,7 @@ impl Reader {
     /// regardless of the reader's group mark. French, Russian, and Polish write groups such as `1 234` with U+0020,
     /// U+00A0, or U+202F. Other whitespace between number characters refuses the text (`1920 1080`, `1 .5`).
     /// The reader counts digits and decimal marks as described by [`Self::is_number_char`].
+    /// Whitespace cannot group digits that follow a dot or comma other than the reader's decimal mark.
     fn squeeze(&self, text: &str, either_decimal: bool) -> Result<Vec<char>, NotAValue> {
         let raw: Vec<char> = text.chars().collect();
         let mut chars = Vec::with_capacity(raw.len());
@@ -226,6 +227,10 @@ impl Reader {
             {
                 let group = at == start + 1 && digit(raw[start - 1]).is_some() && three_digits_after(&raw, start);
                 if !group {
+                    return Err(NotAValue);
+                }
+                let preceding_mark = chars.iter().rev().copied().find(|&c| digit(c).is_none());
+                if matches!(preceding_mark, Some(mark @ ('.' | ',')) if mark != self.decimal) {
                     return Err(NotAValue);
                 }
             }
@@ -892,7 +897,7 @@ mod tests {
         }
     }
 
-    /// A grouping dot that acts as a decimal mark refuses spaces next to it inside a fraction.
+    /// A fraction with a dot other than the reader's decimal mark refuses internal spaces.
     #[test]
     fn a_group_mark_used_as_a_decimal_refuses_internal_spaces() {
         let reader = Reader::new().decimal(',').group('.');
@@ -901,13 +906,18 @@ mod tests {
         let own = reader.clone().own_decimal_only();
         for reader in [&reader, &own] {
             assert_eq!(reader.read("0.125", None), Ok(0.125));
-            for text in ["0. 125", "0 .125"] {
+            for text in ["0. 125", "0 .125", "1. 234 567", "1 .234 567", "1.234 567", "0.234 567"] {
                 assert_eq!(reader.read(text, None), Err(NotAValue), "{text:?}");
             }
             for text in ["1 .234", "1. 234"] {
                 assert_eq!(reader.read(text, None), Ok(1234.0), "{text:?}");
             }
+            assert_eq!(reader.read("1,234 567", None), Ok(1.234567));
+            assert_eq!(reader.read("1 234 567", None), Ok(1234567.0));
         }
+        let reader = Reader::new().decimal(',').group('\u{a0}');
+        assert_eq!(reader.read("18.123 456", None), Err(NotAValue));
+        assert_eq!(reader.read("1 234.5", None), Ok(1234.5));
     }
 
     #[test]
