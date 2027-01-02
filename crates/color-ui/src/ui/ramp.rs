@@ -21,6 +21,10 @@ use std::sync::Arc;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+#[cfg(test)]
+#[path = "color_panel_web_safe_ramp_tests.rs"]
+pub(crate) mod color_panel_web_safe_ramp_tests;
+
 /// The bar: a press picks the colour under the pointer.
 const BAR: PartKey = PartKey::new("bar");
 /// The white box at the end.
@@ -230,12 +234,10 @@ struct Cache {
 /// The bar under the Color panel's slider rows (Photoshop's colour ramp): a spectrum, a grey ramp or a ramp between
 /// two colours, with a white and a black box at its end.
 ///
-/// The bar is 48 by 8 cells, shaded between the vertices of a 49 by 9 grid; a [`web_safe`](ColorRamp::web_safe) ramp
-/// is flat cells coloured at their centres. Hue is a function of x only, so a pick carries hue and saturation. The
-/// colours are computed when the kind, ends, web flag or [`gamut_revision`](ColorRamp::gamut_revision) change, and
-/// kept.
+/// The smooth bar shades a 49 by 9 vertex grid. A [`web_safe`](ColorRamp::web_safe) ramp instead rounds each
+/// screen pixel separately. Its colours are cached until the kind, ends, gamut, web flag or pixel size changes.
 ///
-/// - Pointer: a press picks the colour under the pointer (the cell's centre on a web-safe ramp); a drag picks while it
+/// - Pointer: a press picks the colour under the pointer; a drag picks while it
 ///   moves, also outside the bar, where the pick stays at the edge, and commits at the release. A
 ///   [`Between`](RampKind::Between) ramp keeps the ends it had at the press for the whole gesture. Alt at the press
 ///   sets [`other`](RampPick::other) on every event. A click with Shift starts no gesture and sets
@@ -370,9 +372,9 @@ impl<'a> ColorRamp<'a> {
         self.gamut.as_ref().map(|gamut| &*gamut.0 as &dyn Fn(Srgba) -> Srgba)
     }
 
-    /// The pick at the fractions (`fx`, `fy`) of the bar, with where it is (a web-safe ramp's cell centre).
-    fn spot_at(&self, ends: [Srgba; 2], fx: f32, fy: f32, other: bool) -> Spot {
-        let at = if self.web_safe { cell_centre(fx, fy) } else { (fx, fy) };
+    /// The pick at the fractions (`fx`, `fy`) of the bar, with where it is (a web-safe ramp's pixel centre).
+    fn spot_at(&self, ends: [Srgba; 2], fx: f32, fy: f32, other: bool, size: (usize, usize)) -> Spot {
+        let at = if self.web_safe { pixel_centre(fx, fy, size) } else { (fx, fy) };
         let pick = RampPick::new(Self::color_at(self.kind, self.web_safe, self.gamut_fn(), ends, at.0, at.1), other);
         Spot { at, pick, kind: self.kind, web_safe: self.web_safe }
     }
@@ -404,10 +406,13 @@ impl<'a> ColorRamp<'a> {
         (bar, Rect::from_min_max(pos2(rect.right() - boxes_width, rect.top()), rect.max))
     }
 
-    /// The colours of the mesh for `ends`: 49 by 9 vertices, or 48 by 8 cell centres for a web-safe ramp.
-    fn colors(&self, cache: &mut Cache, ends: [Srgba; 2]) -> Arc<Vec<Color32>> {
+    /// The colours of the mesh for `ends`: 49 by 9 vertices, or one sample per pixel for a web-safe ramp.
+    fn colors(&self, cache: &mut Cache, ends: [Srgba; 2], size: (usize, usize)) -> Arc<Vec<Color32>> {
         let mut hasher = DefaultHasher::new();
         (self.kind, self.web_safe).hash(&mut hasher);
+        if self.web_safe {
+            size.hash(&mut hasher);
+        }
         if self.kind == RampKind::Between {
             ends.iter().for_each(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits).hash(&mut hasher));
         }
@@ -418,11 +423,11 @@ impl<'a> ColorRamp<'a> {
         if cache.signature == signature && !cache.colors.is_empty() {
             return cache.colors.clone();
         }
-        let (cols, rows, half) = if self.web_safe { (CELLS_X, CELLS_Y, 0.5) } else { (CELLS_X + 1, CELLS_Y + 1, 0.0) };
+        let (cols, rows, half) = if self.web_safe { (size.0, size.1, 0.5) } else { (CELLS_X + 1, CELLS_Y + 1, 0.0) };
         let mut colors = Vec::with_capacity(cols * rows);
         for row in 0..rows {
             for col in 0..cols {
-                let (x, y) = ((col as f32 + half) / CELLS_X as f32, (row as f32 + half) / CELLS_Y as f32);
+                let (x, y) = ((col as f32 + half) / size.0 as f32, (row as f32 + half) / size.1 as f32);
                 colors.push(Color32::from(Self::color_at(self.kind, self.web_safe, self.gamut_fn(), ends, x, y)));
             }
         }
@@ -442,10 +447,21 @@ fn cell_of(fx: f32, fy: f32) -> (usize, usize) {
     (((fx * CELLS_X as f32) as usize).min(CELLS_X - 1), ((fy * CELLS_Y as f32) as usize).min(CELLS_Y - 1))
 }
 
-/// The centre of the cell holding the fractions (`fx`, `fy`).
-fn cell_centre(fx: f32, fy: f32) -> (f32, f32) {
-    let (col, row) = cell_of(fx, fy);
-    centre_of((col, row))
+/// The smooth ramp keeps its fixed grid. For flat bands the grid follows the physical display.
+fn grid_size(bar: Rect, web_safe: bool, pixels_per_point: f32) -> (usize, usize) {
+    if !web_safe {
+        return (CELLS_X, CELLS_Y);
+    }
+    let pixels = |length: f32| (length * pixels_per_point).round().max(1.0) as usize;
+    (pixels(bar.width()), pixels(bar.height()))
+}
+
+fn pixel_centre(fx: f32, fy: f32, size: (usize, usize)) -> (f32, f32) {
+    let centre = |at: f32, count: usize| {
+        let index = ((at * count as f32) as usize).min(count - 1);
+        (index as f32 + 0.5) / count as f32
+    };
+    (centre(fx, size.0), centre(fy, size.1))
 }
 
 /// The centre of `cell` as fractions of the bar.
@@ -527,6 +543,7 @@ impl Component for ColorRamp<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (bar, _) = self.layout(cx.rect, cx.style);
+        let size = grid_size(bar, self.web_safe, cx.ctx.pixels_per_point());
         let configured = self.ends.unwrap_or_else(Self::default_ends);
         let press = cx.part(BAR).press;
         if primary(&press) && matches!(press.phase, PressPhase::Down { .. }) {
@@ -547,7 +564,7 @@ impl Component for ColorRamp<'_> {
             cx.follow_press(BAR, |pos| {
                 let (fx, fy) = fractions(bar, pos);
                 picked = Some(cell_of(fx, fy));
-                let at = self.spot_at(ends, fx, fy, held.alt);
+                let at = self.spot_at(ends, fx, fy, held.alt, size);
                 spot = Some(at);
                 Some(at.pick)
             });
@@ -574,7 +591,7 @@ impl Component for ColorRamp<'_> {
         let activation_alt = cx.activation().is_some_and(|activation| activation.mods.alt);
         if !running && matches!(cx.part_activated(BAR), Some(FireSource::Key | FireSource::Access)) {
             let (fx, fy) = centre_of(cursor);
-            let spot = self.spot_at(ends, fx, fy, activation_alt);
+            let spot = self.spot_at(ends, fx, fy, activation_alt, size);
             cx.memory::<LastPick>().0 = Some(spot);
             cx.set(spot.pick);
         }
@@ -602,7 +619,7 @@ impl Component for ColorRamp<'_> {
         self.mark = preview.or(last).and_then(|spot| self.mark_of(spot, ends));
         self.cursor = cursor;
         let mut cache = std::mem::take(cx.memory::<Cache>());
-        self.colors = self.colors(&mut cache, ends);
+        self.colors = self.colors(&mut cache, ends, size);
         *cx.memory::<Cache>() = cache;
     }
 
@@ -622,7 +639,8 @@ impl Component for ColorRamp<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (bar, boxes) = self.layout(cx.rect, cx.style);
         let painter = ui.content_painter(cx);
-        painter.painter.add(ramp_mesh(bar, &self.colors, self.web_safe));
+        let size = grid_size(bar, self.web_safe, cx.ctx.pixels_per_point());
+        painter.painter.add(ramp_mesh(bar, &self.colors, self.web_safe, size));
         let draw = ui.draw();
         draw.stroke(&PaintShape::Rect(bar, CornerRadius::ZERO), StrokeWidth::Thin, cx.style.edge);
         if cx.focus_visible() && cx.active_part() == Some(BAR.into()) {
@@ -649,15 +667,17 @@ impl Component for ColorRamp<'_> {
     }
 }
 
-/// The ramp mesh over `bar`: shaded between the vertices, or flat cells when web safe.
-fn ramp_mesh(bar: Rect, colors: &[Color32], flat: bool) -> Mesh {
+/// The ramp mesh over `bar`: shaded vertices or flat runs of equal web colours.
+fn ramp_mesh(bar: Rect, colors: &[Color32], flat: bool, size: (usize, usize)) -> Mesh {
     let mut mesh = Mesh::default();
-    let at = |i: usize, j: usize| pos2(bar.left() + bar.width() * i as f32 / CELLS_X as f32, bar.top() + bar.height() * j as f32 / CELLS_Y as f32);
+    let at = |i: usize, j: usize| pos2(bar.left() + bar.width() * i as f32 / size.0 as f32, bar.top() + bar.height() * j as f32 / size.1 as f32);
     if flat {
-        for j in 0..CELLS_Y {
-            for i in 0..CELLS_X {
-                let color = colors.get(j * CELLS_X + i).copied().unwrap_or(Color32::from(Srgba::BLACK));
-                mesh.add_colored_rect(Rect::from_min_max(at(i, j), at(i + 1, j + 1)), color);
+        for (j, row) in colors.chunks_exact(size.0).enumerate() {
+            let mut start = 0;
+            for run in row.chunk_by(|a, b| a == b) {
+                let end = start + run.len();
+                mesh.add_colored_rect(Rect::from_min_max(at(start, j), at(end, j + 1)), run[0]);
+                start = end;
             }
         }
         return mesh;
