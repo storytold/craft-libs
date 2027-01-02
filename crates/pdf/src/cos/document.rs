@@ -42,7 +42,7 @@ pub struct Document {
     endstreams: Arc<EndstreamIndex>,
     source_identity: Arc<()>,
     entries: Arc<XrefIndex>,
-    trailer: Dict,
+    trailer: Arc<Dict>,
     revisions: Arc<Vec<Revision>>,
     /// See [`Self::xref_oddities`].
     xref_oddities: Arc<Vec<(u64, u32)>>,
