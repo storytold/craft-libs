@@ -115,6 +115,30 @@ fn zero_alpha_32_bit_without_attribute_bits_is_opaque() {
 }
 
 #[test]
+fn zero_alpha_mapped_32_bit_without_attribute_bits_is_opaque() {
+    // Colour-mapped (type 1, and RLE type 9), 32-bit palette entry with a zero
+    // alpha byte and no attribute bits: opaque, like the true-colour case.
+    for (kind, index) in [(1, &[0][..]), (9, &[0x80, 0][..])] {
+        let mut f = header(kind, 1, 1, 8, 0x20);
+        f[1] = 1; // colour map present
+        f[5..7].copy_from_slice(&1u16.to_le_bytes()); // one map entry
+        f[7] = 32; // 32-bit BGRA entries
+        f.extend_from_slice(&[1, 2, 3, 0]); // palette entry, zero alpha byte
+        f.extend_from_slice(index);
+        let r = dec(&f).unwrap();
+        assert_eq!((r.rgba.as_slice(), r.has_alpha), (&[3, 2, 1, 255][..], false), "kind {kind}");
+    }
+    // With 8 attribute bits the zero alpha is real and stays.
+    let mut f = header(1, 1, 1, 8, 0x28);
+    f[1] = 1;
+    f[5..7].copy_from_slice(&1u16.to_le_bytes());
+    f[7] = 32;
+    f.extend_from_slice(&[1, 2, 3, 0, 0]);
+    let r = dec(&f).unwrap();
+    assert_eq!((r.rgba.as_slice(), r.has_alpha), (&[3, 2, 1, 0][..], true));
+}
+
+#[test]
 fn hostile_headers_fail_without_allocating() {
     // 65535 × 65535 run-length encoded from a few bytes, truncated raw data, bad types.
     let mut f = header(10, 65535, 65535, 32, 0);
