@@ -307,10 +307,14 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// it. It may open or close the row or a group of rows after it, or change nothing that is laid out, as where it copies a
     /// text. Call it as the last frame is [painted](Self::painted), and nothing by itself comes of it.
     ///
-    /// Where the row changes its height within about a second, or other rows come directly after it, it stays where it was
-    /// painted while that goes on, as by [`ListWindow::hold`], and a list that follows its end follows it no more. Nothing else
-    /// that comes ends that, and nothing that comes to the last row or after it, as an answer that is being written: use
-    /// `hold` for a last row that is opened.
+    /// Where the row changes its height within a second, or other rows come directly after it, it stays where it was painted
+    /// while it goes on changing, as by [`ListWindow::hold`], and a list that follows its end follows it no more. So it is with
+    /// the last row too, where that gets higher.
+    ///
+    /// What comes without the person ends the following never: later changes, rows that come after the last one, a last row
+    /// that goes away or gets another key, and the changes of a row that was being written before, as an answer is. One counts
+    /// as being written for two seconds after it was painted with other [content](ItemSource::content). Rows that come beside
+    /// it are only then by the person if they come at once. So use `hold` for what is opened in such a row, or beside it later.
     pub fn act_on(&mut self, key: &K, now: f64) {
         self.list.act_on(key, now);
     }

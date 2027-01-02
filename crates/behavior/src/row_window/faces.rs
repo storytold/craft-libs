@@ -329,7 +329,7 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let was = |rows: &HashSet<K>| run.iter().any(|row| rows.contains(row));
         let frame = self.frame.as_ref();
         // The person sees that something comes of a press.
-        let is_opened = at.checked_sub(1).and_then(|at| self.list.key_at(at)).is_some_and(|row| self.list.is_opening(row));
+        let is_opened = at.checked_sub(1).and_then(|at| self.list.key_at(at)).is_some_and(|row| self.list.is_opening_after(row));
         if is_opened || frame.is_some_and(|frame| was(&frame.covered)) {
             return Waits::Covered;
         }

@@ -722,6 +722,54 @@ fn nothing_in_view_moves_by_a_face_at_any_time() {
     assert!(come > 0);
 }
 
+/// Of two rows that are added at the end the later one does not show before the earlier one, which waits, also in the time in
+/// which the worker has to measure the earlier one again, as another face came for it.
+#[test]
+fn a_row_does_not_overtake_one_that_waits_to_be_measured_again() {
+    let mut rows = Rows::new(500).in_frame();
+    let mut window = window();
+    window.list_mut().follow_end();
+    painted_with(&mut window, &rows, 1, 0.0);
+    rows.in_frame = false;
+    rows.loading.set(true);
+    rows.keys.extend([500, 501]);
+    let last = |shown: &Arranged<u64>, rows: &Rows| seen(shown, rows).last().map(|row| row.0);
+    for at in 0..6 {
+        let shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
+        assert_eq!(last(&shown, &rows), Some(499), "frame {at}");
+        work(&mut window, &rows, 100);
+    }
+    let shown = painted_with(&mut window, &rows, 2, LATER + 6.0 * FRAME);
+    assert_eq!((shown.showing, last(&shown, &rows)), (Showing::Rows, Some(499)), "one face came, and another is to come");
+    rows.loading.set(false);
+    work(&mut window, &rows, 100);
+    let shown = painted_with(&mut window, &rows, 2, LATER + 7.0 * FRAME);
+    assert_eq!(last(&shown, &rows), Some(501));
+    assert_eq!(shows(&shown, &rows, 500), Some(rows.height(500, 400.0) + 2.0));
+}
+
+/// A row above those in view that is revealed while it waits for a face takes none of them from the view: it comes above them
+/// when it is ready.
+#[test]
+fn a_row_that_is_revealed_and_waits_takes_nothing_from_the_view() {
+    let rows = Rows::new(500).in_frame();
+    let mut window = window();
+    painted_with(&mut window, &rows, 1, 0.0);
+    window.list_mut().reveal(&101, craft_behavior::RevealAlign::Start);
+    let before = painted_with(&mut window, &rows, 1, 0.0);
+    rows.loading.set(true);
+    window.list_mut().reveal(&100, craft_behavior::RevealAlign::Start);
+    for at in 0..6 {
+        let shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
+        assert!(shows(&shown, &rows, 100).is_none(), "frame {at}: it waits");
+        assert!(seen(&before, &rows)[..2].iter().all(|row| shows(&shown, &rows, row.0) == Some(row.2)), "frame {at}: {:?}", seen(&shown, &rows));
+    }
+    rows.loading.set(false);
+    let shown = painted_with(&mut window, &rows, 9, LATER + 6.0 * FRAME);
+    assert_eq!(seen(&shown, &rows)[..2], seen(&before, &rows)[..2], "it comes above them");
+    assert!(shown.extents.extent(100) > 0.0);
+}
+
 /// Rows in the view are written, the person scrolls and more rows come while one at the end waits for its face: all of that
 /// shows at once, and the one that waits comes as it is ready.
 #[test]
@@ -915,8 +963,8 @@ fn what_the_person_closes_stays_in_place_however_long_its_face_takes() {
     }
 }
 
-/// What the person does with a row ends following only where that changes it or brings rows after it, soon, and never by the
-/// last row.
+/// What the person does with a row ends following only where that changes it or brings rows after it, soon. With the last row
+/// that is so where it gets higher, as by "Show more", and not where rows come after it.
 #[test]
 fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -936,7 +984,8 @@ fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
         (2, Then::Changes, 1.5, true),
         (2, Then::Opens, 600.0, true),
         (0, Then::Streams, 0.1, true),
-        (0, Then::Changes, 0.1, true),
+        (0, Then::Changes, 0.1, false),
+        (0, Then::Changes, 1.5, true),
         (0, Then::Opens, 0.1, true),
     ];
     for (from_end, then, after, follows) in cases {
@@ -969,6 +1018,99 @@ fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
         painted_with(&mut window, &rows, 1, after + FRAME);
         assert_eq!((window.list().follows_end(), window.list().at_end()), (follows, follows), "{context}");
     }
+}
+
+/// A press that opens nothing, as on "Copy", beside an answer that is being written or on it, does not keep the list from
+/// following, however long the answer takes: nor does what ends it, which is a lasting key for it, a state line that goes away or
+/// a row that comes between. What the person opens beside it stays in place.
+#[test]
+fn an_answer_that_is_written_beside_a_press_is_followed_to_its_end() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        LastingKey,
+        LastRowGoes,
+        RowBetween,
+        Opens,
+        OpensGroup,
+    }
+    // The answer is the last row, or a state line stands after it, and the press is on it then.
+    for has_state_line in [false, true] {
+        for (after, then) in [0.5, 3.0, 20.0]
+            .into_iter()
+            .flat_map(|after| [Then::LastingKey, Then::LastRowGoes, Then::RowBetween].map(|then| (after, then)))
+            .chain([(FRAME, Then::Opens), (0.8, Then::Opens), (FRAME, Then::OpensGroup)])
+        {
+            let context = format!("a state line: {has_state_line}, {then:?} after {after}");
+            let mut rows = Rows::new(500).in_frame();
+            let mut window = window();
+            window.list_mut().follow_end();
+            let answer = if has_state_line { 498 } else { 499 };
+            // A word more now and then, which makes a line or not.
+            let write = |rows: &Rows, step: i32| _ = rows.edits.borrow_mut().insert(answer, 1 + (step / 15 % 2) as u32);
+            for step in 0..60 {
+                write(&rows, step);
+                painted_with(&mut window, &rows, 1, f64::from(step) * FRAME);
+            }
+            let opens = matches!(then, Then::Opens | Then::OpensGroup);
+            let pressed = if opens && has_state_line { 497 } else { 498 };
+            let (start, frames) = (59.0 * FRAME, (after / FRAME).round() as i32);
+            window.act_on(&pressed, start);
+            let mut top = 0.0;
+            for frame in 1..=frames {
+                write(&rows, 59 + frame);
+                if frame == frames {
+                    let at = rows.keys.iter().position(|key| *key == pressed).unwrap();
+                    match then {
+                        Then::LastingKey => {
+                            let at = rows.keys.iter().position(|key| *key == answer).unwrap();
+                            rows.keys[at] = 100_001;
+                        }
+                        Then::LastRowGoes => _ = rows.keys.pop(),
+                        Then::RowBetween => rows.keys.insert(at + 1, 100_001),
+                        Then::Opens => rows.write(pressed),
+                        Then::OpensGroup => rows.keys.insert(at + 1, 100_001),
+                    }
+                }
+                let shown = painted_with(&mut window, &rows, 1, start + f64::from(frame) * FRAME);
+                let now = seen(&shown, &rows).iter().find(|row| row.0 == pressed).map(|row| row.1);
+                if frame < frames || !opens {
+                    assert!(window.list().follows_end() && window.list().at_end(), "{context}, frame {frame}");
+                } else {
+                    assert!(!window.list().follows_end(), "{context}");
+                    assert!(frames == 1 || now.is_some_and(|now| (now - top).abs() < 1e-3), "{context}: from {top} to {now:?}");
+                }
+                top = now.unwrap_or(f64::NAN);
+            }
+        }
+    }
+}
+
+/// Long after a press the app adds rows after that row by itself, before the frame that tells how late it is: the list follows
+/// its end still. And in the middle of the list the row that covers most of the view keeps its place again, as without a press.
+#[test]
+fn a_press_long_ago_has_no_part_in_what_changes() {
+    let mut rows = Rows::new(500).in_frame();
+    let mut window = window();
+    window.list_mut().follow_end();
+    painted_with(&mut window, &rows, 1, 0.0);
+    window.act_on(&497, 0.0);
+    painted_with(&mut window, &rows, 1, FRAME);
+    rows.keys.insert(498, 100_001);
+    window.list_mut().splice(498..498, [craft_behavior::RowEntry::pending(100_001, 40.0)]);
+    painted_with(&mut window, &rows, 1, 5.0);
+    assert!(window.list().follows_end() && window.list().at_end());
+
+    window.list_mut().reveal(&101, craft_behavior::RevealAlign::Start);
+    let before = painted_with(&mut window, &rows, 1, 6.0);
+    let largest = seen(&before, &rows).into_iter().filter(|row| row.1 + f64::from(row.2) <= 500.0).max_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+    assert!(largest.0 > 102);
+    window.act_on(&101, 6.0);
+    painted_with(&mut window, &rows, 1, 6.0 + FRAME);
+    rows.write(102);
+    let shown = painted_with(&mut window, &rows, 1, 12.0);
+    assert_ne!(shows(&shown, &rows, 102), shows(&before, &rows, 102));
+    let now = seen(&shown, &rows).into_iter().find(|row| row.0 == largest.0).unwrap();
+    assert!((now.1 - largest.1).abs() < 1e-3, "{largest:?} to {now:?}");
 }
 
 /// The row that the person opens is held also where all faces are others in the same frame, or come from another place.
