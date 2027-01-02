@@ -12,5 +12,6 @@ mod model_objects;
 mod model_table;
 mod model_write;
 mod model_write_annotations;
+mod parts;
 mod recovering;
 mod roundtrip;

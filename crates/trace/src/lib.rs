@@ -84,7 +84,7 @@ mod params;
 mod pipeline;
 mod raster;
 
-use layers::parallel_map;
+pub use layers::parallel_map;
 #[cfg(test)]
 use layers::parallel_map_at_most;
 #[cfg(test)]

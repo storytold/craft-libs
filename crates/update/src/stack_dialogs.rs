@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use craft_theme::variant::{Emphasis, Tone, Variant};
 use craft_theme::{AccentSeeds, Rgba};
 use craft_ui::buttons::Link;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Pad, PadEdges, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, PromptLook, StackDialog, dialog_id};
 use craft_ui::display::{AppIcon, AppIconSize, Badge, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -101,6 +101,35 @@ pub enum UpdateChoice {
 /// The updater's app's icon, built for the life of the dialog from its `App::icon_png` the first time the host's app
 /// has no icon; `None` inside when it has none or it fails its check.
 type IconCell = OnceLock<Option<Arc<AppIconArt>>>;
+
+/// How both update dialogs space their contents. Set this in the host's
+/// `RootEnv::values` or a scope around its dialog host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UpdateDialogSpacing {
+    /// Use the dialog's own margins and the usual row gap.
+    #[default]
+    Standard,
+    /// Add a regular inset to the body sides and the sides and bottom of the
+    /// button row. Separate actions by a section gap. The title keeps its margin.
+    Inset,
+}
+
+impl UpdateDialogSpacing {
+    fn dialog(self, dialog: Dialog<'_>) -> Dialog<'_> {
+        match self {
+            Self::Standard => dialog,
+            Self::Inset => dialog.button_row_spacing(Pad::Regular, Gap::Section),
+        }
+    }
+
+    fn body(self) -> Stack<'static> {
+        match self {
+            Self::Standard => Stack::new(),
+            Self::Inset => Stack::new().pad(Pad::Regular).pad_edges(PadEdges::Inline),
+        }
+    }
+}
 
 /// How the update dialogs set their head: the app's mark and the version line. An app sets it once at its root
 /// (`RootEnv::values`).
@@ -349,8 +378,10 @@ impl UpdatePromptDialog {
             Some(scope) => dialog.theme(scope),
             None => dialog,
         };
+        let spacing = env.get::<UpdateDialogSpacing>();
+        let dialog = spacing.dialog(dialog);
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enabled).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
+            spacing.body().show(ui, |ui, _| {
                 subject.head(ui, &words, icon, &version_line, true);
                 if let Some(status) = status {
                     Notice::new(Tone::Warn, status.clone()).show(ui);
@@ -661,8 +692,10 @@ impl UpdateCheckDialog {
             None => dialog,
         };
         let dialog = if matches!(status, Status::Updated(_)) { dialog.modeless() } else { dialog };
+        let spacing = env.get::<UpdateDialogSpacing>();
+        let dialog = spacing.dialog(dialog);
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enter).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
+            spacing.body().show(ui, |ui, _| {
                 if let Some(version) = &version {
                     let version_line = UpdateHeadLook::line(&Env::of(ui), &words).fill(&[("running", running), ("version", version)]);
                     subject.head(ui, &words, icon, &version_line, true);

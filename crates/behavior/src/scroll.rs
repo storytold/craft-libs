@@ -79,12 +79,12 @@ pub fn resize_end(span: &ScrollSpan, track: f32, end: ThumbEnd, delta: f32) -> R
 }
 
 /// The thumb of `span` on a track `track` points long: its start along the track and its length, at least
-/// `min_thumb`. The thumb stands for the visible range inside the content range.
+/// `min_thumb`, which counts as 0 where it is below it or no number. The thumb stands for the visible range inside the content range.
 pub fn thumb(span: &ScrollSpan, track: f32, min_thumb: f32) -> (f32, f32) {
     let content = span.content.end - span.content.start;
     let visible = span.visible.end - span.visible.start;
     let share = if content > 0.0 { (visible / content).clamp(0.0, 1.0) } else { 1.0 };
-    let len = (f64::from(track) * share).max(f64::from(min_thumb.min(track))) as f32;
+    let len = (f64::from(track) * share).max(f64::from(min_thumb.max(0.0).min(track))) as f32;
     let travel = f64::from((track - len).max(0.0));
     let room = (content - visible).max(f64::EPSILON);
     let at = ((span.visible.start - span.content.start) / room).clamp(0.0, 1.0);

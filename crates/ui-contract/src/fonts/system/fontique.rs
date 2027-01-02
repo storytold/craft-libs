@@ -20,9 +20,12 @@ pub(super) struct Index {
 
 static INDEX: Shared<Index> = Shared::new(build, ui_face::index_built);
 
+/// The index of the installed fonts. fontique 0.11's fontconfig backend panics when fontconfig has
+/// no font, so the index is empty then.
 fn build() -> Index {
+    let system_fonts = craft_font_os_fontconfig::has_fonts() != Some(false);
     Index {
-        collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }),
+        collection: Collection::new(CollectionOptions { shared: false, system_fonts }),
         source_cache: SourceCache::new(SourceCacheOptions::default()),
     }
 }
@@ -115,11 +118,14 @@ fn face_data(font: QueryFont, weight: u16) -> FontData {
     instance(FontData::from_blob(blob, font.index), coords)
 }
 
-/// The `wght` coordinate a face is set to.
+/// The weight a face with a `wght` axis draws at: the coordinate it is set to, else the axis's default. `None` for a
+/// face without the axis.
 fn wght_of(data: &FontData) -> Option<u16> {
     let wght = egui::epaint::text::Tag::new(b"wght");
-    // Clamped to the font's axis, which lies within 1 to 1000.
-    data.tweak.coords.as_ref().iter().find(|(tag, _)| *tag == wght).map(|(_, value)| value.round() as u16)
+    let set = data.tweak.coords.as_ref().iter().find(|(tag, _)| *tag == wght).map(|(_, value)| *value);
+    let value = set.or_else(|| data.variation_axes().into_iter().find(|axis| axis.tag == wght).map(|axis| axis.default))?;
+    // A weight axis lies within 1 to 1000.
+    Some(value.round() as u16)
 }
 
 impl FontIndex for Index {

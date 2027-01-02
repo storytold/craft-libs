@@ -64,6 +64,36 @@ fn browse_shows_its_whole_label_inside_a_narrow_column() {
     }
 }
 
+/// A location row's Open and Browse buttons carry what the host says they do here (production's "Show this folder
+/// in the file manager"), so each is hinted with that text; an action given no tooltip stays unhinted.
+#[trial]
+fn the_hosts_tooltips_hint_the_rows_buttons() {
+    use craft_host::PickRequest;
+    use craft_ui::patterns::form_dialogs::{PathAction, PathRowLook};
+    const OPEN: &str = "Show this folder in the file manager";
+    const BROWSE: &str = "Keep the backups in another folder";
+    let mut fixture = Fixture::new(|ui| {
+        let mut path = "/home/someone/backups".to_owned();
+        let _ = PathRow::new("Backups", Bind::bound(&mut path))
+            .look(PathRowLook::Location)
+            .pick(PickRequest::folder("backups"))
+            .actions(vec![PathAction::Open, PathAction::Reset])
+            .action_tooltip(PathAction::Open, OPEN)
+            .browse_tooltip(BROWSE)
+            .automation_key("files.backup")
+            .show(ui);
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let tree = fixture.tree();
+    let hint = |key: &str| {
+        let node = *tree.find_key(key).first().unwrap_or_else(|| panic!("{key} is shown"));
+        tree.hinted(node).then(|| tree.description_of(node).unwrap_or_default().to_owned())
+    };
+    assert!(hint("files.backup.open").is_some_and(|text| text.contains(OPEN)), "Open is hinted with the host's words");
+    assert!(hint("files.backup.browse").is_some_and(|text| text.contains(BROWSE)), "Browse is hinted with the host's words");
+    assert!(hint("files.backup.default").is_none(), "an action given no tooltip has none");
+}
+
 /// The opt-in UTF-16 budget must not restore the text field's default scalar limit for ordinary paths.
 #[trial]
 fn ordinary_path_edits_remain_unbounded_without_an_opt_in_budget() {

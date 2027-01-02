@@ -184,6 +184,8 @@ pub struct ToneChannels {
     channels: Vec<ToneChannel>,
     gray: bool,
     isolated: bool,
+    /// A document's whole list ([`of`](Self::of)) that has no composite before its components (Gray; Lab).
+    components_only: bool,
 }
 
 impl ToneChannels {
@@ -205,7 +207,8 @@ impl ToneChannels {
             }
             ToneSpace::Lab => vec![ToneChannel::Lightness, ToneChannel::A, ToneChannel::B],
         };
-        Self { gray: gray && space == ToneSpace::Rgb, channels, isolated: false }
+        let components_only = !matches!(channels.first(), Some(ToneChannel::Composite(_)));
+        Self { gray: gray && space == ToneSpace::Rgb, channels, isolated: false, components_only }
     }
 
     /// One channel the host isolated (Image › Curves with one Channels-panel target selected,
@@ -213,7 +216,7 @@ impl ToneChannels {
     /// ⌘-click point and the pickers are the host's to refuse for a mask.
     pub fn isolated(channel: ToneChannel) -> Self {
         // pc: crates/ui-egui/src/dialogs/adjust_editors/curves.rs:251-270 (`isolated_curve`).
-        Self { channels: vec![channel], gray: false, isolated: true }
+        Self { channels: vec![channel], gray: false, isolated: true, components_only: false }
     }
 
     /// The channels of a colour set the host isolated (Image › Curves with several Channels-panel targets
@@ -221,7 +224,7 @@ impl ToneChannels {
     /// [`Named`](ToneChannel::Named) channel) and then the selected components. No entry is a composite, so Curves
     /// overlays no other channel.
     pub fn listed(channels: Vec<ToneChannel>) -> Self {
-        Self { channels, gray: false, isolated: false }
+        Self { channels, gray: false, isolated: false, components_only: false }
     }
 
     /// The channels in order.
@@ -257,32 +260,56 @@ impl ToneChannels {
     }
 }
 
-/// Alt+2 to Alt+6 in an adjustment dialog's Curves or Levels panel: picks the Channel select's entry by position. A
-/// position within the panel's [`ToneChannels`] becomes the shown channel; one past the list is consumed and changes
-/// nothing.
+/// Alt+2 to Alt+6 in an adjustment dialog's Curves or Levels panel: picks an entry of the Channel select. The first
+/// command is the composite's and the others the components' in order, so in a document's list with no composite
+/// (Gray; Lab's Lightness, a, b) the first component is the second command's and the first command picks nothing.
+/// A list the host isolated ([`ToneChannels::isolated`], [`ToneChannels::listed`]) is picked by position. A command with
+/// no entry in the panel's [`ToneChannels`] is consumed and changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
 #[command(prefix = "adjustChannel", scope = "adjustChannel")]
 #[non_exhaustive]
 pub enum ToneChannelCommands {
-    /// The first entry.
+    /// The composite; the first entry of an isolated list.
     #[command(modal = "in_dialogs", label = "Channel 1", default = "Alt+2")]
     Channel1,
-    /// The second entry.
+    /// The first component; the second entry of an isolated list.
     #[command(modal = "in_dialogs", label = "Channel 2", default = "Alt+3")]
     Channel2,
-    /// The third entry.
+    /// The second component; the third entry of an isolated list.
     #[command(modal = "in_dialogs", label = "Channel 3", default = "Alt+4")]
     Channel3,
-    /// The fourth entry.
+    /// The third component; the fourth entry of an isolated list.
     #[command(modal = "in_dialogs", label = "Channel 4", default = "Alt+5")]
     Channel4,
-    /// The fifth entry.
+    /// The fourth component; the fifth entry of an isolated list.
     #[command(modal = "in_dialogs", label = "Channel 5", default = "Alt+6")]
     Channel5,
 }
 
+/// Alt+T in an adjustment dialog's Levels panel: presses the Options… button the panel shows after its own Auto
+/// ([`LevelsPanel::auto_options`](super::LevelsPanel::auto_options)). Only that button opens the scope, so in a panel
+/// without it (no Options…, Curves, Auto in the host's button column) the key goes on to the next binding of its chord;
+/// in a disabled panel the press changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
+#[command(prefix = "adjustAuto", scope = "adjustAuto")]
+#[non_exhaustive]
+pub enum ToneAutoCommands {
+    /// Options… after Auto.
+    #[command(modal = "in_dialogs", label = "Auto Options", default = "Alt+T")]
+    Options,
+}
+
 impl ToneChannelCommands {
-    /// The entry's position, 0 to 4.
+    /// The commands in key order.
+    const ALL: [ToneChannelCommands; 5] = [
+        ToneChannelCommands::Channel1,
+        ToneChannelCommands::Channel2,
+        ToneChannelCommands::Channel3,
+        ToneChannelCommands::Channel4,
+        ToneChannelCommands::Channel5,
+    ];
+
+    /// The command's place in key order, 0 to 4: the entry's position in a list that starts with a composite.
     pub const fn index(self) -> usize {
         match self {
             ToneChannelCommands::Channel1 => 0,
@@ -295,9 +322,17 @@ impl ToneChannelCommands {
 }
 
 impl ToneChannels {
-    /// The entry `command` picks: its position when the list has it, `None` for a position past the list.
+    /// The entry `command` picks, `None` when the list has none for it: the entry at the command's place, counted from
+    /// the composite a list of components only does not have.
     pub(super) fn entry_of(&self, command: ToneChannelCommands) -> Option<usize> {
-        (command.index() < self.len()).then_some(command.index())
+        let at = command.index().checked_sub(usize::from(self.components_only))?;
+        (at < self.len()).then_some(at)
+    }
+
+    /// The command that picks entry `at`, the inverse of [`entry_of`](Self::entry_of); `None` for an entry no command
+    /// picks.
+    pub(super) fn command_of(&self, at: usize) -> Option<ToneChannelCommands> {
+        ToneChannelCommands::ALL.into_iter().find(|command| self.entry_of(*command) == Some(at))
     }
 }
 

@@ -8,10 +8,11 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, FieldLayout, GlyphLabel, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::text::RangeAlert;
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 use super::TWO_COLUMNS;
-use super::rows::{LengthRow, Lengths, Toggle, agree, mark, mixed, number_change, toggle_row};
+use super::rows::{LengthRow, Lengths, RowAlerts, RowLook, Toggle, agree, mark, mixed, number_change, toggle_row};
 
 craft_ui::words! {
     /// The Paragraph controls' words, English by default (PhotoCraft's tooltips).
@@ -171,6 +172,14 @@ pub struct ParagraphControlsOutput {
     pub response: Response,
     /// As `CharacterControlsOutput::edits`.
     pub edits: Vec<EditEvent<ParagraphChange>>,
+    /// A number typed into an indent or space field outside its range was clamped to the nearest limit, in the pass it
+    /// committed. The edit in [`Self::edits`] carries the kept value; the host words the report as its out-of-range
+    /// alert. An arrow, wheel or scrub step never reports.
+    pub out_of_range: Option<RangeAlert>,
+    /// With [`invalid_entries`](ParagraphControls::invalid_entries), an indent or space field let go of text that is no
+    /// number, in that pass. The value stays as it was; the host words the report as its invalid-entry alert over the
+    /// field's range.
+    pub invalid_entry: Option<RangeAlert>,
 }
 
 impl Outcome for ParagraphControlsOutput {
@@ -186,7 +195,7 @@ impl Outcome for ParagraphControlsOutput {
 ///
 /// - The four justify buttons are disabled on point text ([`point_text`](Self::point_text)): justification needs a
 ///   paragraph box or area type (Photoshop greys them).
-/// - Ranges in points: indents −1296–1296, space before and after 0–1296.
+/// - Ranges in points: indents and space before and after −1296–1296.
 #[must_use = "show the controls with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct ParagraphControls<'a> {
@@ -209,6 +218,10 @@ pub struct ParagraphControls<'a> {
     direction_row: DirectionRow,
     /// The paragraphs the number fields edit; see [`edit_target`](Self::edit_target).
     edit_target: Option<IdSalt>,
+    /// Text that is no number is let go of by Enter too, and reported in
+    /// [`ParagraphControlsOutput::invalid_entry`]. Default off: Enter leaves such text in the field.
+    #[prop]
+    invalid_entries: bool,
 }
 
 impl<'a> ParagraphControls<'a> {
@@ -223,6 +236,7 @@ impl<'a> ParagraphControls<'a> {
             hyphenate: true,
             direction_row: DirectionRow::default(),
             edit_target: None,
+            invalid_entries: false,
         }
     }
 
@@ -263,7 +277,9 @@ impl<'a> ParagraphControls<'a> {
             DirectionRow::Hidden => Vec::new(),
         };
 
+        let look = || RowLook { reports_text: self.invalid_entries, ..RowLook::default() };
         let mut edits: Vec<EditEvent<ParagraphChange>> = Vec::new();
+        let mut alerts = RowAlerts::default();
         // The controls are as wide as the room their fill-width fields lay out in.
         let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             edits.extend(toggle_row(ui, Some(&words.alignment), &aligns));
@@ -275,55 +291,56 @@ impl<'a> ParagraphControls<'a> {
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let start = LengthRow {
                     label: words.start_indent.clone(),
-                    side: mark(GlyphLabel::text("→|"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("→|"), Some(words.start_indent.clone()), FieldLayout::Inside),
                     value: values.start_indent,
                     range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
-                let (event, _) = lengths.row(ui, start);
+                let event = lengths.reported_row(ui, start, look(), &mut alerts);
                 edits.extend(number_change(event, ParagraphChange::StartIndent));
                 let end = LengthRow {
                     label: words.end_indent.clone(),
-                    side: mark(GlyphLabel::text("|←"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("|←"), Some(words.end_indent.clone()), FieldLayout::Inside),
                     value: values.end_indent,
                     range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
-                let (event, _) = lengths.row(ui, end);
+                let event = lengths.reported_row(ui, end, look(), &mut alerts);
                 edits.extend(number_change(event, ParagraphChange::EndIndent));
                 let first = LengthRow {
                     label: words.first_line_indent.clone(),
-                    side: mark(GlyphLabel::text("¶→"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("¶→"), Some(words.first_line_indent.clone()), FieldLayout::Inside),
                     value: values.first_line_indent,
                     range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
-                let (event, _) = lengths.row(ui, first);
+                let event = lengths.reported_row(ui, first, look(), &mut alerts);
                 edits.extend(number_change(event, ParagraphChange::FirstLineIndent));
             });
+            // These two also take negative values, unlike the Format Text controls and the style options (SPACE_RANGE).
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let before = LengthRow {
                     label: words.space_before.clone(),
-                    side: mark(GlyphLabel::text("↑¶"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("↑¶"), Some(words.space_before.clone()), FieldLayout::Inside),
                     value: values.space_before,
-                    range: SPACE_RANGE,
+                    range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
-                let (event, _) = lengths.row(ui, before);
+                let event = lengths.reported_row(ui, before, look(), &mut alerts);
                 edits.extend(number_change(event, ParagraphChange::SpaceBefore));
                 let after = LengthRow {
                     label: words.space_after.clone(),
-                    side: mark(GlyphLabel::text("¶↓"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("¶↓"), Some(words.space_after.clone()), FieldLayout::Inside),
                     value: values.space_after,
-                    range: SPACE_RANGE,
+                    range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
-                let (event, _) = lengths.row(ui, after);
+                let event = lengths.reported_row(ui, after, look(), &mut alerts);
                 edits.extend(number_change(event, ParagraphChange::SpaceAfter));
             });
             if show_hyphenate {
@@ -331,7 +348,7 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(out.events.map(ParagraphChange::Hyphenate));
             }
         });
-        ParagraphControlsOutput { response: shown.output, edits }
+        ParagraphControlsOutput { response: shown.output, edits, out_of_range: alerts.out_of_range, invalid_entry: alerts.invalid_entry }
     }
 }
 

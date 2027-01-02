@@ -6,6 +6,7 @@ use super::{
     Arc, Block, Blocks, CharProps, Document, InlineObject, NumFormat, OBJ, PAGE_BREAK, ParaProps, Paragraph, StyleKind, Table, TextColor, Underline,
     VMerge, VertAlign,
 };
+use craft_wordmodel::resolve::ResolvedPara;
 
 /// One conversion's retained drawing targets, across roots, members and nested stories.
 #[derive(Default)]
@@ -1181,42 +1182,278 @@ fn kept_index(doc: &Document, bl: &Blocks, i: usize) -> Option<(usize, std::sync
     (paras.len() == *n && craft_wordmodel::kept::run_fingerprint(paras.into_iter()) == *run).then(|| (*n, xml.clone()))
 }
 
-/// Where the text of each level's last numbered paragraph starts, points.
-type ItemText = [Option<f32>; 9];
+/// Where the text of the items before a paragraph starts.
+#[derive(Default)]
+struct ItemText {
+    /// By level, that of its last numbered paragraph, points.
+    levels: [Option<f32>; 9],
+    /// The same of each level whose list a numbered paragraph further out ended, until the next one of the level.
+    ended: [Option<f32>; 9],
+    /// A table came after the last numbered paragraph: a list may have started anew since.
+    past_table: bool,
+    /// The indent of the paragraph moved out of its item last, points, while no numbered paragraph
+    /// came after it. It ended the lists, but the next paragraphs may be moved out like it.
+    moved_out: Option<f32>,
+    /// By level, what [`next_list`] found last, so that many paragraphs in a row look once: with the lists before
+    /// them, and past those.
+    next: [[Option<NextList>; 2]; 9],
+}
 
-/// The flow paragraphs of `p`, a list item's further paragraph only while it still sits at its
-/// item's text: one moved out of it (Enter, then Decrease Indent to the margin, the ruler, the
-/// Paragraph dialog…) is body text after the list. Asked of the paragraph itself, so whichever
-/// command moved it, the paragraph is where it shows.
-fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
-    let rp = doc.styles.resolve_para(&p.props);
-    // (Its own indent, or its style's.)
-    let left = rp.indent_left;
-    let mut paras = flow_paras_in(doc, p, opts, links);
-    if let Some(n) = rp.numbering.filter(|n| n.num != 0) {
-        // The paragraph's own indent, else its level's, else its style's (as Word places it).
-        let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
-        // Nonzero character indents override point indents, including an explicit zero.
-        let text = if rp.indent_chars[0] != 0.0 { left } else { p.props.indent_left.or(level).unwrap_or(left) };
-        if let Some(t) = at.get_mut(usize::from(n.level)) {
-            *t = Some(text);
+/// By level, where the text of a list starts, points: of those that go on, and of those that ended ([`ItemText`]).
+type ListTexts = ([Option<f32>; 9], [Option<f32>; 9]);
+
+/// The list that a paragraph without a number may be the header of.
+#[derive(Clone, Copy)]
+struct NextList {
+    /// The block the search for the list ended at.
+    end: usize,
+    /// Where the text of the level's next numbered paragraph starts, points, when the search came to one.
+    text: Option<f32>,
+    /// The last block before it that is further out than the list it would head: neither it nor one
+    /// before it is in the header.
+    moved_out: Option<usize>,
+    /// The deeper lists before the search.
+    before: ListTexts,
+}
+
+impl ItemText {
+    /// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that
+    /// follows: that list's text is no further in ([`next_list`]), than the rest of its header either.
+    /// With `past_lists`, every list before it has ended, also for the deeper paragraphs after it.
+    fn heads_next_list(&mut self, doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), past_lists: bool, opts: FlowOpts) -> bool {
+        let mut before = if past_lists { ListTexts::default() } else { (self.levels, self.ended) };
+        for texts in [&mut before.0, &mut before.1] {
+            texts.iter_mut().take(usize::from(level) + 1).for_each(|text| *text = None);
         }
-    } else if let Some(l) = p.props.list_item {
-        // Before any numbered paragraph, an explicit header has no prior baseline to outdent from.
-        let kept = match at.get(usize::from(l)).copied().flatten() {
-            Some(text) => left >= text - 0.5,
-            None => true,
+        let Some(next) = self.next.get_mut(usize::from(level)).map(|[within, past]| if past_lists { past } else { within }) else { return false };
+        let list = match *next {
+            // Only paragraphs without a number came since, which the search went past.
+            Some(found) if i < found.end && found.before == before => found,
+            _ => *next.insert(next_list(doc, bl, i, level, before, opts)),
         };
-        if !kept {
-            for q in &mut paras {
-                q.item = None;
+        list.text.is_some_and(|text| left >= text - 0.5) && list.moved_out.is_none_or(|out| i > out)
+    }
+
+    /// A numbered paragraph of level `level` with its text at `text`, points. It ends the deeper lists.
+    fn numbered(&mut self, level: u8, text: f32) {
+        let own = usize::from(level);
+        for (list, ended) in self.levels.iter_mut().zip(&mut self.ended).skip(own + 1) {
+            *ended = list.take().or(*ended);
+        }
+        if let (Some(list), Some(ended)) = (self.levels.get_mut(own), self.ended.get_mut(own)) {
+            (*list, *ended) = (Some(text), None);
+        }
+        self.past_table = false;
+    }
+
+    /// A new list of level `level` started: the one that ended before it no longer counts.
+    fn starts_anew(&mut self, level: u8) {
+        if let Some(ended) = self.ended.get_mut(usize::from(level)) {
+            *ended = None;
+        }
+    }
+
+    /// Whether an item further out ended the list of level `level`, and no other one came since.
+    fn has_ended(&self, level: u8) -> bool {
+        self.ended.get(usize::from(level)).is_some_and(Option::is_some)
+    }
+
+    /// Whether a paragraph of level `level` at `left` is further out than the list of its level that an item
+    /// further out ended, and no other one came since: it may be the header of a new one.
+    fn is_out_of_ended(&self, level: u8, left: f32) -> bool {
+        self.ended.get(usize::from(level)).copied().flatten().is_some_and(|text| left < text - 0.5)
+    }
+
+    /// Whether a paragraph of level `level` without a number, at `left`, still sits at its item's
+    /// text. Before any numbered paragraph of the level there is no text to be out of.
+    fn holds(&self, level: u8, left: f32) -> bool {
+        self.text(level).is_none_or(|text| left >= text - 0.5)
+    }
+
+    /// Where the text of the last numbered paragraph of level `level` starts, points.
+    fn text(&self, level: u8) -> Option<f32> {
+        self.levels.get(usize::from(level)).copied().flatten()
+    }
+}
+
+/// The level of numbered paragraph `p`, resolved as `rp`, and where its text starts, points.
+fn numbered_text(doc: &Document, p: &Paragraph, rp: &ResolvedPara) -> Option<(u8, f32)> {
+    let n = rp.numbering.filter(|n| n.num != 0)?;
+    // The paragraph's own indent, else its level's, else its style's (as Word places it).
+    let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
+    // Nonzero character indents override point indents, including an explicit zero.
+    let text = if rp.indent_chars[0] != 0.0 { rp.indent_left } else { p.props.indent_left.or(level).unwrap_or(rp.indent_left) };
+    Some((n.level, text))
+}
+
+/// Whether a paragraph of this kind without a number may be in a list item, as
+/// [`continues_list`](super::continues_list) has it.
+fn continues_item(kind: &Kind) -> bool {
+    matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_))
+}
+
+/// Whether block `k` of `bl` is a paragraph with a tracked deleted mark, which is written as one with
+/// the next paragraph.
+fn joins_next(bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
+    opts.tracked && bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some())
+}
+
+/// Whether block `k` of `bl` is written as one with the paragraph before it. Of one that `splits` at a
+/// page break into several flow paragraphs, only the first is: the last one stands alone, and what
+/// follows comes after that.
+fn joined_whole(bl: &Blocks, k: usize, opts: FlowOpts, splits: impl FnOnce() -> bool) -> bool {
+    k.checked_sub(1).is_some_and(|before| joins_next(bl, before, opts)) && !splits()
+}
+
+/// Whether a section kept as read ([`Para::wrap`]) opens or closes between block `k` of `bl` and the
+/// one before it: a list written anew ends there. Paragraphs joined at tracked deleted marks are
+/// written as one, with the sections of the first.
+fn at_kept_section(doc: &Document, bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
+    let wrap = |k: usize| doc.kept.of("odt")?.wrap(bl.get(k)?.as_para()?);
+    let Some(before) = k.checked_sub(1).filter(|before| opts.paras && !joins_next(bl, *before, opts)) else { return false };
+    let first = (0..before).rev().take_while(|j| joins_next(bl, *j, opts)).last().unwrap_or(before);
+    wrap(k).is_some_and(|w| !w.0.is_empty()) || wrap(first).is_some_and(|w| w.1 > 0)
+}
+
+/// The list that a paragraph of level `level` at block `i` of `bl` may be the header of: the one with
+/// the level's next numbered paragraph. Other paragraphs of the list's header and its deeper items may
+/// stand between, with headers of their own; body text (a heading [`flow_list`] leaves out of lists
+/// too, and a kind that [`continues_list`](super::continues_list) does, unless it is written as one
+/// with the paragraph before it), a paragraph moved out of a deeper item, a page break inside one, a
+/// table, the end of a section, the start or end of one kept as read, an item further out, one of
+/// another list and a list kept as read, which has its own header in it, end the search. The items
+/// before the paragraph don't count: when it is a header, their lists have ended at every level but
+/// for the deeper ones in `before`: a paragraph out of one of those is body text.
+fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, before: ListTexts, opts: FlowOpts) -> NextList {
+    let (mut list, mut at) = (None, ItemText { levels: before.0, ended: before.1, ..ItemText::default() });
+    // By level, the paragraphs before its first numbered one: their blocks and indents, points.
+    let mut headers: [Vec<(usize, f32)>; 9] = Default::default();
+    // By level, whether an item of a list deeper still came since.
+    let mut nested = [false; 9];
+    // By level, the first paragraph further out than a list that ended, while no new one of the level came.
+    let mut left_at = [None::<usize>; 9];
+    let first_out = |left_at: &[Option<usize>; 9], from: usize| left_at.iter().skip(from).copied().flatten().min();
+    let last_out = |header: &[(usize, f32)], text: f32| header.iter().rfind(|(_, left)| *left < text - 0.5).map(|(k, _)| *k);
+    let mut moved_out = None;
+    let none = |end: usize| NextList { end, text: None, moved_out: None, before };
+    let ends_section = |k: usize| bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.section.is_some());
+    for (k, b) in bl.iter().enumerate().skip(i + 1) {
+        let Block::Para(p) = &**b else { return none(k) };
+        if ends_section(k - 1) || at_kept_section(doc, bl, k, opts) || (opts.paras && kept_index(doc, bl, k).is_some()) {
+            return none(k);
+        }
+        let (kind, info) = para_kind(doc, p);
+        let rp = doc.styles.resolve_para(&p.props);
+        let splits = || p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1;
+        let Some((l, text)) = numbered_text(doc, p, &rp) else {
+            let item = p.props.list_item.filter(|l| *l >= level && at.holds(*l, rp.indent_left));
+            let Some(l) = item.filter(|_| continues_item(&kind) || joined_whole(bl, k, opts, splits)) else { return none(k) };
+            let is_out = at.is_out_of_ended(l, rp.indent_left);
+            // One at the text of a list that ended is no header of the next one ([`flow_paras_at`]).
+            if at.text(l).is_none()
+                && (is_out || !at.has_ended(l))
+                && let Some(header) = headers.get_mut(usize::from(l))
+            {
+                header.push((k, rp.indent_left));
             }
-            // Moved out of its item, it is body text: the lists before it have ended.
-            *at = [None; 9];
+            if is_out && let Some(left_at) = left_at.get_mut(usize::from(l)) {
+                left_at.get_or_insert(k);
+            }
+            // One further out ends the search of a deeper one for its list, so that one is body text.
+            if let Some(out) = first_out(&left_at, usize::from(l) + 1) {
+                return none(out);
+            }
+            continue;
+        };
+        let id = info.map(|li| list_identity(doc, li.list));
+        if l < level || *list.get_or_insert(id) != id || flow_list(doc, kind, info, p, opts).is_none() {
+            return none(k);
+        }
+        // A list's header is compared with that list, which can come after an item deeper still. A
+        // deeper list ends here: its header is compared with this item, but when it had only
+        // items deeper still, there is no text to compare it with.
+        let own = usize::from(l);
+        if let Some(own_list) = left_at.get_mut(own) {
+            *own_list = None;
+        }
+        // No new list came for it, so it is body text.
+        if let Some(out) = first_out(&left_at, own) {
+            return none(out);
+        }
+        for (m, (header, nested)) in headers.iter_mut().zip(&mut nested).enumerate() {
+            if m < own {
+                *nested = true;
+                continue;
+            }
+            let (header, nested) = (std::mem::take(header), std::mem::take(nested));
+            if m == own || !nested {
+                moved_out = moved_out.max(last_out(&header, text));
+            }
+        }
+        if l == level {
+            return NextList { end: k, text: Some(text), moved_out, before };
+        }
+        at.numbered(l, text);
+        // The text after a page break in a deeper item is body text ([`flow_paras_in`]).
+        if splits() {
+            return none(k);
+        }
+    }
+    none(bl.len())
+}
+
+/// The flow paragraphs of `p`, block `i` of `bl`, a list item's further paragraph only while it
+/// still sits at its item's text: one moved out of it (Enter, then Decrease Indent to the margin,
+/// the ruler, the Paragraph dialog…) is body text after the list. Asked of the paragraph itself,
+/// so whichever command moved it, the paragraph is where it shows. Each of several in a row is
+/// compared with the item's text. After a table, after an item further out ended the list of its level,
+/// or after one moved out to another indent or on the other side of a kept section's start or end, one
+/// further out may also be the header of a new list ([`ItemText::heads_next_list`]).
+fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
+    let rp = doc.styles.resolve_para(&p.props);
+    let mut paras = flow_paras_in(doc, p, opts, links);
+    if let Some((level, text)) = numbered_text(doc, p, &rp) {
+        if at.moved_out.is_some() {
+            // The lists before the paragraph moved out have ended: this one is in a list after it.
+            *at = ItemText::default();
+        }
+        at.numbered(level, text);
+    } else if let Some(l) = p.props.list_item {
+        // (Its own indent, or its style's.)
+        let left = rp.indent_left;
+        // A title, code or a rule is never in an item: it is body text wherever it is, unless it is
+        // written as one with the paragraph before it.
+        let in_item = paras.iter().any(|q| continues_item(&q.kind)) || joined_whole(bl, i, opts, || paras.len() > 1);
+        let has_ended = at.is_out_of_ended(l, left);
+        if has_ended || !at.holds(l, left) {
+            let past_lists = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5 || at_kept_section(doc, bl, i, opts));
+            if in_item && (past_lists || has_ended) && at.heads_next_list(doc, bl, i, (l, left), past_lists, opts) {
+                if past_lists {
+                    // The lists before the one it heads have ended.
+                    *at = ItemText::default();
+                } else {
+                    // That one is in the item further out. Of deeper levels nothing started anew.
+                    at.starts_anew(l);
+                }
+            } else {
+                for q in &mut paras {
+                    q.item = None;
+                }
+                if p.section.is_none() && in_item {
+                    at.moved_out = Some(left);
+                } else {
+                    // The next paragraph is in a new section, or this one ended the lists as body text.
+                    *at = ItemText::default();
+                }
+            }
+        } else if at.moved_out.is_some() || !in_item {
+            // Back in a list after the one moved out, or body text at the item's text: the items
+            // before it no longer count.
+            *at = ItemText::default();
         }
     } else {
         // Body text: the lists before it have ended, and where their items' text was with them.
-        *at = [None; 9];
+        *at = ItemText::default();
     }
     paras
 }
@@ -1224,7 +1461,7 @@ fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemTex
 fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, links: &mut DrawingLinks) -> Vec<FBlock> {
     let mut out = Vec::new();
     let mut skip = 0usize;
-    let mut at: ItemText = [None; 9];
+    let mut at = ItemText::default();
     for (i, b) in bl.iter().enumerate() {
         if skip > 0 {
             skip -= 1;
@@ -1237,9 +1474,9 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             && let Some(ix) = kept_index(doc, bl, i)
         {
             let from = out.len();
-            for b in bl.get(i..i + ix.0).unwrap_or(&[]) {
+            for (k, b) in bl.iter().enumerate().skip(i).take(ix.0) {
                 if let Block::Para(p) = &**b {
-                    out.extend(flow_paras_at(doc, p, tracked, &mut at, links).into_iter().map(FBlock::Para));
+                    out.extend(flow_paras_at(doc, (bl, k, p), tracked, &mut at, links).into_iter().map(FBlock::Para));
                 }
             }
             let n = out.len() - from;
@@ -1250,9 +1487,13 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             continue;
         }
         match &**b {
-            Block::Para(p) => out.extend(flow_paras_at(doc, p, tracked, &mut at, links).into_iter().map(FBlock::Para)),
-            Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links))),
+            Block::Para(p) => out.extend(flow_paras_at(doc, (bl, i, p), tracked, &mut at, links).into_iter().map(FBlock::Para)),
+            Block::Table(t) if depth < MAX_DEPTH => {
+                at.past_table = true;
+                out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links)));
+            }
             Block::Table(t) => {
+                at.past_table = true;
                 for r in &t.rows {
                     for c in &r.cells {
                         out.extend(flow_blocks(doc, &c.blocks, depth, tracked, links));

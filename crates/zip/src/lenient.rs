@@ -362,9 +362,7 @@ fn parse_directory(
         let name = unicode_name.map(str::to_owned).unwrap_or_else(|| decode_name(name_bytes, flags)).replace('\\', "/");
         if name_filter.is_none_or(|wanted| wanted == name) {
             entries.push(ZipEntry {
-                is_dir: name.ends_with('/')
-                    || unix_mode.is_some_and(|m| m & 0o170000 == 0o040000)
-                    || (matches!(host, 0 | 10 | 14) && attrs & 0x10 != 0),
+                is_dir: crate::entry::is_directory_record(name.as_bytes(), host, attrs),
                 name,
                 method,
                 flags,
@@ -467,6 +465,8 @@ pub fn read_entry_unverified(data: &[u8], e: &ZipEntry, max_bytes: u64) -> Resul
     let out = match e.method {
         0 if raw.len() as u64 > max_bytes => return Err(ZipError::TooLarge(max_bytes)),
         0 => raw.to_vec(),
+        // Some writers store nothing for an empty entry, not even the two bytes of an empty DEFLATE stream.
+        8 if raw.is_empty() && e.uncompressed_size == 0 => Vec::new(),
         8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, cap).map_err(|err| match err.status {
             miniz_oxide::inflate::TINFLStatus::HasMoreOutput => ZipError::TooLarge(max_bytes),
             _ => ZipError::Corrupt(format!("deflate stream for {} is damaged", e.name)),

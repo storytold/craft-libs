@@ -14,6 +14,12 @@ The payload rides beside the other clipboard flavours (SVG, PDF, PNG). An app th
 
 The Windows and macOS names belong to craft-platform's clipboard formats.
 
+For an app copying one raster image, `single_image::payload` builds the same bundle model as the
+general writer, with the encoded PNG, pixel dimensions, and a transform into source-page points.
+After decoding, `single_image::exact_png` exposes those fields for an unmodified embedded PNG.
+Receivers check the actual decoded dimensions and whether they can represent the transform. If the
+payload requires a richer conversion, the app can continue with its other clipboard flavours.
+
 ## The bundle
 
 A ZIP archive written through `craft-document-bundle`:

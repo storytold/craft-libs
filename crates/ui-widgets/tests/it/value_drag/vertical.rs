@@ -43,3 +43,38 @@ fn a_vertical_slider_rises_as_the_pointer_moves_up() {
     assert!(bottom < 20.0, "a click near the bottom sets a low value: {bottom}");
     assert_eq!(dragged_down(Direction::Rtl), (seen, bottom), "right to left does not mirror a vertical track");
 }
+
+#[trial]
+fn a_vertical_slider_can_keep_fine_arrow_edits_between_pointer_stops() {
+    use craft_host::target::Os;
+    use egui::{Key, Modifiers};
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let value = Rc::new(Cell::new(0.5));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            Slider::new(Bind::bound(&mut current), 0.0..=1.0)
+                .axis(Axis::Y)
+                .label("Gain")
+                .pointer_model_step(0.01)
+                .shift_fine_arrows(true)
+                .show_at(ui, TALL);
+            shown.set(current);
+        });
+        fixture.os(os).motion(MotionMode::Off).settle();
+        let mut press = |key, modifier| {
+            fixture.key(key, modifier).idle(2);
+            value.get()
+        };
+        let start = press(Key::Tab, Modifiers::NONE);
+        let fine = press(Key::ArrowUp, Modifiers::SHIFT);
+        let normal = press(Key::ArrowUp, Modifiers::NONE);
+        let large = press(Key::ArrowUp, Modifiers::COMMAND);
+        assert!(fine > start && fine - start < normal - fine && normal - fine < large - normal, "{os:?}");
+        assert!((press(Key::PageDown, Modifiers::NONE) - normal).abs() < 1e-9);
+        assert!((press(Key::ArrowDown, Modifiers::NONE) - fine).abs() < 1e-9);
+        assert!((press(Key::ArrowDown, Modifiers::ALT) - start).abs() < 1e-9);
+        assert!(press(Key::Home, Modifiers::NONE) < start);
+        assert!(press(Key::End, Modifiers::NONE) > large);
+    }
+}

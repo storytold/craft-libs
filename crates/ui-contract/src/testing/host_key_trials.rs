@@ -10,7 +10,7 @@ use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::egui::{areas, fixture};
 use crate::runtime::env::{Env, RootEnv};
 use crate::runtime::focus::{EditSet, FocusPolicy, FocusTarget, KeepKeys, KeyUse, host_canvas, request};
-use crate::runtime::frame::{ChromeToggle, take_output};
+use crate::runtime::frame::{ChromeToggle, FrameInput, take_output};
 use crate::runtime::ime;
 use crate::runtime::keys::with_window_intents;
 use crate::style::{ComponentStyle, StyleCx};
@@ -273,6 +273,32 @@ fn a_press_during_an_app_editor_s_composition_fences_its_late_ime_events() {
     assert_eq!(*editor.borrow(), "ab", "the composition's late deletion and commit never reach the editor");
     frames.frame(vec![Event::ImeResetCompleted { request_id: reset }, Event::Ime(ImeEvent::Commit("X".to_owned()))], &mut show);
     assert_eq!(*editor.borrow(), "abX", "the commit after the completion reaches the editor");
+}
+
+/// The end of the app's editor's composition that the key stage holds after a Tab reaches the editor in the next frame
+/// when a system dialog opens there.
+#[trial]
+fn an_app_editor_s_composition_whose_end_waits_after_tab_ends_under_a_system_dialog() {
+    let (editor, mut show) = host_editor();
+    let dialog = Rc::new(Cell::new(false));
+    let open = Rc::clone(&dialog);
+    let mut frames = Frames::new();
+    frames.app_input(move |_, _| FrameInput::new(RootEnv::new()).external_modal(open.get()));
+    frames.idle(2, &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    let events = vec![
+        key_press(Key::A, Modifiers::NONE),
+        key_release(Key::A, Modifiers::NONE),
+        key_press(Key::Tab, Modifiers::NONE),
+        key_release(Key::Tab, Modifiers::NONE),
+        Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None }),
+        Event::Ime(ImeEvent::Commit("か".to_owned())),
+    ];
+    frames.frame(events, &mut show);
+    assert_eq!(*editor.borrow(), "", "the key stage holds the commit after Tab for the next frame");
+    dialog.set(true);
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(*editor.borrow(), "か", "the held commit reaches the editor");
 }
 
 /// The app's own resetting editor at its rect, the show closure that draws it, and the frames after two idle ones,
@@ -1103,7 +1129,8 @@ fn tab_focus_on_an_app_widget_ends_as_the_focus_the_app_gave_it() {
     }
 }
 
-/// A component reached with Tab keeps its focus over Escape and drops it at a press no component takes.
+/// A component reached with Tab lets its focus go at an Escape nothing takes (L-245: `EscapeStep::ReleaseFocus`), so the
+/// app's bare keys reach the app, and drops it at a press no component takes.
 #[trial]
 fn tab_focus_on_a_component_ends_by_the_framework_s_press_rule() {
     let mut show = mixed_window();
@@ -1113,7 +1140,13 @@ fn tab_focus_on_a_component_ends_by_the_framework_s_press_rule() {
     let one = Some(named_id("framework one"));
     assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), one);
     press_key(&mut frames, &mut show, Key::Escape);
-    assert_eq!(egui_focused(&frames.ctx), one, "Escape leaves the component's focus");
+    assert_eq!(egui_focused(&frames.ctx), None, "an Escape nothing takes releases the component's focus");
+    for _ in 0..MIXED.len() {
+        if egui_focused(&frames.ctx) != one {
+            tab_with(&mut frames, &mut show, Modifiers::NONE);
+        }
+    }
+    assert_eq!(egui_focused(&frames.ctx), one, "Tab reaches the component again");
     let empty = Pos2::new(300.0, 450.0);
     assert_eq!(click_focus(&mut frames, &mut show, empty).0, None, "a press no component takes drops it at the press");
 }

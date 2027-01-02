@@ -55,7 +55,7 @@ It has no UI, does no file or network I/O and has no `unsafe` code.
   is `F D V`, with the `D` of `ggx_distribution_between` from the normal and the half vector and
   the visibility `V = G / (4 (n·v) (n·l))`.
   - `Material::with_visibility` selects the geometry term, a `Visibility`:
-    - `SmithSchlick`, the default and EffectCraft's term: the Smith-Schlick `G` with
+    - `SmithSchlick`, the default: the Smith-Schlick `G` with
       `k = (roughness + 1)² / 8`, which Karis gives for analytic lights in the 2013 notes above.
     - `SmithSeparable`: the `V` of section B.3.2, from the separable form of the Smith
       masking-shadowing function.
@@ -73,8 +73,8 @@ It has no UI, does no file or network I/O and has no `unsafe` code.
     grazing angle. `D` is exact where `n·h` is close to 1, so the highlight peaks at its head-on
     value. `D` is 0 where `n·h` is 0 or less, which happens when the view is at least as far
     below the surface as the light is above it.
-  - With `SmithSchlick`, the specular denominator `4 (n·v) (n·l)` is taken as at least `1e-4`,
-    as in EffectCraft. Where the product is smaller, at grazing angles, the specular lobe is below
+  - With `SmithSchlick`, the specular denominator `4 (n·v) (n·l)` is taken as at least `1e-4`.
+    Where the product is smaller, at grazing angles, the specular lobe is below
     `F D G / (4 (n·v) (n·l))`: about 4% of it with `n·v` and `n·l` both 0.001. The other two
     forms divide by no such product and have no floor.
   - A light at or below the surface, or a view straight opposite the light, gives
@@ -101,7 +101,9 @@ It has no UI, does no file or network I/O and has no `unsafe` code.
   holds at once (256 MiB, counting the source copies, the pyramid, every level and the sample
   table of `try_prefilter`, and the column table of `try_sh9`, 48 bytes per column; a single
   level is only a copy of the source), the levels (8), the samples per pixel (1024) and the sample
-  evaluations of one `try_prefilter` call (2^28). Every `try_` function checks its source against
+  evaluations of one `try_prefilter` call (2^28). A source `EnvImage` is borrowed: it is
+  checked on its own and is not added to the bytes of the call, so `try_half` and `try_resampled` accept a
+  source and a result that are each within `max_bytes`. Every `try_` function checks its source against
   them and returns a `PbrError` before allocating over them, and a buffer is never larger than
   `isize::MAX` bytes even with raised limits. Pixel buffers are reserved fallibly
   (`PbrError::OutOfMemory`). Options out of range give
@@ -199,7 +201,7 @@ The crate does not depend on wgpu or naga in its build.
 | `ggx_distribution` | `pbr_ggx_distribution` | Same `α` floor, in `f32`; `(n·h)² (α² − 1) + 1` is computed as `(1 − n·h)(1 + n·h) + (n·h)² α²`. |
 | `try_environment_brdf` | `pbr_environment_brdf` | Same fit and clamps; roughness is clamped instead of checked. |
 | `dir_of` | `pbr_dir_of` | Same frame. |
-| `uv_of` | `pbr_uv_of` | Same frame; a direction straight up or down has `u = 0`, as `atan2(0, 0)` gives in Rust. |
+| `uv_of` | `pbr_uv_of` | Same frame; a direction straight up or down has `u = 0`, as `atan2(0, 0)` gives in Rust. A tiny negative azimuth can give `u = 1`, where Rust gives 0; both are the seam. |
 | `sh_basis` | `pbr_sh_basis` | Same basis; a zero-length direction gives nine zeros. |
 | `irradiance` | `pbr_irradiance` | Sums in `f32` instead of `f64`. |
 | `unit` | `pbr_unit` | Scales by the largest component first, as the Rust helper does; a zero-length direction gives the zero vector. |
@@ -207,7 +209,7 @@ The crate does not depend on wgpu or naga in its build.
 Two WGSL functions have no Rust counterpart in this crate. `pbr_specular_levels(roughness,
 levels)` returns the two levels of a `try_prefilter` chain to blend and the weight of the second.
 `pbr_environment_light` combines irradiance, prefiltered radiance and `pbr_environment_brdf` by
-the split sum, as EffectCraft's `shade.rs` does on the CPU.
+the split sum.
 
 The functions come from EffectCraft's `crates/gpu/src/shaders/advanced3d.wgsl` (at EffectCraft
 `f4d45dfe`), which ports `shade.rs`. Changes from that shader:
@@ -270,7 +272,8 @@ The BRDF, the environment BRDF and the default environment come from EffectCraft
 - The distribution is `ggx_distribution_between`, evaluated in `f64` from the normal and the half
   vector. EffectCraft evaluated it in `f32` from `n·h`, which loses the narrow peak of smooth
   surfaces. From roughness 0.25 up, with the view and the light above the surface, the direct
-  light matches within `1e-4` of `max(1, value)`.
+  light differs from the reference code in `tests/it/reference` by at most `1e-4` of
+  `max(1, value)`.
 - Roughness is shaded as at least 0.032 instead of 0.03, so `α` stays above the 0.001 floor of
   `ggx_distribution`.
 - A view straight opposite the light gives 0 instead of using a fallback half vector.

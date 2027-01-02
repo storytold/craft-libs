@@ -63,6 +63,8 @@ pub(crate) fn restore_corners(r: &[Point], s0: &[Point], step: f64, p: &RestoreP
     let l1 = (p.l1 / step).round() as usize;
     let l2_full = (p.l2 / step).round() as usize;
     let mut accepted: Vec<(usize, Point)> = Vec::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
     for (ci, &i) in cand.iter().enumerate() {
         let (prev, next) = (cand[(ci + cand.len() - 1) % cand.len()], cand[(ci + 1) % cand.len()]);
         let (room_l, room_r) = if cand.len() > 1 { (circ(i, prev), circ(next, i)) } else { (n, n) };
@@ -70,12 +72,10 @@ pub(crate) fn restore_corners(r: &[Point], s0: &[Point], step: f64, p: &RestoreP
         if l2 < l1 + ((0.8 / step).round() as usize) || l2 >= n / 2 {
             continue;
         }
-        let pick = |from: usize, to: usize, back: bool| -> Vec<Point> {
-            (from..=to).filter_map(|k| s0.get(if back { (i + n - k) % n } else { (i + k) % n }).copied()).collect()
-        };
-        let mut left = pick(l1, l2, true);
-        left.reverse();
-        let right = pick(l1, l2, false);
+        left.clear();
+        right.clear();
+        left.extend((l1..=l2).rev().filter_map(|k| s0.get((i + n - k) % n).copied()));
+        right.extend((l1..=l2).filter_map(|k| s0.get((i + k) % n).copied()));
         let (Some(la), Some(lb)) = (line_fit(&left), line_fit(&right)) else { continue };
         if la.resid > p.line_res || lb.resid > p.line_res {
             continue;
@@ -102,6 +102,8 @@ pub(crate) fn restore_corners(r: &[Point], s0: &[Point], step: f64, p: &RestoreP
         }
         accepted.push((i, x));
     }
+    drop(left);
+    drop(right);
     if let (Some(&(first, _)), Some(&(last, _))) = (accepted.first(), accepted.last())
         && accepted.len() > 1
         && circ(first, last) <= 2 * l1 + 1

@@ -8,7 +8,7 @@ use craft_color_ui::ui::{ColorPickerWords, ColorPopover, ColorPopoverKind, Picke
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, Outside};
-use craft_ui::contract::{Bind, Role, SaveKey, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Pad, Role, SaveKey, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::style::SurfaceKind;
@@ -139,6 +139,24 @@ fn a_window_popover_stands_beside_its_panel_moves_by_its_title_resizes_to_a_reme
     assert!(window(&fixture).is_some() && bar.borrow().open[1], "an Alt-press outside keeps the window open");
     fixture.click_at(outside).idle(4);
     assert!(window(&fixture).is_none() && !bar.borrow().open[1], "a plain press outside closes it");
+}
+
+/// The window of a well inside the panel's padding stands beside the panel, not beside the well.
+#[trial]
+fn a_window_popover_of_a_well_inside_its_panel_leaves_the_panel_uncovered() {
+    let mut color = PickedColor::rgb(Srgba::rgb(0.2, 0.4, 0.6));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Stack::new().surface(SurfaceKind::Panel).pad(Pad::Regular).show_at(ui, PANEL, |ui, _| {
+            let _ = ColorPopover::new("Fill", Bind::bound(&mut color)).kind(ColorPopoverKind::Window).show(ui);
+        });
+    });
+    fixture.room(vec2(1000.0, 700.0));
+    fixture.settle();
+    let well = fixture.by_label("Fill").expect("the panel shows the well");
+    assert!(well.rect.left() > PANEL.left() + SLACK, "premise: the well is inside the panel's padding: {:?}", well.rect);
+    fixture.click(&well).idle(4);
+    let opened = window(&fixture).expect("the well opens the window");
+    assert!((opened.right() - PANEL.left()).abs() <= SLACK, "the window ends where the panel starts: {opened:?} beside {PANEL:?}");
 }
 
 /// The name of the host's own field under the picker.

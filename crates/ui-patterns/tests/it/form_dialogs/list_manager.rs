@@ -327,6 +327,17 @@ fn a_rename_to_a_name_another_entry_has_is_refused_until_the_next_edit() {
     assert_eq!(renames().last().map(|choice| choice.name.clone()), Some("Charlie".to_owned()), "a free name renames");
     assert_eq!(renames().len(), 2, "each accepted rename reports once");
     assert!(!painted(&fixture), "a free name shows no refusal");
+
+    // Shift+Enter keeps the field open after a refusal, which stays until the name in it changes.
+    edit(&mut fixture, "Charlie", "Bravo");
+    fixture.key(Key::Enter, Modifiers::SHIFT).idle(6);
+    assert!(painted(&fixture), "the dialog says the name is taken while the field stays open");
+    fixture.type_text("Delta").idle(2);
+    assert!(!painted(&fixture), "typing in the open field takes the refusal away");
+    assert_eq!(renames().len(), 2, "the refused name and the open edit report no rename");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert_eq!(renames().len(), 3, "the corrected name reports once");
+    assert_eq!(renames().last().map(|choice| choice.name.clone()), Some("Delta".to_owned()), "the corrected name renames");
 }
 
 // The standard Rename action: offered only on entries of its kind; its press reports nothing and keeps the dialog

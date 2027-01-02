@@ -281,6 +281,7 @@ mod scene {
                         source_patch: None,
                         actions: &[],
                         detail: None,
+                        custom: None,
                     }
                 })
                 .collect()
@@ -300,6 +301,8 @@ mod scene {
                     enabled: c.enabled,
                     source: Some(span((c.range.start.seconds() - 3.0).max(0.0), c.range.end().seconds() + 3.0)),
                     copy: false,
+                    custom: None,
+                    handles: None,
                 })
                 .collect()
         }

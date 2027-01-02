@@ -3,23 +3,29 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::super::FlyoutButton;
+use super::drag::{RailDrop, SlotDrop};
 use super::stories::tools;
-use super::{DropAt, LastUsed, RailDensity, ToolRail, ToolSlot};
-use crate::buttons::Button;
+use super::{DropAt, LastUsed, RailDensity, RailFooter, ToolDrag, ToolRail, ToolSlot};
+use crate::buttons::{Button, IconButton};
+use crate::contract::Gap;
 use crate::contract::Props as _;
 use crate::contract::Show as _;
 use crate::contract::ShowContainer as _;
 use crate::contract::Tracked;
+use crate::contract::{DropMark, DropTarget as _};
+use crate::display::Text;
 use crate::docking::{DockGrid, DockSizes};
-use crate::layout_components::Stack;
-use crate::runtime::env::ThemeScope;
+use crate::layout_components::{Row, Stack};
+use crate::menu::MenuIconScale;
+use crate::runtime::env::{Direction, ThemeScope};
 use crate::style::StyleCx;
 use crate::testing::pointer::secondary;
 use crate::testing::pointer::{moved, wheel};
 use crate::testing::relations::{above, equals_token, grows_with};
 use crate::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_key_bytes, trial};
-use craft_theme::Size;
-use egui::{Rect, Vec2};
+use craft_behavior::{DropOperation, IconId};
+use craft_theme::{ControlSize, Size};
+use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -106,6 +112,149 @@ fn a_dense_rail_and_its_grid_narrow_together() {
     assert!(near(rail.width(), dense.width(2)), "the dense rail is as wide as its grid: {rail:?}");
     assert!(regular_columns < dense_columns, "a regular rail fits fewer columns in the same width");
     assert!(dense_button.width() < regular_button.width(), "a dense button ({dense_button:?}) is smaller than a regular one ({regular_button:?})");
+}
+
+/// A scaled rail's buttons grow with its percentage, dense or not, and its dock grid with them: at the scaled grid's
+/// width of two steps the scaled rail shows two columns, as wide as that grid, and the gap between two buttons stays
+/// the unscaled rail's.
+#[trial]
+fn a_scaled_rail_and_its_grid_grow_together() {
+    let ctx = Fixture::new(|_| {}).ctx().clone();
+    let sizes = DockSizes::of(&ctx);
+    let grid = |density: RailDensity| DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
+    let shown = |density: RailDensity| {
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).density(density).show_rail(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(grid(density).width(2), 800.0)).settle();
+        assert_eq!(columns_of(&fixture), 2, "{density:?}: the rail fills its grid's two steps");
+        let rail = rect(&fixture, "Tools");
+        assert!(near(rail.width(), grid(density).width(2)), "{density:?}: the rail is as wide as its grid: {rail:?}");
+        let (first, second) = (rect(&fixture, "Move"), rect(&fixture, "Brush"));
+        (first.width(), second.left() - first.right())
+    };
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        let ((button, gap), (large, large_gap), (largest, _)) = (shown(base), shown(base.scaled(125)), shown(base.scaled(150)));
+        assert!(button < large && large < largest, "{base:?}: the button follows the percentage: {button}, {large}, {largest}");
+        assert!(near(gap, large_gap), "{base:?}: the gap keeps its size: {gap} against {large_gap}");
+        assert!(grid(base.scaled(150)).width(1) > grid(base).width(1), "{base:?}: one column widens too");
+    }
+    let (dense, regular) = (shown(RailDensity::Dense.scaled(150)).0, shown(RailDensity::Regular.scaled(150)).0);
+    assert!(dense < regular, "a dense rail stays the tighter one when both are scaled: {dense} against {regular}");
+}
+
+/// Each column of a scaled rail's grid holds the button the rail draws, at sizes that leave the scaled side next to a
+/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike. The
+/// sides the percentages start from are the tokens' own: a dense button is a control high, and a regular one a rail
+/// button less the tight gap.
+#[trial]
+fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
+    const GAP: f32 = 0.5;
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("size.control.md".to_owned(), craft_theme::SizeValue::Number(31.6));
+    sizes.all.insert("space.gap.tight".to_owned(), craft_theme::SizeValue::Number(GAP));
+    let mut root = crate::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(sizes);
+    let mut fixture = Fixture::new(|_| {});
+    fixture.root(root).settle();
+    let sizes = DockSizes::of(fixture.ctx());
+    let button = |density: RailDensity| StyleCx::with_root(fixture.ctx(), |cx| density.button(cx.tokens));
+    let (control, regular) = StyleCx::with_root(fixture.ctx(), |cx| {
+        let size = &cx.tokens.size;
+        (size.control.md, size.rail.button - cx.tokens.space.gap.tight)
+    });
+    for (base, side) in [(RailDensity::Regular, regular), (RailDensity::Dense, control)] {
+        let unscaled = button(base.scaled(100));
+        assert!(same(unscaled, side), "{base:?}: the button at 100 percent has the tokens' side: {unscaled} against {side}");
+    }
+    let (rounded, unrounded) = (button(RailDensity::Dense.scaled(125)), control * 1.25);
+    assert!(rounded > unrounded && same(rounded, unrounded.ceil()), "the button rounds up from the half point: {rounded} from {unrounded}");
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        for percent in [100, 125, 150] {
+            let density = base.scaled(percent);
+            let grid = DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
+            let (step, needed) = (grid.width(2) - grid.width(1), button(density) + GAP);
+            assert!(same(step, needed), "{density:?}: a further column is a button and its gap: {step} against {needed}");
+        }
+    }
+}
+
+/// A density scaled to 100 percent is the unscaled one, scaling a scaled density starts from the unscaled side, and a
+/// percentage outside 100 to 300 becomes the nearer end.
+#[trial]
+fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        assert_eq!(base.scaled(150).scaled(100), base);
+        assert_eq!(base.scaled(150).scaled(125), base.scaled(125));
+        assert_eq!(base.scaled(0).percent(), 100);
+        assert_eq!(base.scaled(u16::MAX).percent(), 300);
+    }
+}
+
+/// A scaled side is in whole points and never smaller than the unscaled one: 31.1 at 101 percent is 31.4, and becomes 32.
+#[trial]
+fn a_scaled_rail_side_is_never_under_the_unscaled_one() {
+    let slight = RailDensity::Dense.scaled(101).scale(31.1);
+    assert!(same(slight, 32.0), "a slightly scaled side rounds away from the unscaled one: {slight}");
+}
+
+/// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
+/// click on it is reported once.
+#[trial]
+fn a_scaled_rails_edit_toolbar_button_keeps_its_size_while_edited() {
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        let clicks = Rc::new(Cell::new(0_usize));
+        let seen = Rc::clone(&clicks);
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = ToolRail::new("Tools", &slots, &0, &last).density(base.scaled(150)).edit_toolbar("Edit Toolbar").editing();
+            let out = rail.show_rail(ui, |_, _| {});
+            seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+        });
+        fixture.room(Vec2::new(200.0, 800.0)).settle();
+        let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
+        let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
+        assert!(as_large, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
+        fixture.click_at(edit.center()).settle();
+        assert_eq!(clicks.get(), 1, "{base:?}: the click is reported once");
+    }
+}
+
+/// The rows of a flyout under an unscaled rail follow the icon scale its scope sets, as the scope's other menus do.
+#[trial]
+fn an_unscaled_rails_flyout_rows_keep_the_scopes_icon_scale() {
+    let row = |scale: MenuIconScale| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[1, 2]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &1, &last).show_rail(ui, |_, _| {});
+        });
+        fixture.root_value(scale).room(Vec2::new(400.0, 400.0)).settle();
+        let button = rect(&fixture, "Brush").center();
+        fixture.frame(vec![secondary(button, true), secondary(button, false)]);
+        fixture.settle();
+        rect(&fixture, "Pencil").height()
+    };
+    let (regular, large) = (row(MenuIconScale::default()), row(MenuIconScale::new(200)));
+    assert!(large > regular, "the row follows the scope's icon scale: {large} against {regular}");
+}
+
+/// The rows of a slot's flyout grow with the rail they open from: their larger icons make them higher.
+#[trial]
+fn a_scaled_rails_flyout_rows_grow_with_it() {
+    let row = |density: RailDensity| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[1, 2]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &1, &last).density(density).show_rail(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        let button = rect(&fixture, "Brush").center();
+        fixture.frame(vec![secondary(button, true), secondary(button, false)]);
+        fixture.settle();
+        rect(&fixture, "Pencil").height()
+    };
+    let (regular, large) = (row(RailDensity::Regular), row(RailDensity::Regular.scaled(150)));
+    assert!(large > regular, "the row's height grows: {large} against {regular}");
 }
 
 /// The measure at a width is the size the rail shows at it: exactly its rows plus the footer between equal paddings,
@@ -229,6 +378,347 @@ fn with_footer_scrolls_the_footer_scrolls_with_the_rows() {
     assert!(above(last, foot), "the last button is above the footer: {last:?} over {foot:?}");
 }
 
+/// The buttons a toolbar of commands draws in its footer: three commands and the button that adds one.
+const COMMANDS: [&str; 4] = ["Align", "Group", "Lock", "Add"];
+
+/// The grid of the dock column around a [`command_rail`] with `own` buttons and a footer of [`COMMANDS`].
+fn commands_grid(own: usize) -> DockGrid {
+    DockGrid::rail(own + COMMANDS.len()).density(RailDensity::Dense).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()))
+}
+
+/// What a rail of commands showed: whether its footer stood in its row, the size `measure_rail` gave it, and the tools
+/// it selected.
+#[derive(Default)]
+struct CommandRail {
+    in_row: bool,
+    measured: Vec2,
+    selected: Vec<u8>,
+}
+
+/// A rail `width` wide over `slots`, set up by `with`, whose footer lays the buttons of [`COMMANDS`] out in lines of
+/// the rail's columns. The rail is dense, so the footer's icon buttons are the size of the rail's own, as
+/// [`ToolRail::footer_cells`] asks.
+fn command_rail(
+    width: f32,
+    slots: Vec<ToolSlot<u8>>,
+    with: impl for<'a> Fn(ToolRail<'a, u8>) -> ToolRail<'a, u8> + 'static,
+) -> (Fixture, Rc<RefCell<CommandRail>>) {
+    let seen = Rc::new(RefCell::new(CommandRail::default()));
+    let shared = Rc::clone(&seen);
+    let (slots, last) = (Tracked::new(slots), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        let in_row = Cell::new(false);
+        let footer = |ui: &mut Ui, footer: RailFooter| {
+            in_row.set(footer.in_row);
+            for (at, line) in COMMANDS.chunks(footer.columns).enumerate() {
+                Row::new().gap(Gap::Tight).id_salt(at).show(ui, |ui, _| {
+                    for command in line {
+                        IconButton::new(IconId::new("plus")).label(*command).show(ui);
+                    }
+                });
+            }
+        };
+        let rail = || with(ToolRail::new("Tools", &slots, &0, &last).density(RailDensity::Dense));
+        let measured = rail().measure_rail(ui, width, footer);
+        let out = rail().show_rail(ui, footer);
+        let mut seen = shared.borrow_mut();
+        seen.selected.extend(out.select);
+        (seen.in_row, seen.measured) = (in_row.get(), measured);
+    });
+    fixture.room(Vec2::new(width, 800.0)).settle();
+    (fixture, seen)
+}
+
+/// Whether `labels` stand on one line, in that order from left to right.
+fn one_line(fixture: &Fixture, labels: &[&str]) -> bool {
+    let rects: Vec<Rect> = labels.iter().map(|label| rect(fixture, label)).collect();
+    rects.windows(2).all(|pair| pair[0].right() < pair[1].left() && near(pair[0].center().y, pair[1].center().y))
+}
+
+/// A toolbar of commands alone has the Edit Toolbar button and its footer's buttons. At its widest step they all stand
+/// in one row inside the rail; at two steps the commands stand two to a line under the Edit Toolbar button. The rail is
+/// as tall as it measures at both.
+#[trial]
+fn a_rail_of_commands_is_one_row_at_its_widest_step() {
+    let grid = commands_grid(1);
+    let shown = |steps: u16| {
+        command_rail(grid.width(steps), Vec::new(), |rail| rail.edit_toolbar("Edit Toolbar").footer_cells(COMMANDS.len()).footer_in_row())
+    };
+    let ((wide, wide_seen), (narrow, narrow_seen)) = (shown(grid.most), shown(2));
+    let all: Vec<&str> = std::iter::once("Edit Toolbar").chain(COMMANDS).collect();
+    assert!(one_line(&wide, &all), "every button is on one line");
+    let rail = rect(&wide, "Tools");
+    assert!(all.iter().all(|label| rail.contains_rect(rect(&wide, label))), "every button is inside the rail {rail:?}");
+    assert!(wide_seen.borrow().in_row, "the footer is told it stands in the row");
+
+    assert!(!narrow_seen.borrow().in_row, "at two steps the footer stands under the buttons");
+    assert!(one_line(&narrow, &COMMANDS[..2]) && one_line(&narrow, &COMMANDS[2..]), "two commands stand on each line");
+    assert!(above(rect(&narrow, "Edit Toolbar"), rect(&narrow, COMMANDS[0])), "the commands are under the Edit Toolbar button");
+    assert!(above(rect(&narrow, COMMANDS[0]), rect(&narrow, COMMANDS[2])), "the second line is under the first");
+    let left = |label: &str| rect(&narrow, label).left();
+    assert!(near(left("Edit Toolbar"), left(COMMANDS[0])), "the Edit Toolbar button stands in the commands' first column");
+    for (fixture, seen) in [(&wide, &wide_seen), (&narrow, &narrow_seen)] {
+        let (rail, measured) = (rect(fixture, "Tools"), seen.borrow().measured);
+        assert!(near(rail.height(), measured.y), "the rail {rail:?} is as tall as it measures: {measured:?}");
+    }
+}
+
+/// Right to left the row of a toolbar of commands is mirrored: the Edit Toolbar button stands at the right, the commands
+/// follow it to the left, and the row stands inside the rail with equal room on both sides.
+#[trial]
+fn a_row_of_commands_is_mirrored_right_to_left() {
+    let grid = commands_grid(1);
+    let (mut fixture, seen) =
+        command_rail(grid.width(grid.most), Vec::new(), |rail| rail.edit_toolbar("Edit Toolbar").footer_cells(COMMANDS.len()).footer_in_row());
+    fixture.direction(Direction::Rtl).settle();
+    assert!(seen.borrow().in_row, "the footer stands in the row");
+    let mirrored: Vec<&str> = COMMANDS.into_iter().rev().chain(["Edit Toolbar"]).collect();
+    assert!(one_line(&fixture, &mirrored), "the buttons run from the right on one line");
+    let (rail, last, first) = (rect(&fixture, "Tools"), rect(&fixture, COMMANDS[COMMANDS.len() - 1]), rect(&fixture, "Edit Toolbar"));
+    let (left, right) = (last.left() - rail.left(), rail.right() - first.right());
+    assert!(left >= 0.0 && near(left, right), "the row has equal room on both sides: {left} and {right}");
+}
+
+/// Footer cells give a rail columns of their own; only a rail that asks for it, at the width of every button, takes the
+/// footer into its row.
+#[trial]
+fn a_footer_stays_under_the_buttons_unless_the_row_holds_it() {
+    let grid = commands_grid(LABELS.len());
+    let (under, seen) = command_rail(grid.width(grid.most), slots(), |rail| rail.footer_cells(COMMANDS.len()));
+    assert!(!seen.borrow().in_row && above(rect(&under, LABELS[0]), rect(&under, COMMANDS[0])), "the footer is under a rail that did not ask");
+    assert!(one_line(&under, &COMMANDS), "and has the rail's columns");
+    let joined = |steps: u16| command_rail(grid.width(steps), slots(), |rail| rail.footer_cells(COMMANDS.len()).footer_in_row());
+    let (short, seen) = joined(grid.most - 1);
+    assert!(!seen.borrow().in_row && above(rect(&short, LABELS[0]), rect(&short, COMMANDS[0])), "one step short the footer is under the tools");
+    let (whole, _) = joined(grid.most);
+    let all: Vec<&str> = LABELS.into_iter().chain(COMMANDS).collect();
+    assert!(one_line(&whole, &all), "the tools and then the commands stand in one row");
+}
+
+/// A caption makes the tools' rows taller than a button, so a rail that shows one keeps its footer under them; the
+/// same rail without its captions is one row.
+#[trial]
+fn a_rail_that_shows_a_caption_keeps_its_footer_under_it() {
+    let grid = commands_grid(1);
+    let shown = |captions: bool| {
+        let slots = vec![ToolSlot::new(0, tools(&[0])).captioned("Select")];
+        let (fixture, seen) = command_rail(grid.width(grid.most), slots, move |rail| {
+            let rail = rail.footer_cells(COMMANDS.len()).footer_in_row();
+            if captions { rail.captions() } else { rail }
+        });
+        let under = above(rect(&fixture, "Move"), rect(&fixture, COMMANDS[0]));
+        (seen.borrow().in_row, under)
+    };
+    assert_eq!(shown(true), (false, true), "with captions the footer is under the tool");
+    assert_eq!(shown(false), (true, false), "without them it is beside the tool");
+}
+
+/// A rail with no buttons of its own leaves no gap for them: the footer's row stands at the centre of the rail.
+#[trial]
+fn a_rail_of_footer_cells_alone_centers_them() {
+    let grid = commands_grid(0);
+    let (fixture, _) = command_rail(grid.width(grid.most), Vec::new(), |rail| rail.footer_cells(COMMANDS.len()).footer_in_row());
+    assert!(one_line(&fixture, &COMMANDS), "the commands stand in one row");
+    let (rail, first, last) = (rect(&fixture, "Tools"), rect(&fixture, COMMANDS[0]), rect(&fixture, COMMANDS[3]));
+    let (before, after) = (first.left() - rail.left(), rail.right() - last.right());
+    assert!(near(before, after), "the row has equal room on both sides: {before} and {after}");
+}
+
+/// Whether the button `label` holds the keyboard focus.
+fn focused(fixture: &Fixture, label: &str) -> bool {
+    fixture.by_label(label).is_some_and(|button| button.node == fixture.tree().focused_key())
+}
+
+/// A tool beside the footer still selects once from a click, Tab goes on from the tool to the commands, and a command
+/// keeps the focus when the rail narrows and widens and its footer leaves the row and comes back.
+#[trial]
+fn a_command_keeps_the_focus_when_the_footer_leaves_the_row() {
+    let grid = commands_grid(1);
+    let (mut fixture, seen) =
+        command_rail(grid.width(grid.most), vec![ToolSlot::new(0, tools(&[1]))], |rail| rail.footer_cells(COMMANDS.len()).footer_in_row());
+    let tool = rect(&fixture, "Brush").center();
+    fixture.click_at(tool).settle();
+    assert_eq!(seen.borrow().selected, [1], "the click selected the tool once");
+    for _ in 0..3 {
+        if !focused(&fixture, "Brush") {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+    }
+    assert!(focused(&fixture, "Brush"), "Tab reaches the tool");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(focused(&fixture, COMMANDS[0]), "Tab goes on to the first command");
+    for (steps, in_row) in [(grid.most - 1, false), (grid.most, true)] {
+        fixture.room(Vec2::new(grid.width(steps), 800.0)).settle();
+        assert_eq!(seen.borrow().in_row, in_row, "{steps} steps: whether the footer stands in the row");
+        assert!(focused(&fixture, COMMANDS[0]), "{steps} steps: the command keeps the focus");
+    }
+}
+
+/// Controls the host shows straight in the footer are the row's own: a small one stands on the center line of a larger
+/// one, not at the top of the line. Under the buttons each has a line to itself.
+#[trial]
+fn footer_controls_of_two_heights_share_the_rows_center_line() {
+    let grid = commands_grid(1);
+    let shown = |steps: u16| {
+        let width = grid.width(steps);
+        let mut fixture = Fixture::new(move |ui| {
+            let (slots, last) = (Tracked::new(Vec::<ToolSlot<u8>>::new()), Tracked::new(LastUsed::default()));
+            let rail = ToolRail::new("Tools", &slots, &0, &last).density(RailDensity::Dense).edit_toolbar("Edit Toolbar");
+            rail.footer_cells(COMMANDS.len()).footer_in_row().show_rail(ui, |ui, _| {
+                IconButton::new(IconId::new("plus")).label("Align").size(ControlSize::Md).show(ui);
+                IconButton::new(IconId::new("plus")).label("Lock").size(ControlSize::Sm).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(width, 800.0)).settle();
+        fixture
+    };
+    let (wide, narrow) = (shown(grid.most), shown(1));
+    let (large, small) = (rect(&wide, "Align"), rect(&wide, "Lock"));
+    assert!(small.height() < large.height(), "the controls have two heights: {large:?} and {small:?}");
+    assert!(one_line(&wide, &["Align", "Lock"]), "the small control {small:?} is centered on the large one {large:?}");
+    assert!(above(rect(&narrow, "Align"), rect(&narrow, "Lock")), "under the buttons the controls stand one under the other");
+}
+
+/// Counted cells that scroll with the slots stand where cells that stay in view do in a tall room, and the arrow keys
+/// of the tools' grid stay in it: Down from a lone tool over four commands goes to none of them.
+#[trial]
+fn counted_cells_that_scroll_stay_out_of_the_tools_grid() {
+    let grid = commands_grid(1);
+    let shown = |scrolls: bool| {
+        command_rail(grid.width(grid.most), vec![ToolSlot::new(0, tools(&[1]))], move |rail| {
+            let rail = rail.footer_cells(COMMANDS.len());
+            if scrolls { rail.footer_scrolls() } else { rail }
+        })
+    };
+    let ((pinned, pinned_seen), (mut scrolled, scrolled_seen)) = (shown(false), shown(true));
+    for label in COMMANDS {
+        let (at, pinned_at) = (rect(&scrolled, label), rect(&pinned, label));
+        assert!(
+            near(at.top(), pinned_at.top()) && near(at.left(), pinned_at.left()),
+            "{label} stands at {at:?}, where it does pinned: {pinned_at:?}"
+        );
+    }
+    let (pinned_size, scrolled_size) = (pinned_seen.borrow().measured, scrolled_seen.borrow().measured);
+    assert!(near(scrolled_size.y, pinned_size.y), "the measures match: {scrolled_size:?} against {pinned_size:?}");
+    scrolled.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(focused(&scrolled, "Brush"), "Tab enters the rail at its tool");
+    scrolled.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(focused(&scrolled, "Brush"), "Down stays at the tool");
+}
+
+/// In a two-column rail whose footer scrolls with the slots, one control to a line, Down and Up visit every control of
+/// the footer and go between it and the tools, and Left and Right step through both: in a tall room, and in one too
+/// short for the rail, where the control that takes the focus is scrolled into view.
+#[trial]
+fn the_arrows_visit_each_line_of_a_footer_that_scrolls_in_a_two_column_rail() {
+    const MODES: [&str; 3] = ["Normal", "Behind", "Inside"];
+    let grid = DockGrid::rail(LABELS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    for height in [800.0, 100.0] {
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).footer_scrolls().show_rail(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for mode in MODES {
+                        Button::new(mode).show(ui);
+                    }
+                });
+            });
+        });
+        fixture.room(Vec2::new(grid.width(2), height)).settle();
+        assert_eq!(columns_of(&fixture), 2, "the rail has two columns");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert!(focused(&fixture, "Move"), "Tab enters the rail at its tool");
+        let mut go = |key: Key, stops: &[&str]| {
+            for stop in stops {
+                fixture.key(key, Modifiers::NONE).settle();
+                assert!(focused(&fixture, stop), "{height} high: {key:?} goes to {stop}");
+                let (rail, at) = (rect(&fixture, "Tools"), rect(&fixture, stop));
+                assert!(at.top() >= rail.top() && at.bottom() <= rail.bottom(), "{height} high: {stop} {at:?} is in view in {rail:?}");
+            }
+        };
+        go(Key::ArrowDown, &["Pencil", "Clone Stamp", "Normal", "Behind", "Inside", "Inside"]);
+        go(Key::ArrowUp, &["Behind", "Normal", "Clone Stamp", "Pencil", "Move", "Move"]);
+        go(Key::ArrowRight, &["Brush"]);
+        go(Key::ArrowDown, &["Eraser", "Clone Stamp"]);
+        go(Key::ArrowRight, &["Normal", "Behind"]);
+        go(Key::ArrowLeft, &["Normal", "Clone Stamp", "Eraser"]);
+    }
+}
+
+/// Up from a footer that scrolled the tools out of view, here with a caption between them and its first control, goes to
+/// the tool it goes to with them in view: the first of the last row, and on up its column.
+#[trial]
+fn up_from_a_scrolled_footer_keeps_the_column_of_tools_out_of_view() {
+    const MODES: [&str; 6] = ["Normal", "Behind", "Inside", "Above", "Below", "Beside"];
+    let grid = DockGrid::rail(4).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    for (height, short) in [(800.0, false), (100.0, true)] {
+        let slots = Tracked::new(slots().into_iter().take(4).collect::<Vec<_>>());
+        let last = Tracked::new(LastUsed::default());
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).footer_scrolls().show_rail(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    Text::new("Mode").show(ui);
+                    for mode in MODES {
+                        Button::new(mode).show(ui);
+                    }
+                });
+            });
+        });
+        fixture.room(Vec2::new(grid.width(2), height)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::NONE).settle();
+        assert!(focused(&fixture, MODES[5]), "End goes to the end of the footer");
+        for mode in MODES.iter().rev().skip(1) {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert!(focused(&fixture, mode), "{height} high: Up goes to {mode}");
+        }
+        let hidden = rect(&fixture, "Eraser").bottom() <= rect(&fixture, "Tools").top();
+        assert_eq!(hidden, short, "{height} high: whether the tools are out of view");
+        for tool in ["Pencil", "Move"] {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert!(focused(&fixture, tool), "{height} high: Up goes to {tool}");
+        }
+    }
+}
+
+/// A tool dropped on the rail off its buttons goes after the nearest one, in view or not. The mark is that button's edge
+/// while the button is in view, and the rail while it is scrolled out.
+#[trial]
+fn a_drop_beside_a_button_out_of_view_marks_the_rail() {
+    let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &0, &last).show_rail(ui, |_, _| {});
+    });
+    fixture.settle();
+    let (rail, shown) = (rect(&fixture, "Tools"), rect(&fixture, "Move"));
+    let mark_beside = |button: Rect| {
+        let slot = SlotDrop { rect: button, slot: 0, index: 0, tools: 1, vertical: true, rtl: false };
+        let target = RailDrop { rect: rail, slots: vec![slot], count: LABELS.len(), beside: Cell::new(None) };
+        let drop = target.accept(&ToolDrag::drawer(0, 0), rail.center_bottom(), DropOperation::Move).expect("the rail takes the drop");
+        assert_eq!(drop.at, DropAt::new_slot(1), "the drop goes after the button");
+        target.mark(&drop)
+    };
+    assert_eq!(mark_beside(shown), DropMark::line(shown.left_bottom(), shown.right_bottom()));
+    assert_eq!(mark_beside(shown.translate(Vec2::UP * rail.height())), DropMark::Into(rail));
+}
+
+/// In a room too short for the rail, a counted command that takes the focus out of view is scrolled into view.
+#[trial]
+fn a_counted_command_scrolls_into_view_with_the_focus() {
+    let grid = commands_grid(LABELS.len());
+    let (mut fixture, _) = command_rail(grid.width(1), slots(), |rail| rail.footer_cells(COMMANDS.len()).footer_scrolls());
+    fixture.room(Vec2::new(grid.width(1), 120.0)).settle();
+    let last = COMMANDS[COMMANDS.len() - 1];
+    assert!(rect(&fixture, last).top() >= rect(&fixture, "Tools").bottom(), "the last command starts out of view");
+    for _ in 0..LABELS.len() + COMMANDS.len() {
+        if !focused(&fixture, last) {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+    }
+    assert!(focused(&fixture, last), "Tab reaches the last command");
+    let (rail, at) = (rect(&fixture, "Tools"), rect(&fixture, last));
+    assert!(at.top() >= rail.top() && at.bottom() <= rail.bottom(), "the focused command {at:?} is in view in {rail:?}");
+}
+
 /// A rail too short for its rows shows its bar in the end padding beside the buttons while the pointer is away only
 /// with `bar_at_rest`.
 #[trial]
@@ -343,6 +833,24 @@ fn a_rail_with_a_compact_scope_of_its_own_fills_the_rail_grid_of_that_scope() {
         assert!(near(rail.width(), scoped.width(steps)), "{steps} steps: the rail is as wide as its compact columns: {rail:?}");
         assert!(button.width() < root_button.width(), "{steps} steps: a compact button {button:?} is smaller than a root one {root_button:?}");
     }
+}
+
+/// A rail with a scope of its own in a compact area counts its columns in that area's sizes, as its buttons are drawn, not
+/// in the root's.
+#[trial]
+fn a_rail_with_its_own_scope_counts_its_columns_in_the_area_around_it() {
+    let mut probe = Fixture::new(|_| {});
+    probe.density(Size::Comfortable).settle();
+    let compact = ThemeScope::new().density(Size::Compact);
+    let width = DockGrid::rail(LABELS.len()).resolved(&StyleCx::with_root_scoped(probe.ctx(), &compact, DockSizes::style)).width(2);
+    let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().theme(compact.clone()).fill().show(ui, |ui, _| {
+            ToolRail::new("Tools", &slots, &0, &last).theme(ThemeScope::new()).show_rail(ui, |_, _| {});
+        });
+    });
+    fixture.density(Size::Comfortable).room(Vec2::new(width, 800.0)).settle();
+    assert_eq!(columns_of(&fixture), 2);
 }
 
 /// A searchable drawer over the Drawing (Move, Brush, Pencil) and Retouching (Eraser, Clone Stamp) groups, with the
@@ -507,6 +1015,11 @@ fn an_edited_rail_takes_a_drop_off_its_buttons_beside_the_nearest_one() {
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.0
+}
+
+/// Whether two sizes are the same but for the rounding of their sums: closer than [`near`], which passes over a point.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
 }
 
 /// A rail in a scope whose density differs from the root's counts its columns in that scope's style, the style its dock

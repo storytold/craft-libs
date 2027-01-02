@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE sbsdescription SYSTEM "sbsdescription.dtd"[]>
+<sbsdescription formatversion="2.1" asmuid="4000000001" cookerbuild="1" content="full">
+  <global>
+    <inputs count="1">
+      <input uid="2147483648" pkgurl="static" identifier="$time" type="0" default="0" alteroutputs="11" alternodes="0" />
+    </inputs>
+  </global>
+  <graphs count="1">
+    <graph pkgurl="pkg://tests/bricks" label="Garden bricks" description="Bricks &amp; mortar" icon="icon.png" category="tests/walls" keywords="brick, garden wall,,red" author="craft-libs" physicalSize="100,100,2" primaryinput="mask" graphtype="material" hideinlibrary="on">
+      <sbspresets count="1">
+        <sbspreset label="Old wall">
+          <presetinput identifier="wear" type="0" uid="21" value="0.75" />
+          <presetinput identifier="tint" type="3" uid="22" value="0.5,0.25,0,1" />
+          <presetinput identifier="sign" type="6" uid="25" value="Mind the wall, please" />
+          <presetinput identifier="removed" type="4" uid="99" value="-3" />
+        </sbspreset>
+      </sbspresets>
+      <guigroups>
+        <guigroup identifier="Shape" label="Brick shape" />
+      </guigroups>
+      <outputs count="2">
+        <output uid="11" identifier="basecolor" type="5" format="16" width="256" height="256" mipmaps="0" dynamicsize="yes">
+          <outputgui label="Base Color" group="Material">
+            <channels>
+              <channel names="baseColor" colorspace="" />
+            </channels>
+          </outputgui>
+        </output>
+        <output uid="12" identifier="height" />
+      </outputs>
+      <inputs count="7">
+        <input uid="20" identifier="$outputsize" type="8" default="8,9" alteroutputs="11,12" alternodes="0" />
+        <input uid="21" identifier="wear" type="0" default="0.25" alteroutputs="11" alternodes="0">
+          <inputgui widget="slider" label="Wear" showas="tweak" group="Shape" visibleif="input.kind == 2">
+            <channels>
+            </channels>
+            <guislider min="0" max="1" step="0.01" clamp="on" />
+          </inputgui>
+        </input>
+        <input uid="22" identifier="tint" type="3" default="1,0.5,0,1" alteroutputs="11" alternodes="0">
+          <inputgui widget="color" label="Tint" showas="tweak" />
+        </input>
+        <input uid="23" identifier="kind" type="4" default="2" alteroutputs="" alternodes="0">
+          <inputgui widget="combobox" label="Kind" showas="tweak">
+            <guicombobox>
+              <guicomboboxitem value="1" text="Clay" />
+              <guicomboboxitem value="2" text="Stone" />
+            </guicombobox>
+          </inputgui>
+        </input>
+        <input uid="24" identifier="mask" type="5" alteroutputs="11" alternodes="0">
+          <inputgui widget="image" label="Mask" showas="pin">
+            <guiimage colortype="grayscale" format="fixed">
+              <channels>
+                <channel names="opacity" />
+              </channels>
+            </guiimage>
+          </inputgui>
+        </input>
+        <input uid="25" identifier="sign" type="6" default="Garden" alteroutputs="11" alternodes="0" />
+        <input uid="26" identifier="offset" type="77" default="1;2" alteroutputs="11" alternodes="0">
+          <inputgui widget="togglebutton" label="Offset" showas="tweak">
+            <guibutton label0="Off" label1="On" />
+          </inputgui>
+        </input>
+      </inputs>
+    </graph>
+  </graphs>
+</sbsdescription>

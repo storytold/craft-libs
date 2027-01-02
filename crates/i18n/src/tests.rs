@@ -289,6 +289,21 @@ fn a_catalog_source_runs_only_when_its_locale_is_first_needed() {
 }
 
 #[test]
+fn a_source_whose_panic_payload_panics_when_dropped_still_gives_no_catalog() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor panics");
+        }
+    }
+    let source: CatalogSource = Box::new(|| -> Result<String, String> { std::panic::panic_any(Bomb) });
+    let (i, problems) = I18n::from_sources([("es".to_string(), Some("Español".to_string()), source)], &["es"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(i.t(lang(&i, "es"), "Undo"), "Undo", "the second panic is caught as well, and English shows");
+    assert_eq!(i.check_all(), ["es/app: the catalog can't be read (its source panicked)"]);
+}
+
+#[test]
 fn words_in_any_order_match_after_a_whole_run() {
     // "Delete page" in Arabic and Hebrew, queried with its two words the other way round.
     for (locale, text, reversed, missing) in [("ar", "حذف صفحة", "صفحة حذف", "صفحة نسخ"), ("he", "מחק עמוד", "עמוד מחק", "עמוד העתק")]

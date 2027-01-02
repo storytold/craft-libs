@@ -1,5 +1,7 @@
 use crate::startup::*;
 use egui_wgpu::wgpu::{self, Backends};
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 
 const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software];
@@ -9,6 +11,7 @@ const MACOS: &[Mode] = &[Mode::Default];
 #[test]
 fn no_mode_validates_indirect_calls() {
     if std::env::var_os("WGPU_VALIDATION_INDIRECT_CALL").is_some() {
+        eprintln!("SKIPPED: WGPU_VALIDATION_INDIRECT_CALL is set");
         return;
     }
     let mut default = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
@@ -46,6 +49,7 @@ fn fallback_modes_leave_out_the_crashing_backends() {
 #[test]
 fn fallback_modes_that_can_run_dx12_choose_the_shader_compiler_too() {
     if std::env::var_os("WGPU_DX12_COMPILER").is_some() {
+        eprintln!("SKIPPED: WGPU_DX12_COMPILER is set");
         return;
     }
     for mode in [Mode::Dx12, Mode::Software] {
@@ -193,6 +197,49 @@ fn a_start_that_paints_keeps_its_mode_and_clears_its_attempt() {
     assert_eq!(attempt_files(&dir), 0);
     assert_eq!(launch(&dir, 12, NOW + 120).mode(), Mode::Default);
     assert_eq!(state_of(&dir), saved(Mode::Default, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The real file system with every folder flush failing.
+struct NoDirSync;
+
+impl craft_atomic::AtomicFs for NoDirSync {
+    fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<File> {
+        craft_atomic::RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        craft_atomic::RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        craft_atomic::RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        craft_atomic::RealFs.hard_link(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        craft_atomic::RealFs.remove(path)
+    }
+    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+        Err(io::Error::other("folder flush failed"))
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        craft_atomic::RealFs.set_permissions(file, perms)
+    }
+    #[cfg(unix)]
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        craft_atomic::RealFs.set_group(file, gid)
+    }
+}
+
+/// An attempt that is on disk but reported as unwritten is never removed, and a later launch counts
+/// it as a dead start.
+#[test]
+fn a_file_in_a_folder_that_cannot_be_flushed_is_written() {
+    let dir = temp_dir("unflushed");
+    let path = dir.join(STATE_FILE);
+    // The one mode that every system reads back.
+    write_atomic_with(&NoDirSync, &path, &state_json(Saved { mode: Mode::Default, failures: 1 })).unwrap();
+    assert_eq!(state_of(&dir), saved(Mode::Default, 1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -379,6 +426,7 @@ fn step_down_walks_the_ladder_and_saves_each_mode_at_once() {
 #[test]
 fn the_software_selector_only_picks_a_software_adapter() {
     if wgpu::Instance::enabled_backend_features().is_empty() {
+        eprintln!("SKIPPED: no graphics backend is compiled in");
         return;
     }
     // only the backends software mode uses: no driver this test loads is one the app avoids

@@ -938,6 +938,7 @@ mod tests {
     #[ignore = "child process of diagnostics_to_a_closed_stderr_do_not_panic"]
     fn closed_stderr_child() {
         if std::env::var_os(CLOSED_STDERR_CHILD).is_none() {
+            eprintln!("SKIPPED: this test runs only as the child process of another test");
             return;
         }
         let missing = "craft-xtask-test-no-such-program";

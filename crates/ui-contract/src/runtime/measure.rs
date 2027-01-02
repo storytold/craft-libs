@@ -122,7 +122,8 @@ pub fn run<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
 }
 
 /// Runs `f` as a measuring run whose measures join the transcript of the body whose measuring run is open around it:
-/// the framework's own measuring runs. Nested calls are fine.
+/// the framework's own measuring runs. Nested calls are fine. The focused widget keeps its focus, an app's own egui widget
+/// that `f` draws disabled included (`focus::keep_over_hidden_run`).
 pub(crate) fn measuring<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     /// Restores the depth when the run ends, by a panic too: a context used after a caught panic is not measuring.
     struct Open<'a>(&'a Context, u32);
@@ -131,6 +132,7 @@ pub(crate) fn measuring<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
             pass_state::with::<Measuring, _>(self.0, |depth| depth.0 = self.1);
         }
     }
+    let _focus = super::focus::keep_over_hidden_run(ctx);
     let before = pass_state::with::<Measuring, _>(ctx, |depth| {
         depth.0 += 1;
         depth.0 - 1

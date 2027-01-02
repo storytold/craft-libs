@@ -22,6 +22,7 @@ use craft_behavior::kurbo::Size;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::{Key, Modifiers, Ui};
+use std::cell::Cell;
 
 /// A width that holds the first items of `items` and not the rest.
 const NARROW: f32 = 80.0;
@@ -63,6 +64,19 @@ fn bar_small_controls(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Shows the button `name` in a bar and notes a click on it in `pressed`.
+fn member(ui: &mut Ui, name: &'static str, pressed: &Cell<bool>) {
+    pressed.set(pressed.get() | clicked(&Button::new(name).show(ui)));
+}
+
+/// What a story of a bar with buttons of its own reports: a press in a bar keeps the focus where it is and the bar
+/// reports no click, so a click on a button is the story's.
+fn reported(shown: impl Into<StoryOutput>, pressed: &Cell<bool>) -> StoryOutput {
+    let mut output = shown.into();
+    output.clicked |= pressed.get();
+    output
+}
+
 /// The pill scrim and its ghost members remain legible over both light and dark picture content.
 #[story(Bar<'static>, covers = [], drive = Drive::Never)]
 fn over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -90,6 +104,7 @@ fn over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn bar_background_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut stage_clicks = *data.value("stage clicks", 0usize);
     let mut member_clicks = *data.value("member clicks", 0usize);
+    let before = (stage_clicks, member_clicks);
     let stage = Picture::painter("Press stage", ThumbAspect::new(16, 9), |cx, rect| cx.checker(rect))
         .extent(PictureSize::Thumb(ThumbSize::Large))
         .show(ui)
@@ -111,35 +126,39 @@ fn bar_background_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     });
     *data.value("stage clicks", 0usize) = stage_clicks;
     *data.value("member clicks", 0usize) = member_clicks;
-    let output = match shown.inner {
+    let mut output = match shown.inner {
         Some(bar) => StoryOutput::from(bar),
         None => StoryOutput::from(shown.output),
     };
+    // The bar reports no click of its own: a click on either button is the story's.
+    output.clicked |= (stage_clicks, member_clicks) != before;
     output.readout(format!("Stage activations: {stage_clicks}; member activations: {member_clicks}"))
 }
 
 /// A bar made to wrap: its members continue on a new line in a narrow stage instead of scrolling.
 #[story(Bar<'static>, covers = [], drive = Drive::Never)]
 fn bar_wrapping(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    crate::testing::memory::scoped(ui, |ui| {
+    let pressed = Cell::new(false);
+    let shown = crate::testing::memory::scoped(ui, |ui| {
         ui.set_max_width(TOOLS_NARROW);
         Bar::new("Tools", BarKind::Tool)
             .wrap()
             .show(ui, |ui, _| {
                 for name in ["Undo", "Redo", "Cut", "Copy", "Paste", "Delete"] {
-                    Button::new(name).show(ui);
+                    member(ui, name, &pressed);
                 }
             })
             .output
-    })
-    .into()
+    });
+    reported(shown, &pressed)
 }
 
 /// A bar of three groups whose middle drops to its own centred line: a wide stage keeps the readouts and the view
 /// choices on one line, a narrow one moves the choices under the readouts.
 fn middle_drops(ui: &mut Ui, width: f32) -> StoryOutput {
     let entries = [Entry::new(0u8, "Fit"), Entry::new(1, "200%")];
-    crate::testing::memory::scoped(ui, |ui| {
+    let pressed = Cell::new(false);
+    let shown = crate::testing::memory::scoped(ui, |ui| {
         ui.set_max_width(width);
         Bar::new("Monitor controls", BarKind::Options).show_middle_drops(ui, |ui, group| match group {
             BarGroup::Start => {
@@ -147,14 +166,14 @@ fn middle_drops(ui: &mut Ui, width: f32) -> StoryOutput {
             }
             BarGroup::Middle => {
                 Select::new("Zoom", Bind::given(0u8), &entries).show(ui);
-                Button::new("Settings").show(ui);
+                member(ui, "Settings", &pressed);
             }
             _ => {
                 Text::new("00:00:30:00").shade(Shade::Muted).show(ui);
             }
         })
-    })
-    .into()
+    });
+    reported(shown, &pressed)
 }
 
 /// The three groups on one line in a wide stage.
@@ -173,23 +192,51 @@ fn bar_middle_drops_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// stays.
 #[story(Bar<'static>, covers = [], drive = Drive::Never)]
 fn ranked_row_in_a_narrow_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    crate::testing::memory::scoped(ui, |ui| {
+    let pressed = Cell::new(false);
+    let shown = crate::testing::memory::scoped(ui, |ui| {
         ui.set_max_width(TOOLS_NARROW);
         Bar::new("Tools", BarKind::Tool)
             .show(ui, |ui, _| {
-                Row::new().fit_rank(1).show(ui, |ui, _| {
-                    Button::new("Low").show(ui);
-                });
-                Row::new().fit_rank(2).show(ui, |ui, _| {
-                    Button::new("Mid").show(ui);
-                });
-                Row::new().show(ui, |ui, _| {
-                    Button::new("Keep").show(ui);
-                });
+                Row::new().fit_rank(1).show(ui, |ui, _| member(ui, "Low", &pressed));
+                Row::new().fit_rank(2).show(ui, |ui, _| member(ui, "Mid", &pressed));
+                Row::new().show(ui, |ui, _| member(ui, "Keep", &pressed));
             })
             .output
-    })
-    .into()
+    });
+    reported(shown, &pressed)
+}
+
+/// The widths of `bar_nested_fit`, wide to narrow: one that holds every member, one that holds some of the ranked
+/// members, and one that holds little more than the unranked row.
+const NESTED_WIDTHS: [f32; 3] = [STATUS_WIDTH, TOOLS_NARROW + 60.0, NARROW + 40.0];
+
+/// A bar whose ranked group holds a ranked part, at three widths: the part ranked below everything leaves first, the
+/// low-ranked row next, then the group with the rest of its members; the unranked row stays at every width.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_nested_fit(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    let pressed = Cell::new(false);
+    Stack::new().show(ui, |ui, _| {
+        for (at, width) in NESTED_WIDTHS.into_iter().enumerate() {
+            let shown = crate::testing::memory::scoped_by(ui, at, |ui| {
+                ui.set_max_width(width);
+                Bar::new(format!("Transport {}", at + 1), BarKind::Tool)
+                    .show(ui, |ui, _| {
+                        Row::new().fit_rank(3).show(ui, |ui, _| {
+                            member(ui, "Volume", &pressed);
+                            Row::new().fit_rank(1).show(ui, |ui, _| member(ui, "Pitch", &pressed));
+                        });
+                        Row::new().fit_rank(2).show(ui, |ui, _| member(ui, "Seek through the song", &pressed));
+                        Row::new().show(ui, |ui, _| member(ui, "Play", &pressed));
+                    })
+                    .output
+            });
+            if at == 0 {
+                output = shown.into();
+            }
+        }
+    });
+    reported(output, &pressed)
 }
 
 /// The brush tool's bar: Home and the tool, the brush cells, a rule, the sampling group and its hint, then commit
@@ -264,17 +311,14 @@ fn bar_status(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A tool bar with a group at each end that stays put while the items between them scroll.
 #[story(Bar<'static>, covers = [], drive = Drive::Never)]
 fn bar_leading_and_trailing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    Bar::new("Tools", BarKind::Tool)
-        .leading(|ui, _| {
-            Button::new("Home").show(ui);
-        })
-        .trailing(|ui, _| {
-            Button::new("Share").show(ui);
-        })
-        .show(ui, |ui, _| {
+    let pressed = Cell::new(false);
+    let shown = Bar::new("Tools", BarKind::Tool).leading(|ui, _| member(ui, "Home", &pressed)).trailing(|ui, _| member(ui, "Share", &pressed)).show(
+        ui,
+        |ui, _| {
             BarItems::new(items()).show(ui);
-        })
-        .into()
+        },
+    );
+    reported(shown, &pressed)
 }
 
 #[story(StatusMessage, covers = [Default], drive = Drive::Never)]

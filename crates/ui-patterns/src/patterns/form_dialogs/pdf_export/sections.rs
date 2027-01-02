@@ -4,7 +4,7 @@ use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Radio, RadioGroup};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, Politeness, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::{Row, Stack};
@@ -93,6 +93,8 @@ pub(super) struct Sections<'a> {
     pub draft: Option<&'a mut PresetDraft>,
     /// The artboards are the art bounds: General has no Artboards group.
     pub art_bounds: bool,
+    /// The app writes tagged PDFs: General has the row that asks for one.
+    pub tagging: bool,
 }
 
 impl Sections<'_> {
@@ -114,6 +116,8 @@ impl Sections<'_> {
         let plain = enabled(self.work, "preserveEditing");
         let layers = enabled(self.work, "createLayers");
         let long_pages = enabled(self.work, "longPagesInPoints");
+        let tagged = enabled(self.work, "tagged");
+        let tagging = self.tagging;
         let work = &mut *self.work;
         group(ui, "options", &words.options, |ui| {
             flag(ui, "preserve", &words.preserve_editing, &mut work.preserve_editing, plain);
@@ -123,6 +127,9 @@ impl Sections<'_> {
             flag(ui, "layers", &words.create_layers, &mut work.create_layers, layers);
             flag(ui, "nonprinting", &words.include_non_printing, &mut work.include_non_printing, true);
             flag(ui, "longPages", &words.long_pages, &mut work.long_pages_in_points, long_pages);
+            if tagging {
+                flag(ui, "tagged", &words.tagged, &mut work.tagged, tagged);
+            }
         });
         if let Some(draft) = self.draft.as_deref_mut() {
             group(ui, "description", &words.description, |ui| {
@@ -364,6 +371,13 @@ impl Sections<'_> {
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
         });
+        // craft-pdf decides when the encryption is weak; the Summary lists the same warning. It is decided after
+        // the password fields above are edited, so it shows or clears in the same frame.
+        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
+        // Beside the passwords, not only in the Summary: it appears as a password is typed, away from the focus.
+        if let Some(weak) = weak {
+            Notice::new(Tone::Warn, Label::from(weak)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+        }
     }
 
     fn summary(&mut self, ui: &mut Ui) {
@@ -427,6 +441,8 @@ pub(super) fn enabled(settings: &PdfSettings, path: &str) -> bool {
         "createLayers" => standard.allows_layers() && settings.compatibility.has_layers(),
         // Only a file without a standard and above PDF 1.4 can carry a page over the limit at all.
         "longPagesInPoints" => plain && !matches!(settings.compatibility, Compatibility::Pdf13 | Compatibility::Pdf14),
+        // PDF 1.3 files (PDF/X-1a and PDF/X-3 ones too) have no tags.
+        "tagged" => !settings.pdf13(),
         // PDF/X-1a converts to CMYK even without a conversion.
         "output.destination" => settings.output.conversion != ColorConversion::None || standard.cmyk_only(),
         // A standard decides whether colours are tagged.

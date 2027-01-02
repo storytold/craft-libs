@@ -29,17 +29,35 @@ fn ctrl_space_toggles_the_pick_only_in_a_multi_select_collection() {
     assert_eq!(intent(Os::Mac, Key::Space, Mods::CMD, multi), None, "Cmd+Space stays the system's on macOS");
 }
 
-/// Shift with Left or Right is no move in rows stacked one per line, so the app's keys get it; a grid keeps it as an
-/// extending move.
+/// Shift with Left or Right is no move in rows stacked one per line, so the app's keys get it; a grid, and stacked rows
+/// whose arrows move a cursor of their own (a track stack's time cursor), keep it as an extending move.
 #[test]
 fn shift_left_and_right_are_no_moves_in_stacked_rows() {
     let grid = KeyRole::new().space(true).moves(true);
     let stacked = grid.stacked(true);
+    let cursor = stacked.cursor_arrows(true);
     for os in [Os::Mac, Os::Windows] {
         for key in [Key::Left, Key::Right] {
             assert_eq!(intent(os, key, Mods::SHIFT, stacked), None, "{os:?} {key:?}: stacked rows");
             assert!(matches!(intent(os, key, Mods::SHIFT, grid), Some(Intent::Move(_, mods)) if mods.extend), "{os:?} {key:?}: a grid extends");
+            let word = Mods { shift: true, ..Mods::CMD };
+            assert!(matches!(intent(os, key, word, cursor), Some(Intent::Move(_, mods)) if mods.extend), "{os:?} {key:?}: a cursor extends");
             assert!(matches!(intent(os, key, Mods::NONE, stacked), Some(Intent::Move(..))), "{os:?} {key:?}: plain arrows still move");
+        }
+    }
+}
+
+/// Alt+Down and Alt+Up open and close nothing in rows whose arrows are the owner's or move a cursor of their own (a track
+/// stack, whose host nudges its clips with Alt+arrow); elsewhere they open and close.
+#[test]
+fn alt_up_and_down_are_the_apps_in_rows_without_lead_arrows() {
+    let rows = KeyRole::new().space(true).moves(true);
+    for os in [Os::Mac, Os::Windows] {
+        for (key, opens) in [(Key::Down, Intent::Open), (Key::Up, Intent::Close)] {
+            assert_eq!(intent(os, key, Mods::ALT, rows), Some(opens), "{os:?} {key:?}: plain rows");
+            for role in [rows.owner_arrows(true), rows.cursor_arrows(true)] {
+                assert_eq!(intent(os, key, Mods::ALT, role), None, "{os:?} {key:?}: the app's");
+            }
         }
     }
 }

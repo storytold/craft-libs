@@ -519,8 +519,8 @@ fn tipped(_: &mut Tipped, ui: &mut Ui) {
 }
 
 /// A tooltip shows once the pointer has rested on its button for the delay: the settled view replays while it waits,
-/// runs once at the wake its run asked for, which opens the tooltip's layer, and once more in the next frame, when the
-/// layer, sized in the first, paints the tooltip; then it replays with the tooltip shown.
+/// runs in the frame of the wake its run asked for, which opens the tooltip's layer, sizes it and paints it; then it
+/// replays with the tooltip shown.
 #[trial]
 fn a_tooltip_shows_after_its_delay_with_one_run_at_its_wake() {
     let show = |ui: &mut Ui| {
@@ -542,8 +542,44 @@ fn a_tooltip_shows_after_its_delay_with_one_run_at_its_wake() {
     let shown = seen.iter().position(|(_, shown)| *shown).expect("the tooltip shows within a second");
     let ran: Vec<usize> = (0..seen.len()).filter(|&frame| seen[frame].0 > 0).collect();
     assert!(shown > 0, "the tooltip waits for its delay: {seen:?}");
-    assert_eq!(ran, [shown - 1, shown], "the view runs at the wake and in the frame the tooltip first paints: {seen:?}");
+    assert_eq!(ran, [shown], "the view runs in the frame of the wake, which paints the tooltip: {seen:?}");
     assert!(seen[shown..].iter().all(|(_, shown)| *shown), "the tooltip stays shown: {seen:?}");
+}
+
+/// A button whose tooltip shows inside a settled view keeps naming it as its description in the passes that replay the
+/// view: the relation is written at the end of each pass, so the replay notes the tooltip again.
+#[trial]
+fn a_tooltip_keeps_describing_its_button_in_the_passes_that_replay_its_view() {
+    let show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, ROOM), |ui| {
+            MemoView::new("tipped", Tipped {}, tipped).show(ui);
+        });
+    };
+    let mut frames = still_frames();
+    frames.idle(30, show);
+    frames.frame(vec![moved(Scene::button(0).1.center())], show);
+    frames.idle(2, show);
+    // A second of frames, past the delay: the tooltip shows in one of them.
+    let shown = (0..60).find(|_| {
+        frames.frame(vec![], show);
+        painted(&frames, "Hint")
+    });
+    assert!(shown.is_some(), "the tooltip shows within a second");
+    let button = Scene::button(0).0;
+    let described = |frames: &mut Frames| {
+        let tree = frames.tree();
+        tree.described_by(button).into_iter().map(|key| tree.name_of(key).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    assert_eq!(described(&mut frames), [Some("Hint".to_owned())], "the pass that shows the tooltip describes the button by it");
+    let mut replays = 0;
+    for _ in 0..10 {
+        frames.frame(vec![], show);
+        if runs_of(&frames.ctx, "Tipped") == 0 {
+            replays += 1;
+            assert_eq!(described(&mut frames), [Some("Hint".to_owned())], "a replayed pass keeps the relation");
+        }
+    }
+    assert!(replays > 0, "the settled view replays while the tooltip shows");
 }
 
 /// Drags the editor right in steps; returns per frame from the press on the passes, the runs of each view, and whether

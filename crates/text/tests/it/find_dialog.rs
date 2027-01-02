@@ -68,6 +68,35 @@ fn find_fields_set_by_automation_reach_the_next_request() {
     assert_eq!(fields["backwards"], json!(true));
 }
 
+/// A refused list that showed another tab leaves the keyboard in the input that has it: the way back is no change of tab
+/// that gives it to the first input.
+#[trial]
+fn a_refused_list_leaves_the_keyboard_in_its_input() {
+    let dialog = Rc::new(RefCell::new(FindReplaceDialog::new("craft", FindTab::Replace).word(true).focus_inputs(true)));
+    let shown = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.settle();
+    let ctx = fixture.ctx().clone();
+    let replace_box = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|input| fixture.tree().name_of(input.node) == Some("Replace with:"))
+        .expect("Replace with input");
+    fixture.click(&replace_box).settle();
+    let focused = |fixture: &Fixture| fixture.tree().name_of(focused_key(fixture.tree())).map(str::to_owned);
+    assert_eq!(focused(&fixture).as_deref(), Some("Replace with:"));
+    let before = dialog.borrow().json_fields();
+    let list = [("tab", json!("find")), ("find", json!("teh")), ("matchCase", json!(true)), ("noSuchField", json!(1))]
+        .map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.borrow_mut().set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(dialog.borrow().json_fields(), before);
+    fixture.settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Replace with:"));
+}
+
 /// PowerPoint's simpler dialog (`word(false)`) names its word check box "Find whole words only", where Word's Search
 /// Options say "Whole words".
 #[trial]

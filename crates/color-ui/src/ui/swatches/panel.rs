@@ -108,6 +108,7 @@ pub struct SwatchesPanel<'a> {
     reveal: Option<SwatchKey>,
     search: bool,
     row_icons: Option<RowIconsFn<'a>>,
+    labels: Option<&'a BTreeMap<SwatchKey, String>>,
     select: SelectMode,
     drops: Vec<DropMaker<'a>>,
     report_invalid_renames: bool,
@@ -150,6 +151,7 @@ impl<'a> SwatchesPanel<'a> {
             reveal: None,
             search: true,
             row_icons: None,
+            labels: None,
             select: SelectMode::Single,
             drops: Vec::new(),
             report_invalid_renames: false,
@@ -163,6 +165,13 @@ impl<'a> SwatchesPanel<'a> {
             columns: 0,
             thumb_range: SWATCH_ZOOM,
         }
+    }
+
+    /// Display labels for named swatches and groups. Keys and edit events keep the stored names.
+    /// The label map is part of the browser cache input, so changing translations updates the rows.
+    pub fn labels(mut self, labels: &'a BTreeMap<SwatchKey, String>) -> Self {
+        self.labels = Some(labels);
+        self
     }
 
     /// The document's CMYK converter, which draws CMYK swatches and gives their colours when used; without it they
@@ -355,6 +364,7 @@ impl<'a> SwatchesPanel<'a> {
             reveal,
             search,
             row_icons,
+            labels,
             select,
             drops,
             report_invalid_renames,
@@ -382,7 +392,7 @@ impl<'a> SwatchesPanel<'a> {
             None => BTreeMap::new(),
         };
         // Built once: the body can run more than once a pass, and the host's painter is moved into the source.
-        let source = panel_source(groups, cmyk, icons, thumb, group_view, true);
+        let source = panel_source(groups, cmyk, icons, thumb, group_view, true, labels);
         // Events look names up in this index, which reads the rows at the first lookup.
         let rows = RowIndex::new(groups).group_view(group_view);
         let mut shown = Stack::new().fill().show(ui, |ui, cx| {
@@ -497,10 +507,12 @@ impl<'a> SwatchesPanel<'a> {
                             | PresetEvent::Reorder { .. }
                     ))
                 .then(|| event.clone());
-                // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics
-                // if translating it into an edit fails. Validation and its selection updates still run in one place.
-                let attempted_rename =
-                    (report_invalid_renames && matches!(&event, PresetEvent::Rename { key, .. } if rows.has(key))).then(|| event.clone());
+                // A displayed label can differ from the stored name. An attempt to keep the stored name is not
+                // invalid; keep only genuinely changed names for diagnostics when translating them into edits fails.
+                let attempted_rename = (report_invalid_renames
+                    && matches!(&event, PresetEvent::Rename { key: key @ (SwatchKey::Group(name) | SwatchKey::Swatch(name)), text, .. }
+                        if rows.has(key) && name.as_str() != text.trim()))
+                .then(|| event.clone());
                 let resolved = event_edits(&rows, &mut st, event, foreground, &words, bulk_reorder_at);
                 if resolved.is_empty() {
                     events.extend(attempted_rename);

@@ -8,11 +8,11 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::HandleShape;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, HandleLook, StyleCx};
-use egui::{CornerRadius, Rect, Response, Vec2};
+use egui::{Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -38,11 +38,14 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WarpBendStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    handle: HandleLook,
-    /// How far from the handle a press takes it.
-    reach: f32,
+    /// The bend handle's square: its side, fill and outline.
+    pub handle: HandleLook,
+    /// How far from the handle a press takes it: change it with `handle`.
+    pub reach: f32,
 }
 
 /// The host's way to turn a drag into a bend: [`WarpBend::rule`].
@@ -207,8 +210,9 @@ impl Component for WarpBend<'_> {
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = &space.view;
-        cx.part(HANDLE, HitShape::circle(view.to_screen(self.at), cx.style.reach))
-            .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+        let reach = cx.style.reach;
+        cx.part(HANDLE, HitShape::circle(view.to_screen(self.at), reach))
+            .sense(Sense::DRAG | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .cursor(resize_cursor(view, self.per_unit))
             .focusable();
@@ -227,9 +231,9 @@ impl Component for WarpBend<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let (draw, look) = (ui.draw(), &cx.style.handle);
         let fill = if cx.part_if_declared(HANDLE).is_some() { cx.resolve_part(HANDLE, &look.fill) } else { cx.resolve(&look.fill) };
-        let square = PaintShape::Rect(Rect::from_center_size(space.view.to_screen(self.at), Vec2::splat(look.side)), CornerRadius::ZERO);
+        let square = look.outline(HandleShape::Square, space.view.to_screen(self.at), look.side);
         draw.fill(&square, fill);
-        draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+        draw.stroke(&square, look.rim(), look.stroke);
     }
 
     /// One node for the handle, named Bend and valued by the bend.

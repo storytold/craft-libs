@@ -223,3 +223,55 @@ fn a_default_preview_zoom_keeps_a_fractional_step() {
     let shown = shown_zoom(0.125, None);
     assert!(shown.iter().any(|text| text.starts_with("12") && text.len() > 2), "the zoom keeps its decimals: {shown:?}");
 }
+
+/// The zooms a zoom row over `view` reaches as its buttons are pressed in the order of `presses` (`true` is zoom in).
+fn stepped(view: PreviewView, presses: &[bool]) -> Vec<f32> {
+    let view = Rc::new(RefCell::new(view));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown.borrow().clone();
+        if let Some(next) = PreviewZoom::new(&current).show(ui).view {
+            *shown.borrow_mut() = next;
+        }
+    });
+    fixture.settle();
+    presses
+        .iter()
+        .map(|zoom_in| {
+            let button = fixture.by_label(if *zoom_in { "Zoom in" } else { "Zoom out" }).expect("the row has the button");
+            fixture.click(&button).settle();
+            view.borrow().transform.scale
+        })
+        .collect()
+}
+
+fn assert_zooms(reached: &[f32], expected: &[f32]) {
+    assert_eq!(reached.len(), expected.len(), "{reached:?}");
+    for (reached_zoom, expected_zoom) in reached.iter().zip(expected) {
+        assert!((reached_zoom - expected_zoom).abs() < SAME, "the buttons reach {expected:?}: {reached:?}");
+    }
+}
+
+// A host that names its zoom levels has the zoom buttons step through those, not the pane's own; the range's ends
+// stay the first and last level, and a view that names none steps as before.
+#[trial]
+fn the_zoom_buttons_step_through_the_levels_the_host_names() {
+    let named = PreviewView::default().zoom_levels([2.0, 0.67, 3.0, 1.0, f32::NAN, 0.0]);
+    let bounded = named.clone().zoom_range(0.67..=3.0);
+    assert_zooms(&stepped(bounded.clone(), &[true, true, true, false, false, false, false]), &[2.0, 3.0, 3.0, 2.0, 1.0, 0.67, 0.67]);
+    assert!(!bounded.zoomed_to(3.0).can_zoom_in() && !bounded.zoomed_to(0.67).can_zoom_out(), "the buttons end at the range's ends");
+
+    // In the default range the named levels are followed by the range's ends.
+    let ends = stepped(named, &[true, true, true, false, false, false, false, false]);
+    assert_zooms(&ends[..2], &[2.0, 3.0]);
+    assert!(ends[2] > 3.0 + SAME, "past the last named level the next step is the range's end: {ends:?}");
+    assert_zooms(&ends[3..7], &[3.0, 2.0, 1.0, 0.67]);
+    assert!(ends[7] < 0.67 - SAME, "below the first named level the next step is the range's start: {ends:?}");
+
+    // No named levels, or an empty list: the pane's own, which have a step between 100 % and 200 %.
+    for own in [PreviewView::default(), PreviewView::default().zoom_levels([])] {
+        let reached = stepped(own, &[true, false, false]);
+        assert!(reached[0] > 1.0 + SAME && reached[0] < 2.0 - SAME, "the pane's own levels step between 100 % and 200 %: {reached:?}");
+        assert!(reached[2] > 0.67 + SAME && reached[2] < 1.0 - SAME, "and between 67 % and 100 %: {reached:?}");
+    }
+}

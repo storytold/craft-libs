@@ -10,6 +10,7 @@ use craft_color_transform::hlg::{Ootf, REFERENCE_PEAK_NITS};
 
 use crate::error::CodecError;
 use crate::image::{Image, SampleType};
+use crate::options::alloc_zeroed;
 
 /// A colour description: the four H.273 code points as written in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,14 +125,20 @@ pub fn linearize(img: Image, cicp: Cicp) -> Result<Image, CodecError> {
     }
     let (w, h) = img.dimensions();
     let ch = layout.channels();
-    let mut v = img.to_normalized();
+    // The new image's bytes are the only buffer of its size.
+    let mut data = alloc_zeroed::<[u8; 4]>(img.sample_count())?;
     let ootf = hlg_ootf(luma_weights(primaries_or_bt709(cicp.primaries)));
-    for px in v.chunks_exact_mut(ch) {
-        let [r, g, b, ..] = *px else { continue };
-        let out = if cicp.transfer == Cicp::TRANSFER_HLG { hlg_to_linear_with(&ootf, [r, g, b]) } else { [r, g, b].map(pq_to_linear) };
-        px[..3].copy_from_slice(&out);
+    for (i, px) in data.chunks_exact_mut(ch).enumerate() {
+        let rgb = [0, 1, 2].map(|c| img.sample_normalized(i * ch + c));
+        let rgb = if cicp.transfer == Cicp::TRANSFER_HLG { hlg_to_linear_with(&ootf, rgb) } else { rgb.map(pq_to_linear) };
+        for (d, v) in px.iter_mut().zip(rgb) {
+            *d = v.to_ne_bytes();
+        }
+        if let Some(alpha) = px.get_mut(3) {
+            *alpha = img.sample_normalized(i * ch + 3).to_ne_bytes();
+        }
     }
-    let mut out = Image::from_raw(w, h, layout, SampleType::F32, v.iter().flat_map(|x| x.to_ne_bytes()).collect())?;
+    let mut out = Image::from_raw(w, h, layout, SampleType::F32, data.into_flattened())?;
     out.meta = img.meta;
     out.warnings = img.warnings;
     // CICP describes the samples, not their source encoding. These samples are now linear.
@@ -213,6 +220,7 @@ mod tests {
         let img = Image::from_u16(2, 1, ChannelLayout::Rgba, &[three_quarters, three_quarters, three_quarters, 65535, 0, 0, 0, 32768])
             .unwrap()
             .with_icc(Some(b"encoded-profile".to_vec()));
+        assert_eq!(crate::options::refusal::count(|| linearize(img.clone(), hlg)), 1);
         let out = linearize(img, hlg).unwrap();
         assert_eq!(
             (out.sample_type(), out.layout(), out.icc.as_deref(), out.cicp),

@@ -16,7 +16,7 @@ mod tests;
 
 use std::cell::Cell;
 
-use craft_geom::{FillRule, PathData, SubPath};
+use craft_geom::{FillRule, PathData, SubPath, polygon_area};
 use kurbo::{BezPath, ParamCurve, PathEl, Point};
 
 use crate::{BoolOp, DEFAULT_PRECISION, PathOpsError, try_boolean, try_unite_all};
@@ -94,8 +94,7 @@ pub fn stencil_bridges(art: &[(&PathData, FillRule)], spec: BridgeSpec) -> Resul
     if too_large(art) {
         return Err(PathOpsError::TooComplex);
     }
-    let closed: Vec<PathData> =
-        art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(|sp| SubPath { closed: true, ..sp.clone() }).collect())).collect();
+    let closed: Vec<PathData> = art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(SubPath::closed_for_fill).collect())).collect();
     let refs: Vec<(&PathData, FillRule)> = closed.iter().zip(art).map(|(p, (_, r))| (p, *r)).collect();
     bridge_region(try_unite_all(&refs)?, spec)
 }
@@ -194,7 +193,7 @@ fn contours(region: &PathData, width: f64) -> Result<Vec<Contour>, PathOpsError>
         if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
             return Err(PathOpsError::NonFinite);
         }
-        let area = signed_area(&points).abs();
+        let area = polygon_area(&points).abs();
         let bounds = points.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, p| {
             (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y))
         });
@@ -236,9 +235,12 @@ fn contours(region: &PathData, width: f64) -> Result<Vec<Contour>, PathOpsError>
 fn longest_edge_middle(points: &[Point]) -> Point {
     let n = points.len();
     (0..n)
-        .map(|i| (points[i], points[(i + 1) % n]))
-        .max_by(|(a, b), (c, d)| a.distance(*b).total_cmp(&c.distance(*d)))
-        .map_or(Point::ZERO, |(a, b)| a.midpoint(b))
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            (a, b, a.distance(b))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map_or(Point::ZERO, |(a, b, _)| a.midpoint(b))
 }
 
 /// Whether box `outer` holds box `inner`, edges included. Boxes are (min x, min y, max x, max y).
@@ -273,11 +275,6 @@ fn follow(bp: &BezPath, tolerance: f64, room: usize) -> Result<Vec<Point>, PathO
         }
     }
     Ok(points)
-}
-
-fn signed_area(points: &[Point]) -> f64 {
-    let n = points.len();
-    (0..n).map(|i| points[i].to_vec2().cross(points[(i + 1) % n].to_vec2())).sum::<f64>() / 2.0
 }
 
 /// Whether `p` is inside contour `c` (even-odd).
@@ -465,6 +462,7 @@ impl<'a> Picker<'a> {
                 let step = (width / 2.0).max(reach / each_side);
                 let mut ys = vec![middle];
                 let mut d = step;
+                #[expect(clippy::while_float, reason = "a step is at least `reach / each_side`, so there are about `each_side` turns at most")]
                 while d < reach {
                     ys.extend([middle - d, middle + d]);
                     d += step;
@@ -540,9 +538,10 @@ impl<'a> Picker<'a> {
             if !self.contours[island - 1].hole || self.root(island) != sheet {
                 continue;
             }
+            // Between iterations only a bridge touching this island is added to `chosen`.
+            let mut mine: Vec<Point> = self.chosen.iter().filter(|b| b.areas.0 == island || b.areas.1 == island).map(|b| b.middle).collect();
             let mut limit = None;
             loop {
-                let mine: Vec<Point> = self.chosen.iter().filter(|b| b.areas.0 == island || b.areas.1 == island).map(|b| b.middle).collect();
                 if mine.len() >= count {
                     break;
                 }
@@ -590,7 +589,10 @@ impl<'a> Picker<'a> {
                     }
                 }
                 match found {
-                    Some(bridge) => self.chosen.push(bridge),
+                    Some(bridge) => {
+                        mine.push(bridge.middle);
+                        self.chosen.push(bridge);
+                    }
                     None => break,
                 }
                 if self.views.iter().any(View::exhausted) {
