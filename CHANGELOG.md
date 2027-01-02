@@ -4955,6 +4955,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `UnitSelect::unit_tab_last` and `Select::tab_last` give another dialog the same order. In a component of your own,
   `KeyUse::with_tab_last` puts its stop after the others of a dialog's body.
 
+### craft-audio-dsp: a point source goes to the surround layer nearest in elevation
+
+- `pan::direction_gains` used the height speakers for every elevation above 1 degree. It now uses the layer with the
+  speaker nearest in elevation, and the bed on a tie: with heights at 45 degrees, the bed takes everything up to 22.5
+  degrees. Existing point-source routes between 1 and 22.5 degrees can sound different. `surround_gains` is unchanged.
+- It now writes only `out[..layout.len()]`, as documented; it used to zero up to 16 entries.
+
 ### craft-text: the Paragraph fields show their names
 
 - Resting the pointer on the icon or the value of the indent and space fields of `ParagraphControls` shows the field's
