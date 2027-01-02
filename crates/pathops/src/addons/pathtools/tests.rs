@@ -863,11 +863,20 @@ fn a_nearly_level_endpoint_keeps_a_nearby_horizontal_tangent_stop() {
     assert!(stops.iter().any(|&t| near(t, 5e-7, 1e-9)), "{stops:?}");
 }
 
-/// Each curve has level tangents at the parameters beside it and no other tangent at a multiple of 45° between its
-/// ends. They are the same places when the path runs the other way.
+/// Between its ends, each curve has a tangent at a multiple of 45° at the parameters beside it and nowhere else.
+/// They are the same places when the path runs the other way.
 #[test]
 fn stops_are_the_same_places_in_both_directions_of_a_path() {
-    let curves: [(&str, [(f64, f64); 4], &[f64]); 5] = [
+    type Curve = [(f64, f64); 4];
+    let (fast, slow) = (2f64.powi(30), 2f64.powi(-14));
+    let curves: [(&str, Curve, &[f64]); 7] = [
+        ("level in the middle of a nearly level curve", [(0.0, 0.0), (1e6, 6.25e-8), (2e6, 6.25e-8), (3e6, 0.0)], &[0.5]),
+        // The tangent turns from upright to 27° and back within 1e-6 of the middle, and is at 45° on the way.
+        (
+            "a sharp turn that does not reach level",
+            [(0.0, 0.0), (2.0 * slow, fast + slow), (4.0 * slow, 2.0 * slow), (6.0 * slow, fast + 3.0 * slow)],
+            &[0.499_999_880_8, 0.500_000_119_2],
+        ),
         ("two close together half way along", [(0.0, 0.0), (100.0, 65.0), (200.0, 1.0), (300.0, 64.0)], &[0.5, 0.5078125]),
         ("level without a change of slope", [(0.0, 0.0), (100.0, 25.0), (200.0, 0.0), (300.0, 25.0)], &[0.5]),
         ("close to an anchor without a handle", [(0.0, 0.0), (0.0, 0.0), (1000.0, -1.0), (2000.0, 197.0)], &[0.01]),
