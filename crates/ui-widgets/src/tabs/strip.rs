@@ -1331,10 +1331,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         }
         self.ask_peek_menu(cx);
         // After the request: a pass can hold the release of one secondary press and the next press.
-        if phase.is_some()
-            && let Some(origin) = crate::runtime::pointer::secondary_press_on(&cx.core.ctx, cx.core.id, PEEK.into())
-        {
-            cx.keep::<PeekSecondary<K>>().0 = peeked.clone().map(|key| (key, origin));
+        let pressed = phase.and_then(|_| crate::runtime::pointer::secondary_press_on(&cx.core.ctx, cx.core.id, PEEK.into()));
+        if phase.is_none() || pressed.is_some() {
+            let on_peek = pressed.and_then(|(origin, on_part)| on_part.then_some(origin));
+            cx.keep::<PeekSecondary<K>>().0 = peeked.clone().zip(on_peek);
         }
         let source = cx.part_activated(PEEK);
         let held = &mut cx.keep::<PeekHeld<K>>().0;

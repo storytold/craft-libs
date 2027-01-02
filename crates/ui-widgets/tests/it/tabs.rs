@@ -8,6 +8,7 @@ use craft_ui::runtime::env::with_env;
 use craft_ui::style::Adjust;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip, TabStyle};
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui};
@@ -3585,9 +3586,10 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     let menus = Rc::new(RefCell::new(Vec::new()));
     let picked = Rc::new(Cell::new(false));
     let swapped = Rc::new(Cell::new(None::<usize>));
-    let (seen, picks, swap) = (menus.clone(), picked.clone(), swapped.clone());
+    let width = Rc::new(Cell::new(900.0));
+    let (seen, picks, swap, wide) = (menus.clone(), picked.clone(), swapped.clone(), width.clone());
     let mut fixture = Fixture::new(move |ui| {
-        ui.set_max_width(900.0);
+        ui.set_max_width(wide.get());
         let mut tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
         if let Some(at) = swap.get() {
             tabs.swap(at, at + 1);
@@ -3632,15 +3634,30 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     fixture.key(Key::Escape, Modifiers::NONE).frame(vec![secondary(at, false)]).settle();
     assert_eq!(menus.take(), [], "Escape ends the press, so its release asks for no menu");
     // Nothing takes a secondary press on the overflow button beside the tab: Escape ends that press, too.
-    let edge = end - egui::vec2(1.5, 0.0);
+    let (edge, beside) = (end - egui::vec2(1.0, 0.0), end + egui::vec2(1.0, 0.0));
     for (escape, asked) in [(false, vec![(hidden, false, Some(edge))]), (true, vec![])] {
-        fixture.advance(1.0).frame(vec![moved(past)]).frame(vec![secondary(past, true)]);
+        fixture.advance(1.0).frame(vec![moved(beside)]).frame(vec![secondary(beside, true)]);
         if escape {
             fixture.key(Key::Escape, Modifiers::NONE);
         }
         fixture.frame(vec![secondary(edge, false)]).settle();
         assert_eq!(menus.take(), asked, "a press on the overflow button, ended by Escape: {escape}");
     }
+    // So it does in the frame that the next press goes down in, whose own release asks for the menu.
+    fixture.advance(1.0).frame(vec![moved(beside)]).frame(vec![secondary(beside, true)]);
+    fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE), secondary(edge, false), secondary(beside, true)]);
+    assert_eq!(menus.take(), [], "the release of the press that Escape ended");
+    fixture.frame(vec![secondary(edge, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(edge))], "the release of the next press");
+    // In a strip 2 px narrower that button is where the tab was clicked before: a press there is none on the tab.
+    fixture.advance(1.0).frame(vec![moved(edge)]).frame(vec![secondary(edge, true)]).frame(vec![secondary(edge, false)]);
+    width.set(898.0);
+    fixture.advance(1.0).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(edge))], "a click at the end of the tab");
+    let inner = peek_node(&fixture, hidden).right_center() - egui::vec2(1.0, 0.0);
+    fixture.frame(vec![secondary(edge, true)]).frame(vec![secondary(inner, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(inner))], "a press beside the tab, where it was clicked before");
+    width.set(900.0);
     fixture.advance(1.0).frame(vec![moved(at)]);
 
     fixture.frame(vec![secondary(at, true)]);

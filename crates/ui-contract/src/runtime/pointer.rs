@@ -906,15 +906,21 @@ pub fn secondary_click_on(ctx: &Context, root: Id, part: PartRef) -> Option<(Pos
     hovers_part(ctx, root, part, up).then_some((origin, up))
 }
 
-/// Where the secondary press that goes down on `part` of `root` in this pass does so, in the viewport's coordinates, also
-/// while another button is down there: the origin that [`secondary_click_on`] reports with its release. `None` where
-/// something else lies on top of the part.
+/// Where the secondary press that goes down in this pass does so, in the viewport's coordinates, as
+/// [`secondary_click_on`] reports it with the release, and whether that is on `part` of `root` with nothing else on top
+/// of it. A press that goes down while another button is down counts too.
 #[doc(hidden)]
-pub fn secondary_press_on(ctx: &Context, root: Id, part: PartRef) -> Option<Pos2> {
+pub fn secondary_press_on(ctx: &Context, root: Id, part: PartRef) -> Option<(Pos2, bool)> {
     // The tracked read that the press steps: a memoized view runs again on it.
     crate::runtime::replay::note_input(ctx, Input::Press);
+    let origin = secondary_press_of_pass(ctx)?;
+    Some((origin, hovers_part(ctx, root, part, origin)))
+}
+
+/// Where the secondary press that goes down in the running pass does so.
+fn secondary_press_of_pass(ctx: &Context) -> Option<Pos2> {
     let press = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.press))?;
-    (press.button == PointerButton::Secondary && hovers_part(ctx, root, part, press.origin)).then_some(press.origin)
+    (press.button == PointerButton::Secondary).then_some(press.origin)
 }
 
 /// Whether `part` of `root` hovers at `at`, a screen point, with nothing else on top of it there ([`hover_at`]).
@@ -1150,13 +1156,10 @@ pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: Press
 /// click on what it comes up on ([`secondary_click_on`]). A press that goes down in this pass stays, as a press is the
 /// last input of its pass.
 pub(crate) fn end_secondary_press(ctx: &Context) {
-    let press = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.press));
-    if press.is_some_and(|press| press.button == PointerButton::Secondary) {
-        return;
-    }
+    let next = secondary_press_of_pass(ctx);
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.secondary_origin, memory.secondary_ended) = (None, Some(pass_nr)));
+    PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.secondary_origin, memory.secondary_ended) = (next, Some(pass_nr)));
 }
 
 /// Whether the arena of `root` resolves the presses and hover of the next pass without its members' shapes. A canvas
