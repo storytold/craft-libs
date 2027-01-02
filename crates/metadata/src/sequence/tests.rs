@@ -194,3 +194,62 @@ fn an_a7v_frame_says_whether_it_was_pre_captured() {
     assert_eq!(read("ILCE-7M5", 400, 255).unwrap().pre_capture, None);
     assert_eq!(read("ILCE-7M5", 436, 7).unwrap().pre_capture, None);
 }
+
+/// [`pre_capture_file`] for an a7 V, with the `0x9400` block kept apart from the maker note: at the end of
+/// the file, past the first read.
+fn far_block_file(len: usize, marker: u8) -> Vec<u8> {
+    let order = ByteOrder::Little;
+    let mut note = Vec::new();
+    order.put_u16(&mut note, 3);
+    for (tag, v) in [(RELEASE_MODE, 2u16), (SEQUENCE_NUMBER, 4)] {
+        order.put_u16(&mut note, tag);
+        order.put_u16(&mut note, 3);
+        order.put_u32(&mut note, 1);
+        order.put_u16(&mut note, v);
+        order.put_u16(&mut note, 0);
+    }
+    order.put_u16(&mut note, TAG_9400);
+    order.put_u16(&mut note, 7);
+    order.put_u32(&mut note, len as u32);
+    // (the file up to the block has one length whatever the offset written here says)
+    let build = |block_at: u32| {
+        let mut note = note.clone();
+        order.put_u32(&mut note, block_at);
+        order.put_u32(&mut note, 0);
+        let mut exif = IfdBuilder::new();
+        exif.set(t::MAKER_NOTE, Value::Undefined(note));
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("SONY".into()));
+        ifd0.set(t::MODEL, Value::Ascii("ILCE-7M5".into()));
+        ifd0.set_child(t::EXIF_IFD, exif);
+        let mut file = TiffWriter { order, bigtiff: false }.write(&[ifd0]).unwrap();
+        file.resize(file.len() + 2 * HEADER_PREFIX as usize, 0);
+        file
+    };
+    let mut file = build(build(0).len() as u32);
+    let mut block = vec![0u8; len];
+    if let Some(b) = block.get_mut(0x0182) {
+        *b = marker;
+    }
+    file.extend_from_slice(&block);
+    file
+}
+
+/// A `0x9400` block of a length the decoder doesn't read is not fetched, however long the file says it
+/// is: the header read still gives the frame number a whole-file read gives. At the a7 V's length it is
+/// fetched from wherever it lies.
+#[test]
+fn a_block_the_decoder_does_not_read_costs_the_header_read_nothing() {
+    for len in [3 << 20, 400] {
+        let f = far_block_file(len, 255);
+        let whole = crate::read_exif(&f).capture_sequence;
+        assert_eq!(whole.map(|s| (s.press_frame(), s.pre_capture)), Some((Some(4), None)), "{len}");
+        let r = header_read(&f);
+        assert_eq!(r.sequence, whole, "{len}");
+        assert!(r.bytes_read <= HEADER_PREFIX, "{len}: read {} bytes", r.bytes_read);
+    }
+    let f = far_block_file(436, 255);
+    let whole = crate::read_exif(&f).capture_sequence;
+    assert_eq!(whole.and_then(|s| s.pre_capture), Some(true));
+    assert_eq!(header_read(&f).sequence, whole);
+}

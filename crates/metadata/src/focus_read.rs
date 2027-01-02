@@ -41,6 +41,9 @@ const MAX_ENTRIES: u64 = 8192;
 /// The tags whose values [`crate::focus`] and [`crate::sequence`] read from a Sony maker note.
 const NOTE_TAGS: [u16; 9] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402, sequence::RELEASE_MODE, sequence::SEQUENCE_NUMBER, sequence::TAG_9400];
 
+/// The blocks among them that a decoder reads at one length only (the a7 V's), with that length.
+const SIZED_BLOCKS: [(u16, u64); 1] = [(sequence::TAG_9400, sequence::A7V_9400_LEN as u64)];
+
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderRead {
@@ -326,6 +329,21 @@ struct RawEntry {
     end: u64,
 }
 
+impl RawEntry {
+    /// Whether a decoder looks at this entry's value. One of [`SIZED_BLOCKS`] is read as bytes, and
+    /// only when there are as many as the decoder knows: at another length it is never looked at,
+    /// and fetching it could only use up the bytes the other tags need. (Text is kept: what it
+    /// decodes to is not as long as the entry says.)
+    fn is_read(&self) -> bool {
+        let Some(&(_, len)) = SIZED_BLOCKS.iter().find(|&&(tag, _)| tag == self.tag) else { return true };
+        match self.typ {
+            FieldType::Byte | FieldType::Undefined => self.end.saturating_sub(self.start) == len,
+            FieldType::Ascii => true,
+            _ => false,
+        }
+    }
+}
+
 struct Want<'a> {
     buf: &'a [u8],
     order: ByteOrder,
@@ -471,7 +489,7 @@ fn plan(buf: &[u8], loaded: &Loaded) -> Step {
             None => return w.step(),
         },
     };
-    for e in entries.iter().filter(|e| NOTE_TAGS.contains(&e.tag)) {
+    for e in entries.iter().filter(|e| NOTE_TAGS.contains(&e.tag) && e.is_read()) {
         w.want(e.start, e.end);
     }
     w.step()
