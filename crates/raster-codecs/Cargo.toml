@@ -13,9 +13,16 @@ workspace = true
 [dependencies]
 base64 = "0.23"
 craft-image-codecs = { workspace = true }
+# HDR pictures as ordinary ones: the HLG look, the primaries and the BT.2408 highlight curve.
+craft-color = { workspace = true }
+craft-color-transform = { workspace = true }
 craft-dds = { workspace = true }
 thiserror = { workspace = true }
 image = { version = "0.25", default-features = false }
+
+[dev-dependencies]
+# The HDR JPEG XL test decodes such files.
+craft-image-codecs = { workspace = true, features = ["jxl"] }
 
 # `peak_memory` measures decodes on Linux only.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

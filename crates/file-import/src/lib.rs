@@ -767,6 +767,26 @@ mod format_tests {
         );
     }
 
+    /// Diffuse white and 18 % grey of an HDR photo import as white and sRGB's 118, not as raw light (white and 46).
+    #[cfg(feature = "heif")]
+    #[test]
+    fn hdr_heif_photos_import_as_srgb() {
+        use craft_heif::testdata::{Prop, Spec, build};
+        // The 10-bit luma of grey, diffuse white and the peak, per transfer: 18 is HLG, 16 is PQ.
+        for (transfer, levels) in [(18, [446, 767, 1023]), (16, [420, 594, 769])] {
+            let sample = |x: u32, _: u32| [levels[(x / 32) as usize], 512, 512];
+            let spec = Spec { bit_depth: 10, props: vec![Prop::Nclx(9, transfer, 9, true)], ..Spec::new(96, 32, &sample) };
+            let Ok(Imported::Raster(raster)) = import("photo.hif", &build(&spec), Limits::default()) else {
+                panic!("transfer {transfer} imports as a raster image");
+            };
+            let pixels = raster.rgba.as_chunks::<4>().0;
+            let [grey, white, peak] = [16, 48, 80].map(|x| pixels[x]);
+            assert!(grey[..3].iter().all(|v| v.abs_diff(118) <= 2), "transfer {transfer}: {grey:?}");
+            assert!(white[..3].iter().all(|v| (215..250).contains(v)), "transfer {transfer}: {white:?}");
+            assert_eq!(peak, [255; 4], "transfer {transfer}");
+        }
+    }
+
     #[test]
     fn unrouted_heif_and_avif_brands_go_by_a_raster_name() {
         let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";

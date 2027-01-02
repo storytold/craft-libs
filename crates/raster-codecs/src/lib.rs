@@ -25,6 +25,7 @@ pub mod dds;
 pub mod dicom;
 pub mod fits;
 pub mod iff;
+mod light;
 pub mod pcx;
 pub mod pnm;
 pub mod xpm;

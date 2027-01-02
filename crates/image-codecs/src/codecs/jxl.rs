@@ -104,14 +104,14 @@ pub(crate) fn decode(bytes: &[u8], limits: &crate::options::Limits) -> Result<Im
     }
     let mut image = Image::from_normalized(decoded.width, decoded.height, layout, sample, &pixels)?;
     image.icc = Some(decoded.rendered_icc).filter(|icc| !icc.is_empty()).or(decoded.metadata.icc);
-    if image.icc.is_none() {
-        image.cicp = decoded.rendered_cicp.map(|[primaries, transfer, matrix, range]| crate::cicp::Cicp {
-            primaries: u16::from(primaries),
-            transfer: u16::from(transfer),
-            matrix: u16::from(matrix),
-            full_range: range != 0,
-        });
-    }
+    let colour = decoded.rendered_cicp.map(|[primaries, transfer, matrix, range]| crate::cicp::Cicp {
+        primaries: u16::from(primaries),
+        transfer: u16::from(transfer),
+        matrix: u16::from(matrix),
+        full_range: range != 0,
+    });
+    // An HDR picture keeps it beside its profile, so that a reader knows that its samples are PQ or HLG.
+    image.cicp = colour.filter(|colour| image.icc.is_none() || colour.is_hdr());
     image.meta.exif = decoded.metadata.exif.map(|e| crate::orientation::upright_exif(&e).into_owned());
     // An XMP packet is UTF-8 text; bytes that are not are dropped rather than guessed at.
     image.meta.xmp = decoded.metadata.xmp.and_then(|x| String::from_utf8(x).ok()).map(|x| crate::orientation::upright_xmp(&x).into_owned());
