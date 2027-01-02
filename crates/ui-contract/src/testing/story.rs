@@ -695,6 +695,8 @@ pub enum CollectionKind {
     Reorder(EditKind),
     /// A pointer began dragging an item.
     DragStarted,
+    /// A marquee ended.
+    MarqueeEnded,
     /// The selected items of a free layout moved.
     Move(EditKind),
     /// A drop a drop kind took.
@@ -732,6 +734,7 @@ impl CollectionKind {
             CollectionEvent::Open(_) => CollectionKind::Open,
             CollectionEvent::Reorder(edit) => CollectionKind::Reorder(EditKind::of(edit)?),
             CollectionEvent::DragStarted(_) => CollectionKind::DragStarted,
+            CollectionEvent::MarqueeEnded { .. } => CollectionKind::MarqueeEnded,
             CollectionEvent::Move(edit) => CollectionKind::Move(EditKind::of(edit)?),
             CollectionEvent::Dropped { .. } => CollectionKind::Dropped,
             CollectionEvent::Zoom { .. } | CollectionEvent::BarZoom(_) => CollectionKind::Zoom,

@@ -320,6 +320,13 @@ pub enum CollectionEvent<K, E> {
     Reorder(EditEvent<ReorderMove<K>>),
     /// A pointer began dragging this item.
     DragStarted(K),
+    /// A drag from empty space that sweeps a marquee ended, after the `Selection` of its last step. One is reported for
+    /// every marquee, also when it leaves the selection as the press found it.
+    #[non_exhaustive]
+    MarqueeEnded {
+        /// The drag was cancelled (Escape, a lost press): the selection is the one the press found.
+        cancelled: bool,
+    },
     /// The selected items of a free layout moved by an offset.
     Move(EditEvent<Vec2>),
     /// A drop a drop kind took (`Collection::drops`): a payload from a drag that did not start in the collection.

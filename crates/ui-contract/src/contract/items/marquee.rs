@@ -2,7 +2,7 @@
 //! it touches become the selection the drag started from, changed the way the held modifiers say.
 
 use super::ItemsHooks;
-use crate::contract::collection::{CollectionProps, SelectMode};
+use crate::contract::collection::{CollectionEvent, CollectionProps, SelectMode};
 use crate::contract::{Collection, Cx};
 use crate::runtime::env::Env;
 use craft_behavior::{ItemLayout, MarqueeSelect, PointerButton, PressPhase, ScrollPos, SelectionChange};
@@ -13,6 +13,7 @@ use egui::{Pos2, Rect, Ui, Vec2};
 #[derive(Clone)]
 pub(super) struct MarqueeDrag<K> {
     select: MarqueeSelect<K>,
+    origin: Pos2,
     /// The selection last reported, so a pass that sweeps the same items reports nothing.
     last: Vec<K>,
     live: bool,
@@ -26,7 +27,7 @@ fn content_point(at: Pos2, offset: ScrollPos) -> Pos2 {
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Step 9: starts a marquee on a primary press on empty space of a collection with `marquee` and a multiple
     /// selection, follows the drag, selects through `MarqueeSelect` over the items it sweeps and scrolls at the edges.
-    /// It ends with the release, and a cancel restores the selection the press found.
+    /// It ends with the release, and a cancel restores the selection the press found; either end is reported.
     pub(super) fn marquee_step(
         &mut self,
         comp: &C,
@@ -48,12 +49,27 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if rect.contains(origin) && layout.hit(local, seen).is_none() {
                     let selected: Vec<C::Key> = self.selected_keys(&self.selection_at_read);
                     let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
-                    let select = MarqueeSelect::begin(content_point(local, seen), mods, selected.clone());
-                    self.drags.marquee = Some(MarqueeDrag { select, last: selected, live: false });
+                    let origin = content_point(local, seen);
+                    let select = MarqueeSelect::begin(origin, mods, selected.clone());
+                    self.drags.marquee = Some(MarqueeDrag { select, origin, last: selected, live: false });
                 }
             }
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                 if let Some(mut marquee) = self.drags.marquee.take() {
+                    // A host can answer a pick mid-drag. Sweep from the picks it accepted, even
+                    // if the pointer is still over the same tiles. A host keeping its current
+                    // item selected automatically is not a new set of picks.
+                    if props.picks_beside_current {
+                        let selected = self.selected_keys(&self.selection_at_read);
+                        let current = props.current.as_ref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>());
+                        let picks = |keys: &[C::Key]| {
+                            keys.iter().filter(|k| !current.is_some_and(|shown| shown.contains(k))).cloned().collect::<std::collections::HashSet<_>>()
+                        };
+                        if selected != marquee.last && picks(&selected) != picks(&marquee.last) {
+                            marquee.select = MarqueeSelect::begin_as(marquee.origin, marquee.select.mode(), selected.clone());
+                            marquee.last = selected;
+                        }
+                    }
                     marquee.live = true;
                     let at = Self::logical(layout, rect, rtl, layer(pos));
                     self.edge_scroll(cx, layout, rect.height(), at.y);
@@ -63,12 +79,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.drags.marquee = Some(marquee);
                 }
             }
-            PressPhase::Release { .. } => self.drags.marquee = None,
+            PressPhase::Release { .. } => {
+                if self.drags.marquee.take().is_some_and(|marquee| marquee.live) {
+                    self.events.push(CollectionEvent::MarqueeEnded { cancelled: false });
+                }
+            }
             PressPhase::Cancel { .. } => {
                 if let Some(marquee) = self.drags.marquee.take()
                     && marquee.live
                 {
                     self.report_selection(marquee.select.cancel());
+                    self.events.push(CollectionEvent::MarqueeEnded { cancelled: true });
                 }
             }
             _ => {}

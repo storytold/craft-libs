@@ -289,6 +289,8 @@ craft_ui::words! {
         mark_delete: "rawDevelop.markDelete" = "Mark for Deletion";
         /// A photo's deletion mark and the filter's toggle of marked photos.
         marked_delete: "rawDevelop.markedDelete" = "Marked for Deletion";
+        /// The tip of the eye badge on the shown raw's Grid View tile while the selection leaves that raw out.
+        shown_unselected: "rawDevelop.shownUnselected" = "Shown in the preview, not selected";
         /// The star bar's stars under the preview.
         star_rating: "rawDevelop.starRating" = "Star Rating";
         /// The grid view's button, and the grid's accessible name.
