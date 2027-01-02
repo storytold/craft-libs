@@ -601,6 +601,26 @@ impl Strip<'_> {
         }
     }
 
+    /// What [`Self::withhold`] says of `read` where it `repeats` a key of `holds` (`Stage::loan_holds`, and the keys down);
+    /// the clipboard event behind such a repeat goes nowhere. `None` for any other event.
+    fn withheld(
+        &self,
+        batch: &mut Batch,
+        alt: &mut AltTrack,
+        (holds, down): (&[Key], &[(Key, KeyInput)]),
+        (read, repeats): (&KeyEvent, bool),
+        arrival: Arrival,
+    ) -> Option<bool> {
+        match read {
+            KeyEvent::Press { key, input, .. } if repeats => self.withhold(batch, alt, *key, input, arrival),
+            KeyEvent::Clip { command, mods, .. } if self.repeats_held_clip(holds, down, *command, *mods) => {
+                batch.last_press = None;
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
     /// Takes a repeat of a key that was down as the focus went on loan or came back (`Stage::loan_holds`): neither the
     /// control that has the focus now, nor its list, nor a focus move gets it, and its text is no typing. A Cmd or Ctrl chord
     /// stays with the command it runs. The release still goes its way, so a momentary command ends with it. Returns
@@ -629,10 +649,32 @@ impl Strip<'_> {
             at: arrival.at,
             place: batch.place,
         });
-        // The app reads the chord of a command it runs itself from egui. A text field edits with these two.
-        let kept = self.app_shortcut(input) && !matches!(key, Key::Backspace | Key::Delete);
+        // The app reads the chord of a command it runs itself from egui, and so does a text field that has the focus: it
+        // edits with Ctrl+U or Cmd+Backspace whatever the app binds them to.
+        let text = self.stop_keys.is_some_and(|keys| keys.owner == OwnerClass::Text);
+        let kept = self.app_shortcut(input) && !text;
         batch.egui_presses += usize::from(kept);
         Some(kept)
+    }
+
+    /// Whether the clipboard event of `command` is an edit of the focused control that comes from a key of `holds`
+    /// (`Stage::loan_holds`): the web sends one behind each repeat of Ctrl+V. The desktop sends the event alone, without a
+    /// press that would put the key among `down`.
+    fn repeats_held_clip(&self, holds: &[Key], down: &[(Key, KeyInput)], command: EditCommand, mods: Mods) -> bool {
+        let with_shift = mods.shift && !mods.cmd && !mods.ctrl;
+        let keys: &[Key] = match command {
+            EditCommand::Cut if with_shift => &[Key::Delete],
+            EditCommand::Cut => &[Key::X],
+            EditCommand::Paste if with_shift => &[Key::Insert],
+            EditCommand::Paste => &[Key::V],
+            _ => &[Key::C, Key::Insert],
+        };
+        let sends = |press: &KeyInput| {
+            let mut press = *press;
+            press.mods = Mods::CMD;
+            keys.iter().any(|key| self.layout.matches(&Chord::new(Mods::CMD, *key), &press, self.os))
+        };
+        (self.edits)(command) && clip_is_edit(mods) && down.iter().any(|(key, press)| holds.contains(key) && sends(press))
     }
 
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
@@ -1406,10 +1448,8 @@ pub(crate) fn input_hook(
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
-            let withheld = match &read {
-                KeyEvent::Press { key, input, .. } if repeats_loan_hold => strip.withhold(&mut batch, &mut stage.alt, *key, input, arrival),
-                _ => None,
-            };
+            let holds = (stage.loan_holds.as_slice(), stage.down.as_slice());
+            let withheld = strip.withheld(&mut batch, &mut stage.alt, holds, (&read, repeats_loan_hold), arrival);
             let kept = withheld.unwrap_or_else(|| strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival));
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);

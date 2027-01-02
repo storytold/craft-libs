@@ -309,7 +309,19 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let command_enter = batch.presses.iter().any(command_repeat)
         && batch.presses.iter().zip(&over).filter(|(press, _)| press.key == Key::Enter).all(|(press, over)| *over || command_repeat(press));
-    let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
+    // The repeat of a chord held over the start or end of a loan has no press here (`Strip::withhold`).
+    let over_chords: Vec<bool> = batch
+        .shortcuts
+        .iter()
+        .map(|shortcut| {
+            let key = shortcut.input.physical.or(shortcut.input.typed);
+            shortcut.press.map_or_else(
+                || shortcut.phase == FirePhase::Repeat && key.is_some_and(|key| held_at(key, shortcut.input.mods, shortcut.place)),
+                |at| over[at],
+            )
+        })
+        .collect();
+    let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, (&over, &over_chords), &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
@@ -685,7 +697,7 @@ fn owned_shortcuts(
     batch: &Batch,
     consumed: &[Taken],
     taken_texts: &[bool],
-    over: &[bool],
+    (over, over_chords): (&[bool], &[bool]),
     scalar_owned: &[bool],
 ) -> (Shortcuts, Vec<bool>) {
     let scopes = target.map(|rec| focus::scope_chain(ctx, rec)).unwrap_or_default();
@@ -729,7 +741,8 @@ fn owned_shortcuts(
     let kept: Vec<bool> = batch
         .shortcuts
         .iter()
-        .map(|shortcut| {
+        .zip(over_chords)
+        .map(|(shortcut, over)| {
             let key = shortcut.input.typed.or(shortcut.input.physical);
             // A release in the same batch belongs to its scalar press too; later releases are withheld by the strip.
             // A release that names its own press is judged by that press below (`held`), which already knows whether it
@@ -741,7 +754,7 @@ fn owned_shortcuts(
                     Some(Key::Down) => scalar_releases[1],
                     _ => false,
                 };
-            !scalar_release && !keeps_key(owner, key, shortcut.input.mods) && !shortcut.press.is_some_and(|at| held[at] || over[at])
+            !scalar_release && !keeps_key(owner, key, shortcut.input.mods) && !over && !shortcut.press.is_some_and(|at| held[at])
         })
         .collect();
     let keys = batch.shortcuts.iter().zip(&kept).filter(|(_, stays)| **stays).map(|(shortcut, _)| *shortcut).collect();

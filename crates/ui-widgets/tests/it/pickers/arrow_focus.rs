@@ -4,12 +4,15 @@
 use super::combo_list::list_open;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PartKey};
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Overlay, Props as _, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Commands as _, FirePhase, FireSource, Scope, fire};
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, CommandDef, CommandInput, Commands as _, Dispatch, FirePhase, FireSource, ModalRule, Scope, fire,
+};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, resting, take_for_bar};
 use craft_ui::runtime::frame::take_output;
@@ -1005,6 +1008,118 @@ fn a_held_commands_chord_repeats_over_the_press() {
     }
     assert_eq!(phases, [FirePhase::Repeat, FirePhase::Repeat]);
     assert_eq!(scene.font(), "Arial");
+}
+
+/// Holds `key` with Ctrl on Windows, presses the arrow of the field `of` and repeats the key; `then` comes behind each press.
+fn hold_ctrl_over_the_arrow(scene: &mut Scene, key: Key, then: Option<&Event>, (of, part): (usize, &'static str)) {
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let with = |event: Event| std::iter::once(event).chain(then.cloned()).collect::<Vec<_>>();
+    scene.fixture.hold(ctrl).frame_held(with(key_press(key, ctrl)));
+    let arrow = scene.fixture.part_rect(scene.id(of), PartKey::new(part)).expect("the arrow").center();
+    for event in [moved(arrow), press(arrow), release(arrow)] {
+        scene.fixture.frame_held(vec![event]);
+    }
+    assert_eq!(scene.focused(), Some(of), "{key:?}: the field has the focus on loan");
+    for _ in 0..3 {
+        scene.fixture.frame_held(with(key_repeat(key, ctrl)));
+    }
+    scene.fixture.frame_held(vec![key_release(key, ctrl)]);
+    scene.fixture.hold(Modifiers::NONE).settle();
+}
+
+/// A held chord that the app runs itself edits nothing in the field, though a text field deletes with it: the app's command
+/// was pressed before the field had the focus.
+#[trial]
+fn a_held_chord_of_an_apps_own_command_edits_nothing() {
+    for (key, name) in [
+        (Key::H, "Cmd+H"),
+        (Key::K, "Cmd+K"),
+        (Key::U, "Cmd+U"),
+        (Key::W, "Cmd+W"),
+        (Key::ArrowLeft, "Cmd+Left"),
+        (Key::Home, "Cmd+Home"),
+        (Key::Backspace, "Cmd+Backspace"),
+        (Key::Delete, "Cmd+Delete"),
+    ] {
+        let mut scene = Scene::new(false);
+        scene.fixture.os(Os::Windows);
+        let own = CommandDef::new("arrowTrial.own", "Own", Scope::app())
+            .with_default(Binding::parse(name).expect("the trial's chord parses"))
+            .with_dispatch(Dispatch::App);
+        scene.fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![own], 1).expect("the trial's catalog is taken")));
+        scene.fixture.settle();
+        hold_ctrl_over_the_arrow(&mut scene, key, None, (FONT, "chevron"));
+        scene.type_text("v");
+        assert_eq!(scene.font(), "Arialv", "{name}: the field's text and its caret are as they were");
+        for _ in 0..2 {
+            scene.key(Key::Escape);
+        }
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", None), "{name}: after Escape");
+        hold_ctrl_over_the_arrow(&mut scene, key, None, (SIZE, "presets"));
+        scene.click(EMPTY);
+        assert_eq!((scene.held.borrow().size, scene.focused()), (Some(12.0), None), "{name}: the number");
+    }
+}
+
+/// The web sends a clipboard event behind each repeat of a held Ctrl+V or Ctrl+X: none reaches the field. A fresh Ctrl+V
+/// pastes into it.
+#[trial]
+fn a_held_clipboard_chord_edits_nothing() {
+    let paste = Event::Paste("7".to_owned());
+    for (key, event) in [(Key::V, paste.clone()), (Key::X, Event::Cut)] {
+        let mut scene = Scene::new(false);
+        scene.fixture.os(Os::Windows);
+        hold_ctrl_over_the_arrow(&mut scene, key, Some(&event), (SIZE, "presets"));
+        scene.click(EMPTY);
+        assert_eq!((scene.held.borrow().size, scene.focused()), (Some(12.0), None), "{key:?}: the number");
+        hold_ctrl_over_the_arrow(&mut scene, key, Some(&event), (FONT, "chevron"));
+        assert_eq!(scene.font(), "Arial", "{key:?}: the font");
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        scene.fixture.hold(ctrl).frame_held(vec![key_press(Key::V, ctrl), paste.clone()]);
+        scene.fixture.frame_held(vec![key_release(Key::V, ctrl)]);
+        scene.fixture.hold(Modifiers::NONE).settle();
+        assert_eq!(scene.font(), "Arial7", "{key:?}: a fresh Ctrl+V is the field's");
+    }
+}
+
+/// A command whose chord is pressed while the list is open, and which opens a dialog, does not run again in the dialog while
+/// the chord is held.
+#[trial]
+fn a_held_chord_stops_at_the_dialog_its_command_opens() {
+    let mut font = "Arial".to_owned();
+    let dialog = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let options = FAMILIES.map(|family| Entry::new(family.to_owned(), family));
+        ComboBox::new("Font", Bind::bound(&mut font), &options).show(ui);
+        Popover::new("Ask", Bind::given(shown.get())).overlay(|_| Overlay::dialog()).show(ui, |ui, _| {
+            Button::new("OK").show(ui);
+        });
+    });
+    let mut root = RootEnv::new();
+    root.shortcuts_repeat = true;
+    fixture.root(root);
+    let ask = CommandDef::new("arrowTrial.ask", "Ask", Scope::app())
+        .with_default(Binding::parse("Cmd+J").expect("the trial's chord parses"))
+        .with_modal(ModalRule::Always);
+    fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![ask], 1).expect("the trial's catalog is taken")));
+    fixture.settle();
+    let arrow = fixture.by_label("Options").expect("the arrow's node").center();
+    fixture.click_at(arrow).settle();
+    assert!(list_open(&mut fixture), "the arrow opens the list");
+    take_output(fixture.ctx());
+    fixture.hold(Modifiers::COMMAND).frame_held(vec![key_press(Key::J, Modifiers::COMMAND)]);
+    let mut phases: Vec<FirePhase> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.phase).collect();
+    dialog.set(true);
+    for _ in 0..3 {
+        fixture.frame_held(vec![]);
+    }
+    assert!(fixture.by_label("OK").is_some(), "the dialog is open");
+    for _ in 0..2 {
+        fixture.frame_held(vec![key_repeat(Key::J, Modifiers::COMMAND)]);
+        phases.extend(take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.phase));
+    }
+    assert_eq!(phases, [FirePhase::Press]);
 }
 
 /// The command of a view that an app shows twice.
