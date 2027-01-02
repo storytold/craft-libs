@@ -469,7 +469,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
   installed (`ui` feature).
 - [`craft-ppt-binary`](crates/ppt-binary/README.md): the PowerPoint 97-2003 binary format (`.ppt`, `.pot`, `.pps`;
-  [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, on `craft-cfb`. Import only. DeckCraft's reader.
+  [MS-PPT], [MS-ODRAW]) read into `craft-pptx`, and `.ppt` written from it, on `craft-cfb`. DeckCraft's reader.
 - [`craft-pptx`](crates/pptx/README.md): PresentationML, the model of a `.pptx` presentation:
   masters, layouts, slides, shapes, placeholders and their inheritance, transitions and animations,
   comments, sections, media and kept parts. From DeckCraft. DrawingML comes from `craft-drawingml`.
