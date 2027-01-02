@@ -3,7 +3,8 @@
 //! Document Type Definitions: element declarations (content models) and required attributes, and
 //! validation of an XML document against them (Structure ▸ Validate).
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt::Write as _;
 
 /// How much text parameter entities may add during expansion (a pass count is not an output
@@ -96,41 +97,228 @@ fn comment_or_instruction(text: &str) -> Result<Option<usize>, String> {
     Ok(Some(end + 4))
 }
 
-/// Markup declarations (`<!…>`) with comments and processing instructions removed and quoted
-/// strings kept whole.
-fn declarations(src: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(i) = rest.find('<') {
-        rest = &rest[i..];
-        if let Some(length) = comment_or_instruction(rest)? {
-            rest = &rest[length..];
-            continue;
+/// How many bytes of references and values `Entities::resolve` may read for one DTD. Every
+/// conditional section can name the same entity, so one long value could be read many times.
+const MAX_RESOLVED_BYTES: usize = 16 * 1024 * 1024;
+
+/// The parameter entities declared so far.
+#[derive(Default)]
+struct Entities {
+    values: HashMap<String, String>,
+    /// The bytes that `resolve` has read, for `MAX_RESOLVED_BYTES`.
+    resolved: std::cell::Cell<usize>,
+}
+
+impl Entities {
+    /// Keeps the value of an entity. The first declaration of a name counts.
+    fn declare(&mut self, name: &str, value: String) {
+        if !self.values.contains_key(name) {
+            self.values.insert(name.to_string(), value);
         }
-        if !rest.starts_with("<!") {
-            rest = &rest[1..];
-            continue;
-        }
-        let mut quote = None;
-        let mut end = None;
-        for (k, c) in rest.char_indices().skip(2) {
-            match (quote, c) {
-                (Some(q), c) if c == q => quote = None,
-                (None, '"' | '\'') => quote = Some(c),
-                (None, '>') => {
-                    end = Some(k);
-                    break;
-                }
-                _ => {}
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+
+    /// The entities whose values hold `[`, themselves or through the entities they refer to. No
+    /// other one can produce a conditional section. Each value is read once.
+    fn with_bracket(&self) -> HashSet<&str> {
+        let mut next = Vec::new();
+        let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (name, value) in &self.values {
+            if value.contains('[') {
+                next.push(name.as_str());
+            }
+            for reference in references(value) {
+                users.entry(reference).or_default().push(name);
             }
         }
-        let Some(end) = end else {
-            return Err("unterminated DTD declaration".into());
-        };
-        out.push(rest[2..end].to_string());
-        rest = &rest[end + 1..];
+        let mut found = HashSet::new();
+        while let Some(name) = next.pop() {
+            if found.insert(name) {
+                next.extend(users.get(name).into_iter().flatten().copied());
+            }
+        }
+        found
     }
-    Ok(out)
+
+    /// The text that takes the place of a reference to an entity with this value, which can hold
+    /// `[` ([`Entities::with_bracket`]). When the value produces a conditional section, its
+    /// references are resolved; else it is `value` itself.
+    fn replacement<'a>(&self, value: &'a str) -> Result<Cow<'a, str>, String> {
+        if value.contains('%') {
+            let mut resolved = String::new();
+            // The reference to this entity is the first level.
+            self.append_resolved(&mut resolved, value, "", 1)?;
+            if resolved.contains("<![") {
+                return Ok(Cow::Owned(resolved));
+            }
+        }
+        Ok(Cow::Borrowed(value))
+    }
+
+    /// `text` with the references to declared entities replaced by their values, at every level.
+    /// `around` goes on each side of the value of a reference that `text` itself holds. Other
+    /// references stay.
+    fn resolve(&self, text: &str, around: &str) -> Result<String, String> {
+        let mut out = String::new();
+        self.append_resolved(&mut out, text, around, 0)?;
+        Ok(out)
+    }
+
+    fn append_resolved(&self, out: &mut String, text: &str, around: &str, depth: usize) -> Result<(), String> {
+        let mut rest = text;
+        while let Some((before, reference)) = rest.split_once('%') {
+            out.push_str(before);
+            // A name holds no `%`, so the searches for its end don't overlap.
+            let name = reference.find([';', '%']).and_then(|end| reference[..=end].strip_suffix(';'));
+            let Some((name, value)) = name.and_then(|name| Some((name, self.get(name)?))) else {
+                out.push('%');
+                rest = reference;
+                continue;
+            };
+            if depth == MAX_PARAMETER_ENTITY_DEPTH {
+                return Err(too_deep());
+            }
+            let resolved = self.resolved.get().saturating_add(name.len() + value.len() + 2);
+            if resolved > MAX_RESOLVED_BYTES {
+                return Err(format!("the parameter entities of the DTD take more than {MAX_RESOLVED_BYTES} bytes to resolve"));
+            }
+            self.resolved.set(resolved);
+            out.push_str(around);
+            self.append_resolved(out, value, "", depth + 1)?;
+            out.push_str(around);
+            rest = &reference[name.len() + 1..];
+        }
+        out.push_str(rest);
+        Ok(())
+    }
+}
+
+/// The names in the references that `text` holds, of declared and other entities.
+fn references(text: &str) -> impl Iterator<Item = &str> {
+    // A name holds no `%`.
+    text.split('%').skip(1).filter_map(|after| Some(after.split_once(';')?.0))
+}
+
+fn too_deep() -> String {
+    format!("parameter entities refer to themselves or nest deeper than {MAX_PARAMETER_ENTITY_DEPTH} levels")
+}
+
+const UNTERMINATED_SECTION: &str = "unterminated DTD conditional section";
+
+/// Whether a conditional section with the keyword `written` is included. The keyword is `INCLUDE`
+/// or `IGNORE` once its parameter entity references are resolved.
+fn is_included(written: &str, entities: &Entities) -> Result<bool, String> {
+    let written = written.trim_matches(is_xml_space);
+    match entities.resolve(written, " ")?.trim_matches(is_xml_space) {
+        "INCLUDE" => Ok(true),
+        "IGNORE" => Ok(false),
+        _ => {
+            let shown: String = written.chars().take(MAX_EXCERPT_CHARS).collect();
+            Err(format!("the keyword `{shown}` of a DTD conditional section is neither INCLUDE nor IGNORE"))
+        }
+    }
+}
+
+/// The start of a conditional section (`<![keyword[…]]>`).
+struct Section {
+    included: bool,
+    /// The bytes to leave out: up to the contents of an included section, all of an ignored one.
+    length: usize,
+}
+
+/// The conditional section that `text` starts with; None when it starts with none. In an ignored
+/// section only the marks that open and close sections count: quotes, comments and references are
+/// text there.
+fn conditional_section(text: &str, entities: &Entities) -> Result<Option<Section>, String> {
+    let Some(section) = text.strip_prefix("<![") else { return Ok(None) };
+    let (keyword, mut rest) = section.split_once('[').ok_or(UNTERMINATED_SECTION)?;
+    if is_included(keyword, entities)? {
+        return Ok(Some(Section { included: true, length: text.len() - rest.len() }));
+    }
+    let mut open = 1_usize;
+    while let Some(i) = rest.find(['<', ']']) {
+        rest = &rest[i..];
+        if let Some(inner) = rest.strip_prefix("<![") {
+            open += 1;
+            rest = inner;
+        } else if let Some(after) = rest.strip_prefix("]]>") {
+            open -= 1;
+            rest = after;
+            if open == 0 {
+                return Ok(Some(Section { included: false, length: text.len() - rest.len() }));
+            }
+        } else {
+            rest = &rest[1..];
+        }
+    }
+    Err(UNTERMINATED_SECTION.into())
+}
+
+/// Reads the markup declarations (`<!…>`) of a DTD in order, without comments, processing
+/// instructions and ignored conditional sections. Quoted strings stay whole.
+struct Declarations<'a> {
+    rest: &'a str,
+    /// How many included sections `rest` starts in.
+    open: usize,
+}
+
+impl<'a> Declarations<'a> {
+    fn new(src: &'a str) -> Self {
+        Self { rest: src, open: 0 }
+    }
+
+    /// The text of the next declaration between `<!` and `>`; None at the end. `entities` gives the
+    /// keywords of the conditional sections before it.
+    fn read(&mut self, entities: &Entities) -> Result<Option<&'a str>, String> {
+        while let Some(i) = self.rest.find(['<', ']']) {
+            let rest = &self.rest[i..];
+            if self.open > 0
+                && let Some(after) = rest.strip_prefix("]]>")
+            {
+                self.open -= 1;
+                self.rest = after;
+                continue;
+            }
+            if let Some(length) = comment_or_instruction(rest)? {
+                self.rest = &rest[length..];
+                continue;
+            }
+            if let Some(section) = conditional_section(rest, entities)? {
+                self.open += usize::from(section.included);
+                self.rest = &rest[section.length..];
+                continue;
+            }
+            if !rest.starts_with("<!") {
+                self.rest = &rest[1..];
+                continue;
+            }
+            let mut quote = None;
+            let mut end = None;
+            for (k, c) in rest.char_indices().skip(2) {
+                match (quote, c) {
+                    (Some(q), c) if c == q => quote = None,
+                    (None, '"' | '\'') => quote = Some(c),
+                    (None, '>') => {
+                        end = Some(k);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end) = end else {
+                return Err("unterminated DTD declaration".into());
+            };
+            self.rest = &rest[end + 1..];
+            return Ok(Some(&rest[2..end]));
+        }
+        if self.open > 0 {
+            return Err(UNTERMINATED_SECTION.into());
+        }
+        Ok(None)
+    }
 }
 
 /// Whether `c` is XML's white space, which ends a name. `char::is_whitespace` is also true of
@@ -303,14 +491,20 @@ fn parse_model(s: &str) -> Result<Model, String> {
 /// value level 2, and so on.
 const MAX_PARAMETER_ENTITY_DEPTH: usize = 64;
 
-/// Expand `%name;` references, one level per round, until a round changes nothing. The quoted
-/// strings of declarations stay as they are: `ents` holds the entities' values as declared, and
-/// text put into a string could hold the quote that ends it.
-fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<String, String> {
-    let mut entities = HashMap::new();
-    for (name, value) in ents {
-        entities.entry(name.as_str()).or_insert(value.as_str());
-    }
+/// What `expand_parameter_entities` stops at.
+enum Special {
+    /// A `%`, which may start a reference.
+    Percent,
+    /// A comment or processing instruction of this length, which stays as it is.
+    Kept(usize),
+    /// A section span of this length, which is replaced with a space.
+    Removed(usize),
+}
+
+/// Expand `%name;` references until a round changes nothing. Resolve references in entity values
+/// that produce conditional sections before scanning them. Keep the contents of included sections
+/// and leave out ignored sections. Quoted strings in declarations stay as written.
+fn expand_parameter_entities(src: &str, entities: &Entities) -> Result<String, String> {
     let limit = src.len().saturating_add(MAX_EXPANDED_BYTES);
     let append = |out: &mut String, value: &str| -> Result<(), String> {
         if value.len() > limit.saturating_sub(out.len()) {
@@ -319,8 +513,9 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
         out.push_str(value);
         Ok(())
     };
-    let too_deep = || format!("parameter entities refer to themselves or nest deeper than {MAX_PARAMETER_ENTITY_DEPTH} levels");
     let mut text = src.to_string();
+    let with_bracket = entities.with_bracket();
+    let mut replacements = HashMap::new();
     // The round after the deepest level changes nothing, hence one more round than levels.
     for _ in 0..=MAX_PARAMETER_ENTITY_DEPTH {
         let mut out = String::with_capacity(text.len());
@@ -329,13 +524,14 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
         // Whether `rest` starts inside a declaration, where a `<?` starts no processing instruction,
         // and the quote of the string it starts in, where `%` and `<` are text.
         let (mut declaration, mut quote) = (false, None);
+        // How many included sections `rest` starts in.
+        let mut open = 0_usize;
         loop {
-            // The next `%`, or the next comment or processing instruction and its length.
             let mut special = None;
             for (i, c) in rest.char_indices() {
                 match c {
                     '%' if quote.is_none() => {
-                        special = Some((i, None));
+                        special = Some((i, Special::Percent));
                         break;
                     }
                     '<' if quote.is_none() => {
@@ -343,10 +539,20 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
                         if !(declaration && tail.starts_with("<?"))
                             && let Some(length) = comment_or_instruction(tail)?
                         {
-                            special = Some((i, Some(length)));
+                            special = Some((i, Special::Kept(length)));
+                            break;
+                        }
+                        if !declaration && let Some(section) = conditional_section(tail, entities)? {
+                            open += usize::from(section.included);
+                            special = Some((i, Special::Removed(section.length)));
                             break;
                         }
                         declaration |= tail.starts_with("<!");
+                    }
+                    ']' if open > 0 && !declaration && rest[i..].starts_with("]]>") => {
+                        open -= 1;
+                        special = Some((i, Special::Removed(3)));
+                        break;
                     }
                     '>' if quote.is_none() => declaration = false,
                     '"' | '\'' if declaration => match quote {
@@ -357,15 +563,24 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
                     _ => {}
                 }
             }
-            let Some((i, skipped)) = special else {
+            let Some((i, special)) = special else {
                 append(&mut out, rest)?;
                 rest = "";
                 break;
             };
-            if let Some(length) = skipped {
-                append(&mut out, &rest[..i + length])?;
-                rest = &rest[i + length..];
-                continue;
+            match special {
+                Special::Percent => {}
+                Special::Kept(length) => {
+                    append(&mut out, &rest[..i + length])?;
+                    rest = &rest[i + length..];
+                    continue;
+                }
+                Special::Removed(length) => {
+                    append(&mut out, &rest[..i])?;
+                    append(&mut out, " ")?;
+                    rest = &rest[i + length..];
+                    continue;
+                }
             }
             let (prefix, reference) = rest.split_at(i);
             append(&mut out, prefix)?;
@@ -376,13 +591,18 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
             // a round never overlap and a round stays linear in the text.
             let end = rest.find(|c| matches!(c, ';' | '%') || is_xml_space(c)).filter(|&k| rest.as_bytes().get(k) == Some(&b';'));
             if let Some(end) = end
-                && let Some(value) = rest.get(..end).and_then(|name| entities.get(name))
+                && let Some((name, value)) = rest.get(..end).and_then(|name| entities.values.get_key_value(name))
             {
                 // A value that is its own reference (`<!ENTITY % a "%a;">`) never gets anywhere.
-                if reference.get(..end + 2) == Some(*value) {
+                if reference.get(..end + 2) == Some(value.as_str()) {
                     return Err(too_deep());
                 }
-                append(&mut out, value)?;
+                let replacement = match replacements.entry(name.as_str()) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) if with_bracket.contains(name.as_str()) => entry.insert(entities.replacement(value)?),
+                    Entry::Vacant(entry) => entry.insert(Cow::Borrowed(value.as_str())),
+                };
+                append(&mut out, replacement.as_ref())?;
                 changed = true;
                 rest = rest.split_at(end + 1).1;
                 continue;
@@ -390,6 +610,9 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
             append(&mut out, "%")?;
         }
         append(&mut out, rest)?;
+        if open > 0 {
+            return Err(UNTERMINATED_SECTION.into());
+        }
         text = out;
         if !changed {
             return Ok(text);
@@ -398,32 +621,46 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
     Err(too_deep())
 }
 
-/// Parse a DTD (its element and attribute-list declarations; parameter entities are expanded).
+/// Parse a DTD: its element and attribute-list declarations. Parameter entities are expanded, and
+/// ignored conditional sections are left out. A section whose keyword is a parameter entity needs
+/// that entity's declaration before it.
 pub fn parse(src: &str) -> Result<Dtd, String> {
     if src.len() > MAX_DTD_BYTES {
         return Err(format!("DTD exceeds the {MAX_DTD_BYTES} byte parsing limit"));
     }
     // Parameter entities first, then expand references and read the declarations again.
-    let mut ents: Vec<(String, String)> = Vec::new();
-    for d in declarations(src)? {
+    let mut entities = Entities::default();
+    let mut declared = Declarations::new(src);
+    while let Some(d) = declared.read(&entities)? {
         if let Some(rest) = d.strip_prefix("ENTITY") {
             refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
             let rest = rest.trim_start_matches(is_xml_space);
             if let Some(rest) = rest.strip_prefix('%') {
                 refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
-                let rest = rest.trim_start_matches(is_xml_space);
-                let name: String = rest.chars().take_while(|c| !is_xml_space(*c)).collect();
-                let val = rest[name.len()..].trim_matches(is_xml_space);
+                // References before the value count. XML puts a space on each side of their text.
+                let (before, value) = rest.split_at(rest.find(['"', '\'']).unwrap_or(rest.len()));
+                let resolved = entities.resolve(before, " ")? + value;
+                let rest = resolved.trim_start_matches(is_xml_space);
+                if let Some((before, _)) = rest.split_once(['"', '\'']) {
+                    let (name, word) = before.rsplit_once(is_xml_space).unwrap_or(("", before));
+                    let external = !name.is_empty() && matches!(word, "SYSTEM" | "PUBLIC");
+                    if before.is_empty() || !(word.is_empty() || external) {
+                        return Err("<!ENTITY %>: XML needs white space between the name and the value".into());
+                    }
+                }
+                let (name, val) = rest.split_at(rest.find(is_xml_space).unwrap_or(rest.len()));
+                let val = val.trim_matches(is_xml_space);
                 let q = val.chars().next().unwrap_or('"');
                 if let Some(v) = val.strip_prefix(q).and_then(|v| v.find(q).map(|e| &v[..e])) {
-                    ents.push((name, v.to_string()));
+                    entities.declare(name, v.to_string());
                 }
             }
         }
     }
-    let text = expand_parameter_entities(src, &ents)?;
+    let text = expand_parameter_entities(src, &entities)?;
     let mut dtd = Dtd::default();
-    for d in declarations(&text)? {
+    let mut declared = Declarations::new(&text);
+    while let Some(d) = declared.read(&entities)? {
         if let Some(rest) = d.strip_prefix("ELEMENT") {
             refuse_other_spaces(rest).map_err(|e| format!("<!ELEMENT>: {e}"))?;
             let rest = rest.trim_start_matches(is_xml_space);
@@ -1100,10 +1337,10 @@ mod tests {
         // A name never contains `%`, so the search for the closing `;` stops at the next one: the
         // searches of a run of `%` don't overlap and a round stays linear. (Looking past the next
         // `%` would expand this reference to an entity that is named `a%b`.)
-        let entities = [("a%b".to_string(), "X".to_string())];
+        let entities = entities_of(&[("a%b", "X")]);
         assert_eq!(expand_parameter_entities("%a%b;", &entities), Ok("%a%b;".to_string()));
         // A run of `%` around a real reference still finds it.
-        let entities = [("model".to_string(), "EMPTY".to_string())];
+        let entities = entities_of(&[("model", "EMPTY")]);
         assert_eq!(expand_parameter_entities("%%%model;%%", &entities), Ok("%%EMPTY%%".to_string()));
     }
 
@@ -1119,7 +1356,7 @@ mod tests {
     fn percent_in_text_without_a_reference_is_left_alone() {
         // `100% sure` (a space ends the search) and a `%` followed by 1 MiB without a `;` are text.
         let text = format!("100% sure, %{}", "a".repeat(1 << 20));
-        let entities = [("a".to_string(), "X".to_string())];
+        let entities = entities_of(&[("a", "X")]);
         assert_eq!(expand_parameter_entities(&text, &entities), Ok(text.clone()));
     }
 
@@ -1159,7 +1396,7 @@ mod tests {
         let src = "%nothing; <!ELEMENT root EMPTY> %";
         let dtd = parse(src).unwrap();
         assert_eq!(dtd.model("root"), Some(&Model::Empty));
-        assert_eq!(expand_parameter_entities("%nothing; %", &[]), Ok("%nothing; %".to_string()));
+        assert_eq!(expand_parameter_entities("%nothing; %", &Entities::default()), Ok("%nothing; %".to_string()));
     }
 
     #[test]
@@ -1314,12 +1551,210 @@ mod tests {
             "<!ENTITY % c \"it's\"><!ELEMENT r EMPTY><!ATTLIST r k CDATA '%c;'>",
             // A comment in the value names the entity.
             "<!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\">%a;",
+            // Another entity holds `[`, which `a` does not refer to.
+            "<!ENTITY % unused '['><!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\">%a;",
+            "<!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\"><!ENTITY % user '[%a;'>%a;",
             // The value's own reference is expanded where the entity is referenced.
             "<!ENTITY % model 'EMPTY'><!ENTITY % d \"<!-- d --><!ELEMENT r %model;>\">%d;",
         ] {
             let dtd = parse(src).unwrap();
             assert_eq!(dtd.model("r"), Some(&Model::Empty), "{src}");
         }
+    }
+
+    fn entities_of(values: &[(&str, &str)]) -> Entities {
+        let mut entities = Entities::default();
+        for (name, value) in values {
+            entities.declare(name, value.to_string());
+        }
+        entities
+    }
+
+    /// The names of the elements that `src` declares.
+    fn declared_elements(src: &str) -> Vec<String> {
+        parse(src).unwrap_or_else(|error| panic!("{src}: {error}")).element_names().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_declarations_in_an_ignored_section_are_left_out() {
+        let entities = "<!ENTITY % off ' IGNORE '><!ENTITY % draft \"%off;\"><!ENTITY % end ']]><!ELEMENT x ANY>'>";
+        let deep = format!("{}{}", "<![INCLUDE[<!ELEMENT x ANY>".repeat(10_000), "]]>".repeat(10_000));
+        for keyword in ["IGNORE", " IGNORE\r\n", "%off;", "\t%draft; "] {
+            for contents in [
+                "",
+                "<!ELEMENT x ANY><!ELEMENT y ANY><!ATTLIST r k CDATA #REQUIRED>",
+                "<![INCLUDE[<!ELEMENT x ANY>]]><!ELEMENT y ANY>",
+                "<![IGNORE[<!ELEMENT x ANY>]]><![%unknown;[]]><!ELEMENT y ANY>",
+                // Quotes, comments, instructions and references are text there.
+                "it's <!ELEMENT x ANY>",
+                "<!-- <!ELEMENT x ANY>",
+                "<?note <!ELEMENT x ANY>",
+                "<!ELEMENT x ANY> %end; <!ELEMENT y ANY>",
+                "<!ELEMENT é ANY> ]] > ]",
+                deep.as_str(),
+            ] {
+                let src = format!("{entities}<![{keyword}[{contents}]]><!ELEMENT r EMPTY>");
+                let dtd = parse(&src).unwrap_or_else(|error| panic!("{keyword:?} {contents:.80}: {error}"));
+                assert_eq!(dtd.element_names().collect::<Vec<_>>(), ["r"], "{keyword:?} {contents:.80}");
+                assert_eq!(validate(&dtd, "<r/>"), vec![], "{keyword:?} {contents:.80}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_declarations_in_an_included_section_are_read() {
+        // The name of `mode` comes from a reference.
+        let entities = "<!ENTITY % on 'INCLUDE'><!ENTITY % empty ''><!ENTITY % n 'mode'><!ENTITY % %n;'%on;'>";
+        for keyword in ["INCLUDE", "\nINCLUDE ", "%on;", " %empty; INCLUDE ", "%empty;%on;%empty;", "%mode;"] {
+            for (contents, names) in [
+                ("", &["r"][..]),
+                ("<!ELEMENT x ANY><!ELEMENT y ANY>", &["x", "y", "r"]),
+                ("<!ELEMENT x ANY><![IGNORE[<!ELEMENT z ANY><!ELEMENT z ANY>]]><!ELEMENT y ANY>", &["x", "y", "r"]),
+                ("<![INCLUDE[<![%on;[<!ELEMENT x ANY>]]>]]><!ELEMENT y ANY>", &["x", "y", "r"]),
+                // The marks of a section are text in a string, a comment and an instruction.
+                ("<!ENTITY a ']]><![IGNORE['><!-- ]]><![IGNORE[ --><?note ]]><![IGNORE[ ?><!ELEMENT x ANY>", &["x", "r"]),
+            ] {
+                assert_eq!(declared_elements(&format!("{entities}<![{keyword}[{contents}]]><!ELEMENT r EMPTY>")), names);
+            }
+        }
+    }
+
+    #[test]
+    fn only_entities_outside_ignored_sections_are_declared() {
+        // The first declaration that counts wins, and one in an included section can switch the next.
+        for (first, model) in [("IGNORE", Model::Any), ("INCLUDE", Model::Empty)] {
+            let src = format!(
+                "<!ENTITY % first '{first}'><![%first;[<!ENTITY % unused ''><!ENTITY % model 'EMPTY'><!ENTITY % extra 'INCLUDE'>]]>\
+                 <!ENTITY % model 'ANY'><!ENTITY % extra 'IGNORE'><!ELEMENT r %model;><![%extra;[<!ELEMENT x ANY><!ELEMENT y ANY>]]>"
+            );
+            let dtd = parse(&src).unwrap();
+            assert_eq!(dtd.element_names().count(), if first == "INCLUDE" { 3 } else { 1 }, "{first}");
+            assert_eq!(dtd.model("r"), Some(&model), "{first}");
+        }
+    }
+
+    #[test]
+    fn a_section_in_the_value_of_an_entity_is_resolved_where_the_entity_is_referenced() {
+        let src = "<!ENTITY % on 'INCLUDE'><!ENTITY % d \"<![IGNORE[<!ELEMENT x ANY><!ELEMENT y ANY>]]><![%on;[<!ELEMENT r EMPTY>]]>\">";
+        assert_eq!(declared_elements(&format!("{src}%d;<!ELEMENT s EMPTY>")), ["r", "s"]);
+        assert_eq!(declared_elements(&format!("{src}<![IGNORE[%d;]]><!ELEMENT s EMPTY>")), ["s"]);
+        // XML resolves the references in a value before it reads the section.
+        let entities = "<!ENTITY % start '<![IGNORE['><!ENTITY % end ']]><!ELEMENT r EMPTY><![IGNORE['><!ENTITY % tail '%end;'>";
+        for value in ["<![IGNORE[%end;]]>", "%start;%end;]]>", "%start;%tail;]]>"] {
+            let src = format!("{entities}<!ENTITY % d '{value}'>%d;<!ELEMENT s EMPTY>");
+            assert_eq!(declared_elements(&src), ["r", "s"], "{value}");
+        }
+        for src in [
+            "<!ENTITY % end ']]>'><!ENTITY % d '<![IGNORE[%end;'>%d;<!ELEMENT r EMPTY>",
+            "<!ENTITY % k 'NORE'><!ENTITY % d '<![IG%k;[]]>'>%d;<!ELEMENT r EMPTY>",
+            "<!ENTITY % end '-->'><!ENTITY % d '<![INCLUDE[<!-- %end; <!ELEMENT r EMPTY> <!-- -->]]>'>%d;",
+        ] {
+            assert_eq!(declared_elements(src), ["r"], "{src}");
+        }
+    }
+
+    #[test]
+    fn an_ignored_section_opener_can_be_assembled_from_fragments() {
+        let src = "<!ENTITY % p '<!'><!ENTITY % end ']]><!ELEMENT r EMPTY>'><!ENTITY % tail '%end;%p;[IGNORE['>\
+                   <!ENTITY % d '%p;[IGNORE[%tail;]]>'>%d;<!ELEMENT s EMPTY>";
+        assert_eq!(declared_elements(src), ["r", "s"]);
+    }
+
+    #[test]
+    fn a_section_reached_through_entities_keeps_the_limit_on_their_depth() {
+        for (levels, accepted) in [(MAX_PARAMETER_ENTITY_DEPTH, true), (MAX_PARAMETER_ENTITY_DEPTH + 1, false)] {
+            let mut src = "<!ENTITY % a1 '<![IGNORE[<!ELEMENT x ANY>]]>'>".to_string();
+            for level in 2..=levels {
+                src.push_str(&format!("<!ENTITY % a{level} '%a{};'>", level - 1));
+            }
+            src.push_str(&format!("%a{levels};<!ELEMENT r EMPTY>"));
+            let names = parse(&src).map(|dtd| dtd.element_names().map(str::to_string).collect::<Vec<_>>());
+            assert_eq!(names, if accepted { Ok(vec!["r".to_string()]) } else { Err(too_deep()) }, "{levels}");
+        }
+    }
+
+    #[test]
+    fn unused_aliases_do_not_spend_the_section_resolution_budget() {
+        let mut src = format!("<!ENTITY % unused '<![IGNORE[]]>'><!ENTITY % large '{}'>", "x".repeat(256 * 1024));
+        for alias in 0..65 {
+            src.push_str(&format!("<!ENTITY % alias{alias} '%large;'>"));
+        }
+        src.push_str("<!ELEMENT r EMPTY>");
+        let dtd = parse(&src).unwrap();
+        assert_eq!(dtd.model("r"), Some(&Model::Empty));
+    }
+
+    #[test]
+    fn an_unused_section_does_not_hide_excessive_keyword_nesting() {
+        let mut src = "<!ENTITY % unused '<![IGNORE[]]>'><!ENTITY % k1 'INCLUDE'>".to_string();
+        let levels = MAX_PARAMETER_ENTITY_DEPTH + 1;
+        for level in 2..=levels {
+            src.push_str(&format!("<!ENTITY % k{level} '%k{};'>", level - 1));
+        }
+        src.push_str(&format!("<![%k{levels};[<!ELEMENT x ANY>]]><!ELEMENT r EMPTY>"));
+        assert_eq!(parse(&src).unwrap_err(), too_deep());
+    }
+
+    #[test]
+    fn a_section_that_does_not_end_or_has_another_keyword_is_refused() {
+        for section in [
+            "<![IGNORE[<!ELEMENT x ANY>",
+            "<![IGNORE[<![INCLUDE[]]>",
+            "<![IGNORE[ ]]",
+            "<![INCLUDE[<!ELEMENT x ANY>",
+            "<![INCLUDE[<![INCLUDE[]]>",
+            "<![IGNORE",
+            "<!ENTITY % d '<![INCLUDE['>%d;",
+        ] {
+            assert_eq!(parse(&format!("<!ELEMENT r EMPTY>{section}")).unwrap_err(), UNTERMINATED_SECTION, "{section}");
+        }
+        for section in [
+            "<![[]]>",
+            "<![ignore[]]>",
+            "<![CDATA[]]>",
+            "<![IGNORED[]]>",
+            "<![%unknown;[]]>",
+            "<![%later;[]]><!ENTITY % later 'IGNORE'>",
+            "<!ENTITY % half 'CLUDE'><![IN%half;[]]>",
+            "<!ENTITY % on 'INCLUDE'><![%on;%on;[]]>",
+        ] {
+            let error = parse(&format!("<!ELEMENT r EMPTY>{section}")).unwrap_err();
+            assert!(error.contains("neither INCLUDE nor IGNORE"), "{section}: {error}");
+        }
+        assert_eq!(parse("<!ENTITY % a '%b;'><!ENTITY % b '%a;'><![%a;[]]>").unwrap_err(), too_deep());
+    }
+
+    #[test]
+    fn the_keyword_of_a_section_has_limits_on_its_length_and_its_references() {
+        // Each section reads the value of its keyword twice: for the entities and for the text.
+        for (sections, accepted) in [(100, true), (1_000, false)] {
+            let keyword = format!("{:1$}", "INCLUDE", MAX_RESOLVED_BYTES / 1_000);
+            let src = format!("<!ENTITY % k '{keyword}'>{}<!ELEMENT r EMPTY>", "<![%k;[]]>".repeat(sections));
+            assert_eq!(parse(&src).is_ok(), accepted, "{sections}");
+        }
+        for (levels, accepted) in [(MAX_PARAMETER_ENTITY_DEPTH, true), (MAX_PARAMETER_ENTITY_DEPTH + 1, false)] {
+            let mut src = "<!ENTITY % k1 'INCLUDE'>".to_string();
+            for level in 2..=levels {
+                src.push_str(&format!("<!ENTITY % k{level} '%k{};'>", level - 1));
+            }
+            src.push_str(&format!("<![%k{levels};[<!ELEMENT x ANY>]]><!ELEMENT r EMPTY>"));
+            assert_eq!(parse(&src).is_ok(), accepted, "{levels}");
+        }
+    }
+
+    #[test]
+    fn a_parameter_entity_needs_white_space_between_its_name_and_value() {
+        for name_and_value in ["p\"<!ELEMENT a EMPTY>\"", "p'x'", "p'%n;'", "%n;q'x'", "p%unknown;'x'", "'x'"] {
+            let error = parse(&format!("<!ENTITY % n 'm'><!ENTITY % {name_and_value}><!ELEMENT r ANY>")).unwrap_err();
+            assert!(error.contains("between the name and the value"), "{name_and_value}: {error}");
+        }
+        assert_eq!(declared_elements("<!ENTITY % p \"<!ELEMENT a EMPTY>\"> %p; <!ELEMENT r ANY>"), ["a", "r"]);
+        // XML puts a space on each side of the text of a reference.
+        for name in ["%n;", "p%empty;"] {
+            let src = format!("<!ENTITY % n 'p'><!ENTITY % empty ''><!ENTITY % {name}'<!ELEMENT a EMPTY>'>%p;<!ELEMENT r ANY>");
+            assert_eq!(declared_elements(&src), ["a", "r"], "{name}");
+        }
+        assert_eq!(declared_elements("<!ENTITY % p SYSTEM\"p.ent\"><!ELEMENT r ANY>"), ["r"]);
     }
 
     #[test]
