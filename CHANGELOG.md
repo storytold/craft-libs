@@ -10,9 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   them. From nine items on, the ring's smallest radius is the one at which that many items clear each other. A ring of
   up to eight items keeps its sizes. `RadialRing::items` gives the ring's geometry the number of items.
 - `RadialItem::items` makes an item a folder of up to `MAX_FOLDER_ITEMS` (8) items. It opens a fan outside the ring when
-  the pointer is on it for a moment, by a click, and by Enter, Space or the arrow that points outward. Escape and the
-  arrow toward the middle close the fan and leave the ring open. `RadialOutput::picked` has the id of the item picked in
-  the fan, and a folder itself is never picked.
+  the pointer is on it for a moment, by a click, and by Enter, Space or the arrow that points outward. Escape, also with
+  Alt or Shift held, and the arrow toward the middle close the fan and leave the ring open. `RadialOutput::picked` has
+  the id of the item picked in the fan, and a folder itself is never picked.
 - With `RadialMenu::held_key`, a release on an item of an open fan picks it. A release on the folder or on no item
   of the fan picks nothing and leaves the ring open.
 - `RadialItem::edge` is a color from the app's data round the item while it is highlighted.

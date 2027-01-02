@@ -274,18 +274,21 @@ fn a_repeat_of_the_arrow_that_reached_a_folder_opens_nothing() {
     assert!(fan_open(&fixture), "the next press points outward");
 }
 
+/// Alt or Shift may still be down from the key that opened the menu.
 #[trial]
 fn escape_closes_the_fan_first_and_the_ring_at_the_second_press() {
-    let (mut fixture, state) = ring_of(with_folder(8, 1, 3), Direction::Ltr);
-    rest_on_folder(&mut fixture);
-    key(&mut fixture, Key::Escape, Modifiers::NONE);
-    assert!(!fan_open(&fixture) && is_open(&state), "the first Escape closes only the fan");
-    assert_eq!(state.borrow().closed, 0);
-    fixture.advance(A_MOMENT).settle();
-    assert!(!fan_open(&fixture), "the pointer still on the folder does not open the fan again");
-    key(&mut fixture, Key::Escape, Modifiers::NONE);
-    assert!(!is_open(&state) && picked(&state).is_empty(), "the second Escape closes the ring");
-    assert_eq!((state.borrow().closed, state.borrow().last_closed), (1, Some(CloseReason::Escape)));
+    for mods in [Modifiers::NONE, Modifiers::ALT, Modifiers::SHIFT] {
+        let (mut fixture, state) = ring_of(with_folder(8, 1, 3), Direction::Ltr);
+        rest_on_folder(&mut fixture);
+        key(&mut fixture, Key::Escape, mods);
+        assert!(!fan_open(&fixture) && is_open(&state), "the first Escape closes only the fan: {mods:?}");
+        assert_eq!(state.borrow().closed, 0, "{mods:?}");
+        fixture.advance(A_MOMENT).settle();
+        assert!(!fan_open(&fixture), "the pointer still on the folder does not open the fan again: {mods:?}");
+        key(&mut fixture, Key::Escape, mods);
+        assert!(!is_open(&state) && picked(&state).is_empty(), "the second Escape closes the ring: {mods:?}");
+        assert_eq!((state.borrow().closed, state.borrow().last_closed), (1, Some(CloseReason::Escape)), "{mods:?}");
+    }
 }
 
 #[trial]
@@ -414,7 +417,8 @@ fn the_window_losing_focus_closes_the_ring_and_its_fan() {
 
 #[trial]
 fn a_folder_the_app_disables_empties_or_replaces_closes_its_fan() {
-    let disabled = RadialItem::new("modify", "Modify").disabled("Busy");
+    // The disabled folder keeps its items.
+    let disabled = with_folder(8, 2, 3).swap_remove(2).disabled("Busy");
     let emptied = RadialItem::new("modify", "Modify").items(Vec::new());
     let replaced = RadialItem::new("other", "Other").items(vec![RadialItem::new("part0", "Part 0")]);
     for change in [disabled, emptied, replaced] {

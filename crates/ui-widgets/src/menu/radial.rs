@@ -906,7 +906,7 @@ fn step_to(items: &[RadialItem], from: Option<usize>, forward: bool) -> Option<u
 enum Step {
     /// Escape closes the ring.
     Escape,
-    /// An Escape a ring with folders claimed closes the open fan, or the ring when no fan is open.
+    /// An Escape over a ring with folders, also one with Alt or Shift, closes the open fan, or the ring when no fan is open.
     Back,
     /// An arrow, and whether it is an auto-repeat.
     Move(NavMove, bool),
@@ -926,13 +926,15 @@ enum Step {
     Tab(bool),
 }
 
-/// The ring's input steps, each with its place among the frame's events.
+/// The ring's input steps, each with its place among the frame's events. `folders` says that the ring has a folder that
+/// opens.
 fn ring_steps(
     ctx: &egui::Context,
     intents: &mut crate::runtime::keys::Intents,
     held: Option<Key>,
     arrows: &[Key],
     events: &[(usize, egui::Event)],
+    folders: bool,
 ) -> Vec<(Step, Option<usize>)> {
     use craft_behavior::Intent;
 
@@ -962,7 +964,15 @@ fn ring_steps(
         };
         steps.extend(step.map(|step| (step, place)));
     }
-    steps.extend(crate::runtime::keys::escape_places(ctx).into_iter().map(|place| (Step::Escape, Some(place))));
+    // The ring claims the plain Escape. One with Alt or Shift arrives as a cancel, which closes the layer unless the ring
+    // takes it.
+    let mut backs = Vec::new();
+    while folders && let Some((_, place)) = intents.take_where_placed(|intent| matches!(intent, Intent::Cancel)) {
+        backs.push(place);
+    }
+    let escapes = crate::runtime::keys::escape_places(ctx).into_iter().map(Some).filter(|place| !backs.contains(place));
+    steps.extend(escapes.map(|place| (Step::Escape, place)));
+    steps.extend(backs.into_iter().map(|place| (Step::Back, place)));
     for (place, event) in events {
         let step = match event {
             egui::Event::PointerMoved(at) => Some(Step::Pointer(Some(*at))),
@@ -1483,7 +1493,7 @@ impl Ring<'_> {
             cx.intents().restore_activation();
         }
         let ctx = cx.core.ctx.clone();
-        let mut steps = ring_steps(&ctx, cx.intents(), memory.opener, &memory.arrows, events);
+        let mut steps = ring_steps(&ctx, cx.intents(), memory.opener, &memory.arrows, events, self.has_folder());
         for part in clicks {
             if let Some(PressPhase::Release { start, .. }) = cx.part_if_declared(part).map(|part| &part.press.phase)
                 && let Some(place) = events.iter().rev().find_map(|(place, event)| match event {
@@ -1778,7 +1788,7 @@ impl Component for Ring<'_> {
             memory = RingMemory::default();
         }
         // Claimed also while no fan is open: an Escape in the pass whose Enter opens a fan closes that fan only.
-        if (0..self.items.len()).any(|at| self.opens(at)) {
+        if self.has_folder() {
             cx.claim(ESCAPE);
         }
         if memory.fan != self.drawn {

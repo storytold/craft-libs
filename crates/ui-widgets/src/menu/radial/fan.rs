@@ -302,6 +302,11 @@ impl Ring<'_> {
         self.items.get(index).is_some_and(|item| item.enabled) && !self.fan_items(index).is_empty()
     }
 
+    /// Whether the ring has a folder that opens.
+    pub(super) fn has_folder(&self) -> bool {
+        (0..self.items.len()).any(|at| self.opens(at))
+    }
+
     /// Opens the fan of item `index`. With `enter` its first enabled item is the one the next Enter picks, unless one is
     /// already.
     pub(super) fn open_fan(&self, memory: &mut RingMemory, index: usize, enter: bool) {
