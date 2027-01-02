@@ -5,6 +5,8 @@ The manifest is crates/crw/tests/samples.json (name, raw.pixls.us URL, the Inter
 capture of the same file, SHA-256, licence). A file that one of the two sites does not serve comes
 from the other. Files already present with the right hash are kept. Then run the tests with
 `CRAFT_CRW_SAMPLES=<destination> cargo test -p craft-crw --release -- integration::samples`.
+In a workflow the step gets the output `downloaded`, the number of files that were missing or had another hash.
+With `--prune`, files in the destination that the manifest does not name are removed.
 """
 
 import argparse
@@ -89,6 +91,7 @@ def fetch(urls, digest, failures):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--prune", action="store_true", help="remove files that the manifest does not name")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     destination = args.destination.resolve()
@@ -97,6 +100,7 @@ def main():
     samples = json.loads((root / "crates/crw/tests/samples.json").read_text(encoding="utf-8"))
     destination.mkdir(parents=True, exist_ok=True)
     failures = Counter()
+    downloaded = 0
     for sample in samples:
         name, urls, digest, licence = sample["name"], [sample["source"], sample["archive"]], sample["sha256"], sample["license"]
         if Path(name).name != name or name in ("", ".", "..") or not all(url.startswith("https://") for url in urls):
@@ -121,7 +125,17 @@ def main():
             except OSError:
                 pass
             raise
+        downloaded += 1
         print(f"Fetched and verified {name}")
+    if args.prune:
+        names = {sample["name"] for sample in samples}
+        for path in destination.iterdir():
+            if path.is_file() and path.name not in names:
+                path.unlink()
+                print(f"Removed {path.name}")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"downloaded={downloaded}\n")
 
 
 if __name__ == "__main__":
