@@ -33,7 +33,7 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<String, std::str::Utf8Error> {
 #[derive(Default)]
 struct Cp1256Evidence {
     /// High bytes that decode to different characters in the two code pages, apart from invisible
-    /// marks and ordinals after a digit.
+    /// marks, ordinals after a digit and diameter signs before one.
     differing: usize,
     /// Of those, Arabic letters and Arabic punctuation (، ؛ ؟) in Windows-1256.
     arabic: usize,
@@ -60,7 +60,10 @@ impl Cp1256Evidence {
                 }
                 continue;
             }
-            if is_invisible_mark(b) || is_ordinal_after_digit(b, before) {
+            if is_invisible_mark(b)
+                || is_ordinal_after_digit(b, before)
+                || is_diameter_before_digit(b, before, bytes.get(i + 1..).unwrap_or_default())
+            {
                 continue;
             }
             e.differing += 1;
@@ -102,6 +105,15 @@ fn is_invisible_mark(b: u8) -> bool {
 /// as `؛` and `ھ`; either way they are no evidence.
 fn is_ordinal_after_digit(b: u8, before: Option<u8>) -> bool {
     matches!(b, 0xAA | 0xBA) && before.is_some_and(|x| x.is_ascii_digit())
+}
+
+/// `Ø` before a number (`Ø50`, `Ø 50`) is the Western diameter sign, though Windows-1256 reads the
+/// byte as `ط`; either way it is no evidence. After another Arabic letter it is that letter, and
+/// after an ASCII letter (`4xØ50`) it says the text is Western.
+fn is_diameter_before_digit(b: u8, before: Option<u8>, after: &[u8]) -> bool {
+    b == 0xD8
+        && !before.is_some_and(|x| x.is_ascii_alphabetic() || is_cp1256_arabic(x))
+        && after.strip_prefix(b" ").unwrap_or(after).first().is_some_and(u8::is_ascii_digit)
 }
 
 fn is_shared_latin_letter(b: u8) -> bool {
@@ -251,6 +263,18 @@ mod tests {
         assert_eq!(decode_text(&ordinals), "1º,2º,3º\n1ª,2ª");
         let inside_words = [b'K', 0xE4, b's', b'e', b',', b'B', 0xE4, b'c', b'k', b'e', b'r'];
         assert_eq!(decode_text(&inside_words), "Käse,Bäcker");
+    }
+
+    #[test]
+    fn diameters_before_numbers_stay_latin() {
+        assert_eq!(decode_text(b"TEXT 0,0 2.5 0 \xD850\nTEXT 0,5 2.5 0 \xD825\n"), "TEXT 0,0 2.5 0 Ø50\nTEXT 0,5 2.5 0 Ø25\n");
+        assert_eq!(decode_text(b"\xD8 50,\xD8 25"), "Ø 50,Ø 25");
+        assert_eq!(decode_text(b"2\xD7\xD850,3\xD7\xD825"), "2×Ø50,3×Ø25");
+        // After a letter it still says that the text is Western.
+        assert_eq!(decode_text(b"\xD8 (mm);\xD8 (in)\n4x\xD850;2"), "Ø (mm);Ø (in)\n4xØ50;2");
+        // At the end of an Arabic word it is the letter it is there.
+        assert_eq!(decode_text(b"\xCE\xD8 50"), "خط 50");
+        assert_eq!(decode_text(b"\xE3\xE4,\xD81"), "من,ط1");
     }
 
     #[test]
