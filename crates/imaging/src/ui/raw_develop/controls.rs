@@ -2,17 +2,19 @@
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::EditEvents;
+use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, EditResponse, Entry, NoValue, Outcome, Pattern, Props, SaveKey, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::SliderField;
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::memory::with_session;
 use craft_ui::sections::Section;
 use craft_ui::style::DataColor;
-use craft_ui::value_drag::TrackFace;
-use egui::{Color32, Response, Ui};
+use craft_ui::value_drag::{TrackFace, TrackPress};
+use egui::{Color32, Id, Response, Ui};
 
 use super::Demosaic;
 use super::mixer;
@@ -185,6 +187,122 @@ fn points_of(curve: &Curve) -> Vec<[f32; 2]> {
     }
 }
 
+/// The range of each region split, in percent: the shadow, the midtone and the highlight split. The ranges and
+/// [`SPLIT_GAP`] are the reference application's, as storytold/photocraft#27255 measured them.
+const SPLIT_RANGES: [(f32, f32); 3] = [(10.0, 70.0), (20.0, 80.0), (30.0, 90.0)];
+
+/// How far apart a split that is moved keeps its neighbours, in percent.
+const SPLIT_GAP: f32 = 10.0;
+
+/// `splits` with split `moved` at `value`, held to its range. A neighbour nearer to it than [`SPLIT_GAP`] is pushed
+/// ahead of it, inside its own range, and a pushed split pushes the next one in the same way. Every other split keeps
+/// its value, also one outside its range or nearer to another than the gap, as settings from before the ranges may
+/// hold it; and a split that stays where it is pushes nothing.
+fn move_split(mut splits: [f32; 3], moved: usize, value: f32) -> [f32; 3] {
+    let held = |k: usize, value: f32| SPLIT_RANGES.get(k).map_or(value, |&(min, max)| value.clamp(min, max));
+    let Some(split) = splits.get_mut(moved) else { return splits };
+    let value = held(moved, value);
+    if *split == value {
+        return splits;
+    }
+    *split = value;
+    for k in moved + 1..splits.len() {
+        let least = splits[k - 1] + SPLIT_GAP;
+        if splits[k] >= least {
+            break;
+        }
+        splits[k] = held(k, least);
+    }
+    for k in (0..moved).rev() {
+        let most = splits[k + 1] - SPLIT_GAP;
+        if splits[k] <= most {
+            break;
+        }
+        splits[k] = held(k, most);
+    }
+    splits
+}
+
+/// The gesture that runs on a split row: the three splits it counts from, and the value its own split was last moved
+/// to.
+type SplitGesture = Option<(GestureId, [f32; 3], Option<f32>)>;
+
+/// The splits the gesture of `event` counts from: `now`, the settings' splits, in its first pass, and from then on
+/// the ones `slot` has kept from that pass. A split other than the gesture's own, `moved`, that the settings no
+/// longer hold where the gesture left it was changed from elsewhere meanwhile (a key on its own row, a command): the
+/// gesture goes on from where that split is now. In a host that applies no value of a running gesture that is where
+/// the split began, so nothing changes there. A `Commit` or a `Cancel` ends the gesture and empties the slot. An
+/// event of no gesture counts from `now`.
+fn gesture_start(ui: &Ui, slot: Id, event: &EditEvent<f64>, now: [f32; 3], moved: usize) -> [f32; 3] {
+    let Some(id) = event.id() else { return now };
+    with_session::<SplitGesture, _>(ui.ctx(), slot, |held| {
+        let running = held.filter(|(running, ..)| *running == id);
+        let start = running.map_or(now, |(_, start, at)| {
+            let left = at.map_or(start, |at| move_split(start, moved, at));
+            std::array::from_fn(|k| if k == moved || now[k] == left[k] { start[k] } else { now[k] })
+        });
+        let at = event.value().map(|value| *value as f32).or(running.and_then(|(.., at)| at));
+        let ended = matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. });
+        *held = (!ended).then_some((id, start, at));
+        start
+    })
+}
+
+/// A split row's edit as an edit of the settings: split `moved` goes to the row's value and pushes its neighbours
+/// ([`move_split`]), and the three change in one event. The settings an event names as those before the edit hold
+/// all three splits as they were, so a cancel or an undo puts a pushed neighbour back as well. A gesture (a drag of
+/// the slider) moves the splits from where they were when it began, whatever the pointer passed on its way: a
+/// neighbour it pushed comes back with it, as far as that. `slot` keeps those splits between the passes, and a split
+/// that something else changed meanwhile stays as changed ([`gesture_start`]).
+fn lift_split(ui: &Ui, slot: Id, events: EditEvents<f64>, base: &RawDevelopSettings, moved: usize) -> EditEvents<RawDevelopSettings> {
+    let with = |splits: [f32; 3]| {
+        let mut settings = base.clone();
+        settings.curve_splits = splits;
+        settings
+    };
+    // The splits as the events of this pass leave them, one after the other: a gesture that begins behind another's
+    // end in the same pass begins from that end.
+    let mut now = base.curve_splits;
+    events
+        .into_iter()
+        .map(|event| {
+            let start = gesture_start(ui, slot, &event, now, moved);
+            let mut lifted = event.map(|value| with(move_split(start, moved, value as f32)));
+            if let EditEvent::Begin { before, .. }
+            | EditEvent::Commit { before, .. }
+            | EditEvent::Set { before, .. }
+            | EditEvent::Cancel { before: Some(before), .. } = &mut lifted
+                && let Mixed::Same(before) = before
+            {
+                *before = with(start);
+            }
+            if let Some(landed) = lifted.landed() {
+                now = landed.curve_splits;
+            }
+            lifted
+        })
+        .collect()
+}
+
+/// Announces each split that an edit pushed along, when the edit ends (`events` are those of this pass): the pushed
+/// split's value changed away from the focus, which is on split `moved`. A drag is announced once, at its end.
+fn announce_pushed(ui: &Ui, words: &RawDevelopWords, labels: [&Label; 3], moved: usize, events: &EditEvents<RawDevelopSettings>) {
+    let (Some(EditEvent::Commit { before: Mixed::Same(before), after, .. }) | Some(EditEvent::Set { before: Mixed::Same(before), after, .. })) =
+        events.ended()
+    else {
+        return;
+    };
+    let env = Env::of(ui);
+    let format = env.format();
+    for (k, label) in labels.into_iter().enumerate() {
+        let (was, now) = (before.curve_splits[k], after.curve_splits[k]);
+        if k != moved && now != was {
+            let value = format.number(f64::from(now), 0);
+            announce(ui.ctx(), words.split_pushed.fill(&[("name", label.as_str()), ("value", value.as_str())]), Politeness::Polite);
+        }
+    }
+}
+
 /// A control's edit of one field as an edit of the settings: the settings at the start of the pass with that field
 /// replaced.
 pub(super) fn lift<T>(events: EditEvents<T>, base: &RawDevelopSettings, set: &impl Fn(&mut RawDevelopSettings, T)) -> EditEvents<RawDevelopSettings> {
@@ -254,11 +372,20 @@ impl<'p> Rows<'p> {
     }
 
     /// The three region splits under the editor: between shadows and darks, darks and lights, lights and highlights.
+    /// Each runs in its own range ([`SPLIT_RANGES`]), and the one that is moved pushes its neighbours so that they stay
+    /// [`SPLIT_GAP`] apart ([`lift_split`]). A click on a track leaves its split where it is, unlike a drag: a double
+    /// click is a click and then the reset, and the reset could not put back the neighbours that the click had pushed.
     fn splits(&mut self, ui: &mut Ui, words: &RawDevelopWords) {
         let labels = [&words.curve_shadow_split, &words.curve_midtone_split, &words.curve_highlight_split];
-        for (i, label) in labels.into_iter().enumerate() {
+        for (i, (label, (min, max))) in labels.into_iter().zip(SPLIT_RANGES).enumerate() {
             let (value, default) = (self.base.curve_splits[i], self.defaults.curve_splits[i]);
-            self.slider(ui, label, value, default, 0.0..=100.0, 1.0, None, move |settings, v| settings.curve_splits[i] = v);
+            let bind = Bind::given(f64::from(value)).reset(f64::from(default));
+            let field = SliderField::new(label.clone(), bind, f64::from(min)..=f64::from(max)).step(1.0).track_press(TrackPress::DragOnly);
+            let edit = field.show(ui).edit;
+            let slot = edit.response.id.with("split gesture");
+            let events = lift_split(ui, slot, edit.events, self.base, i);
+            announce_pushed(ui, words, labels, i, &events);
+            self.pass.edit.extend(events);
         }
     }
 
@@ -308,7 +435,10 @@ pub(super) fn section(label: &Label, name: &str, open: bool) -> Section<'static>
 }
 
 /// The control column: Light, Color, Effects, Curve, Color Mixer, Color Grading, Detail and Calibration sections. Each
-/// row shows `Bind::given(f64::from(value))` and writes its edit back as `f32`.
+/// row shows `Bind::given(f64::from(value))` and writes its edit back as `f32`. The Curve section's three region
+/// splits run from 10 to 70, 20 to 80 and 30 to 90; one that is moved pushes its neighbours so that they stay 10
+/// apart, and the edit reports the three together. A split moves by a drag, a key or its number field, not by a click
+/// on its track.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct RawDevelopPanel<'a> {

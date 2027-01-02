@@ -177,6 +177,9 @@ craft_ui::words! {
         curve_midtone_split: "rawDevelop.curveMidtoneSplit" = "Midtone Split";
         /// The curve's split between the lights and highlights regions.
         curve_highlight_split: "rawDevelop.curveHighlightSplit" = "Highlight Split";
+        /// The announcement of a curve split that another split pushed along; `{name}` the pushed split, `{value}`
+        /// its new value.
+        split_pushed: template "rawDevelop.splitPushed" = "{name} {value}";
         /// The sharpen amount slider.
         sharpen_amount: "rawDevelop.sharpenAmount" = "Sharpening";
         /// The sharpen radius slider.
