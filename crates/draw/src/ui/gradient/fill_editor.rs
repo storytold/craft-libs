@@ -19,6 +19,7 @@ use egui::{Response, Ui};
 
 use super::palette::stops_of;
 use super::{GradientFill, GradientGroup, GradientPalette, GradientRef, GradientStyle};
+use crate::ui::absorb;
 
 /// The range of the Angle rows, in degrees.
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
@@ -85,20 +86,6 @@ impl Outcome for GradientFillEditorOutput {
 
     fn response(&self) -> &Response {
         &self.response
-    }
-}
-
-/// Adds the `edits` of one row to the pass's `events`, as events of the whole fill. `fill` is the fill that the earlier
-/// events of the pass left. Each event changes only the row's own part of it, which `set` writes.
-fn absorb<T>(events: &mut EditEvents<GradientFill>, fill: &mut GradientFill, edits: EditEvents<T>, set: impl Fn(&mut GradientFill, T)) {
-    for edit in edits {
-        let event = edit.map(|part| {
-            let mut next = fill.clone();
-            set(&mut next, part);
-            next
-        });
-        event.apply(fill);
-        events.push(event);
     }
 }
 

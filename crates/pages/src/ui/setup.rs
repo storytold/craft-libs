@@ -13,10 +13,10 @@ pub(crate) mod stories;
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{ColumnWidth, EditEvent, NumberCodec};
+use craft_behavior::{ColumnWidth, EditedPart, NumberCodec};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, EditResponse, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
+use craft_ui::contract::{Bind, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Grid, Row};
@@ -27,7 +27,7 @@ use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{GroupBox, HeaderStrength, TitleRow};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberOutput};
 use egui::{Response, Ui};
 
 use crate::setup::{
@@ -177,11 +177,6 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The setup from before the length gesture that is running, so a cancel restores everything the gesture touched (a
-/// width typed past the height turns the orientation too).
-#[derive(Clone, Default)]
-struct Before(Option<PageSetup>);
-
 /// `value` rounded to `places` decimals.
 fn rounded(value: f64, places: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(places).unwrap_or(0));
@@ -219,29 +214,41 @@ struct Length {
     range: RangeInclusive<f64>,
 }
 
-/// Runs the events of a number field of the dialog in order: `write` puts their values into the setup. A `Begin`
-/// remembers the setup; a `Cancel`, which also ends the edit of a field left empty, puts the remembered setup back.
-fn apply(form: &mut FormCx<'_, '_>, setup: &mut PageSetup, edit: &EditResponse<Option<f64>>, write: impl Fn(&mut PageSetup, f64)) {
-    for event in edit.events.clone().filter_map_or_cancel(|number| number) {
-        match event {
-            EditEvent::Begin { .. } => {
-                form.memory::<Before>().0 = Some(setup.clone());
-            }
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = form.memory::<Before>().0.take() {
-                    *setup = before;
-                }
-            }
-            event => {
-                if let Some(value) = event.value() {
-                    write(setup, *value);
-                }
-                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                    form.memory::<Before>().0 = None;
-                }
-            }
+/// Runs the events of the number field `key` of the dialog in order: `write` puts their values into the setup. A cancel,
+/// or an edit that ends with the field empty, puts back what the edit changed. What another control changed in the
+/// meantime stays.
+fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, field: &NumberOutput, write: impl Fn(&mut PageSetup, f64)) {
+    let edited = form.memory_at::<EditedPart<PageSetup>>(key);
+    edited.take_in(setup, merged);
+    edited.land(&field.edit.events, field.empty_draft, setup, write);
+}
+
+/// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
+/// setup `now`, with the lengths and counts from the `start` of the edit where the other control left them alone. The
+/// size, the orientation and the margins are one group, because a width typed past the height turns all three.
+fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup) -> PageSetup {
+    let mut next = now.clone();
+    if left.width == now.width && left.height == now.height && left.orientation == now.orientation && left.margins == now.margins {
+        next.width = start.width;
+        next.height = start.height;
+        next.orientation = start.orientation;
+        next.margins = start.margins;
+    }
+    if left.gutter == now.gutter {
+        next.gutter = start.gutter;
+    }
+    if left.pages == now.pages {
+        next.pages = start.pages;
+    }
+    if let (Some(start), Some(left), Some(next)) = (&start.grid, &left.grid, &mut next.grid) {
+        if left.lines_per_page == next.lines_per_page {
+            next.lines_per_page = start.lines_per_page;
+        }
+        if left.chars_per_line == next.chars_per_line {
+            next.chars_per_line = start.chars_per_line;
         }
     }
+    next
 }
 
 impl Rows<'_> {
@@ -268,7 +275,7 @@ impl Rows<'_> {
             .step(in_unit(unit, MARGIN_SCRUB_STEP))
             .unit(self.units.symbol(unit))
             .show(ui);
-        apply(form, setup, &field.edit, |next, value| {
+        apply(form, key, setup, &field, |next, value| {
             let points = if rounded(value, places) == shown { exact } else { to_points(unit, value).clamp(*range.start(), *range.end()) };
             set(next, points);
         });
@@ -373,7 +380,7 @@ impl Rows<'_> {
             })
             .inner;
         let Some(field) = field else { return true };
-        apply(form, setup, &field.edit, |next, value| {
+        apply(form, "pages", setup, &field, |next, value| {
             if value != shown {
                 next.pages = Some(value.round() as u32);
             }
@@ -502,7 +509,7 @@ impl Rows<'_> {
             .range(1.0..=f64::from(MAX_GRID_COUNT))
             .enabled(enabled)
             .show(ui);
-        apply(form, setup, &field.edit, |next, value| {
+        apply(form, key, setup, &field, |next, value| {
             if let Some(grid) = next.grid.as_mut() {
                 set(grid, value.round().clamp(1.0, f64::from(MAX_GRID_COUNT)) as u32);
             }
@@ -593,8 +600,9 @@ fn section<R>(ui: &mut Ui, title: &Label, mut body: impl FnMut(&mut Ui) -> R) ->
 ///   and, with [`layout`](PageSetupDialog::layout), Vertical alignment.
 /// - With [`layout`](PageSetupDialog::layout): Headers and footers, Different Odd & Even Pages and Different First
 ///   Page (under Vertical alignment when the setup has no grid; Section direction is then a section of its own).
-/// - A length or count gesture previews in the setup and the cancel of the gesture restores the whole setup from
-///   before it; text no number can come from keeps OK disabled until it is fixed.
+/// - A length or count gesture previews in the setup, and the cancel of the gesture puts back the lengths, the counts and
+///   the orientation from before it. What another control changed in the meantime stays. Text no number can come from
+///   keeps OK disabled until it is fixed.
 /// - Keys: Enter is OK, Escape Cancel, and holding Alt turns Cancel into Reset. The Top field has the focus when the
 ///   dialog opens.
 #[must_use = "show the dialog with `show`"]

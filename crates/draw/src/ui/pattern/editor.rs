@@ -21,6 +21,8 @@ use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::{Rect, Response, Ui};
 
+use crate::ui::absorb;
+
 /// The angle of the dial runs over a full turn each way.
 pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
@@ -146,7 +148,8 @@ impl<'a> PatternFillEditor<'a> {
             let Some(Mixed::Same(current)) = options.reborrow().read(cx) else { return };
             let mut state = cx.keep::<PresetState<String>>().clone();
             let mut next: EditEvents<PatternFillOptions> = EditEvents::new();
-            let mut take = |edits: EditEvents<PatternFillOptions>| next.extend(edits);
+            // The options that the events so far leave.
+            let mut now = current.clone();
             if let Some(colors) = current.colors {
                 let browser = Field::new(words.pattern.clone()).id_salt("grid").show(ui, |ui, _| {
                     PresetBrowser::new(words.pattern.clone(), Bind::bound(&mut state), rows)
@@ -159,11 +162,13 @@ impl<'a> PatternFillEditor<'a> {
                 });
                 for picked in browser.inner.into_iter().flatten().filter_map(selected_key) {
                     if picked != current.pattern {
-                        take(set(&current, &name, |o| o.pattern = picked).into());
+                        next.push(set(&mut now, &name, |o| o.pattern = picked));
                     }
                 }
-                take(colour_row(ui, &words.foreground, "foreground", colors.foreground, &current, |c, color| c.foreground = color));
-                take(colour_row(ui, &words.background, "background", colors.background, &current, |c, color| c.background = color));
+                let edits = colour_row(ui, &words.foreground, "foreground", colors.foreground);
+                absorb(&mut next, &mut now, edits, |o, picked| set_colors(o, |c| c.foreground = picked.color));
+                let edits = colour_row(ui, &words.background, "background", colors.background);
+                absorb(&mut next, &mut now, edits, |o, picked| set_colors(o, |c| c.background = picked.color));
             } else {
                 if swatches.is_empty() {
                     Text::new(words.no_patterns.clone()).shade(Shade::Muted).show(ui);
@@ -201,10 +206,10 @@ impl<'a> PatternFillEditor<'a> {
                         .flatten()
                         .unwrap_or_default();
                     if let Some(pattern) = picked.filter(|pattern| *pattern != current.pattern) {
-                        take(set(&current, &name, |o| o.pattern = pattern).into());
+                        next.push(set(&mut now, &name, |o| o.pattern = pattern));
                     }
                     if snapped {
-                        take(set(&current, &name, |o| o.phase = [0.0, 0.0]).into());
+                        next.push(set(&mut now, &name, |o| o.phase = [0.0, 0.0]));
                     }
                     copied = copy;
                 }
@@ -236,18 +241,18 @@ impl<'a> PatternFillEditor<'a> {
                     .inner
                     .flatten();
                 let clamped = |v: f64| v.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
-                // Both edits start from `current`, so when the dial moves in the pass the typed field commits (a click
-                // on the dial ends the typing), the dial, the later action, wins, and the typed value it replaces is not
-                // reported as inserted.
+                // When the dial moves in the pass in which the typed field commits (a click on the dial ends the typing),
+                // the dial is the later action and wins. The typed value that it replaces is not reported as inserted.
                 if let Some((dial, typed, held)) = angle {
-                    if dial.is_empty() {
+                    let edits = if dial.is_empty() {
                         if let Some(alert) = held {
                             out_of_range = Some(worded(alert, false, ANGLE_DECIMALS));
                         }
-                        take(typed.map(|v| edited(&current, |o| o.angle = clamped(v))));
+                        typed
                     } else {
-                        take(dial.map(|v| edited(&current, |o| o.angle = clamped(v))));
-                    }
+                        dial
+                    };
+                    absorb(&mut next, &mut now, edits, |o, v| o.angle = clamped(v));
                 }
                 let (scale, held) = Field::new(words.scale.clone())
                     .id_salt("scale")
@@ -268,7 +273,7 @@ impl<'a> PatternFillEditor<'a> {
                 if let Some(alert) = held {
                     out_of_range = Some(worded(alert, true, 0));
                 }
-                take(scale.map(|v| edited(&current, |o| o.scale = v)));
+                absorb(&mut next, &mut now, scale, |o, v| o.scale = v);
                 let link = Field::new(words.link.clone())
                     .id_salt("link")
                     .layout(FieldLayout::After)
@@ -276,7 +281,7 @@ impl<'a> PatternFillEditor<'a> {
                     .show(ui, |ui, _| Checkbox::new(Bind::given(current.link)).show(ui).events)
                     .inner
                     .unwrap_or_default();
-                take(link.map(|v| edited(&current, |o| o.link = v)));
+                absorb(&mut next, &mut now, link, |o, v| o.link = v);
             }
             for edit in &next {
                 let _ = options.reborrow().write(cx, edit);
@@ -334,33 +339,20 @@ fn selected_key(event: craft_ui::patterns::presets::PresetEvent<String>) -> Opti
     }
 }
 
-/// One colour chip of the preset mode: its edit as an edit of the options.
-fn colour_row(
-    ui: &mut Ui,
-    caption: &Label,
-    key: &'static str,
-    color: craft_theme::Srgba,
-    current: &PatternFillOptions,
-    change: impl Fn(&mut PatternColors, craft_theme::Srgba),
-) -> EditEvents<PatternFillOptions> {
-    let edits = Field::new(caption.clone())
+/// One colour chip of the preset mode, and the edit of its colour.
+fn colour_row(ui: &mut Ui, caption: &Label, key: &'static str, color: craft_theme::Srgba) -> EditEvents<PickedColor> {
+    Field::new(caption.clone())
         .id_salt(key)
         .show(ui, |ui, _| ColorPopover::new(caption.clone(), Bind::given(PickedColor::rgb(color))).show(ui).events)
         .inner
-        .unwrap_or_default();
-    edits.map(|picked| edited(current, |o| set_colors(o, |c| change(c, picked.color))))
+        .unwrap_or_default()
 }
 
-/// A copy of `options` with `change` applied.
-fn edited(options: &PatternFillOptions, change: impl FnOnce(&mut PatternFillOptions)) -> PatternFillOptions {
-    let mut copy = options.clone();
-    change(&mut copy);
-    copy
-}
-
-/// A one-step edit of `current` made by `change`.
-fn set(current: &PatternFillOptions, name: &Arc<str>, change: impl FnOnce(&mut PatternFillOptions)) -> EditEvent<PatternFillOptions> {
-    EditEvent::set(Mixed::Same(current.clone()), edited(current, change), Arc::clone(name), None)
+/// A one-step edit: applies `change` to `now`.
+fn set(now: &mut PatternFillOptions, name: &Arc<str>, change: impl FnOnce(&mut PatternFillOptions)) -> EditEvent<PatternFillOptions> {
+    let before = Mixed::Same(now.clone());
+    change(now);
+    EditEvent::set(before, now.clone(), Arc::clone(name), None)
 }
 
 fn set_colors(options: &mut PatternFillOptions, change: impl FnOnce(&mut PatternColors)) {

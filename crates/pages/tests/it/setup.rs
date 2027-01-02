@@ -161,6 +161,31 @@ fn the_grid_counts_follow_the_grid_kind_and_a_refused_ok_shows_its_reason() {
     assert!(fixture.by_label(reason).is_none(), "changing a value clears the refusal");
 }
 
+/// Mirror margins checked while a deleted width is open stays when the edit ends, and the width is the exact one from
+/// before the typing.
+#[trial]
+fn mirror_margins_checked_during_a_width_edit_stays_when_the_field_is_left_empty() {
+    let start = PageSetup { width: 600.123_456, height: 800.0, ..PageSetup::default() };
+    let state = Rc::new(RefCell::new(start.clone()));
+    let seen = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut setup = seen.borrow_mut();
+        PageSetupDialog::new(Bind::bound(&mut *setup)).opened(Bind::given(true)).show(ui);
+    });
+    fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+    let width = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_ne!(*state.borrow(), start, "the typed width applies");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), start, "the deleted width is back exactly");
+
+    let mirror = fixture.by_label("Mirror margins").expect("the Mirror margins check box");
+    fixture.access(AccessActionKind::Click, &mirror).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), PageSetup { mirrored: true, ..start }, "the width stays and the margins are mirrored");
+}
+
 /// Page Setup lays its rows out two to a line, as WordCraft's dialog did: Top beside Bottom, Left beside Right, Width
 /// beside Height, Portrait beside Landscape, the grid kinds side by side (Text snaps to characters on a second line, at
 /// the dialog's wrap width) and the two grid counts on one line, and the section direction on the counts' section.
