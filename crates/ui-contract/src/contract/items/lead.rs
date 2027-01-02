@@ -1,7 +1,7 @@
 //! The lead and the selection: picks, ranges, and where the lead starts and follows.
 
 use super::{ItemsHooks, Placement, members};
-use crate::contract::collection::{CollectionEvent, HoverLead, LeadOnOpen, LeadSource, ListDrag, SelectMode};
+use crate::contract::collection::{CollectionEvent, HoverLead, LeadOnOpen, LeadSource, ListDrag, SelectMode, SettledLead};
 use crate::contract::{Collection, Cx};
 use crate::runtime::memory::sub;
 use crate::runtime::{drag, pointer};
@@ -90,8 +90,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if self.lead.key.as_ref() != Some(&key) {
             self.lead.rested = None;
         }
-        self.lead.key = Some(key.clone());
-        self.lead.at = to;
+        self.lead.move_to(key.clone(), to);
+        self.lead.keyed = by == LeadSource::Keys;
         self.events.push(CollectionEvent::LeadMoved { key: key.clone(), by });
         key
     }
@@ -235,8 +235,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && let Some(at) = (0..self.source.len())
                 .find(|&at| self.source.enabled(at) && !self.source.is_section(at) && self.layout.as_ref().is_none_or(|layout| layout.shown(at)))
         {
-            self.lead.key = Some(self.source.key(at));
-            self.lead.at = at;
+            self.lead.move_to(self.source.key(at), at);
         }
     }
 
@@ -251,8 +250,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let bound = comp.items().keyboard_lead.is_some();
             let led = active.filter(|(_, cell)| !bound || self.lead.key.as_ref() == Some(&cell.row));
             if let Some((at, cell)) = &led {
-                self.lead.key = Some(cell.row.clone());
-                (self.lead.at, self.lead.column) = (*at, cell.column as usize);
+                self.lead.move_to(cell.row.clone(), *at);
+                self.lead.column = cell.column as usize;
             }
             self.lead.active = led.map(|(_, cell)| cell);
         }
@@ -281,8 +280,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let Some(key) = comp.lead_to() else { return };
         let takes = |at: usize| self.source.enabled(at) && !self.source.is_section(at);
         let Some(at) = self.index_of(key).filter(|&at| takes(at)) else { return };
-        self.lead.key = Some(key.clone());
-        self.lead.at = at;
+        self.lead.move_to(key.clone(), at);
     }
 
     /// The row under the pointer while it is over the collection and the row can be picked and shows: the row whose
@@ -396,13 +394,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// A lead whose key left the source moves to the host's current item when the source holds it, with no report: the
     /// host is there already. Otherwise it moves to the key now in its place, else the one before it. The selection is
     /// the host's: a row that left (deleted, or hidden by a filter) is not replaced by its neighbour. The user did not
-    /// move the lead, so the new lead does not rest at once.
+    /// move the lead, so the new lead does not rest at once, and `SettledLead` says what is reported.
     pub(super) fn follow_lead_source(&mut self, comp: &C) {
         if let Some(bound) = comp.items().keyboard_lead.as_deref().and_then(|lead| lead.downcast_ref::<Option<C::Key>>()) {
             // The host already knows its lead, so following its input sends no movement event back to it.
-            self.lead.key = bound.clone().filter(|key| self.index_of(key).is_some());
-            if let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key)) {
-                self.lead.at = at;
+            match bound.as_ref().and_then(|key| self.index_of(key).map(|at| (key.clone(), at))) {
+                Some((key, at)) => self.lead.move_to(key, at),
+                None => (self.lead.key, self.lead.keyed) = (None, false),
             }
             return;
         }
@@ -410,14 +408,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(key) = self.lead.key.clone()
             && self.index_of(&key).is_none()
         {
+            let keyed = std::mem::take(&mut self.lead.keyed);
             self.lead.key = None;
             // The first listed current key the source holds, in the host's list order, not display order.
             let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>());
             if let Some((at, key)) = current.and_then(|keys| keys.iter().find_map(|key| self.index_of(key).map(|at| (at, key.clone())))) {
-                self.lead.key = Some(key);
-                self.lead.at = at;
+                self.lead.move_to(key, at);
             } else if len > 0 {
-                self.place_lead(self.lead.at.min(len - 1), LeadSource::Keys);
+                let at = self.lead.at.min(len - 1);
+                if keyed || comp.items().settled_lead == SettledLead::Reported {
+                    self.place_lead(at, LeadSource::Keys);
+                    // The report names the keys, and a lead that no key had placed stays one.
+                    self.lead.keyed = keyed;
+                } else {
+                    self.lead.rested = None;
+                    self.lead.move_to(self.source.key(at), at);
+                }
             }
         } else if let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key)) {
             self.lead.at = at;

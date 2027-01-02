@@ -20,6 +20,9 @@ use craft_ui::runtime::env::{Env, Label, Units};
 use egui::{Response, Ui};
 
 #[cfg(feature = "font-picker")]
+use craft_font_manager::picker::FontPick;
+
+#[cfg(feature = "font-picker")]
 use super::FontPickerSource;
 use super::paragraph::SPACE_RANGE;
 use super::rows::{
@@ -117,6 +120,10 @@ pub struct FormatTextOutput {
     pub response: Response,
     /// The edit events of this pass, in the order of the controls; a scrub or a typing run is one gesture.
     pub edits: Vec<EditEvent<FormatTextChange>>,
+    /// How the font picker picked the family or the host row of this pass: a row of the open list, a typed name, or a
+    /// step of the closed field. `None` in a pass without such a pick.
+    #[cfg(feature = "font-picker")]
+    pub family_picked_by: Option<FontPick>,
     /// The colour swatch was clicked: the app opens its colour picker for this request.
     pub requests: HostRequests,
 }
@@ -331,6 +338,8 @@ impl<'a> FormatText<'a> {
         ];
 
         let mut edits: Vec<EditEvent<FormatTextChange>> = Vec::new();
+        #[cfg(feature = "font-picker")]
+        let mut family_picked_by = None;
         let mut requests = HostRequests::new();
         let character_edits = |events: Vec<EditEvent<CharacterChange>>| events.into_iter().map(|event| event.map(FormatTextChange::Character));
 
@@ -341,6 +350,10 @@ impl<'a> FormatText<'a> {
             let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
             let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), Some(Sizing::FillWidth));
+            #[cfg(feature = "font-picker")]
+            {
+                family_picked_by = family.picked_by;
+            }
             edits.extend(character_edits(family.edits));
             if let Some(key) = family.host_picked {
                 edits.push(picked_event(FormatTextChange::HostFont(key), cw.family.as_str()));
@@ -468,7 +481,13 @@ impl<'a> FormatText<'a> {
                 edits.extend(character_edits(number_change(event, CharacterChange::CharSpacing).into_iter().collect()));
             });
         });
-        FormatTextOutput { response: panel.output, edits, requests }
+        FormatTextOutput {
+            response: panel.output,
+            edits,
+            #[cfg(feature = "font-picker")]
+            family_picked_by,
+            requests,
+        }
     }
 }
 

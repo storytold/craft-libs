@@ -39,6 +39,8 @@ use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
+#[cfg(feature = "font-picker")]
+use craft_font_manager::picker::FontPick;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -230,6 +232,13 @@ pub struct TextStyleOptionsOutput {
     pub response: Response,
     /// The edit events of this pass.
     pub edits: Vec<EditEvent<StyleOptionsChange>>,
+    /// The key of the host's font row picked in this pass (only with `font-picker`).
+    /// Such a row is no family, so [`Self::edits`] has no edit for it.
+    pub host_picked: Option<String>,
+    /// How the font picker picked the family or the host row of this pass: a row of the open list, a typed name, or a
+    /// step of the closed field. `None` in a pass without such a pick.
+    #[cfg(feature = "font-picker")]
+    pub family_picked_by: Option<FontPick>,
     /// The colour well was clicked (key [`STYLE_COLOR_KEY`]).
     pub requests: HostRequests,
     /// The editor asks to close.
@@ -434,6 +443,9 @@ impl<'a> TextStyleOptions<'a> {
             if fine { fraction_decimals(&units, unit, range.clone(), held.map(f64::from)) } else { None }
         };
         let (mut out_of_range, mut invalid_size, mut invalid_indent) = (None, None, None);
+        let mut host_picked = None;
+        #[cfg(feature = "font-picker")]
+        let mut family_picked_by = None;
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&cw, c.leading, &size_presets);
@@ -536,6 +548,11 @@ impl<'a> TextStyleOptions<'a> {
                             let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth), picker.as_mut());
                             #[cfg(not(feature = "font-picker"))]
                             let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth));
+                            #[cfg(feature = "font-picker")]
+                            {
+                                family_picked_by = family.picked_by;
+                            }
+                            host_picked = family.host_picked;
                             found.extend(character(family.edits));
                         };
                         if !(unchecked || blank) {
@@ -919,7 +936,18 @@ impl<'a> TextStyleOptions<'a> {
                 body(ui);
             }
         });
-        TextStyleOptionsOutput { response: shown.output, edits, requests, closed, out_of_range, invalid_size, invalid_indent }
+        TextStyleOptionsOutput {
+            response: shown.output,
+            edits,
+            host_picked,
+            #[cfg(feature = "font-picker")]
+            family_picked_by,
+            requests,
+            closed,
+            out_of_range,
+            invalid_size,
+            invalid_indent,
+        }
     }
 }
 

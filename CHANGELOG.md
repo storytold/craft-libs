@@ -52,6 +52,41 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Ending::complete` is `false` when an instruction was still open after 1,024 bytes or the file ends inside one.
 - Nothing calls it yet, and existing functions are unchanged.
 
+### craft-font-manager, craft-ui-contract: a menu over the font list keeps the preview off the fonts under it
+
+- In a floating panel the font list shows in a window of its own, and so does a menu opened from it, such as Script.
+  The fonts under that menu are not previewed while the pointer is on it, and a preview ends when the menu opens over
+  it. Before, they were previewed where the window system also reports the pointer's moves to the list's window. The same
+  holds for every window under a popup window opened from it. The window keeps its hover while a button is held and in
+  the pass of its release. A popup that passes the pointer changes nothing, nor does one on a platform that reports no
+  window places.
+- New `CollectionProps::settled_lead`, also a builder of `List` and the other collections, says what a collection reports
+  when the row of its lead leaves and no key had placed the lead there. `SettledLead::Reported`, the default, is a move
+  by the keys, as before. `SettledLead::Silent` reports nothing, and the font list, `ComboBox` and a `Select` without
+  `preview` use it. A family that leaves the font list under the pointer, such as one whose star is taken off while the
+  list shows favorites only, hands its preview to the family that takes its place under the pointer. Before, that family
+  stayed previewed after the pointer had left the list. The same holds for a recent family whose recent row leaves while
+  the list still shows the family among all families. `FontPickerOutput::rested` reports the family that took its place
+  after the tooltip delay, also while the pointer stays still. An entry that an app takes out of the open list of a
+  `ComboBox`, or of a `Select` without `preview`, no longer changes the text or the value when the pointer was on it
+  last.
+- `ComboBoxOutput::preview` ends when text typed over an option that the arrow keys reached leaves that option out of the
+  list. Before, the option stayed previewed.
+- A secondary click on a font of the library list picks its row as a click does, also while a name is typed. Before, it
+  counted as the typed name then, and `FontPickerOutput::picked_style` was `None`.
+
+### craft-font-manager, craft-text: steps through the families add one recent font
+
+- Steps of the closed font field that follow one another, with the arrow keys or the wheel, add one family to
+  `FontPickerSettings::recent`: the last one they picked. Before, each arrow key and each wheel gesture added one. Steps
+  that end on a host row add no family. When something else changes the recent families between two steps, the family of
+  the earlier step stays.
+- New `FontPickerOutput::picked_by` says how a family or a host row was picked: `FontPick::Row` in the open list,
+  `FontPick::Typed` by name, or `FontPick::Step` in the closed field. `CharacterControlsOutput`, `TypeBarOutput`,
+  `FormatTextOutput` and `TextStyleOptionsOutput` have it as `family_picked_by` with the feature `font-picker`.
+- `CharacterControlsOutput`, `TypeBarOutput` and `TextStyleOptionsOutput` report the key of a picked host row as
+  `host_picked`. Before, they dropped it, so an app could not run a row that it had added to their font list.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

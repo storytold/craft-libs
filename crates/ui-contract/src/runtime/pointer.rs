@@ -503,6 +503,11 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     if drag::runs_elsewhere(ctx, viewport) {
         read.pos = drag::cross_window_pointer(ctx, viewport);
     }
+    // Where a popup window opened from this one lies over it, the pointer is the popup's, also when the window system
+    // reports its moves here. A press stays with the window it began in until its button is up.
+    if read.buttons.is_empty() && read.releases.is_empty() && read.hover.is_some_and(|at| crate::runtime::windows::under_popup(ctx, viewport, at)) {
+        read.hover = None;
+    }
     let wheel = input::wheel_read(ctx, WHEEL_LINE_POINTS, WHEEL_PAGE_POINTS);
     let hits = input::hit_targets(ctx);
     let (any_pressed, egui_origin) = input::held_press_read(ctx);
@@ -1482,9 +1487,10 @@ fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
 }
 
 /// Whether a pointer move from `from` to `to` in `viewport`, with no button held, needs a pass, judged on the last
-/// finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, or the
-/// layer, egui's widgets or the component shapes under the two points differ. Equal answers mean no hover, cursor or
-/// part under the pointer changes, so the frame would look the same; the move stays in egui's input for the next pass.
+/// finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, a popup
+/// window opened from this one lies over one of the points only, or the layer, egui's widgets or the component shapes
+/// under the two points differ. Equal answers mean no hover, cursor or part under the pointer changes, so the frame would
+/// look the same; the move stays in egui's input for the next pass.
 pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, to: Pos2) -> bool {
     let Some(from) = from else { return true };
 
@@ -1500,7 +1506,8 @@ pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, 
             return follows;
         }
 
-        ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
+        let covered = |at: Pos2| crate::runtime::windows::under_popup(ctx, viewport, at);
+        covered(from) != covered(to) || ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
     })
 }
 
