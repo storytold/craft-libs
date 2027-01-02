@@ -480,8 +480,14 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
                 let dial = if wide { dial } else { dial_from_stored(ui, dial, dial_binding, value) };
                 // The dial's edit follows the field's, so an angle from the dial stays when the typing ends in the same pass.
-                push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
-                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
+                // A canceled drag gives no new angle, so the field's edit follows it.
+                let mut edits = [&number, &dial];
+                if matches!(dial.events.last(), Some(EditEvent::Cancel { .. })) {
+                    edits.swap(0, 1);
+                }
+                for edit in edits {
+                    push_edit(&mut out.edit, style_edit(edit, input.style, |v| param(StyleValue::Number(*v))));
+                }
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
                 // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
                 // writes nothing, not even the default into a sparse instance.

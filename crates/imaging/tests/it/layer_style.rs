@@ -174,9 +174,10 @@ fn pattern_overlay_dial_edits_keep_the_stored_start() {
 }
 
 /// An angle that assistive technology sets in the dial stays when Escape ends the typing in the field beside it in the
-/// same frame: the page's last edit gives that angle.
+/// same frame: the page's last edit gives that angle. An angle set in the field stays in the same way when Escape ends a
+/// drag of the dial.
 #[trial]
-fn an_angle_from_the_dial_stays_when_the_typing_in_its_field_is_canceled() {
+fn an_angle_set_in_the_dial_or_the_field_stays_when_an_edit_in_the_other_is_canceled() {
     for kind in [EffectKind::PatternOverlay, EffectKind::Satin] {
         let mut effect = instance(1, kind, true);
         effect.params.set("angle", StyleValue::Number(72.0));
@@ -193,8 +194,17 @@ fn an_angle_from_the_dial_stays_when_the_typing_in_its_field_is_canceled() {
         let set = access_request_on(AccessActionKind::SetValue(30.0), &dial);
         let focus = access_request_on(AccessActionKind::Focus, &field);
         fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
-        let given = host.borrow().edits.iter().rev().find_map(EditEvent::landed).and_then(angle);
-        assert_eq!(given, Some(30.0), "{kind:?}");
+        let given = || host.borrow().edits.iter().rev().find_map(EditEvent::landed).and_then(angle);
+        assert_eq!(given(), Some(30.0), "{kind:?}");
+
+        // The other way round, the angle set in the field stays when Escape ends a drag of the dial.
+        let (from, by) = (dial.rect.center() + Vec2::new(0.0, -10.0), Vec2::new(15.0, 18.0));
+        fixture.drag_hold_at(from, by);
+        assert!(given().is_some_and(|angle| angle != 30.0 && angle != 20.0), "{kind:?}: the drag changes the angle");
+        let set = access_request_on(AccessActionKind::SetValue(20.0), &field);
+        fixture.frame(vec![set, key_press(Key::Escape, Modifiers::NONE)]).settle();
+        fixture.release_at(from + by).settle();
+        assert_eq!(given(), Some(20.0), "{kind:?}: the field's angle stays");
     }
 }
 

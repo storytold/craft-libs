@@ -2516,9 +2516,15 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note_number(line.key, &shown.edit.events, shown.empty_draft, FieldValue::Number(value), FieldValue::Number);
+                let mut edits = [(shown.edit.events, shown.empty_draft), (dial.events.map(Some), false)];
                 // The angle of the dial replaces one that the field gives in the same pass, in the values and in the events.
-                self.note_number(line.key, &dial.events.map(Some), false, FieldValue::Number(value), FieldValue::Number);
+                // A canceled drag gives no new angle, so the field's edit follows it.
+                if matches!(edits[1].0.last(), Some(EditEvent::Cancel { .. })) {
+                    edits.swap(0, 1);
+                }
+                for (events, empty) in &edits {
+                    self.note_number(line.key, events, *empty, FieldValue::Number(value), FieldValue::Number);
+                }
             });
         });
     }

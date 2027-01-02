@@ -620,7 +620,7 @@ impl<P: Clone> EditedPart<P> {
                 }
                 EditEvent::Commit { id, after, .. } => {
                     let start = self.start_of(*id, part(whole));
-                    self.0 = None;
+                    self.end(*id);
                     let mut before = whole.clone();
                     *part(&mut before) = start;
                     if let Some(number) = after {
@@ -633,7 +633,7 @@ impl<P: Clone> EditedPart<P> {
                 }
                 EditEvent::Cancel { id, reason, before } => {
                     let start = self.start_of(*id, part(whole));
-                    self.0 = None;
+                    self.end(*id);
                     if before.is_some() {
                         *part(whole) = start;
                     }
@@ -648,6 +648,13 @@ impl<P: Clone> EditedPart<P> {
             }
         }
         lifted
+    }
+
+    /// Forgets the gesture `id`. A gesture that another control began since goes on.
+    fn end(&mut self, id: GestureId) {
+        if self.0.as_ref().is_some_and(|running| running.id == id) {
+            self.0 = None;
+        }
     }
 
     /// The part from the start of the gesture `id`: `now` when the gesture's `Begin` was not seen.
@@ -977,6 +984,20 @@ mod tests {
             let mut whole = [43, 1];
             tens(&mut whole, vec![started.clone(), (events, empty)]);
             assert_eq!(whole, [left, 1], "{why}");
+        }
+
+        // A second control begins to edit the same number before the first edit ends.
+        let (second, mut number, mut edited) = (ID.next(), 4, EditedPart::default());
+        for (event, left) in [
+            (begin(ID), 4),
+            (EditEvent::update(ID, Some(7)), 7),
+            (begin(second), 7),
+            (EditEvent::update(second, Some(9)), 9),
+            (EditEvent::cancel(ID, CancelReason::HostChanged, None), 9),
+            (EditEvent::cancel(second, CancelReason::Escape, Some(held)), 7),
+        ] {
+            edited.land(&event.into(), false, &mut number, |number, typed: i32| *number = typed);
+            assert_eq!(number, left, "a cancel gives the number from before its own edit");
         }
 
         // The other number changes between the two passes of the edit.

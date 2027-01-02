@@ -2249,6 +2249,25 @@ fn a_canceled_drag_of_a_dial_gives_its_angle_back() {
     assert_eq!(held(), Some(START), "the release keeps that angle");
 }
 
+/// An angle that assistive technology sets in the field stays when Escape ends a drag of the dial in the same frame.
+#[trial]
+fn an_angle_from_the_field_stays_when_a_drag_of_the_dial_is_canceled() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let (mut fixture, log) = logged_rows(vec![Param::new("row", "Row", ParamKind::angle(START))], &values, false);
+    let first = |role| fixture.by_role(role).into_iter().next();
+    let (field, dial) = (first(Role::SPIN_BUTTON).expect("the row's field"), first(Role::SLIDER).expect("the row's dial"));
+    let (from, by) = (dial.center() + Vec2::new(0.0, -10.0), Vec2::new(15.0, 18.0));
+    fixture.drag_hold_at(from, by);
+    assert!(values.borrow().number("row").is_some_and(|angle| angle != START && angle != 30.0), "the drag changes the angle");
+
+    let set = access_request_on(AccessActionKind::SetValue(30.0), &field);
+    fixture.frame(vec![set, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    fixture.release_at(from + by).settle();
+    assert_eq!(values.borrow().number("row"), Some(30.0), "the field's angle stays");
+    let given = log.borrow().iter().rev().find_map(|event| event.landed()?.number("row"));
+    assert_eq!(given, Some(30.0), "the last event gives the field's angle");
+}
+
 /// Leaving a number field empty restores its number from before the edit in a color, grid, point or optional number
 /// row, including when the deletion and Enter arrive in the same frame.
 #[trial]
