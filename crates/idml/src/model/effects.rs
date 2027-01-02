@@ -105,8 +105,7 @@ impl GradientFeatherValues {
     /// The setting as a child of `parent` (`TransparencySetting`, `FillTransparencySetting`, ...),
     /// whose name goes into the stops' ids so the settings of several levels keep unique ids.
     pub fn to_el_in(&self, id_prefix: &str, parent: &str) -> El {
-        let mut element =
-            El::new("GradientFeatherSetting").with_attr("Applied", "true").with_attr("Type", if self.radial { "Radial" } else { "Linear" });
+        let mut element = applied_el("GradientFeatherSetting", self.applied).with_attr("Type", if self.radial { "Radial" } else { "Linear" });
         if let Some(value) = self.angle {
             element.set_attr("Angle", crate::value::num(value));
         }
@@ -132,7 +131,7 @@ pub struct DirectionalFeatherValues {
 
 impl DirectionalFeatherValues {
     pub fn to_el(&self) -> El {
-        let mut element = El::new("DirectionalFeatherSetting").with_attr("Applied", "true");
+        let mut element = applied_el("DirectionalFeatherSetting", self.applied);
         for (key, value) in
             [("LeftWidth", self.widths[1]), ("RightWidth", self.widths[3]), ("TopWidth", self.widths[0]), ("BottomWidth", self.widths[2])]
         {
