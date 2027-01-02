@@ -16,6 +16,10 @@ use craft_ui::style::TypeRole;
 use craft_ui::text::{NumberField, SelectableText};
 use egui::Ui;
 
+#[cfg(test)]
+#[path = "fields_shift_step_tests.rs"]
+pub(crate) mod fields_shift_step_tests;
+
 type CurveRowsFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 /// The host's rows between the graph and the Input and Output fields (the Contour Editor's Name row).
@@ -434,6 +438,7 @@ impl FieldsRow<'_> {
                 let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
                     .range(self.range(axis))
                     .step(step)
+                    .step_keeps_decimals()
                     .commit_decimals(0)
                     .enabled(self.at.is_some());
                 // A shown value sits off the multiples of a coarser step, and the next multiple can round back to the
@@ -442,7 +447,7 @@ impl FieldsRow<'_> {
                     // The field's scale is finer than the levels: a typed number applies once, on commit, where `make`
                     // snaps it to a level. Applied as typed, the next pass would show the level's own value, which
                     // differs from the typed one and cancels the gesture.
-                    field = field.step_keeps_decimals().commit_typed(true);
+                    field = field.commit_typed(true);
                 }
                 if self.percent {
                     field = field.unit(self.words.percent_unit.clone());
