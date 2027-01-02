@@ -301,18 +301,41 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    /// An instance's main and properties; the context its expanded layers are built in.
-    pub(super) fn instance(&mut self, o: &mut Obj, v: &View<'a>, id: &str, outer: Option<&Inst<'a>>, rest_id: &str) -> Option<(Inst<'a>, String)> {
-        let sd = v.get("symbolData");
-        let mut sym = v.get("overriddenSymbolID").and_then(swap_guid).or_else(|| sd.and_then(|s| s.get("symbolID")).and_then(guid));
-        // An instance swap property value picks the main.
+    /// The overrides an instance's own `symbolData` gives the top layers of its main `sym`, by layer.
+    pub(super) fn own_layer_rows(&mut self, sym: &str, symbol_data: Option<&'a Kv<'a>>) -> BTreeMap<String, Vec<&'a Kv<'a>>> {
+        let list = symbol_data.and_then(|s| s.get("symbolOverrides")).map(Kv::list).unwrap_or_default();
+        let mut out: BTreeMap<String, Vec<&'a Kv<'a>>> = BTreeMap::new();
+        if list.is_empty() {
+            return out;
+        }
+        let scope = self.override_scope(sym);
+        for ov in list {
+            let mut path: Vec<String> =
+                ov.get("guidPath").and_then(|g| g.get("guids")).map(Kv::list).unwrap_or_default().iter().filter_map(guid).collect();
+            normalize_override_segment(&mut path, 0, &scope);
+            if let [layer] = path.as_slice() {
+                out.entry(layer.clone()).or_default().push(ov);
+            }
+        }
+        out
+    }
+
+    /// The main an instance layer shows: a swap on it, else an instance swap property value of
+    /// the instance around it, else the one it was made from.
+    pub(super) fn main_of(&self, v: &View<'a>, outer: Option<&Inst<'a>>) -> Option<String> {
         if let Some(i) = outer
             && let Some(def) = prop_ref(v, "OVERRIDDEN_SYMBOL_ID")
             && let Some(g) = i.props.get(&self.prop_root(&def)).and_then(|(p, _)| prop_guid(p))
         {
-            sym = Some(g);
+            return Some(g);
         }
-        let Some(sym) = sym else {
+        v.get("overriddenSymbolID").and_then(swap_guid).or_else(|| v.get("symbolData").and_then(|s| s.get("symbolID")).and_then(guid))
+    }
+
+    /// An instance's main and properties; the context its expanded layers are built in.
+    pub(super) fn instance(&mut self, o: &mut Obj, v: &View<'a>, id: &str, outer: Option<&Inst<'a>>, rest_id: &str) -> Option<(Inst<'a>, String)> {
+        let sd = v.get("symbolData");
+        let Some(sym) = self.main_of(v, outer) else {
             self.warn("instances without a main component were imported as empty frames");
             return None;
         };
@@ -451,13 +474,7 @@ impl<'a> Mapper<'a> {
         let mut symbols = outer.map(|i| i.symbols.clone()).unwrap_or_default();
         symbols.push(sym.clone());
         let root = outer.map_or_else(|| rest_id.to_string(), |i| i.root.clone());
-        // The scale the Scale tool gave the instance; a junk factor changes nothing.
-        let factor = sd
-            .and_then(|s| s.get("uniformScaleFactor"))
-            .and_then(Kv::f64)
-            .filter(|k| (MIN_SCALE_FACTOR..=MAX_SCALE_FACTOR).contains(k))
-            .unwrap_or(1.0);
-        let scale = (outer_scale * factor).clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR);
+        let scale = nested_scale(outer_scale, sd);
         Some((
             Inst {
                 root,
@@ -472,6 +489,20 @@ impl<'a> Mapper<'a> {
             sym,
         ))
     }
+}
+
+/// The scale of the layers of an instance with this `symbolData` in one at scale `outer`.
+pub(super) fn nested_scale(outer: f64, symbol_data: Option<&Kv>) -> f64 {
+    (outer * scale_factor(symbol_data)).clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR)
+}
+
+/// The factor the Scale tool gave the instance with this `symbolData`; 1 for a junk one.
+fn scale_factor(symbol_data: Option<&Kv>) -> f64 {
+    symbol_data
+        .and_then(|s| s.get("uniformScaleFactor"))
+        .and_then(Kv::f64)
+        .filter(|k| (MIN_SCALE_FACTOR..=MAX_SCALE_FACTOR).contains(k))
+        .unwrap_or(1.0)
 }
 
 /// The text of a component property value.

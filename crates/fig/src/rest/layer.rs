@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::component::{Entry, Inst, OverrideRow, prop_ref};
+use super::component::{Entry, Inst, OverrideRow, nested_scale, prop_ref};
 use super::connector::{ConnectorShape, connector_has_saved_label};
 use super::layout::{layout_grid, tracks};
 use super::paint::{effect, export_setting, has_bound_variables, paint, paint_bound, stroke};
@@ -201,6 +201,9 @@ impl<'a> Mapper<'a> {
             && let Some(s) = set_size().or_else(|| main.size())
         {
             view.fitted = Some((s, set_transform().or_else(|| main.transform()).unwrap_or_default()));
+        }
+        if let (false, Some(i), Some(p)) = (derived, inst, path.as_deref()) {
+            self.refit_stale_row(i, p, entries, &mut view, &main);
         }
         let rest_id = match (inst, &path) {
             (Some(i), Some(p)) => format!("I{};{}", i.root, p.join(";")),
@@ -1016,4 +1019,99 @@ pub(super) fn svg_path(b: &[u8]) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// The size an instance's own rows give a layer, at the rows' scale.
+fn own_row_size(entries: &[OverrideRow<'_>]) -> Option<(f64, f64)> {
+    entries.iter().rev().filter(|e| e.entry == Entry::Override).find_map(|e| {
+        let (x, y) = size(e.row.get("size")?)?;
+        Some((scaled(x, e.scale)?, scaled(y, e.scale)?))
+    })
+}
+
+/// The place an instance's own rows give a layer, at the rows' scale.
+fn own_row_transform(entries: &[OverrideRow<'_>]) -> Option<Affine> {
+    entries.iter().rev().filter(|e| e.entry == Entry::Override).find_map(|e| {
+        let [a, b, c, d, x, y] = matrix(e.row.get("transform")?)?.as_coeffs();
+        Some(Affine::new([a, b, c, d, scaled(x, e.scale)?, scaled(y, e.scale)?]))
+    })
+}
+
+/// A layer that stretches with the instance it is in: its size in the main, where the derived
+/// layout has it, and how it is placed and held.
+struct Stretched<'v> {
+    main: (f64, f64),
+    derived: (f64, f64),
+    at: Affine,
+    h: Option<&'v str>,
+    v: Option<&'v str>,
+}
+
+/// Whether two sizes differ by more than rounding.
+fn differs(a: (f64, f64), b: (f64, f64)) -> bool {
+    let off = |x: f64, y: f64| (x - y).abs() > 1e-4 * x.abs().max(y.abs()).max(1.0);
+    off(a.0, b.0) || off(a.1, b.1)
+}
+
+impl<'a> Mapper<'a> {
+    /// A nested instance that its row sizes but that has no derived size of its own: where the
+    /// derived layout lays out a layer that stretches with it, that layer's size says what size
+    /// the instance was laid out at, and a row that disagrees is stale.
+    fn refit_stale_row(&mut self, inst: &Inst<'a>, path: &[String], entries: &[OverrideRow<'a>], view: &mut View<'a>, main: &View<'a>) {
+        let Some(size) = self.stale_row_fit(inst, path, entries, view) else { return };
+        // The place the rows or the constraints gave holds; only the size was stale.
+        let place = own_row_transform(entries).or(view.fitted.map(|f| f.1)).or_else(|| main.transform()).unwrap_or_default();
+        view.fitted = Some((size, place));
+    }
+
+    /// For the nested instance `view` (at `path` in `inst`, with rows `entries`) whose own row gives it
+    /// a size: the size it was laid out at, when the row is stale. The layers of its main that
+    /// stretch with it tell: laid out in the row's size by their constraints they don't come out as
+    /// the derived layout has them, and in the size they grew by they all do. A layer with its own
+    /// size in the instance tells nothing. None when the row holds, when no size explains the
+    /// layers, or when the instance's main is swapped.
+    fn stale_row_fit(&mut self, inst: &Inst<'a>, path: &[String], entries: &[OverrideRow<'a>], view: &View<'a>) -> Option<(f64, f64)> {
+        let row = own_row_size(entries)?;
+        let sd = view.get("symbolData");
+        let sym = sd.and_then(|s| s.get("symbolID")).and_then(guid)?;
+        // Another main's layers were laid out from another size.
+        if self.main_of(view, Some(inst))? != sym {
+            return None;
+        }
+        // The layers' constraints hold against the instance's own main, at the instance's scale.
+        let scale = nested_scale(inst.scale, sd);
+        let own_rows = self.own_layer_rows(&sym, sd);
+        let own_scale = view.find("symbolData").map_or(1.0, |f| f.1);
+        let from = View::of_scaled(self.nodes.get(&sym).copied()?, scale).size()?;
+        let mut layers = Vec::new();
+        for child in self.children(&sym) {
+            let Some(node) = self.nodes.get(&child).copied() else { continue };
+            let own = own_rows.get(&child).map(Vec::as_slice).unwrap_or_default();
+            let child_path: Vec<String> = path.iter().cloned().chain([child]).collect();
+            let rows = inst.overrides.get(&child_path).map(Vec::as_slice).unwrap_or_default();
+            if own_row_size(rows).is_some() || own.iter().any(|r| r.get("size").is_some()) {
+                continue;
+            }
+            let base = View::of_scaled(node, scale);
+            let derived = rows.iter().rev().filter(|e| e.entry == Entry::Derived).find_map(|e| {
+                let (x, y) = size(e.row.get("size")?)?;
+                Some((scaled(x, e.scale)?, scaled(y, e.scale)?))
+            });
+            let (Some(main), Some(derived)) = (base.size(), derived) else { continue };
+            let shown = base.with(own.iter().map(|r| (*r, own_scale)).chain(rows.iter().map(|e| (e.row, e.scale))));
+            let (h, v) = (shown.str("horizontalConstraint"), shown.str("verticalConstraint"));
+            if h == Some("STRETCH") || v == Some("STRETCH") {
+                layers.push(Stretched { main, derived, at: shown.transform().unwrap_or_default(), h, v });
+            }
+        }
+        let explains =
+            |to: (f64, f64)| layers.iter().all(|l| !differs(Fit::Frame { from, to }.apply(l.main.0, l.main.1, l.at, l.h, l.v).0, l.derived));
+        // A layer with nothing left along an axis comes out so in any smaller size: it can't say which.
+        let across = layers.iter().find(|l| l.h == Some("STRETCH") && l.derived.0 > 0.0).map(|l| from.0 + l.derived.0 - l.main.0);
+        let down = layers.iter().find(|l| l.v == Some("STRETCH") && l.derived.1 > 0.0).map(|l| from.1 + l.derived.1 - l.main.1);
+        let laid_out = (across.unwrap_or(row.0), down.unwrap_or(row.1));
+        // From a layer larger than its main, a size below nothing can come out: no instance has it.
+        let real = laid_out.0 >= 0.0 && laid_out.1 >= 0.0;
+        (real && !explains(row) && explains(laid_out)).then_some(laid_out)
+    }
 }
