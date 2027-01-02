@@ -278,6 +278,23 @@ impl<'a> Exp<'a> {
         let part = self.media_part(id)?;
         Some(o.rels.add(kind, &craft_opc::relative(&o.name, &part), false))
     }
+    /// The relationships of the diagram data `name`, by the ids its XML has for them: the entries of
+    /// `parts` after the data itself.
+    fn data_rels(&mut self, name: &str, parts: &[(String, String, MediaId)]) -> RelsOut {
+        let mut rels = RelsOut::default();
+        for (id, kind, m) in parts {
+            let (Some((_, own)), Some(item)) = (id.split_once('/'), self.media(*m)) else { continue };
+            let (target, external) = match &item.link {
+                Some(l) if item.data.is_empty() => (l.clone(), true),
+                _ => match self.media_part(*m) {
+                    Some(p) => (craft_opc::relative(name, &p), false),
+                    None => continue,
+                },
+            };
+            rels.items.push(craft_opc::RelOut { id: own.to_string(), ty: kind.clone(), target, external });
+        }
+        rels
+    }
     /// A tiny transparent PNG for pictures whose image is missing.
     pub fn placeholder_rel(&mut self, o: &mut Out) -> String {
         let part = match &self.placeholder {

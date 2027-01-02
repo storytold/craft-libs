@@ -527,6 +527,25 @@ fn write_model(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape
     w.close();
 }
 
+/// The data model of `d` as the file had it, linked to the drawing `rel`. `None` when it is gone.
+fn kept_data(x: &Exp, d: &crate::Diagram, rel: &str) -> Option<Vec<u8>> {
+    const URI: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
+    let mut doc = crate::package::parse(&x.media(d.data.first()?.2)?.data).ok()?;
+    let link = craft_xml::El::new("dsp:dataModelExt")
+        .with_attr("xmlns:dsp", craft_drawingml::diagram::parts::NS_DSP)
+        .with_attr("relId", rel)
+        .with_attr("minVer", "http://schemas.openxmlformats.org/drawingml/2006/diagram");
+    let ext = craft_xml::El::new("a:ext").with_attr("xmlns:a", super::NS_A).with_attr("uri", URI).with_child(link);
+    match doc.root.child_mut(Local("extLst")) {
+        Some(list) => list.push(ext),
+        None => {
+            let name = doc.root.name.strip_suffix("dataModel")?.to_string() + "extLst";
+            doc.root.push(craft_xml::El::new(&name).with_child(ext));
+        }
+    }
+    Some(format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{}", doc.root.to_xml()).into_bytes())
+}
+
 /// A SmartArt graphic: a graphic frame naming its data, layout, quick style and colour parts,
 /// with the group's shapes as the cached drawing PowerPoint shows until it lays the diagram out.
 #[allow(clippy::too_many_arguments)]
@@ -600,10 +619,20 @@ fn diagram(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, d:
     let data = name("data");
     // Node pictures: on the data model's presentation points, through the data part's rels.
     let mut mout = Out::new(&data);
+    let kept = kept_data(x, d, &drawing_rel);
     let pics: Vec<(usize, String)> =
         d.nodes.iter().enumerate().filter_map(|(k, n)| n.picture.and_then(|m| x.media_rel(&mut mout, m, "image")).map(|r| (k, r))).collect();
-    x.pkg.xml_part(&data, dgm::CT_DATA, dgm::data_xml(d, s.id.0, &drawing_rel, &pics));
-    x.pkg.rels(&data, &mout.rels);
+    match kept {
+        Some(xml) => {
+            x.pkg.xml_part(&data, dgm::CT_DATA, xml);
+            let rels = x.data_rels(&data, &d.data);
+            x.pkg.rels(&data, &rels);
+        }
+        None => {
+            x.pkg.xml_part(&data, dgm::CT_DATA, dgm::data_xml(d, s.id.0, &drawing_rel, &pics));
+            x.pkg.rels(&data, &mout.rels);
+        }
+    }
     let dm = rel(o, "diagramData", &data);
     let layout = name("layout");
     let lo_xml = d.layout_xml.clone().map(String::into_bytes).unwrap_or_else(|| dgm::layout_xml(&d.kind));

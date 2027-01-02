@@ -559,8 +559,8 @@ fn vml_index(pkg: &crate::package::Package, vml: &str) -> std::collections::Hash
 }
 
 /// A diagram's data part, without the link to its cached drawing: that link is a slide
-/// relationship id, which a save renumbers. Only diagrams whose drawing is missing or empty get
-/// here, and those are drawn from their data.
+/// relationship id, which a save renumbers. One whose drawing is missing or empty is drawn from its
+/// data; for the others a save links the drawing it writes.
 fn diagram_data(imp: &mut Imp, target: &str) -> Option<crate::MediaId> {
     let norm_target = craft_opc::normalize(target);
     if let Some(&id) = imp.media_by_part.get(&norm_target) {
@@ -589,6 +589,24 @@ fn diagram_data(imp: &mut Imp, target: &str) -> Option<crate::MediaId> {
     });
     imp.media_by_part.insert(norm_target, id);
     Some(id)
+}
+
+/// The data part `dm` and what it points to (pictures, links), to write it back. `None` when it points to a
+/// part that can't be carried along.
+fn kept_data(imp: &mut Imp, dm: &craft_opc::Rel) -> Option<Vec<(String, String, crate::MediaId)>> {
+    let pkg = imp.pkg;
+    let mut kept = vec![("data".to_string(), dm.ty.clone(), diagram_data(imp, &dm.target)?)];
+    for rel in &pkg.rels(&dm.target).list {
+        let media = if rel.external {
+            imp.media_link(&rel.target_raw)
+        } else if rel.kind() == "image" {
+            imp.media_for(&rel.target)?
+        } else {
+            return None;
+        };
+        kept.push((format!("data/{}", rel.id), rel.ty.clone(), media));
+    }
+    Some(kept)
 }
 
 /// SmartArt: read the pre-drawn shapes of its drawing part as a group.
@@ -625,6 +643,7 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
                 n.picture = media;
             }
         }
+        d.data = kept_data(imp, dm).unwrap_or_default();
     }
     Some(g)
 }
@@ -781,6 +800,7 @@ fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<cr
         layout_xml,
         style_xml: raw("r:qs"),
         colors_xml: raw("r:cs"),
+        data: vec![],
     })
 }
 
