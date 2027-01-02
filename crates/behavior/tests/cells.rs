@@ -301,6 +301,69 @@ fn tab_to_an_adjacent_cell_does_not_scan_the_hidden_prefix() {
     assert_eq!(prefix_reads.get(), 0, "Tab starts from the active cell");
 }
 
+// A Tab or an Enter that finds no other cell reads a hidden line once for each walk over a range, and not once for each of
+// its cells: with one cell shown, and with one column (row) shown of which a single cell is selectable.
+#[test]
+fn a_walk_passes_hidden_lines_as_a_whole() {
+    const LINES: u32 = 2000;
+    let rows = Positions::new(LINES as usize);
+    let shown = c(LINES / 2, LINES / 2);
+    let all = r((0, 0), (LINES - 1, LINES - 1));
+    for (along, hides_rows, hides_columns) in
+        [(CellAdvance::Tab, true, true), (CellAdvance::Enter, true, true), (CellAdvance::Tab, false, true), (CellAdvance::Enter, true, false)]
+    {
+        for back in [false, true] {
+            let what = format!("{along:?}, back {back}, hidden rows {hides_rows}, hidden columns {hides_columns}");
+            let reads = std::cell::Cell::new(0_u32);
+            let read = |hidden: bool| {
+                reads.set(reads.get() + 1);
+                assert!(reads.get() < 50 * LINES, "{what}: the walk reads the hidden lines again for each cell");
+                hidden
+            };
+            let hidden_row = |row: u32| read(hides_rows && row != shown.row);
+            let hidden_column = |column: u32| read(hides_columns && column != shown.column);
+            let taken_out = c(0, 0);
+            let selectable = |cell: CellAt<u32>| cell == shown || cell == taken_out;
+            let space = CellSpace::new(&rows, LINES).hidden_rows(&hidden_row).hidden_columns(&hidden_column).selectable(&selectable);
+            let mut sel = CellSelection::from_ranges(vec![all.clone(), all.clone()], shown).unwrap();
+            assert!(sel.toggle(taken_out, &space), "{what}");
+            assert!(sel.advance(along, back, &space), "{what}");
+            assert_eq!(sel.active(), Some(&shown), "{what}: the walk goes to the cell that shows");
+            reads.set(0);
+            assert!(!sel.advance(along, back, &space), "{what}");
+            assert_eq!(sel.active(), Some(&shown), "{what}: no other cell shows");
+        }
+    }
+}
+
+// The walk visits the cells that show in the order of its lines, over hidden lines and over a shown line on which it may
+// not stop, and goes on at the other end of the range.
+#[test]
+fn a_walk_visits_the_shown_cells_in_order() {
+    let rows = Positions::new(5);
+    let hidden = |line: u32| line == 1;
+    let selectable = |cell: CellAt<u32>| cell.row != 2 && cell.column != 2;
+    let space = CellSpace::new(&rows, 5).hidden_rows(&hidden).hidden_columns(&hidden).selectable(&selectable);
+    let by_rows = [c(0, 0), c(0, 3), c(0, 4), c(3, 0), c(3, 3), c(3, 4), c(4, 0), c(4, 3), c(4, 4)];
+    let by_columns = [c(0, 0), c(3, 0), c(4, 0), c(0, 3), c(3, 3), c(4, 3), c(0, 4), c(3, 4), c(4, 4)];
+    for (along, order) in [(CellAdvance::Tab, by_rows), (CellAdvance::Enter, by_columns)] {
+        for back in [false, true] {
+            let mut wanted = order.to_vec();
+            if back {
+                wanted[1..].reverse();
+            }
+            wanted.rotate_left(1);
+            let mut sel = CellSelection::range(r((0, 0), (4, 4)));
+            let mut visited = Vec::new();
+            for _ in 0..order.len() {
+                assert!(sel.advance(along, back, &space), "{along:?}, back {back}");
+                visited.extend(sel.active().copied());
+            }
+            assert_eq!(visited, wanted, "{along:?}, back {back}");
+        }
+    }
+}
+
 // Cmd+click anywhere on a merged cell takes the whole cell out, and the next one anywhere on it selects it again, also
 // when its parts were taken out before they were merged.
 #[test]

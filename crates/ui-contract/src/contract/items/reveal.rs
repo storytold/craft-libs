@@ -201,7 +201,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (owner, offset_before) = (cx.core.env.scroll_owner(), self.offset_x);
         if let Some(focus::Revealed { part, asked, resized }) = focus::take_reveal_of(&ctx, id, owner, scroll_owner::moves_queued) {
             if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
-                let max = self.max_offset_x(self.rows_rect(cx).width());
+                let max = self.max_offset_x(self.rows_rect(cx));
                 self.offset_x = (self.offset_x + by).clamp(0.0, max);
                 crate::runtime::egui::repaint::request(&ctx);
             }
@@ -332,7 +332,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let place = |column| self.column_place(layout, column).map(|(place, _)| place);
                 column = line_to_show(column, columns, place, begin..f64::from(clear.width()));
             }
-            self.aim_column(layout, column, clear.width(), view.width());
+            self.aim_column(layout, column, clear.width(), view);
         }
         measured
     }
@@ -358,9 +358,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Moves the sideways offset so that the column at position `column` of a sheet shows wholly in the first `clear`
-    /// points of a view `view` wide, beside the frozen columns, from the nearer edge. A column wider than the room there
+    /// points of the rows' rect `view`, beside the frozen columns, from the nearer edge. A column wider than the room there
     /// shows from its start, and one that fills the room already moves nothing. Neither does a frozen or a hidden column.
-    fn aim_column(&mut self, layout: &C::ItemLayout, column: usize, clear: f32, view: f32) {
+    fn aim_column(&mut self, layout: &C::ItemLayout, column: usize, clear: f32, view: Rect) {
         let scrolled = column >= layout.frozen_columns();
         let Some((place, begin)) = self.column_place(layout, column).filter(|_| scrolled) else { return };
         let end = f64::from(clear);

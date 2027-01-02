@@ -178,8 +178,9 @@ enum Entry {
         to: PathBuf,
         /// Whether something is there.
         leads: bool,
-        /// The file or the folder that it leads to, under an empty path, and what is in the folder. Empty when that is in the
-        /// place of the write, or a folder around it.
+        /// The file or the folder that it leads to, and what is in the folder, each under its full path. What the links in
+        /// that folder lead to is there too, so those links have nothing here. Empty when the link leads to the place of the
+        /// write or to a folder around it.
         outside: Tree,
     },
 }
@@ -290,21 +291,36 @@ impl Place {
     /// Everything in the place. A symbolic link stays a link, and its entry holds what it leads to outside the place.
     fn tree(&self) -> io::Result<Tree> {
         let root = fs::canonicalize(self.folder.path())?;
-        let outside = |link: &Path| match fs::canonicalize(link) {
-            Ok(at) if at.starts_with(&root) || root.starts_with(&at) => Ok(Tree::new()),
-            Ok(at) if at.is_dir() => {
-                let mut tree = self.below(&at, &|_| Ok(Tree::new()))?;
-                tree.insert(PathBuf::new(), Entry::Folder);
-                Ok(tree)
+        self.below(self.folder.path(), &mut |link| self.outside(link, &root))
+    }
+
+    /// What the symbolic link `link` leads to outside the place, whose full path is `root`, and what the links there lead
+    /// to, each file and folder once under its full path.
+    fn outside(&self, link: &Path, root: &Path) -> io::Result<Tree> {
+        let mut tree = Tree::new();
+        let mut links = vec![link.to_path_buf()];
+        while let Some(link) = links.pop() {
+            let Ok(at) = fs::canonicalize(&link) else { continue };
+            if at.starts_with(root) || root.starts_with(&at) || tree.contains_key(&at) {
+                continue;
             }
-            Ok(at) if at.is_file() => Ok(Tree::from([(PathBuf::new(), Entry::File(fs::read(at)?))])),
-            _ => Ok(Tree::new()),
-        };
-        self.below(self.folder.path(), &outside)
+            if at.is_dir() {
+                let inside = self.below(&at, &mut |link| {
+                    links.push(link.to_path_buf());
+                    Ok(Tree::new())
+                })?;
+                tree.extend(inside.into_iter().map(|(name, entry)| (at.join(name), entry)));
+                tree.insert(at, Entry::Folder);
+            } else if at.is_file() {
+                let bytes = fs::read(&at)?;
+                tree.insert(at, Entry::File(bytes));
+            }
+        }
+        Ok(tree)
     }
 
     /// Everything in the folder `top`. `outside` gives what the entry of a symbolic link holds of the place that it leads to.
-    fn below(&self, top: &Path, outside: &dyn Fn(&Path) -> io::Result<Tree>) -> io::Result<Tree> {
+    fn below(&self, top: &Path, outside: &mut dyn FnMut(&Path) -> io::Result<Tree>) -> io::Result<Tree> {
         let mut tree = Tree::new();
         let mut folders = vec![top.to_path_buf()];
         while let Some(folder) = folders.pop() {
@@ -739,6 +755,29 @@ mod tests {
         let folder = away.path().join("folder");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("inner.txt"), "text").unwrap();
+        // A folder with a link to a file, and a folder with a link to that folder. Each has a link that leads in a circle.
+        let (linked, deep) = (away.path().join("linked.txt"), away.path().join("deep.txt"));
+        let (near, far) = (away.path().join("near"), away.path().join("far"));
+        for (folder, links) in [(&near, [("inner", &linked), ("round", &near)]), (&far, [("deep", &deep), ("round", &near)])] {
+            fs::create_dir(folder).unwrap();
+            fs::write(links[0].1, "text").unwrap();
+            for (name, to) in links {
+                std::os::unix::fs::symlink(to, folder.join(name)).unwrap();
+            }
+        }
+        std::os::unix::fs::symlink(&far, near.join("far")).unwrap();
+        // Folders of which each has two links to the next one. So there are 2^40 ways to the file in the last one.
+        let steps: Vec<PathBuf> = (0..=40).map(|at| away.path().join(format!("step-{at}"))).collect();
+        for folder in &steps {
+            fs::create_dir(folder).unwrap();
+        }
+        for pair in steps.windows(2) {
+            for name in ["one", "two"] {
+                std::os::unix::fs::symlink(&pair[1], pair[0].join(name)).unwrap();
+            }
+        }
+        let end = steps[40].join("end.txt");
+        fs::write(&end, "text").unwrap();
         let place = super::Place::new(&GIVEN.writers()[0]).unwrap();
         let art = PathBuf::from("to/art.txt");
         let whole = Tree::from([(art, Entry::File(b"other".to_vec()))]);
@@ -747,6 +786,9 @@ mod tests {
         let rows: [(&Path, &Path, &Tree, &[&str]); _] = [
             (&file, &file, &Tree::new(), &[super::OTHERS]),
             (&folder, &folder.join("inner.txt"), &Tree::new(), &[super::OTHERS]),
+            (&near, &linked, &Tree::new(), &[super::OTHERS]),
+            (&near, &deep, &Tree::new(), &[super::OTHERS]),
+            (&steps[0], &end, &Tree::new(), &[super::OTHERS]),
             (Path::new("../to/art.txt"), &place.inside().join("art.txt"), &whole, &[]),
         ];
         for (to, written, whole, rules) in rows {

@@ -2,6 +2,7 @@
 //! leaves the source.
 
 use super::kit::{Count, Dismissed, List, Marked, ROW_H, RowOut, Words};
+use crate::body::kept_axis::sideways;
 use craft_behavior::{
     CancelReason, CanvasTransform, CellAt, CellRange, CellSelection, CellSpace, ColumnKey, DisplayOrder, EditEvent, EditEvents, GestureId,
     ItemSource, LineIndex, Mixed, PartKey, PressPhase, ScrollPos, Selection, SelectionModel as _, Sense, SheetLayout, SizeHint, SpanLayout, keyed,
@@ -22,7 +23,7 @@ use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Places that differ by less are the same place: the rounding of the layout.
 const SAME: f32 = 0.5;
@@ -1090,6 +1091,8 @@ struct SheetRig {
     hidden_row: Option<u32>,
     /// The cells that the last pass showed, each with its whole rect.
     shown: Vec<(CellAt<usize>, Rect)>,
+    /// The part of the first shown row that no gutter cuts.
+    clear: Rect,
 }
 
 impl SheetRig {
@@ -1112,6 +1115,7 @@ impl SheetRig {
             secondary_picks: false,
             hidden_row: None,
             shown: Vec::new(),
+            clear: Rect::NOTHING,
         };
         rig.idle(3);
         request(&rig.frames.ctx, FocusTarget::Id(log.id()));
@@ -1131,7 +1135,8 @@ impl SheetRig {
     }
 
     fn pass(&mut self, events: Vec<egui::Event>) {
-        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, hidden_row, shown, .. } = self;
+        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, hidden_row, shown, clear, .. } =
+            self;
         let (log, source): (&'static Log, _) = (*log, keyed(rows, |row| *row));
         log.selected_cells.borrow_mut().clear();
         frames.frame(events, |ui| {
@@ -1149,7 +1154,7 @@ impl SheetRig {
                 if *secondary_picks {
                     sheet.items = sheet.items.primary_picks(false).menu_moves_lead(true);
                 }
-                log.take(sheet.show_items(ui, &source, &mut |key, item| {
+                let out = sheet.show_items(ui, &source, &mut |key, item| {
                     let mut row = ProbeRow::new(*key, log);
                     row.cells = item.cells().iter().map(|(_, rect)| *rect).collect();
                     shown.extend(item.cells().iter().map(|(column, rect)| {
@@ -1157,7 +1162,9 @@ impl SheetRig {
                         (CellAt::new(*key, (0..COLUMNS.len() as u32).find(named).expect("a column of the sheet")), *rect)
                     }));
                     row
-                }));
+                });
+                *clear = out.shown.first().map_or(Rect::NOTHING, |row| row.visible_rect);
+                log.take(out);
             });
             if *keeps {
                 *selection = held;
@@ -1439,6 +1446,33 @@ fn an_arrow_shows_a_cell_clear_of_a_docked_bar() {
     assert!(docked > floating + 1.0 && docked < CELL_W, "scrolled {docked} beside the docked bar and {floating} without it");
 }
 
+/// 17.7: the wheel and an arrow scroll the last column of a sheet until it is clear of a docked scroll bar, and it stays
+/// there. An arrow does so in both reading directions, and also when the columns fit the view and only the gutter cuts
+/// them.
+#[trial]
+fn the_last_column_scrolls_clear_of_a_docked_bar() {
+    let last = COLUMNS.len() as u32 - 1;
+    for (rtl, columns_in_view, wheel) in [(false, 3.7, false), (true, 3.7, false), (false, 6.0, false), (true, 6.0, false), (false, 3.7, true)] {
+        let what = format!("right to left {rtl}, {columns_in_view} columns in view, by the wheel {wheel}");
+        let mut rig = SheetRig::cut_off(CellAt::new(1, if wheel { 1 } else { last - 1 }), rtl);
+        (rig.docked, rig.view.x) = (true, columns_in_view * CELL_W);
+        rig.idle(2);
+        if wheel {
+            rig.pass(vec![pointer::moved(Rect::from_min_size(ORIGIN, rig.view).center())]);
+            rig.pass(vec![sideways(-1000.0)]);
+            rig.idle(60);
+        } else {
+            rig.press(if rtl { Key::ArrowLeft } else { Key::ArrowRight }, Modifiers::NONE);
+            rig.idle(3);
+            assert_eq!(rig.active(), CellAt::new(1, last), "{what}");
+        }
+        let (_, cell) = rig.shown.iter().find(|(cell, _)| cell.column == last).unwrap_or_else(|| panic!("{what}: the last column shows"));
+        assert!(rig.clear.width() < rig.view.x - 1.0, "premise: {what}: the gutter cuts the rows: {:?}", rig.clear);
+        let (end, edge) = if rtl { (cell.left(), rig.clear.left()) } else { (cell.right(), rig.clear.right()) };
+        assert!((end - edge).abs() < SAME, "{what}: the last column ends at {end}, and the gutter starts at {edge}");
+    }
+}
+
 /// A revealed cell shows clear of a docked scroll bar that appears only when the revealed row is measured.
 #[trial]
 fn a_cell_reveal_clears_the_gutter_that_appears_after_measuring() {
@@ -1604,7 +1638,8 @@ fn a_press_on_a_part_of_a_merged_cell_acts_on_all_of_it() {
     rig.select(first);
     rig.idle(2);
     let part = Vec2::new(2.5 * CELL_W, 2.5 * ROW_H);
-    for (held, selected) in [(false, true), (true, false), (true, true)] {
+    let parts = BTreeSet::from([(1, 1), (1, 2), (2, 1), (2, 2)]);
+    for (held, wanted) in [(false, parts.clone()), (true, BTreeSet::new()), (true, parts)] {
         if held {
             rig.frames.hold(Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
         }
@@ -1612,7 +1647,8 @@ fn a_press_on_a_part_of_a_merged_cell_acts_on_all_of_it() {
         rig.frames.hold(Modifiers::NONE);
         rig.idle(2);
         assert_eq!(rig.active(), first, "Ctrl held {held}");
-        assert_eq!(!rig.log.selected_cells.borrow().is_empty(), selected, "Ctrl held {held}: {:?}", rig.log.selected_cells.borrow());
+        let selected: BTreeSet<_> = rig.log.selected_cells.borrow().iter().map(|cell| (cell.row, cell.column)).collect();
+        assert_eq!(selected, wanted, "Ctrl held {held}: the parts that show as selected");
     }
     rig.press(Key::PageDown, Modifiers::NONE);
     assert_eq!(rig.active(), CellAt::new(first.row + page, first.column), "Page Down from the merged cell");

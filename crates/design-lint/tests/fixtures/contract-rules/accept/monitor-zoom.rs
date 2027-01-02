@@ -54,6 +54,77 @@ mod beside {
     }
 }
 
+/// A function of the module's own hides the one that a glob import brings in, also for the module below.
+mod of_its_own {
+    use craft_behavior::placement::*;
+
+    fn monitor_of(name: &str) -> bool {
+        name.is_empty()
+    }
+
+    fn by_name() -> bool {
+        monitor_of("name")
+    }
+
+    mod below {
+        use super::*;
+
+        fn by_name() -> bool {
+            monitor_of("name")
+        }
+    }
+}
+
+/// An item in a block hides what the module imports under its name.
+mod in_a_block {
+    use craft_behavior::placement as places;
+    use craft_behavior::placement::monitor_of as locate;
+
+    fn by_function() -> bool {
+        fn locate(name: &str) -> bool {
+            name.is_empty()
+        }
+        locate("name")
+    }
+
+    fn by_module() -> bool {
+        mod places {
+            pub fn monitor_of(name: &str) -> bool {
+                name.is_empty()
+            }
+        }
+        places::monitor_of("name")
+    }
+}
+
+/// A module of the file's own under the name of the crate.
+mod under_the_name_of_the_crate {
+    use stand_in as craft_behavior;
+
+    mod stand_in {
+        pub mod placement {
+            pub fn monitor_of(name: &str) -> bool {
+                name.is_empty()
+            }
+        }
+    }
+
+    fn by_name() -> bool {
+        craft_behavior::placement::monitor_of("name")
+    }
+}
+
+/// Imports that name each other lead nowhere.
+mod in_a_circle {
+    use first as second;
+    use second as first;
+    use super::*;
+
+    fn by_name() -> bool {
+        first::monitor_of("name")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

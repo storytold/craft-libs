@@ -441,6 +441,10 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     lead_room: f32,
     /// The ends of the scroll bar's thumb zoom the rows, so the bar always shows (`CollectionProps::bar_zooms`).
     bar_zooms: bool,
+    /// The scroll bar has a gutter of its own, which cuts the rows (`CollectionProps::docked_bar`).
+    docked_bar: bool,
+    /// The columns have widths of their own, as a sheet's do, and do not share the view's width (`take_extent`).
+    own_columns: bool,
     /// Lane included in the measured height before the parent assigns a width.
     measured_bar: f32,
     /// Height reserved below the rows when table columns overflow.
@@ -605,6 +609,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x_at_read: 0.0,
             lead_room: 0.0,
             bar_zooms: false,
+            docked_bar: false,
+            own_columns: false,
             measured_bar: 0.0,
             horizontal_bar: 0.0,
             scroll_look: None,

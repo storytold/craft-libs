@@ -589,6 +589,21 @@ fn a_key_that_extends_the_range_scrolls_to_the_end_that_moves() {
     assert_eq!(rig.active(), Some(CellAt::new(0, 1)), "premise: Tab moved the active cell in the pass of the arrow");
     assert!(rig.shows(CellAt::new(0, 99)), "Tab and an extending arrow in one pass: {:?}", rig.state.borrow().scroll);
 
+    // A jump to one end of the range and an extending arrow back to the other leave the range as it was, with its ends
+    // changed over.
+    for (jump, back, far) in [(Key::ArrowRight, Key::ArrowLeft, CellAt::new(0, 99)), (Key::ArrowDown, Key::ArrowUp, CellAt::new(199, 0))] {
+        let range = CellRange::cells(CellAt::new(0, 0), far);
+        let selection = CellSelection::range(range.clone());
+        let mut rig = rig_over(|| Short::new(200, 100), selection, 1.0, |grid| grid);
+        rig.scroll_to(far.column as f32 * COLUMN / 2.0, far.row as f32 * ROW / 2.0);
+        assert!(!rig.shows(CellAt::new(0, 0)) && !rig.shows(far), "premise: {jump:?}: neither end shows");
+        rig.fixture.frame(vec![key_press(jump, Modifiers::COMMAND), key_press(back, Modifiers::COMMAND | Modifiers::SHIFT)]);
+        rig.fixture.idle(2);
+        assert_eq!(rig.active(), Some(far), "premise: {jump:?} moved the active cell");
+        assert_eq!(rig.state.borrow().selection.current(), Some(&range), "premise: {jump:?} and {back:?} leave the range");
+        assert!(rig.shows(CellAt::new(0, 0)), "{jump:?} and {back:?} in one pass: {:?}", rig.state.borrow().scroll);
+    }
+
     // The range grows over a merged cell whose last row is hidden.
     let model = || Short {
         rows: LineIndex::new(&BTreeMap::from([(1, 0.0)]), ROW, 200),

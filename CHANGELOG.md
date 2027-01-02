@@ -34,6 +34,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ShapingFace` is a font face at one setting of its axes. `ShapingFace::new` makes it from a `FaceData`, and its
   `shape_run` shapes a run. It shares the font's bytes and keeps the face's latest shaping plans, so an app needs no
   plan cache of its own.
+- VectorCraft is the only Craft app that was found to use the changed items: it calls `shape_run` with a `RunInput` in
+  `crates/text/src/shape.rs`. No app was found to use `ShapePlanCache`, `FaceData::harfrust` or `ShapeRunError`.
 - An app that shapes runs changes these calls:
   - `shape_run(&shaper, &input, map, plan)` is now `face.shape_run(&input, map)`.
   - `FaceData::harfrust` and `ShapePlanCache` are removed. `ShapingFace` replaces both, and
@@ -198,6 +200,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sideways, and the active cell left the view at the last visible column. A screen reader is on the cell then.
 - A click on a cell that the view cuts off scrolls the sheet until the cell shows whole. In a merged cell that is larger
   than the view, the clicked part shows whole. What is around the sheet stays where it is.
+- Columns beside a docked scroll bar (`CollectionProps::docked_bar`) scroll sideways until the last one is clear of the
+  bar's gutter. Before, the end of the last column stayed under the gutter.
 - Shift+Cmd/Ctrl+arrow in a `CellGrid`, and End followed by Shift+arrow, scroll to the end of the range that moves.
   Before, they did not scroll. `CellSelection::head_lines` is new and names the row and the column of that end.
 - `Collection::reveal_column` is new and asks once for a column to scroll into view. `Collection::reveal` leaves the lead

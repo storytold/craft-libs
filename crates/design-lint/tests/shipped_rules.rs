@@ -484,6 +484,7 @@ fn an_entry_of_another_file_with_other_capitals_stays() {
         workspace_with(&[("vendor/copy/SOURCE.json", sources.as_str()), ("vendor/copy/src/A.RS", "abc"), ("vendor/copy/src/a.rs", "abc")]);
     let src = workspace.path().join("vendor/copy/src");
     if std::fs::read_dir(&src).unwrap().count() == 1 {
+        eprintln!("SKIPPED: the file system of {} does not tell capitals apart", src.display());
         return;
     }
     let found = stale_in(&workspace);

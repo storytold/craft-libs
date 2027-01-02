@@ -5,8 +5,11 @@
 //! at any zoom but 100 percent. A function that calls it has to name the zoom (a word with `zoom` in it) or
 //! `pixels_per_point`, which includes the zoom. `monitor_of_points` takes points at zoom 1, so the same holds for it. The
 //! rule looks at the innermost function around the call and does not follow the values. Paths are resolved through the
-//! `use` items of the blocks and the module around the call, and through `super` in the same file. A call inside a macro
-//! is not seen.
+//! `use` items of the blocks and the module around the call, also where one of them names another, and through `self` and
+//! `super` in the same file. An item of the file's own hides what a glob import, or a block or module further out, brings
+//! in under its name. A call inside a macro is not seen.
+
+use std::collections::HashSet;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
@@ -34,13 +37,45 @@ pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     lookups.in_scope(true, &mut cx.file.items.iter(), |walk| walk.visit_file(cx.file));
 }
 
-/// What the `use` items of a module or a block bring in.
+/// The names of a module or a block.
 struct Scope {
     /// A module, which does not see the names around it.
     module: bool,
-    /// Each name with its full path, and `None` for a glob import of the path.
+    /// What the `use` items bring in: each name with the path it stands for, and `None` for a glob import of the path.
     found: Vec<(Option<String>, Vec<String>)>,
+    /// The functions, constants and statics that are defined there.
+    values: HashSet<String>,
+    /// The modules and types that are defined there.
+    types: HashSet<String>,
 }
+
+impl Scope {
+    /// Notes the name that `item` defines, if any.
+    fn define(&mut self, item: &Item) {
+        let (names, name) = match item {
+            Item::Fn(item) => (&mut self.values, &item.sig.ident),
+            Item::Const(item) => (&mut self.values, &item.ident),
+            Item::Static(item) => (&mut self.values, &item.ident),
+            Item::Mod(item) => (&mut self.types, &item.ident),
+            Item::Struct(item) => (&mut self.types, &item.ident),
+            Item::Enum(item) => (&mut self.types, &item.ident),
+            Item::Union(item) => (&mut self.types, &item.ident),
+            Item::Trait(item) => (&mut self.types, &item.ident),
+            Item::Type(item) => (&mut self.types, &item.ident),
+            _ => return,
+        };
+        names.insert(name.to_string());
+    }
+
+    /// Whether an item defined there has the name `first`: a value when the path ends with it (`last`), else a module or
+    /// a type.
+    fn defines(&self, first: &str, last: bool) -> bool {
+        if last { self.values.contains(first) } else { self.types.contains(first) }
+    }
+}
+
+/// The imports that a path was resolved through: the place of the scope, and the name, or `None` for its glob imports.
+type Used = Vec<(usize, Option<String>)>;
 
 /// Whether `path` is the full path of a lookup.
 fn is_lookup(path: &[String]) -> bool {
@@ -69,17 +104,20 @@ impl Lookups<'_, '_> {
         self.zoomed = around;
     }
 
-    /// Runs `walk` in the module or the block that holds `items`, with the names that its `use` items bring in.
+    /// Runs `walk` in the module or the block that holds `items`, with the names that they bring in and define.
     fn in_scope(&mut self, module: bool, items: &mut dyn Iterator<Item = &Item>, walk: impl FnOnce(&mut Self)) {
-        let mut found = Vec::new();
+        let mut scope = Scope { module, found: Vec::new(), values: HashSet::new(), types: HashSet::new() };
         for item in items {
-            if let Item::Use(import) = item
-                && !self.skipped(&import.attrs)
-            {
-                flatten_use(&mut Vec::new(), &import.tree, &mut found);
+            if self.skipped(item_attrs(item)) {
+                continue;
+            }
+            if let Item::Use(import) = item {
+                flatten_use(&mut Vec::new(), &import.tree, &mut scope.found);
+            } else {
+                scope.define(item);
             }
         }
-        self.scopes.push(Scope { module, found });
+        self.scopes.push(scope);
         walk(self);
         self.scopes.pop();
     }
@@ -88,28 +126,49 @@ impl Lookups<'_, '_> {
     fn looks_up(&self, call: &ExprCall) -> bool {
         let Expr::Path(path) = &*call.func else { return false };
         let segments: Vec<String> = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-        self.leads_to_lookup(self.scopes.len(), &segments)
+        self.leads_to_lookup(self.scopes.len(), &segments, &mut Used::new())
     }
 
-    /// Whether `path` is the path of a lookup where the first `depth` scopes are around it. The innermost name counts.
-    fn leads_to_lookup(&self, depth: usize, path: &[String]) -> bool {
+    /// Whether `path` is the path of a lookup where the first `depth` scopes are around it. The innermost name counts: in
+    /// each scope an import or an item by that name comes before the glob imports. A name that no scope has is a crate's.
+    /// `used` has the imports on the way to `path`. A named import, and the glob imports of one scope, count once on a way,
+    /// so imports that name each other come to an end.
+    fn leads_to_lookup(&self, depth: usize, path: &[String], used: &mut Used) -> bool {
         let Some((first, rest)) = path.split_first() else { return false };
         let around = self.scopes.get(..depth).unwrap_or_default();
         let module = around.iter().rposition(|scope| scope.module).unwrap_or(0);
-        // The module around that one, without the blocks between them, whose names it does not see.
-        let parent = around.iter().take(module).rposition(|scope| scope.module).map_or(0, |at| at + 1);
-        let names = || around.iter().skip(module).rev().flat_map(|scope| &scope.found);
-        let leads = |full: &[String]| match full {
-            [up, above @ ..] if up == "super" => self.leads_to_lookup(parent, above),
-            _ => is_lookup(full),
-        };
-        if let Some((_, full)) = names().find(|(name, _)| name.as_ref() == Some(first)) {
-            return leads(&[full.as_slice(), rest].concat());
+        if first == "self" {
+            return self.leads_to_lookup(depth.min(module + 1), rest, used);
         }
         if first == "super" {
-            return leads(path);
+            // The module around that one, without the blocks between them, whose names it does not see.
+            let parent = around.iter().take(module).rposition(|scope| scope.module).map_or(0, |at| at + 1);
+            return self.leads_to_lookup(parent, rest, used);
         }
-        is_lookup(path) || names().filter(|(name, _)| name.is_none()).any(|(_, from)| leads(&[from.as_slice(), path].concat()))
+        for (at, scope) in around.iter().enumerate().skip(module).rev() {
+            let named = (at, Some(first.clone()));
+            if !used.contains(&named) {
+                if let Some((name, full)) = scope.found.iter().find(|(name, _)| name.as_ref() == Some(first)) {
+                    return self.leads_through((at, name), &[full.as_slice(), rest].concat(), used);
+                }
+                if scope.defines(first, rest.is_empty()) {
+                    return false;
+                }
+            }
+            let mut globs = scope.found.iter().filter(|(name, _)| name.is_none());
+            if !used.contains(&(at, None)) && globs.any(|(_, from)| self.leads_through((at, &None), &[from.as_slice(), path].concat(), used)) {
+                return true;
+            }
+        }
+        is_lookup(path)
+    }
+
+    /// Whether `path`, for which an import named `name` of the scope at `at` stands, is the path of a lookup there.
+    fn leads_through(&self, (at, name): (usize, &Option<String>), path: &[String], used: &mut Used) -> bool {
+        used.push((at, name.clone()));
+        let leads = self.leads_to_lookup(at + 1, path, used);
+        used.pop();
+        leads
     }
 }
 
