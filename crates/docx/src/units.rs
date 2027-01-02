@@ -146,6 +146,19 @@ pub fn is_off_val(v: &str) -> bool {
     matches!(v.trim(), "0" | "false" | "off" | "False" | "FALSE")
 }
 
+/// An `a:srcRect` edge (ECMA-376 Part 1, `ST_Percentage`): `12.5%` and `12500` crop the same fraction.
+pub(crate) fn crop_fraction(value: &str) -> Option<f32> {
+    let value = value.trim();
+    if value.len() > 40 {
+        return None;
+    }
+    let fraction = match value.strip_suffix('%') {
+        Some(percent) => craft_xml::value::to_f64(percent)? / 100.0,
+        None => int(value)? as f64 / 100_000.0,
+    };
+    Some(fraction.clamp(0.0, 1.0) as f32)
+}
+
 /// ST_OnOff: absent `w:val` = on; `0`, `false`, `off` = off.
 pub fn on_off(e: &El) -> bool {
     match e.attr("w:val") {

@@ -123,6 +123,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   baseline. The names count as they are stored, so a `source.json` is not the record on any system. A record that cannot be
   looked up is now an error of the run.
 
+### craft-docx: cropped pictures stay cropped in Word 2003 XML
+
+- `write_wordml2003` now writes a picture's crop, so a picture cropped in a document opens cropped again from a Word 2003
+  XML file instead of showing the whole image.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
