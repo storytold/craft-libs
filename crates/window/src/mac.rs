@@ -3,7 +3,7 @@
 //! AppKit places the lights; their size and position change between macOS versions (they grew
 //! in macOS 26). [`measure`] reads the zoom button of a titled window with a full-size content
 //! view and gives the [`MacInset`] the title bar reserves. [`Cache`] keeps the result: the AppKit
-//! calls run again only after leaving full screen or when the scale changes. Before a window
+//! calls run again after leaving full screen, a scale change or a change by [`set_unified_toolbar`]. Before a window
 //! exists [`os_default`] gives [`default_inset`] for the running macOS version.
 //!
 //! # Checklist on a Mac
@@ -20,6 +20,7 @@
 //!   equal to the lights.
 
 use crate::policy::MacInset;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How far AppKit's corner resize area reaches into a titled, resizable window along each edge: AppKit takes a press
 /// there before the content sees it and shows its resize cursor. Measured on macOS 26 as a 19 pt square at each
@@ -87,17 +88,20 @@ pub fn default_inset(major: u32) -> MacInset {
     inset_from_lights(lights).unwrap_or_default()
 }
 
-/// The measured inset, kept as app state and re-measured when the scale changes or full screen ends.
+// All windows share the measurement, but each viewport keeps its own cache.
+static TOOLBAR_REVISION: AtomicUsize = AtomicUsize::new(0);
+
+/// The measured inset, refreshed on scale changes, leaving full screen and changes by [`set_unified_toolbar`].
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
     measured: Option<MacInset>,
-    scale: Option<u32>,
+    key: Option<(u32, usize)>,
 }
 
 impl Cache {
-    /// The inset for this frame. `measure` runs only when there is no measurement, the scale
-    /// changed since it, or full screen ended since it; it returns `None` while no window can be
-    /// measured, and the next frame tries again. Without a measurement the result is `default`.
+    /// The inset for this frame. `measure` runs only when there is no current measurement.
+    /// It returns `None` while no window can be measured, and the next frame tries again.
+    /// Without a measurement the result is `default`.
     /// `None` in full screen.
     pub fn inset(
         &mut self,
@@ -111,13 +115,13 @@ impl Cache {
             self.measured = None;
             return None;
         }
-        let key = scale.to_bits();
-        if self.scale != Some(key) {
+        let key = (scale.to_bits(), TOOLBAR_REVISION.load(Ordering::Relaxed));
+        if self.key != Some(key) {
             self.measured = None;
         }
         if self.measured.is_none() {
             self.measured = measure();
-            self.scale = self.measured.map(|_| key);
+            self.key = self.measured.map(|_| key);
         }
         Some(self.measured.unwrap_or_else(default))
     }
@@ -321,5 +325,77 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
     {
         let _ = (title, opacity);
         false
+    }
+}
+
+/// Gives the AppKit windows titled `title` an empty unified toolbar, as a Finder window has: AppKit then makes the
+/// title bar as tall as the toolbar and centres the traffic lights in it, with a matching left inset, and keeps
+/// them there through resizing, full screen and appearance changes. An app-drawn bar under a transparent title bar
+/// takes its height (twice `centre_from_top`) and its leading room from [`measure`]. Like [`set_opacity`] it finds
+/// the window by title. Returns whether a window titled `title` has the toolbar, or `false` on macOS before 11.
+///
+/// A change makes the next [`Cache::inset`] measure again. [`measure`] reads the first titled
+/// full-size-content window, so give the toolbar to every such window of the app, not to some of them.
+pub fn set_unified_toolbar(title: &str) -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSTitlebarSeparatorStyle, NSToolbar, NSWindowToolbarStyle};
+        use objc2_foundation::NSString;
+
+        if !objc2::available!(macos = 11.0) {
+            return false;
+        }
+        let Some(mtm) = MainThreadMarker::new() else { return false };
+        let title = NSString::from_str(title);
+        let mut found = false;
+        for window in NSApplication::sharedApplication(mtm).windows().iter() {
+            if window.title().isEqualToString(&title) {
+                found = true;
+                let toolbar = window.toolbar();
+                if toolbar.as_ref().is_some_and(|bar| bar.isVisible())
+                    && window.toolbarStyle() == NSWindowToolbarStyle::Unified
+                    && window.titlebarSeparatorStyle() == NSTitlebarSeparatorStyle::None
+                {
+                    continue;
+                }
+                let toolbar = toolbar.unwrap_or_else(|| {
+                    let toolbar = NSToolbar::new(mtm);
+                    window.setToolbar(Some(&toolbar));
+                    toolbar
+                });
+                toolbar.setVisible(true);
+                window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+                // The app's bar draws its own separator.
+                window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+                TOOLBAR_REVISION.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        found
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = title;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_toolbar_change_refreshes_each_windows_inset_at_the_same_scale() {
+        let mut caches = [Cache::default(), Cache::default()];
+        let before = default_inset(25);
+        let after = default_inset(26);
+        for cache in &mut caches {
+            cache.inset(2.0, false, MacInset::default, || Some(before));
+            assert_eq!(cache.inset(2.0, false, MacInset::default, || Some(after)), Some(before));
+        }
+        TOOLBAR_REVISION.fetch_add(1, Ordering::Relaxed);
+        for cache in &mut caches {
+            assert_eq!(cache.inset(2.0, false, MacInset::default, || Some(after)), Some(after));
+        }
     }
 }

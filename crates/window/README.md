@@ -116,7 +116,8 @@ that window. The feature links libwayland-client.
 `mac::measure` measures the zoom button of a titled full-size-content window and returns the
 `MacInset` the app's bar reserves: `leading` is the width to the end of the lights plus the gap
 they keep from the top, `centre_from_top` their centre line. `mac::Cache` keeps the result and
-measures again only after leaving full screen or on a scale change. Until a window can be measured
+measures again after leaving full screen, a scale change or a change by `mac::set_unified_toolbar`
+(macOS 11 or later). Until a window can be measured
 `mac::default_inset(major)` gives the inset for the running macOS version (67 / 14 before macOS 26,
 78 / 16 from 26, the latter measured on 27). In full screen there is none.
 
