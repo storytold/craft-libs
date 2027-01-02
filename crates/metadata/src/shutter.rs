@@ -43,7 +43,7 @@ pub enum ShutterKind {
 pub(crate) const FRONT_CURTAIN: u16 = 0x201a;
 pub(crate) const TAG_9050: u16 = 0x9050;
 const A7V_9400_LEN: usize = 436;
-const A7V_9050_LEN: usize = 256;
+pub(crate) const A7V_9050_LEN: usize = 256;
 /// More releases than a shutter is rated for many times over: a value past it is not a count.
 const MAX_COUNT: u32 = 10_000_000;
 

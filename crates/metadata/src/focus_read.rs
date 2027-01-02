@@ -54,7 +54,8 @@ const NOTE_TAGS: [u16; 11] = [
 ];
 
 /// The blocks among them that a decoder reads at one length only (the a7 V's), with that length.
-const SIZED_BLOCKS: [(u16, u64); 1] = [(sequence::TAG_9400, sequence::A7V_9400_LEN as u64)];
+const SIZED_BLOCKS: [(u16, u64); 2] =
+    [(sequence::TAG_9400, sequence::A7V_9400_LEN as u64), (crate::shutter::TAG_9050, crate::shutter::A7V_9050_LEN as u64)];
 
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,7 +65,7 @@ pub struct HeaderRead {
     pub focus: Option<FocusPoint>,
     /// The drive mode and frame number that same whole-file read gives (its `capture_sequence`).
     pub sequence: Option<CaptureSequence>,
-    /// The shutter a whole-file read gives ([`crate::extract`]`(file).shutter`).
+    /// The shutter that same whole-file read gives (its `shutter`).
     pub shutter: Option<crate::Shutter>,
     /// Bytes read from the file.
     pub bytes_read: u64,

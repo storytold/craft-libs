@@ -1,5 +1,5 @@
 use super::*;
-use crate::focus::read_header;
+use crate::focus::{HEADER_PREFIX, HeaderRead, read_header};
 use craft_tiff::{ByteOrder, IfdBuilder, TiffWriter, Value, tags as t};
 
 /// Store `p` as the `0x94xx`/`0x9050` blocks do: `p³ mod 249`, bytes from 249 as they are.
@@ -78,15 +78,52 @@ fn other_bodies_and_unchecked_values_name_no_shutter() {
     assert_eq!(read(&file("ILCE-7M5", (0, 0), 5, 1)), None, "a front-curtain value not seen on files");
 }
 
-#[test]
-fn the_header_read_names_the_same_shutter() {
-    let f = file("ILCE-7M5", (0, 0), 1, 3907);
-    let r = read_header(f.len() as u64, &mut |off, buf: &mut [u8]| {
+fn header_read(f: &[u8]) -> HeaderRead {
+    read_header(f.len() as u64, &mut |off, buf: &mut [u8]| {
         let s = off as usize;
         buf.copy_from_slice(&f[s..s + buf.len()]);
         Ok(())
     })
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn the_header_read_names_the_same_shutter() {
+    let f = file("ILCE-7M5", (0, 0), 1, 3907);
+    let r = header_read(&f);
     assert!(r.shutter.is_some());
     assert_eq!(r.shutter, read(&f));
+}
+
+/// `f` with its `0x9050` block moved to the end of the file, past the first read, and said to be `len` bytes.
+fn with_far_9050(mut f: Vec<u8>, len: usize) -> Vec<u8> {
+    let entry = [&TAG_9050.to_le_bytes()[..], &7u16.to_le_bytes(), &(A7V_9050_LEN as u32).to_le_bytes()].concat();
+    let at = f.windows(entry.len()).position(|w| w == entry.as_slice()).unwrap();
+    let old = u32::from_le_bytes(f[at + 8..at + 12].try_into().unwrap()) as usize;
+    let mut block = f[old..old + A7V_9050_LEN].to_vec();
+    block.resize(len, 0);
+    f.resize(f.len() + 2 * HEADER_PREFIX as usize, 0);
+    let new = f.len() as u32;
+    f[at + 4..at + 8].copy_from_slice(&(len as u32).to_le_bytes());
+    f[at + 8..at + 12].copy_from_slice(&new.to_le_bytes());
+    f.extend_from_slice(&block);
+    f
+}
+
+/// A `0x9050` block of a length the decoder doesn't read is not fetched, however long the file says it is:
+/// the header read still names the shutter a whole-file read names. At the a7 V's length it is fetched from
+/// wherever it lies, and the count comes with it.
+#[test]
+fn a_count_block_the_decoder_does_not_read_costs_the_header_read_nothing() {
+    let mech = file("ILCE-7M5", (0, 0), 0, 3908);
+    for len in [3 << 20, 200] {
+        let f = with_far_9050(mech.clone(), len);
+        assert_eq!(read(&f), Some(Shutter { kind: ShutterKind::Mechanical, count: None }), "{len}");
+        let r = header_read(&f);
+        assert_eq!(r.shutter, read(&f), "{len}");
+        assert!(r.bytes_read <= HEADER_PREFIX, "{len}: read {} bytes", r.bytes_read);
+    }
+    let f = with_far_9050(mech, A7V_9050_LEN);
+    assert!(read(&f).is_some_and(|s| s.count.is_some()));
+    assert_eq!(header_read(&f).shutter, read(&f));
 }
