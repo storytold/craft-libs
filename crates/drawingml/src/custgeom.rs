@@ -18,17 +18,26 @@ use crate::preset::FillMode;
 
 /// A connection site of a custom geometry (`a:cxnLst`): where a connector end glues. `x` and `y`
 /// are fractions of the shape's box (0 = left/top, 1 = right/bottom; outside that range is
-/// allowed), so the site keeps its place when the shape is resized.
+/// allowed), so the site keeps its place when the shape is resized. `ang` is the direction a
+/// connector leaves the site, in degrees clockwise from the positive x axis (`a:cxn@ang`): a
+/// presentation app lays an elbow connector's first segment along it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ConnectionSite {
     pub x: f64,
     pub y: f64,
+    pub ang: f64,
 }
 
 impl ConnectionSite {
+    /// A site at (`x`, `y`) whose connectors leave to the right (angle 0).
     pub const fn new(x: f64, y: f64) -> Self {
-        ConnectionSite { x, y }
+        ConnectionSite { x, y, ang: 0.0 }
+    }
+
+    /// The same site with connectors leaving at `ang` degrees.
+    pub const fn with_angle(self, ang: f64) -> Self {
+        ConnectionSite { ang, ..self }
     }
 }
 
@@ -479,10 +488,10 @@ pub fn parse_path(d: &str) -> Vec<(char, Vec<f64>)> {
 /// in EMU: its sites keep their fractions through a round trip.
 pub const INHERITED_EXTENT_EMU: f64 = 21600.0;
 
-/// `a:cxnLst`: the connection sites as fractions of the shape's box, in file order (connectors
-/// refer to them by index, so a `cxn` without a `pos` keeps its place as the box's corner).
-/// Positions are in the shape's own coordinate space, `w_emu` × `h_emu` (the extent, where the
-/// guides are evaluated), not in a path's `w`/`h` space.
+/// `a:cxnLst`: the connection sites as fractions of the shape's box with their angles in degrees,
+/// in file order (connectors refer to them by index, so a `cxn` without a `pos` keeps its place as
+/// the box's corner). Positions are in the shape's own coordinate space, `w_emu` × `h_emu` (the
+/// extent, where the guides are evaluated), not in a path's `w`/`h` space.
 pub fn read_cxn_lst(cg: &El, w_emu: f64, h_emu: f64) -> Vec<ConnectionSite> {
     let Some(list) = cg.child(Local("cxnLst")) else { return vec![] };
     let mut g = Guides::new(w_emu, h_emu);
@@ -492,18 +501,16 @@ pub fn read_cxn_lst(cg: &El, w_emu: f64, h_emu: f64) -> Vec<ConnectionSite> {
     list.children(Local("cxn"))
         .take(1000)
         .map(|c| {
-            c.child(Local("pos"))
-                .map(|pos| {
-                    let (x, y) = pt(&g, pos);
-                    ConnectionSite::new(frac(x, w_emu), frac(y, h_emu))
-                })
-                .unwrap_or_default()
+            // `ang` is an adjustable angle: a guide name or 60000ths of a degree.
+            let ang = finite(g.get(c.attr("ang").unwrap_or("0")) / DEG);
+            let (x, y) = c.child(Local("pos")).map(|pos| pt(&g, pos)).unwrap_or_default();
+            ConnectionSite::new(frac(x, w_emu), frac(y, h_emu)).with_angle(ang)
         })
         .collect()
 }
 
 /// Write custom paths as `a:custGeom`. Coordinates are integers in the file, so small path spaces
-/// are scaled up. `sites` go out as `a:cxnLst` in the shape's space `ext` (EMU).
+/// are scaled up. `sites` go out as `a:cxnLst` in the shape's space `ext` (EMU), with their angles.
 pub fn write_cust_geom(w: &mut Writer, paths: &[CustomPath], sites: &[ConnectionSite], ext: (i64, i64)) {
     w.open("a:custGeom", &[]);
     for list in ["a:avLst", "a:gdLst", "a:ahLst"] {
@@ -514,8 +521,9 @@ pub fn write_cust_geom(w: &mut Writer, paths: &[CustomPath], sites: &[Connection
     } else {
         w.open("a:cxnLst", &[]);
         let emu = |f: f64, size: i64| (finite(f) * size as f64).round().clamp(-2.0e9, 2.0e9) as i64;
+        let ang = |deg: f64| (finite(deg) * DEG).round().clamp(-2.0e9, 2.0e9) as i64;
         for s in sites.iter().take(1000) {
-            w.tag("a:cxn").attr("ang", "0").open();
+            w.tag("a:cxn").attr("ang", ang(s.ang)).open();
             w.tag("a:pos").attr("x", emu(s.x, ext.0)).attr("y", emu(s.y, ext.1)).empty();
             w.close();
         }
@@ -768,13 +776,15 @@ mod tests {
     }
 
     /// `a:cxnLst` positions are in the shape's space (the extent, with its guides), not the
-    /// path's own `w`/`h`; they come back as fractions of the box and go out again in EMU.
+    /// path's own `w`/`h`; they come back as fractions of the box and go out again in EMU. Each
+    /// site's angle, a number in 60000ths of a degree or a guide name, comes back in degrees and
+    /// goes out as it came, so distinct angles stay distinct.
     #[test]
     fn connection_sites_read_in_the_shape_space_and_write_back() {
         let x = br#"<a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-            <a:avLst/><a:gdLst><a:gd name="mid" fmla="*/ h 1 2"/></a:gdLst><a:ahLst/>
+            <a:avLst/><a:gdLst><a:gd name="mid" fmla="*/ h 1 2"/><a:gd name="half" fmla="val 10800000"/></a:gdLst><a:ahLst/>
             <a:cxnLst><a:cxn ang="0"><a:pos x="0" y="mid"/></a:cxn><a:cxn ang="5400000"><a:pos x="r" y="mid"/></a:cxn>
-              <a:cxn ang="0"/><a:cxn ang="0"><a:pos x="500" y="625"/></a:cxn></a:cxnLst>
+              <a:cxn ang="0"/><a:cxn ang="half"><a:pos x="500" y="625"/></a:cxn></a:cxnLst>
             <a:rect l="0" t="0" r="r" b="b"/>
             <a:pathLst><a:path w="100" h="50"><a:moveTo><a:pt x="0" y="25"/></a:moveTo><a:lnTo><a:pt x="100" y="25"/></a:lnTo></a:path></a:pathLst>
         </a:custGeom>"#;
@@ -782,7 +792,12 @@ mod tests {
         let sites = read_cxn_lst(&d, 1000.0, 500.0);
         assert_eq!(
             sites,
-            vec![ConnectionSite::new(0.0, 0.5), ConnectionSite::new(1.0, 0.5), ConnectionSite::new(0.0, 0.0), ConnectionSite::new(0.5, 1.25)],
+            vec![
+                ConnectionSite::new(0.0, 0.5),
+                ConnectionSite::new(1.0, 0.5).with_angle(90.0),
+                ConnectionSite::new(0.0, 0.0),
+                ConnectionSite::new(0.5, 1.25).with_angle(180.0),
+            ],
             "a cxn without a pos keeps its index (a connector may point past it)"
         );
         assert!(read_cxn_lst(&d, 0.0, 0.0).iter().all(|s| s.x == 0.0 && s.y == 0.0), "a zero extent gives no division by zero");
@@ -790,7 +805,7 @@ mod tests {
         let mut w = Writer::new();
         write_cust_geom(&mut w, &paths, &sites, (1000, 500));
         let out = w.finish();
-        assert!(out.contains(r#"<a:cxnLst><a:cxn ang="0"><a:pos x="0" y="250"/></a:cxn><a:cxn ang="0"><a:pos x="1000" y="250"/></a:cxn><a:cxn ang="0"><a:pos x="0" y="0"/></a:cxn><a:cxn ang="0"><a:pos x="500" y="625"/></a:cxn></a:cxnLst>"#), "{out}");
+        assert!(out.contains(r#"<a:cxnLst><a:cxn ang="0"><a:pos x="0" y="250"/></a:cxn><a:cxn ang="5400000"><a:pos x="1000" y="250"/></a:cxn><a:cxn ang="0"><a:pos x="0" y="0"/></a:cxn><a:cxn ang="10800000"><a:pos x="500" y="625"/></a:cxn></a:cxnLst>"#), "{out}");
         let mut w = Writer::new();
         write_cust_geom(&mut w, &paths, &[], (1000, 500));
         assert!(w.finish().contains("<a:cxnLst/>"), "no sites: the empty list as before");
