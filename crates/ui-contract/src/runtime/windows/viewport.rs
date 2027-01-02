@@ -301,6 +301,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             });
         }
         body(ui);
+        if spec.kind == WindowKind::Tool {
+            give_keys_back_after_click(&ctx, viewport);
+        }
         if spec.transparent && see_through(&ctx) == SeeThrough::Never {
             fill_corners(&ctx, viewport);
         }
@@ -587,24 +590,7 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
         return;
     }
     let now = crate::runtime::egui::pass::now(ctx);
-    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win. The
-    // focus can have changed since the last pass of a window that did not run in the root pass, so the listing of it wins.
-    let mut reported: Vec<(ViewportId, viewports::Facts)> = viewports::reported(ctx)
-        .into_iter()
-        .map(|(id, listed)| {
-            let own = id != ViewportId::ROOT && settling.is_none_or(|settling| settling.ran.contains(&id));
-            let recorded = || PerViewport::<Record>::with_existing(ctx, id, |record| record.facts).flatten();
-            (id, own.then(recorded).flatten().unwrap_or(listed))
-        })
-        .collect();
-    // The listing leaves out a window that opened in this frame, which may have the focus already.
-    for id in settling.map(|settling| settling.open).unwrap_or_default() {
-        if reported.iter().all(|(listed, _)| listed != id)
-            && let Some(facts) = PerViewport::<Record>::with_existing(ctx, *id, |record| record.facts).flatten()
-        {
-            reported.push((*id, facts));
-        }
-    }
+    let reported = reported_facts(ctx, settling);
     let pressed = pressed_lately(ctx, viewport);
     // The root pass that ends asked the system: the palette still reports a focus it lost to another app. When the app
     // became active after that, the next root pass decides.
@@ -633,18 +619,88 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
     }
     // A return that waits keeps the time of the first decision, so the wait ends.
     let due = if waits { due } else { now + super::FOCUS_HANDOFF_WAIT };
+    return_focus_when_current(ctx, to, viewport, facts, (due, active_at));
+}
+
+/// The facts of every window the app reports, and at the end of a root pass (`settling`) those of the open windows that
+/// the root's listing leaves out.
+fn reported_facts(ctx: &Context, settling: Option<Settling<'_>>) -> Vec<(ViewportId, viewports::Facts)> {
+    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win. The
+    // focus can have changed since the last pass of a window that did not run in the root pass, so the listing of it wins.
+    let mut reported: Vec<(ViewportId, viewports::Facts)> = viewports::reported(ctx)
+        .into_iter()
+        .map(|(id, listed)| {
+            let own = id != ViewportId::ROOT && settling.is_none_or(|settling| settling.ran.contains(&id));
+            let recorded = || PerViewport::<Record>::with_existing(ctx, id, |record| record.facts).flatten();
+            (id, own.then(recorded).flatten().unwrap_or(listed))
+        })
+        .collect();
+    // The listing leaves out a window that opened in this frame, which may have the focus already.
+    for id in settling.map(|settling| settling.open).unwrap_or_default() {
+        if reported.iter().all(|(listed, _)| listed != id)
+            && let Some(facts) = PerViewport::<Record>::with_existing(ctx, *id, |record| record.facts).flatten()
+        {
+            reported.push((*id, facts));
+        }
+    }
+    reported
+}
+
+/// Gives the focus back to `to` from the palette `from`, as [`return_focus`] does, once `to`'s facts are current.
+fn return_focus_when_current(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts, (due, active_at): (f64, Option<u64>)) {
     // A child window whose own pass has not run in this frame may have been minimized since: it takes the focus back in
     // its own pass, which reads it now.
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     if to != ViewportId::ROOT && PerViewport::<Record>::with(ctx, to, |record| record.facts_frame) != Some(frame) {
         shared(ctx, |shared| {
             shared.focus_return_pending.retain(|(window, _, _)| *window != to);
-            shared.focus_return_pending.push((to, viewport, due));
+            shared.focus_return_pending.push((to, from, due));
         });
         crate::runtime::egui::repaint::request_of(ctx, to);
         return;
     }
-    return_focus(ctx, to, viewport, facts, (due, active_at));
+    return_focus(ctx, to, from, facts, (due, active_at));
+}
+
+/// A tool window gives the keyboard back after a click in it, as palettes do: the keys stay with the window the user
+/// works in, so its shortcuts and keys such as Return and Space reach it. The click is judged in a pass after it, once
+/// what it opened shows and its press no longer ends a focus return ([`pressed_lately`]): a click that left the keyboard
+/// in a text field, or that opened a menu or other popup, keeps it, and so does a new press.
+fn give_keys_back_after_click(ctx: &Context, viewport: ViewportId) {
+    let focused = viewports::current(ctx).focus_reported;
+    let (clicked, down) = ctx.input(|input| (input.pointer.any_click(), input.pointer.any_down()));
+    let returning = shared(ctx, |shared| shared.focus_return_pending.iter().any(|(_, from, _)| *from == viewport));
+    let pressed = pressed_lately(ctx, viewport);
+    let judge = PerViewport::<Record>::with(ctx, viewport, |record| {
+        // A press that ends the focus return of a palette shown again keeps the keyboard there, as does its click.
+        record.press_ends_return |= (down || clicked) && (returning || record.focus_back.is_some());
+        let keeps = record.press_ends_return;
+        record.press_ends_return &= down;
+        let armed = focused && !down && !keeps && (clicked || record.keys_back_after_click);
+        record.keys_back_after_click = armed && (clicked || pressed);
+        armed
+    });
+    if !judge {
+        return;
+    }
+    if clicked || pressed {
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+        return;
+    }
+    let typing = crate::runtime::egui::focus::focused(ctx).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+    let opening = shared(ctx, |shared| !shared.focus_opening.is_empty());
+    if typing || opening || crate::runtime::overlay::popup_or_modal_open(ctx) {
+        return;
+    }
+    // The other palettes lie over the window they belong to, in front of it in the order: none of them gets the keyboard.
+    let to = shared(ctx, |shared| {
+        let tool = |shown: &ViewportId| shared.tool_windows.iter().any(|(_, tool)| tool == shown);
+        shared.stacking.iter().rev().copied().find(|shown| *shown != viewport && !tool(shown))
+    });
+    // A window that closed gets no focus.
+    let Some((to, facts)) = to.and_then(|to| reported_facts(ctx, None).into_iter().find(|(id, _)| *id == to)) else { return };
+    let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+    return_focus_when_current(ctx, to, viewport, &facts, (due, None));
 }
 
 /// Whether the system reported the app inactive in the last root pass. In the pass of a deferred window the report can be
@@ -697,7 +753,9 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
     let elsewhere = newest.iter().any(|(window, facts)| ![viewport, from].contains(window) && facts.focus_reported);
     let palette = newest.iter().find(|(window, _)| *window == from).map(|(_, facts)| *facts).or_else(|| recorded(from));
     let focused = palette.is_some_and(|facts| facts.focus_reported) && !lost_focus_since(ctx, from);
-    if !elsewhere && focused && !pressed_lately(ctx, from) {
+    // So can a popup window that is opening.
+    let opening = shared(ctx, |shared| !shared.focus_opening.is_empty());
+    if !elsewhere && !opening && focused && !pressed_lately(ctx, from) {
         return_focus(ctx, viewport, from, facts, (due, None));
     }
 }

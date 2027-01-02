@@ -920,6 +920,11 @@ pub(crate) struct Record {
     /// After the app's state showed the hidden window again: the window that had the OS focus then, which gets the focus
     /// back if the shown window takes it. Showing a window that was open before activates it on Windows and macOS.
     focus_back: Option<FocusBack>,
+    /// A click in this tool window ended: a next pass gives the keyboard back to the window that had it, unless the click
+    /// left the keyboard in a text field or opened a popup.
+    keys_back_after_click: bool,
+    /// The press that is down in this tool window ended the focus return of [`Record::focus_back`]: its click gives nothing back.
+    press_ends_return: bool,
     /// The root frame in which the window's own pass last read its facts. `None` once [`set_input`] has replaced them with
     /// the root's listing of the window.
     facts_frame: Option<u64>,
@@ -2354,11 +2359,13 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     }
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
     if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
-        // The user moved the focus: a palette shown again keeps it, and no focus is on its way back.
+        // The user moved the focus: a palette shown again keeps it, and no focus is on its way back, nor from a click in
+        // the palette left.
         PerViewport::<Record>::with(ctx, viewport, |record| {
             record.announce_focus = true;
             record.focus_back = None;
         });
+        PerViewport::<Record>::with(ctx, current, |record| record.keys_back_after_click = false);
         shared(ctx, |shared| {
             shared.focus_returning.clear();
             shared.focus_return_pending.clear();
