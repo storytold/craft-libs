@@ -48,12 +48,13 @@ pub use fields::{
 pub use filter::{FilterButton, FilterButtonEvent, FilterButtonOutput, FilterButtonStyle, FilterButtonWords};
 pub use grid::{
     CellAdvance, CellAt, CellDirection, CellEdit, CellGrid, CellGridStyle, CellGridWords, CellProblem, CellRange, CellSelection, CellSpace,
-    ColumnEdges, ColumnFilter, GridEdit, GridLayout, GridMenuTarget, GridModel, GridOutput, GridRow, GridState, HEADER_MIN_ZOOM, LineIndex,
-    Positions, SHEET_COLUMNS, SHEET_ROWS, SHEET_ZOOM, SheetGeometry, SheetMetrics, absolute_range_reference, absolute_reference, column_letters,
+    ColumnEdges, ColumnFilter, GridEdit, GridLayout, GridMenuTarget, GridModel, GridOutput, GridRow, GridRowStyle, GridState, HEADER_MIN_ZOOM,
+    LineIndex, Positions, SHEET_COLUMNS, SHEET_ROWS, SHEET_ZOOM, SheetGeometry, SheetMetrics, absolute_range_reference, absolute_reference,
+    column_letters,
 };
 pub use outline::{OutlineAction, OutlineAxis, OutlineBand, OutlineBandOutput, OutlineBandStyle, OutlineBandWords, OutlineGroup};
 pub use refpick::ReferencePicker;
-pub use slicer::{Slicer, SlicerAction, SlicerOutput, SlicerWords};
+pub use slicer::{Slicer, SlicerAction, SlicerCardStyle, SlicerOutput, SlicerTileStyle, SlicerTilesStyle, SlicerWords};
 pub use stats::{
     SelectionStats, SelectionStatsOutput, SelectionStatsReadout, SelectionStatsReadoutStyle, StatPart, StatsShown, StatsWords, stats_parts,
 };

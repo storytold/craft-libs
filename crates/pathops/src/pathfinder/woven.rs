@@ -7,8 +7,8 @@ use craft_geom::{FillRule, PathData, Rect};
 use kurbo::{BezPath, ParamCurve, ParamCurveExtrema, PathSeg, Point};
 
 use super::{
-    PathfinderOp, Region, Shape, Sides, arrangement_of, arrangement_within, contour_trees, coverages, each_classified_face, each_classified_group,
-    found_faces, one, outlines, pathfinder_checked, renumber,
+    Found, PathfinderOp, Region, Shape, Sides, arrangement_of, arrangement_within, contour_trees, coverages, divide_outcome, each_classified_face,
+    each_classified_group, found_faces, keyed, one, outlines, pathfinder_checked, regions_found, renumber,
 };
 use crate::PathOpsError;
 use crate::boolean::{Arrangement, DEFAULT_PRECISION, contours_to_path, eps_for, fill_bezpath};
@@ -164,21 +164,22 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
 }
 
 /// [`pathfinder_woven`], or why the shapes cannot be combined without the areas. Unite fails when one
-/// of the shapes is refused, which [`pathfinder_woven`] leaves out of the union.
+/// of the shapes is refused, which [`pathfinder_woven`] leaves out of the union. An operation also fails
+/// with [`PathOpsError::Degenerate`] when the sweep cannot tell the outlines of one of the results;
+/// [`pathfinder_woven`] gives the others then.
 /// Divide with open paths always returns map errors [`PathOpsError::NonFinite`] and
-/// [`PathOpsError::Degenerate`]. For a [`PathOpsError::TooComplex`] map error, it returns any
-/// pieces from dividing the filled areas without the open paths, or the error if there are none.
+/// [`PathOpsError::Degenerate`]. For a [`PathOpsError::TooComplex`] map error, it returns the
+/// pieces from dividing the filled areas without the open paths, [`PathOpsError::Degenerate`]
+/// if a contour pass left a piece out, or [`PathOpsError::TooComplex`] if there are no pieces.
 pub fn try_pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Result<Vec<Shape>, PathOpsError> {
     let precision = positive(precision);
-    match raised_result(op, shapes, weaves, precision) {
-        Some((pieces, outcome)) => found_faces(pieces, outcome, shapes),
-        None => pathfinder_checked(op, shapes, precision),
-    }
+    let (pieces, outcome) = raised_result(op, shapes, weaves, precision).unwrap_or_else(|| pathfinder_checked(op, shapes, precision));
+    found_faces(pieces, outcome)
 }
 
-/// The result with raised areas and the outcome of the map that Divide cuts open paths with, or `None`
-/// to use the plain operation.
-fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Option<(Vec<Shape>, Result<(), PathOpsError>)> {
+/// The result with raised areas and its outcome, which for Divide with open paths is that of the map it
+/// cuts them with, or `None` to use the plain operation.
+fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Option<Found<Shape>> {
     let by_front = matches!(
         op,
         PathfinderOp::Divide | PathfinderOp::Trim | PathfinderOp::Merge | PathfinderOp::Crop | PathfinderOp::HardMix | PathfinderOp::SoftMix
@@ -191,7 +192,7 @@ fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision
         return Some(divide_with_open_paths(&woven, shapes, precision));
     }
     let arr = woven.arrangement(shapes, precision)?;
-    let pieces = match op {
+    Some(match op {
         PathfinderOp::Merge => merge(&woven, &arr, shapes),
         PathfinderOp::Trim => visible_parts(&arr, shapes, |cover| woven.order(cover).last().copied()),
         PathfinderOp::Crop => {
@@ -201,9 +202,11 @@ fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision
                 if order.contains(&front) { order.into_iter().rev().find(|&i| i != front) } else { None }
             })
         }
-        _ => keyed(regions_of(&woven, &arr, WovenSplit::Front), shapes),
-    };
-    Some((pieces, Ok(())))
+        _ => {
+            let (regions, outcome) = regions_of(&woven, &arr, WovenSplit::Front);
+            (keyed(regions, shapes), outcome)
+        }
+    })
 }
 
 /// [`regions_with`](super::regions_with) of a stack whose shapes pass over and under each other as `weaves` say
@@ -216,33 +219,33 @@ fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision
 /// not know the edges that raised areas make, and takes a face for all of the area that its shapes
 /// cover.
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region> {
-    try_regions_woven(shapes, weaves, precision, split).unwrap_or_default()
+    found_regions(shapes, weaves, precision, split).0
 }
 
-/// [`regions_woven`], or why the sweep refuses the shapes without the areas.
+/// [`regions_woven`], or why the sweep refuses the shapes without the areas. It also fails with
+/// [`PathOpsError::Degenerate`] when the sweep cannot tell the outlines of one of the faces;
+/// [`regions_woven`] gives the others then.
 pub fn try_regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Result<Vec<Region>, PathOpsError> {
+    let (regions, outcome) = found_regions(shapes, weaves, precision, split);
+    outcome.map(|()| regions)
+}
+
+/// [`regions_woven`] and why faces are missing.
+fn found_regions(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Found<Region> {
     let precision = positive(precision);
     if let Some(woven) = Woven::new(shapes, weaves)
         && let Some(arr) = woven.arrangement(shapes, precision)
     {
-        return Ok(regions_of(&woven, &arr, split));
+        return regions_of(&woven, &arr, split);
     }
-    Ok(super::regions_of(&arrangement_of(outlines(shapes), precision)?))
-}
-
-/// `regions` as shapes with the key of the shape in front of each.
-fn keyed(regions: Vec<Region>, shapes: &[Shape]) -> Vec<Shape> {
-    regions
-        .into_iter()
-        .filter_map(|r| {
-            let key = shapes.get(r.top()?)?.key;
-            Some(Shape::new(r.path, FillRule::NonZero, key))
-        })
-        .collect()
+    match arrangement_of(outlines(shapes), precision) {
+        Ok(arr) => regions_found(&arr),
+        Err(e) => (vec![], Err(e)),
+    }
 }
 
 /// The faces of `arr`, those of one set of shapes (and of one front or order of them) in turn.
-fn regions_of(woven: &Woven, arr: &Arrangement, split: WovenSplit) -> Vec<Region> {
+fn regions_of(woven: &Woven, arr: &Arrangement, split: WovenSplit) -> Found<Region> {
     let mut sources: Vec<Vec<usize>> = vec![];
     let mut index: HashMap<Vec<usize>, usize> = HashMap::new();
     let classes = classes(arr, |cover| {
@@ -258,30 +261,31 @@ fn regions_of(woven: &Woven, arr: &Arrangement, split: WovenSplit) -> Vec<Region
         }))
     });
     let mut faces: Vec<Vec<PathData>> = vec![vec![]; sources.len()];
-    each_classified_face(arr, sources.len(), &classes, |i, c, group| {
+    let outcome = each_classified_face(arr, sources.len(), &classes, |i, c, group| {
         let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
         if let Some(f) = faces.get_mut(i).filter(|_| !path.is_empty()) {
             f.push(path);
         }
     });
-    sources.into_iter().zip(faces).flat_map(|(sources, f)| f.into_iter().map(move |path| Region { path, sources: sources.clone() })).collect()
+    let regions = sources.into_iter().zip(faces).flat_map(|(sources, f)| f.into_iter().map(move |path| Region { path, sources: sources.clone() }));
+    (regions.collect(), outcome)
 }
 
 /// For each of `shapes` that `front` gives for a face of `arr`, found by the inputs that cover it, one
 /// shape of its faces.
-fn visible_parts(arr: &Arrangement, shapes: &[Shape], front: impl Fn(&[usize]) -> Option<usize>) -> Vec<Shape> {
+fn visible_parts(arr: &Arrangement, shapes: &[Shape], front: impl Fn(&[usize]) -> Option<usize>) -> Found<Shape> {
     let classes = classes(arr, |cover| front(cover));
     let mut subpaths = vec![vec![]; shapes.len()];
-    each_classified_face(arr, shapes.len(), &classes, |i, c, group| {
+    let outcome = each_classified_face(arr, shapes.len(), &classes, |i, c, group| {
         if let Some(sp) = subpaths.get_mut(i) {
             sp.extend(contours_to_path(c, group.iter().copied(), &arr.tidy).subpaths);
         }
     });
-    subpaths.into_iter().zip(shapes).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
+    (subpaths.into_iter().zip(shapes).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect(), outcome)
 }
 
 /// The visible parts of `shapes`, joined where those with one key touch.
-fn merge(woven: &Woven, arr: &Arrangement, shapes: &[Shape]) -> Vec<Shape> {
+fn merge(woven: &Woven, arr: &Arrangement, shapes: &[Shape]) -> Found<Shape> {
     // The distinct keys in the order of the stack.
     let mut keys: Vec<u64> = vec![];
     let mut index: HashMap<u64, usize> = HashMap::new();
@@ -296,7 +300,7 @@ fn merge(woven: &Woven, arr: &Arrangement, shapes: &[Shape]) -> Vec<Shape> {
         .collect();
     let classes = classes(arr, |cover| key_of.get(*woven.order(cover).last()?).copied());
     let mut faces: Vec<Vec<PathData>> = vec![vec![]; keys.len()];
-    each_classified_group(
+    let outcome = each_classified_group(
         arr,
         keys.len(),
         &classes,
@@ -307,7 +311,7 @@ fn merge(woven: &Woven, arr: &Arrangement, shapes: &[Shape]) -> Vec<Shape> {
             }
         },
     );
-    keys.into_iter().zip(faces).flat_map(|(k, f)| f.into_iter().flat_map(move |p| one(p, k))).collect()
+    (keys.into_iter().zip(faces).flat_map(|(k, f)| f.into_iter().flat_map(move |p| one(p, k))).collect(), outcome)
 }
 
 fn segments(p: &PathData) -> usize {
@@ -427,18 +431,20 @@ fn crossing(at: impl Fn(f64) -> f64, run: &Range<f64>, side: f64) -> Option<f64>
 }
 
 /// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
-/// another shape is in front. They are the pieces of the plain Divide when the paths are too many to
-/// cut with, or [`split_by_areas`] gives none.
-/// With them, the outcome of the map of the paths.
-fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> (Vec<Shape>, Result<(), PathOpsError>) {
-    let (map, outcome) = crate::planar::builder_capped(shapes, false, 0.0, precision, true);
+/// another shape is in front. A piece whose contour passes fail stays whole with its plain Divide
+/// key. All pieces come from plain Divide when the paths are too many to cut with or
+/// [`split_by_areas`] gives none. The outcome reports the map error first, then any error from a split it uses.
+fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Found<Shape> {
+    let (map, outcome, filled) = crate::planar::builder_capped(shapes, false, 0.0, precision, true);
     let split = if outcome == Err(PathOpsError::TooComplex) { None } else { split_by_areas(woven, shapes, &map.regions, precision) };
-    (split.unwrap_or_else(|| keyed(map.regions, shapes)), outcome)
+    let (pieces, splitting) = split.unwrap_or_else(|| (keyed(map.regions, shapes), Ok(())));
+    (pieces, divide_outcome(outcome, filled, shapes).and(splitting))
 }
 
-/// `pieces` of `shapes`, each split where another shape is in front. `None` when that is too much to
-/// go through, or a piece can't be split.
-fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Option<Vec<Shape>> {
+/// `pieces` of `shapes`, each split where another shape is in front. A piece whose contour passes
+/// fail stays whole with its plain Divide key, and the split comes with that error. `None` when a
+/// sweep cannot build its map or there is too much to go through.
+fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Option<Found<Shape>> {
     let areas: Vec<Option<(Rect, usize)>> = (0..woven.areas.len())
         .map(|a| {
             let r = woven.raised(a)?;
@@ -447,7 +453,9 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         .collect();
     let (mut work, mut edges) = (0usize, 0usize);
     let mut out = vec![];
+    let mut outcome = Ok(());
     for piece in pieces {
+        let whole = || piece.top().and_then(|i| shapes.get(i)).map(|s| Shape::new(piece.path.clone(), FillRule::NonZero, s.key));
         let mut cover = piece.sources.clone();
         cover.sort_unstable();
         let bounds = piece.path.control_bounds();
@@ -463,8 +471,7 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
             areas.iter().enumerate().filter(|(_, a)| reaches(a)).map(|(i, _)| i).collect()
         };
         if near.is_empty() {
-            let key = cover.last().and_then(|&i| shapes.get(i)).map(|s| s.key);
-            out.extend(key.map(|k| Shape::new(piece.path.clone(), FillRule::NonZero, k)));
+            out.extend(whole());
             continue;
         }
         work = near.iter().filter_map(|&a| areas.get(a).copied().flatten()).fold(work + segments(&piece.path), |t, (_, n)| t.saturating_add(n));
@@ -482,13 +489,19 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
             let order = woven.order(&cover.iter().copied().chain(areas).collect::<Vec<_>>());
             cover.binary_search(order.last()?).ok()
         });
-        each_classified_face(&arr, cover.len(), &classes, |i, c, group| {
+        let start = out.len();
+        let split = each_classified_face(&arr, cover.len(), &classes, |i, c, group| {
             let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
             let front = cover.get(i).and_then(|&i| shapes.get(i));
             out.extend(front.filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
         });
+        if let Err(error) = split {
+            outcome = Err(error);
+            out.truncate(start);
+            out.extend(whole());
+        }
     }
-    Some(out)
+    Some((out, outcome))
 }
 
 #[cfg(test)]

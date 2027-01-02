@@ -1939,12 +1939,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     }
 }
 
-#[cfg(test)]
-mod slot_tests {
+#[cfg(feature = "suite")]
+pub(crate) mod slot_tests {
     use super::{FamilyRow, Slot, Slots};
     use craft_behavior::DisplayOrder;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn matching_family_keys_distinguishes_the_recent_and_language_rows() {
         let row = |recent, language_group| Slot::Family {
             row: FamilyRow {
@@ -1972,21 +1973,29 @@ mod slot_tests {
     }
 }
 
-#[cfg(test)]
-mod resize_tests {
+#[cfg(feature = "suite")]
+pub(crate) mod resize_tests {
     use super::{ListPlace, OverlayFit, menu_overlay, picker_overlay};
+    use craft_ui::testing::trial;
 
-    #[test]
+    /// The window that the picker opens in.
+    const WINDOW: egui::Vec2 = egui::vec2(800.0, 600.0);
+    /// The least size of the picker, below the cap of the menu.
+    const LEAST: egui::Vec2 = egui::vec2(100.0, 100.0);
+
+    #[trial]
     fn the_remembered_picker_first_body_measurement_leaves_room_for_padding() {
-        let window = egui::vec2(800.0, 600.0);
-        let (ordinary, _) = menu_overlay(window, 24.0);
-        let OverlayFit::ContentCapped(share) = ordinary.fit else { panic!("ordinary dropdown has a cap") };
+        let (ordinary, _) = menu_overlay(WINDOW, 24.0);
+        let cap = match ordinary.fit {
+            OverlayFit::ContentCapped(share) => Some(egui::vec2(WINDOW.x * share.x, WINDOW.y * share.y)),
+            _ => None,
+        };
         let pad = 12.0;
-        let (_, _, body) = picker_overlay(window, 24.0, true, egui::vec2(100.0, 100.0), pad);
-        assert!((body + egui::Vec2::splat(pad) - egui::vec2(window.x * share.x, window.y * share.y)).length() < 0.001);
+        let (_, _, body) = picker_overlay(WINDOW, 24.0, true, LEAST, pad);
+        assert!(cap.is_some_and(|cap| (body + egui::Vec2::splat(pad) - cap).length() < 0.001), "{body:?} in the dropdown's cap {cap:?}");
     }
 
-    #[test]
+    #[trial]
     fn extra_popup_width_is_available_to_the_font_names_and_samples() {
         let place = ListPlace { width: 240.0, name: 140.0, sample: 70.0 }.fill(320.0);
         assert_eq!((place.width, place.name, place.sample), (320.0, 180.0, 110.0));

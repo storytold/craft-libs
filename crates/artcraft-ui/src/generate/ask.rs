@@ -170,16 +170,16 @@ impl Ask {
             // The line has the height of the highest one, so the button stays in place while the price comes and goes and
             // while a picture is made.
             let width = ui.available_width();
-            let retry = Button::new(words.try_again.clone()).measure_in(ui, Proposal::Ideal);
+            let retry = Button::new(words.try_again.clone()).with_changes(ui).measure_in(ui, Proposal::Ideal);
             let gap = env.tokens.space.gap.inline;
             let tall = |ui: &mut Ui, text: &Label, width: f32| {
-                let mut column = Stack::new().fill_width();
-                column.measure_in(ui, Proposal::Width(width), |ui, _| _ = Text::new(text.clone()).show(ui)).y
+                let column = Stack::new().fill_width();
+                column.with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| _ = Text::new(text.clone()).show(ui)).y
             };
             let busy = tall(ui, &words.one_at_a_time, width);
             let beside = tall(ui, &words.price_unavailable, width - retry.x - gap);
             // Long words beside a long button would take many lines, so an icon stands for the button then.
-            let short = beside > LINES * Text::new("0").measure_in(ui, Proposal::Ideal).y + 0.5;
+            let short = beside > LINES * Text::new("0").with_changes(ui).measure_in(ui, Proposal::Ideal).y + 0.5;
             let unavailable = if short { tall(ui, &words.price_unavailable, width - retry.y - gap) } else { beside };
             let height = retry.y.max(busy).max(unavailable);
             action = action.take().or(price_row(ui, words, &self.line, height, short));
@@ -270,7 +270,7 @@ fn price_row(ui: &mut Ui, words: &ArtCraftWords, line: &Line, height: f32, short
         }
         // The price is in the ink of a value.
         Line::Price(text) => {
-            let high = |text: &str| Text::new(text.to_owned()).measure_in(ui, Proposal::Ideal).y;
+            let high = |text: &str| Text::new(text.to_owned()).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
             let wraps = high(text) > high("0") + 0.5;
             row.align(RowAlign::Center).show(ui, |ui, _| if wraps { centered_text(ui, text.clone()) } else { _ = Text::new(text.clone()).show(ui) });
         }

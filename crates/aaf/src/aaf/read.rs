@@ -783,8 +783,7 @@ impl R<'_, '_> {
         let file_rate = d.rate.unwrap_or(rate);
         let length = d.length.map(|l| units_to_ticks(l, file_rate.0, file_rate.1)).unwrap_or_else(|| units_to_ticks(seg.length, rate.0, rate.1));
         let file_channels = d.channels.unwrap_or(1).max(1);
-        let channel = (seg_kind == CKind::Sound && file_channels > 1 && mob.sound_slots > 1)
-            .then(|| slot.track.unwrap_or(slot_id).saturating_sub(1).min(file_channels - 1));
+        let channel = if seg_kind == CKind::Sound { crate::channel_of_slot(file_channels, mob.sound_slots, slot.track, slot_id) } else { None };
         let mut layout = d.layout.unwrap_or(0);
         if layout > 4 {
             layout = 0;

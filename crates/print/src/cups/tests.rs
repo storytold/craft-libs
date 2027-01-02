@@ -754,7 +754,7 @@ fn stalled_unix_peer_still_fails_within_the_absolute_read_deadline() {
     assert_eq!(client.read_timeout().unwrap(), Some(Duration::from_millis(80)), "the socket waits only for the time left");
 }
 
-#[test]
+#[trial]
 fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     let mut body = vec![1, 1, 0, 0, 0, 0, 0, 1];
     for index in 0..257 {
@@ -776,7 +776,7 @@ fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     }
 }
 
-#[test]
+#[trial]
 fn fleet_discovery_keeps_absolute_resource_limits() {
     for limit in [0, MAX_DISCOVERY_QUEUES + 1, usize::MAX] {
         assert!(queues_at_with_limit(&[], false, limit).is_err());

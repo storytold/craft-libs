@@ -175,8 +175,11 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// and `typed` the number before the range held it. The host words it as an invalid entry over the range. A strict
     /// field that also cancels a rejected Enter ([`NumberField::cancel_rejected_submit`]) reports text that is no
     /// number here too, in the pass the edit was cancelled, with `typed` and `kept` the number it went back to (not a
-    /// number while it holds none).
+    /// number while it holds none). A field where a typed fraction is an invalid entry
+    /// ([`NumberField::invalid_fractions`]) reports the fraction here, in the pass it committed, with `typed` the
+    /// number typed and `kept` the whole number it was cut to.
     ///
+    /// [`NumberField::invalid_fractions`]: super::NumberField::invalid_fractions
     /// [`NumberField::strict_decimal`]: super::NumberField::strict_decimal
     /// [`NumberField::cancel_rejected_submit`]: super::NumberField::cancel_rejected_submit
     pub invalid_entry: Option<RangeAlert>,

@@ -442,8 +442,8 @@ pub struct RawDevelopWorkspace {
     stepping: Option<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's are in `settings`.
     items: Arc<ItemSettings>,
-    /// How many raws were selected when the count was last announced.
-    announced: usize,
+    /// How many raws were selected, and how many there were, when the counts were last announced.
+    announced: (usize, usize),
     /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
     opened: RawDevelopSettings,
     /// The defaults Reset to Default gives it without a filmstrip.
@@ -456,8 +456,8 @@ pub struct RawDevelopWorkspace {
     copied: Option<Copied>,
     /// The formats Save Images writes; empty, no Save Images.
     save_formats: Vec<SaveFormat>,
-    /// What the file names read from each raw.
-    save_inputs: Vec<NameInput>,
+    /// What the file names read from each raw, with empty slots for raws without a naming input.
+    save_inputs: Vec<Option<NameInput>>,
     /// The open Save Options window.
     saving: Option<save_images::SaveWindow>,
     /// How far the running Save Images has got.
@@ -526,14 +526,14 @@ impl RawDevelopWorkspace {
             selected: Selection::single(open.current),
             stepping: None,
             items,
-            announced: 1,
+            announced: (1, open.filmstrip.len()),
             opened: open.settings.clone(),
             defaults: open.defaults,
             picking: None,
             previous: None,
             copied: None,
             save_formats: open.save_formats,
-            save_inputs: open.save_inputs,
+            save_inputs: open.save_inputs.into_iter().map(Some).collect(),
             saving: None,
             save_progress: None,
             batch: None,
@@ -958,19 +958,39 @@ impl RawDevelopWorkspace {
         }
     }
 
-    /// Announces how many raws are selected when that changed.
+    /// Announces how many raws are selected, of how many, when either changed.
     fn announce_selection(&mut self, ctx: &Context, words: &RawDevelopWords) {
         let selected = self.selected().len();
-        if selected == self.announced || self.filmstrip.len() < 2 {
+        let counts = (selected, self.filmstrip.len());
+        if counts == self.announced || self.filmstrip.len() < 2 {
             return;
         }
-        self.announced = selected;
+        self.announced = counts;
         let env = Env::of_root(ctx);
         let format = env.format();
         let text = words
             .selected_count
             .fill(&[("k", format.integer(selected as u64).as_str()), ("count", format.integer(self.filmstrip.len() as u64).as_str())]);
         announce(ctx, text, Politeness::Polite);
+    }
+
+    /// Adds `item` as the last tile of the filmstrip, for a raw that finished loading while the workspace is open.
+    /// `save_input` is what the file names of Save Images read from it. The raw shown and the history stay.
+    /// If there was no filmstrip, the shown raw becomes the first tile and is selected alone. Otherwise the selection stays.
+    pub fn push_item(&mut self, item: RawFilmItem, save_input: NameInput) {
+        let items = Arc::make_mut(&mut self.items);
+        if self.filmstrip.is_empty() {
+            let mut shown = RawFilmItem::new(self.subject.clone()).settings(self.opened.clone()).defaults(self.defaults.clone());
+            shown.demosaic = self.demosaic;
+            items.push(shown.settings.clone().map(Arc::new));
+            self.filmstrip.push(shown);
+            self.current = 0;
+            self.selected = Selection::single(0);
+        }
+        self.save_inputs.resize(self.filmstrip.len(), None);
+        self.save_inputs.push(Some(save_input));
+        items.push(item.settings.clone().map(Arc::new));
+        self.filmstrip.push(item);
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -1069,6 +1089,13 @@ impl RawDevelopWorkspace {
         }
         events.retain(|event| !matches!(event, RawDevelopEvent::Show(_)));
         self.diagnostic = None;
+        // An earlier step predates the filmstrip or a later arrival. Preserve each photo's initial settings.
+        if now.items.is_empty() && !self.filmstrip.is_empty() {
+            Arc::make_mut(&mut now.items).push(Some(Arc::new(now.settings.clone())));
+        }
+        if let Some(joined) = self.filmstrip.get(now.items.len()..).filter(|joined| !joined.is_empty()) {
+            Arc::make_mut(&mut now.items).extend(joined.iter().map(|item| item.settings.clone().map(Arc::new)));
+        }
         let current = now.items.get(self.current).map(|held| held.as_deref().cloned().unwrap_or_default());
         self.settings = current.unwrap_or(now.settings);
         let changed = self.restore_items(now.items);
@@ -1769,7 +1796,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // The Save Options window, over the workspace.
-                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)).cloned();
+                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)?.as_ref()).cloned();
                 let formats = w.save_formats.clone();
                 if let Some(window) = w.saving.as_mut() {
                     let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
@@ -2433,7 +2460,7 @@ impl RawDevelopWorkspace {
     /// Example line, the running save and whether a save can start.
     fn save_fields(&self) -> serde_json::Value {
         let options = self.saving.as_ref().map(|window| window.draft.clone());
-        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)).cloned();
+        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)?.as_ref()).cloned();
         let progress = self.save_progress.map_or(serde_json::Value::Null, |p| serde_json::json!({"done": p.done, "count": p.count}));
         serde_json::json!({
             "windowOpen": self.saving.is_some(),

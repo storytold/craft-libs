@@ -7,7 +7,7 @@ use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, 
 use craft_ui::display::Text;
 use craft_ui::form::{AfterSlider, Field, ReadoutHeight, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::{Direction, RootEnv};
+use craft_ui::runtime::env::{Direction, RootEnv, UnitKind};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, trial};
 use craft_ui::text::{NumberField, TextField};
@@ -979,4 +979,111 @@ fn a_whole_only_slider_field_with_stored_offsets_scrubs_its_number_by_whole_numb
     let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field").center();
     fixture.drag_at(field, egui::Vec2::new(400.0, 0.0)).settle();
     assert_eq!(model.get(), 100.4, "a scrub past the fractional end holds the end");
+}
+
+/// A stacked slider field keeps room for the unit beside its number field as the unit is shown, in the installed
+/// language: a translation longer than the English word still stands after the field, on the field's line.
+#[trial]
+fn a_unit_beside_a_slider_field_has_the_room_of_its_translation() {
+    use craft_ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
+
+    const UNIT: Word = Word::plain("%");
+    const TRANSLATED: &str = "hundredths of the whole";
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| scope.words = Some(WordsOverride::Overlay(WordRows::new().row(UNIT, TRANSLATED))),
+            |ui| {
+                Row::new().show(ui, |ui, _| {
+                    SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).unit_beside(UNIT).show(ui);
+                    Text::new("after").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let field = spin(&fixture, "Size");
+    let texts = fixture.texts();
+    let unit = texts.iter().find(|run| run.text == TRANSLATED).expect("the unit is written");
+    assert!(!unit.elided, "the unit is written whole where the line has room for it");
+    let after = texts.iter().find(|run| run.text == "after").expect("the text after the slider field");
+    assert!(unit.rect.min.x >= field.rect.max.x, "the unit stands after the field: {:?} after {:?}", unit.rect, field.rect);
+    assert!(unit.rect.center().y > field.rect.min.y && unit.rect.center().y < field.rect.max.y, "the unit is on the field's line");
+    assert!(unit.rect.max.x <= after.rect.min.x, "the unit ends inside the slider field: {:?} before {:?}", unit.rect, after.rect);
+}
+
+/// A unit longer than the room of its column stays on the field's line: it is cut there, and ends inside the column.
+#[trial]
+fn a_unit_beside_a_slider_field_too_long_for_its_column_is_cut_on_one_line() {
+    const UNIT: &str = "hundredths of the whole amount that the slider stands for in this document";
+    const COLUMN: f32 = 240.0;
+    let edges: Rc<Cell<f32>> = Rc::default();
+    let seen = edges.clone();
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(COLUMN);
+        seen.set(ui.max_rect().left() + COLUMN);
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).unit_beside(UNIT).show(ui);
+        Text::new("Below").show(ui);
+    });
+    fixture.settle();
+    let field = spin(&fixture, "Size");
+    let texts = fixture.texts();
+    let unit = texts.iter().find(|run| run.text == UNIT).expect("the unit is written");
+    let below = texts.iter().find(|run| run.text == "Below").expect("the text below the slider field");
+    assert!(unit.elided, "the unit is cut");
+    assert!(unit.rect.height() < below.rect.height() * 1.5, "the unit is on one line: {:?} beside {:?}", unit.rect, below.rect);
+    assert!(unit.rect.min.x >= field.rect.max.x, "the unit stands after the field: {:?} after {:?}", unit.rect, field.rect);
+    assert!(unit.rect.max.x <= edges.get() + 0.5, "the unit ends inside the column: {:?} before {}", unit.rect, edges.get());
+}
+
+/// The unit beside a slider field is still the number field's unit: the field reports it with its value as it does a
+/// unit drawn inside it, in the inline look too, and a blank row, which shows no number, writes none.
+#[trial]
+fn a_unit_beside_a_slider_field_is_reported_with_the_value_and_leaves_with_the_number() {
+    use craft_ui::text::FieldLook;
+
+    const UNIT: &str = "per cent";
+    let rig = |beside: bool, enabled: bool, look: FieldLook| {
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let slider = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+                .layout(SliderFieldLayout::Stacked)
+                .unit_kind(UnitKind::Percent)
+                .field_look(look)
+                .blank_when_disabled()
+                .enabled(enabled);
+            let slider = if beside { slider.unit_beside(UNIT) } else { slider };
+            slider.show(ui);
+        });
+        fixture.settle();
+        fixture
+    };
+    let (inside, beside, blank) = (rig(false, true, FieldLook::Normal), rig(true, true, FieldLook::Normal), rig(true, false, FieldLook::Normal));
+    let read = |fixture: &Fixture| fixture.tree().value_of(spin(fixture, "Size").node).map(str::to_owned);
+    assert_eq!(read(&beside), read(&inside), "the field reports its unit wherever the unit is drawn");
+    assert!(beside.texts().iter().any(|run| run.text == UNIT), "the unit is written beside a number");
+    assert!(!blank.texts().iter().any(|run| run.text == UNIT), "a blank row writes no unit");
+    let inline = rig(true, true, FieldLook::Inline);
+    assert!(inline.texts().iter().any(|run| run.text == UNIT), "the inline look writes the unit beside the number too");
+    assert_eq!(read(&inline), read(&beside), "the field reports the unit beside it in the inline look as in its own");
+}
+
+/// A slider field whose only unit is the one written beside it reports that unit with its value, as it does a unit
+/// of its own, and without the unit beside it reports the bare number.
+#[trial]
+fn a_slider_field_with_only_a_unit_beside_it_reports_that_unit_with_the_value() {
+    const UNIT: &str = "per cent";
+    let rig = |beside: bool| {
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let slider = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked);
+            let slider = if beside { slider.unit_beside(UNIT) } else { slider.unit(UNIT) };
+            slider.show(ui);
+        });
+        fixture.settle();
+        fixture.tree().value_of(spin(&fixture, "Size").node).map(str::to_owned)
+    };
+    assert_eq!(rig(true), rig(false), "the unit beside the field is reported as the field's own unit is");
 }

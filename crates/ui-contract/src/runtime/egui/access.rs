@@ -3,6 +3,7 @@
 //! reads a finished tree update, which automation keeps per viewport (`keep_trees`). What a node says is decided in
 //! `runtime::access`.
 
+mod join;
 mod layout;
 mod node;
 mod patch;
@@ -16,10 +17,11 @@ use egui::{Context, FullOutput, Id, IdMap, IdSet, ViewportId};
 use std::collections::{HashMap, HashSet};
 
 use super::{memory, pass};
+use crate::runtime::access::scope::LabelPatch;
 
 pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
-pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status};
+pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status, written_name};
 pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
@@ -100,6 +102,9 @@ struct Settled {
     /// carry the size of their set until [`sets::size_holders`] moves it. A node a host wrote itself already has the
     /// size of what it holds.
     set_items: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+    /// The fault of the pass that ended last, and its viewport, until it is known whether egui keeps the pass
+    /// ([`report_kept_fault`]).
+    fault: Option<(ViewportId, String)>,
 }
 
 /// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
@@ -134,11 +139,47 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
     with_emitted(ctx, |emitted| emitted.layout_bodies.insert(id.accesskit_id()));
 }
 
+/// Whether a tree fault in a pass that egui keeps triggers a panic.
+const PANIC_ON_TREE_FAULT: bool = cfg!(any(debug_assertions, feature = "testing"));
+
+/// Reports the tree fault of a pass that egui keeps: it panics where `panics` ([`PANIC_ON_TREE_FAULT`]) says so, with
+/// debug assertions or the `testing` feature, and other builds log the first report. Reports include node labels only
+/// with the `testing` feature.
+fn report_fault(wrong: &str, panics: bool) {
+    assert!(!panics, "the AccessKit nodes of the pass are not one tree: {wrong}");
+    crate::style::log_once("access tree".to_owned(), || log::warn!("the AccessKit nodes of a pass were not one tree: {wrong}"));
+}
+
+/// Reports the tree fault that waits, now that it is known whether egui kept its pass. `rerun` is the viewport whose
+/// pass begins in place of the one before it, which egui discarded with its fault.
+pub(crate) fn report_kept_fault(ctx: &Context, rerun: Option<ViewportId>) {
+    let fault = memory::with::<Settled, _>(ctx, |settled| settled.fault.take());
+    if let Some((_, wrong)) = fault.filter(|(viewport, _)| Some(*viewport) != rerun) {
+        report_fault(&wrong, PANIC_ON_TREE_FAULT);
+    }
+}
+
 /// The output step of a pass: settles the update's focus ([`settle_focus`]), moves the size of each set to the node
 /// that holds it ([`sets::size_holders`]), records the settled update as the ending viewport's, or forgets that
 /// viewport's update while AccessKit is off, and then clamps the bounds of the update the platform gets into the clips
 /// its nodes show under ([`note_clip`]).
-pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
+///
+/// Repairs a malformed tree with [`join_tree`]. Unless egui runs the pass again (`discarded`), it also reports the
+/// fault ([`report_fault`]). The hook of a plugin after the runtime's can still ask for another pass while the frame has
+/// one left, so the fault of such a pass waits for [`report_kept_fault`].
+pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput, discarded: bool) {
+    let fault = output.platform_output.accesskit_update.as_mut().and_then(join_tree).filter(|_| !discarded);
+    if let Some(wrong) = fault {
+        if super::sizing::output_discardable(ctx, output) {
+            memory::with::<Settled, _>(ctx, |settled| settled.fault = settled.ending.last().map(|viewport| (*viewport, wrong)));
+            if PANIC_ON_TREE_FAULT {
+                // An idle app has no next pass to report it.
+                ctx.request_repaint();
+            }
+        } else {
+            report_fault(&wrong, PANIC_ON_TREE_FAULT);
+        }
+    }
     settle_focus(output);
     disable_inert_subtrees(ctx, output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
@@ -351,6 +392,9 @@ struct Emitted {
     context_parts: IdMap<Vec<Id>>,
     /// The nodes with a tooltip or a command hint this pass ([`note_hinted`]).
     hinted: HashSet<accesskit::NodeId>,
+    /// The tooltips shown this pass on a node, each as (node, the tooltip's own node, its text): [`order_children`]
+    /// relates them once every label and merge scope has closed and the node's name is final.
+    tips: Vec<(Id, Id, String)>,
 }
 
 impl Emitted {
@@ -430,6 +474,18 @@ fn note_folded(ctx: &Context, widget: Id, owner: Id) {
     crate::runtime::replay::journal(ctx, || (widget, owner), |ctx, &(widget, owner)| note_folded(ctx, widget, owner));
 }
 
+/// Notes that the tooltip whose own node is `label` and whose text is `text` shows for the node `node`. The relation
+/// that `node` is described by it is written at the end of the pass, unless the node's final name reads as `text`. A
+/// replay of the run that showed the tooltip notes it again: the relation is written after the run's record has closed.
+pub(crate) fn note_tip(ctx: &Context, node: Id, label: Id, text: &str) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (node, label, std::sync::Arc::<str>::from(text)),
+        |ctx, (node, label, text)| note_tip(ctx, *node, *label, text),
+    );
+    with_emitted(ctx, |emitted| emitted.tips.push((node, label, text.to_owned())));
+}
+
 /// Notes that the runtime wrote the node of `id`.
 pub(crate) fn note_written(ctx: &Context, id: Id) {
     with_emitted(ctx, |emitted| {
@@ -460,6 +516,12 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
             settled.layout_bodies.insert(viewport, emitted.layout_bodies);
         }
     });
+    // A label or merge scope may have renamed a node since its tooltip showed: the name to compare with is the final one.
+    for (node, label, text) in &emitted.tips {
+        if !crate::runtime::access::named_as(ctx, *node, text) {
+            write_label_patch(ctx, &LabelPatch::DescribedBy { node: *node, label: *label });
+        }
+    }
     let widget = ctx.memory(|memory| memory.focused());
     let folded = widget.and_then(|widget| emitted.folded.get(&widget).copied());
     if emitted.focus.is_none()
@@ -689,6 +751,17 @@ pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTre
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
     output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new(), HashMap::new()))
+}
+
+/// Makes `update` one tree under its root and returns what was wrong, or `None` for an update that was one tree,
+/// which is not written. A node that no other node lists goes under the root with what it holds. A ring of nodes also
+/// goes under the root with one link removed. A child without a node or with a place already is taken out. Of the
+/// nodes with one id, the last stays. A platform adapter can panic on an update with any of these faults.
+///
+/// `update` must hold every node of the tree, as egui's update of a pass does: the children that an update with only the
+/// changed nodes leaves out would be taken out. An update without tree info, or without its root's node, is not checked.
+pub fn join_tree(update: &mut TreeUpdate) -> Option<String> {
+    join::join(update)
 }
 
 /// Drops relations that name a node this update does not carry.

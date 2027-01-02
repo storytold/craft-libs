@@ -34,7 +34,7 @@ pub(crate) mod screen_mode_button;
 pub use app_shell::{AppShell, AppShellOutput, ChromeState, PageKind, ShellDialogsCx, ShellRegion, ShellRegionOutput, WindowDialogs, chrome_state};
 pub use canvas_shell::{CanvasPanel, CanvasPanelOutput, slots};
 pub use opening::{OpeningCard, OpeningCardOutput};
-pub use options_place::{BarGrip, OptionsBarDrag, OptionsBarPlace};
+pub use options_place::{BarGrip, BarGripStyle, FloatingBarStyle, OptionsBarDrag, OptionsBarPlace};
 pub use screen_mode::{ScreenMode, ScreenModeCommands, ScreenModeSet};
 pub use screen_mode_button::{ScreenModeButton, ScreenModeButtonOutput};
 pub use words::ShellWords;
@@ -49,7 +49,7 @@ pub use recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_re
 pub use recent_list::{RecentList, RecentRemove, RecentRows};
 pub use start::{
     FolderListing, GreetingInset, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, StartAction, StartLayout, StartLink, StartLinkTarget, StartOutput,
-    StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen,
+    StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen, StartScreenStyle,
 };
 pub use viewport_window::{ViewportWindow, ViewportWindowKind, ViewportWindowOutput};
 
@@ -57,7 +57,7 @@ pub use viewport_window::{ViewportWindow, ViewportWindowKind, ViewportWindowOutp
 pub(crate) mod caption_button;
 mod caption_icons;
 
-pub use caption_button::{CaptionButton, CaptionEnd, CaptionPlan, CaptionSlot};
+pub use caption_button::{CaptionButton, CaptionButtonStyle, CaptionEnd, CaptionPlan, CaptionSlot};
 pub use caption_icons::{CaptionIcon, CaptionIcons, CaptionMask, RenderIconFn};
 pub use craft_window::policy::{CaptionFamily, Captions, Frame, MacInset};
 

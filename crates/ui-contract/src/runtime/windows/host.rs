@@ -153,6 +153,12 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
+    /// Whether a pass runs now, and how many the root window has ended. Any thread may ask, also while a pass runs: the
+    /// control server tells a window that is busy from one that is not drawn by it.
+    pub fn drawing(&self) -> crate::runtime::frame::Drawing {
+        crate::runtime::frame::drawing(&self.ctx)
+    }
+
     /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
     /// the app's windows to the front without activating the app, so the painted window is on screen while the
     /// focus stays with the app the user is in.
@@ -840,12 +846,16 @@ impl WindowHost {
         if super::lies_over_desktop(&self.ctx, viewport) {
             return Frame::Native;
         }
+
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
             Some(frame) if viewport == ViewportId::ROOT => frame,
             _ => frame_in(&self.ctx, viewport),
         };
+
         match frame {
             Frame::Inset(inset) => {
+                // Inset controls follow the window edge even when the safe rect stays fixed
+                replay::note_input(&self.ctx, inputs::Input::SafeRect);
                 let measured = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lights.lights_right()).unwrap_or(false);
                 Frame::Inset(inset.with_lights_right(inset.lights_right || measured).at_zoom(self.ctx.zoom_factor()))
             }

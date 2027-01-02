@@ -16,7 +16,8 @@ use egui::Id;
 use std::sync::Arc;
 
 /// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena and `ids_stable`. Of
-/// the transforms around it, it sees only their scale (`view_scale`), so it measures for the zoom it shows at.
+/// the tokens it sees only the type sizes (`type_sizes`), and of the transforms around it only their scale
+/// (`view_scale`), so it measures for the zoom it shows at.
 #[derive(Clone, Copy)]
 pub struct EnvView<'a> {
     pub(super) scoped: &'a Scoped,
@@ -42,6 +43,12 @@ impl<'a> EnvView<'a> {
     /// The height, icon side, padding, gap and field widths of a control of `size`.
     pub(crate) fn control(&self, size: craft_theme::ControlSize) -> craft_behavior::ControlMetrics {
         self.scoped.control(size)
+    }
+
+    /// The sizes of the type roles, which `TextLook::size` and `TextLook::line_height` read: a height that follows a
+    /// text's look is worked out from the style as an app left it, not in the style function.
+    pub fn type_sizes(&self) -> &'a craft_theme::TypeTokens {
+        &self.scoped.tokens.typography
     }
 
     /// Whether an enclosing body is measuring the smallest width its children can use.
@@ -177,9 +184,10 @@ impl<'a> EnvView<'a> {
     }
 
     /// The platform and the running viewport's window facts: the OS, the capabilities and the window's kind,
-    /// chrome, state, insets and focus.
+    /// chrome, state, insets and focus. A full shell read also follows changes to the viewport's safe rect.
     pub fn shell(&self) -> &'a ShellInfo {
         crate::runtime::replay::note_env_input(&self.scoped.owner, crate::runtime::inputs::Input::Shell);
+        crate::runtime::replay::note_env_input(&self.scoped.owner, crate::runtime::inputs::Input::SafeRect);
         &self.scoped.shell
     }
 

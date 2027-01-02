@@ -116,6 +116,96 @@ fn after_a_skipped_round(ui: &mut Ui, state: &State) {
     Dialog::new("Three").show(ui, body); // reported
 }
 
+fn after_repeated_round_values(ui: &mut Ui, selected: u32, state: &State) {
+    for number in [1, 1] {
+        if selected != number {
+            return;
+        }
+        if state.open {
+            Dialog::new("One").show(ui, body);
+        }
+    }
+    if selected != 1 {
+        return;
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+fn after_rounds_that_change_the_array(ui: &mut Ui, state: &State) {
+    for flag in &mut [false] {
+        *flag = state.open;
+        if *flag {
+            Dialog::new("Open").show(ui, body);
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+fn after_a_mutable_reference(ui: &mut Ui, state: &State) {
+    let flag = &mut false;
+    *flag = state.open;
+    if *flag {
+        Dialog::new("Open").show(ui, body);
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+/// The name in the condition is not the one of the loop.
+fn after_a_round_with_a_hidden_name(ui: &mut Ui, state: &State) {
+    for number in [1, 2] {
+        if let Some(number) = state.number(number) && number == 2 {
+            Dialog::new("Two").show(ui, body);
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+fn after_a_round_that_can_end_the_loop(ui: &mut Ui, state: &State) {
+    for name in ["One", "Two"] {
+        Dialog::new(name).show(ui, body);
+        if state.quiet {
+            break;
+        }
+    }
+    Dialog::new("Help").show(ui, body); // reported
+}
+
+/// The two names in the guards are parts of different values.
+fn after_two_guards_with_one_name(ui: &mut Ui, state: &State) {
+    if !matches!(state.first, Some(flag) if flag) {
+        if state.first.is_some() && matches!(state.second, Some(flag) if flag) {
+            Dialog::new("One").show(ui, body);
+        }
+        Dialog::new("Help").show(ui, body); // reported
+    }
+}
+
+/// The local and the literal are one value.
+fn behind_a_named_value(ui: &mut Ui, state: &State) {
+    let one = 1;
+    if state.page == 1 {
+        if one == state.page && state.open {
+            Dialog::new("One").show(ui, body);
+        }
+        Dialog::new("Help").show(ui, body); // reported
+    }
+}
+
+/// One of the two conditions can hold without the other.
+fn after_either_condition(ui: &mut Ui, other: &mut Ui, state: &State) {
+    if state.open || state.asks {
+        Dialog::new("One").show(ui, body);
+    }
+    if state.open {
+        Dialog::new("Two").show(ui, body);
+        Dialog::new("Three").show(other, body);
+    }
+    Dialog::new("Help").show(ui, body); // reported
+    if state.open || state.asks {
+        Dialog::new("Four").show(other, body); // reported
+    }
+}
+
 fn after_an_open_loop(ui: &mut Ui, state: &mut State) {
     loop {
         Dialog::prompt("Again?").show(ui, body);
@@ -182,6 +272,155 @@ fn under_wider_conditions(ui: &mut Ui, other: &mut Ui, state: &State) {
     if matches!(state.page, Page::One | Page::Two) {
         Dialog::new("One or two").show(other, body); // reported
     }
+}
+
+/// The first dialog goes by the value that `asks` had before.
+fn after_an_assignment(ui: &mut Ui, mut asks: bool) {
+    if asks {
+        Dialog::new("One").show(ui, body);
+    }
+    asks = next();
+    if asks {
+        return;
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+fn after_another_local_of_the_name(ui: &mut Ui, asks: bool, other: &mut Ui, state: &State) {
+    if asks {
+        Dialog::new("One").show(ui, body);
+    }
+    let asks = next();
+    if asks {
+        return;
+    }
+    Dialog::new("Two").show(ui, body); // reported
+    let Some(job) = &state.first else { return };
+    if job.asks {
+        Dialog::new("One").show(other, body);
+    }
+    let Some(job) = &state.second else { return };
+    if job.asks {
+        return;
+    }
+    Dialog::new("Two").show(other, body); // reported
+}
+
+/// The local still stands for the first `Ui` where `moves` is false.
+fn on_a_ui_that_one_way_assigns(left: &mut Ui, right: &mut Ui, first: bool, moves: bool) {
+    let mut current = &mut *left;
+    if first {
+        Dialog::new("One").show(current, body);
+    }
+    if moves {
+        current = &mut *right;
+    }
+    Dialog::new("Two").show(current, body); // reported
+}
+
+/// The dialog of the branch is on the `Ui` that the branch gives the local.
+fn after_a_branch_with_another_ui(left: &mut Ui, right: &mut Ui, first: bool, moves: bool) {
+    let mut current = &mut *left;
+    if moves {
+        current = &mut *right;
+        if first {
+            Dialog::new("One").show(current, body);
+        }
+    }
+    Dialog::new("Two").show(current, body); // reported
+}
+
+/// The value of one name says nothing of whether two are equal.
+fn under_an_equality(ui: &mut Ui, left: bool, right: bool) {
+    if matches!(left == right, true) {
+        Dialog::new("One").show(ui, body);
+    }
+    if left {
+        Dialog::new("Two").show(ui, body); // reported
+    }
+}
+
+/// `one` and `other` can be equal.
+fn under_values_with_runtime_parts(ui: &mut Ui, one: u32, other: u32, row: Option<u32>) {
+    if Some(one) == row {
+        Dialog::new("One").show(ui, body);
+    }
+    if Some(other) == row {
+        Dialog::new("Two").show(ui, body); // reported
+    }
+}
+
+/// The build decides `PICK`, but not `row`.
+fn under_a_constant_beside_a_runtime_part(ui: &mut Ui, row: u32) {
+    if PICK == Some(row) {
+        Dialog::new("One").show(ui, body);
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+/// Both dialogs are on `right` where the first branch gave it to the local.
+fn on_a_ui_that_a_branch_gave_before(left: &mut Ui, right: &mut Ui, moves: bool, first: bool) {
+    let mut current = &mut *left;
+    if moves {
+        current = &mut *right;
+    }
+    if first {
+        Dialog::new("One").show(current, body);
+    }
+    current = &mut *right;
+    Dialog::new("Two").show(current, body); // reported
+}
+
+/// As above, with the assignment in an arm of a `match` inside a branch.
+fn on_a_ui_that_an_arm_gave_before(left: &mut Ui, right: &mut Ui, side: Side, moves: bool, first: bool) {
+    let mut current = &mut *left;
+    if moves {
+        match side {
+            Side::Right => current = &mut *right,
+            Side::Left => {}
+        }
+    }
+    if first {
+        Dialog::new("One").show(current, body);
+    }
+    current = &mut *right;
+    Dialog::new("Two").show(current, body); // reported
+}
+
+/// The `break` in the macro leaves the outer loop.
+fn after_a_labeled_break_in_a_macro(ui: &mut Ui, first: bool) {
+    'all: loop {
+        if first {
+            Dialog::new("One").show(ui, body);
+        }
+        loop {
+            select! {
+                _ = done() => break 'all,
+                _ = more() => {}
+            }
+        }
+    }
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+/// The condition can ask again, and the array has a round for each of an unknown number.
+fn in_open_rounds(ui: &mut Ui, other: &mut Ui, third: &mut Ui) {
+    while Dialog::prompt("Again?").show(ui, body).agrees() {
+        work();
+    }
+    Dialog::new("Help").show(ui, body); // reported
+    for _ in [(); COUNT] {
+        Dialog::new("One").show(other, body);
+    }
+    Dialog::new("Help").show(other, body); // reported
+    loop {
+        Dialog::new("One").show(third, body);
+        select! {
+            _ = done() => break,
+            _ = more() => {}
+        }
+    }
+    Dialog::new("Help").show(third, body); // reported
 }
 
 const SHOW: fn(&mut Ui, bool) = |ui, first| {

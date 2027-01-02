@@ -2,6 +2,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod bin;
+#[cfg(all(feature = "contract", not(target_arch = "wasm32")))]
+mod contract;
 mod fonts;
 mod guards;
 mod oracle;

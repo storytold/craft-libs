@@ -200,10 +200,12 @@ impl<'ast> Visit<'ast> for Radios {
         self.visit_expr(&matched.expr);
         let (mut most, mut refused) = (0, 0);
         for arm in &matched.arms {
-            most = most.max(refused + radios(|count| count.visit_arm(arm)));
+            // Each guard is read once: a second time would double the work at every level of matches in guards.
+            let guard = arm.guard.as_ref().map_or(0, |(_, guard)| radios(|count| count.visit_expr(guard)));
+            most = most.max(refused + guard + radios(|count| count.visit_expr(&arm.body)));
             // A guard on `_` that refuses has run before a later arm does.
-            if let (Pat::Wild(_), Some((_, guard))) = (&arm.pat, &arm.guard) {
-                refused += radios(|count| count.visit_expr(guard));
+            if let Pat::Wild(_) = &arm.pat {
+                refused += guard;
             }
         }
         self.0 += most;

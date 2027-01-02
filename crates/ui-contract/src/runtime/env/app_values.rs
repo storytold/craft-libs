@@ -1,8 +1,11 @@
 //! App-defined env values: EnvValue, StyleValue and AppValues.
 
+mod value_entry;
+
+use self::value_entry::{ValueEntry, keyer};
 use crate::contract::{MemoKey, MemoProps};
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use crate::runtime::egui::memory::FastMap;
+use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -44,39 +47,22 @@ enum WholeScope {}
 /// Stands among a run's reads for the panel around its scope ([`AppValues::enclosing_panel`]).
 enum PanelAround {}
 
-/// Feeds the value behind an entry into a key.
-type Keyer = fn(&(dyn Any + Send + Sync), &mut MemoKey);
-
-fn keyer<T: EnvValue>(value: &(dyn Any + Send + Sync), key: &mut MemoKey) {
-    if let Some(value) = value.downcast_ref::<T>() {
-        value.key(key);
-    }
-}
-
 #[derive(Clone, Default)]
 struct ValueEntries {
-    map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
-    /// How each value feeds a key, by type.
-    keyers: HashMap<TypeId, Keyer>,
+    eager: FastMap<TypeId, ValueEntry>,
     /// Values that only enter a memoized view's key when it read them (`EnvValue::KEYED_WHEN_READ`).
-    read_keyers: HashMap<TypeId, Keyer>,
-    /// The hash of each style-affecting value, by type.
-    style: HashMap<TypeId, u64>,
+    when_read: FastMap<TypeId, ValueEntry>,
     /// The hash of every style-affecting value, independent of the order they were set in.
     style_hash: u64,
 }
 
 impl ValueEntries {
-    fn rehash(&mut self) {
-        self.style_hash = self
-            .style
-            .iter()
-            .map(|(ty, hash)| {
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                (ty, hash).hash(&mut hasher);
-                hasher.finish()
-            })
-            .fold(0, u64::wrapping_add);
+    fn insert(&mut self, value_type: TypeId, entry: ValueEntry, when_read: bool) {
+        let map = if when_read { &mut self.when_read } else { &mut self.eager };
+        self.style_hash = self.style_hash.wrapping_add(entry.style);
+        if let Some(old) = map.insert(value_type, entry) {
+            self.style_hash = self.style_hash.wrapping_sub(old.style);
+        }
     }
 }
 
@@ -96,20 +82,21 @@ impl AppValues {
 
     /// Sets the value of type `T`.
     pub fn set<T: EnvValue>(&mut self, value: T) -> &mut Self {
+        let value_type = TypeId::of::<T>();
+        let hash = value.style_hash().filter(|_| T::AFFECTS_STYLE);
         debug_assert!(
-            !T::AFFECTS_STYLE || value.style_hash().is_some(),
+            !T::AFFECTS_STYLE || hash.is_some(),
             "{} sets AFFECTS_STYLE but gives no style hash: use `#[env(style)]`",
             std::any::type_name::<T>()
         );
-        let entries = Arc::make_mut(&mut self.entries);
-        match value.style_hash().filter(|_| T::AFFECTS_STYLE) {
-            Some(hash) => entries.style.insert(TypeId::of::<T>(), hash),
-            None => entries.style.remove(&TypeId::of::<T>()),
-        };
-        entries.map.insert(TypeId::of::<T>(), Arc::new(value));
-        let keyers = if T::KEYED_WHEN_READ { &mut entries.read_keyers } else { &mut entries.keyers };
-        keyers.insert(TypeId::of::<T>(), keyer::<T>);
-        entries.rehash();
+
+        let style = hash.map_or(0, |hash| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (value_type, hash).hash(&mut hasher);
+            hasher.finish()
+        });
+        let entry = ValueEntry { value: Arc::new(value), keyer: keyer::<T>, style };
+        Arc::make_mut(&mut self.entries).insert(value_type, entry, T::KEYED_WHEN_READ);
         self
     }
 
@@ -120,30 +107,29 @@ impl AppValues {
 
     /// Feeds the eagerly keyed values into `key`, independent of the order they were set in.
     pub(crate) fn key(&self, key: &mut MemoKey) -> usize {
-        self.feed(key, self.entries.keyers.iter())
+        Self::feed(key, self.entries.eager.iter())
     }
 
     pub(crate) fn has_read_keys(&self) -> bool {
-        !self.entries.read_keyers.is_empty()
+        !self.entries.when_read.is_empty()
     }
 
     /// Feeds the values keyed when read that the view read, or all of them for a layout key and for a view that read the
     /// whole scope.
     pub(crate) fn read_key(&self, key: &mut MemoKey, reads: Option<&[TypeId]>) -> usize {
         match reads.filter(|reads| !reads.contains(&Self::whole_scope())) {
-            Some(reads) => self.feed(key, reads.iter().filter_map(|ty| self.entries.read_keyers.get_key_value(ty))),
-            None => self.feed(key, self.entries.read_keyers.iter()),
+            Some(reads) => Self::feed(key, reads.iter().filter_map(|value_type| self.entries.when_read.get_key_value(value_type))),
+            None => Self::feed(key, self.entries.when_read.iter()),
         }
     }
 
     /// Each value keys its own child key; the sum keeps the result independent of iteration order.
-    fn feed<'a>(&self, key: &mut MemoKey, keyers: impl Iterator<Item = (&'a TypeId, &'a Keyer)>) -> usize {
+    fn feed<'a>(key: &mut MemoKey, entries: impl Iterator<Item = (&'a TypeId, &'a ValueEntry)>) -> usize {
         let (mut sum, mut bytes) = (0u128, 0);
-        for (ty, keyer) in keyers {
-            let Some(value) = self.entries.map.get(ty) else { continue };
+        for (value_type, entry) in entries {
             let mut one = key.child();
-            one.feed_hash(ty);
-            keyer(&**value, &mut one);
+            one.feed_hash(value_type);
+            (entry.keyer)(&*entry.value, &mut one);
             sum = sum.wrapping_add(one.finish());
             bytes += one.bytes();
             key.absorb(&one);
@@ -156,30 +142,31 @@ impl AppValues {
 
     /// A clone of the value, else `T::root()`.
     pub(crate) fn get<T: EnvValue>(&self) -> T {
-        self.entries.map.get(&TypeId::of::<T>()).and_then(|value| value.downcast_ref::<T>()).cloned().unwrap_or_else(T::root)
+        let map = if T::KEYED_WHEN_READ { &self.entries.when_read } else { &self.entries.eager };
+        map.get(&TypeId::of::<T>()).and_then(|entry| entry.value.downcast_ref::<T>()).cloned().unwrap_or_else(T::root)
     }
 
     /// Whether no value is set.
     pub fn is_empty(&self) -> bool {
-        self.entries.map.is_empty()
+        self.entries.eager.is_empty() && self.entries.when_read.is_empty()
     }
 
     /// Takes every value `other` sets over this set's.
     pub(crate) fn extend(&mut self, other: &AppValues) {
-        let entries = Arc::make_mut(&mut self.entries);
-        for (ty, value) in &other.entries.map {
-            entries.map.insert(*ty, Arc::clone(value));
-            if let Some(keyer) = other.entries.keyers.get(ty) {
-                entries.keyers.insert(*ty, *keyer);
-            }
-            if let Some(keyer) = other.entries.read_keyers.get(ty) {
-                entries.read_keyers.insert(*ty, *keyer);
-            }
-            match other.entries.style.get(ty) {
-                Some(hash) => entries.style.insert(*ty, *hash),
-                None => entries.style.remove(ty),
-            };
+        if other.is_empty() || Arc::ptr_eq(&self.entries, &other.entries) {
+            return;
         }
-        entries.rehash();
+
+        if self.is_empty() {
+            self.entries = Arc::clone(&other.entries);
+            return;
+        }
+
+        let entries = Arc::make_mut(&mut self.entries);
+        for (when_read, map) in [(false, &other.entries.eager), (true, &other.entries.when_read)] {
+            for (value_type, entry) in map {
+                entries.insert(*value_type, entry.clone(), when_read);
+            }
+        }
     }
 }

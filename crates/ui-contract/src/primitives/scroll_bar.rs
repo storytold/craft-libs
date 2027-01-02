@@ -1,21 +1,15 @@
 //! `ScrollBar`: the track and thumb of a scroll part, with state.
 
 use super::rule::RectSide;
-use crate::style::{ScrollBarLook, StateSet};
+use crate::style::{ScrollBarLook, ScrollFadeLook, StateSet, StyleColor};
 use craft_behavior::{Axis, ScrollSpan};
 use egui::{Color32, CornerRadius, Direction, Rect, Shape, Vec2, pos2};
 
 /// The scroll bar painter.
 pub struct ScrollBar;
 
-/// The opacity of an edge fade at the view's edge, once at least the fade's length of content is hidden past it.
-const FADE_STRENGTH: f32 = 0.5;
-
-/// The length of an edge fade, in points, in every density.
-const FADE_LENGTH: f32 = 20.0;
-
-/// The opacity at the view's edge, and the length in points, of the fade under a slight edge's line.
-const SLIGHT_FADE: (f32, f32) = (0.3, 6.0);
+/// How much content hidden past an edge, in points, gives its fade the whole of its opacity.
+const FULL_AT: f32 = 20.0;
 
 /// How far a scroll view's content runs past each of its edges, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -68,20 +62,30 @@ impl ScrollBar {
         }
     }
 
-    /// The fades over `view` at each edge past which content is hidden: `FADE_LENGTH` long, from `background` at the
-    /// edge to clear inward, the more opaque the more is hidden, up to `FADE_STRENGTH` once a fade's length is.
+    /// The soft fades over `view` at each edge past which content is hidden: from `background` at the edge to clear
+    /// inward, the more opaque the more is hidden.
     pub fn fades(view: Rect, hidden: HiddenContent, background: Color32) -> Vec<Shape> {
-        Self::fades_of(view, hidden, background, (FADE_STRENGTH, FADE_LENGTH))
+        Self::edges(view, hidden, background, &ScrollFadeLook::SOFT)
     }
 
-    /// [`fades`](Self::fades) as opaque at the edge and as long as `fade`, at its full opacity once as much is hidden
-    /// as for those: a fainter fade is fainter however little is hidden.
+    /// The marks of `look` at each edge of `view` past which content is hidden: the fade from `background`, and over it
+    /// the line, inside the view. A fade has its whole opacity once `FULL_AT` points are hidden, so a fainter one is
+    /// fainter however little is hidden.
+    pub fn edges(view: Rect, hidden: HiddenContent, background: Color32, look: &ScrollFadeLook) -> Vec<Shape> {
+        let mut shapes = if look.opacity > 0.0 { Self::fades_of(view, hidden, background, (look.opacity.min(1.0), look.length)) } else { Vec::new() };
+        if let Some(color) = look.line {
+            shapes.extend(Self::edge_lines(view, hidden, (look.line_width, color.egui())));
+        }
+        shapes
+    }
+
+    /// The fades of [`edges`](Self::edges), as opaque at the edge and as long as `fade`.
     fn fades_of(view: Rect, hidden: HiddenContent, background: Color32, fade: (f32, f32)) -> Vec<Shape> {
         let (strength, reach) = fade;
         let across = |hidden: f32, extent: f32, edge: fn(Rect, f32) -> Rect, direction: Direction| {
-            let length = reach.min(extent);
+            let length = reach.max(0.0).min(extent);
             (hidden > 0.0 && length > 0.0).then(|| {
-                let at = background.gamma_multiply((hidden / FADE_LENGTH).clamp(0.0, 1.0) * strength);
+                let at = background.gamma_multiply((hidden / FULL_AT).clamp(0.0, 1.0) * strength);
                 Shape::gradient_rect(edge(view, length), direction, [at, Color32::TRANSPARENT])
             })
         };
@@ -103,10 +107,15 @@ impl ScrollBar {
     /// [`ScrollFades::Slight`]: crate::style::ScrollFades::Slight
     pub fn slight_edges(view: Rect, hidden: HiddenContent, background: Color32, line: (f32, Color32)) -> Vec<Shape> {
         let (width, color) = line;
-        let mut shapes = Self::fades_of(view, hidden, background, SLIGHT_FADE);
-        let width = width.min(view.width()).min(view.height());
+        Self::edges(view, hidden, background, &ScrollFadeLook::slight(width, Some(StyleColor(color))))
+    }
+
+    /// A `line` of the given width and colour along each edge of `view` past which content is hidden, inside the view.
+    fn edge_lines(view: Rect, hidden: HiddenContent, line: (f32, Color32)) -> Vec<Shape> {
+        let (width, color) = line;
+        let width = width.max(0.0).min(view.width()).min(view.height());
         if width <= 0.0 {
-            return shapes;
+            return Vec::new();
         }
         let lines = [
             (hidden.left, Rect::from_min_max(view.min, pos2(view.min.x + width, view.max.y))),
@@ -114,8 +123,7 @@ impl ScrollBar {
             (hidden.top, Rect::from_min_max(view.min, pos2(view.max.x, view.min.y + width))),
             (hidden.bottom, Rect::from_min_max(pos2(view.min.x, view.max.y - width), view.max)),
         ];
-        shapes.extend(lines.into_iter().filter(|(hidden, _)| *hidden > 0.0).map(|(_, line)| Shape::rect_filled(line, CornerRadius::ZERO, color)));
-        shapes
+        lines.into_iter().filter(|(hidden, _)| *hidden > 0.0).map(|(_, line)| Shape::rect_filled(line, CornerRadius::ZERO, color)).collect()
     }
 
     /// The shapes of the bar in `track` along `axis` for `span`, in `state` (the bar's: hovered while the pointer is
@@ -137,6 +145,7 @@ impl ScrollBar {
         // ring, so the thumb's fill (lit under the pointer) shows around the grips and between them.
         if let Some((fill, ring, width)) = look.grips.filter(|_| span.resize_ends.is_some()) {
             let half = thumb.width().min(thumb.height()) / 2.0;
+            let width = width.max(0.0).min(half);
             let ends = if axis == Axis::X {
                 [pos2(thumb.min.x + half, thumb.center().y), pos2(thumb.max.x - half, thumb.center().y)]
             } else {
@@ -154,7 +163,7 @@ impl ScrollBar {
     /// The thumb `width` thick along the outer edge of the full thumb `full`, at most `full`.
     fn along_edge(full: Rect, width: f32, axis: Axis, rtl: bool) -> Rect {
         let side = if axis == Axis::X { RectSide::Bottom } else { RectSide::end(rtl) };
-        let width = width.min(if axis == Axis::X { full.height() } else { full.width() });
+        let width = width.max(0.0).min(if axis == Axis::X { full.height() } else { full.width() });
         match side {
             RectSide::Bottom => Rect::from_min_max(pos2(full.min.x, full.max.y - width), full.max),
             RectSide::Left => Rect::from_min_max(full.min, pos2(full.min.x + width, full.max.y)),

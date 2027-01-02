@@ -2,13 +2,13 @@
 //!
 //! A modal dialog that shows a canvas keeps it usable, as Photoshop's Color Picker, Levels and Curves do. A control
 //! of the dialog registers the canvas every pass with its reach: the view navigation always passes (the wheel that
-//! scrolls and zooms, the middle press that pans, and the primary press while Space is held over the canvas, for the
-//! pan), and so do the gestures the dialog names ([`CanvasGesture`]: an eyedropper's press, a shadow drag, Curves'
-//! ⌘-click), each a button with the modifiers it needs, its drag included. Every other press stays blocked. Focus,
-//! keys and Escape stay with the dialog. One registration holds per app (the latest; the controls of one pass add
-//! up), for the root frame it is made in and the next, and only while the modal layer that made it is the top modal: a
-//! modal opened over it blocks the canvas again, unless it keeps the same canvas, and then the covers of both leave
-//! the canvas clear.
+//! scrolls and zooms, pinches and rotations, the middle press that pans, and the primary press while Space is held over
+//! the canvas, for the pan), and so do the gestures the dialog names ([`CanvasGesture`]: an eyedropper's press, a shadow
+//! drag, Curves' ⌘-click), each a button with the modifiers it needs, its drag included. Every other press stays
+//! blocked. Focus, keys and Escape stay with the dialog. One registration holds per app (the latest; the controls of one
+//! pass add up), for the root frame it is made in and the next, and only while the modal layer that made it is the top
+//! modal: a modal opened over it blocks the canvas again, unless it keeps the same canvas, and then the covers of both
+//! leave the canvas clear.
 //!
 //! One test answers a pointer input (`Hole::answers`): the point lies in the canvas and no layer lies over the
 //! canvas's own layer there (the dialog, a popup above it, a floating panel). The input hook keeps the events the
@@ -147,13 +147,13 @@ impl Hole {
         reached && self.answers(at)
     }
 
-    /// Whether the modal lets `event` through: a press its reach admits and the wheel, each where the canvas answers.
-    /// `pointer` is where the pointer stood before the event.
+    /// Whether the modal lets `event`, one of the canvas's own viewport, through: a press its reach admits, and the wheel
+    /// with its pinches and rotations, each where the canvas answers. `pointer` is where the pointer stood before the
+    /// event.
     pub(crate) fn admits(&self, event: &Event, pointer: Option<Pos2>) -> bool {
         match event {
             Event::PointerButton { pos, button, pressed: true, modifiers } => self.admits_press(*button, modifiers, *pos),
-            Event::MouseWheel { .. } => pointer.is_some_and(|at| self.answers(at)),
-            _ => false,
+            event => raw_input::turns_wheel(event) && pointer.is_some_and(|at| self.answers(at)),
         }
     }
 }
@@ -436,11 +436,12 @@ pub(crate) fn clear_covers(ctx: &Context, viewport: ViewportId) -> Option<(Rect,
 }
 
 /// The input hook's step for the canvas a modal keeps open, on the events of any viewport. It follows where the
-/// pointer stands, keeps Space as held state while the pointer is over the canvas (the key stage hands the press to the canvas's momentary command)
-/// (the primary press then pans), and, when the modal is in the canvas's own viewport, removes the presses on the
-/// canvas that the reach does not admit: egui's modal gate leaves such a canvas with no press target, which would let
-/// any press through that the scrim's clear rect uncovers. Returns the hole as the hook sees it and whether it
-/// removed an event.
+/// pointer stands, keeps Space as held state while the pointer is over the canvas (the key stage hands the press to the
+/// canvas's momentary command, and the primary press then pans), and, when the modal is in the canvas's own viewport,
+/// removes the presses on the canvas that the reach does not admit: egui's modal gate leaves such a canvas with no press
+/// target, which would let any press through that the scrim's clear rect uncovers. Returns the hole as the hook sees it,
+/// and whether it removed an event. It returns the hole for any viewport, as Space over the canvas is the canvas's in the
+/// window that has the keys too: whoever asks the hole about a place first checks that the place is in `Hole::viewport`.
 pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (Option<Hole>, bool) {
     let Some(mut hole) = open_hole(ctx) else {
         Service::<Registry>::run(ctx, |registry| (registry.space, registry.over) = (false, false));

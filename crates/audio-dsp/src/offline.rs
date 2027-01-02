@@ -17,6 +17,8 @@ pub const MAX_OFFLINE_FRAMES: usize = 1 << 28;
 
 /// Zero crossings of the kernel either side of its center, at the cutoff.
 const SINC_ZC: f64 = 32.0;
+/// Shape of the kernel's Kaiser window.
+const SINC_BETA: f64 = 9.0;
 /// Kernel table entries per zero crossing.
 const SINC_RES: usize = 512;
 /// Most kernel weights a [`Polyphase`] bank may hold (16 MiB of f32).
@@ -36,28 +38,34 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-/// One side of the windowed-sinc kernel for a cutoff (a fraction of the input's Nyquist
+/// One side of a windowed-sinc kernel for a cutoff (a fraction of the input's Nyquist
 /// frequency), tabulated at [`SINC_RES`] points per zero crossing, so the table has the same
 /// size at every cutoff.
-struct SincTable {
+pub(crate) struct SincTable {
     table: Vec<f32>,
     cutoff: f64,
     half_width: f64,
 }
 
 impl SincTable {
+    /// The kernel of [`resample`].
     fn new(cutoff: f64) -> Self {
+        Self::with_window(cutoff, SINC_ZC, SINC_BETA)
+    }
+
+    /// A kernel with `crossings` zero crossings either side of its center, under a Kaiser window of
+    /// shape `beta`.
+    pub(crate) fn with_window(cutoff: f64, crossings: f64, beta: f64) -> Self {
         // The lowest cutoff `resample` asks for is 1 kHz from 1.536 MHz: 0.94 / 1536.
         let cutoff = if cutoff.is_finite() { cutoff.clamp(1e-4, 1.0) } else { 1.0 };
-        let half_width = SINC_ZC / cutoff;
-        let n = SINC_ZC as usize * SINC_RES + 2;
-        let beta = 9.0;
+        let half_width = crossings / cutoff;
+        let n = crossings as usize * SINC_RES + 2;
         let i0b = bessel_i0(beta);
         let table = (0..n)
             .map(|i| {
                 // `u` is the distance from the center in zero crossings: input samples × cutoff.
                 let u = i as f64 / SINC_RES as f64;
-                let x = u / SINC_ZC;
+                let x = u / crossings;
                 if x >= 1.0 {
                     return 0.0;
                 }
@@ -72,10 +80,12 @@ impl SincTable {
 
     /// The kernel at `t` input samples from its center.
     #[inline]
-    fn at(&self, t: f64) -> f32 {
+    pub(crate) fn at(&self, t: f64) -> f32 {
         let pos = t.abs() * self.cutoff * SINC_RES as f64;
-        let i = pos as usize;
-        let f = (pos - i as f64) as f32;
+        // 32 bits hold every index of the table and convert faster than a `usize`.
+        let whole = pos as u32;
+        let f = (pos - f64::from(whole)) as f32;
+        let i = whole as usize;
         match (self.table.get(i), self.table.get(i + 1)) {
             (Some(a), Some(b)) => a + (b - a) * f,
             (Some(a), None) => *a,

@@ -6,6 +6,9 @@
 //! with a line as short. [`Welds`] finds the stubs once for a whole arrangement and gives each such
 //! spot one point, so that every contour through it, those without the stub too, gets the same
 //! corner and the faces around it still meet.
+//!
+//! The ends of the pieces of a straight input edge go onto that edge in the same way
+//! ([`Straights`]), so that a cut along it does not lean.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +18,7 @@ use linesweeper::topology::{Contours, Topology, WindingNumber};
 
 use crate::boolean::{DEFAULT_PRECISION, Seg, eps_for, to_seg};
 use crate::planar::find;
+use crate::straight::{Held, Key, Straights, key_of};
 
 /// How wide and how high the points of one crossing can lie apart in the sweep's frame, for a sweep
 /// tolerance of `eps` and results refit to `precision`.
@@ -35,7 +39,10 @@ pub(crate) struct Welds {
     /// it goes to: the ends of the stubs, and all points of an arrangement.
     ends: HashMap<(i64, i64), Vec<(Point, Point)>>,
     /// Where each of the points in `ends` goes to, by its [`key_of`]: most ends are one of them.
-    exact: HashMap<(u64, u64), Point>,
+    exact: HashMap<Key, Point>,
+    /// Where the points that those go to are moved after that, by their [`key_of`]: onto the straight
+    /// input edges they are on, or onto the points of an earlier weld.
+    placed: HashMap<Key, Point>,
     /// The size up to which a piece within one spot is a stub.
     limits: (f64, f64),
 }
@@ -85,11 +92,6 @@ fn cell_of(p: Point, size: (f64, f64)) -> (i64, i64) {
     ((p.x / size.0).floor() as i64, (p.y / size.1).floor() as i64)
 }
 
-/// `p` as a map key, the same for a zero of either sign.
-fn key_of(p: Point) -> (u64, u64) {
-    ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())
-}
-
 /// `c` starting at `to`, a point near its start: cut shorter or run on along itself up to there, so
 /// that it stays on its curve, and moved only for what is left sideways.
 fn started_at(c: CubicBez, to: Point) -> CubicBez {
@@ -112,15 +114,15 @@ fn between(c: CubicBez, a: Point, b: Point) -> CubicBez {
     reversed(started_at(reversed(started_at(c, a)), b))
 }
 
-/// The entry of `grid`, whose cells are `size` wide and high, nearest to `p` and at most `size` from
-/// it either way.
-fn nearest<T>(grid: &HashMap<(i64, i64), Vec<T>>, size: (f64, f64), p: Point, at: impl Fn(&T) -> Point) -> Option<&T> {
+/// The nearest entry to `p` that passes `keep` and is within one grid cell's width and height.
+fn nearest<T>(grid: &HashMap<(i64, i64), Vec<T>>, size: (f64, f64), p: Point, at: impl Fn(&T) -> Point, keep: impl Fn(&T) -> bool) -> Option<&T> {
     let (cx, cy) = cell_of(p, size);
     (cx.saturating_sub(1)..=cx.saturating_add(1))
         .flat_map(|x| (cy.saturating_sub(1)..=cy.saturating_add(1)).map(move |y| (x, y)))
         .filter_map(|k| grid.get(&k))
         .flatten()
         .filter(|e| (at(e).x - p.x).abs() <= size.0 && (at(e).y - p.y).abs() <= size.1)
+        .filter(|e| keep(e))
         .min_by(|a, b| at(a).distance(p).total_cmp(&at(b).distance(p)))
 }
 
@@ -132,8 +134,8 @@ thread_local! {
 
 impl Welds {
     /// The spots of the arrangement `top`, swept with tolerance `eps`, for results refit to
-    /// `precision`. `anchors` are the inputs' own.
-    pub(crate) fn of_topology<W: WindingNumber>(top: &Topology<W>, eps: f64, precision: f64, anchors: &[Point]) -> Self {
+    /// `precision`. `anchors` are the inputs' own, and `straights` their straight edges.
+    pub(crate) fn of_topology<W: WindingNumber>(top: &Topology<W>, eps: f64, precision: f64, anchors: &[Point], straights: &Straights) -> Self {
         #[cfg(test)]
         WELDED_PIECES.with(|n| n.set(n.get() + top.segment_indices().count()));
         let edges = || top.segment_indices().map(|s| (s, [s.first_half(), s.second_half()].map(|h| top.point(h).to_kurbo())));
@@ -155,7 +157,39 @@ impl Welds {
         // by its height. On a nearly level stretch that is beside the sweep's point, and a line from
         // one to the other closes the gap. Every end goes back to the point it stands for.
         welds.keep_apart(edges().flat_map(|e| e.1));
+        welds.hold(straight_pieces(top), straights);
         welds
+    }
+
+    /// Moves the ends of the straight `pieces` onto their edges and returns those holds.
+    fn hold(&mut self, pieces: impl Iterator<Item = [Point; 2]>, straights: &Straights) -> Held {
+        let held = Held::ends(pieces, |p| self.welded(p), straights, self.limits);
+        self.placed = held.moved(self.limits);
+        held
+    }
+
+    /// Moves those of `points` that lie beside a point of `before` onto it: a second sweep shifts the
+    /// points of the first by its tolerance. Only the nearest point that stays on its held edges goes there.
+    fn return_to(&mut self, before: &Self, points: impl Iterator<Item = Point>, held: &Held) {
+        let slack = self.limits.1;
+        let mut kept = HashMap::<_, Vec<_>>::new();
+        let mut seen = HashSet::new();
+        for p in before.kept().filter(|&p| seen.insert(key_of(p))) {
+            kept.entry(cell_of(p, before.limits)).or_default().push(p);
+        }
+        let mut back: HashMap<Key, (f64, Key, Point)> = HashMap::new();
+        for p in points {
+            let from = self.welded(p);
+            let to = self.moved_to(from);
+            let from = key_of(from);
+            let same = nearest(&kept, before.limits, to, |p| *p, |&p| held.allows(from, p)).copied();
+            let Some((same, far)) = same.map(|q| (q, q.distance(to))).filter(|q| q.1 <= slack) else { continue };
+            let nearest = back.entry(key_of(same)).or_insert((far, from, same));
+            if far < nearest.0 {
+                *nearest = (far, from, same);
+            }
+        }
+        self.placed.extend(back.into_values().map(|(_, from, same)| (from, same)));
     }
 
     /// Gives those of `points` that are in no spot an entry of their own, so that a spot beside them
@@ -171,18 +205,24 @@ impl Welds {
 
     /// The spots of the contours `c` of one region, whose sweep is gone. Where `before`, the welds of
     /// the arrangement the region comes from, has a point, that point is kept, and two of its points
-    /// stay two, so that the region still meets the faces around it.
-    pub(crate) fn of_contours(c: &Contours, precision: f64, anchors: &[Point], before: Option<&Self>) -> Self {
+    /// stay two, so that the region still meets the faces around it. `straights` are the straight
+    /// edges of the inputs.
+    pub(crate) fn of_contours(c: &Contours, precision: f64, anchors: &[Point], straights: &Straights, before: Option<&Self>) -> Self {
         // Coordinates `eps_for` refuses never get through a sweep.
         let Ok(eps) = eps_for(c.contours().map(|ct| &ct.path)) else { return Self::default() };
-        let segs = || c.contours().flat_map(|ct| ct.path.segments()).map(|s| to_seg(s).c);
-        let before: Vec<Point> = before.map(|w| w.kept().collect()).unwrap_or_default();
-        Self::of_segments(segs, eps, precision, anchors, &before)
+        let segs = || c.contours().flat_map(|ct| ct.path.segments()).map(to_seg);
+        let kept: Vec<Point> = before.map(|w| w.kept().collect()).unwrap_or_default();
+        let mut welds = Self::of_segments(|| segs().map(|s| s.c), eps, precision, anchors, &kept);
+        let held = welds.hold(segs().filter(|s| s.line).map(|s| [s.c.p0, s.c.p3]), straights);
+        if let Some(before) = before {
+            welds.return_to(before, segs().flat_map(|s| [s.c.p0, s.c.p3]), &held);
+        }
+        welds
     }
 
     /// The points the ends of the contours go to.
     fn kept(&self) -> impl Iterator<Item = Point> + '_ {
-        self.ends.values().flatten().map(|e| e.1)
+        self.ends.values().flatten().map(|e| self.moved_to(e.1))
     }
 
     fn of_segments<I: Iterator<Item = CubicBez>>(segs: impl Fn() -> I, eps: f64, precision: f64, anchors: &[Point], before: &[Point]) -> Self {
@@ -232,9 +272,9 @@ impl Welds {
             near
         };
         let (anchors, before) = (grid(anchors), grid(before));
-        let anchor_at = |p: Point| nearest(&anchors, (slack, slack), p, |a| *a).copied();
-        let before_at = |p: Point| nearest(&before, (slack, slack), p, |a| *a).copied();
-        let mut ids: HashMap<(u64, u64), usize> = HashMap::new();
+        let anchor_at = |p: Point| nearest(&anchors, (slack, slack), p, |a| *a, |_| true).copied();
+        let before_at = |p: Point| nearest(&before, (slack, slack), p, |a| *a, |_| true).copied();
+        let mut ids: HashMap<Key, usize> = HashMap::new();
         let mut points: Vec<Point> = Vec::new();
         let mut clusters: Vec<Cluster> = Vec::new();
         let mut parent: Vec<usize> = Vec::new();
@@ -306,15 +346,30 @@ impl Welds {
     }
 
     /// The point the end `p` of a contour's segment goes to: that of the spot it is in, or `p`
-    /// itself where there is none.
+    /// itself where there is none, moved onto the straight edges it is on.
     fn point(&self, p: Point) -> Point {
-        self.exact.get(&key_of(p)).copied().unwrap_or_else(|| nearest(&self.ends, self.limits, p, |e| e.0).map_or(p, |e| e.1))
+        self.moved_to(self.welded(p))
+    }
+
+    /// The point of the spot `p` is in, or `p` itself where there is none.
+    fn welded(&self, p: Point) -> Point {
+        self.exact.get(&key_of(p)).copied().unwrap_or_else(|| nearest(&self.ends, self.limits, p, |e| e.0, |_| true).map_or(p, |e| e.1))
+    }
+
+    /// Where the welded point `p` goes in the end.
+    fn moved_to(&self, p: Point) -> Point {
+        self.placed.get(&key_of(p)).copied().unwrap_or(p)
+    }
+
+    /// Does every point stay where it is?
+    fn is_empty(&self) -> bool {
+        self.ends.is_empty() && self.placed.is_empty()
     }
 
     /// `path`, a set of closed contours, with its points welded as [`Self::weld`] does and without
-    /// the contours that have no area left. `None` when there is no spot.
+    /// the contours that have no area left. `None` when no point moves.
     pub(crate) fn weld_path(&self, path: &BezPath) -> Option<BezPath> {
-        if self.ends.is_empty() {
+        if self.is_empty() {
             return None;
         }
         let path = craft_geom::bez::explicit_moves(path);
@@ -339,7 +394,7 @@ impl Welds {
     /// The closed contour `segs` with its points welded and the stubs gone. A contour that would
     /// have no area left stays as it is.
     pub(crate) fn weld(&self, segs: Vec<Seg>) -> Vec<Seg> {
-        if self.ends.is_empty() {
+        if self.is_empty() {
             return segs;
         }
         let out = self.moved(segs.iter().copied());
@@ -366,6 +421,12 @@ impl Welds {
     }
 }
 
+/// The ends of the pieces of straight edges in the arrangement `top`.
+pub(crate) fn straight_pieces<W: WindingNumber>(top: &Topology<W>) -> impl Iterator<Item = [Point; 2]> + '_ {
+    let lines = top.segment_indices().filter(|s| to_seg(top.segments[top.orig_seg[*s]].to_kurbo_seg()).line);
+    lines.map(|s| [s.first_half(), s.second_half()].map(|h| top.point(h).to_kurbo()))
+}
+
 /// Is the closed contour `segs` too few lines to have area?
 fn flat(segs: &[Seg]) -> bool {
     segs.len() < 3 && segs.iter().all(|s| s.line)
@@ -373,12 +434,64 @@ fn flat(segs: &[Seg]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use kurbo::PathEl;
+
     use super::*;
 
     const EPS: f64 = 1e-6;
 
     fn line(a: (f64, f64), b: (f64, f64)) -> Seg {
         Seg::line(a.into(), b.into())
+    }
+
+    /// Welds that keep each of `points` where it is.
+    fn apart(points: &[Point]) -> Welds {
+        let mut welds = Welds { limits: stub_limits(EPS, DEFAULT_PRECISION), ..Welds::default() };
+        welds.keep_apart(points.iter().copied());
+        welds
+    }
+
+    #[test]
+    fn a_second_sweep_puts_each_point_back_where_the_first_had_it() {
+        let [near, far] = [Point::new(5.0, 1.0), Point::new(5.0, 1.0 + 3e-6)];
+        let before = apart(&[near, far]);
+        // Both came out nearer to the first point; only the nearest of them goes there.
+        let [a, b] = [Point::new(5.0 + 2e-7, 1.0), Point::new(5.0, 1.0 + 1.2e-6)];
+        let elsewhere = Point::new(9.0, 9.0);
+        let mut welds = apart(&[a, b, elsewhere]);
+        welds.return_to(&before, [a, b, b, a, elsewhere].into_iter(), &Held::default());
+        assert_eq!([a, b, elsewhere].map(|p| welds.point(p)), [near, b, elsewhere]);
+    }
+
+    #[test]
+    fn a_second_sweep_finds_a_point_that_moved_into_another_cell() {
+        let [swept, placed, again] = [3.8e-6, 7.7e-6, 8.1e-6].map(|y| Point::new(5.0, y));
+        let mut before = apart(&[swept]);
+        before.placed.insert(key_of(swept), placed);
+        let mut welds = apart(&[again]);
+        welds.return_to(&before, [again].into_iter(), &Held::default());
+        assert_eq!(welds.point(again), placed);
+    }
+
+    #[test]
+    fn a_second_sweep_only_returns_held_points_to_their_edge() {
+        let outline = BezPath::from_vec(vec![PathEl::MoveTo((0.1, 0.0).into()), PathEl::LineTo((0.1, 9.0).into())]);
+        let [a, b] = [(0.1 + 1e-6, 2.0), (0.1 - 1e-6, 7.0)].map(Point::from);
+        let [off_a, off_b, on] = [(0.1 + 1e-6, 2.0), (0.1 + 5e-7, 7.0), (0.1, 7.0 + 1e-6)].map(Point::from);
+        let mut welds = apart(&[a, b]);
+        let held = welds.hold([[a, b]].into_iter(), &Straights::of([&outline]));
+        welds.return_to(&apart(&[off_a, off_b, on]), [a, b].into_iter(), &held);
+        assert_eq!([a, b].map(|p| welds.point(p)), [Point::new(0.1, 2.0), on]);
+    }
+
+    #[test]
+    fn the_ends_of_a_straight_piece_go_onto_its_edge() {
+        let outline = BezPath::from_vec(vec![PathEl::MoveTo((0.1, 0.0).into()), PathEl::LineTo((0.1, 9.0).into())]);
+        let [a, b, other] = [(0.1 + 1e-6, 2.0), (0.1 - 1e-6, 7.0), (0.1 + 1e-6, 8.0)].map(Point::from);
+        let mut welds = apart(&[a, b, other]);
+        welds.hold([[a, b]].into_iter(), &Straights::of([&outline]));
+        assert!(!welds.is_empty());
+        assert_eq!([a, b, other].map(|p| welds.point(p)), [Point::new(0.1, 2.0), Point::new(0.1, 7.0), other]);
     }
 
     /// The closed outline through `pts`.

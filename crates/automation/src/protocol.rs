@@ -114,7 +114,8 @@ pub const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a request waits for a frame to pick it up. A window nobody can see may get no frames at all (a Wayland
 /// compositor with the screen off or locked, some systems while it is minimised), so a request no frame took by then
 /// is withdrawn and answered with [`crate::control::undrawn_error`] at once, instead of after [`REPLY_DEADLINE`] or
-/// running late when the window is drawn again. A request a frame picked up keeps the whole [`REPLY_DEADLINE`].
+/// running late when the window is drawn again. A request a frame picked up keeps the whole [`REPLY_DEADLINE`], and so
+/// does one that waits for a window that is drawn but busy.
 pub const PICKUP_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The modifier flags of `ui.key`.

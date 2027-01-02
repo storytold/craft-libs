@@ -10,11 +10,13 @@
 //! arrow toward or away from the reading end does. A key the tool claims, pressed under a held pointer, drags again.
 
 use craft_behavior::geometry::CropBox;
-use craft_behavior::kurbo::{Point, Rect};
+use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
+};
 use craft_ui::contract::{Bind, CommandSet, Commands as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
@@ -24,12 +26,15 @@ use craft_ui::primitives::Draw;
 use craft_ui::runtime::commands::{
     self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, CommandStates, Dispatch, EditCommands, FireSource, Scope,
 };
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
 use craft_ui::testing::input::{key_press, key_repeat};
-use craft_ui::testing::{ToolFixture, pointer, trial};
-use egui::{Key, Modifiers};
+use craft_ui::testing::layout::allocate;
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
+use egui::{Key, Modifiers, Ui};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -259,6 +264,108 @@ fn a_crop_frame_takes_the_arrows_enter_and_escape_before_the_tool() {
     canvas.fixture().key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(reports.get(), (true, true), "Enter applies");
     assert!(canvas.tool().seen.is_empty(), "the tool gets none of the frame's keys: {:?}", canvas.tool().seen);
+}
+
+/// A dialog and a canvas that runs an `Outline`, with nothing in focus.
+struct WithDialog {
+    fixture: Fixture,
+    tool: Rc<RefCell<Outline>>,
+    /// Whether the dialog is open.
+    open: Rc<Cell<bool>>,
+    /// The footer button of each close of the dialog; `None` for a cancel.
+    answers: Rc<RefCell<Vec<Option<usize>>>>,
+    reports: Reports,
+}
+
+impl WithDialog {
+    /// Presses `key` with nothing in focus. Returns the keys that the tool has seen and what the crop frame has reported
+    /// since the start.
+    fn press(&mut self, key: Key) -> (Vec<Seen>, (bool, bool)) {
+        assert_eq!(self.fixture.focused(), None, "precondition: nothing has the focus before {key:?}");
+        self.fixture.key(key, Modifiers::NONE).settle();
+        (self.tool.borrow().seen.clone(), self.reports.get())
+    }
+}
+
+/// An open dialog whose Enter is its OK, and a canvas at 100 % with, when `frame`, a crop frame over (100, 80)-(300, 220).
+/// The canvas stands in the dialog's body when `inside`. Otherwise it lies under the dialog, and the app shows it first.
+fn with_dialog(frame: bool, inside: bool) -> WithDialog {
+    let tool = Rc::new(RefCell::new(Outline::new(false)));
+    let open = Rc::new(Cell::new(true));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let reports: Reports = Rc::new(Cell::new((false, false)));
+    let (run, shown, answered, reported) = (Rc::clone(&tool), Rc::clone(&open), Rc::clone(&answers), Rc::clone(&reports));
+    let mut crop = CropBox::new(Rect::new(100.0, 80.0, 300.0, 220.0), 0.0);
+    let mut canvas = move |ui: &mut Ui, room: egui::Rect| {
+        let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document").document(Size::new(400.0, 300.0)).view(view).show_at(ui, room, |ui, body| {
+            if frame {
+                let out = CropOverlay::new("Crop", Bind::bound(&mut crop)).show_at(ui, body.rect);
+                let (applied, discarded) = reported.get();
+                reported.set((applied || out.apply.is_some(), discarded || out.discard));
+            }
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *run.borrow_mut());
+            }
+        });
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        if !inside {
+            let room = ui.available_rect_before_wrap();
+            canvas(ui, room);
+        }
+        let mut is_open = shown.get();
+        let dialog = Dialog::new("Settings").opened(Bind::bound(&mut is_open)).initial_focus(Initial::Keep).close_on_enter(true);
+        let out = dialog.buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+            let room = allocate(ui, egui::vec2(400.0, 300.0));
+            if inside {
+                canvas(ui, room);
+            }
+        });
+        if out.output.closed.is_some() {
+            answered.borrow_mut().push(out.output.picked);
+        }
+        shown.set(is_open);
+    });
+    fixture.settle();
+    WithDialog { fixture, tool, open, answers, reports }
+}
+
+/// Enter and Escape, each with what the `Outline` sees of it and what a crop frame reports for it.
+const ENTER_AND_ESCAPE: [(Key, Seen, (bool, bool)); 2] =
+    [(Key::Enter, Seen::Submit { alt: false }, (true, false)), (Key::Escape, Seen::Cancel { alt: false }, (false, true))];
+
+/// A dialog over the canvas takes Enter and Escape while nothing has the focus, although the canvas runs before it in
+/// the pass: neither the tool nor a crop frame gets the key. Once the dialog is closed, the canvas takes it again.
+#[trial]
+fn a_dialog_over_the_canvas_takes_enter_and_escape_with_nothing_focused() {
+    for frame in [false, true] {
+        for (key, seen, reported) in ENTER_AND_ESCAPE {
+            let at = format!("{key:?}, crop frame {frame}");
+            let mut rig = with_dialog(frame, false);
+            assert!(rig.open.get(), "{at}: precondition, the dialog is open");
+            assert_eq!(rig.press(key), (vec![], (false, false)), "{at}: the canvas under the dialog gets no key");
+            assert_eq!(*rig.answers.borrow(), [(key == Key::Enter).then_some(0)], "{at}: the dialog answers");
+            assert!(!rig.open.get(), "{at}: the dialog is closed");
+
+            let taken = if frame { (vec![], reported) } else { (vec![seen], (false, false)) };
+            assert_eq!(rig.press(key), taken, "{at}: with the dialog closed, the canvas takes the key");
+        }
+    }
+}
+
+/// A canvas inside the top dialog takes Enter and Escape while nothing has the focus, and the dialog stays open.
+#[trial]
+fn a_canvas_inside_a_dialog_takes_enter_and_escape_with_nothing_focused() {
+    for frame in [false, true] {
+        for (key, seen, reported) in ENTER_AND_ESCAPE {
+            let at = format!("{key:?}, crop frame {frame}");
+            let mut rig = with_dialog(frame, true);
+            let taken = if frame { (vec![], reported) } else { (vec![seen], (false, false)) };
+            assert_eq!(rig.press(key), taken, "{at}: the canvas takes the key");
+            assert!(rig.open.get() && rig.answers.borrow().is_empty(), "{at}: the dialog stays open and answers nothing");
+        }
+    }
 }
 
 #[trial]
