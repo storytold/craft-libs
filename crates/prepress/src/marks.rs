@@ -16,8 +16,16 @@ use craft_pdf::write::backend::surface::Surface;
 
 use crate::ink::registration;
 
-/// The largest offset, mark length or line width accepted, in points (two inches).
+/// The largest mark length accepted, in points (two inches). A line width is at most a third of
+/// the length.
 pub const MAX_MARK_SIZE: f64 = 144.0;
+
+/// The largest offset accepted, in points (ten inches).
+pub const MAX_OFFSET: f64 = 720.0;
+
+/// How far the second stroke of a [`MarkStyle::Japanese`] crop mark sits outside the trim line,
+/// in points (3 mm).
+const DOUBLE_CROP_SHIFT: f64 = 3.0 * 72.0 / 25.4;
 
 /// An axis-aligned rectangle in page space; `x0 <= x1` and `y0 <= y1`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +65,21 @@ impl Rect {
 /// A point in page space.
 pub type Point = (f64, f64);
 
+/// How crop marks are drawn. The other marks are the same in every style, except that without
+/// registration targets the color bars and the information line keep clear of the centre marks of
+/// [`Japanese`](Self::Japanese): a patch that would touch one is left out, and
+/// [`InfoLine::max_width`] is half a line width shorter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MarkStyle {
+    /// One stroke on each trim line at each corner.
+    #[default]
+    Default,
+    /// Double corner marks, as print jobs in Japan use: each crop stroke is repeated 3 mm further
+    /// out, and a stroke across the middle of each side marks its centre.
+    Japanese,
+}
+
 /// Which marks to draw, and their sizes in points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkOptions {
@@ -68,9 +91,13 @@ pub struct MarkOptions {
     pub registration: bool,
     /// Process-colour patches along the top.
     pub color_bars: bool,
-    /// Gap from the trim edge to where the marks start, widened to clear the bleed. At least 0.
+    /// How the crop marks are drawn; no effect without `crop`.
+    pub style: MarkStyle,
+    /// Gap from the trim edge to where the marks start, widened to clear the bleed. From 0 to
+    /// [`MAX_OFFSET`].
     pub offset: f64,
-    /// Length of a crop mark and the depth of the band the marks sit in. Above 0.
+    /// Length of a crop mark and the depth of the band the marks sit in. Above 0, up to
+    /// [`MAX_MARK_SIZE`].
     pub length: f64,
     /// Stroke width. Above 0, and at most a third of `length`, so a registration circle's stroke
     /// stays inside its band.
@@ -78,15 +105,29 @@ pub struct MarkOptions {
 }
 
 impl Default for MarkOptions {
-    /// Every mark: 6 pt offset, 18 pt marks, 0.25 pt lines.
+    /// Every mark in the default style: 6 pt offset, 18 pt marks, 0.25 pt lines.
     fn default() -> Self {
-        MarkOptions { crop: true, bleed: true, registration: true, color_bars: true, offset: 6.0, length: 18.0, line_width: 0.25 }
+        MarkOptions {
+            crop: true,
+            bleed: true,
+            registration: true,
+            color_bars: true,
+            style: MarkStyle::Default,
+            offset: 6.0,
+            length: 18.0,
+            line_width: 0.25,
+        }
     }
 }
 
 impl MarkOptions {
     fn any(&self) -> bool {
         self.crop || self.bleed || self.registration || self.color_bars
+    }
+
+    /// Whether the crop marks are doubled, with a stroke at the middle of each side.
+    fn double_crop(&self) -> bool {
+        self.crop && self.style == MarkStyle::Japanese
     }
 }
 
@@ -96,7 +137,8 @@ impl MarkOptions {
 pub enum MarksError {
     #[error("no printer's marks were asked for")]
     NoMarks,
-    /// A size that is not finite, below its minimum, or above [`MAX_MARK_SIZE`].
+    /// A size that is not finite, below its minimum, or above its limit ([`MAX_OFFSET`] for the
+    /// offset, [`MAX_MARK_SIZE`] for the length, a third of the length for the line width).
     #[error("printer's marks {what} {value} is out of range")]
     Size { what: &'static str, value: f64 },
     /// A trim or bleed box that is not finite or is inverted, or a sheet that would pass
@@ -140,7 +182,7 @@ pub struct Marks {
     pub sheet: Rect,
     /// Gap from the trim edge to the marks: the offset, widened to clear the bleed.
     pub gap: f64,
-    /// Straight strokes: crop marks, bleed marks and the registration crosses.
+    /// Straight strokes: crop marks, bleed marks, the registration crosses and centre marks.
     pub lines: Vec<[Point; 2]>,
     /// Registration circles: centre and radius.
     pub circles: Vec<(Point, f64)>,
@@ -179,9 +221,21 @@ impl Marks {
         let reach = (trim.x0 - bleed.x0).max(trim.y0 - bleed.y0).max(bleed.x1 - trim.x1).max(bleed.y1 - trim.y1);
         let gap = opts.offset.max(reach);
         let len = opts.length;
-        // The bars and the information line stop short of the top and bottom targets, when drawn.
-        let clear = if opts.registration { target_arm(len) } else { 0.0 };
-        let sheet = trim.grow(gap + len);
+        // The bars and the information line stop short of the top and bottom targets, or of the
+        // centre marks, when drawn.
+        let clear = if opts.registration {
+            target_arm(len)
+        } else if opts.double_crop() {
+            opts.line_width / 2.0
+        } else {
+            0.0
+        };
+        let mut depth = gap + len;
+        if opts.double_crop() {
+            // Short marks close to the trim leave less room than the outer strokes need.
+            depth = depth.max(DOUBLE_CROP_SHIFT + opts.line_width / 2.0);
+        }
+        let sheet = trim.grow(depth);
         if [sheet.x0, sheet.y0, sheet.x1, sheet.y1].iter().any(|v| v.abs() > MAX_SHEET) || sheet.width() > MAX_SHEET || sheet.height() > MAX_SHEET {
             return Err(MarksError::Box("sheet"));
         }
@@ -208,6 +262,10 @@ impl Marks {
         if opts.color_bars {
             m.color_bars(len, clear);
         }
+        if opts.double_crop() {
+            m.corner_marks(trim.grow(DOUBLE_CROP_SHIFT), len);
+            m.centre_marks(len);
+        }
         Ok(m)
     }
 
@@ -223,6 +281,16 @@ impl Marks {
             self.lines.push([(x, t.y0 - g), (x, t.y0 - g - len)]);
             self.lines.push([(x, t.y1 + g), (x, t.y1 + g + len)]);
         }
+    }
+
+    /// One stroke per side, on the line through the side's middle, running outward for `len`.
+    fn centre_marks(&mut self, len: f64) {
+        let (t, g) = (self.trim, self.gap);
+        let (cx, cy) = (f64::midpoint(t.x0, t.x1), f64::midpoint(t.y0, t.y1));
+        self.lines.push([(cx, t.y0 - g), (cx, t.y0 - g - len)]);
+        self.lines.push([(cx, t.y1 + g), (cx, t.y1 + g + len)]);
+        self.lines.push([(t.x0 - g, cy), (t.x0 - g - len, cy)]);
+        self.lines.push([(t.x1 + g, cy), (t.x1 + g + len, cy)]);
     }
 
     /// A circle with a cross through it, centred in the band on each side.
@@ -297,9 +365,13 @@ fn check(opts: &MarkOptions) -> Result<(), MarksError> {
     if !opts.any() {
         return Err(MarksError::NoMarks);
     }
-    for (what, value, zero_ok) in [("offset", opts.offset, true), ("length", opts.length, false), ("line width", opts.line_width, false)] {
+    for (what, value, zero_ok, max) in [
+        ("offset", opts.offset, true, MAX_OFFSET),
+        ("length", opts.length, false, MAX_MARK_SIZE),
+        ("line width", opts.line_width, false, MAX_MARK_SIZE),
+    ] {
         let low = if zero_ok { value < 0.0 } else { value <= 0.0 };
-        if !value.is_finite() || low || value > MAX_MARK_SIZE {
+        if !value.is_finite() || low || value > max {
             return Err(MarksError::Size { what, value });
         }
     }

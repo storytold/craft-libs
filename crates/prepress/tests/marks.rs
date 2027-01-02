@@ -5,8 +5,8 @@ use craft_pdf::write::backend::SerializeSettings;
 use craft_pdf::write::backend::geom::Size;
 use craft_pdf::write::backend::page::PageSettings;
 use craft_pdf::write::{Metadata, Writer};
-use craft_prepress::marks::{BAR_PATCHES, Rect};
-use craft_prepress::{InkId, MarkOptions, Marks, MarksError, Options, Process, plates};
+use craft_prepress::marks::{BAR_PATCHES, MAX_OFFSET, Rect};
+use craft_prepress::{InkId, MarkOptions, MarkStyle, Marks, MarksError, Options, Process, plates};
 
 /// A 200 × 100 pt trim at (100, 100).
 const TRIM: Rect = Rect { x0: 100.0, y0: 100.0, x1: 300.0, y1: 200.0 };
@@ -52,6 +52,48 @@ fn crop_marks_run_outward_from_the_gap_on_the_trim_lines() {
     assert!(m.lines.contains(&[(306.0, 200.0), (324.0, 200.0)]), "bottom right, horizontal");
     assert!(m.lines.contains(&[(300.0, 206.0), (300.0, 224.0)]), "bottom right, vertical");
     assert!(m.circles.is_empty() && m.patches.is_empty());
+}
+
+#[test]
+fn japanese_marks_add_an_outer_stroke_per_crop_mark_and_a_centre_per_side() {
+    let of = |style| Marks::new(TRIM, grown(TRIM, 9.0), &MarkOptions { style, ..MarkOptions::default() }).unwrap();
+    let (plain, double) = (of(MarkStyle::Default), of(MarkStyle::Japanese));
+    assert_eq!(double.lines[..plain.lines.len()], plain.lines[..], "every default stroke is kept");
+    assert_eq!((&double.circles, &double.patches, double.sheet, double.info), (&plain.circles, &plain.patches, plain.sheet, plain.info));
+
+    let added = &double.lines[plain.lines.len()..];
+    assert_eq!(added.len(), 8 + 4);
+    assert!(added.iter().flatten().all(|p| inside(double.sheet, *p)), "{added:?}");
+    assert!(added.iter().all(|[a, _]| !inside(double.bleed, *a) || on_edge(double.bleed, *a)), "clear of the bleed: {added:?}");
+    let level = |[a, b]: &[(f64, f64); 2], y: f64| (a.1 - y).abs() < 1e-9 && (b.1 - y).abs() < 1e-9;
+    let shift = 3.0 * 72.0 / 25.4;
+    assert_eq!(added.iter().filter(|l| level(l, TRIM.y0 - shift)).count(), 2, "3 mm above the top trim line");
+    assert_eq!(added.iter().filter(|l| level(l, TRIM.y1 + shift)).count(), 2, "3 mm below the bottom one");
+    assert_eq!(added.iter().filter(|l| level(l, 150.0)).count(), 2, "the middle of the left and right sides");
+
+    let no_crop = |style| Marks::new(TRIM, TRIM, &MarkOptions { style, crop: false, ..MarkOptions::default() }).unwrap();
+    assert_eq!(no_crop(MarkStyle::Japanese), no_crop(MarkStyle::Default), "the style is the crop marks'");
+}
+
+/// Marks start on the bleed's edge when the bleed sets the gap.
+fn on_edge(r: Rect, (x, y): (f64, f64)) -> bool {
+    [x - r.x0, x - r.x1, y - r.y0, y - r.y1].iter().any(|d| d.abs() < 1e-9)
+}
+
+#[test]
+fn short_japanese_marks_still_fit_the_sheet() {
+    let m = Marks::new(TRIM, TRIM, &only(|o| (o.crop, o.style, o.offset, o.length) = (true, MarkStyle::Japanese, 0.0, 2.0))).unwrap();
+    assert!(m.lines.iter().flatten().all(|p| inside(m.sheet, *p)), "{:?} in {:?}", m.lines, m.sheet);
+}
+
+#[test]
+fn the_offset_goes_past_the_mark_size_limit() {
+    let at = |offset| Marks::new(TRIM, TRIM, &MarkOptions { offset, ..MarkOptions::default() });
+    let m = at(MAX_OFFSET).unwrap();
+    assert_eq!((m.gap, m.sheet), (MAX_OFFSET, grown(TRIM, MAX_OFFSET + 18.0)));
+    assert!(matches!(at(MAX_OFFSET + 1.0), Err(MarksError::Size { what: "offset", .. })));
+    let long = MarkOptions { length: 145.0, ..MarkOptions::default() };
+    assert!(matches!(Marks::new(TRIM, TRIM, &long), Err(MarksError::Size { what: "length", .. })));
 }
 
 #[test]
