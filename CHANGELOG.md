@@ -9546,6 +9546,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-ui-contract: black and white tool pointers are solid
+
+- Under `DrawingCursorLook::Monochrome` a tool's pointer with an outline icon has a solid white body; before, the
+  picture behind showed through its inside.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

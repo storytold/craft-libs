@@ -592,6 +592,35 @@ fn an_arrow_and_its_tool_icon_do_not_touch() {
     }
 }
 
+/// Under the monochrome look a tool pointer drawn from an outline icon has a solid body: nothing under it shows
+/// through any pocket its drawing encloses.
+#[trial]
+fn a_monochrome_tool_pointer_encloses_no_transparent_pixel() {
+    use craft_ui::primitives::DrawingCursorLook;
+    for scale in [1.0, 1.25, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+        root.values.set(DrawingCursorLook::Monochrome);
+        frames.root(root);
+        let image = painted(&mut frames, PaintedCursor::tool(IconId::new("pen_tool"), Vec2::new(0.0, 24.0), None)).image.unwrap();
+        let [w, h] = image.size.map(i32::from);
+        // Flood the see-through pixels from the image's border: any that stay unreached are walled in by the pointer.
+        let clear = |x: i32, y: i32| pixel(&image, x, y)[3] < 128;
+        let mut reached = vec![false; (w * h) as usize];
+        let mut next = vec![(0, 0)];
+        while let Some((x, y)) = next.pop() {
+            if x < 0 || y < 0 || x >= w || y >= h || reached[(y * w + x) as usize] || !clear(x, y) {
+                continue;
+            }
+            reached[(y * w + x) as usize] = true;
+            next.extend([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]);
+        }
+        let walled: Vec<_> =
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| clear(x, y) && !reached[(y * w + x) as usize]).collect();
+        assert!(walled.is_empty(), "scale {scale}: see-through pixels inside the nib: {walled:?}");
+    }
+}
+
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
 /// painting crosshair and the four dots are black on a white halo, the crosshair's gap round the centre dot kept.
 #[trial]
