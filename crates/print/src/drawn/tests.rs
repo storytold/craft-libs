@@ -3,8 +3,8 @@
 use super::*;
 use crate::DriverSettings;
 use crate::submission::NativeStatus;
-use craft_ui::testing::trial;
 use crate::windows_route::{COLOR_MODE_KEPT, COLOR_UNKNOWN, GREY_PAGES_COLOR_UNKNOWN, PAGES_IN_COLOR};
+use craft_ui::testing::trial;
 
 const LETTER: (f64, f64) = (612.0, 792.0);
 

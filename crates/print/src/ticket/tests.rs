@@ -626,7 +626,6 @@ fn without_the_rewrites_a_grayscale_job_is_never_refused_for_its_colour() {
     verify_job_options_for(&color, &plain, 1, Offered::default(), true).unwrap();
 }
 
-
 /// A `name` with more than 255 spaces around its `=`, and an `xsi` attribute with a name over
 /// 64 KiB, are respelled where their values are, not where roxmltree's `range_value` says.
 #[trial]
@@ -1013,7 +1012,11 @@ fn the_note_states_the_colour_the_final_settings_name() {
     }
     assert_eq!(grey_receipt(&gray, Some(false), false), GreyNote::ColorPages, "grey asked, colour printed, no rewrites");
     assert_eq!(grey_receipt(&gray, None, false), GreyNote::ColorUnknown, "grey asked, colour unnamed, no rewrites");
-    assert_eq!(grey_receipt(&gray, Some(false), true), GreyNote::GreyPagesColorMode, "not reached with the rewrites (refused earlier); the text stays true anyway");
+    assert_eq!(
+        grey_receipt(&gray, Some(false), true),
+        GreyNote::GreyPagesColorMode,
+        "not reached with the rewrites (refused earlier); the text stays true anyway"
+    );
     // The PDF route reads the same states from the final ticket, and a monochrome-only printer is
     // never noted as printing colour.
     let offers = Offered { color: Some(true), grey: Some(true), ..Offered::default() };
