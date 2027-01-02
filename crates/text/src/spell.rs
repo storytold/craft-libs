@@ -18,6 +18,7 @@
 //! }
 //! ```
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -102,11 +103,16 @@ impl UserWords {
     // pc: crates/text/src/spell.rs:89 `check` (the `user` set lookup).
     pub fn contains(&self, word: &str) -> bool {
         let w = normalize(word);
-        self.contains_lower(&strip_word(&w).to_lowercase())
+        self.contains_lower(&lower_cow(strip_word(&w)))
     }
 
     fn contains_lower(&self, lower: &str) -> bool {
-        self.words.binary_search_by(|w| w.to_lowercase().as_str().cmp(lower)).is_ok()
+        // Sorted by full-string lowercase; per-char differs only for final sigma.
+        self.words
+            .binary_search_by(|w| {
+                if w.contains('\u{03a3}') { w.to_lowercase().as_str().cmp(lower) } else { w.chars().flat_map(char::to_lowercase).cmp(lower.chars()) }
+            })
+            .is_ok()
     }
 
     /// The words, for the app's settings.
@@ -180,10 +186,11 @@ impl Dictionary {
         if w.is_empty() || w.chars().any(|c| c.is_numeric()) || !w.chars().any(char::is_alphabetic) {
             return true;
         }
-        if self.words.contains_key(w) || user.contains_lower(&w.to_lowercase()) {
+        let lower = lower_cow(w);
+        if self.words.contains_key(w) || user.contains_lower(&lower) {
             return true;
         }
-        let Some(forms) = self.by_lower.get(&w.to_lowercase()) else {
+        let Some(forms) = self.by_lower.get(lower.as_ref()) else {
             return false;
         };
         let all_caps = w.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
@@ -273,9 +280,9 @@ pub fn words(text: &str) -> Vec<Range<usize>> {
     let is_apos = |c: char| matches!(c, '\'' | '\u{2019}' | '\u{02BC}');
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (i, &(b, c)) in chars.iter().enumerate() {
-        let inner_apos = is_apos(c) && start.is_some() && chars.get(i + 1).is_some_and(|(_, n)| n.is_alphabetic());
+    let mut chars = text.char_indices().peekable();
+    while let Some((b, c)) = chars.next() {
+        let inner_apos = is_apos(c) && start.is_some() && chars.peek().is_some_and(|(_, n)| n.is_alphabetic());
         if c.is_alphanumeric() || inner_apos {
             start.get_or_insert(b);
         } else if let Some(s) = start.take() {
@@ -294,8 +301,21 @@ fn stored(w: &str) -> String {
 }
 
 /// Typographic apostrophes → `'`.
-fn normalize(w: &str) -> String {
-    w.replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")
+fn normalize(w: &str) -> Cow<'_, str> {
+    if w.contains(['\u{2019}', '\u{2018}', '\u{02BC}']) { Cow::Owned(w.replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")) } else { Cow::Borrowed(w) }
+}
+
+fn lower_cow(w: &str) -> Cow<'_, str> {
+    // Borrow only when lowercasing changes nothing (titlecase still lowercases).
+    let unchanged = if w.is_ascii() {
+        !w.bytes().any(|b| b.is_ascii_uppercase())
+    } else {
+        w.chars().all(|c| {
+            let mut lower = c.to_lowercase();
+            lower.next() == Some(c) && lower.next().is_none()
+        })
+    };
+    if unchanged { Cow::Borrowed(w) } else { Cow::Owned(w.to_lowercase()) }
 }
 
 /// A normalised token without its trailing possessive `'s` and surrounding apostrophes.
