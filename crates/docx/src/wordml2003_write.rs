@@ -381,21 +381,21 @@ impl<'a> Conv<'a> {
     }
 
     /// An embedded or linked object (`w:object`) as the picture that stands for it: a document
-    /// shows that picture, and the object's own data has no place here yet.
+    /// shows that picture, and the object's own data has no place here yet. As in the reader, its
+    /// VML picture comes before a DrawingML one.
     fn object_picture(&mut self, e: &El, rels: &Rels, depth: usize) -> Vec<Node> {
-        if let Some(drawing) = e.child("w:drawing") {
-            return self.picture(drawing, rels);
-        }
         let mut shapes = plain("w:object", e.els().filter(|k| k.name.starts_with("v:")).cloned().map(Node::El).collect());
         for k in &mut shapes.kids {
             if let Node::El(shape) = k {
                 shape.attrs.retain(|(name, _)| name != "o:ole");
             }
         }
-        if shapes.find("v:imagedata").is_none() {
-            return Vec::new();
+        // An image that can't be written leaves no `v:imagedata` behind.
+        let pict = self.vml_pict(&shapes, rels, depth);
+        if pict.find("v:imagedata").is_some() {
+            return vec![Node::El(pict)];
         }
-        vec![Node::El(self.vml_pict(&shapes, rels, depth))]
+        e.child("w:drawing").map(|drawing| self.picture(drawing, rels)).unwrap_or_default()
     }
 
     fn hyperlink(&mut self, e: &El, rels: &Rels, depth: usize) -> El {

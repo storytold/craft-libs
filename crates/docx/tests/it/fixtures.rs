@@ -2277,7 +2277,9 @@ fn an_embedded_object_keeps_its_picture_in_word_2003_xml() {
     let dml = r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="7" name="Object 7"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name=""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId8"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#;
     let picture = "\u{89}PNG stand-in";
     let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>"#;
-    for shown in [vml, dml] {
+    // With both, the VML picture counts, as when the document is read; here the other one is no image.
+    let both = format!("{vml}{}", dml.replace("rId8", "rId9"));
+    for shown in [vml, dml, &both] {
         let body = format!(
             r#"<w:p><w:r><w:object w:dxaOrig="1440" w:dyaOrig="720">{shown}<o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001" r:id="rId9"/></w:object></w:r></w:p>"#
         );
