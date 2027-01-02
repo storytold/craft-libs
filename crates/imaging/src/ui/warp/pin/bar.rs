@@ -5,7 +5,7 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
@@ -43,12 +43,12 @@ craft_ui::words! {
 }
 
 /// The least and greatest Expansion, in pixels.
-const EXPANSION: std::ops::RangeInclusive<f64> = -50.0..=100.0;
+const EXPANSION: std::ops::RangeInclusive<f64> = -20.0..=100.0;
 /// The least and greatest fixed rotation, in degrees.
 const ROTATION: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
 /// Puppet Warp's options bar, in Tab order: Mode select (Rigid, Normal, Distort), Density select (Fewer Points,
-/// Normal, More Points), Expansion field (−50 to 100 px), the Show Mesh check; the refused-remesh notice; with a
+/// Normal, More Points), Expansion field (−20 to 100 px), the Show Mesh check; the refused-remesh notice; with a
 /// selected pin, Pin Depth + and − buttons, the Rotate select (Auto, Fixed) and, when Fixed, its degrees field
 /// (−360 to 360); Remove All Pins; then cancel and commit at the reading end. With several pins selected the depth
 /// and rotation act on the first. The bar never changes the session: it reports edits for
@@ -135,6 +135,16 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
             .unit_kind(UnitKind::Pixels)
             .commit_decimals(0)
             .show(ui);
+        let id = field.response().id.with("range-alert");
+        if let Some(alert) = &field.out_of_range {
+            ui.ctx().data_mut(|data| data.insert_temp(id, alert.clone()));
+        }
+        let alert = ui.ctx().data(|data| data.get_temp::<craft_ui::text::RangeAlert>(id));
+        if let Some(alert) = alert
+            && craft_ui::dialog::Alert::range(words.expansion.clone(), &alert, &Env::of(ui)).opened(Bind::given(true)).show(ui).closed.is_some()
+        {
+            ui.ctx().data_mut(|data| data.remove::<craft_ui::text::RangeAlert>(id));
+        }
         // A remesh per update would rebuild the mesh while the value is still being typed or scrubbed: only the
         // value that ends the edit goes out.
         for event in &field.events {
