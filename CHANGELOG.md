@@ -380,6 +380,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
 - A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
 
+### craft-platform: a single document opened from Finder reaches the app
+
+- On macOS the `apple-events` listener now accepts a single file sent directly as well as a list of files.
+  The listener is built on `craft-appkit`'s handlers, not on `fmv-macos-events`; its public API is unchanged.
+- The listener no longer registers for GetURL, so it no longer discards links. An app with its own URL schemes
+  registers its own GetURL handler; before, the listener took those links from it.
+- A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
+  file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
+  The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
+- A bookmark also opens only when the file Foundation resolved it to matches the identity recorded in the bookmark.
+  Bookmarks that explicitly record `NSURLFileResourceIdentifierKey` are verified against that identifier; standard
+  Finder, Dock, and LaunchServices bookmarks omit that key and are verified by matching volume UUID, creation date,
+  and refusing stale path fallbacks. A bookmark recording no verifiable identity is refused.
+- An open request naming more than 4096 items is refused whole, with an error (`-50`) in its Apple event reply. Other
+  refusals are silent and send no reply error.
+- A second listener in one process hears nothing and reports no error; the first keeps its events.
+- Dropping the listener removes the process's open-documents and quit handlers even if another handler has since set
+  them. macOS offers no way to check which handler is set, so hold the listener until the event loop returns.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
