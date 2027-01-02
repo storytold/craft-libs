@@ -25,8 +25,8 @@ mod search;
 
 pub use document::{CustomSettings, PageInfo, PageSetting, RuleKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage, setting_label};
 pub use model::{
-    Closed, GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesOutput, RowKind, RowSpec, SettingSpec,
-    UnitChoice,
+    Closed, GroupColumn, GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesOutput, RowKind, RowSpec,
+    SettingSpec, UnitChoice,
 };
 pub use search::{Listed, SUGGESTIONS_MOST, Suggestion, list_pages, matches, results, row_matches, row_shown, shown_position, suggestions};
 pub use words::{PreferencesWords, SettingsDocumentWords};

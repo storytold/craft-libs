@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::model::{PageArrangement, PageSpec, PreferencesModel};
+use super::model::{GroupColumn, PageArrangement, PageSpec, PreferencesModel};
 use super::results;
 use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
@@ -331,6 +331,7 @@ struct PageEntry {
 /// A group of the shown page: its title and the rows the search keeps.
 struct ShownGroup {
     title: Option<Label>,
+    column: Option<GroupColumn>,
     rows: Vec<ShownRow>,
 }
 
@@ -431,7 +432,7 @@ fn shown_page(matcher: &Matcher, listed: &Listed, page: &PageSpec<'_>) -> ShownP
         .iter()
         .filter_map(|group| {
             let rows: Vec<ShownRow> = group.rows.iter().filter(|row| search::row_shown(matcher, listed, row)).map(ShownRow::of).collect();
-            (!rows.is_empty()).then(|| ShownGroup { title: group.title.map(|title| Label::from(title.to_owned())), rows })
+            (!rows.is_empty()).then(|| ShownGroup { title: group.title.map(|title| Label::from(title.to_owned())), column: group.column, rows })
         })
         .collect();
     ShownPage {
@@ -763,7 +764,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     }
     if !page.groups.is_empty() {
         FieldGroup::new(page.title.clone()).show(ui, |ui, _| {
-            show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
+            show_groups(ui, page.arrangement, &page.groups, |ui, at| {
                 let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
                     show_columns(ui, at, &group.rows, |ui, row| {
@@ -851,7 +852,7 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
         } else if page.groups.is_empty() && !searching {
             Notice::new(Tone::Info, words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
         }
-        show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
+        show_groups(ui, page.arrangement, &page.groups, |ui, at| {
             let group = &page.groups[at];
             let mut rows = |ui: &mut Ui| {
                 let name = group.title.clone().unwrap_or_else(|| page.title.clone());
@@ -898,16 +899,19 @@ fn show_columns(ui: &mut Ui, at: usize, rows: &[ShownRow], mut row: impl FnMut(&
     });
 }
 
-/// Shows a page's `count` groups, each through `group`, as `arrangement` lays them out. In two columns each group is
-/// measured at a column's width and goes to the column shorter so far, so the columns end as level as the groups'
-/// order allows; a room narrower than `size.dialog.columns`, or a page of one group, stacks them in order, and two
-/// columns that do not fit the room at their least widths stand one under the other.
-fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut group: impl FnMut(&mut Ui, usize)) {
+/// Groups with no fixed column balance against the height of all groups placed so far.
+fn show_groups(ui: &mut Ui, arrangement: PageArrangement, groups: &[ShownGroup], mut group: impl FnMut(&mut Ui, usize)) {
     let room = ui.available_width();
-    let two = arrangement == PageArrangement::Two && count > 1 && room.is_finite() && room >= Env::of(ui).tokens.size.dialog.columns;
+    let two = arrangement == PageArrangement::Two && groups.len() > 1 && room.is_finite() && room >= Env::of(ui).tokens.size.dialog.columns;
     if !two {
-        for at in 0..count {
-            group(ui, at);
+        // Keep drawing and keyboard traversal in the same order. A stacked page ignores column hints.
+        for second in [false, true] {
+            for (at, spec) in groups.iter().enumerate() {
+                let in_second_column = arrangement == PageArrangement::Two && spec.column == Some(GroupColumn::Second);
+                if in_second_column == second {
+                    group(ui, at);
+                }
+            }
         }
         return;
     }
@@ -915,9 +919,13 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut grou
     let width = ((room - gap) / 2.0).max(0.0);
     let mut heights = [0.0_f32; 2];
     let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-    for at in 0..count {
+    for (at, spec) in groups.iter().enumerate() {
         let height = Stack::new().id_salt(("measure", at)).with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
-        let column = usize::from(heights[1] < heights[0]);
+        let column = match spec.column {
+            Some(GroupColumn::First) => 0,
+            Some(GroupColumn::Second) => 1,
+            None => usize::from(heights[1] < heights[0]),
+        };
         heights[column] += height + gap;
         columns[column].push(at);
     }

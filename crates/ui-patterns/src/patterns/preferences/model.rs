@@ -63,11 +63,20 @@ pub enum PageArrangement {
     /// One under another, in order.
     #[default]
     Stacked,
-    /// In two columns of equal width, the columns' tops level: each group in order goes to the column that is shorter
-    /// so far (the first on a tie), so the page reads down the first column, then the second. A room narrower than `size.dialog.columns` stacks the groups
-    /// in order, and two columns wider at their least than the room stand one under the other: a page of several framed groups that a wide preferences
-    /// window shows side by side (FilmCraft's Labels page).
+    /// In two columns of equal width, the columns' tops level. Groups without a chosen column go to the shorter one
+    /// (the first on a tie). Below `size.dialog.columns` the groups stack in order, with groups assigned to the
+    /// second column last. Columns wider at their least than the room stand one under the other.
     Two,
+}
+
+/// The column a group occupies on a two-column preferences page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GroupColumn {
+    /// The first column in reading order.
+    First,
+    /// The second column, below the first when the page stacks.
+    Second,
 }
 
 impl<'a> PageSpec<'a> {
@@ -204,6 +213,8 @@ impl<'a> SettingSpec<'a> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct GroupSpec<'a> {
+    /// A fixed column on a two-column page. By default the group goes to the shorter column.
+    pub column: Option<GroupColumn>,
     /// The translated title of the box; `None` for the page's untitled group.
     pub title: Option<&'a str>,
     /// The group's rows, in order.
@@ -213,7 +224,7 @@ pub struct GroupSpec<'a> {
 impl<'a> GroupSpec<'a> {
     /// A group titled `title` holding `rows`.
     pub fn new(title: Option<&'a str>, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { title, rows }
+        Self { title, rows, column: None }
     }
 }
 

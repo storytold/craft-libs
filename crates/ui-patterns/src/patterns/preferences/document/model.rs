@@ -56,9 +56,12 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
                     let settings = settings.map(|setting| SettingSpec::new(&setting.key, &setting.label, setting.description.as_deref())).collect();
                     return PageSpec::custom(&page.id, &page.title).keywords(&page.keywords).settings(settings);
                 }
-                let mut groups: Vec<GroupSpec<'_>> = std::iter::once(None)
-                    .chain(page.groups.iter().map(|(title, untitled)| (!untitled).then_some(title.as_str())))
-                    .map(|title| GroupSpec::new(title, Vec::new()))
+                let mut groups: Vec<_> = std::iter::once(GroupSpec::new(None, Vec::new()))
+                    .chain(page.groups.iter().map(|(title, untitled, column)| {
+                        let mut group = GroupSpec::new((!untitled).then_some(title.as_str()), Vec::new());
+                        group.column = *column;
+                        group
+                    }))
                     .collect();
                 for row in &page.rows {
                     if let Some(spec) = self.row_spec(row) {
@@ -66,7 +69,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
                     }
                 }
                 groups.retain(|group| !group.rows.is_empty());
-                let mut spec = PageSpec::new(&page.id, &page.title, Vec::new()).keywords(&page.keywords);
+                let mut spec = PageSpec::new(&page.id, &page.title, Vec::new()).keywords(&page.keywords).arrangement(page.arrangement);
                 spec.groups = groups;
                 spec
             })

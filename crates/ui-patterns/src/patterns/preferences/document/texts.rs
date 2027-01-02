@@ -2,9 +2,9 @@
 
 use super::draft::lookup;
 use super::rules::{RuleKind, SettingRule};
-use super::{CustomSettings, SettingsDocument};
+use super::{CustomSettings, PageInfo, SettingsDocument};
 use crate::contract::Entry;
-use crate::patterns::preferences::model::{RowKind, RowSpec};
+use crate::patterns::preferences::model::{GroupColumn, PageArrangement, RowKind, RowSpec};
 use crate::runtime::env::{Label, UnitKind, Word};
 use craft_host::target::Os;
 use craft_i18n::Words;
@@ -35,9 +35,9 @@ pub(super) struct PageText {
     /// The English title and additional search words, including their translations.
     pub(super) keywords: String,
     pub(super) custom: bool,
-    /// The groups in the order of their first row: each one's translated title, or for an untitled group its name, and
-    /// whether it is untitled ([`SettingRule::untitled_group`](super::SettingRule::untitled_group)).
-    pub(super) groups: Vec<(String, bool)>,
+    pub(super) arrangement: PageArrangement,
+    /// Groups in order of their first row, with translated title or untitled name, untitled flag and chosen column.
+    pub(super) groups: Vec<(String, bool, Option<GroupColumn>)>,
     pub(super) rows: Vec<RowText>,
 }
 
@@ -207,9 +207,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
                 let title = self.translate(&format!("settingsPage.{id}"), &english);
                 let info = self.pages.iter().find(|page| page.id == id);
                 let keywords = search_text(english, info.map_or(&[], |info| &info.search_words), words.as_ref());
-                let mut page = PageText { title, keywords, custom, groups: Vec::new(), rows: Vec::new(), id };
+                let arrangement = info.map(|info| info.arrangement).unwrap_or_default();
+                let mut page = PageText { title, keywords, custom, arrangement, groups: Vec::new(), rows: Vec::new(), id };
                 if !custom {
-                    self.build_rows(&mut page, words.as_ref());
+                    self.build_rows(&mut page, info, words.as_ref());
                 }
                 page
             })
@@ -217,7 +218,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
         Texts { pages, settings: self.setting_texts(words.as_ref()) }
     }
 
-    fn build_rows(&self, page: &mut PageText, words: Option<&Words>) {
+    fn build_rows(&self, page: &mut PageText, info: Option<&PageInfo>, words: Option<&Words>) {
         let table = self.saved_table.get(&page.id).and_then(toml::Value::as_table);
         let mut keys: Vec<String> = self.order.keys.get(&page.id).cloned().unwrap_or_default();
         // Custom rows of settings that live outside the struct.
@@ -247,8 +248,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             }
             let group = rule.and_then(|rule| rule.group.as_deref().map(|group| (group, rule.untitled))).map(|(english, untitled)| {
                 let title = if untitled { english.to_owned() } else { self.translate(&format!("settingGroup.{english}"), english) };
-                page.groups.iter().position(|g| *g == (title.clone(), untitled)).unwrap_or_else(|| {
-                    page.groups.push((title, untitled));
+                let column = info.and_then(|info| info.columns.get(english)).copied();
+                let group = (title, untitled, column);
+                page.groups.iter().position(|g| *g == group).unwrap_or_else(|| {
+                    page.groups.push(group);
                     page.groups.len() - 1
                 })
             });
