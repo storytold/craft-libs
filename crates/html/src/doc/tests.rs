@@ -2389,6 +2389,21 @@ fn zero_alpha_colors_with_none_channels() {
 }
 
 #[test]
+fn positive_rowspan_stops_at_the_end_of_its_row_group() {
+    let flow = parse(concat!(
+        "<table><tbody><tr><td rowspan=3>A</td><td>B</td></tr><tr><td>C</td></tr></tbody>",
+        "<tbody><tr><td>D</td><td>E</td></tr></tbody></table>"
+    ));
+    let FBlock::Table(table) = &flow.blocks[0] else { panic!("expected a table") };
+    assert_eq!(table.rows[0][0].rowspan, 2, "the span is clipped to its own group");
+    assert!(table.rows[1][0].covered, "the remaining row in the group is still covered");
+    assert_eq!(table.rows[1][1].text(), "C");
+    assert!(!table.rows[2][0].covered, "the next group starts at its own first column");
+    assert_eq!(table.rows[2][0].text(), "D");
+    assert_eq!(table.rows[2][1].text(), "E");
+}
+
+#[test]
 fn zero_rowspan_stops_at_the_row_group_boundary() {
     for boundary in ["</tbody><tbody>", "<tbody>", "</tbody>", "<caption>Heading</caption>", "<colgroup><col></colgroup>", "<col>"] {
         let html = format!("<table><tr><td rowspan=0>A<td>B<tr><td>C{boundary}<tr><td>D<td>E</table>");

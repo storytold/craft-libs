@@ -73,8 +73,11 @@ impl TableB {
             for row in rows.iter_mut().rev() {
                 // Covered cells are inserted using the original row indices, including empty rows.
                 remaining += 1;
-                for cell in row.iter_mut().filter(|cell| cell.rowspan == 0) {
-                    cell.rowspan = remaining.clamp(1, 1000);
+                for cell in row {
+                    // A positive span, like a downward-growing zero span, cannot cover the next group.
+                    if cell.rowspan == 0 || cell.rowspan > remaining {
+                        cell.rowspan = remaining.min(1000);
+                    }
                 }
             }
         }
