@@ -1148,6 +1148,10 @@ impl Body<'_> {
                 Kind::Heading(k) if k != h.clamp(1, 6) => level = Some(h.clamp(1, 10) - 1),
                 _ => kind = Kind::Heading(h.clamp(1, 6)),
             }
+            // A style with an empty outline level gives none: the heading keeps its own.
+            if look.body_text {
+                level = Some(h.clamp(1, 10) - 1);
+            }
         }
         // The paragraph before ended with a page break after it (`fo:break-after`): this one
         // starts the page.

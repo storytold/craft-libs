@@ -263,6 +263,8 @@ struct StyleInfo {
     /// `fo:keep-with-next`: `Some(true)` for "always", `Some(false)` for "auto".
     keep_next: Option<bool>,
     outline: Option<u8>,
+    /// `style:default-outline-level=""`: no outline level, whatever its parent has.
+    no_outline: bool,
     border_bottom: bool,
     /// `fo:background-color` of a table-cell style's `style:table-cell-properties`.
     cell_background: Option<Option<Rgb>>,
@@ -476,6 +478,8 @@ pub(super) struct ParaLook {
     /// paragraph is in, by its ODF name; the formatting above is then only what the automatic
     /// styles over it add.
     pub(super) named: Option<String>,
+    /// An empty outline level in its chain cancels its parent's ([`NamedStyle::body_text`]).
+    pub(super) body_text: bool,
     /// The paragraph's left indent over its whole style chain, points: where tab stops are
     /// measured from when they are measured from the indent.
     pub(super) tab_origin: f32,
@@ -510,6 +514,8 @@ pub(super) struct NamedStyle {
     pub(super) off: [bool; 4],
     /// Its outline level, 1–10 (`style:default-outline-level`).
     pub(super) outline: Option<u8>,
+    /// It states no outline level (`style:default-outline-level=""`): body text, not at its parent's level.
+    pub(super) body_text: bool,
 }
 
 /// Reads date and time styles (`number:date-style`, `number:time-style`) as Word pictures.
@@ -1210,6 +1216,7 @@ impl Styles {
                             auto: in_auto && auto_section_is_auto,
                             declared_auto: in_auto,
                             outline: get(&a, "style:default-outline-level").and_then(|v| v.trim().parse::<u8>().ok()),
+                            no_outline: get(&a, "style:default-outline-level").is_some_and(|v| v.trim().is_empty()),
                             master_page: get(&a, "style:master-page-name").map(String::from),
                             ..Default::default()
                         };
@@ -1812,7 +1819,7 @@ impl Styles {
         let name = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " "));
         let off = [s.fmt.bold, s.fmt.italic, s.fmt.underline, s.fmt.strike].map(|v| v == Some(false));
         let outline = s.outline.filter(|o| (1..=10).contains(o));
-        Some(NamedStyle { name: name.chars().take(craft_flow::MAX_FONT_NAME).collect(), parent, look, off, outline })
+        Some(NamedStyle { name: name.chars().take(craft_flow::MAX_FONT_NAME).collect(), parent, look, off, outline, body_text: s.no_outline })
     }
 
     pub(super) fn para(&self, name: &str) -> ParaLook {
@@ -1821,7 +1828,15 @@ impl Styles {
         let mut kind_at = chain.len();
         // The nearest outline level; a style with one is no kind's style: its look is its own.
         let mut outline = None;
+        let mut body_text = false;
         for (i, (n, s)) in chain.iter().enumerate() {
+            // An empty outline level cancels the parent's: no heading kind from here up.
+            if s.no_outline {
+                kind_at = chain.len();
+                // A level stated nearer than the empty one still stands.
+                body_text = outline.is_none();
+                break;
+            }
             kind_at = i;
             let dn = s.display.as_deref().unwrap_or(n).to_ascii_lowercase().replace("_20_", " ");
             let nn = n.to_ascii_lowercase().replace("_20_", " ");
@@ -1905,6 +1920,7 @@ impl Styles {
             shading: shading.flatten(),
             shading_auto: shading == Some(None),
             named,
+            body_text,
             contextual,
             rtl,
             tab_origin,

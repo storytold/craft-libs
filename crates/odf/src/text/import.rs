@@ -301,7 +301,9 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             contextual_spacing: look.contextual,
             bidi: look.rtl.filter(|r| *r),
             // The document's nine levels; ODF's tenth is the last of them.
-            outline_level: def.outline.map(|o| o.clamp(1, 9) - 1),
+            // Body text (9, as Word's TOC Heading) where the style states none: not its parent's
+            // level, nor that level's number (storytold/wordcraft#11175).
+            outline_level: def.outline.map(|o| o.clamp(1, 9) - 1).or(def.body_text.then_some(9)),
             ..Default::default()
         };
         let name = super::writer::generating_style(name).map_or_else(|| def.name.clone(), |(_, n)| n);
@@ -435,9 +437,6 @@ fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel]) {
     each_body_para(&mut doc.body, 0, &mut |p| {
         let Some(l) = p.props.outline_level.filter(|_| p.props.numbering.is_none()) else { return };
         let style = styles.resolve_para(&craft_wordmodel::props::ParaProps { style: p.props.style.clone(), ..Default::default() });
-        if style.outline_level.is_none() {
-            return;
-        }
         let own = (numbered.get(usize::from(l)) == Some(&true)).then_some(NumRef { num: nid, level: l });
         if own != style.numbering {
             // (`num: 0` switches the style's number off.)
