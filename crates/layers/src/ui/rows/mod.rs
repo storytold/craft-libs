@@ -13,7 +13,7 @@ use craft_ui::layout_components::{Grid, Row};
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Id, Response, Ui};
 
 use super::tree::{LayerProperties, LockKind};
@@ -33,6 +33,8 @@ pub enum LayerPropertyEdit {
     Opacity(EditEvent<f64>),
     /// Fill, 0 to 100, as Opacity.
     Fill(EditEvent<f64>),
+    /// A typed Opacity or Fill value was held to its range. The host shows its range alert.
+    OutOfRange(RangeAlert),
     /// A lock button: the lock `kind` asks to be `on`.
     #[non_exhaustive]
     Lock {
@@ -210,8 +212,9 @@ impl<'a> BlendRows<'a> {
                 .show(ui);
             events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
             let caption = words.opacity.clone();
-            let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption));
+            let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption), props.whole_percentages);
             events.extend(field.edits.into_iter().map(LayerPropertyEdit::Opacity));
+            events.extend(field.alert.map(LayerPropertyEdit::OutOfRange));
             opacity = Some((field.id, field.left_by_tab));
             if !locks {
                 return;
@@ -269,8 +272,9 @@ impl<'a> BlendRows<'a> {
             } else {
                 TooltipSpec::new(caption.clone()).disabled_text(words.unavailable.clone())
             };
-            let field = percent_field(ui, &caption, props.fill, editable && fill_enabled, tooltip);
+            let field = percent_field(ui, &caption, props.fill, editable && fill_enabled, tooltip, props.whole_percentages);
             events.extend(field.edits.into_iter().map(LayerPropertyEdit::Fill));
+            events.extend(field.alert.map(LayerPropertyEdit::OutOfRange));
             fill = Some((field.id, field.left_by_tab));
         });
         // Tab and Shift+Tab off one of the two fields go to the other, not to the next stop in the panel. A group or a
@@ -291,19 +295,25 @@ impl<'a> BlendRows<'a> {
 struct PercentField {
     /// The field's edits of this pass.
     edits: EditEvents<f64>,
+    /// The attempted value and the value retained by the field.
+    alert: Option<RangeAlert>,
     /// The field, for a focus request.
     id: Id,
     /// Tab or Shift+Tab moved the focus off the field in this pass.
     left_by_tab: bool,
 }
 
-/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it. It shows and commits whole percents ("70%"),
-/// as the reference application's Opacity and Fill do: a typed fraction rounds to the nearest whole percent, and a
-/// double-click, which selects a word, selects the whole value (photocraft#19893).
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> PercentField {
-    let mut out = PercentField { edits: EditEvents::new(), id: Id::NULL, left_by_tab: false };
+/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it.
+/// Whole-percentage rejection is opt-in; otherwise typed fractions keep the normal commit rounding.
+/// A double-click selects the whole value (photocraft#19893).
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec, whole: bool) -> PercentField {
+    let mut out = PercentField { edits: EditEvents::new(), alert: None, id: Id::NULL, left_by_tab: false };
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
+        // Deferring typed whole percentages keeps rejected fractions out of the host's provisional edits and History.
         let field = percent_base(caption, value, enabled, tooltip.clone())
+            .whole_only(whole)
+            .snap_typed(whole)
+            .reject_fractional_typing(whole)
             .commit_decimals(0)
             .commit_typed(true)
             // A typed letter never reaches the text, as in the reference application; typed arithmetic still reads.
@@ -311,7 +321,19 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
             .pointer_caret_on_focus(true)
             .popup_slider(PERCENT)
             .show(ui);
-        out = PercentField { id: field.response.id, left_by_tab: field.edit.left_by_tab.is_some(), edits: percent_events(field.edit.events, value) };
+        let mut alert = field.out_of_range;
+        if whole
+            && let Some(alert) = alert.as_mut()
+            && alert.typed.fract() != 0.0
+        {
+            alert.kept = value;
+        }
+        out = PercentField {
+            alert,
+            id: field.edit.response.id,
+            left_by_tab: field.edit.left_by_tab.is_some(),
+            edits: percent_events(field.edit.events, value),
+        };
     });
     out
 }

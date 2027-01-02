@@ -7,7 +7,9 @@ pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, Sense, Wheel, WheelPhase};
+use craft_behavior::{
+    Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, ScrollSpan, Sense, Wheel, WheelPhase, scroll,
+};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -38,7 +40,8 @@ pub trait Pointer {
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
     fn hit(&self) -> bool;
-    /// The pointer's stay over the component: over it, entered, left, and clicked while it has stayed over.
+    /// The pointer's stay over the component: over it, entered, left, and clicked while it has stayed over. A face
+    /// (`PaintUi::face`) reads in `over` whether the pointer is over its part, and nothing else.
     fn hover(&self) -> Hover;
     /// Set only when the component's own shapes won the press and it was released as a click, or
     /// `Intent::Activate` was routed to it.
@@ -101,13 +104,10 @@ pub trait Pointer {
 }
 
 impl Pointer for CxCore<'_> {
-    /// Step 12 leaves the report; a run that stopped before it (a sizing pass) reports no stay, so its output never
-    /// repeats an `entered` or `left` the real pass reported.
+    /// Step 12 leaves the report, and `paint_face` gives a face its part's. A run that stopped before step 12 (a sizing
+    /// pass) reports no stay, so its output never repeats an `entered` or `left` the real pass reported.
     fn hover(&self) -> Hover {
-        if !self.stated || self.face_mode {
-            return Hover::default();
-        }
-        self.hover_report
+        if self.stated || self.face_mode { self.hover_report } else { Hover::default() }
     }
 
     fn part(&self, part: impl Into<PartRef>) -> &PartResult {
@@ -253,13 +253,13 @@ impl Pointer for CxCore<'_> {
         if target.requires_pointer() && !covered && self.dragging::<P>().is_none() {
             return None;
         }
-        // A target under the pointer in another window takes the drop of a drag that left this one.
+        // A target under the pointer in another window has the drop of a drag that left this one.
         let payload = drag::active::<P>(&self.ctx)
-            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
+            .filter(|_| !drag::moves_viewport(&self.ctx) && drag::held_elsewhere(&self.ctx).is_none() && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
-        let reach = drag::TargetReach { window: true, under_modal: target.under_modal(), covered };
-        let shown = drag::Marked { mark: target.mark(&drop), beside: None };
+        let reach = drag::TargetReach { window: true, under_modal: target.under_modal(), covered, refuses: false };
+        let shown = drag::Marked { mark: target.mark(&drop), beside: None, place: None };
         drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
         (!covered && drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>())).then_some(drop)
     }
@@ -417,28 +417,56 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Takes the AccessKit `SetValue` request on the node of `part`, a part that a drag moves too. It also takes the
+    /// request and returns `None` if this pass does not declare the part, the component is read-only or disabled, or a
+    /// press on the component or one of its parts is down or ended in this pass: a request never edits a part that is no
+    /// longer shown, and never adds to the drag of another part.
+    pub fn take_part_value(&mut self, part: impl Into<PartRef>) -> Option<f64> {
+        let part = part.into();
+        let value = self.core.intents.take_set_value_at(part)?;
+        // With no press on the component, a part has a result only when `parts` declared it in this pass.
+        let takes = !self.core.refuses_edits() && !self.core.press_busy() && self.core.part_if_declared(part).is_some();
+        takes.then_some(value)
+    }
+
+    /// Takes the AccessKit `SetValue` request on the node of the scroll bar `key`, whose value is where the visible range
+    /// of `span` starts past the start of its content, and gives the range it asks for, kept inside the content. `None`
+    /// without a request, for the place the bar already shows, and where
+    /// [`take_part_value`](Self::take_part_value) drops the request.
+    /// The component must publish a numeric accessibility node that offers `SetValue` for the same part.
+    pub fn take_scroll_value(&mut self, key: PartKey, span: &ScrollSpan) -> Option<Range<f64>> {
+        let value = self.take_part_value(key)?;
+        let offset = span.visible.start - span.content.start;
+        let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
+        if value == offset.clamp(0.0, room) {
+            return None;
+        }
+        let range = scroll::shifted(span, value - offset);
+        (range.start != span.visible.start).then_some(range)
+    }
+
     /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads
     /// `PressPhase::Down`) is the component's alone: no other component wins its click or its drag, and egui gives it
     /// to no widget of the app's own. A part under controls that others show asks this, as a press whose drag a control
-    /// on top wins still gives the part its click. For a component on a layer with no transform; it resolves the press
-    /// among last pass's shapes, so a later pass of the press may answer otherwise.
+    /// on top wins still gives the part its click. It resolves the press among last pass's shapes, so a later pass of the
+    /// press may answer otherwise.
     #[doc(hidden)]
     pub fn press_is_own(&self, press: &PressState) -> bool {
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
         let targets = pointer::pass_pointer(&self.ctx).press_targets;
-        let under = pointer::under_at(&self.ctx, start.origin, targets).press;
+        let under = pointer::under_at(&self.ctx, pointer::press_viewport_origin(&self.ctx, start), targets).press;
         [under.click, under.drag].into_iter().flatten().all(|(winner, _)| winner.owner == self.id)
             && ![targets.click, targets.drag].into_iter().flatten().any(|widget| pointer::foreign_target(&self.ctx, widget))
     }
 
     /// Whether another component's shape that hovers and takes no press lies on top where `press` went down: a disabled
-    /// or loading control, a disabled segment, a label with a tooltip. Read in the pass and on the layers
+    /// or loading control, a disabled segment, a label with a tooltip. Read in the pass that
     /// [`press_is_own`](Self::press_is_own) names. A layout container that only places children is no such shape.
     #[doc(hidden)]
     pub fn press_under_hover(&self, press: &PressState) -> bool {
         let Some(start) = press.phase.start() else { return false };
         let targets = pointer::pass_pointer(&self.ctx).press_targets;
-        let top = pointer::under_at(&self.ctx, start.origin, targets).hover_top;
+        let top = pointer::under_at(&self.ctx, pointer::press_viewport_origin(&self.ctx, start), targets).hover_top;
         top.is_some_and(|(winner, _)| winner.owner != self.id && winner.sense.contains(Sense::HOVER))
     }
 

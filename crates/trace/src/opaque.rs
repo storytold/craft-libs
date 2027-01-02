@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn area(p: &PathData) -> f64 {
-        p.to_bezpath().area().abs()
+        craft_geom::signed_area(&p.to_bezpath()).abs()
     }
 
     #[test]
@@ -238,7 +238,7 @@ mod tests {
         });
         let outline = outline(&ring).unwrap().unwrap();
         let want = std::f64::consts::PI * (25.0 * 25.0 - 10.0 * 10.0);
-        assert!((outline.to_bezpath().area().abs() - want).abs() < want * 0.03, "{}", outline.to_bezpath().area());
+        assert!((area(&outline) - want).abs() < want * 0.03, "{}", area(&outline));
         assert!(!outline.to_bezpath().contains(kurbo::Point::new(30.0, 30.0)));
         assert!(outline.to_bezpath().contains(kurbo::Point::new(30.0, 12.0)));
     }

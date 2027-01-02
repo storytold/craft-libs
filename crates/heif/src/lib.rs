@@ -65,7 +65,8 @@ pub struct Info {
 pub struct Options {
     /// Refuse images with more pixels than this (checked before decoding).
     pub max_pixels: u64,
-    /// Apply the container's rotation, mirror and crop (`irot`/`imir`/`clap`).
+    /// Apply the container's rotation, mirror and crop (`irot`/`imir`/`clap`). A `clap` that is below
+    /// one pixel on a side or reaches outside the image crops nothing.
     pub apply_transforms: bool,
     /// Whose chroma upsampling to match.
     pub chroma: Chroma,
@@ -253,23 +254,26 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     // heic-rs 0.1.4 caps the size of what it assembles, not the work: an item built from other
     // items (`iloc` construction method 2) is rebuilt once per extent, so a chain of such items
     // multiplies at every level while each result stays small. Count those visits from the
-    // `iloc` table before reconstructing anything: the primary item first (`heic_rs::probe` and
-    // `Context::grid` both rebuild its descriptor), then its alpha plane and, when that is a grid,
+    // `iloc` table before reconstructing anything: the primary item first (`Context::grid` and
+    // `Context::coded_size` rebuild its descriptor), then its alpha plane and, when that is a grid,
     // its tiles, then every tile reference, repeats included.
     let mut visits = 0_usize;
     item_visits(&ctx, id, 0, &mut visits)?;
     reads.item(id)?;
-    // `heic_rs::probe` reads an item without `ispe` from its parameter sets
-    check_item_parameter_sets(&ctx.props(id).map_err(err)?)?;
-    let mut coded = match ctx.grid(id).map_err(err)? {
-        Some((_, tiles)) => {
-            reads.items(&tiles)?;
-            tiles
-        }
-        None => vec![id],
-    };
+    let props = ctx.props(id).map_err(err)?;
+    // `Context::coded_size` reads an item without `ispe` from its parameter sets
+    check_item_parameter_sets(&props)?;
+    let tiles = ctx.grid(id).map_err(err)?.map(|(_, tiles)| tiles);
+    if let Some(tiles) = &tiles {
+        reads.items(tiles)?;
+    }
     reads.alpha_search(id)?;
-    let info = heic_rs::probe(bytes).map_err(open_error)?;
+    let (coded_width, coded_height) = ctx.coded_size(id, &props).map_err(err)?;
+    // `heic_rs::probe` refuses a file whose `clap` is larger than the image, so the size after the
+    // transforms is calculated here.
+    let (width, height) = orient::displayed_size(coded_width, coded_height, &props.transforms);
+    let bit_depth = coded_depth(&ctx, &props, tiles.as_deref())?;
+    let mut coded = tiles.unwrap_or_else(|| vec![id]);
     let alpha = ctx.alpha_item(id).map_err(err)?;
     if let Some(alpha) = alpha {
         item_visits(&ctx, alpha, 0, &mut visits)?;
@@ -303,14 +307,21 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
             )));
         }
     }
-    Ok(Info {
-        width: info.width,
-        height: info.height,
-        coded_width: info.coded_width,
-        coded_height: info.coded_height,
-        has_alpha: info.has_alpha,
-        bit_depth: info.bit_depth,
-    })
+    Ok(Info { width, height, coded_width, coded_height, has_alpha: alpha.is_some(), bit_depth })
+}
+
+#[cfg(feature = "decode")]
+/// The luma bit depth of an image with the properties `props`, a grid of `tiles` or a coded
+/// picture. A grid without a depth of its own takes its first tile's. An image without a codec
+/// configuration, or a grid whose first tile has no size, is an error.
+fn coded_depth(ctx: &Context<'_>, props: &ItemProps<'_>, tiles: Option<&[u32]>) -> Result<u8, Error> {
+    let first = tiles.and_then(<[u32]>::first).map(|&tile| ctx.props(tile)).transpose().map_err(err)?;
+    if first.as_ref().is_some_and(|tile| tile.ispe.is_none()) {
+        return Err(Error::Malformed("a grid tile declares no size (ispe)".into()));
+    }
+    let codec = first.as_ref().unwrap_or(props);
+    let depth = codec.hvcc.as_ref().and_then(|_| props.bit_depth().or_else(|| codec.bit_depth()));
+    depth.ok_or(heic_rs::Error::MissingBox("hvcC")).map_err(err)
 }
 
 #[cfg(feature = "decode")]
@@ -531,7 +542,7 @@ fn decode_item<T: Sample>(ctx: &Context<'_>, id: u32, options: &Options, with_al
     check_item_parameter_sets(&p)?;
     let (cw, ch) = ctx.coded_size(id, &p).map_err(err)?;
     heic_rs::image::check_pixels(cw, ch, limit).map_err(err)?;
-    let (tw, th) = heic_rs::transform::transformed_size(cw, ch, &p.transforms).map_err(err)?;
+    let (tw, th) = orient::displayed_size(cw, ch, &p.transforms);
     heic_rs::image::check_pixels(tw, th, limit).map_err(err)?;
 
     let coded = Coded::decode(ctx, id, &p, limit)?;
@@ -553,7 +564,7 @@ fn decode_item<T: Sample>(ctx: &Context<'_>, id: u32, options: &Options, with_al
     let (dw, dh) = (cw as usize, ch as usize);
     let mode = match options.chroma {
         Chroma::Apple => ycc::Upsampling::Sited,
-        Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms)? => ycc::Upsampling::Bilinear,
+        Chroma::Libheif if options.apply_transforms && orient::odd_crop(dw, dh, &p.transforms) => ycc::Upsampling::Bilinear,
         Chroma::Libheif => ycc::Upsampling::Nearest,
     };
     let data = ycc::to_rgb16(&planes, signal, alpha_id.is_some(), mode)?;

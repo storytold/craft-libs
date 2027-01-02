@@ -8,10 +8,10 @@ use super::shell::{base_shell, maximized_now, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
 use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
-use crate::runtime::egui::{pass, repaint, viewports};
+use crate::runtime::egui::{pass, repaint, viewports, window_fill};
 use crate::runtime::frame::PerViewport;
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::{NativeWindow, X11Search, X11Window};
+use craft_window::native::{Corners, NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -372,6 +372,31 @@ pub(super) fn keep_borderless(ctx: &Context, viewport: ViewportId) {
     }
 }
 
+/// Fills the window's corners and asks Windows to match the frame's radius.
+/// The border is square unless Windows accepts a rounded preference. Runs at the end of each window pass.
+pub(super) fn fill_corners(ctx: &Context, viewport: ViewportId) {
+    let Some(radius) = window_fill::fill_corners(ctx) else { return };
+    let corners = Corners::of_radius(radius * ctx.zoom_factor());
+    let accepted = PerViewport::<Record>::with(ctx, viewport, |record| record.rounded);
+    let taken = accepted == Some(corners)
+        || native_of(ctx, viewport).or_else(|| untitled(ctx, viewport)).is_some_and(|native| {
+            let taken = native.round_corners(corners);
+            if taken {
+                PerViewport::<Record>::with(ctx, viewport, |record| record.rounded = Some(corners));
+            }
+            taken
+        });
+    if !taken || corners == Corners::Square {
+        window_fill::square_border(ctx);
+    }
+}
+
+/// The OS window of a popup without a title ([`show_popup`](super::viewport::show_popup)), by where it starts.
+fn untitled(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+    let (title, facts) = PerViewport::<Record>::with(ctx, viewport, |record| (record.title.clone(), record.facts));
+    title?.is_empty().then(|| NativeWindow::untitled_at(client_origin(ctx, &facts?)?)).flatten()
+}
+
 /// Gives the root window its OS window (`handle` finds it from eframe's window handle; it runs until the window is
 /// known), and while the app draws the frame routes its hit test and keeps it borderless. Runs each pass: a frame that
 /// becomes integrated later is routed then.
@@ -388,8 +413,8 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
 }
 
-/// The root window on X11, or a window marked as belonging to it ([`own_on_x11`]).
-#[derive(Clone, Copy)]
+/// The root window on X11, or a window marked as belonging to another app window ([`own_on_x11`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OnX11 {
     /// A window of the X server.
     Server(X11Window),
@@ -443,27 +468,36 @@ pub(crate) fn script_x11_root(ctx: &Context) {
     shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
 }
 
-/// Marks the owned document, tool window or lifted modal `viewport` as belonging to the root window on X11, where
-/// egui's owner does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
-/// window is found by its title and place, which may just have changed ([`X11Search`]). The window manager does not list
-/// a hidden window, so the search waits until it shows.
+/// Finds the X11 owner already known to this app. A persistent popup can use a palette or another popup that was
+/// marked in a preceding pass, keeping the ownership chain aligned with its actual openers.
+pub(super) fn x11_opener(ctx: &Context, owner: ViewportId) -> Option<OnX11> {
+    if owner == ViewportId::ROOT {
+        shared(ctx, |shared| shared.x11_root)
+    } else {
+        PerViewport::<Record>::with_existing(ctx, owner, |record| record.x11_owned).flatten()
+    }
+}
+
+/// Marks an eligible window as belonging to its X11 owner, where egui's owner does nothing. Finds the window by title
+/// and place after it shows, and retries with a bounded backoff while the window manager has yet to list it.
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     use craft_host::target::WindowKind;
 
-    let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let owner = record.x11_owner?;
         let tool = record.kind == Some(WindowKind::Tool) && record.opener.is_none();
-        let floats = record.kind == Some(WindowKind::Document) || tool || record.lifted;
-        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
-        record.title.clone().zip(record.facts).filter(|_| wanted && !record.hidden)
+        let root_child = record.owner == Some(ViewportId::ROOT) && (record.kind == Some(WindowKind::Document) || tool || record.lifted);
+        let persistent_popup = record.opener.is_some() && !record.lifted;
+        let wanted = (root_child || persistent_popup) && record.x11_owned.is_none() && !record.hidden;
+        record.title.clone().zip(record.facts).filter(|_| wanted).map(|(title, facts)| (owner, title, facts))
     });
-    let Some((title, facts)) = target else { return };
+    let Some((owner, title, facts)) = target else { return };
     let Some(origin) = client_origin(ctx, &facts) else { return };
     if !PerViewport::<Record>::with(ctx, viewport, |record| record.x11_search.is_due(&title, origin, now)) {
         return;
     }
-    let owned = root.own_titled(&title, origin);
+    let owned = owner.own_titled(&title, origin);
     let wait = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.x11_owned = owned;
         if owned.is_some() {

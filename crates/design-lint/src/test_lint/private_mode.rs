@@ -9,11 +9,13 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::visit_mut::VisitMut;
-use syn::{Attribute, BinOp, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Meta, MetaList, Signature, Stmt, Token, UnOp};
+use syn::{Attribute, BinOp, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Signature, Stmt, Token, UnOp};
 
 use super::{PRIVATE_MODE, finding, is_test_fn, macro_args, peel};
+use crate::harness::is_quoting;
 use crate::report::Finding;
 use crate::rules::is_test_support_attr;
+use crate::systems::{System, Systems};
 use crate::time_bounds::{bound_name, expr_attrs, item_attrs, stmt_attrs};
 
 /// The module of `craft_platform` that gives a file or a folder an access list of its user, and the crate that it is.
@@ -60,6 +62,9 @@ const STANDARD_TYPES: [&str; 3] = ["Iterator", "Option", "Result"];
 /// The module of the standard library whose `Result` is often named by its path.
 const IO: &str = "io";
 
+/// The crates of the standard library whose paths lead to [`STANDARD_TYPES`].
+const ROOTS: [&str; 2] = ["std", "core"];
+
 /// The bits of a mode for the group and others.
 const OTHERS: u32 = 0o077;
 
@@ -71,17 +76,17 @@ fn for_tests(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
 }
 
-/// Whether a file can hold a finding.
-pub(super) fn applies(src: &str) -> bool {
-    src.contains("mode") && src.contains("cfg")
+/// Whether a file can hold a finding. `systems` are those that compile it, by the declarations of its module.
+pub(super) fn applies(src: &str, systems: Systems) -> bool {
+    src.contains("mode") && (src.contains("cfg") || !systems.has(System::Windows))
 }
 
-/// The findings of a file that ships.
-pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
+/// The findings of a file that ships. `systems` are those that compile it, by the declarations of its module.
+pub(super) fn check(tree: &syn::File, systems: Systems) -> Vec<Finding> {
     let names = Names::of(tree);
     // One place can be open to others on both systems, and it gets one finding.
     let mut open: BTreeMap<(usize, usize), (&Place, Vec<System>)> = BTreeMap::new();
-    let walked = [System::Windows, System::MacOs].map(|system| (system, functions(tree, &names, system)));
+    let walked = [System::Windows, System::MacOs].map(|system| (system, functions(tree, &names, system, systems)));
     for (system, functions) in &walked {
         let checked = checked_with_callers(functions);
         for (function, checked) in functions.iter().zip(checked) {
@@ -98,14 +103,12 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     open.into_values().map(|(place, systems)| place.finding(&systems)).collect()
 }
 
-/// The functions of a file with what they do on `system`.
-fn functions(tree: &syn::File, names: &Names, system: System) -> Vec<Function> {
+/// The functions of a file that `systems` compile, with what they do on `system`.
+fn functions(tree: &syn::File, names: &Names, system: System, systems: Systems) -> Vec<Function> {
     let mut walk = Walk {
         names,
         system,
-        on_system: true,
-        on_windows: true,
-        on_unix: true,
+        systems,
         has_bounds: false,
         scope: Vec::new(),
         modules: 0,
@@ -119,75 +122,12 @@ fn functions(tree: &syn::File, names: &Names, system: System) -> Vec<Function> {
     functions
 }
 
-/// A system that code is compiled for. On Windows and macOS a file can be open to others whatever its mode is.
-#[derive(Clone, Copy, PartialEq)]
-enum System {
-    Windows,
-    MacOs,
-    /// Any of those with `cfg(unix)`. It only tells which code has modes and is not checked by itself.
-    Unix,
-}
-
-impl System {
-    /// The functions of [`MODULES`] that count there.
-    fn guards(self) -> &'static [(&'static str, Guards)] {
-        match self {
-            Self::Windows => &WINDOWS_GUARDS,
-            Self::MacOs | Self::Unix => &MACOS_GUARDS,
-        }
-    }
-
-    /// Whether an attribute is a `cfg` that does not hold there outside tests.
-    fn is_left_out_by(self, attr: &Attribute) -> bool {
-        attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|condition| self.holds(&condition) == Some(false))
-    }
-
-    /// The value of a condition there outside tests; `None` when it depends on something else.
-    fn holds(self, condition: &Meta) -> Option<bool> {
-        match condition {
-            Meta::Path(path) if path.is_ident("windows") => Some(self == Self::Windows),
-            Meta::Path(path) if path.is_ident("unix") => Some(self != Self::Windows),
-            Meta::Path(path) if path.is_ident("test") => Some(false),
-            Meta::NameValue(pair) => {
-                let Expr::Lit(syn::ExprLit { lit: Lit::Str(value), .. }) = &pair.value else { return None };
-                let value = value.value();
-                if pair.path.is_ident("target_os") {
-                    match self {
-                        Self::Windows => Some(value == "windows"),
-                        Self::MacOs => Some(value == "macos"),
-                        // One of several systems.
-                        Self::Unix => (value == "windows").then_some(false),
-                    }
-                } else if pair.path.is_ident("target_family") {
-                    Some(value == if self == Self::Windows { "windows" } else { "unix" })
-                } else if pair.path.is_ident("target_vendor") {
-                    match self {
-                        Self::MacOs => Some(value == "apple"),
-                        Self::Windows if value == "apple" => Some(false),
-                        Self::Windows | Self::Unix => None,
-                    }
-                } else {
-                    None
-                }
-            }
-            Meta::List(list) if list.path.is_ident("not") => self.holds(&list.parse_args().ok()?).map(|holds| !holds),
-            Meta::List(list) if list.path.is_ident("all") => self.all_or_any(list, false),
-            Meta::List(list) if list.path.is_ident("any") => self.all_or_any(list, true),
-            _ => None,
-        }
-    }
-
-    /// The value of an `all(..)` or an `any(..)`, where one condition with the value `decides` settles it.
-    fn all_or_any(self, list: &MetaList, decides: bool) -> Option<bool> {
-        let conditions = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
-        let values: Vec<Option<bool>> = conditions.iter().map(|condition| self.holds(condition)).collect();
-        if values.contains(&Some(decides)) {
-            Some(decides)
-        } else if values.contains(&None) {
-            None
-        } else {
-            Some(!decides)
-        }
+/// The functions of [`MODULES`] that count on a system. [`System::Unix`] only tells which code has modes and is not
+/// checked by itself.
+fn guards_on(system: System) -> &'static [(&'static str, Guards)] {
+    match system {
+        System::Windows => &WINDOWS_GUARDS,
+        System::MacOs | System::Unix => &MACOS_GUARDS,
     }
 }
 
@@ -735,8 +675,9 @@ fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
 /// The names that a file's imports and constants declare outside test code, wherever they are in the file.
 #[derive(Default)]
 struct Names {
-    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them.
-    imports: Vec<(Vec<String>, String)>,
+    /// The imports, each with its whole path and its name in the file, until [`Self::read_imports`] sorts them, and whether
+    /// the path starts with `::`.
+    imports: Vec<(Vec<String>, String, bool)>,
     /// The names that imports give [`MODULES`], and those of them that the file declares.
     modules: HashSet<String>,
     /// The names of [`MODULES`] that imports give other modules.
@@ -748,9 +689,12 @@ struct Names {
     /// What imports give another name, by its own name without its path. The calls of a function by the other name are not
     /// followed.
     renamed: HashSet<String>,
-    /// The names of [`STANDARD_TYPES`] and [`IO`] that the file gives other types and modules, by a declaration or an import.
+    /// The names of [`STANDARD_TYPES`], [`IO`] and [`ROOTS`] that the file gives other types and modules, by a declaration, an
+    /// import or a type parameter.
     not_standard: HashSet<String>,
-    /// The values of the constants that can be a mode.
+    /// Those of [`CALLS_AT_ONCE`] that a type or a trait of the file has as a method of its own, which can keep a function.
+    own_methods: HashSet<String>,
+    /// The values of the constants that can be a mode, with every bit.
     modes: HashMap<String, BTreeSet<u32>>,
     /// The constants with their values as written.
     constants: Vec<(String, Expr)>,
@@ -765,7 +709,7 @@ impl Names {
         for _ in 0..names.constants.len() {
             let mut modes: HashMap<String, BTreeSet<u32>> = HashMap::new();
             for (name, value) in &names.constants {
-                modes.entry(name.clone()).or_default().extend(names.values(value));
+                modes.entry(name.clone()).or_default().extend(names.bits(value));
             }
             if modes == names.modes {
                 break;
@@ -779,17 +723,19 @@ impl Names {
     /// that imports give are not looked up in them: a module can use the name of another one's import for something else.
     fn read_imports(&mut self) {
         let imports = std::mem::take(&mut self.imports);
-        self.renamed = imports.iter().filter_map(|(path, local)| path.last().filter(|name| *name != local)).cloned().collect();
-        self.platforms.extend(imports.iter().filter(|(path, _)| *path == ["craft_platform"]).map(|(_, local)| local.clone()));
-        // Whether `io` is another module comes first, since a type can be imported from it.
-        for of_io in [true, false] {
-            for (path, local) in imports.iter().filter(|(_, local)| (local == IO) == of_io) {
-                if !path.split_last().is_some_and(|(_, module)| self.is_standard(module)) {
+        self.renamed = imports.iter().filter_map(|(path, local, _)| path.last().filter(|name| *name != local)).cloned().collect();
+        self.platforms.extend(imports.iter().filter(|(path, ..)| *path == ["craft_platform"]).map(|(_, local, _)| local.clone()));
+        // Whether `std` is another module comes first, and then `io`, since a type can be imported from them.
+        let rank = |local: &str| if ROOTS.contains(&local) { 0 } else { 1 + usize::from(local != IO) };
+        for at in 0..=2 {
+            for (path, local, absolute) in imports.iter().filter(|(_, local, _)| rank(local) == at) {
+                let is_root = matches!(path.as_slice(), [root] if ROOTS.contains(&root.as_str()));
+                if !is_root && !path.split_last().is_some_and(|(_, module)| self.is_standard(module, *absolute)) {
                     self.declares(local);
                 }
             }
         }
-        for (path, local) in imports {
+        for (path, local, _) in imports {
             let Some((name, module)) = path.split_last() else { continue };
             if MODULES.contains(&name.as_str()) && self.is_of_platform(module) {
                 self.modules.insert(local);
@@ -805,16 +751,31 @@ impl Names {
     }
 
     /// Keeps `name`, which stands for a type or module of another crate or of the file, when it is one of
-    /// [`STANDARD_TYPES`] or [`IO`].
+    /// [`STANDARD_TYPES`], [`IO`] or [`ROOTS`].
     fn declares(&mut self, name: &str) {
-        if name == IO || STANDARD_TYPES.contains(&name) {
+        if name == IO || STANDARD_TYPES.contains(&name) || ROOTS.contains(&name) {
             self.not_standard.insert(name.to_owned());
         }
     }
 
-    /// Whether the path of a module is one of the standard library.
-    fn is_standard(&self, module: &[String]) -> bool {
-        module.first().is_some_and(|name| name == "std" || name == "core") || module == [IO] && !self.not_standard.contains(IO)
+    /// Whether the path of a module is one of the standard library. `absolute`: it starts with `::`, so no name of the file
+    /// hides its crate.
+    fn is_standard(&self, module: &[String], absolute: bool) -> bool {
+        let of_root = |name: &String| ROOTS.contains(&name.as_str()) && (absolute || !self.not_standard.contains(name));
+        module.first().is_some_and(of_root) || module == [IO] && !self.not_standard.contains(IO)
+    }
+
+    /// Whether a method of the name `name` calls the function that it gets before it returns. A type of the file can have
+    /// another method of that name.
+    fn is_called_at_once(&self, name: &syn::Ident) -> bool {
+        CALLS_AT_ONCE.iter().any(|at_once| name == at_once) && !self.own_methods.contains(&name.to_string())
+    }
+
+    /// Keeps the methods of a type or a trait of the file that take a function as one of [`CALLS_AT_ONCE`] does.
+    fn has_method(&mut self, sig: &Signature) {
+        if CALLS_AT_ONCE.iter().any(|name| sig.ident == name) && sig.receiver().is_some() && sig.inputs.len() > 1 {
+            self.own_methods.insert(sig.ident.to_string());
+        }
     }
 
     /// The name of the function that `path` leads to, when it is one of [`CALLS_AT_ONCE`] of [`STANDARD_TYPES`].
@@ -822,7 +783,7 @@ impl Names {
         let name = &path.segments.last()?.ident;
         let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
         let [module @ .., of, function] = segments.as_slice() else { return None };
-        let is_standard = if module.is_empty() { !self.not_standard.contains(of) } else { self.is_standard(module) };
+        let is_standard = if module.is_empty() { !self.not_standard.contains(of) } else { self.is_standard(module, path.leading_colon.is_some()) };
         (is_standard && STANDARD_TYPES.contains(&of.as_str()) && CALLS_AT_ONCE.contains(&function.as_str())).then_some(name)
     }
 
@@ -840,7 +801,7 @@ impl Names {
             _ if self.is_module(module) => name,
             _ => return None,
         };
-        system.guards().iter().find(|(guard, _)| guard == name).map(|(_, guards)| *guards)
+        guards_on(system).iter().find(|(guard, _)| guard == name).map(|(_, guards)| *guards)
     }
 
     /// Whether a path is one of [`MODULES`]: in `craft_platform`, or from the start of a path or of the crate. The one of
@@ -857,14 +818,19 @@ impl Names {
 
     /// Possible permission bits from integer literals in any radix, constants in the file, and bit operators.
     fn values(&self, mode: &Expr) -> BTreeSet<u32> {
-        let last = |block: &syn::Block| if let Some(Stmt::Expr(value, None)) = block.stmts.last() { self.values(value) } else { BTreeSet::new() };
+        self.bits(mode).into_iter().map(|bits| bits & PERMISSIONS).collect()
+    }
+
+    /// The same values with every bit, also those for `setuid` and the type of the file.
+    fn bits(&self, mode: &Expr) -> BTreeSet<u32> {
+        let last = |block: &syn::Block| if let Some(Stmt::Expr(value, None)) = block.stmts.last() { self.bits(value) } else { BTreeSet::new() };
         match peel(mode) {
-            Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) => lit.base10_parse::<u32>().into_iter().map(|bits| bits & PERMISSIONS).collect(),
+            Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) => lit.base10_parse::<u32>().into_iter().collect(),
             Expr::Path(path) => path.path.segments.last().and_then(|name| self.modes.get(&name.ident.to_string())).cloned().unwrap_or_default(),
-            Expr::Cast(cast) => self.values(&cast.expr),
-            Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => self.values(&unary.expr).into_iter().map(|bits| !bits & PERMISSIONS).collect(),
+            Expr::Cast(cast) => self.bits(&cast.expr),
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => self.bits(&unary.expr).into_iter().map(|bits| !bits).collect(),
             Expr::Binary(binary) => {
-                let (left, right) = (self.values(&binary.left), self.values(&binary.right));
+                let (left, right) = (self.bits(&binary.left), self.bits(&binary.right));
                 let with = |of: fn(u32, u32) -> u32| left.iter().flat_map(|a| right.iter().map(move |b| of(*a, *b))).collect();
                 match binary.op {
                     // `mode & 0o700` has no other bits than these, whatever `mode` is.
@@ -878,10 +844,10 @@ impl Names {
             }
             Expr::Block(block) => last(&block.block),
             Expr::If(choice) => {
-                let other = choice.else_branch.as_ref().map(|(_, other)| self.values(other)).unwrap_or_default();
+                let other = choice.else_branch.as_ref().map(|(_, other)| self.bits(other)).unwrap_or_default();
                 last(&choice.then_branch).into_iter().chain(other).collect()
             }
-            Expr::Match(choice) => choice.arms.iter().flat_map(|arm| self.values(&arm.body)).collect(),
+            Expr::Match(choice) => choice.arms.iter().flat_map(|arm| self.bits(&arm.body)).collect(),
             _ => BTreeSet::new(),
         }
     }
@@ -893,15 +859,35 @@ impl Names {
 
     /// Whether a comparison of `masked` with `expected` asks for the access of the group and others to a file: with their
     /// bits of its mode alone, as in `meta.mode() & 0o077 == 0`, or whether more bits are those of a mode that gives them
-    /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000`, goes by
-    /// the higher bits, except that `meta.mode() & 0o777 <= 0` is `meta.mode() & 0o777 == 0`.
-    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr) -> bool {
+    /// none, as in `meta.mode() & 0o777 == 0o600`. The order of such modes, as in `meta.mode() & 0o7777 >= 0o4000` and in
+    /// `meta.mode() & 0o4077 >= 0o4000`, goes by the higher bits, except that `meta.mode() & 0o777 <= 0` is
+    /// `meta.mode() & 0o777 == 0`, and that `meta.mode() & 0o4077 > 0o4000` needs one of the lower bits too. In
+    /// `meta.mode() & 0o10077 > 0o4000` they decide nothing, since no mode has the bit of the limit there. `first`:
+    /// `masked` is the left side of `op`.
+    fn asks_for_access_of_others(&self, masked: &Expr, op: &BinOp, expected: &Expr, first: bool) -> bool {
         let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(masked) else { return false };
-        let is_zero =
-            matches!(peel(expected), Expr::Lit(syn::ExprLit { lit: Lit::Int(lit), .. }) if lit.base10_parse::<u32>().is_ok_and(|bits| bits == 0));
-        let is_exact = is_zero || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
-        let gives_none = || is_exact && self.values(expected).iter().any(|bits| bits & OTHERS == 0);
-        let has_their_bits = |mask: &Expr| self.values(mask).iter().any(|bits| *bits == OTHERS || bits & OTHERS == OTHERS && gives_none());
+        let limit = self.bits(expected);
+        // Every value that the source gives for it counts, since a constant can have another one in another module.
+        let every = |holds: fn(u32) -> bool| !limit.is_empty() && limit.iter().all(|bits| holds(*bits));
+        let is_exact = every(|bits| bits == 0) || matches!(op, BinOp::Eq(_) | BinOp::Ne(_));
+        // The order splits the modes after the limit, or before it: `> 0o4000` and `<= 0o4000` after 0o4000, and `>= 0o4000`
+        // and `< 0o4000` after 0o3777.
+        let past = if first { matches!(op, BinOp::Gt(_) | BinOp::Le(_)) } else { matches!(op, BinOp::Lt(_) | BinOp::Ge(_)) };
+        // Whether two modes that differ in the bits of others alone can be on two sides of that place. Both have its higher
+        // bits then, as far as the mask leaves them.
+        let splits_others = |mask: u32, bits: u32| {
+            let last = if past { Some(bits) } else { bits.checked_sub(1) };
+            last.is_some_and(|last| last & !PERMISSIONS & !mask == 0 && last & PERMISSIONS < OTHERS)
+        };
+        let goes_by_others = |mask: u32| is_exact || limit.is_empty() || limit.iter().any(|bits| splits_others(mask, *bits));
+        let gives_none = is_exact && limit.iter().any(|bits| bits & OTHERS == 0);
+        let has_their_bits = |mask: &Expr| {
+            let of_others = |bits: &u32| {
+                let alone = bits & PERMISSIONS == OTHERS && (*bits <= PERMISSIONS || goes_by_others(*bits));
+                alone || bits & OTHERS == OTHERS && gives_none
+            };
+            self.bits(mask).iter().any(of_others)
+        };
         [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && has_their_bits(mask))
     }
 }
@@ -917,11 +903,15 @@ impl<'ast> Visit<'ast> for Names {
             Item::Struct(item) => Some(&item.ident),
             Item::Trait(item) => Some(&item.ident),
             Item::Union(item) => Some(&item.ident),
-            // `type Result<T> = std::result::Result<T, Error>` is the same type with fewer arguments.
-            Item::Type(item) => {
-                let of_same_name = matches!(&*item.ty, syn::Type::Path(of) if of.path.segments.last().is_some_and(|of| of.ident == item.ident));
-                (!of_same_name).then_some(&item.ident)
-            }
+            // `type Result<T> = std::result::Result<T, Error>` is the same type with fewer arguments, as after an import of it.
+            Item::Type(item) => match &*item.ty {
+                syn::Type::Path(of) if of.path.segments.last().is_some_and(|of| of.ident == item.ident) => {
+                    let path = of.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+                    self.imports.push((path, item.ident.to_string(), of.path.leading_colon.is_some()));
+                    None
+                }
+                _ => Some(&item.ident),
+            },
             _ => None,
         };
         if let Some(name) = declared {
@@ -932,18 +922,27 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         if !for_tests(&f.attrs) {
+            self.has_method(&f.sig);
             visit::visit_impl_item_fn(self, f);
         }
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         if !for_tests(&f.attrs) {
+            self.has_method(&f.sig);
             visit::visit_trait_item_fn(self, f);
         }
     }
 
+    /// `fn f<Option: Keep>(..)` gives the name another type.
+    fn visit_type_param(&mut self, parameter: &'ast syn::TypeParam) {
+        self.declares(&parameter.ident.to_string());
+        visit::visit_type_param(self, parameter);
+    }
+
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        self.imports.extend(imported(&item.tree, &[]));
+        let absolute = item.leading_colon.is_some();
+        self.imports.extend(imported(&item.tree, &[]).into_iter().map(|(path, local)| (path, local, absolute)));
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
@@ -1017,7 +1016,7 @@ fn reads_mode(e: &Expr) -> bool {
 
 /// What a `use` tree after the path `before` imports: the whole path of each name, `*` last for a glob, and the name it
 /// gets in the file. `self` in braces stands for the module before it.
-fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
+pub(super) fn imported(tree: &syn::UseTree, before: &[String]) -> Vec<(Vec<String>, String)> {
     let path_to = |name: &str| [before, &[name.to_owned()]].concat();
     match tree {
         syn::UseTree::Path(p) => imported(&p.tree, &path_to(&p.ident.to_string())),
@@ -1046,12 +1045,9 @@ struct Walk<'a> {
     names: &'a Names,
     /// The system whose code is read.
     system: System,
-    /// Whether that system can compile the current node, as far as the `cfg` attributes in the file tell.
-    on_system: bool,
-    /// The same for Windows, which has no modes.
-    on_windows: bool,
-    /// The same for Unix.
-    on_unix: bool,
+    /// The systems that can compile the current node, as far as the `cfg` attributes of the file and of the declarations
+    /// of its module tell.
+    systems: Systems,
     /// Whether the `impl` around the current node has bounds.
     has_bounds: bool,
     /// The names of the modules, types and functions around the current node.
@@ -1071,12 +1067,15 @@ impl Walk<'_> {
         if for_tests(attrs) {
             return;
         }
-        let around = (self.on_system, self.on_windows, self.on_unix);
-        self.on_system &= !attrs.iter().any(|attr| self.system.is_left_out_by(attr));
-        self.on_windows &= !attrs.iter().any(|attr| System::Windows.is_left_out_by(attr));
-        self.on_unix &= !attrs.iter().any(|attr| System::Unix.is_left_out_by(attr));
+        let around = self.systems;
+        self.systems = around.under(attrs);
         walk(self);
-        (self.on_system, self.on_windows, self.on_unix) = around;
+        self.systems = around;
+    }
+
+    /// Whether the system of the walk can compile the current node.
+    fn on_system(&self) -> bool {
+        self.systems.has(self.system)
     }
 
     fn within(&mut self, part: Part, walk: impl FnOnce(&mut Self)) {
@@ -1098,7 +1097,7 @@ impl Walk<'_> {
                 receiver: None,
                 has_bounds: calls.has_bounds,
                 bounds: bounds.clone(),
-                on_system: calls.on_system,
+                on_system: calls.on_system(),
                 file_only,
                 places: Vec::new(),
                 guards: Guards::default(),
@@ -1134,13 +1133,13 @@ impl Walk<'_> {
     /// Brings the names of `pat` into scope. A pattern that is one name holds `builder`, and the parts of another one none.
     fn binds(&mut self, pat: &syn::Pat, builder: Option<bool>) {
         // The Windows walk still needs builders from code that only Unix compiles.
-        if self.system == System::MacOs && !self.on_system {
+        if self.system == System::MacOs && !self.on_system() {
             return;
         }
         let builder = builder.filter(|_| bound_name(pat).is_some());
         let mut names = Bound::default();
         names.visit_pat(pat);
-        let (here, here_on_unix) = (self.on_system, self.on_unix);
+        let (here, here_on_unix) = (self.on_system(), self.systems.has(System::Unix));
         let Some(function) = self.current() else { return };
         for name in names.0 {
             // A name that a `cfg` hides on one system leaves the one before it there.
@@ -1193,13 +1192,13 @@ impl Walk<'_> {
     }
 
     /// Whether the current node is code for Unix that can matter to the system. `mode` is there on Unix only: without a
-    /// `cfg` around the node, the whole file is for Unix systems that the file does not name.
+    /// `cfg` around the node or the module, the whole crate is for Unix systems that it does not name.
     fn has_modes(&self) -> bool {
-        !self.on_windows && (self.system == System::Windows || self.on_system)
+        !self.systems.has(System::Windows) && (self.system == System::Windows || self.on_system())
     }
 
     fn calls(&mut self, call: Call) {
-        if self.on_system
+        if self.on_system()
             && let Some(function) = self.current()
         {
             function.calls.insert(call);
@@ -1208,7 +1207,7 @@ impl Walk<'_> {
 
     /// Reads a path. `used` gives the set of the function that the path goes to, `None` for one that is called there.
     fn uses_path(&mut self, path: &syn::Path, used: Option<fn(&mut Function) -> &mut HashSet<Call>>) {
-        if !self.on_system || self.is_local(path) {
+        if !self.on_system() || self.is_local(path) {
             return;
         }
         let guards = self.names.guards(path, self.system);
@@ -1377,7 +1376,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if matches!(&*e.receiver, Expr::Path(p) if p.path.is_ident("self")) {
             self.calls(Call::Own(e.method.to_string()));
         }
-        if CALLS_AT_ONCE.iter().any(|name| e.method == name) {
+        if self.names.is_called_at_once(&e.method) {
             self.visit_expr(&e.receiver);
             self.passes_to(&e.method, &e.args.iter().collect::<Vec<_>>());
         } else {
@@ -1418,7 +1417,9 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if self.system == System::MacOs
             && self.has_modes()
             && matches!(e.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_))
-            && [(&e.left, &e.right), (&e.right, &e.left)].into_iter().any(|(one, other)| self.names.asks_for_access_of_others(one, &e.op, other))
+            && [(&e.left, &e.right, true), (&e.right, &e.left, false)]
+                .into_iter()
+                .any(|(one, other, first)| self.names.asks_for_access_of_others(one, &e.op, other, first))
             && let Some(function) = self.current()
         {
             function.places.push(Place { what: What::Existing, span: e.span() });
@@ -1432,7 +1433,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
         // These make text or tokens of their arguments.
-        if mac.path.segments.last().is_some_and(|name| ["stringify", "quote", "quote_spanned"].iter().any(|quoting| name.ident == quoting)) {
+        if mac.path.segments.last().is_some_and(|name| is_quoting(&name.ident)) {
             return;
         }
         for arg in macro_args(mac) {

@@ -55,10 +55,10 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 
 # `caps_lock`: the toggle bit of the Caps Lock key, through winsafe's safe wrapper (the workspace forbids `unsafe`).
-# `win32`: the window procedure of an app-drawn frame, layered-window opacity, and the picture window of a
+# `win32`: the window procedure of an app-drawn frame, layered-window opacity, rounded corners, and the picture window of a
 # `system::RectsWindow`; craft-win32 holds the `unsafe` calls, `raw-window-handle` is the root window's handle from eframe.
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi", "dwm"] }
 craft-win32 = { workspace = true }
 raw-window-handle = "0.6"
 

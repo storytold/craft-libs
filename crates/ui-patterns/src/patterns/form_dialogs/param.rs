@@ -780,6 +780,9 @@ pub(crate) struct RowOptions {
     /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
     /// ([`Param::whole_only`]).
     whole_only: bool,
+    /// A plain number row reports a typed fraction and text that is no number as invalid entries
+    /// ([`Param::strict_whole`]).
+    strict_whole: bool,
     /// An inline range row takes whole numbers only too ([`Param::whole_only_inline_range`]).
     whole_only_inline_range: bool,
     /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
@@ -926,6 +929,11 @@ impl RowOptions {
     /// Whether a plain number row, a shared-unit number row or a popup slider row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a plain number row reports a typed fraction and text that is no number as invalid entries.
+    pub(crate) fn strict_whole(&self) -> bool {
+        self.strict_whole
     }
 
     /// Whether an inline range row takes whole numbers only.
@@ -1708,6 +1716,28 @@ impl Param {
         self
     }
 
+    /// A plain number row takes whole numbers only and answers what is not one with the invalid-entry alert, where
+    /// [`Param::whole_only`] rounds a fraction with the range alert. Other rows do not take it.
+    ///
+    /// - A typed number with a fraction commits cut to its whole number (12.5 keeps 12,
+    ///   `NumberField::invalid_fractions`).
+    /// - Text that is no number puts the value from before the edit back (`NumberField::invalid_entries`), also when a
+    ///   number in that text was applied while it was typed.
+    ///
+    /// Either is reported in [`ParamRowsOutput::invalid_entry`](super::ParamRowsOutput::invalid_entry), and a hosted
+    /// dialog words it as the invalid-entry alert over the row's whole-number range
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), however the field was
+    /// left; the Enter that commits such an entry leaves the dialog open. A number past the range is clamped with
+    /// the range alert, as in every row. [`Param::alert_decimals`] and [`Param::alert_without_unit`] word both alerts.
+    ///
+    /// On a row with a [`length`](Param::length), a number typed with a unit the row converts ("1 cm" in a row of
+    /// pixels) commits as the nearest whole number of the shown unit with no alert, unless that lies past the range.
+    #[must_use]
+    pub fn strict_whole(mut self) -> Self {
+        self.options.get_or_insert_default().strict_whole = true;
+        self
+    }
+
     /// [`Param::whole_only`] for an inline range row (a `SliderField`) as well, which `whole_only` alone leaves as it
     /// is: a typed number with a fraction commits rounded to the nearest whole number with the range alert, and the
     /// Enter that commits it leaves the dialog open. The slider and the steps are unchanged
@@ -1934,10 +1964,18 @@ impl Param {
     }
 
     /// The row's access key, on Windows and Linux: while the form is in the top modal dialog, Alt with `letter` moves
-    /// the focus to the row's control, and a Bool row's check box also toggles. Its caption, or a check box's text,
-    /// underlines the first character that types the letter while Alt is held. Rows that share a letter take the press
-    /// in turn: it reaches the first enabled row with the letter after the focused row, else the first with it. A
-    /// hidden or disabled row takes none. On macOS, where Option types characters, the row has none.
+    /// the focus to the row's control (a radio group's selected option, as Tab arrives), and a Bool row's check box
+    /// also toggles (a mixed one becomes checked). The key is an ASCII letter or digit; any other character gives the
+    /// row no key and no underline. The row's caption, or a check box's text, underlines the first character that
+    /// types the letter while Alt is held, in a radio row's heading too (the default, inline and under-caption
+    /// layouts), except a caption hidden with [`hide_caption`](Param::hide_caption) or a radio row with no name:
+    /// those show no underline, and the key still works. A stacked slider row underlines its own caption. Rows that share a letter
+    /// take the press in turn: it reaches the first row with the letter after the focused row, else the first with
+    /// it. In a tabbed dialog the shared rows and the shown tab's rows take the turns together, in the order shown; the
+    /// rows of separate [`ParamRows`](super::ParamRows) groups an app shows itself do not, so it keeps their letters
+    /// apart. A hidden, disabled, read-only or locked row (under an unticked section head), a row of a read-only form or
+    /// of a form outside the top modal dialog, and a row with no control to focus take none, and show and report no
+    /// key. On macOS, where Option types characters, the row has none.
     #[must_use]
     pub fn access_key(mut self, letter: char) -> Self {
         self.options.get_or_insert_default().access_key = Some((letter, None));

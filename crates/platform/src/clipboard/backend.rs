@@ -11,7 +11,7 @@ use super::convert::trim_cr;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::convert::uri_list;
 #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-use super::convert::{FILE_LIST_BYTES, parse_gnome_copied_files, parse_uri_list};
+use super::convert::{file_list_bytes, parse_gnome_copied_files, parse_uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
@@ -425,7 +425,7 @@ fn new_owner_token() -> [u8; 16] {
 /// shorter than arboard's own X11 wait, which reads an owner that never answers as no text, so that owner is
 /// [`ClipboardError::TimedOut`] instead.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-const TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image. A deferred read has its own, longer limit
 /// instead ([`offer::Offer::deferred_end`]); on Wayland's data control it doesn't use arboard
 /// ([`offer::read_deferred_image`]).
@@ -635,6 +635,33 @@ impl SystemClipboard {
         }
     }
 
+    /// [`ClipboardBackend::read_image`] in a read that lists the clipboard's formats in `offered` once.
+    fn read_bitmap(&mut self, limit: u64, offered: &mut Option<offer::Offered>) -> Result<Option<ClipboardImage>, ClipboardError> {
+        if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
+            return read;
+        }
+        let end = self.offer.deferred_end();
+        // Before arboard opens, as its data-control read would leave the owner's pipe open.
+        if self.deferred
+            && let Some(read) = offer::read_deferred_image(&mut self.offer, limit)
+        {
+            return read;
+        }
+        if offer::x11_lacks_image(&mut self.offer, offered) {
+            return Ok(None);
+        }
+        // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
+        self.open_by(end)?;
+        if let Some(read) = offer::read_image(&mut self.offer, limit) {
+            return read;
+        }
+        let Some(image) = self.read_arboard(IMAGE_WAIT, end, false, |clipboard| clipboard.get_image())? else { return Ok(None) };
+        if image.bytes.len() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        Ok(Some(ClipboardImage { width: image.width as u32, height: image.height as u32, rgba: image.bytes.into_owned() }))
+    }
+
     /// Replaces the clipboard's contents with `flavors` ([`ClipboardBackend::write`]), while the caller holds
     /// [`LATEST_WRITE`].
     fn write_native(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
@@ -725,8 +752,8 @@ impl SystemClipboard {
             let files = unix_copied_files(
                 &mut self.offer,
                 limit,
-                |offer| offer::read_uri_list(offer, FILE_LIST_BYTES),
-                |offer| offer::read_gnome_copied_files(offer, FILE_LIST_BYTES),
+                |offer| offer::read_uri_list(offer, file_list_bytes(limit)),
+                |offer| offer::read_gnome_copied_files(offer, file_list_bytes(limit)),
                 |offer| offer::read_portal_files(offer, limit),
             )?;
             if files.is_some() {
@@ -818,13 +845,19 @@ pub(super) fn system_error(error: arboard::Error) -> ClipboardError {
     }
 }
 
+/// The description of arboard's error for an X11 owner that answers with another type than the requested one.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+const ANOTHER_TYPE: &str = "incorrect type received from clipboard";
+
 /// A read's value, or `None` when the clipboard holds nothing in that format. `unconvertible`
-/// also counts content the format can't be converted from (text that isn't UTF-8) as nothing.
+/// also counts content the format can't be converted from (text that isn't UTF-8) as nothing. So does an answer of
+/// another type, which an X11 owner may give instead of refusing a format it doesn't have.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(super) fn present<T>(read: Result<T, arboard::Error>, unconvertible: bool) -> Result<Option<T>, ClipboardError> {
     match read {
         Ok(value) => Ok(Some(value)),
         Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(arboard::Error::Unknown { description }) if description == ANOTHER_TYPE => Ok(None),
         Err(arboard::Error::ConversionFailure) if unconvertible => Ok(None),
         Err(error) => Err(system_error(error)),
     }
@@ -860,7 +893,9 @@ impl ClipboardBackend for SystemClipboard {
         let result = first_read(mimes, limit, |mime| {
             Ok(match mime {
                 TEXT => {
-                    let text = match offer::read_wayland_text(&mut self.offer, limit) {
+                    let native =
+                        offer::read_wayland_text(&mut self.offer, limit).or_else(|| offer::read_x11_text(&mut self.offer, limit, &mut offered));
+                    let text = match native {
                         Some(text) => text?,
                         None => {
                             self.open()?;
@@ -874,7 +909,9 @@ impl ClipboardBackend for SystemClipboard {
                     text.map(|text| Flavor::text(&text))
                 }
                 HTML => {
-                    let html = match offer::read_wayland_html(&mut self.offer, limit) {
+                    let native =
+                        offer::read_wayland_html(&mut self.offer, limit).or_else(|| offer::read_x11_html(&mut self.offer, limit, &mut offered));
+                    let html = match native {
                         Some(html) => html?,
                         None => self.read_arboard(TEXT_WAIT, None, true, |clipboard| clipboard.get().html())?,
                     };
@@ -889,7 +926,7 @@ impl ClipboardBackend for SystemClipboard {
                 PNG => offer::read_encoded(&mut self.offer, PNG, limit, &mut offered)?.map(|data| Flavor::new(PNG, data)),
                 EMF => offer::read_encoded(&mut self.offer, EMF, limit, &mut offered)?.map(|data| Flavor::new(EMF, data)),
                 EPS => offer::read_encoded(&mut self.offer, EPS, limit, &mut offered)?.map(|data| Flavor::new(EPS, data)),
-                BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
+                BITMAP | RGBA8 => self.read_bitmap(limit, &mut offered)?.map(|image| Flavor::rgba8(&image)),
                 URI_LIST => {
                     let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
                     if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
@@ -913,26 +950,7 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
-        if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
-            return read;
-        }
-        let end = self.offer.deferred_end();
-        // Before arboard opens, as its data-control read would leave the owner's pipe open.
-        if self.deferred
-            && let Some(read) = offer::read_deferred_image(&mut self.offer, limit)
-        {
-            return read;
-        }
-        // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
-        self.open_by(end)?;
-        if let Some(read) = offer::read_image(&mut self.offer, limit) {
-            return read;
-        }
-        let Some(image) = self.read_arboard(IMAGE_WAIT, end, false, |clipboard| clipboard.get_image())? else { return Ok(None) };
-        if image.bytes.len() as u64 > limit {
-            return Err(ClipboardError::TooLarge { limit });
-        }
-        Ok(Some(ClipboardImage { width: image.width as u32, height: image.height as u32, rgba: image.bytes.into_owned() }))
+        self.read_bitmap(limit, &mut None)
     }
 
     // pc: apps/photocraft/src/services.rs:506 image_from_files (trailing '\r' of text/uri-list lines trimmed)
@@ -1052,6 +1070,15 @@ impl ProcessWide for SystemClipboard {
 #[cfg(all(test, feature = "clipboard-system", unix, not(target_os = "macos")))]
 mod tests {
     use super::*;
+
+    // Only the answer of another type counts as nothing; a read that failed stays an error.
+    #[test]
+    fn an_answer_of_another_type_reads_as_nothing() {
+        let unknown = |description: &str| Err::<(), _>(arboard::Error::Unknown { description: description.to_owned() });
+        assert_eq!(present(unknown("incorrect type received from clipboard"), false), Ok(None));
+        assert!(matches!(present(unknown("the connection was closed"), true), Err(ClipboardError::Other(_))));
+        assert_eq!(present(Err::<(), _>(arboard::Error::ClipboardOccupied), true), Err(ClipboardError::Busy));
+    }
 
     // A deferred read whose owner never answers leaves one worker behind, however often the paste is tried again: the
     // next deferred read of the same clipboard fails at once. A read now still runs.

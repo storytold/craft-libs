@@ -74,6 +74,9 @@ pub struct BarItem {
     /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
     /// and accessible name.
     pub painted: Option<Label>,
+    /// The item's tooltip in place of the one its display implies: an item that shows its label whole has none of
+    /// its own.
+    pub tooltip: Option<Label>,
 }
 
 impl BarItem {
@@ -101,6 +104,7 @@ impl BarItem {
             automation_key: None,
             enabled: true,
             painted: None,
+            tooltip: None,
         }
     }
 
@@ -145,6 +149,15 @@ impl BarItem {
         self.painted = Some(text.into());
         self
     }
+
+    /// Shows `text` as the item's tooltip, with the command's chord after it, on any display: what the command does
+    /// in other words than its label ("Create slices from guides" on "Slices From Guides"). The label stays the
+    /// accessible name. The item's row in the More menu shows the same tooltip.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
 }
 
 /// A headed group of icons in the panel "More" opens ([`BarItems::panel`]).
@@ -177,18 +190,18 @@ fn panel_layer() -> Overlay {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarItemsStyle {
+    /// The gap between items, the padding around the strip, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// Between an item and the rule of a section change.
-    joint: f32,
-    /// The clear space of a section change, on both sides of its rule together.
-    section_gap: f32,
+    pub focus: FocusLook,
+    /// Between an item and the rule of a section change, on each side of the rule.
+    pub joint: f32,
     /// Between the groups of a vertical strip, which draws no rule: an item gap and `space.gap.stack`.
-    stack_gap: f32,
+    pub stack_gap: f32,
     /// The strip's glyph role, which its item faces show their icons in.
-    glyphs: GlyphRole,
+    pub glyphs: GlyphRole,
 }
 
 /// An item whose command resolved this pass.
@@ -396,7 +409,7 @@ impl BarItems {
     /// The space between two groups on the strip: around the rule of a horizontal strip, or the stack gap of a
     /// vertical one.
     fn group_gap(&self, style: &BarItemsStyle, sizes: &Sizes) -> f32 {
-        if self.axis == Axis::Y { style.stack_gap } else { style.section_gap + sizes.rule }
+        if self.axis == Axis::Y { style.stack_gap } else { style.joint * 2.0 + sizes.rule }
     }
 
     /// The groups of the items the strip can show, in order. `Menu` items are in no group.
@@ -447,7 +460,6 @@ impl Component for BarItems {
             metrics: Metrics::new().gap(gap),
             focus: cx.focus_look(),
             joint: gap,
-            section_gap: gap * 2.0,
             stack_gap: gap + cx.tokens.space.gap.stack,
             glyphs: cx.glyph_role(),
         }
@@ -490,7 +502,8 @@ impl Component for BarItems {
 
     /// Fits the items into the rect, places the shown items, the rules between sections and the "More" part, and
     /// declares the items and "More" as one roving group in reading order.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let axis = self.axis;
         let present = self.present(cx);
         let sizes = self.sizes(cx, &present);
@@ -537,12 +550,13 @@ impl Component for BarItems {
             } else {
                 sense
             };
-            let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
+            let own = present[index].item.tooltip.as_ref();
+            let tooltip = if own.is_some() || display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
-                let label = cx.env.resolve(&item_label(&present[index]));
-                Some(match &resolved.chord {
-                    Some(chord) => Label::from(crate::contract::tooltip::with_chord(label.as_str(), chord, os)),
-                    None => label,
+                let label = cx.env.resolve(&own.cloned().unwrap_or_else(|| item_label(&present[index])));
+                Some(match &*resolved.chords {
+                    [] => label,
+                    chords => Label::from(crate::contract::tooltip::with_chords(label.as_str(), chords, os)),
                 })
             } else {
                 None
@@ -668,6 +682,9 @@ impl Component for BarItems {
                     }
                     if let Some(icon) = &item.icon {
                         row = row.icon(IconSpec::svg(icon.clone()));
+                    }
+                    if let Some(tooltip) = &item.tooltip {
+                        row = row.tooltip(crate::contract::TooltipSpec::new(tooltip.clone()));
                     }
                     row.show(ui);
                     previous = Some(item.section);

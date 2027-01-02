@@ -470,6 +470,9 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    /// Ends a test of a broken server. No request here comes near it, also on a busy runner.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     #[test]
     fn round_trips_http_request_and_response_over_loopback() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -477,7 +480,7 @@ mod tests {
 
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + HANG_GUARD;
             let mut buf = Vec::new();
             let (head, head_end) = read_head(&mut stream, &mut buf, DEFAULT_MAX_HEAD_BYTES, 32, deadline).unwrap();
             assert_eq!(head.method, "POST");
@@ -488,7 +491,7 @@ mod tests {
             let body = read_body(&mut stream, &mut buf, head_end, len, deadline).unwrap();
             assert_eq!(body, br#"{"ok":true}"#);
             let reply = Response::json(200, br#"{"reply":1}"#).with_header("X-Test", "yes");
-            write_response(&mut stream, &reply, Duration::from_secs(2), true).unwrap();
+            write_response(&mut stream, &reply, HANG_GUARD, true).unwrap();
         });
 
         let mut client = TcpStream::connect(addr).unwrap();
@@ -517,7 +520,7 @@ mod tests {
             let _ = s.read(&mut [0u8; 64]);
         });
         let (mut stream, _) = listener.accept().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + HANG_GUARD;
         let mut buf = Vec::new();
         let (head, _) = read_head(&mut stream, &mut buf, DEFAULT_MAX_HEAD_BYTES, 32, deadline).unwrap();
         assert!(matches!(head.header("host"), Err(RequestError::RepeatedHeader)));
@@ -540,7 +543,7 @@ mod tests {
         });
         let (mut stream, _) = listener.accept().unwrap();
         let mut buf = Vec::new();
-        assert!(matches!(read_head(&mut stream, &mut buf, 48, 32, Instant::now() + Duration::from_secs(2)), Err(RequestError::HeadersTooLarge)));
+        assert!(matches!(read_head(&mut stream, &mut buf, 48, 32, Instant::now() + HANG_GUARD), Err(RequestError::HeadersTooLarge)));
         client.join().unwrap();
     }
 

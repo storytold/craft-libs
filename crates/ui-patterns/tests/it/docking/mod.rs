@@ -23,7 +23,9 @@ pub(crate) mod tab_menu;
 pub(crate) mod split;
 
 pub(crate) mod drop;
+pub(crate) mod drop_areas;
 pub(crate) mod drop_lines;
+pub(crate) mod drop_marks;
 pub(crate) mod drop_names;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;
@@ -34,6 +36,7 @@ pub(crate) mod floating;
 pub(crate) mod floating_area;
 pub(crate) mod floating_rail;
 pub(crate) mod hidden;
+pub(crate) mod locked_sizes;
 pub(crate) mod rail_look;
 pub(crate) mod side_edge;
 pub(crate) mod source_keys;
@@ -54,6 +57,7 @@ pub(crate) mod host_runs;
 pub(crate) mod new_workspace_tab_select;
 pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
+pub(crate) mod tab_minimize;
 pub(crate) mod workspace_dialogs;
 
 pub(crate) mod native;

@@ -34,64 +34,66 @@ use std::any::TypeId;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One cached texture and the frame that last asked for it.
+#[derive(Clone)]
 struct Entry {
     /// `None` for a key whose image had nothing to draw.
     handle: Option<Arc<TextureHandle>>,
-    used: u64,
+    used: SeenFrame,
 }
 
-/// A replayed mesh refers to its texture by ID. Keep the image alive for the lifetime of the
-/// recorded paint, even when new icons evict its entry from the lookup cache.
-#[derive(Clone, PartialEq)]
-struct RecordedTexture(Arc<TextureHandle>);
-
-impl std::fmt::Debug for RecordedTexture {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&self.0.id(), f)
+impl Entry {
+    fn texture_id(self, ctx: &Context) -> Option<TextureId> {
+        let handle = self.handle?;
+        let id = handle.id();
+        crate::runtime::replay::journal_distinct(
+            ctx,
+            || RecordedPicture { handle: (*handle).clone(), seen: self.used, page: None },
+            |ctx, picture| picture.mark_seen(ctx),
+        );
+        Some(id)
     }
 }
 
-impl crate::runtime::Shift for RecordedTexture {
-    fn shifted(&self, _: &egui::RecordShift) -> Self {
-        self.clone()
-    }
+/// The last frame a stored picture or a shared page was seen, shared with the recordings that draw it: a replay marks it
+/// without the store, its key or its lock.
+type SeenFrame = Arc<AtomicU64>;
 
-    fn snapped(&self, _: &Self, _: f32) -> Self {
-        self.clone()
-    }
-}
-
-fn texture_id(ctx: &Context, handle: Arc<TextureHandle>) -> TextureId {
-    let id = handle.id();
-    crate::runtime::replay::journal_distinct(ctx, || RecordedTexture(handle), |_, _| {});
-    id
-}
-
-/// A replayed packed icon refers to a region on a shared atlas page by `(TextureId, uv)`.
-/// Retain an owned page handle and lease for the lifetime of the recorded paint (so neither
-/// `TextureCache::clear` nor same-frame page restarts can free or overwrite its region), and
-/// refresh the key's `seen` frame during `MemoView` replay.
+/// A cached picture given to a run being recorded. The replayed paint names it by `(TextureId, uv)`, so the
+/// recording holds the texture, and the lease of the shared page when it is on one: no eviction, `retain`, `forget` or
+/// `clear` frees or overwrites what a replay draws. Each replay marks the entry seen, as the run did.
 #[derive(Clone)]
-struct RecordedPackedLease {
-    hash: u64,
-    page: Option<(TextureHandle, Arc<()>)>,
+struct RecordedPicture {
+    handle: TextureHandle,
+    seen: SeenFrame,
+    /// The shared page's lease, which is also its own seen frame.
+    page: Option<SeenFrame>,
 }
 
-impl PartialEq for RecordedPackedLease {
+impl RecordedPicture {
+    fn mark_seen(&self, ctx: &Context) {
+        let frame = pass::root_frame_nr(ctx);
+        for seen in std::iter::once(&self.seen).chain(&self.page) {
+            seen.store(frame, Ordering::Relaxed);
+        }
+    }
+}
+
+impl PartialEq for RecordedPicture {
     fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && self.page.as_ref().map(|(handle, _)| handle.id()) == other.page.as_ref().map(|(handle, _)| handle.id())
+        self.handle.id() == other.handle.id() && Arc::ptr_eq(&self.seen, &other.seen)
     }
 }
 
-impl std::fmt::Debug for RecordedPackedLease {
+impl std::fmt::Debug for RecordedPicture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecordedPackedLease").field("hash", &self.hash).field("page", &self.page.as_ref().map(|(handle, _)| handle.id())).finish()
+        f.debug_struct("RecordedPicture").field("texture", &self.handle.id()).field("packed", &self.page.is_some()).finish_non_exhaustive()
     }
 }
 
-impl crate::runtime::Shift for RecordedPackedLease {
+impl crate::runtime::Shift for RecordedPicture {
     fn shifted(&self, _: &egui::RecordShift) -> Self {
         self.clone()
     }
@@ -109,14 +111,20 @@ struct Loaded {
 
 impl Loaded {
     /// Drops the entries no frame asked for lately, oldest first, until the cache is within `CAPACITY`. An entry
-    /// that `frame` asked for stays: its texture is in this frame's shapes.
+    /// that `frame` or the one before it asked for stays: a view later in this frame can still draw it.
     fn evict(&mut self, frame: u64) {
         let excess = self.handles.len().saturating_sub(TextureCache::CAPACITY);
         if excess == 0 {
             return;
         }
-        let mut stale: Vec<(u64, u64)> =
-            self.handles.iter().filter(|(_, entry)| entry.used < frame).map(|(hash, entry)| (entry.used, *hash)).collect();
+        let mut stale: Vec<(u64, u64)> = self
+            .handles
+            .iter()
+            .filter_map(|(hash, entry)| {
+                let used = entry.used.load(Ordering::Relaxed);
+                (used < frame.saturating_sub(1)).then_some((used, *hash))
+            })
+            .collect();
         stale.sort_unstable();
         for (_, hash) in stale.into_iter().take(excess) {
             self.handles.remove(&hash);
@@ -160,22 +168,24 @@ impl TextureCache {
         let hash = hasher.finish();
         let frame = pass::root_frame_nr(ctx);
         let known = memory::with(ctx, |loaded: &mut Loaded| {
-            loaded.handles.get_mut(&hash).map(|entry| {
-                entry.used = frame;
-                entry.handle.clone()
+            loaded.handles.get(&hash).map(|entry| {
+                entry.used.store(frame, Ordering::Relaxed);
+                entry.clone()
             })
         });
-        if let Some(handle) = known {
-            return handle.map(|handle| texture_id(ctx, handle));
+        if let Some(entry) = known {
+            return entry.texture_id(ctx);
         }
         // The image is built and uploaded outside the service lock: neither calls back into the cache.
         let handle = image().map(|image| Arc::new(textures::load(ctx, format!("craft_ui/{hash:016x}"), image, options)));
-        let handle = memory::with(ctx, |loaded: &mut Loaded| {
-            let handle = loaded.handles.entry(hash).or_insert(Entry { handle, used: frame }).handle.clone();
+        let entry = memory::with(ctx, |loaded: &mut Loaded| {
+            let entry = loaded.handles.entry(hash).or_insert_with(|| Entry { handle, used: SeenFrame::default() });
+            entry.used.store(frame, Ordering::Relaxed);
+            let entry = entry.clone();
             loaded.evict(frame);
-            handle
+            entry
         });
-        handle.map(|handle| texture_id(ctx, handle))
+        entry.texture_id(ctx)
     }
 
     /// The number of textures the context holds.
@@ -211,28 +221,8 @@ impl TextureCache {
         TypeId::of::<K>().hash(&mut hasher);
         key.hash(&mut hasher);
         let hash = hasher.finish();
-        let store = Self::packed_store(ctx);
-        let rev = Revision::new(1);
-        let tex = match store.state(ctx, &hash, rev) {
-            TextureState::Ready(tex) => Some(tex),
-            TextureState::Empty => None,
-            _ => match image() {
-                Some(img) => Some(store.put(ctx, hash, rev, img)),
-                None => {
-                    store.put_empty(ctx, hash, rev);
-                    None
-                }
-            },
-        };
-        if tex.is_some() {
-            crate::runtime::replay::journal_distinct(
-                ctx,
-                || RecordedPackedLease { hash, page: store.packed_lease(ctx, &hash) },
-                |ctx, lease| {
-                    let _ = Self::packed_store(ctx).state(ctx, &lease.hash, Revision::new(1));
-                },
-            );
-        }
-        tex
+        let texture = Self::packed_store(ctx).get_or_put_if(ctx, hash, Revision::new(1), image)?;
+        crate::runtime::replay::journal_distinct(ctx, || (), |ctx, _| Self::packed_store(ctx).evict_once_per_frame(ctx));
+        Some(texture)
     }
 }

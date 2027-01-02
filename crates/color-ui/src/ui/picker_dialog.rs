@@ -889,10 +889,12 @@ impl ColorPickerDialog {
         Some(())
     }
 
-    /// What a pick of `swatch` gives: its color with its model values. `None` when the view has no such swatch.
+    /// What a pick of `swatch` gives: its color with its model values, or without them when one is not a finite number:
+    /// the fields convert the color then. `None` when the view has no such swatch.
     fn swatch_color(&self, swatch: PickedSwatch) -> Option<PickedColor> {
         let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
-        Some(PickedColor { color: *color, model: self.swatch_values.as_ref().and_then(|values| values(swatch)) })
+        let model = self.swatch_values.as_ref().and_then(|values| values(swatch));
+        Some(PickedColor { color: *color, model: model.filter(|model| model.values.iter().all(|value| value.is_finite())) })
     }
 
     fn exact_rgb(&self) -> Option<&dyn ColorModel> {

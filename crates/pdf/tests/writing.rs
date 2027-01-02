@@ -124,6 +124,14 @@ fn retaining_a_writer_after_page_unwind_cannot_serialize_missing_pages() {
     }
 }
 
+#[test]
+fn a_png_with_a_cut_palette_is_refused() {
+    use craft_png::test_support::{cut_palette_png, indexed_png};
+    let image = |png: Vec<u8>| backend::image::Image::from_png(png.into(), false);
+    assert!(image(indexed_png(2, 2, &[10, 20, 30]).unwrap()).is_ok());
+    assert!(image(cut_palette_png(2, 2).unwrap()).is_err());
+}
+
 // Original pixel recipes from issue #561 (OPUZZLES); no app, font or image assets.
 #[cfg(feature = "filters")]
 mod row_prediction {

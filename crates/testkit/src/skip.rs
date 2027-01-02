@@ -243,6 +243,7 @@ mod tests {
                 let value: u32 = crate::or_skip!(Err::<u32, &str>("probe absent"), REQUIRED_VAR);
                 eprintln!("ran on with {value}");
             }
+            Some("craft_fonts") => assert!(!craft_fonts(false, false)),
             Some("threads") => std::thread::scope(|s| {
                 for i in 0..8 {
                     s.spawn(move || skip(&format!("thread {i}\r\nsecond half"), REQUIRED_VAR));
@@ -473,7 +474,13 @@ mod tests {
     fn craft_fonts_runs_skips_or_fails() {
         assert!(craft_fonts(true, false));
         assert!(craft_fonts(true, true));
-        assert!(!craft_fonts(false, false));
+
+        // In a child process: this test does not miss the faces, and its own output does not say so.
+        let out = run_child("craft_fonts", None);
+        let err = stderr(&out);
+        assert!(out.status.success(), "{err}");
+        assert!(err.contains("SKIPPED: craft-fonts faces unavailable (build with CRAFT_FONTS_DIR)\n"), "{err}");
+
         let failed = std::panic::catch_unwind(|| craft_fonts(false, true));
         let message = failed.expect_err("missing required faces fail the test");
         let message = message.downcast_ref::<String>().expect("a formatted message");

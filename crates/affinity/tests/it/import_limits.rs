@@ -4,6 +4,7 @@
 //! accepted schema; no Affinity software or files were used.
 
 use std::io;
+use std::sync::Mutex;
 
 use crate::text_fixture::*;
 use craft_affinity::{
@@ -200,6 +201,63 @@ fn an_unreadable_embedded_entry_fails_the_range_read() {
     assert_eq!(read_from(&outer, limits).unwrap().spreads[0].nodes[0].children.len(), 1);
     let broken = BrokenEntry { bytes: &outer, at: at as u64 };
     assert_eq!(read_from(&broken, limits).unwrap_err(), Error::Io(io::ErrorKind::PermissionDenied));
+}
+
+/// The embedded document has a pixel layer, which takes more memory than the rest of the file.
+#[test]
+fn memory_refused_for_an_embedded_document_ends_the_read() {
+    const PLANE: usize = 1 << 20;
+    const RGBA: usize = 4 * PLANE;
+
+    struct Memory<'a> {
+        bytes: &'a [u8],
+        most: usize,
+        refuse_rgba: Option<usize>,
+        asked: Mutex<Vec<usize>>,
+    }
+
+    impl ByteSource for Memory<'_> {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.bytes.read_at(offset, buf)
+        }
+
+        fn check_memory(&self, bytes: usize) -> io::Result<()> {
+            let mut asked = self.asked.lock().unwrap();
+            let rgba_requests = asked.iter().filter(|&&n| n == RGBA).count();
+            asked.push(bytes);
+            if bytes > self.most || (bytes == RGBA && self.refuse_rgba == Some(rgba_requests)) {
+                return Err(io::ErrorKind::QuotaExceeded.into());
+            }
+            Ok(())
+        }
+    }
+
+    let bitmap = vec![(tag(b"Frmt"), F::Enum(6, 0)), (tag(b"BmpW"), F::I32(1024)), (tag(b"BmpH"), F::I32(1024))];
+    let inner = file(vec![F::Obj(tag(b"Rstr"), vec![(tag(b"Bitm"), F::Obj(tag(b"DyBm"), bitmap))])], &[]);
+    let cache = F::Obj(tag(b"DyBm"), vec![(tag(b"Frmt"), F::Enum(6, 0)), (tag(b"BmpW"), F::I32(2)), (tag(b"BmpH"), F::I32(2))]);
+    let content = F::Obj(tag(b"EmbC"), vec![(tag(b"EmbC"), F::Entry("edc/1".into()))]);
+    let bitmap = F::Obj(tag(b"EmbR"), vec![(tag(b"EmCn"), content), (tag(b"Cach"), cache), (tag(b"ChBB"), F::F64s(vec![0.0, 0.0, 2.0, 2.0]))]);
+    let embed = F::Obj(tag(b"EmbN"), vec![(tag(b"Bitm"), bitmap)]);
+    let cached = read(&file(vec![embed.clone()], &[]), Limits::default()).unwrap();
+    assert!(matches!(cached.spreads[0].nodes[0].kind, Kind::Image(_)));
+    let outer = embedding(&inner, vec![embed]);
+    let open = |most, refuse_rgba| {
+        let source = Memory { bytes: &outer, most, refuse_rgba, asked: Mutex::default() };
+        let result = read_from(&source, Limits::default());
+        (result, source.asked.into_inner().unwrap())
+    };
+    let d = open(RGBA, None).0.unwrap();
+    assert!(matches!(d.spreads[0].nodes[0].children[0].kind, Kind::Image(_)), "{:?}", d.warnings);
+    for (most, refuse_rgba, rgba_requests) in [(RGBA - 1, None, 1), (RGBA, Some(1), 2)] {
+        let (result, asked) = open(most, refuse_rgba);
+        assert_eq!(result.unwrap_err(), Error::Io(io::ErrorKind::QuotaExceeded));
+        assert_eq!(asked.iter().filter(|&&n| n == RGBA).count(), rgba_requests);
+        assert!(asked.ends_with(&[PLANE, RGBA]), "{asked:?}");
+    }
 }
 
 #[test]

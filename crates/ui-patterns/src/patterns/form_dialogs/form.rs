@@ -5,7 +5,7 @@
 use super::dialog::{ResetFooter, ResetPick, accepts_button, extra_button, hinted};
 use super::host_requests::HostRequests;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, pressed};
+use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, Validity, pressed};
 use crate::runtime::commands::Commands as _;
 use crate::runtime::requests::HostAnswer;
 
@@ -165,13 +165,14 @@ pub struct FormOutput<V> {
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
     /// The index of the footer button picked in this pass, in the order `ResetFooter::buttons` gives them, then the
-    /// [`extra_buttons`](FormDialog::extra_buttons) from 2 on. A [`FormCx::accept`] that leaves the dialog open is
+    /// [`extra_buttons`](FormDialog::extra_buttons) from 2 on, then the [`reset_button`](FormDialog::reset_button). A [`FormCx::accept`] that leaves the dialog open is
     /// OK's pick, 0. Without OK ([`FormButtons::Close`]) Close is 1 and the extras keep their indexes.
     pub picked: Option<usize>,
     /// The value accepted by OK or a closing extra button, including a settled held answer.
     pub accepted: Option<V>,
-    /// The value after the pass when it differs from the bind's at the start of the pass or the dialog opened in this
-    /// pass: a bind that does not write through applies it.
+    /// The value after the pass when it differs from the bind's at the start of the pass, the dialog opened in this pass or
+    /// Reset was picked in it: a bind that does not write through applies it. After Reset it is the value the bind's check
+    /// accepted (its `Fix` in place of the reset value); a reset the check refuses reports none.
     pub value: Option<V>,
     /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
     pub(super) ok_refused: bool,
@@ -190,6 +191,7 @@ type OnResetFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
 
 type EditedFn<'a> = Box<dyn Fn(&mut BodyCx<'_>) -> bool + 'a>;
 
+type EditedWithFn<'a, V> = Box<dyn Fn(&V, &V, &mut BodyCx<'_>) -> bool + 'a>;
 type ResetWithFn<'a, V> = Box<dyn Fn(&V, &V, &mut BodyCx<'_>) -> V + 'a>;
 
 /// A dialog over one value `V`.
@@ -198,6 +200,7 @@ type ResetWithFn<'a, V> = Box<dyn Fn(&V, &V, &mut BodyCx<'_>) -> V + 'a>;
 ///   `V::default()` each time the dialog opens.
 /// - Keys: Enter is OK unless the body owns it or [`enter_confirms`](FormDialog::enter_confirms) is off, Escape cancels. Holding Alt turns Cancel into Reset, which restores
 ///   the value from when the dialog opened (and runs [`on_reset`](FormDialog::on_reset) for what the body keeps).
+/// - With [`reset_button`](FormDialog::reset_button) the footer always shows a Reset button, which does the same.
 /// - The body returns whether the value can be accepted; OK is enabled while it can and `ok_enabled` is true. The
 ///   body's own activation (a double click on a cell) is OK through [`FormCx::accept`].
 /// - [`buttons`](FormDialog::buttons) with [`FormButtons::Close`] leaves out OK, for a form whose work is in its extra
@@ -229,6 +232,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     ok_enabled: bool,
     ok_reason: Option<Label>,
     alt_resets: bool,
+    /// Whether the footer includes an explicit Reset button (`reset_button`).
+    reset_button: bool,
     initial_focus: Initial,
     outer_gesture: bool,
     history: bool,
@@ -248,6 +253,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
     reset_with: Option<ResetWithFn<'a, V>>,
+    /// Whether the values count as edited, in place of their comparison with the opening ones.
+    edited_with: Option<EditedWithFn<'a, V>>,
     on_reset: Option<OnResetFn<'a>>,
     /// Whether what the body keeps in its own memory differs from the opening: counts as an edit for Reset.
     kept_edited: Option<EditedFn<'a>>,
@@ -278,6 +285,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             ok_enabled: true,
             ok_reason: None,
             alt_resets: true,
+            reset_button: false,
             initial_focus: Initial::FirstField,
             outer_gesture: false,
             history: false,
@@ -295,6 +303,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             shaped: None,
             answers: Vec::new(),
             reset_with: None,
+            edited_with: None,
             opening: None,
             on_reset: None,
             kept_edited: None,
@@ -408,6 +417,16 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Whether the footer has a Reset button; the default is false. It is always enabled and does what Alt's Reset does:
+    /// it sets the value of [`reset_with`](FormDialog::reset_with) (the opening value without it), runs
+    /// [`on_reset`](FormDialog::on_reset) and keeps the dialog open. Its placement follows
+    /// [`ResetFooter::reset_button`], and its automation key is `reset_button`, which no extra button may use.
+    /// A form without OK ([`FormButtons::Close`]) shows no Reset button.
+    pub fn reset_button(mut self, on: bool) -> Self {
+        self.reset_button = on;
+        self
+    }
+
     /// Whether the dialog holds one outer gesture over its fields, from open to close.
     pub fn outer_gesture(mut self, on: bool) -> Self {
         self.outer_gesture = on;
@@ -450,7 +469,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     }
 
     /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel (as
-    /// a Properties dialog does); the first edit brings them back.
+    /// a Properties dialog does); the first edit brings them back. A [`reset_button`](FormDialog::reset_button) stays
+    /// beside Close.
     pub fn close_unchanged(mut self, on: bool) -> Self {
         self.close_unchanged = on;
         self
@@ -528,6 +548,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Whether the values count as edited, given the current values, the ones from when the dialog opened and the body's
+    /// context (the dialog's own memory); without it they do while they differ from the opening ones. For a dialog
+    /// whose Reset target moves ([`reset_with`](FormDialog::reset_with)), so Reset is enabled only while it changes
+    /// something. [`kept_edited`](FormDialog::kept_edited) still adds to it.
+    pub fn edited_with(mut self, edited: impl Fn(&V, &V, &mut BodyCx<'_>) -> bool + 'a) -> Self {
+        self.edited_with = Some(Box::new(edited));
+        self
+    }
+
     /// The opening values the host keeps: Reset restores them and the edited check compares with them. Each pass given
     /// them stores them, so a host that moves its baseline (a seed after the open) passes the new one. Without them the
     /// first pass's values are the opening values.
@@ -568,6 +597,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             ok_enabled,
             ok_reason,
             alt_resets,
+            reset_button,
             initial_focus,
             outer_gesture,
             history,
@@ -585,6 +615,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             shaped,
             mut answers,
             reset_with,
+            edited_with,
             on_reset,
             kept_edited,
             opening,
@@ -619,7 +650,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             let button = hinted(FooterButton::new(label, DialogRole::Cancel).key("cancel"), cancel_hint.as_ref());
             std::iter::once(button).chain(extra_buttons.iter().cloned()).collect::<Vec<_>>()
         });
-        let mut reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons).holding(hold.is_some());
+        // `Dialog::close_unchanged` leaves only Close, so a footer with its own Reset button settles that state itself.
+        let own_reset = reset_button && !no_ok;
+        let mut reset = ResetFooter::new(ui, cancel_label, alt_resets)
+            .extra(extra_buttons)
+            .holding(hold.is_some())
+            .reset_button(own_reset)
+            .close_label((own_reset && close_unchanged).then(|| common.close.clone()));
         if let Some((ok, cancel)) = button_places {
             reset = reset.places(ok, cancel);
         }
@@ -639,8 +676,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         if let (false, Some(reason)) = (ok_enabled, &ok_reason) {
             accept = accept.disabled_reason(reason.clone());
         }
+        let restored = Rc::new(RefCell::new(None::<V>));
         let restore = {
-            let bind = Rc::clone(&bind);
+            let (bind, restored) = (Rc::clone(&bind), Rc::clone(&restored));
             let name = name.clone();
             let mut on_reset = on_reset;
             move |cx: &mut BodyCx<'_>| {
@@ -651,6 +689,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     _ => opened.clone(),
                 };
                 let target = reset_with.as_ref().map_or(opened.clone(), |target| target(&current, &opened, cx));
+                // The form reports what the binding's check leaves of the value, as the write below stores it; a given
+                // binding stores nothing, so the check runs here for it too.
+                *restored.borrow_mut() = match bind.reborrow().validity(&target) {
+                    Validity::Fix(fixed) => Some(fixed),
+                    Validity::Refuse(_) => None,
+                    _ => Some(target.clone()),
+                };
                 let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(current), target, name.clone(), None));
                 if let Some(restore) = on_reset.as_mut() {
                     restore(cx);
@@ -659,7 +704,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         };
         let mut dialog = Dialog::new(title)
             .closable(closable)
-            .close_unchanged(close_unchanged)
+            .close_unchanged(close_unchanged && !own_reset)
             .close_on_enter(enter_confirms && if no_ok { enter_extra } else { ok_enabled })
             .initial_focus(initial_focus)
             .outer_gesture(outer_gesture)
@@ -798,8 +843,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     cx.request_close_as(CloseReason::Activated);
                 }
             }
-            let edited = cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values)
-                || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
+            // The owner's closure takes `cx` as well, so only it needs a copy of the opening values.
+            let differs = match edited_with.as_ref() {
+                Some(edited) => {
+                    let opened = cx.memory::<Opened<V>>().0.clone();
+                    opened.is_some_and(|opened| edited(&values, &opened, cx))
+                }
+                None => cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values),
+            };
+            let edited = differs || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
             ResetFooter::report(cx, edited, can_accept);
             if values != before || first {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
@@ -861,7 +913,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             picked,
             ok_refused,
             accepted,
-            value: changed.take(),
+            value: restored.take().or(changed.take()),
             requests: requests.into_inner(),
             preview_on: preview_on.get(),
             comparing: comparing.get(),
