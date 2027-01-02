@@ -90,12 +90,21 @@ mod arw6_curve;
 #[cfg(all(test, feature = "arw"))]
 mod arw6_testenc;
 #[cfg(feature = "arw")]
+mod arw_camera_settings;
+#[cfg(feature = "arw")]
+mod arw_capture_gains;
+#[cfg(feature = "arw")]
 mod arw_lens;
 #[cfg(feature = "arw")]
 mod arw_lens_rm6;
 /// Two-field Coolpix NEFs: field order and the CYGM mosaic.
 #[cfg(feature = "nef")]
 mod coolpix;
+/// Sony lens-record geometry shared by the decoder and development pipelines.
+#[cfg(feature = "arw")]
+pub mod sony {
+    pub use crate::arw_lens::accepted_copy;
+}
 /// Bounded DNG strip and tile sample reader.
 #[cfg(feature = "line-dng")]
 pub mod dng_lines;
@@ -456,11 +465,15 @@ pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
     // Sony raws without a CFA IFD (storytold/lightcraft#702): SRF (DSC-F828), whose IFD0 looks like RGB but holds 14-bit samples (12 or
     // 14 count: raw sensor depths; the raw is in Sony's SRF blocks), and the DSLR-A100, whose IFD0 is an old-style
     // JPEG thumbnail (compression 6, which today's TIFF writers don't produce) and whose `SubIFDs` tag addresses its
-    // raw data. A camera-authored or exported TIFF has 8- or 16-bit samples, and its SubIFDs hold ordinary images
+    // raw data. A camera-authored or exported TIFF has 8- or 16-bit samples, and its SubIFDs hold ordinary images.
+    // A pixel-shift composite without the tone curve is known by its own four 14-bit samples, whatever IFD0 holds
     let model = t.find(craft_tiff::tags::MODEL).and_then(|e| e.value.as_str()).unwrap_or_default().trim().to_ascii_uppercase();
     let sony_raw = has_cfa
         || ifd0.u64s(craft_tiff::tags::BITS_PER_SAMPLE).is_some_and(|b| b.iter().any(|v| matches!(v, 12 | 14)))
-        || (model == "DSLR-A100" && ifd0.u16(craft_tiff::tags::COMPRESSION) == Some(6) && ifd0.contains(craft_tiff::tags::SUB_IFDS));
+        || (model == "DSLR-A100" && ifd0.u16(craft_tiff::tags::COMPRESSION) == Some(6) && ifd0.contains(craft_tiff::tags::SUB_IFDS))
+        || t.all_ifds()
+            .iter()
+            .any(|i| is_four_sample_composite(i) && i.u64s(craft_tiff::tags::BITS_PER_SAMPLE).is_some_and(|b| b.iter().all(|&v| v == 14)));
     if make.starts_with("CANON") && t.ifds.len() >= 4 && t.ifds[3].u16(craft_tiff::tags::COMPRESSION) == Some(6) {
         return Some(RawFormat::Cr2);
     }
@@ -533,6 +546,12 @@ fn has_raw_ifd(t: &Tiff) -> bool {
             || i.contains(craft_tiff::tags::CFA_PATTERN_EP)
             || i.contains(craft_tiff::tags::CFA_REPEAT_PATTERN_DIM)
     })
+}
+
+/// Whether the IFD is laid out like a Sony pixel-shift composite: four samples per pixel under Sony's photometric
+/// 32892, or the LinearRaw 34892 the ILCE-1M2 writes. The ARW decoder then checks the model, size and coding.
+fn is_four_sample_composite(ifd: &craft_tiff::Ifd) -> bool {
+    matches!(ifd.u16(craft_tiff::tags::PHOTOMETRIC), Some(32892 | 34892)) && ifd.u16(craft_tiff::tags::SAMPLES_PER_PIXEL) == Some(4)
 }
 
 /// IFD0 that is not an image at all: no `ImageWidth` / `ImageLength`, but a JPEG preview pointer or
