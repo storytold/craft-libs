@@ -796,7 +796,7 @@ fn the_bar_acts_on_the_effect_the_page_shows_after_the_fx_menu_adds_one() {
     fixture.idle(2);
     {
         let host = host.borrow();
-        assert_eq!(ids(&host.draft.style), [1, 2], "the menu added a second Drop Shadow");
+        assert_eq!(ids(&host.draft.style), [2, 1], "the menu added a second Drop Shadow above the selected one");
         assert_eq!(host.draft.page, LayerStylePage::Effect(EffectId(2)), "and the new one is the page shown");
     }
     fixture.click(&one(&fixture, Role::BUTTON, "Delete effect"));

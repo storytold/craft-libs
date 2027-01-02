@@ -39,6 +39,8 @@ pub(super) enum ListAction {
     CheckAbsent(EffectKind, bool),
     /// A click on an absent effect's row, or `+`: [`LayerStyleDraft::try_add_instance`].
     Add(EffectKind),
+    /// The fx menu's pick: an add that goes right above the selected instance when that is of the picked kind.
+    AddFromMenu(EffectKind),
     /// The selected Stroke or Inner Shadow row’s plus button or key command: [`LayerStyleDraft::copy_instance`].
     Copy(EffectId),
     /// The selected Drop Shadow row's plus button or key command: [`LayerStyleDraft::add_copy`].
@@ -148,7 +150,8 @@ fn instance_name(draft: &LayerStyleDraft, words: &LayerStyleWords, units: &Units
 /// check boxes or buttons share a name.
 ///
 /// Under the list its bar offers the fx menu, which adds an effect or, for a kind that takes one and has one, turns that
-/// one on and shows it; its arrows move the effect the page shows among the effects of its kind and its trash takes it
+/// one on and shows it. An added effect goes right above the selected one when both are of one kind, else after the last
+/// of its kind. The bar's arrows move the effect the page shows among the effects of its kind and its trash takes it
 /// out. An arrow with no sibling to swap with, and the trash while the page shows no effect, are greyed and do nothing.
 pub(super) fn effect_list(
     ui: &mut Ui,
@@ -270,7 +273,7 @@ pub(super) fn effect_list(
         // A kind the layer already has and that takes one: its own effect is turned on and shown, as it was before the
         // dialog moved into the framework. Another kind, and a kind that takes several, add an instance.
         Some(kind) if !kind.allows_several() && draft.style.instances(kind).next().is_some() => Some(ListAction::OpenOn(kind)),
-        Some(kind) => Some(ListAction::Add(kind)),
+        Some(kind) => Some(ListAction::AddFromMenu(kind)),
         None => None,
     });
 
