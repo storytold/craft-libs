@@ -47,6 +47,46 @@ impl Default for TransformOptions {
     }
 }
 
+/// Options for building a soft-proof [`Transform`] with [`Transform::proof_with_options`].
+///
+/// `#[non_exhaustive]`: start from [`ProofOptions::new`] and turn on what the proof simulates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ProofOptions {
+    /// Rendering intent of the step from the source to the proof device.
+    pub intent: Intent,
+    /// Black point compensation of that step (ignored for absolute colorimetric).
+    pub bpc: bool,
+    /// Simulate the paper colour: the step from the proof device to the display is absolute
+    /// colorimetric, so the paper shows in its own colour and the device's black as it prints.
+    pub simulate_paper: bool,
+    /// Simulate the black ink: the step from the proof device to the display is relative
+    /// colorimetric without black point compensation, so the device's black shows as the dark
+    /// gray it prints, not as the display's black, and white stays white. Simulating the paper
+    /// colour shows that black too, so this changes nothing while `simulate_paper` is set.
+    pub simulate_black_ink: bool,
+}
+
+impl ProofOptions {
+    /// A proof with `intent` and black point compensation `bpc` for the step from the source to
+    /// the proof device, which simulates neither the paper colour nor the black ink.
+    pub const fn new(intent: Intent, bpc: bool) -> Self {
+        Self { intent, bpc, simulate_paper: false, simulate_black_ink: false }
+    }
+
+    /// Sets whether the proof simulates the paper colour ([`ProofOptions::simulate_paper`]).
+    pub const fn with_simulate_paper(mut self, simulate_paper: bool) -> Self {
+        self.simulate_paper = simulate_paper;
+        self
+    }
+
+    /// Sets whether the proof simulates the black ink ([`ProofOptions::simulate_black_ink`]).
+    pub const fn with_simulate_black_ink(mut self, simulate_black_ink: bool) -> Self {
+        self.simulate_black_ink = simulate_black_ink;
+        self
+    }
+}
+
 /// Grid sizes of the device-link tables built for integer (and fast float) evaluation.
 pub const GRID_3D: usize = 33;
 /// Grid points per axis of 4-input tables (grid of 17⁴ nodes).
@@ -152,10 +192,21 @@ impl Transform {
     /// with BPC, or absolute colorimetric without BPC when `simulate_paper` is set (paper
     /// colour and black ink simulated). Without paper simulation, and unless `intent` is
     /// absolute colorimetric, device white maps to device white.
+    /// [`Transform::proof_with_options`] can also simulate the black ink without the paper colour.
     pub fn proof(src: &Profile, proof: &Profile, dst: &Profile, intent: Intent, bpc: bool, simulate_paper: bool) -> Result<Transform, CmsError> {
+        Self::proof_with_options(src, proof, dst, ProofOptions::new(intent, bpc).with_simulate_paper(simulate_paper))
+    }
+
+    /// Like [`Transform::proof`], with every option in `opts`. The proof → display step is
+    /// absolute colorimetric without BPC when `simulate_paper` is set; else relative colorimetric
+    /// without BPC when `simulate_black_ink` is set, so the proof device's black shows as the
+    /// dark gray it prints; else relative colorimetric with BPC. Device white maps to device
+    /// white as in [`Transform::proof`], with or without the black ink simulated.
+    pub fn proof_with_options(src: &Profile, proof: &Profile, dst: &Profile, opts: ProofOptions) -> Result<Transform, CmsError> {
+        let ProofOptions { intent, bpc, simulate_paper, simulate_black_ink } = opts;
         let mut stages = link_stages(src, proof, intent, bpc)?;
         stages.push(Stage::Clamp01);
-        let (i2, b2) = if simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (Intent::RelativeColorimetric, true) };
+        let (i2, b2) = if simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (Intent::RelativeColorimetric, !simulate_black_ink) };
         stages.extend(link_stages(proof, dst, i2, b2)?);
         let mut t = Self::from_pipeline(Pipeline::new(src.channels(), stages)?, TransformOptions { intent, bpc, precise_float: true })?;
         if !simulate_paper && intent != Intent::AbsoluteColorimetric {
