@@ -1358,7 +1358,8 @@ fn sparse_exif(f: &[u8]) -> Option<Vec<u8>> {
 fn exif_items_read_skips_take_no_ranges() {
     let two = |extents| {
         Heif::new()
-            .item(2, b"Exif", exif_item(&[], &tiff_with("Skipped")), Store::File, extents)
+            // (64 bytes, so the item splits into as many extents as asked for, up to 64)
+            .item(2, b"Exif", exif_item(&[], &tiff_with(&format!("{:.<52}", "Skipped"))), Store::File, extents)
             .cdsc(2, &[1])
             .item(3, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::File, 1)
             .cdsc(3, &[1])

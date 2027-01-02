@@ -74,7 +74,7 @@ pub(crate) const RELEASE_MODE: u16 = 0xb049;
 pub(crate) const SEQUENCE_NUMBER: u16 = 0xb04a;
 pub(crate) const TAG_9400: u16 = 0x9400;
 /// The `0x9400` block's length on the a7 V, and the offset of its pre-capture byte.
-const A7V_9400_LEN: usize = 436;
+pub(crate) const A7V_9400_LEN: usize = 436;
 const A7V_PRE_CAPTURE: usize = 0x0182;
 
 /// The drive mode and frame number a file's maker note records, or `None` (another maker, or either
