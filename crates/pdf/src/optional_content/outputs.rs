@@ -124,7 +124,8 @@ struct Change<'a> {
 }
 
 /// Apply `change` to one application for its event. Whether it listed a layer and now lists
-/// nothing.
+/// nothing. An application without `/OCGs` applies to no group: the entry's default is an empty
+/// array.
 fn edit_application(doc: &mut Document, app: &mut Dict, change: &mut Change, shared: &Shared) -> Result<bool, LayerError> {
     let mut reader = shared.work().reader(doc);
     shared.work().charge(&reader.entry(app, b"Category"))?;
