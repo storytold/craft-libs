@@ -9129,6 +9129,12 @@ Breaking (migrate as shown):
   (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
   empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
+### craft-audio: an MP3 with little end padding reports the length it decodes to
+
+- `probe` and `Decoder::info` give the same number of frames as `decode` for an MP3 whose Info/LAME tag gives less than
+  529 samples of end padding, as after a cut without re-encoding. Before, the reported length was up to 529 frames too
+  long.
+
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
