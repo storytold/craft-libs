@@ -501,9 +501,29 @@ fn changes_inside_an_equation_stay_tracked() {
         let same = |got: String, want: &str| assert_eq!(got.replace(' ', ""), want.replace(' ', ""), "{:?}", p.text);
         same(text(true), before.unwrap_or(""));
         same(text(false), after);
+        let inserted = p.text.char_indices().any(|(i, _)| p.props_of_char(i).ins.is_some());
+        assert_eq!(inserted, before.is_some() && !after.is_empty(), "{:?}", p.text);
         if before.is_none() {
             assert!(back.revisions.is_empty(), "an unchanged equation is not a change");
         }
+    }
+}
+
+#[test]
+fn a_change_inside_an_equation_keeps_to_the_privacy_settings() {
+    let omml = "<m:oMath><m:r><m:t>x</m:t></m:r><w:ins w:id=\"7\" w:author=\"Ada\" w:date=\"2024-05-06T07:08:00Z\"><m:r><m:t>+1</m:t></m:r></w:ins></m:oMath>";
+    for (names, dates) in [(false, false), (true, false), (false, true)] {
+        let mut d = Document::new();
+        d.settings.remove_personal_info = names;
+        d.settings.remove_date_time = dates;
+        let mut p = Paragraph::new();
+        let math = Math { omml: omml.into(), ..Default::default() };
+        p.insert_object(0, InlineObject::Equation { linear: "x+1".into(), display: false, math }, &CharProps::default()).unwrap();
+        d.body = vec![para_block(p)];
+        let xml = write_wordml2003(&d).expect("write");
+        let has = |what: &str| String::from_utf8_lossy(&xml).contains(what);
+        assert!(has("Word.Insertion"));
+        assert_eq!((has("Ada"), has("2024-05-06")), (!names, !dates));
     }
 }
 

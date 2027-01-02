@@ -197,6 +197,8 @@ struct Conv<'a> {
     comment_rels: Rels,
     styles_part: Option<El>,
     numbering_part: Option<El>,
+    /// The settings ask for a file without people's names, and without the times of changes.
+    hides: (bool, bool),
     /// Picture part path → `wordml://` name, for the pictures already given a `w:binData`.
     media: HashMap<String, String>,
     /// `w:binData` elements waiting for the `w:pict` being written.
@@ -243,8 +245,11 @@ impl<'a> Conv<'a> {
         let (endnotes, end_rels) = notes(rt::ENDNOTES, "w:endnote");
         let (comments, comment_rels) = notes(rt::COMMENTS, "w:comment");
         let load = |kind: &str| part_of(kind).and_then(|p| pkg.xml(&p).ok().flatten());
+        let settings = load(rt::SETTINGS);
+        let asks = |name: &str| settings.as_ref().and_then(|s| crate::units::flag(s, name)).unwrap_or(false);
         Conv {
             pkg,
+            hides: (asks("w:removePersonalInformation"), asks("w:removeDateAndTime")),
             styles_part: load(rt::STYLES),
             numbering_part: load(rt::NUMBERING),
             doc_rels,
@@ -595,14 +600,15 @@ impl<'a> Conv<'a> {
         vec![self.tracked(e, ty, content)]
     }
 
-    /// `content` as the tracked change `e`: its id, author and date.
+    /// `content` as the tracked change `e`: its id, author and date. An equation keeps its own XML in the package,
+    /// so its changes still have the name and time that the settings may ask to leave out.
     fn tracked(&mut self, e: &El, ty: &str, content: Vec<Node>) -> Node {
         let n = self.ann_id('r', e.attr("w:id").unwrap_or(""));
         let mut extra = Vec::new();
         if let Some(v) = e.attr("w:author") {
-            extra.push(("aml:author".to_string(), v.to_string()));
+            extra.push(("aml:author".to_string(), if self.hides.0 { crate::write::ANONYMOUS_AUTHOR } else { v }.to_string()));
         }
-        if let Some(v) = e.attr("w:date") {
+        if let Some(v) = e.attr("w:date").filter(|_| !self.hides.1) {
             extra.push(("aml:createdate".to_string(), v.to_string()));
         }
         Node::El(self.annotation(ty, n, extra, Some(content)))
