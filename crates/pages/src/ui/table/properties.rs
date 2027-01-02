@@ -182,8 +182,12 @@ pub struct TablePropertiesOutput {
     /// The panel's response.
     pub response: Response,
     /// The change the user made this pass: a value a field proposed, committed or set, or a button pressed. A field's
-    /// scrub or typing run reports a change on every step; the app applies each to the table.
+    /// scrub or typing run reports a change on every step; the app applies each to the table. When several controls
+    /// report in one pass, this is the first of [`changes`](Self::changes).
     pub change: Option<TableChange>,
+    /// Every change of this pass, in the order of the controls. An app that applies these does not read
+    /// [`change`](Self::change).
+    pub changes: Vec<TableChange>,
 }
 
 impl Outcome for TablePropertiesOutput {
@@ -226,13 +230,13 @@ impl<'a> TableProperties<'a> {
     }
 
     // designcraft: crates/ui-egui/src/panels/table.rs:11 `show`.
-    /// Shows the panel and returns the change the user made.
+    /// Shows the panel and returns the changes the user made.
     pub fn show(self, ui: &mut Ui) -> TablePropertiesOutput {
         let words = Env::of(ui).words::<TablePropertiesWords>();
         let (v, unit) = (self.values, self.unit);
-        let mut change = None;
+        let mut changes = Vec::new();
         let shown = FieldGroup::new(words.table.clone()).show(ui, |ui, _| {
-            let mut set = |next: Option<TableChange>| change = change.take().or(next);
+            let mut set = |next: Option<TableChange>| changes.extend(next);
             set(count(ui, &words.rows, v.rows, 1, TableChange::Rows));
             set(count(ui, &words.columns, v.columns, 1, TableChange::Columns));
             let modes = [Entry::new(RowHeight::AtLeast, words.at_least.clone()), Entry::new(RowHeight::Exactly, words.exactly.clone())];
@@ -270,7 +274,7 @@ impl<'a> TableProperties<'a> {
             set(count(ui, &words.header_rows, v.header_rows, 0, TableChange::HeaderRows));
             set(count(ui, &words.footer_rows, v.footer_rows, 0, TableChange::FooterRows));
         });
-        TablePropertiesOutput { response: shown.output, change }
+        TablePropertiesOutput { response: shown.output, change: changes.first().cloned(), changes }
     }
 }
 
@@ -279,7 +283,7 @@ fn count(ui: &mut Ui, caption: &Label, value: usize, least: usize, change: fn(us
     let mut picked = None;
     Field::new(caption.clone()).show(ui, |ui, _| {
         let edit = NumberField::new(caption.clone(), Bind::given(Some(value as f64))).range(least as f64..=f64::INFINITY).fixed_decimals(0).show(ui);
-        picked = edit.value().copied().flatten().map(|n| change(n.round().max(least as f64) as usize));
+        picked = edit.edit.events.landed_number().map(|n| change(n.round().max(least as f64) as usize));
     });
     picked
 }
@@ -290,7 +294,7 @@ fn length(ui: &mut Ui, caption: &Label, points: Option<f64>, unit: UnitKind, cha
     Field::new(caption.clone()).show(ui, |ui, _| {
         let shown = points.map(|p| TableProperties::in_unit(p, unit));
         let edit = NumberField::new(caption.clone(), Bind::given(shown)).unit_kind(unit).range(0.0..=f64::INFINITY).show(ui);
-        picked = edit.value().copied().flatten().map(|value| change(TableProperties::in_points(value, unit)));
+        picked = edit.edit.events.landed_number().map(|value| change(TableProperties::in_points(*value, unit)));
     });
     picked
 }
@@ -306,7 +310,7 @@ fn choose<T: Value + Copy>(
     let mut picked = None;
     Field::new(caption.clone()).show(ui, |ui, _| {
         let shown = value.map_or(Mixed::Mixed, Mixed::Same);
-        picked = Select::new(caption.clone(), Bind::given(shown), entries).show(ui).value().copied().map(change);
+        picked = Select::new(caption.clone(), Bind::given(shown), entries).show(ui).landed().copied().map(change);
     });
     picked
 }

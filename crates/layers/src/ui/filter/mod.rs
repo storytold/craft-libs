@@ -1010,7 +1010,7 @@ impl<'a> LayerFilterBar<'a> {
                     None => select,
                 };
                 let picked = select.show(ui);
-                if let Some(by) = picked.value() {
+                if let Some(by) = picked.landed() {
                     next.by = *by;
                 }
             }
@@ -1054,7 +1054,7 @@ impl<'a> LayerFilterBar<'a> {
                         .tab_moves_on()
                         .enabled(live)
                         .show(ui);
-                    if let Some(effect) = picked.value() {
+                    if let Some(effect) = picked.landed() {
                         next.effect = *effect;
                     }
                 }
@@ -1063,7 +1063,7 @@ impl<'a> LayerFilterBar<'a> {
                         .tab_moves_on()
                         .enabled(live)
                         .show(ui);
-                    if let Some(mode) = picked.value() {
+                    if let Some(mode) = picked.landed() {
                         next.mode.clone_from(mode);
                     }
                 }
@@ -1074,7 +1074,7 @@ impl<'a> LayerFilterBar<'a> {
                         .tab_moves_on()
                         .enabled(live)
                         .show(ui);
-                    if let Some(attribute) = picked.value() {
+                    if let Some(attribute) = picked.landed() {
                         next.attribute = *attribute;
                     }
                 }
@@ -1088,7 +1088,7 @@ impl<'a> LayerFilterBar<'a> {
                         .tab_moves_on()
                         .enabled(live)
                         .show(ui);
-                    if let Some(color) = picked.value() {
+                    if let Some(color) = picked.landed() {
                         next.color = *color;
                     }
                 }

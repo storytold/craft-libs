@@ -203,7 +203,7 @@ fn text_row(ui: &mut Ui, label: &Label, value: &mut String) {
 /// A labelled `Select` over `entries`.
 fn select_row<T: Copy + Value>(ui: &mut Ui, label: &Label, value: &mut T, entries: &[Entry<T>]) {
     Field::new(label.clone()).show(ui, |ui, _| {
-        if let Some(picked) = Select::new(label.clone(), Bind::given(*value), entries).show(ui).value().copied() {
+        if let Some(picked) = Select::new(label.clone(), Bind::given(*value), entries).show(ui).landed().copied() {
             *value = picked;
         }
     });
@@ -446,7 +446,7 @@ impl StackDialog for SliceOptionsDialog {
             }
             FieldGroup::new(words.options_title.clone()).show(ui, |ui, _| {
                 Field::new(words.kind.clone()).show(ui, |ui, _| {
-                    if let Some(kind) = Select::new(words.kind.clone(), Bind::given(options.kind), &kinds).show(ui).value().copied() {
+                    if let Some(kind) = Select::new(words.kind.clone(), Bind::given(options.kind), &kinds).show(ui).landed().copied() {
                         options.kind = kind;
                     }
                 });
@@ -707,13 +707,13 @@ fn axis_rows(ui: &mut Ui, axis: &mut AxisState, caption: &Label, words: &SliceWo
     Field::new(unit).side(describes()).enabled(axis.on).show(ui, |ui, _| {
         if axis.by_size {
             let field = NumberField::length(value_name.clone(), Bind::given(Some(axis.size)), lengths).range(1.0..=AxisState::MAX_SIZE).show(ui);
-            if let Some(Some(size)) = field.value().copied() {
+            if let Some(&size) = field.events.landed_number() {
                 axis.size = AxisState::size_of(size, axis.size);
             }
         } else {
             let max = f64::from(AxisState::MAX_COUNT);
             let field = NumberField::new(value_name.clone(), Bind::given(Some(f64::from(axis.count)))).range(1.0..=max).commit_decimals(0).show(ui);
-            if let Some(Some(count)) = field.value().copied() {
+            if let Some(count) = field.events.landed_number() {
                 axis.count = count.round().clamp(1.0, max) as u32;
             }
         }

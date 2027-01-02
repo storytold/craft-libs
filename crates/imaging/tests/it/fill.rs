@@ -616,6 +616,110 @@ fn fill_preview_explicit_zoom_stays_between_ten_and_thirty_two_hundred_percent()
     assert!(view.borrow().is_fit(), "Fit still uses the canvas's fitting policy");
 }
 
+/// Escape and deleted text put back the zoom from before the typing, also one outside the field's bounds, and a view
+/// that fitted the window fits it again.
+#[trial]
+fn a_canceled_zoom_edit_puts_the_view_back() {
+    for start in [None, Some(0.05), Some(64.0)] {
+        for is_deleted in [false, true] {
+            let view = Rc::new(RefCell::new(FullWindowView::new()));
+            let shown = Rc::clone(&view);
+            let mut framing = PreviewFraming::default();
+            let mut fixture = Fixture::new(move |ui| {
+                FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Grey).show(ui);
+            });
+            fixture.room(vec2(420.0, 500.0)).settle();
+            if let Some(zoom) = start {
+                view.borrow_mut().set_device_zoom(zoom);
+                fixture.settle();
+            }
+            let before = (view.borrow().zoom_percent(), view.borrow().is_fit());
+            let field = fixture.by_label("Zoom").expect("the preview zoom field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+            assert!((view.borrow().zoom_percent() - 50.0).abs() < 1e-6, "{start:?}: the typed zoom applies");
+            if is_deleted {
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, NONE).settle();
+            } else {
+                fixture.key(Key::Escape, NONE).settle();
+            }
+            let after = (view.borrow().zoom_percent(), view.borrow().is_fit());
+            assert!((after.0 - before.0).abs() < 1e-6 * before.0, "{start:?}, text deleted: {is_deleted}: {after:?} is {before:?}");
+            assert_eq!(after.1, before.1, "{start:?}, text deleted: {is_deleted}");
+        }
+    }
+}
+
+/// A zoom that a command sets while a zoom is typed stays after Escape.
+#[trial]
+fn a_zoom_set_by_a_command_during_a_zoom_edit_stays() {
+    use craft_ui::canvas::ViewCommands;
+
+    let view = Rc::new(RefCell::new(FullWindowView::new()));
+    let shown = Rc::clone(&view);
+    let mut framing = PreviewFraming::default();
+    let mut fixture = Fixture::new(move |ui| {
+        FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Grey).show(ui);
+    });
+    fixture.room(vec2(420.0, 500.0)).settle();
+    let field = fixture.by_label("Zoom").expect("the preview zoom field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+    let typed = view.borrow().zoom_percent();
+    assert!(commands::fire(fixture.ctx(), ViewCommands::ZoomIn, FireSource::Menu), "Zoom In is enabled");
+    fixture.settle();
+    let stepped = view.borrow().zoom_percent();
+    assert!(stepped > typed, "Zoom In raises {typed} to {stepped}");
+    fixture.key(Key::Escape, NONE).settle();
+    assert!((view.borrow().zoom_percent() - stepped).abs() < 1e-6, "{:?} keeps {stepped}", view.borrow());
+}
+
+/// A picture of 8 × 8 pixels, which a fitted view shows at the greatest zoom of a fit, 400 %.
+struct Small;
+
+impl RasterSource for Small {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(8, 8)
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, _: Revision) -> Option<PixelRect> {
+        None
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::from_gray(GREY));
+    }
+}
+
+/// The app fits the view while the zoom of the fit is typed. The field shows the same number before and after the fit, and
+/// Escape leaves the view fitted.
+#[trial]
+fn a_fit_by_the_app_during_a_zoom_edit_stays() {
+    use craft_ui::canvas::ViewCommands;
+
+    let view = Rc::new(RefCell::new(FullWindowView::new()));
+    let shown = Rc::clone(&view);
+    let mut framing = PreviewFraming::default();
+    let mut fixture = Fixture::new(move |ui| {
+        FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Small).show(ui);
+    });
+    fixture.room(vec2(420.0, 500.0)).settle();
+    view.borrow_mut().set_device_zoom(2.0);
+    fixture.settle();
+    let held = || (view.borrow().zoom_percent().round(), view.borrow().is_fit());
+    assert_eq!(held(), (200.0, false), "the view starts at a zoom of its own");
+    let field = fixture.by_label("Zoom").expect("the preview zoom field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("400").settle();
+    assert_eq!(held(), (400.0, false), "the typed zoom applies");
+    view.borrow_mut().apply(ViewCommands::FitOnScreen);
+    fixture.settle();
+    assert_eq!(held(), (400.0, true), "the fit gives the same number");
+    fixture.key(Key::Escape, NONE).settle();
+    assert_eq!(held(), (400.0, true), "Escape leaves the view fitted");
+}
+
 /// Queued explicit zoom commands retain their direction after the canvas moves outside their bounds.
 #[trial]
 fn fill_preview_queued_zoom_never_reverses_an_out_of_range_view() {

@@ -290,6 +290,11 @@ impl DialogFields {
         self.values.iter().map(|(k, v)| (k.as_str(), v))
     }
 
+    /// The keys marked mixed, in order.
+    pub(super) fn mixed_keys(&self) -> impl Iterator<Item = &str> + '_ {
+        self.mixed.iter().map(String::as_str)
+    }
+
     /// The number of keys.
     pub fn len(&self) -> usize {
         self.values.len()

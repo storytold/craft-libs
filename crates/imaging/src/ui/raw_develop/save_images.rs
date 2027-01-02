@@ -6,11 +6,11 @@
 //! format the app has no writer for is listed but disabled, with the reason, and the JPEG metadata choices, which the
 //! app does not write yet, show disabled with a note.
 
-use craft_behavior::IconId;
+use craft_behavior::{EditedPart, IconId, newer_or_start};
 use craft_theme::TypeRole;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Progress, Text};
 use craft_ui::form::Field;
@@ -329,7 +329,7 @@ fn kind_of(part: Option<&NamePart>) -> PartKind {
 /// A select over `value` among `choices`, named `name`; writes a pick into `value`.
 fn choose<T: craft_behavior::Value + Copy>(ui: &mut Ui, name: &Label, value: &mut T, choices: &[(T, Label)], salt: &str) {
     let entries: Vec<Entry<T>> = choices.iter().map(|(value, label)| Entry::new(*value, label.clone())).collect();
-    if let Some(picked) = Select::new(name.clone(), Bind::given(*value), &entries).id_salt(salt).show(ui).value() {
+    if let Some(picked) = Select::new(name.clone(), Bind::given(*value), &entries).id_salt(salt).show(ui).landed() {
         *value = *picked;
     }
 }
@@ -344,7 +344,7 @@ fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclu
             .commit_decimals(0)
             .id_salt("field")
             .show(ui);
-        if let Some(Some(next)) = typed.edit.value() {
+        if let Some(next) = typed.edit.events.landed_number() {
             *value = next.round().clamp(*range.start(), *range.end()) as u32;
         }
     });
@@ -354,7 +354,7 @@ fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclu
 fn decimal(ui: &mut Ui, name: &Label, value: &mut f64, range: std::ops::RangeInclusive<f64>, enabled: bool, salt: &str) {
     Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
         let typed = NumberField::new(name.clone(), Bind::given(Some(*value))).range(range.clone()).step(1.0).id_salt("field").show(ui);
-        if let Some(Some(next)) = typed.edit.value() {
+        if let Some(next) = typed.edit.events.landed_number() {
             *value = next.clamp(*range.start(), *range.end());
         }
     });
@@ -385,8 +385,8 @@ pub(super) fn show_window(
     let mut preset_picked = false;
     let shown = Dialog::new(words.title.clone()).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
         let draft = &mut window.draft;
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
-            preset_picked = preset_row(ui, draft, view, words);
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+            preset_picked = preset_row(ui, cx, draft, view, words);
             Section::new(words.destination.clone()).initially_open(true).show(ui, |ui, _| {
                 choose(
                     ui,
@@ -431,7 +431,7 @@ pub(super) fn show_window(
 }
 
 /// The Preset list; whether a preset was picked this pass.
-fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) -> bool {
+fn preset_row(ui: &mut Ui, cx: &mut BodyCx<'_>, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) -> bool {
     /// The list's entries: the presets, then the action that saves a preset, which is not available yet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     enum Pick {
@@ -448,13 +448,30 @@ fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, w
         format_entry(SavePreset::SaveAsDng, &words.save_as_dng, SaveFormat::Dng),
         format_entry(SavePreset::SaveAsJpeg, &words.save_as_jpeg, SaveFormat::Jpeg),
     ];
-    match Select::new(words.preset.clone(), Bind::given(Pick::Preset(draft.preset)), &entries).id_salt("preset").show(ui).value() {
-        Some(Pick::Preset(preset)) => {
-            *draft = draft.clone().with_preset(*preset);
-            true
+    let edited = cx.memory::<EditedPart<SaveImagesOptions>>();
+    // An option that the app changes turns the preset to Custom.
+    let shown = edited.entry(draft.preset, |left| left.preset, |preset| *preset == SavePreset::Custom);
+    let picked = Select::new(words.preset.clone(), Bind::given(Pick::Preset(shown)), &entries).id_salt("preset").show(ui);
+    // Escape puts back what a preset sets, and keeps each value that the app changed in the meantime. Such a value can make
+    // the options the user's own.
+    let merged = |start: &SaveImagesOptions, left: &SaveImagesOptions, now: &SaveImagesOptions| {
+        let mut next = SaveImagesOptions {
+            preset: newer_or_start(&start.preset, &left.preset, &now.preset),
+            format: newer_or_start(&start.format, &left.format, &now.format),
+            quality: newer_or_start(&start.quality, &left.quality, &now.quality),
+            depth: newer_or_start(&start.depth, &left.depth, &now.depth),
+            ..now.clone()
+        };
+        if next.clone().with_preset(next.preset) != next {
+            next.preset = SavePreset::Custom;
         }
-        _ => false,
-    }
+        next
+    };
+    edited.land_entry(&picked.events, draft, merged, |draft, pick| {
+        if let Pick::Preset(preset) = pick {
+            *draft = draft.clone().with_preset(preset);
+        }
+    })
 }
 
 /// File Naming: the Example line, the four name parts, Begin Numbering and File Extension.
@@ -471,15 +488,16 @@ fn naming_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
         let name = Label::from(words.name_part.fill(&[("n", n.as_str())]));
         Row::new().id_salt(("name-part", at)).show(ui, |ui, _| {
             let kind = kind_of(part.as_ref());
-            if let Some(picked) = Select::new(name.clone(), Bind::given(kind.clone()), &entries).id_salt("kind").show(ui).value()
-                && *picked != kind
-            {
-                *part = match picked {
-                    PartKind::None => None,
-                    PartKind::Text => Some(NamePart::Text(String::new())),
-                    PartKind::Token(token) => Some(token.clone()),
-                };
-            }
+            let picked = Select::new(name.clone(), Bind::given(kind), &entries).id_salt("kind").show(ui);
+            picked.apply_to(part, |part, picked| {
+                if *picked != kind_of(part.as_ref()) {
+                    *part = match picked {
+                        PartKind::None => None,
+                        PartKind::Text => Some(NamePart::Text(String::new())),
+                        PartKind::Token(token) => Some(token.clone()),
+                    };
+                }
+            });
             if let Some(NamePart::Text(text)) = part.as_mut() {
                 let label = Label::from(words.name_text.fill(&[("n", n.as_str())]));
                 TextField::new(label, Bind::bound(text)).id_salt("text").show(ui);
@@ -510,7 +528,7 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
             if view.formats.contains(format) { entry } else { entry.enabled(false).disabled_reason(words.format_missing.clone()) }
         })
         .collect();
-    if let Some(picked) = Select::new(words.format.clone(), Bind::given(draft.format), &entries).id_salt("format").show(ui).value() {
+    if let Some(picked) = Select::new(words.format.clone(), Bind::given(draft.format), &entries).id_salt("format").show(ui).landed() {
         draft.format = *picked;
     }
     if draft.format != SaveFormat::Jpeg {
@@ -550,11 +568,8 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
                 Entry::new(*band, label.clone())
             })
             .collect();
-        if let Some(band) =
-            Select::new(words.quality_band.clone(), Bind::given(QualityBand::of(draft.quality)), &bands).id_salt("band").show(ui).value()
-        {
-            draft.quality = band.quality();
-        }
+        let picked = Select::new(words.quality_band.clone(), Bind::given(QualityBand::of(draft.quality)), &bands).id_salt("band").show(ui);
+        picked.apply_to(&mut draft.quality, |quality, band| *quality = band.quality());
     });
     Row::new().id_salt("limit").show(ui, |ui, _| {
         check(ui, &words.limit_size, &mut draft.limit_size, true, "limit-size");
@@ -580,7 +595,7 @@ fn color_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWord
     let eight = draft.format.eight_bit_only();
     let mut depth = draft.bits();
     let entries = [Entry::new(SaveDepth::Bits8, words.depth_8.clone()), Entry::new(SaveDepth::Bits16, words.depth_16.clone())];
-    if let Some(picked) = Select::new(words.depth.clone(), Bind::given(depth), &entries).id_salt("depth").enabled(!eight).show(ui).value() {
+    if let Some(picked) = Select::new(words.depth.clone(), Bind::given(depth), &entries).id_salt("depth").enabled(!eight).show(ui).landed() {
         depth = *picked;
     }
     if eight {

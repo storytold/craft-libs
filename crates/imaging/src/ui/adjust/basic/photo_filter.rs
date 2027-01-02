@@ -329,8 +329,17 @@ impl<'a> PhotoFilterEditor<'a> {
             });
             let mode = group.output.value().copied();
             let mut run = Run::start(&mut value, context, now, cx.memory::<FilterMemory>().began).stored(stored);
-            if let Some(&entry) = preset_edit.as_ref().and_then(|picked| picked.value()).filter(|&&entry| entry != preset) {
-                run.set(cx, &words.filter, PhotoFilter { color: entry.map_or(now.color, PhotoFilterPreset::color), ..now });
+            let mut color = now.color;
+            if let Some(edit) = &preset_edit {
+                edit.apply_to(&mut color, |color, entry| {
+                    if let Some(entry) = entry {
+                        // The preset of the stored color gives that color with every digit.
+                        *color = if Some(*entry) == preset { now.color } else { entry.color() };
+                    }
+                });
+            }
+            if color != now.color {
+                run.set(cx, &words.filter, PhotoFilter { color, ..now });
             }
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
             let out_of_range = run.take_out_of_range().filter(|_| !context.is_dialog());

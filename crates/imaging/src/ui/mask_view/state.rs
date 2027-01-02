@@ -163,18 +163,24 @@ impl MaskViewState {
     /// Set `mode`'s opacity (percent, rounded, clamped to 0..=100); a view without one ignores it.
     pub fn set_opacity(&mut self, mode: MaskViewMode, percent: f32) {
         // pc: crates/ui-egui/src/canvas/select_mask_view.rs:115-119 `set_opacity`; :192 (rounded).
+        self.put_opacity(mode, percent.round());
+    }
+
+    /// Sets `mode`'s opacity as [`set_opacity`](Self::set_opacity) does, without the rounding.
+    fn put_opacity(&mut self, mode: MaskViewMode, percent: f32) {
         if mode.default_opacity().is_none() || !percent.is_finite() {
             return;
         }
-        self.opacities[mode.index()] = percent.round().clamp(0.0, 100.0);
+        self.opacities[mode.index()] = percent.clamp(0.0, 100.0);
     }
 
-    /// Apply one change (from the keys or the controls).
+    /// Apply one change (from the keys or the controls). An opacity is not rounded, so a canceled edit gives back the
+    /// exact one.
     pub fn apply(&mut self, change: MaskViewChange) {
         // new: one field per variant.
         match change {
             MaskViewChange::Mode(mode) => self.mode = mode,
-            MaskViewChange::Opacity(mode, percent) => self.set_opacity(mode, percent),
+            MaskViewChange::Opacity(mode, percent) => self.put_opacity(mode, percent),
             MaskViewChange::ShowEdge(on) => self.show_edge = on,
             MaskViewChange::ShowOriginal(on) => self.show_original = on,
             MaskViewChange::HideView(on) => self.hide_view = on,
@@ -320,7 +326,8 @@ pub struct MaskViewRecipe {
 pub enum MaskViewChange {
     /// A view picked (a letter, F, the drop-down).
     Mode(MaskViewMode),
-    /// A view's opacity changed, in percent.
+    /// A view's opacity changed, in percent: a whole number from an edit, or the exact opacity from before an edit that
+    /// was canceled.
     Opacity(MaskViewMode, f32),
     /// Show Edge turned on or off.
     ShowEdge(bool),

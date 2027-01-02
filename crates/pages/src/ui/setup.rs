@@ -13,10 +13,10 @@ pub(crate) mod stories;
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{ColumnWidth, EditEvent, NumberCodec};
+use craft_behavior::{ColumnWidth, EditedPart, NumberCodec, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, EditResponse, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
+use craft_ui::contract::{Bind, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Grid, Row};
@@ -27,7 +27,7 @@ use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{GroupBox, HeaderStrength, TitleRow};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberOutput};
 use egui::{Response, Ui};
 
 use crate::setup::{
@@ -177,10 +177,17 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The setup from before the length gesture that is running, so a cancel restores everything the gesture touched (a
-/// width typed past the height turns the orientation too).
+/// The setup as the dialog's last click on an orientation left it. A swapped size does not tell whether the margins turned
+/// with the page where the margins look the same either way.
 #[derive(Clone, Default)]
-struct Before(Option<PageSetup>);
+struct Turned(Option<PageSetup>);
+
+impl Turned {
+    /// Whether the dialog's own orientation control gave `setup`.
+    fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
+        form.memory::<Turned>().0.as_ref() == Some(setup)
+    }
+}
 
 /// `value` rounded to `places` decimals.
 fn rounded(value: f64, places: usize) -> f64 {
@@ -219,29 +226,64 @@ struct Length {
     range: RangeInclusive<f64>,
 }
 
-/// Runs the events of a number field of the dialog in order: `write` puts their values into the setup. A `Begin`
-/// remembers the setup; a `Cancel` puts the remembered setup back.
-fn apply(form: &mut FormCx<'_, '_>, setup: &mut PageSetup, edit: &EditResponse<Option<f64>>, write: impl Fn(&mut PageSetup, f64)) {
-    for event in &edit.events {
-        match event {
-            EditEvent::Begin { .. } => {
-                form.memory::<Before>().0 = Some(setup.clone());
+/// Runs the events of the number field `key` of the dialog in order: `write` puts their values into the setup. A cancel,
+/// or an edit that ends with the field empty, puts back what the edit changed. What another control changed in the
+/// meantime stays, also when that change ends the edit.
+fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, field: &NumberOutput, write: impl Fn(&mut PageSetup, f64)) {
+    let turned_here = Turned::gave(form, setup);
+    let edited = form.memory_at::<EditedPart<PageSetup>>(key);
+    let merged = |start: &PageSetup, left: &PageSetup, now: &PageSetup| merged(start, left, now, turned_here);
+    edited.land_merged(&field.edit.events, field.empty_draft, setup, merged, write);
+}
+
+/// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
+/// setup `now`, with each length and count from the `start` of the edit where the other control left it alone. When the
+/// other control turned the page, the size and the margins of `start` are turned the same way. In every other case the
+/// orientation follows the merged size.
+///
+/// A size that only changed its sides is no turn: the margins then stay in their places. Where the margins of `left` are
+/// the same turned and unturned, `turned_here` tells that the dialog's own control turned the page.
+fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup, turned_here: bool) -> PageSetup {
+    let (mut start, mut left, mut next) = (start.clone(), left.clone(), now.clone());
+    if left.orientation != now.orientation {
+        let mut turned = left.clone();
+        turned.set_orientation(now.orientation);
+        if turned.width == now.width && turned.height == now.height && turned.margins == now.margins {
+            let margins = start.margins;
+            start.set_orientation(now.orientation);
+            if left.margins == turned.margins && !turned_here {
+                start.margins = margins;
             }
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = form.memory::<Before>().0.take() {
-                    *setup = before;
-                }
-            }
-            event => {
-                if let Some(value) = event.value().copied().flatten() {
-                    write(setup, value);
-                }
-                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                    form.memory::<Before>().0 = None;
-                }
-            }
+            left = turned;
         }
     }
+    let kept = |start: f64, left: f64, now: f64| if left == now { start } else { now };
+    next.width = kept(start.width, left.width, now.width);
+    next.height = kept(start.height, left.height, now.height);
+    if next.width == start.width && next.height == start.height {
+        next.orientation = start.orientation;
+    } else if next.width > next.height {
+        next.orientation = Orientation::Landscape;
+    } else if next.width < next.height {
+        next.orientation = Orientation::Portrait;
+    }
+    next.margins.top = kept(start.margins.top, left.margins.top, now.margins.top);
+    next.margins.bottom = kept(start.margins.bottom, left.margins.bottom, now.margins.bottom);
+    next.margins.left = kept(start.margins.left, left.margins.left, now.margins.left);
+    next.margins.right = kept(start.margins.right, left.margins.right, now.margins.right);
+    next.gutter = kept(start.gutter, left.gutter, now.gutter);
+    if left.pages == now.pages {
+        next.pages = start.pages;
+    }
+    if let (Some(start), Some(left), Some(next)) = (&start.grid, &left.grid, &mut next.grid) {
+        if left.lines_per_page == next.lines_per_page {
+            next.lines_per_page = start.lines_per_page;
+        }
+        if left.chars_per_line == next.chars_per_line {
+            next.chars_per_line = start.chars_per_line;
+        }
+    }
+    next
 }
 
 impl Rows<'_> {
@@ -251,14 +293,13 @@ impl Rows<'_> {
     }
 
     /// A length in the dialog's unit over the setup's value, as two grid cells (its caption and its field), which an
-    /// edit changes (clamped to the range). A value that rounds to what the field showed changes nothing, so an
-    /// untouched length keeps its exact value. `false` while the field's text is not a number.
+    /// edit changes (clamped to the range). A value that rounds to the same number as the length it would replace changes
+    /// nothing, so an untouched length keeps its exact value. `false` while the field's text is not a number.
     fn length(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, length: Length) -> bool {
         let Length { key, label, get, set, range } = length;
         let unit = self.unit;
         let places = *unit.decimals().end();
-        let exact = get(setup);
-        let shown = rounded(in_unit(unit, exact), places);
+        let shown = rounded(in_unit(unit, get(setup)), places);
         let codec = NumberCodec::new(self.units.reader(Some(unit)), places);
         self.caption(ui, &label, true);
         let field = NumberField::new(label.clone(), Bind::given(Some(shown)))
@@ -268,9 +309,10 @@ impl Rows<'_> {
             .step(in_unit(unit, MARGIN_SCRUB_STEP))
             .unit(self.units.symbol(unit))
             .show(ui);
-        apply(form, setup, &field.edit, |next, value| {
-            let points = if rounded(value, places) == shown { exact } else { to_points(unit, value).clamp(*range.start(), *range.end()) };
-            set(next, points);
+        apply(form, key, setup, &field, |next, value| {
+            if rounded(value, places) != rounded(in_unit(unit, get(next)), places) {
+                set(next, to_points(unit, value).clamp(*range.start(), *range.end()));
+            }
         });
         !field.edit.unparsed
     }
@@ -311,7 +353,7 @@ impl Rows<'_> {
     }
 
     /// The Orientation section.
-    fn orientation(&self, ui: &mut Ui, setup: &mut PageSetup) {
+    fn orientation(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup) {
         let words = self.words;
         section(ui, &words.orientation, |ui| {
             let after = SideLabel::new().layout(FieldLayout::After);
@@ -323,6 +365,7 @@ impl Rows<'_> {
             });
             if let Some(orientation) = group.output.value().copied() {
                 setup.set_orientation(orientation);
+                form.memory::<Turned>().0 = Some(setup.clone());
             }
         });
     }
@@ -373,8 +416,8 @@ impl Rows<'_> {
             })
             .inner;
         let Some(field) = field else { return true };
-        apply(form, setup, &field.edit, |next, value| {
-            if value != shown {
+        apply(form, "pages", setup, &field, |next, value| {
+            if value != f64::from(next.pages.unwrap_or(1)) {
                 next.pages = Some(value.round() as u32);
             }
         });
@@ -391,6 +434,7 @@ impl Rows<'_> {
         let words = self.words;
         let named = paper_named(papers, setup.width, setup.height).and_then(|paper| papers.iter().position(|other| other == paper));
         let custom = form.memory::<CustomSize>().0;
+        let turned_here = Turned::gave(form, setup);
         let choice = match named {
             Some(index) if !custom => PaperChoice::Named(index),
             _ => PaperChoice::Custom,
@@ -398,18 +442,29 @@ impl Rows<'_> {
         let mut entries: Vec<Entry<PaperChoice>> =
             papers.iter().enumerate().map(|(index, paper)| Entry::new(PaperChoice::Named(index), words.paper_name(paper))).collect();
         entries.push(Entry::new(PaperChoice::Custom, words.custom_size.clone()));
-        Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, _| {
-            let picked = Select::new(words.paper_size.clone(), Bind::given(choice), &entries).show(ui);
-            match picked.value().copied() {
-                Some(PaperChoice::Named(index)) => {
-                    if let Some(paper) = papers.get(index) {
-                        let (width, height) = setup.orientation.turn((paper.width, paper.height));
-                        setup.set_size(width, height);
-                    }
-                    form.memory::<CustomSize>().0 = false;
+        Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, cx| {
+            // The setup, whether Custom size stays chosen, and the entry.
+            type Held = (PageSetup, bool, PaperChoice);
+            let edited = cx.memory::<EditedPart<Held>>();
+            let entry = edited.entry(choice, |left| left.2, |choice| *choice == PaperChoice::Custom);
+            let picked = Select::new(words.paper_size.clone(), Bind::given(entry), &entries).show(ui);
+            // Escape keeps what another control set while the list was open, and turns the paper when that control did.
+            let merged = |start: &Held, left: &Held, now: &Held| {
+                (merged(&start.0, &left.0, &now.0, turned_here), newer_or_start(&start.1, &left.1, &now.1), start.2)
+            };
+            let mut next = (setup.clone(), custom, choice);
+            let wrote = edited.land_entry(&picked.events, &mut next, merged, |(setup, custom, entry), choice| {
+                *entry = choice;
+                *custom = choice == PaperChoice::Custom;
+                if let PaperChoice::Named(index) = choice
+                    && let Some(paper) = papers.get(index)
+                {
+                    let (width, height) = setup.orientation.turn((paper.width, paper.height));
+                    setup.set_size(width, height);
                 }
-                Some(PaperChoice::Custom) => form.memory::<CustomSize>().0 = true,
-                None => {}
+            });
+            if wrote {
+                (*setup, form.memory::<CustomSize>().0, _) = next;
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;
@@ -502,7 +557,7 @@ impl Rows<'_> {
             .range(1.0..=f64::from(MAX_GRID_COUNT))
             .enabled(enabled)
             .show(ui);
-        apply(form, setup, &field.edit, |next, value| {
+        apply(form, key, setup, &field, |next, value| {
             if let Some(grid) = next.grid.as_mut() {
                 set(grid, value.round().clamp(1.0, f64::from(MAX_GRID_COUNT)) as u32);
             }
@@ -521,7 +576,7 @@ impl Rows<'_> {
         ];
         Field::new(words.vertical_alignment.clone()).id_salt("vertical").show(ui, |ui, _| {
             let picked = Select::new(words.vertical_alignment.clone(), Bind::given(setup.vertical_align), &entries).show(ui);
-            if let Some(align) = picked.value().copied() {
+            if let Some(align) = picked.landed().copied() {
                 setup.vertical_align = align;
             }
         });
@@ -593,8 +648,9 @@ fn section<R>(ui: &mut Ui, title: &Label, mut body: impl FnMut(&mut Ui) -> R) ->
 ///   and, with [`layout`](PageSetupDialog::layout), Vertical alignment.
 /// - With [`layout`](PageSetupDialog::layout): Headers and footers, Different Odd & Even Pages and Different First
 ///   Page (under Vertical alignment when the setup has no grid; Section direction is then a section of its own).
-/// - A length or count gesture previews in the setup and the cancel of the gesture restores the whole setup from
-///   before it; text no number can come from keeps OK disabled until it is fixed.
+/// - A length or count gesture previews in the setup, and the cancel of the gesture puts back the lengths, the counts and
+///   the orientation from before it. What another control changed in the meantime stays. An emptied field puts
+///   its number back too. Text that is not a number keeps OK disabled until it is fixed.
 /// - Keys: Enter is OK, Escape Cancel, and holding Alt turns Cancel into Reset. The Top field has the focus when the
 ///   dialog opens.
 #[must_use = "show the dialog with `show`"]
@@ -657,7 +713,7 @@ impl<'a> PageSetupDialog<'a> {
         }
         dialog.show(ui, |ui, form, setup| {
             let margins = rows.margins(ui, form, setup, document_setup);
-            rows.orientation(ui, setup);
+            rows.orientation(ui, form, setup);
             // Page Setup's Paper rows sit in the Pages section; Document Setup's are a section of their own.
             let pages = rows.pages(ui, form, setup, document_setup, papers);
             let paper = !document_setup || rows.paper(ui, form, setup, papers);

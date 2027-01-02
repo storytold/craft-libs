@@ -1,6 +1,7 @@
 //! The Tabs dialog: its focus (it opens on the default interval, Set moves into the new stop's row), staged edits, Set and
 //! Clear, a refused list of fields, and a held OK.
 
+use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed};
 use craft_text::ui::ruler::{TabAlign, TabLeader, TabStop};
 use craft_text::ui::tabs_dialog::{TabStopsDialog, TabStopsResult};
 use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
@@ -47,6 +48,22 @@ fn retype_first_position(fixture: &mut Fixture, text: &str) {
     fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).idle(4);
 }
 
+/// Escape puts back the position from before the edit. An edit that ends because something else moved the stop leaves it
+/// where that change put it.
+#[trial]
+fn a_position_edit_ended_by_another_change_keeps_that_change() {
+    let (gesture, held) = (GestureId::new(1), Mixed::Same(Some(36.0)));
+    for (reason, before, left) in [(CancelReason::Escape, Some(held), 36.0), (CancelReason::HostChanged, None, 50.0)] {
+        let left_tab = |position| stop(position, TabAlign::Left, TabLeader::None);
+        let mut dialog = TabStopsDialog::new(vec![left_tab(36.0), left_tab(72.0)], 36.0);
+        dialog.apply_position(0, EditEvent::begin(gesture, held, "Tab stop position:".into(), None));
+        dialog.apply_position(0, EditEvent::update(gesture, Some(60.0)));
+        dialog.edit_position(0, 50.0);
+        dialog.apply_position(0, EditEvent::cancel(gesture, reason, before));
+        assert_eq!(dialog.result().stops, [left_tab(left), left_tab(72.0)], "{reason:?}");
+    }
+}
+
 #[trial]
 fn the_dialog_opens_on_the_default_interval_and_set_moves_into_the_new_stop() {
     let dialog = Rc::new(RefCell::new(TabStopsDialog::new(Vec::new(), 36.0)));
@@ -89,6 +106,52 @@ fn editing_a_stop_position_stages_a_clear_and_a_set_and_the_selection_follows_it
     let merged = result.borrow().clone().expect("OK answered");
     assert_eq!(merged.stops, vec![stop(144.0, TabAlign::Right, TabLeader::Dot)], "two stops on one position merge, the edited one winning");
     assert_eq!(merged.cleared, vec![72.0]);
+}
+
+/// A position that is cleared stays cleared when a typed number only passes it: a longer number follows, or Escape ends
+/// the edit. An edit that ends on the position sets a stop there again.
+#[trial]
+fn a_typed_number_that_passes_a_cleared_position_keeps_it_cleared() {
+    let at = |position: f32| stop(position, TabAlign::Left, TabLeader::None);
+    for (ending, stops, cleared) in
+        [("a longer number", vec![at(360.0)], vec![36.0, 72.0]), ("Escape", vec![at(72.0)], vec![36.0]), ("Enter", vec![at(36.0)], vec![72.0])]
+    {
+        let mut dialog = TabStopsDialog::new(vec![at(36.0), at(72.0)], 36.0);
+        dialog.select(Some(0));
+        dialog.clear();
+        let (mut fixture, dialog, _) = shown(dialog);
+        press(&mut fixture, "Tab stop position:");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("36").idle(4);
+        match ending {
+            "Escape" => fixture.key(Key::Escape, Modifiers::NONE),
+            "Enter" => fixture.key(Key::Enter, Modifiers::NONE),
+            _ => fixture.type_text("0").key(Key::Tab, Modifiers::NONE),
+        };
+        fixture.idle(4);
+        let result = dialog.borrow_mut().result();
+        assert_eq!((result.stops, result.cleared), (stops, cleared), "{ending}");
+    }
+}
+
+/// Several position edits before the result: a cleared position that any stop ends on is set again, and one that a stop
+/// only passes stays cleared.
+#[trial]
+fn a_cleared_position_is_set_again_by_any_of_several_edits() {
+    let at = |position: f32| stop(position, TabAlign::Left, TabLeader::None);
+    for (edits, stops, cleared) in [
+        ([(0, 36.0), (1, 200.0)], [at(36.0), at(200.0)], vec![72.0, 108.0]),
+        ([(0, 200.0), (1, 36.0)], [at(36.0), at(200.0)], vec![72.0, 108.0]),
+        ([(0, 36.0), (0, 90.0)], [at(90.0), at(108.0)], vec![36.0, 72.0]),
+    ] {
+        let mut dialog = TabStopsDialog::new(vec![at(36.0), at(72.0), at(108.0)], 36.0);
+        dialog.select(Some(0));
+        dialog.clear();
+        for (row, position) in edits {
+            dialog.edit_position(row, position);
+        }
+        let result = dialog.result();
+        assert_eq!((result.stops, result.cleared), (stops.to_vec(), cleared), "{edits:?}");
+    }
 }
 
 #[trial]

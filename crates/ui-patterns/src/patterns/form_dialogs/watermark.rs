@@ -255,7 +255,7 @@ fn rows(ui: &mut Ui, words: &WatermarkWords, units: &Units, now: &mut WatermarkS
             });
             let orientations = [Entry::new(false, words.horizontal.clone()), Entry::new(true, words.vertical.clone())];
             Field::new(words.orientation.clone()).id_salt("orientation").show(ui, |ui, _| {
-                if let Some(vertical) = Select::new(words.orientation.clone(), Bind::given(now.vertical), &orientations).show(ui).value().cloned() {
+                if let Some(vertical) = Select::new(words.orientation.clone(), Bind::given(now.vertical), &orientations).show(ui).landed().cloned() {
                     now.vertical = vertical;
                 }
             });
@@ -269,7 +269,7 @@ fn rows(ui: &mut Ui, words: &WatermarkWords, units: &Units, now: &mut WatermarkS
     });
     let rotations: Vec<Entry<u16>> = ROTATIONS.iter().map(|degrees| Entry::new(*degrees, Label::from(units.degrees(f64::from(*degrees))))).collect();
     Field::new(words.rotation.clone()).id_salt("rotation").show(ui, |ui, _| {
-        if let Some(rotation) = Select::new(words.rotation.clone(), Bind::given(now.rotation), &rotations).show(ui).value().cloned() {
+        if let Some(rotation) = Select::new(words.rotation.clone(), Bind::given(now.rotation), &rotations).show(ui).landed().cloned() {
             now.rotation = rotation;
         }
     });
@@ -302,7 +302,7 @@ fn percent_row(ui: &mut Ui, label: &Label, key: &'static str, value: f64, range:
             .unit_kind(UnitKind::Percent)
             .id_salt("slider")
             .layout(SliderFieldLayout::Inline);
-        picked = slider.show(ui).value().cloned().map(|v| v as f32);
+        picked = slider.show(ui).edit.events.landed().map(|v| *v as f32);
     });
     picked
 }

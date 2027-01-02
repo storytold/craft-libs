@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::quad::{BoxState, TransformMode};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
-use craft_behavior::{EditEvent, GestureId, Mixed};
+use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession, TransformWarp};
 use craft_ui::testing::trial;
 use std::sync::Arc;
@@ -63,6 +63,27 @@ fn nudge(s: &mut TransformSession<Warp>, state: BoxState, now: f64) {
 
 fn near(a: Point, b: Point) -> bool {
     (a - b).hypot() < 1e-6
+}
+
+/// A canceled gesture leaves the box only when the app changed it since. An Undo that ends the gesture, which gives no
+/// value from before either, puts back the box that the gesture began on.
+#[trial]
+fn a_canceled_gesture_keeps_the_box_only_after_a_change_by_the_app() {
+    let (start, dragged) = (BoxState::from_rect(FRAME), moved(doc(15.0, 5.0)));
+    let cases = [
+        (CancelReason::HostChanged, None, dragged),
+        (CancelReason::UndoDuringGesture, None, start),
+        (CancelReason::Escape, Some(Mixed::Same(start)), start),
+    ];
+    for (reason, before, left) in cases {
+        let case = format!("{reason:?}");
+        let (mut s, id) = (session(), GestureId::new(1));
+        s.apply(TransformEdit::Box(begin(id)), 0.0);
+        s.apply(TransformEdit::Box(update(id, dragged)), 0.1);
+        assert_eq!(s.state(), &dragged, "{case}: the drag moves the box");
+        s.apply(TransformEdit::Box(EditEvent::cancel(id, reason, before)), 0.2);
+        assert_eq!(s.state(), &left, "{case}");
+    }
 }
 
 // A new session has no result and commits as CloseUntouched; a moved box gives Apply with the

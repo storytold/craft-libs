@@ -9,6 +9,7 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
     Props, Remember as _, Role, Styled as _, Tooltip, Validity,
 };
+use crate::pickers::hover_preview;
 use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -196,6 +197,10 @@ pub struct Slider<'a> {
     /// Reports a completed primary pointer interaction to the composite that owns this slider.
     #[prop(vis = "pub(crate)")]
     pointer_release: Option<&'a mut bool>,
+    /// Reports to the composite that owns this slider that a key, a step or an assistive edit set the value in this pass.
+    /// A set of the value that the slider already has counts, and one that the slider or its binding refuses does not.
+    #[prop(vis = "pub(crate)")]
+    value_set: Option<&'a mut bool>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -339,6 +344,7 @@ impl<'a> Slider<'a> {
             scalar_delegate: false,
             edit_target: None,
             pointer_release: None,
+            value_set: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             snap_to_marks: true,
             pointer_model_step: None,
@@ -502,6 +508,19 @@ impl<'a> Slider<'a> {
         if let Some(report) = &mut self.pointer_release {
             **report = released;
         }
+    }
+
+    /// Sets the value for a key, a step or an assistive edit, and tells the host's set flag when the slider and its
+    /// binding take `next`.
+    fn set_at_once(&mut self, cx: &mut Cx<'_, Self>, next: f64) {
+        if let Some(report) = &mut self.value_set
+            && cx.resolved.enabled
+            && !cx.resolved.read_only
+            && hover_preview::accepted(&mut self.value, next).is_some()
+        {
+            **report = true;
+        }
+        cx.set(next);
     }
 
     /// Whether a part's primary press completed: read from the phase this pass starts with, before a retarget cancels it.
@@ -720,7 +739,8 @@ impl Component for Slider<'_> {
             }
             snapped.unwrap_or_else(|| scale.snap(scale.at_position(position)))
         };
-        let current = |cx: &Cx<'_, Self>| Self::number(cx).unwrap_or_else(|| self.first_from(&scale));
+        let from_empty = self.first_from(&scale);
+        let current = |cx: &Cx<'_, Self>| Self::number(cx).unwrap_or(from_empty);
         // With no number there is no thumb to grab, so every press follows the track policy.
         let press_at = |cx: &Cx<'_, Self>, point: Pos2| match Self::number(cx) {
             Some(value) => pick.press(&[along.at(scale.position(value))], along.coord(point)),
@@ -823,7 +843,7 @@ impl Component for Slider<'_> {
                 cx.commit();
             }
             if let Some(next) = self.key_value(Self::number(cx), &scale, mv, mods, cx.env.os().is_mac()) {
-                cx.set(next);
+                self.set_at_once(cx, next);
             }
         }
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
@@ -836,14 +856,14 @@ impl Component for Slider<'_> {
                 if cx.in_wheel_run() {
                     cx.commit();
                 }
-                cx.set(next);
+                self.set_at_once(cx, next);
             }
         }
         if let Some(next) = set_value {
             if cx.in_wheel_run() {
                 cx.commit();
             }
-            cx.set(scale.snap(next));
+            self.set_at_once(cx, scale.snap(next));
         }
         if let Some(wheel) = wheel {
             // The end share carries no scroll: it closes the run.

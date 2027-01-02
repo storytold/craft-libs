@@ -1033,7 +1033,7 @@ impl PreviewZoom {
                 .range(range.clone())
                 .enabled(!self.view.fixed)
                 .show(ui);
-            if let Some(Some(typed)) = field.edit.events.value() {
+            if let Some(typed) = field.edit.events.landed_number() {
                 next = Some(self.view.zoomed_to((typed / 100.0) as f32));
             }
             let into = IconButton::new(IconId::new("plus")).label(words.zoom_in.clone()).enabled(self.view.can_zoom_in()).show(ui);

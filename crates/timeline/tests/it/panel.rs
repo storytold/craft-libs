@@ -2465,6 +2465,26 @@ fn an_access_click_on_the_mix_level_selects_its_value_for_typing() {
     assert_eq!(typed, Some(7.0), "the typed number replaced the selected level");
 }
 
+/// A level typed into the Mix row and deleted in the same frame in which Enter ends the edit gives a cancel with the
+/// level from before the typing.
+#[trial]
+fn a_mix_level_left_empty_cancels_its_edit() {
+    let mut panel = panel_with(named(&[(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), Some(-3.0));
+    let level = keyed_target(&panel.fixture, "timeline.mix.volume");
+    panel.fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &level).settle();
+    panel.fixture.type_text("5").settle();
+    panel.fixture.frame([Key::Backspace, Key::Enter].map(|key| craft_ui::testing::input::key_press(key, Modifiers::NONE)).to_vec()).settle();
+    let sequence = panel.sequence.borrow();
+    let last = sequence.edits.iter().rev().find_map(|edit| match edit {
+        TimelineEdit::MasterVolume(event) => Some(event),
+        _ => None,
+    });
+    assert!(
+        matches!(last, Some(EditEvent::Cancel { before: Some(craft_behavior::Mixed::Same(before)), .. }) if *before == -3.0),
+        "the edit ends as a cancel with the level from before the typing: {last:?}"
+    );
+}
+
 /// Where V1's clip name stands under `look`, and V1's row.
 fn clip_name_in(look: craft_timeline::ui::TimelineLook) -> (Rect, Rect) {
     let mut panel = panel();

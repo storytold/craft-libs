@@ -129,22 +129,23 @@ impl<'a> ArtboardBar<'a> {
             preset_picked = picked.preset;
             out = picked.size;
         });
-        let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, value: f64, width: bool| {
+        // Each side edits the size that the edits before it leave.
+        let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, base: Size, width: bool| {
+            let value = if width { shown.width } else { shown.height };
             Field::new(caption.clone())
                 .show(ui, |ui, _| {
                     let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(SIDE).unit_kind(UnitKind::Pixels).show(ui);
-                    field.edit.events.map(|v| {
-                        if width { Size::new(v.unwrap_or(shown.width), shown.height) } else { Size::new(shown.width, v.unwrap_or(shown.height)) }
-                    })
+                    let sized = |v: f64| if width { Size::new(v, base.height) } else { Size::new(base.width, v) };
+                    field.edit.events.filter_map_or_cancel(|v| v.map(sized))
                 })
                 .inner
                 .unwrap_or_default()
         };
-        let width = side(ui, &words.width, &words.width_name, shown.width, true);
-        let height = side(ui, &words.height, &words.height_name, shown.height, false);
         let mut size_events = out;
-        size_events.extend(width);
-        size_events.extend(height);
+        let base = size_events.landed().copied().unwrap_or(shown);
+        size_events.extend(side(ui, &words.width, &words.width_name, base, true));
+        let base = size_events.landed().copied().unwrap_or(shown);
+        size_events.extend(side(ui, &words.height, &words.height_name, base, false));
         // Make Portrait is for a size wider than tall, Make Landscape for one taller than wide.
         let swapped = Size::new(shown.height, shown.width);
         let swap = |ui: &mut Ui, label: &craft_ui::runtime::env::Label| {

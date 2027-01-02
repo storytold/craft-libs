@@ -5,9 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
-use craft_imaging::ui::adjust::{AdjustContext, PhotoFilter, PhotoFilterEditor};
+use craft_imaging::ui::adjust::{AdjustContext, PhotoFilter, PhotoFilterEditor, PhotoFilterPreset};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, vec2};
 
@@ -29,6 +30,29 @@ fn rig(context: AdjustContext, value: PhotoFilter) -> (Fixture, Rc<RefCell<Vec<O
     });
     fixture.room(vec2(320.0, 400.0)).settle();
     (fixture, titles)
+}
+
+/// Two arrow keys in one pass that leave the closed preset list and come back to its preset keep every digit of the stored
+/// color, which the preset's own color rounds.
+#[trial]
+fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
+    let preset = PhotoFilterPreset::WarmingLba.color();
+    let start = PhotoFilter::new(Srgba { r: preset.r - 0.0003, ..preset }, 25.0, true);
+    let held = Rc::new(RefCell::new(start));
+    let shown = Rc::clone(&held);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *shown.borrow_mut())).context(AdjustContext::properties(false)).show(ui);
+    });
+    fixture.room(vec2(320.0, 400.0)).settle();
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*held.borrow(), start, "opening and closing the list changes nothing");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(held.borrow().color, start.color, "an arrow key in the closed list applies the next preset");
+    *held.borrow_mut() = start;
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), key_press(Key::ArrowUp, Modifiers::NONE)]).settle();
+    assert_eq!(*held.borrow(), start);
 }
 
 /// The node of `role` named `name`.

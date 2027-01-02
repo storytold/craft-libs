@@ -213,7 +213,7 @@ impl Sections<'_> {
             let current = weights.iter().position(|weight| (weight - marks.weight).abs() < f64::EPSILON).unwrap_or_default();
             field(ui, "weight", &words.mark_weight, true, |ui| {
                 let chosen = Select::new(words.mark_weight.clone(), Bind::given(current), &entries).show(ui);
-                if let Some(at) = chosen.value().cloned().and_then(|at| weights.get(at).copied()) {
+                if let Some(at) = chosen.landed().cloned().and_then(|at| weights.get(at).copied()) {
                     marks.weight = at;
                 }
             });
@@ -237,8 +237,13 @@ impl Sections<'_> {
                     .lengths(LengthUnits::new(UnitKind::Points, shown_unit, UnitKind::POINTS_PER_INCH))
                     .enabled(!use_document)
                     .show(ui);
-            if let Some([Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))]) =
-                sides.edit.value().copied()
+            let typed = sides.edit.events.filter_map_or_cancel(|sides| {
+                let [Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))] = sides else {
+                    return None;
+                };
+                Some([top, bottom, left, right])
+            });
+            if let Some(&[top, bottom, left, right]) = typed.landed()
                 && !use_document
             {
                 (bleed.top, bleed.bottom, bleed.left, bleed.right) = (top, bottom, left, right);
@@ -547,7 +552,7 @@ fn pick<T: Choice + Copy + PartialEq + Send + Sync>(
     let entries: Vec<Entry<T>> = entries::<T>(kind, words).into_iter().map(|(choice, text)| Entry::new(choice, text)).collect();
     field(ui, id, label, enabled, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(*value), &entries).show(ui);
-        if let Some(next) = chosen.value().cloned() {
+        if let Some(next) = chosen.landed().cloned() {
             *value = next;
         }
     });
@@ -568,7 +573,7 @@ fn pick_or_unset<T: Choice + Copy + PartialEq + Send + Sync>(
     options.extend(entries::<T>(kind, words).into_iter().map(|(choice, text)| Entry::new(Some(choice), text)));
     field(ui, id, label, enabled, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(*value), &options).show(ui);
-        if let Some(next) = chosen.value().cloned() {
+        if let Some(next) = chosen.landed().cloned() {
             *value = next;
         }
     });
@@ -582,7 +587,7 @@ fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, 
     let entries: Vec<Entry<String>> = names.into_iter().map(|(value, text)| Entry::new(value, text)).collect();
     field(ui, id, label, enabled, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(current.clone()), &entries).show(ui);
-        if let Some(next) = chosen.value().cloned() {
+        if let Some(next) = chosen.landed().cloned() {
             *current = next;
         }
     });
@@ -642,7 +647,7 @@ fn number_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut f64, set
 /// The field of a number of `kind`, without its row.
 fn number(ui: &mut Ui, label: &Label, value: &mut f64, kind: UnitKind, range: &RangeInclusive<f64>) {
     let number = NumberField::new(label.clone(), Bind::given(Some(*value))).unit_kind(kind).range(range.clone()).show(ui);
-    if let Some(typed) = number.edit.value().cloned().flatten() {
+    if let Some(&typed) = number.edit.events.landed_number() {
         *value = typed;
     }
 }
