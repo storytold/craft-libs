@@ -473,7 +473,9 @@ impl Writer {
                         esc(&a.initials),
                         esc(&a.author)
                     ));
-                    if let Some(d) = rtf_date(&a.date) {
+                    // The date is a DTTM number, as in revision marks (RTF 1.9.1 "Comments
+                    // (Annotations)"); a date DTTM cannot hold keeps the `\yr` words this crate reads.
+                    if let Some(d) = iso_to_dttm(&a.date).map(|d| (d as i32).to_string()).or_else(|| rtf_date(&a.date)) {
                         out.push_str(&format!("{{\\*\\atndate {d}}}"));
                     }
                     out.push('\n');
