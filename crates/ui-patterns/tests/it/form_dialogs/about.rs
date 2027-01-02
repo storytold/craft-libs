@@ -359,8 +359,9 @@ fn a_long_version_beside_the_picture_stays_inside_a_narrow_about() {
         let mut fixture = Fixture::new(move |ui| {
             let _ = AboutDialog::new(&info, &CREDITS).layout(layout).show(ui);
         });
-        fixture.room(Vec2::new(320.0, 800.0)).idle(30);
+        fixture.window(Vec2::new(320.0, 800.0)).idle(30);
         let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        assert!(dialog.left() >= 0.0 && dialog.right() <= 320.0, "{layout:?}: the dialog stays inside the window: {dialog:?}");
         let picture = app_pictures(&fixture).first().expect("the picture shows").1;
         let text = |start: &str| fixture.texts().iter().find(|painted| painted.text.starts_with(start)).cloned().expect("the text shows");
         let (line, blurb) = (text("Version 0.25.0"), text("An image editor."));
