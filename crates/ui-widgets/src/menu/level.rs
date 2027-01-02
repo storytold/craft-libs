@@ -6,7 +6,7 @@ use crate::runtime::env::{AppValues, EnvValue};
 use craft_behavior::NavMove;
 use craft_i18n::Folder;
 use craft_keymap::mnemonic::{self, Own};
-use egui::{Id, IdMap, Pos2, Rect, pos2};
+use egui::{Id, IdMap, Pos2, Rangef, Rect, pos2};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Whether the pointer at `now`, having come from `from`, heads for `submenu`: it lies inside the triangle from
@@ -87,6 +87,8 @@ struct LevelState {
     previous_pointer: Option<Pos2>,
     /// The padding of the popup around the rows, as the menu that set the level has it.
     pad: f32,
+    /// Where a menu with a scroll bar ran across in its last pass, the bar's lane included.
+    width: Option<Rangef>,
     /// The last assignment of letters, with the labels and folder it was made for. Every row of a level asks for its
     /// letter in every pass, and assigning them all for each row made opening a long menu or submenu cost many times
     /// a plain row's frame: the letters are assigned again only when the labels or the folder change.
@@ -216,9 +218,21 @@ impl MenuLevel {
         self.with(|state| state.owner_key.clone())
     }
 
-    /// The padding of the popup around the level's rows.
-    pub(super) fn pad(&self) -> f32 {
-        self.with(|state| state.pad)
+    /// Notes where a menu with a scroll bar runs across, or `None` for a menu without one.
+    pub(super) fn note_width(&self, width: Option<Rangef>) {
+        self.with(|state| state.width = width);
+    }
+
+    /// The rect a submenu of the row at `row` hangs from: the row grown by the popup's padding, and across the whole
+    /// menu where a scroll bar stands beside the rows, so the submenu starts at the menu's edge.
+    pub(super) fn submenu_frame(&self, row: Rect) -> Rect {
+        let (pad, width) = self.with(|state| (state.pad, state.width));
+        let mut frame = row.expand(pad);
+        if let Some(width) = width {
+            frame.min.x = frame.min.x.min(width.min);
+            frame.max.x = frame.max.x.max(width.max);
+        }
+        frame
     }
 
     /// Starts a run of the menu. A menu whose layer shows first in this pass (`opening`: it was closed, and a closed
@@ -235,6 +249,7 @@ impl MenuLevel {
                 state.step = None;
                 state.open_submenu = None;
                 state.active = None;
+                state.width = None;
             }
         });
     }

@@ -86,3 +86,63 @@ fn an_edit_in_a_value_row_keeps_the_menu_open_and_arrows_pass_it() {
     assert!(!open(&fixture), "the second Escape closes the menu");
     assert_eq!(*suffix.borrow(), value, "leaving and closing keep the edited value");
 }
+
+/// A text field in a menu, in a value row or on its own, applies what was typed in it when Down leaves it. Down goes to the
+/// value row that holds the field, or from a field on its own to the row after it, and a repeat of the Down goes one row
+/// further. One slow frame with all three ends as a frame each does.
+#[trial]
+fn down_leaves_a_menus_field_with_the_text_typed_in_its_frame() {
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+    let steps = [vec![text(TYPED)], vec![key_press(Key::ArrowDown, Modifiers::NONE)], vec![key_repeat(Key::ArrowDown, Modifiers::NONE)]];
+    let play = |in_row, frames: Vec<Vec<egui::Event>>, case| {
+        let suffix = Rc::new(RefCell::new("_base".to_owned()));
+        let (opener, field) = (Rc::new(Cell::new(None::<Id>)), Rc::new(Cell::new(None::<Id>)));
+        let rows = Rc::new(Cell::new([None; 3]));
+        let (shown_suffix, shown_opener, shown_field) = (suffix.clone(), opener.clone(), field.clone());
+        let shown_rows = rows.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let export = Button::new("Export").show(ui);
+            shown_opener.set(Some(export.id));
+            Menu::new("Export").opened_by(&export, Trigger::Press).show(ui, |ui, _| {
+                let mut suffix = shown_suffix.borrow_mut();
+                let edit = TextField::new("File suffix", Bind::bound(&mut *suffix));
+                let edited = if in_row { Menu::field_row(ui, "Suffix", edit) } else { Some(edit.show(ui)) };
+                if let Some(edited) = edited {
+                    shown_field.set(Some(edited.response.id));
+                }
+                shown_rows.set(["Export PNG", "Export EXR", "Export JPEG"].map(|name| Some(MenuItem::new(name).show(ui).response.id)));
+            });
+        });
+        fixture.settle();
+        let opener = opener.get().unwrap_or_else(|| panic!("value row {in_row}, {case}: the opener is shown"));
+        focus::request(fixture.ctx(), FocusTarget::Id(opener));
+        fixture.settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let field = field.get().unwrap_or_else(|| panic!("value row {in_row}, {case}: the menu shows the field"));
+        let focused = |fixture: &Fixture| fixture.focused_stop().map(|(id, _)| id);
+        // Enter opens the menu on its first row, which is the value row when the field sits in one.
+        let value_row = focused(&fixture).filter(|_| in_row);
+        if in_row {
+            assert!(value_row.is_some_and(|row| row != opener && row != field), "{case}: the menu opens on its value row: {value_row:?}");
+        }
+        focus::request(fixture.ctx(), FocusTarget::Id(field));
+        fixture.settle();
+        assert_eq!(focused(&fixture), Some(field), "value row {in_row}, {case}: the field has the focus");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        assert_eq!(*suffix.borrow(), TYPED, "value row {in_row}, {case}: the value of the field");
+        let [png, exr, jpeg] = rows.get();
+        let stops = [("the value row", value_row), ("Export PNG", png), ("Export EXR", exr), ("Export JPEG", jpeg), ("the field", Some(field))];
+        let stop = focused(&fixture).unwrap_or_else(|| panic!("value row {in_row}, {case}: nothing has the focus"));
+        let at = stops.iter().find(|(_, id)| *id == Some(stop));
+        at.unwrap_or_else(|| panic!("value row {in_row}, {case}: the focus is outside the menu: {stop:?}")).0
+    };
+    for (in_row, down, repeated) in [(true, "the value row", "Export PNG"), (false, "Export PNG", "Export EXR")] {
+        assert_eq!(play(in_row, steps[..2].to_vec(), "no repeat"), down, "value row {in_row}: where Down goes");
+        assert_eq!(play(in_row, steps.to_vec(), "a frame each"), repeated, "value row {in_row}: where its repeat goes");
+        assert_eq!(play(in_row, vec![steps.concat()], "one frame"), repeated, "value row {in_row}: where both go in one frame");
+    }
+}

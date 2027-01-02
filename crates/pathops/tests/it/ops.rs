@@ -228,6 +228,24 @@ fn pf_outline_has_no_sliver_where_an_anchor_is_the_crossing() {
     assert!(r.iter().all(|s| s.path.length() > 1.0), "no sliver: {r:?}");
 }
 
+/// The segments of a path that nothing crosses come out of Outline as they are, to the bit.
+#[test]
+fn pf_outline_keeps_the_segments_it_does_not_cut() {
+    let p = Point::new;
+    let blob = SubPath::new(
+        vec![
+            Anchor::with_handles(p(0.1, 0.7), p(5.3, -7.1), p(3.3, 19.1)),
+            Anchor::with_handles(p(20.3, 21.7), p(11.9, 21.7), p(27.7, 25.3)),
+            Anchor::with_handles(p(41.9, 3.1), p(37.3, 13.9), p(29.7, -11.3)),
+        ],
+        true,
+    );
+    let segments = |sp: &SubPath| (0..sp.segment_count()).map(|i| sp.segment(i)).collect::<Vec<_>>();
+    let out = pathfinder(PathfinderOp::Outline, &[shape(PathData::single(blob.clone()), 1)]);
+    let got: Vec<_> = out.iter().flat_map(|s| &s.path.subpaths).flat_map(segments).collect();
+    assert_eq!(got, segments(&blob));
+}
+
 #[test]
 fn pf_outline_dedups_shared_edges() {
     // Two squares sharing an edge exactly.

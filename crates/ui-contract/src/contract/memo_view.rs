@@ -323,6 +323,31 @@ pub(crate) mod tests {
     use crate::testing::{Frames, MemoRun, last_pass_memo_runs, trial};
 
     #[trial]
+    fn pruning_closed_owners_keeps_another_windows_memo_invalidation() {
+        use crate::runtime::memory::{end_and_prune_owner, register_owner, unique, with_shown};
+        use crate::testing::{last_frame_memo_runs, layout};
+        use egui::{Ui, Vec2};
+
+        fn editor(_: &mut (), ui: &mut Ui) -> bool {
+            let owner = unique("editor");
+            register_owner(ui.ctx(), owner);
+            let side = crate::runtime::env::Env::of(ui).tokens.size.control.md;
+            layout::allocate(ui, Vec2::splat(side));
+            with_shown(ui.ctx(), owner, owner, |draft: &mut bool| *draft)
+        }
+
+        let mut frames = Frames::new();
+        let owner = unique("editor");
+        let show = |ui: &mut Ui| MemoView::new("view", (), editor).show(ui);
+        frames.frame(vec![], |ui| with_shown(ui.ctx(), owner, owner, |draft: &mut bool| *draft = true));
+        frames.idle(3, |ui| assert_eq!(show(ui), Some(true)));
+        assert!(last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+
+        end_and_prune_owner(&mut frames, owner);
+        frames.frame(vec![], |ui| assert_eq!(show(ui), Some(false), "reopening the editor must not replay the discarded draft"));
+    }
+
+    #[trial]
     fn memoized_key_readers_leave_caps_lock_unqueried() {
         let mut frames = Frames::new();
         for _ in 0..3 {

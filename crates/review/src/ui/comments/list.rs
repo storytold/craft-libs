@@ -147,12 +147,13 @@ impl<'a> CommentList<'a> {
     }
 }
 
-/// The style of the list: no look of its own.
+/// The style of the list of comment cards: the room around them. Each card has its own `CommentRowStyle`.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct CommentListStyle {
+pub struct CommentListStyle {
+    /// Padding around the cards and the list's least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 impl Component for CommentList<'_> {

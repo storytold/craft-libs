@@ -12,15 +12,27 @@ pub fn matches(matcher: &Matcher, label: &str, keywords: &str, key: &str) -> boo
 
 /// Whether `row` matches the matcher's query: its label, keywords, key, help line, description or hover text.
 pub fn row_matches(matcher: &Matcher, row: &RowSpec<'_>) -> bool {
-    matches(matcher, row.label, row.keywords, row.key)
-        || row.help.is_some_and(|help| matches(matcher, help, "", ""))
-        || row.description.is_some_and(|description| matches(matcher, description, "", ""))
-        || row.tooltip.is_some_and(|tooltip| matches(matcher, tooltip, "", ""))
+    matches(matcher, row.label, row.keywords, "") || any_matches(matcher, &row_other_texts(row))
 }
 
 /// Whether a custom page's own `setting` matches the matcher's query: its label, key or description.
 pub(super) fn setting_matches(matcher: &Matcher, setting: &SettingSpec<'_>) -> bool {
-    matches(matcher, setting.label, "", setting.key) || setting.description.is_some_and(|description| matches(matcher, description, "", ""))
+    matches(matcher, setting.label, "", "") || any_matches(matcher, &setting_other_texts(setting))
+}
+
+/// The texts of `row` that the search matches besides its label and keywords.
+fn row_other_texts<'a>(row: &RowSpec<'a>) -> [Option<&'a str>; 4] {
+    [Some(row.key), row.help, row.description, row.tooltip]
+}
+
+/// The texts of a custom page's own `setting` that the search matches besides its label.
+fn setting_other_texts<'a>(setting: &SettingSpec<'a>) -> [Option<&'a str>; 2] {
+    [Some(setting.key), setting.description]
+}
+
+/// Whether one of the given `texts` contains the matcher's query.
+fn any_matches(matcher: &Matcher, texts: &[Option<&str>]) -> bool {
+    texts.iter().flatten().any(|text| matcher.score(text).is_some())
 }
 
 /// A page that the page list shows.
@@ -80,9 +92,10 @@ pub struct Suggestion {
     pub description: Option<String>,
 }
 
-/// The settings the suggestion list offers for the matcher's query, at most [`SUGGESTIONS_MOST`]: the visible rows
-/// and custom pages' settings whose label matches. Labels that start with the query come first, sorted by `order`; the
-/// other matches follow in page order. An empty query offers none.
+/// The settings the suggestion list offers for the matcher's query, at most [`SUGGESTIONS_MOST`]: the labeled visible
+/// rows and custom pages' settings that the page filter matches ([`row_matches`]). Labels that start with the query
+/// come first, sorted by `order`, then the other matching labels, then the settings whose keywords match, then those
+/// that match only in their key, help line, description or hover text, each in page order. An empty query offers none.
 pub fn suggestions(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
     let mut found = results(pages, matcher, order);
     found.truncate(SUGGESTIONS_MOST);
@@ -95,20 +108,52 @@ pub fn results(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &
     if matcher.is_empty() {
         return Vec::new();
     }
-    let mut starts = Vec::new();
-    let mut inside = Vec::new();
+    let mut found = Vec::new();
     for page in pages {
-        let rows = page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty());
-        let rows = rows.map(|row| (row.key, row.label, row.description.or(row.tooltip).or(row.help)));
-        let own = page.own_settings().iter().map(|setting| (setting.key, setting.label, setting.description));
-        for (key, label, description) in own.chain(rows) {
-            let Some(found) = matcher.score(label) else { continue };
+        let own = page.own_settings().iter().map(|setting| {
+            let place = place(matcher, setting.label, "", &setting_other_texts(setting));
+            (place, setting.key, setting.label, setting.description)
+        });
+        let rows = page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible).map(|row| {
+            let place = place(matcher, row.label, row.keywords, &row_other_texts(row));
+            (place, row.key, row.label, row.description.or(row.tooltip).or(row.help))
+        });
+        for (place, key, label, description) in own.chain(rows) {
+            let Some(place) = place else { continue };
             let suggestion =
                 Suggestion { page: page.id.to_owned(), key: key.to_owned(), label: label.to_owned(), description: description.map(str::to_owned) };
-            if matches!(found.rank, Rank::Whole | Rank::Prefix) { starts.push(suggestion) } else { inside.push(suggestion) }
+            found.push((place, suggestion));
         }
     }
-    starts.sort_by(|a, b| order(&a.label, &b.label));
-    starts.extend(inside);
-    starts
+    found.sort_by(|(a_place, a), (b_place, b)| {
+        a_place.cmp(b_place).then_with(|| if *a_place == Place::LabelStart { order(&a.label, &b.label) } else { std::cmp::Ordering::Equal })
+    });
+    found.into_iter().map(|(_, suggestion)| suggestion).collect()
+}
+
+/// Which text of a setting matched, in the order the results list them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// The label starts with the query.
+    LabelStart,
+    /// The query is elsewhere in the label.
+    Label,
+    /// The keywords.
+    Keywords,
+    /// Any other text the page filter matches.
+    Other,
+}
+
+/// Which text of a setting matches the matcher's query: its `label`, its `keywords` or one of its `other` texts. `None`
+/// for no match, and for a setting without a label, which a list can't name.
+fn place(matcher: &Matcher, label: &str, keywords: &str, other: &[Option<&str>]) -> Option<Place> {
+    if label.is_empty() {
+        return None;
+    }
+    match matcher.score(label) {
+        Some(found) if matches!(found.rank, Rank::Whole | Rank::Prefix) => Some(Place::LabelStart),
+        Some(_) => Some(Place::Label),
+        None if matcher.score(keywords).is_some() => Some(Place::Keywords),
+        None => any_matches(matcher, other).then_some(Place::Other),
+    }
 }

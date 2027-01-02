@@ -1,0 +1,27 @@
+[package]
+name = "craft-runner"
+description = "The apps' side of an optional runner: a program on the same computer that does jobs for the Craft apps, such as cutting an object out of a picture. Request and reply types, and a client that finds the runner, starts it and follows jobs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+# `craft_runner::testing`: a runner inside the test process, for the tests of this crate and of apps.
+testing = []
+
+[dependencies]
+serde = { workspace = true }
+
+# The client. The types in `protocol` build for wasm32 without it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-ipc = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+craft-runner = { path = ".", features = ["testing"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

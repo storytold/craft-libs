@@ -12,7 +12,7 @@ use super::{
     DockSide,
     action::{Action, DockPlacement, Location},
     edit::tree_panels,
-    groups::{Column, DockEdge, PanelPlace, Target, Unit},
+    groups::{Column, DockEdge, GroupLocation, PanelPlace, Target, Unit},
     layout::Layout,
     limits::{MAX_PANELS, valid_height},
     node::Node,
@@ -154,7 +154,9 @@ impl<P> Workspace<P> {
     /// Notes the heights a renderer drew the docked groups at in the dock area `by`: the whole tree's (`area`), the room
     /// between two rows and each panel's group, with the least and the most height the group is drawn at. Closing a row
     /// below the canvas then gives its height to the canvas, and reopening it takes that height back; not while several
-    /// areas draw clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones
+    /// areas draw clones of this workspace, each at heights of its own. A minimized row is noted at the height it opens
+    /// at, not the height of its strip: the layout keeps that height, and the strip's would be written over it when
+    /// another row closes or opens. Not an edit: the revision stays, and the clones
     /// of this workspace share the note until one gets another arrangement. An edit keeps the note of several areas, so
     /// the first to draw again is not taken for the only one.
     #[doc(hidden)]
@@ -522,6 +524,8 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             }
         }
         restored.layout.apply(Action::Activate { panel: panel.clone() })?;
+        // A panel back beside a minimized row leaves the row under the canvas no more: it opens, as after a drop.
+        restored.layout.open_former_rows(&|p| permissions(p).is_protected());
         self.layout = restored.layout;
         self.hidden = restored.hidden;
         Ok(Some(rows))
@@ -672,7 +676,11 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         let used = (0..chain.len())
             .rev()
             .find_map(|i| {
-                let location = Location { group: own.clone().or_else(|| chain[i].1.group.clone()), ..chain[i].1.clone() };
+                let mut location = Location { group: own_state(own.as_ref(), chain[i].1.group.as_ref()), ..chain[i].1.clone() };
+                // Borrow the place of an accordion entry without turning a hidden tab group into one.
+                if i != 0 && own.as_ref().is_some_and(|group| group.tabs_hidden) {
+                    location.stack = None;
+                }
                 match layout.restore(panel.clone(), &location) {
                     Err(DockError::MissingTarget) => None,
                     result => Some(result.map(|()| i)),
@@ -694,6 +702,8 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
     /// workspace is replaced by `default`. Panels not registered now (plug-ins, on-demand or
     /// numbered panels) move to `hidden` with their location, so they come back once registered.
     /// Registered panels in `default` that are neither shown nor hidden go to their default place, or to `hidden` when that place cannot be rebuilt.
+    /// They go behind the tab that is selected there, unless they cannot close. In a group where every tab is new, the
+    /// tab that `default` selects is selected.
     /// A registered panel that `permissions` says cannot close, such as a protected canvas, is
     /// always shown: at its recorded or default place, else at the outer edge of the docked
     /// area. A layout that breaks the column rights is repaired: a collapsed column holding a panel that does not
@@ -742,7 +752,14 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         // Anchors may themselves be missing: place what fits, then retry the rest.
         while !missing.is_empty() {
             let before = missing.len();
-            missing.retain(|(panel, location)| self.layout.restore(panel.clone(), location).is_err());
+            missing.retain(|(panel, location)| {
+                // A tab that the loaded layout selects stays selected. Among new tabs the default selects, and a panel
+                // that cannot close always shows.
+                let beside = location.anchor.as_ref().and_then(|anchor| self.layout.selected_beside(anchor));
+                let selects = beside.is_none_or(|tab| !known.contains(tab)) && default.layout.selected_beside(panel) == Some(panel);
+                let place = if selects || !permissions(panel).closable { Layout::restore } else { Layout::restore_behind };
+                place(&mut self.layout, panel.clone(), location).is_err()
+            });
             if missing.len() == before {
                 break;
             }
@@ -765,6 +782,8 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             }
         }
         self.repair_columns(&permissions);
+        // Panels put back or moved by the repair beside a minimized row open it.
+        self.layout.open_former_rows(&|p| permissions(p).is_protected());
         let mut excess = self.hidden.len().saturating_sub(MAX_PANELS);
         let mut dropped = Vec::new();
         self.hidden.retain(|(p, _)| {
@@ -921,6 +940,13 @@ fn close_locations<P: Clone + Eq + Hash>(layout: &Layout<P>, closed: &[P]) -> Ve
     }
     locations.reverse();
     locations
+}
+
+/// The group state a panel restores with at the location of a hidden neighbour: its `own`, with the neighbour's column
+/// where its own group was in none, else the `neighbour`'s without its hidden tabs, which are the neighbour's alone.
+fn own_state(own: Option<&GroupLocation>, neighbour: Option<&GroupLocation>) -> Option<GroupLocation> {
+    let Some(own) = own else { return neighbour.map(|group| group.clone().with_tabs_hidden(false)) };
+    Some(GroupLocation { column: own.column.or_else(|| neighbour.and_then(|group| group.column)), ..own.clone() })
 }
 
 /// The location of a hidden panel beside `panel`, whose `location` anchors on it: the same

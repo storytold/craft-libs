@@ -9,7 +9,7 @@ use crate::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, LeadOnOpen, LeastWidth, Overlay, Pattern, Politeness, Props, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing, announce, clicked,
 };
-use crate::display::{Kbd, Shade, Text};
+use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow};
 use crate::menu::search::{HelpEntry, SearchIndex, rank};
@@ -1147,7 +1147,8 @@ struct RowData {
     label: String,
     /// The entry's home, else its menu path; a compact row's innermost menu.
     path: Option<String>,
-    chord: Option<String>,
+    /// The command's shortcuts as drawn and spoken text pairs, with its menu shortcut first.
+    chords: Vec<(String, String)>,
     enabled: bool,
     icon: Option<IconSpec<'static>>,
     /// Why the command does not run now, when the app says.
@@ -1170,7 +1171,7 @@ impl RowData {
         RowData {
             label: label.to_owned(),
             path: None,
-            chord: None,
+            chords: Vec::new(),
             enabled: true,
             icon: None,
             hint: None,
@@ -1190,7 +1191,8 @@ impl RowData {
         RowData { icon: Some(IconSpec::svg(IconId::new("search"))), compact: true, spans, ..RowData::plain(text, false, false) }
     }
 
-    /// A card of the results view: the icon, the label over the whole menu path, and the chord as a key at the end.
+    /// A card of the results view: the icon, the label over the whole menu path, and each chord as a key at the end.
+    /// The first chord always shows and the others drop out before the label is cut.
     fn card(&self) -> ListRow<'static> {
         let mut row = ListRow::new(self.label.clone()).strong(true).enabled(self.enabled);
         if let Some(icon) = &self.icon {
@@ -1199,14 +1201,11 @@ impl RowData {
         if let Some(path) = &self.path {
             row = row.detail(path.clone());
         }
-        match &self.chord {
-            Some(chord) => row.trailing_field(Kbd::new(chord.clone()).keycap(true).enabled(self.enabled), |_| ()),
-            None => row,
-        }
+        row.trailing_keycaps(self.chords.iter().cloned(), self.enabled)
     }
 
     /// One line: the icon, the label, then the home or menu path, which drops out when the label would get too
-    /// narrow, and the chord at the end. A compact row has the path in bold after the label, and while it is `active`
+    /// narrow, and the chords at the end, of which the first always shows. A compact row has the path in bold after the label, and while it is `active`
     /// its action word at the end; the pointer tints it, as it does not make it the active one.
     fn row(&self, active: bool, hovered: bool) -> ListRow<'static> {
         if self.heading {
@@ -1237,11 +1236,8 @@ impl RowData {
                 None => row,
             };
         }
-        // The first trailing item is the outermost: the chord ends the row and the path sits before it.
-        let row = match &self.chord {
-            Some(chord) => row.trailing(chord.clone()),
-            None => row,
-        };
+        // The first trailing item is the outermost: the chords end the row and the path sits before them.
+        let row = row.trailing_chords(self.chords.iter().cloned());
         match &self.path {
             Some(path) => row.optional(path.clone()),
             None => row,
@@ -1289,7 +1285,7 @@ fn row_data(
                 RowData {
                     label: env.resolve(entry.label()).as_str().to_owned(),
                     path: Some(path).filter(|path| !path.is_empty()),
-                    chord: resolved.chord.as_ref().map(|chord| chord.display_for(os, layout)),
+                    chords: resolved.chords.iter().map(|chord| (chord.display_for(os, layout), chord.spoken(os))).collect(),
                     enabled: resolved.enabled,
                     icon: entry.icon().cloned().or_else(|| command_icon(&resolved)),
                     hint: resolved.hint.clone(),

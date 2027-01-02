@@ -7,6 +7,8 @@ pub(crate) mod access;
 pub(crate) mod arrange;
 pub(crate) mod arrange_tile;
 pub(crate) mod body;
+pub(crate) mod capitals;
+pub(crate) mod change;
 pub(crate) mod default_ring;
 pub(crate) mod dialog_lines;
 pub(crate) mod dialog_over_window;

@@ -1201,14 +1201,19 @@ mod tests {
         }
     }
 
-    /// Every `.aepx` of the fixture directory gives the same tree through both readers (skipped
-    /// without `CRAFT_AEP_FIXTURES`).
+    /// Every `.aepx` of the directory in `CRAFT_AEP_FIXTURES` gives the same tree through both readers. Without
+    /// one the test is skipped, or fails when `CRAFT_AEP_FIXTURES_REQUIRED` is set.
     #[test]
     fn every_fixture_aepx_gives_the_same_tree_through_both_readers() {
-        let Some(dir) = std::env::var_os("CRAFT_AEP_FIXTURES").filter(|d| !d.is_empty()) else { return };
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let entries = std::env::var_os("CRAFT_AEP_FIXTURES").and_then(|dir| std::fs::read_dir(dir).ok());
         let mut paths: Vec<std::path::PathBuf> =
-            entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "aepx")).collect();
+            entries.into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "aepx")).collect();
+        if paths.is_empty() {
+            let required = std::env::var_os("CRAFT_AEP_FIXTURES_REQUIRED").is_some_and(|v| !v.is_empty());
+            assert!(!required, "no .aepx file in the directory of CRAFT_AEP_FIXTURES");
+            eprintln!("SKIPPED: set CRAFT_AEP_FIXTURES to a directory with .aepx files");
+            return;
+        }
         paths.sort();
         for path in paths {
             let bytes = std::fs::read(&path).unwrap();

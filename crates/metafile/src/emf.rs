@@ -10,7 +10,7 @@ use crate::canvas::{
 use crate::combine::MAX_REGION_RECTS;
 use crate::dib::{self, Blend, Rgba};
 use crate::geom::{self, ArcKind, P};
-use crate::parts::Input;
+use crate::parts::{Body, Input};
 use crate::place::MAX_BITMAP_SIDE;
 use crate::text::{ETO_GLYPH_INDEX, ETO_PDY, Font, MAX_CHARS, decode_bytes, decode_utf16};
 use crate::{Error, Frame, MAX_PATH_OPS, rop};
@@ -23,6 +23,9 @@ const ETO_SMALL_CHARS: u32 = 0x0200;
 const EMF_SIGNATURE: u32 = 0x464D_4520;
 /// Hundredths of a millimetre to points.
 const HMM_TO_PT: f64 = 72.0 / 2540.0;
+/// The record that ends the file, and the one that draws a bitmap with alpha.
+const EMR_EOF: u32 = 14;
+const EMR_ALPHABLEND: u32 = 114;
 /// SRCCOPY, the plain copy of a bitmap.
 const SRCCOPY: u32 = 0x00CC_0020;
 /// Most pixels of the image that stands for a MASKBLT without a source bitmap. A larger drawing
@@ -40,6 +43,33 @@ const GRADIENT_FILL_TRIANGLE: u32 = 2;
 
 pub(crate) fn is_emf(b: Bytes) -> bool {
     b.u32(0) == Some(1) && b.u32(40) == Some(EMF_SIGNATURE)
+}
+
+/// The type, the length and the end of the record at `pos`, which may be the end record. `None` when
+/// the file stops before it or inside it, or its length is not one a record can have.
+fn record_at(input: &mut Body<'_>, pos: usize) -> Option<(u32, usize, usize)> {
+    let (typ, size) = (input.u32(pos)?, input.u32(pos.checked_add(4)?)? as usize);
+    if size < 8 || !size.is_multiple_of(4) {
+        return None;
+    }
+    let next = pos.checked_add(size).filter(|next| *next <= input.len())?;
+    Some((typ, size, next))
+}
+
+/// Whether the file has its end record and an `EMR_ALPHABLEND` record before it. The records are
+/// walked and not played.
+pub(crate) fn is_whole_with_alpha_blend(b: Bytes) -> bool {
+    let mut body = Body::Memory(b.0);
+    let mut pos = b.u32(4).map_or(0, |header| header as usize).max(88);
+    let mut found = false;
+    while let Some((typ, _, next)) = record_at(&mut body, pos) {
+        if typ == EMR_EOF {
+            return found;
+        }
+        found |= typ == EMR_ALPHABLEND;
+        pos = next;
+    }
+    false
 }
 
 /// The picture frame: `rclFrame` (0.01 mm) mapped to device units through `szlDevice` and
@@ -64,15 +94,12 @@ pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame
     let mut plus = crate::emfplus::Plus::new(depth);
     plus.frame = frame.as_ref().map(|f| f.rect);
     let mut parsed = 0usize;
+    let mut whole = false;
     let mut pos = hsize.max(88);
     while !cv.full() {
-        let (Some(typ), Some(size)) = (input.u32(pos), pos.checked_add(4).and_then(|o| input.u32(o))) else { break };
-        let size = size as usize;
-        if size < 8 || !size.is_multiple_of(4) {
-            break;
-        }
-        let Some(next) = pos.checked_add(size).filter(|next| *next <= input.len()) else { break };
-        if typ == 14 {
+        let Some((typ, size, next)) = record_at(&mut input, pos) else { break };
+        if typ == EMR_EOF {
+            whole = true;
             break;
         }
         let comment = typ == 70 && size >= 16 && input.u32(pos + 12) == Some(crate::emfplus::EMF_PLUS);
@@ -82,12 +109,16 @@ pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame
             if !comment {
                 record(&mut cv, typ, Bytes(rec));
             } else if let Some(data) = Bytes(rec).tail(16) {
-                plus.comment(&mut cv, data);
+                // The record holds as much data as the comment states, and up to three bytes of padding.
+                let stated = Bytes(rec).u32(8).map_or(0, |bytes| bytes as usize);
+                cv.unread |= (size - 12).checked_sub(stated).is_none_or(|padding| padding > 3);
+                plus.comment(&mut cv, data, stated.saturating_sub(4));
             }
         }
         parsed += 1;
         pos = next;
     }
+    cv.unread |= !whole || plus.unfinished();
     if parsed == 0 {
         return Err(Error::NoRecords);
     }
@@ -119,11 +150,13 @@ pub(crate) fn frame_from_header(input: Bytes) -> Option<Frame> {
     Some(Frame { rect, size: Some(((fr - fl) * HMM_TO_PT, (fb - ft) * HMM_TO_PT)) })
 }
 
+/// Plays a record. The handlers give None for one that is not read in full, which sets
+/// [`Canvas::unread`], and `Some` for one that is read and draws nothing.
 fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
     if cv.full() {
         return;
     }
-    let _ = match typ {
+    let read = match typ {
         9 => xy32(r, 8).map(|p| cv.set_window_ext(p)),
         10 => xy32(r, 8).map(|p| cv.set_window_org(p)),
         11 => xy32(r, 8).map(|p| cv.set_viewport_ext(p)),
@@ -176,13 +209,9 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
         54 => xy32(r, 8).map(|p| cv.line_to(p)),
         42 => rect32(r, 8).map(|[l, t, rr, b]| cv.shape(geom::ellipse(l, t, rr, b), true, true)),
         43 => rect32(r, 8).map(|[l, t, rr, b]| cv.shape(geom::rect(l, t, rr, b), true, true)),
-        44 => {
-            let (cw, ch) = (r.i32(24), r.i32(28));
-            let (Some(cw), Some(ch)) = (cw, ch) else { return };
-            rect32(r, 8).map(|[l, t, rr, b]| {
-                cv.shape(geom::round_rect(l, t, rr, b, f64::from(cw), f64::from(ch)), true, true);
-            })
-        }
+        44 => rect32(r, 8).zip(xy32(r, 24)).map(|([l, t, rr, b], (cw, ch))| {
+            cv.shape(geom::round_rect(l, t, rr, b, cw, ch), true, true);
+        }),
         45..=47 => arc32(r).map(|(bounds, s, e)| {
             let kind = match typ {
                 45 => ArcKind::Arc,
@@ -198,10 +227,10 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
         6 | 89 => counted(r, typ == 6).map(|pts| cv.line_chain(&pts, false, true)),
         // POLYBEZIER starts its own figure at the first point and leaves the current point alone;
         // POLYBEZIERTO continues from the current point.
-        2 | 85 => counted(r, typ == 2).and_then(|pts| {
-            let from = *pts.first()?;
-            cv.bezier(from, pts.get(1..)?);
-            Some(())
+        2 | 85 => counted(r, typ == 2).map(|pts| {
+            if let Some((from, rest)) = pts.split_first() {
+                cv.bezier(*from, rest);
+            }
         }),
         5 | 88 => counted(r, typ == 5).map(|pts| cv.bezier_to(&pts)),
         7 | 90 => poly_groups(r, typ == 7).map(|(counts, pts)| cv.shape(geom::subpaths(&pts, &counts, false), false, true)),
@@ -230,13 +259,7 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
             cv.paint_path(false, true);
             Some(())
         }
-        76 | 77 => bitblt(cv, r, typ == 77),
-        78 => maskblt(cv, r),
-        79 => plgblt(cv, r),
-        80 => set_dibits(cv, r),
-        81 => stretch_dibits(cv, r),
-        114 => alphablend(cv, r),
-        116 => transparentblt(cv, r),
+        76..=81 | EMR_ALPHABLEND | 116 => bitmap_record(cv, typ, r),
         71..=74 | 118 => {
             let read = if typ == 118 { gradient_fill(cv, r) } else { paint_region(cv, r, typ) };
             if read.is_none() {
@@ -249,6 +272,23 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
             Some(())
         }
     };
+    cv.unread |= read.is_none();
+}
+
+/// The records that draw a bitmap. None when the record ends before its fixed fields (MS-EMF 2.3.1)
+/// do, some of which then read as zero. A bitmap that is not read is counted as a dropped image.
+fn bitmap_record(cv: &mut Canvas, typ: u32, r: Bytes) -> Option<()> {
+    let (_, fields) = match typ {
+        76 => (bitblt(cv, r, false), 100),
+        77 => (bitblt(cv, r, true), 108),
+        78 => (maskblt(cv, r), 128),
+        79 => (plgblt(cv, r), 140),
+        80 => (set_dibits(cv, r), 76),
+        81 => (stretch_dibits(cv, r), 80),
+        EMR_ALPHABLEND => (alphablend(cv, r), 108),
+        _ => (transparentblt(cv, r), 108),
+    };
+    (r.0.len() >= fields).then_some(())
 }
 
 /// Records that change nothing the picture keeps: the header, the brush origin, mapper flags,
@@ -269,7 +309,11 @@ fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
         return Some(());
     }
     match held_rects(r, 16, cb as usize) {
-        Some(rects) => cv.select_clip_rects(&rects, mode),
+        Some(rects) => {
+            // The region data can count more rectangles than it holds.
+            cv.unread |= r.u32(24).is_some_and(|count| rects.len() < count as usize);
+            cv.select_clip_rects(&rects, mode);
+        }
         None => cv.ignore_clip(),
     }
     Some(())
@@ -428,10 +472,11 @@ fn create_ext_pen(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let (style, width, brush, color) = (r.u32(28)?, r.u32(32)?, r.u32(36)?, r.u32(40)?);
     let width = if style & PS_TYPE_MASK == PS_COSMETIC { 0.0 } else { f64::from(width) };
     let n = (r.u32(48).unwrap_or(0) as usize).min(MAX_DASH_ENTRIES);
-    let entries = (0..n).map_while(|i| r.u32(52 + i * 4)).map(f64::from).collect();
+    let entries: Vec<f64> = (0..n).map_while(|i| r.u32(52 + i * 4)).map(f64::from).collect();
+    let read = r.u32(48).is_some_and(|count| entries.len() == count as usize);
     let style = if brush == BS_NULL { PS_NULL } else { style };
     cv.add_object(Some(slot), Obj::Pen(Pen { style, width, color: colorref(color), entries }));
-    Some(())
+    read.then_some(())
 }
 
 /// EMR_CREATEBRUSHINDIRECT: handle, LogBrush32 (style, colour, hatch).
@@ -444,7 +489,7 @@ fn create_brush(cv: &mut Canvas, r: Bytes) -> Option<()> {
         b.hatch = r.u32(20).unwrap_or(0);
     }
     cv.add_object(Some(slot), Obj::Brush(b));
-    Some(())
+    (r.0.len() >= 24).then_some(())
 }
 
 /// EMR_CREATEDIBPATTERNBRUSHPT (94) and EMR_CREATEMONOBRUSH (93): handle, colour usage, then the
@@ -463,7 +508,7 @@ fn create_dib_brush(cv: &mut Canvas, r: Bytes, mono: bool) -> Option<()> {
         if !info.is_some_and(|i| dib::has_no_pixels(i, bits)) {
             cv.drop_image();
         }
-        return None;
+        return Some(());
     };
     cv.add_object(Some(slot), Obj::Brush(b));
     Some(())
@@ -492,17 +537,19 @@ fn create_font(cv: &mut Canvas, r: Bytes) -> Option<()> {
         charset: byte(35),
     };
     cv.add_object(Some(slot), Obj::Font(Arc::new(LogFont { font, escapement: f64::from(escapement) })));
-    Some(())
+    (r.0.len() >= 104).then_some(())
 }
 
 /// The dx array at `off` for `n` characters: i32 advances, or (dx, dy) pairs under ETO_PDY (only
-/// dx is used). Empty when absent or short.
-fn dx_array(r: Bytes, off: usize, n: usize, opts: u32) -> Vec<f32> {
+/// dx is used). Empty when absent or without every dx; one that ends early sets [`Canvas::unread`].
+fn dx_array(cv: &mut Canvas, r: Bytes, off: usize, n: usize, opts: u32) -> Vec<f32> {
     let step = if opts & ETO_PDY != 0 { 8 } else { 4 };
     if off == 0 {
         return Vec::new();
     }
     let dx: Vec<f32> = (0..n).map_while(|i| r.i32(off.checked_add(i.checked_mul(step)?)?)).map(|v| v as f32).collect();
+    let end = n.checked_mul(step).and_then(|len| len.checked_add(off));
+    cv.unread |= n > 0 && end.is_none_or(|end| end > r.0.len());
     if dx.len() == n { dx } else { Vec::new() }
 }
 
@@ -512,14 +559,14 @@ fn dx_array(r: Bytes, off: usize, n: usize, opts: u32) -> Vec<f32> {
 /// glyphs of a font the reader cannot match, so they are left out.
 fn ext_text_out(cv: &mut Canvas, r: Bytes, wide: bool) -> Option<()> {
     let at = xy32(r, 36)?;
-    let n = (r.u32(44)? as usize).min(MAX_CHARS);
+    let n = cv.chars_read(r.u32(44)? as usize, MAX_CHARS);
     let off = r.u32(48)? as usize;
     let opts = r.u32(52)?;
     let (rect, dx_off) = if opts & ETO_NO_RECT != 0 { (None, r.u32(56)?) } else { (rect32(r, 56), r.u32(72)?) };
     if opts & ETO_GLYPH_INDEX != 0 {
-        return None;
+        return (n == 0).then_some(());
     }
-    let dx = dx_array(r, dx_off as usize, n, opts);
+    let dx = dx_array(cv, r, dx_off as usize, n, opts);
     let (text, dx) = if wide {
         let raw = r.slice(off, n.checked_mul(2)?)?;
         let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
@@ -535,10 +582,10 @@ fn ext_text_out(cv: &mut Canvas, r: Bytes, wide: bool) -> Option<()> {
 /// bounds (absent under ETO_NO_RECT), then the characters: 8-bit under ETO_SMALL_CHARS, else UTF-16.
 fn small_text_out(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let at = xy32(r, 8)?;
-    let n = (r.u32(16)? as usize).min(MAX_CHARS);
+    let n = cv.chars_read(r.u32(16)? as usize, MAX_CHARS);
     let opts = r.u32(20)?;
     if opts & ETO_GLYPH_INDEX != 0 {
-        return None;
+        return (n == 0).then_some(());
     }
     let (rect, off) = if opts & ETO_NO_RECT != 0 { (None, 36) } else { (rect32(r, 36), 52) };
     let (text, _) = if opts & ETO_SMALL_CHARS != 0 {

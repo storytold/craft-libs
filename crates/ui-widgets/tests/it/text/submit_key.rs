@@ -4,6 +4,8 @@
 use craft_theme::Rgba;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::primitives::SubmitKey;
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{HexCodec, TextField};
 use egui::{Key, Modifiers};
@@ -58,6 +60,29 @@ fn enter_submits_and_shift_enter_breaks_a_line_under_the_enter_key() {
     let (text, submits) = press_enter(SubmitKey::default(), Modifiers::COMMAND);
     assert_eq!(submits, 1, "Cmd+Enter submits once under the default key");
     assert_eq!(text, "Hi", "Cmd+Enter under the default key leaves the text unchanged");
+}
+
+/// A field that submits, and one of several lines, take every Enter: when a slow frame gets two from a held key, the
+/// scope's default action takes neither.
+#[trial]
+fn two_enters_in_one_frame_are_both_the_fields() {
+    for (lines, typed) in [(1, "Hi"), (3, "Hi\n\n")] {
+        let text = Rc::new(RefCell::new(String::new()));
+        let defaults = Rc::new(Cell::new(0u32));
+        let (shown, seen) = (text.clone(), defaults.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shown.borrow_mut();
+            let field = TextField::new("Reply", Bind::bound(&mut *value));
+            if lines == 1 { field.submits() } else { field.lines(lines) }.show(ui);
+            seen.set(seen.get() + u32::from(craft_ui::testing::focus::take_submit(ui.ctx())));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).type_text("Hi");
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), key_repeat(Key::Enter, Modifiers::NONE)]);
+        fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]).settle();
+        assert_eq!(*text.borrow(), typed, "lines: {lines}");
+        assert_eq!(defaults.get(), 0, "lines: {lines}");
+    }
 }
 
 /// With `enter_ends_edit`, an Enter on a typed value is the field's whether the codec takes the text or refuses it, and

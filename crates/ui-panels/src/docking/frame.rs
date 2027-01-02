@@ -76,12 +76,16 @@ pub fn maximize<'a, P: Clone + Eq + Hash>(
     // Only a docked panel maximizes its frame.
     let frame = maximized.and_then(|panel| match layout.place(panel)? {
         place @ PanelPlace::Node(_) => {
-            let node = layout.node_of(&place)?;
-            Some((panel.clone(), path_of(&place), node.clone()))
+            let mut node = layout.node_of(&place)?.clone();
+            // A maximized frame shows its panel, also while its row is minimized.
+            if let Node::Tabs { minimized, .. } = &mut node {
+                *minimized = false;
+            }
+            Some((panel.clone(), path_of(&place), node))
         }
         place @ PanelPlace::Dock { .. } => {
             let group = layout.group(&place)?;
-            Some((panel.clone(), path_of(&place), Node::tabs(group.panels.clone(), group.active)))
+            Some((panel.clone(), path_of(&place), tabs_of(group.clone())))
         }
         _ => None,
     });
@@ -131,6 +135,15 @@ fn visible<P>(node: &Node<P>, hidden: &dyn Fn(&P) -> bool) -> bool {
     }
 }
 
+/// `group` as a frame of the tree, its tab strip hidden or shown as the group has it.
+fn tabs_of<P>(group: Group<P>) -> Node<P> {
+    let mut node = Node::tabs(group.panels, group.active);
+    if let Node::Tabs { tabs_hidden, .. } = &mut node {
+        *tabs_hidden = group.tabs_hidden;
+    }
+    node
+}
+
 /// `node` without hidden panels; a split with one visible side becomes that side. Records the layout path of every
 /// split kept, by its path in the pruned tree.
 fn prune<P: Clone + PartialEq>(
@@ -155,7 +168,11 @@ fn prune<P: Clone + PartialEq>(
         },
         Node::Tabs { panels, active, .. } => {
             let group = prune_group(&Group::new(panels.clone(), *active), hidden)?;
-            Some(Node::tabs(group.panels, group.active))
+            let mut kept = node.clone();
+            if let Node::Tabs { panels, active, .. } = &mut kept {
+                (*panels, *active) = (group.panels, group.active);
+            }
+            Some(kept)
         }
         Node::Stack { entries, .. } => {
             let entries: Vec<_> = entries.iter().filter(|entry| !hidden(&entry.panel)).cloned().collect();

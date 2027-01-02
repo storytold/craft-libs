@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, ShaperRules, cluster_characters, is_hidden};
 use craft_font_cmap::CharacterMap;
+use craft_font_info::authored_names::published_language;
 use craft_font_instructions::FaceOutlines;
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
@@ -710,25 +711,32 @@ pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: boo
 
 /// The [`language_distance`] of a name in the interface language but in another script: Simplified Chinese for
 /// Traditional, Cyrillic Serbian for Latin.
-const OTHER_SCRIPT: u8 = 3;
+const OTHER_SCRIPT: u8 = 4;
 
 /// How far a name's language tag is from the interface language `wanted`, or `None` for another language: 0 the same
-/// tag, 1 the same language in the same script, 2 Traditional Chinese with the forms of the other region (`zh-HK` for
-/// `zh-TW`), [`OTHER_SCRIPT`]. `zh-Hant` names no region and is also the tag of a font's Hong Kong record, so it is 1
-/// for every Traditional Chinese interface.
+/// tag, 1 the same language, script and region (`zh-SG` for `zh-Hans-SG`), 2 the same language in the same script, 3
+/// Traditional Chinese with the forms of the other region (`zh-HK` for `zh-TW`), [`OTHER_SCRIPT`]. `zh-Hant` names no
+/// region and is also the tag of a font's Hong Kong record, so it is 2 for every Traditional Chinese interface. A name
+/// under a Windows language ID can have another language subtag ([`published_language`]), so `no` counts as `nb`, and
+/// `nn` is a language of its own.
 fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
     fn subtags(tag: &str) -> impl Iterator<Item = &str> {
         tag.split(['-', '_'])
     }
-    if !subtags(tag).next()?.eq_ignore_ascii_case(subtags(wanted).next()?) {
+    fn primary_language(tag: &str) -> Option<&str> {
+        subtags(tag).next().map(published_language)
+    }
+    if !primary_language(tag)?.eq_ignore_ascii_case(primary_language(wanted)?) {
         return None;
     }
     if tag.len() == wanted.len() && subtags(tag).zip(subtags(wanted)).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
         return Some(0);
     }
+    let same_region = region(tag).zip(region(wanted)).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    let same_script_distance = if same_region { 1 } else { 2 };
     match (unread_script(tag), unread_script(wanted)) {
         (None, None) => {}
-        (a, b) => return Some(if a == b { 1 } else { OTHER_SCRIPT }),
+        (a, b) => return Some(if a == b { same_script_distance } else { OTHER_SCRIPT }),
     }
     // `han` gives Latin Chinese (`zh-Latn`) forms too, so the scripts are compared first.
     let wanted_scripts = craft_i18n::scripts(wanted);
@@ -738,10 +746,19 @@ fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
     Some(match (craft_i18n::han(tag), craft_i18n::han(wanted)) {
         (Some(a), Some(b)) if a != b => match (a, b) {
             (Han::Simplified, _) | (_, Han::Simplified) => OTHER_SCRIPT,
-            _ if tag.eq_ignore_ascii_case("zh-Hant") => 1,
-            _ => 2,
+            _ if tag.eq_ignore_ascii_case("zh-Hant") => 2,
+            _ => 3,
         },
-        _ => 1,
+        _ => same_script_distance,
+    })
+}
+
+/// The region subtag of a language tag. An extension or a private use names none.
+fn region(tag: &str) -> Option<&str> {
+    tag.split(['.', '@']).next()?.split(['-', '_']).skip(1).take_while(|s| s.len() != 1).find(|s| match s.len() {
+        2 => s.bytes().all(|b| b.is_ascii_alphabetic()),
+        3 => s.bytes().all(|b| b.is_ascii_digit()),
+        _ => false,
     })
 }
 

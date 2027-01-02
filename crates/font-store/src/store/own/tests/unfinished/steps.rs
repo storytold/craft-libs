@@ -4,6 +4,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use super::*;
+use crate::language_packs::tests::{InjectFailure, IoFailure};
 
 const INSTALL_RECORD: &str = ".install.json";
 
@@ -115,6 +116,57 @@ fn a_family_that_a_later_call_removed_does_not_come_back() {
         assert_eq!(store.verify(), []);
         assert_no_stages(&store);
     }
+}
+
+/// The manifest is in place without the family, but not flushed, so a power loss can bring the earlier one back. The
+/// fonts stay until it is flushed, and go back when the earlier one is there again.
+#[test]
+fn removed_fonts_stay_until_the_manifest_is_flushed() {
+    for comes_back in [false, true] {
+        let f = Fixture::new();
+        let family = f.install(&[&font("My Sans", "Regular", 600)]);
+        let (manifest, held) = (f.store.dir.join(MANIFEST), contents(&f.folder(&family)));
+        let before = std::fs::read(&manifest).unwrap();
+        let failure = InjectFailure::new(IoFailure::FolderFlush);
+        f.store.remove_family(SOURCE, "My Sans").unwrap();
+        let stage = stage_of(&f.store);
+        for _ in 0..2 {
+            let (record, fonts): (Vec<_>, Vec<_>) = contents(&stage).into_iter().partition(|(name, _)| name == ".removal.json");
+            assert_eq!((record.len(), fonts), (1, held.clone()), "comes_back: {comes_back}");
+            drop(f.store.lock().unwrap());
+        }
+        drop(failure);
+        if comes_back {
+            std::fs::write(&manifest, &before).unwrap();
+        }
+        drop(f.store.lock().unwrap());
+        assert_eq!(f.store.installed_family(SOURCE, "My Sans"), comes_back.then(|| family.clone()));
+        assert_eq!(contents(&f.folder(&family)), if comes_back { held } else { Vec::new() });
+        assert_no_stages(&f.store);
+    }
+}
+
+/// A removal of two fonts waits, as another program has the place of one, and a later call removes that one. The font that
+/// waits is deleted only once the manifest which says that is flushed.
+#[test]
+fn a_font_that_a_later_call_removed_stays_until_the_manifest_is_flushed() {
+    let mut f = Fixture::new();
+    let fonts = ["Regular", "Bold", "Light"].map(|style| font("My Sans", style, 600));
+    let family = f.install(&[&fonts[0], &fonts[1], &fonts[2]]);
+    let all = names(&family);
+    let [store, _] = interrupted(&f.root, &mut f.store, |store| store.remove_files(SOURCE, "My Sans", &all[..2]));
+    let folder = store.dir.join(&family.dir);
+    std::fs::write(folder.join(&all[0]), b"mine").unwrap();
+    store.remove_files(SOURCE, "My Sans", &all[..1]).unwrap();
+    let waiting = stage_of(&store).join(&all[0]);
+    let failure = InjectFailure::new(IoFailure::FolderFlush);
+    drop(store.lock().unwrap());
+    assert_eq!(sha256_hex(&std::fs::read(&waiting).unwrap()), family.files[0].sha256);
+    drop(failure);
+    drop(store.lock().unwrap());
+    assert_eq!(entries(&folder), all[1..]);
+    assert_eq!(store.verify(), []);
+    assert_no_stages(&store);
 }
 
 /// The app replaces the build that a waiting removal took out: the earlier build is no font of the family any
@@ -678,7 +730,7 @@ fn a_replaced_font_that_cannot_move_to_the_removed_ones_is_kept_where_it_is() {
 }
 
 /// The replaced font can't move to the removed ones, and the record of the removal, which names it, can't be deleted
-/// or emptied: the next calls finish that removal, but the font stays for the user.
+/// or emptied: no later call finishes that removal, so its files stay for the user, and so does the font.
 #[cfg(unix)]
 #[test]
 fn a_replaced_font_that_is_kept_outlives_the_removal_that_named_it() {
@@ -692,24 +744,33 @@ fn a_replaced_font_that_is_kept_outlives_the_removal_that_named_it() {
         set_mode(&stage.join(".removal.json"), 0o400);
         set_mode(&stage, 0o500);
     });
-    let (name, removal) = (format!("{}.old", family.files[0].name), stage_of(&f.store));
+    let (name, removing) = (format!("{}.old", family.files[0].name), f.store.dir.join(REMOVING));
+    let [stage, mark] = <[String; 2]>::try_from(entries(&removing)).unwrap();
+    assert_eq!(mark, format!("{stage}.kept"));
+    let removal = removing.join(stage);
     let record: serde_json::Value = serde_json::from_slice(&std::fs::read(removal.join(".removal.json")).unwrap()).unwrap();
     assert_eq!(record["waiting"][0]["name"], family.files[0].name.as_str());
     let staging = f.store.dir.join(STAGING);
     let old = staging.join(&entries(&staging)[0]).join(&name);
-    let assert_kept = || {
+    let first = &family.files[0].name;
+    let assert_kept = |old: &Path| {
         drop(f.store.lock().unwrap());
-        assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256);
-        assert!(!f.folder(&family).join(&family.files[0].name).exists());
+        assert_eq!(sha256_hex(&std::fs::read(old).unwrap()), family.files[0].sha256);
+        assert_eq!(std::fs::read(removal.join(first)).unwrap(), b"mine");
+        assert!(!f.folder(&family).join(first).exists());
     };
     std::fs::remove_dir_all(aside_of(&copy)).unwrap();
-    assert_kept();
-    assert!(!copy.exists(), "the removal was tried again");
+    assert_kept(&old);
+    assert_kept(&old);
+    assert!(copy.exists(), "the removal isn't tried again");
+
+    // The record goes once it can, and the font moves to the files that it was kept with.
     set_mode(&removal, 0o700);
     set_mode(&removal.join(".removal.json"), 0o600);
-    assert_kept();
-    assert_eq!(entries(&f.store.dir.join(REMOVING)), [""; 0]);
-    assert_kept();
+    assert_kept(&removal.join(&name));
+    assert_eq!(entries(&removal), [first.as_str(), name.as_str()]);
+    assert_eq!(entries(&removing).len(), 1, "no mark is left beside the folder");
+    assert_kept(&removal.join(&name));
 }
 
 /// The only temporary folder of an install in the store at `dir`, and that of a removal.
