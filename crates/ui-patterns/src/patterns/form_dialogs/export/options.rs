@@ -47,6 +47,7 @@ craft_ui::words! {
         none: "formatOptions.none" = "None";
         lzw: "formatOptions.lzw" = "LZW";
         zip: "formatOptions.zip" = "ZIP";
+        big_tiff: "formatOptions.bigTiff" = "Use BigTIFF format";
         pyramid: "formatOptions.pyramid" = "Save Image Pyramid";
         transparency: "formatOptions.transparency" = "Save Transparency";
         mipmaps: "formatOptions.mipmaps" = "Generate Mipmaps";
@@ -181,6 +182,8 @@ pub struct TiffOptions {
     pub compression: TiffCompression,
     /// Save the reduced-resolution levels of a pyramidal TIFF.
     pub pyramid: bool,
+    /// Force a BigTIFF header even for a small image. False leaves the encoder free to choose.
+    pub big_tiff: bool,
     /// Keep the transparency as an alpha channel.
     pub transparency: bool,
 }
@@ -338,6 +341,7 @@ const DISCARD_LAYERS: &str = "discardLayers";
 const DONT_SHOW_AGAIN: &str = "dontShowAgain";
 const BITS: &str = "bits";
 const COMPRESSION: &str = "compression";
+const BIG_TIFF: &str = "bigTiff";
 const PYRAMID: &str = "pyramid";
 const TRANSPARENCY: &str = "transparency";
 const MIPMAPS: &str = "mipmaps";
@@ -712,6 +716,7 @@ fn tiff_params(words: &FormatOptionsWords, options: TiffOptions, document: TiffD
         .collect();
     rows.push(Param::new(COMPRESSION, words.compression.clone(), ParamKind::radio(compressions, Some(options.compression.id().to_owned()))));
     rows.push(Param::new(PYRAMID, words.pyramid.clone(), ParamKind::bool(options.pyramid)));
+    rows.push(Param::new(BIG_TIFF, words.big_tiff.clone(), ParamKind::bool(options.big_tiff)).not_remembered());
     if document.transparent {
         rows.push(Param::new(TRANSPARENCY, words.transparency.clone(), ParamKind::bool(options.transparency)));
     }
@@ -794,6 +799,7 @@ fn answer(start: FormatOptions, fields: &DialogFields) -> FormatOptions {
             dont_show_again: fields.bool(DONT_SHOW_AGAIN).unwrap_or_default(),
             compression: fields.text(COMPRESSION).map(TiffCompression::from_id).unwrap_or_default(),
             pyramid: fields.bool(PYRAMID).unwrap_or_default(),
+            big_tiff: fields.bool(BIG_TIFF).unwrap_or_default(),
             transparency: fields.bool(TRANSPARENCY).unwrap_or_default(),
         }),
         ExportOptionsKind::Targa => {
