@@ -222,7 +222,8 @@ pub trait LayerTree: PlainData {
 
     /// Whether layer `id` takes a label colour from the eye column's menu. The menu on the eye of a layer that takes none
     /// lists only its visibility entries, and a colour picked for several selected layers goes only to those that take
-    /// one. Asked again while the menu is open. By default every layer does; VectorCraft answers `true` for layers only, not for the objects in them.
+    /// one. The open menu asks again in every pass. By default every layer does; VectorCraft answers `true` for layers
+    /// only, not for the objects in them.
     fn label_colors_in_eye_menu(&self, id: &Self::Id) -> bool {
         let _ = id;
         true
