@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: look-around and back-references in find
+
+- A regular expression with look-around (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`,
+  `\k<name>`, `(?P=name)`), which the linear-time engine refuses, compiles to fancy-regex's backtracking engine,
+  stopped after `BACKTRACK_LIMIT` steps at any one start position, so a long text alone never stops it, and after
+  `SEARCH_TIME` (2 seconds) in one call; every other expression keeps the linear-time engine. Case folding, groups and
+  replacements work with both.
+- `FindPattern::try_find_all` and `FindPattern::try_find_page` say when the backtracking engine gave up
+  (`RegexError::TooComplex`); `find_all` and `find_page` keep the matches found until then.
+- `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
+  It is read from each engine's own parse, so in an extended-mode (`(?x)`) comment or a class it is text, as before.
+- An expression the backtracking engine refuses gets the same `RegexError` as the same mistake without look-around
+  (`BadEscape`, `UnclosedGroup`, `UnopenedGroup`, `BadGroupName`, …), not `Unsupported`; it refuses what the
+  linear-time engine refuses though fancy-regex would take it: a repeated group name, a name that is not one (`1`)
+  and a count that runs downwards (`x{2,1}`).
+- `\K` and `\G` are refused (`RegexError::Unsupported`), with or without look-around, so a replacement never gets empty groups for a match that
+  depends on where the search started.
+- A look-behind whose reverse automaton would pass 10 MiB, such as `(?<=(?:a{1000}){1000}b*)x`, is refused
+  (`RegexError::TooBig`) instead of being built without a limit.
+- Subroutine calls (`\g<1>`, `(?P>name)`), which the backtracking engine inlines while compiling, are refused
+  (`RegexError::Unsupported`), with or without look-around, and its program is capped (`RegexError::TooBig`), so a short expression cannot build a
+  huge program before the step limit applies.
+- Words: `find.regexRecursion` and `find.regexTooComplex`; `find.regexUnsupported` now says "This kind of
+  expression is not supported".
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
