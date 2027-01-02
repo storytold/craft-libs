@@ -230,7 +230,7 @@
       "path": "src/font/cid.rs",
       "source_sha256": "c1dbe7fe5b7f7092d97b84063008df54aebf87db4ba1fdb3a179fab9fe6674b8",
       "source_git_blob": "b99dcbc116ca1169df3a229eafd05ee5b9204626",
-      "sha256": "44f739e2ea47ec3b29c224a20c5f5c100ea4ee23d41753601cf908b374f117eb"
+      "sha256": "6e16219ac4fb4cffb4c4f17c4dde34678dd502d62e106c68e8ceaae3e7d819d1"
     },
     {
       "path": "src/font/generated/glyph_names.rs",
@@ -302,7 +302,7 @@
       "path": "src/font/mod.rs",
       "source_sha256": "7e6411927d91205ca76c6b59f9d737cd1104d066f8cfcc0a87f481016ef30313",
       "source_git_blob": "7c8c8d086d59139df791cdb6952506473ec4b5a7",
-      "sha256": "a0becf9d0825d619c5e070615e12c97abf2d15fd506aee3055d1b30a2f4232c5"
+      "sha256": "5326ff5a1c1ae9f120690b3637b4cb242dca0af6dbec4230438b269c947f6c67"
     },
     {
       "path": "src/font/outline.rs",
