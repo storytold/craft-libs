@@ -4,8 +4,8 @@
 use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, CursorIcon, CursorPriority, EditCommand, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape,
-    PartKey, PointerButton, PressPhase, Roving, Sense,
+    Axis, CancelReason, CanvasView, CursorIcon, CursorPriority, EditCommand, GesturePhase, Granularity, HitLevel, HitPriority, HitShape, Intent,
+    Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
 };
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_space};
 use craft_ui::contract::{
@@ -534,6 +534,16 @@ impl Component for PinWarp<'_> {
         let pins = cx.value().cloned().unwrap_or_default();
         self.run_pointer(cx, &space, &pins);
         self.run_keys(cx, &space, &pins);
+        // Keep the readout only for the live turn, even while the pointer rests between moves.
+        let Some(Drag { kind: Kind::Turn { pin, .. }, began: true, .. }) = cx.press_slot::<Drag>().as_ref() else { return };
+        let index = *pin;
+        if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            && let Some(pin) = cx.value().and_then(|pins| pins.get(index))
+            && let Some(angle) = pin.angle
+        {
+            let degrees = cx.env.units().number(angle, 1..=1);
+            craft_ui::contract::ghost::readout(&cx.ctx, &cx.env, space.view.to_screen(pin.at), &[(Label::from(""), format!("{degrees}°"))]);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
