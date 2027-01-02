@@ -73,6 +73,7 @@ fn a_fragmented_file_cut_short_lists_the_samples_it_holds() {
         for (t, w) in f.tracks.iter().zip(&whole.tracks) {
             let held = held(w, &moofs, len);
             assert_eq!(t.samples, held, "track {} cut at {len} of {}", t.id, file.len());
+            assert_eq!(t.held_samples(), held, "track {} cut at {len} of {}", t.id, file.len());
             assert_eq!(t.duration, duration(&held), "track {} cut at {len}", t.id);
         }
     }
