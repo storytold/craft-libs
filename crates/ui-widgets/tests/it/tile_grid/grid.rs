@@ -1295,6 +1295,51 @@ fn a_drag_whose_tiles_leave_ends_without_a_reorder() {
     assert_eq!(reorders.get(), 0, "a drag whose tile left the source ends without a reorder");
 }
 
+/// The insert gap before the first column and the end gap after the last tile lie inside the grid: a gap on a card's
+/// edge reaches past the grid's inset, so the grid's edge would cut its button.
+#[craft_ui::testing::trial]
+fn the_first_and_last_insert_gaps_lie_inside_the_grid() {
+    let shown = Shown::shared();
+    let held = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..3).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let name = |at: usize| Label::from(format!("Insert before {}", at + 1));
+        let out = TileGrid::new("Library").insert_gaps(&name).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    fixture.room(Vec2::new(600.0, 300.0));
+    fixture.settle();
+    let view = shown.borrow().view;
+    let first = fixture.by_label("Insert before 1").expect("the gap before the first tile").rect;
+    let end = fixture.by_label("Insert before 4").expect("the gap after the last tile").rect;
+    assert!(first.left() >= view.left(), "the first gap {first:?} starts inside the grid {view:?}");
+    assert!(end.right() <= view.right(), "the end gap {end:?} ends inside the grid {view:?}");
+}
+
+/// Tiles that a fixed column count pushes past a narrow view take no insert gap at its edge: each gap stays its own target.
+#[craft_ui::testing::trial]
+fn tiles_past_a_narrow_view_take_no_gap_at_its_edge() {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..8).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(100, 0, 8, "Morning")];
+        let name = |at: usize| Label::from(format!("Insert before {}", at + 1));
+        let _ =
+            TileGrid::new("Library")
+                .column_rule(ColumnRule::Exactly(8))
+                .groups(&groups)
+                .insert_gaps(&name)
+                .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(60.0, 400.0)).settle();
+    let gaps: Vec<Rect> = (1..=9).filter_map(|at| fixture.by_label(&format!("Insert before {at}"))).map(|gap| gap.rect).collect();
+    assert!(!gaps.is_empty(), "the gaps in view show");
+    for (at, gap) in gaps.iter().enumerate() {
+        assert!(gaps[..at].iter().all(|other| other != gap), "two gaps share {gap:?}: {gaps:?}");
+    }
+}
+
 /// With rows scrolled out of view, an insert gap is named by and reports the display position of the tile it
 /// precedes, sits on that tile's start edge, and no gap shows for a position out of view or past the tiles in view.
 #[craft_ui::testing::trial]
