@@ -20,12 +20,22 @@ use craft_tiff::{Ifd, Tiff};
 use serde::{Deserialize, Serialize};
 
 /// The shutter a photo was taken with, and the camera's count of mechanical releases when the file holds one.
+///
+/// Built with [`Shutter::new`]: more of what a camera records about its shutter may be added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Shutter {
     pub kind: ShutterKind,
     /// The camera's count of mechanical shutter releases, this one included: only on a mechanical frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+}
+
+impl Shutter {
+    /// A photo taken with the `kind` shutter, and the camera's count of mechanical releases if the file holds one.
+    pub fn new(kind: ShutterKind, count: Option<u32>) -> Self {
+        Self { kind, count }
+    }
 }
 
 /// Which shutter exposed the photo.
@@ -91,7 +101,7 @@ pub(crate) fn sony(ifd: &Ifd, model: Option<&str>) -> Option<Shutter> {
             Some(u32::from_le_bytes(v))
         })
         .filter(|n| (1..MAX_COUNT).contains(n));
-    Some(Shutter { kind, count })
+    Some(Shutter::new(kind, count))
 }
 
 #[cfg(test)]

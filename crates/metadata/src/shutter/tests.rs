@@ -118,7 +118,7 @@ fn a_count_block_the_decoder_does_not_read_costs_the_header_read_nothing() {
     let mech = file("ILCE-7M5", (0, 0), 0, 3908);
     for len in [3 << 20, 200] {
         let f = with_far_9050(mech.clone(), len);
-        assert_eq!(read(&f), Some(Shutter { kind: ShutterKind::Mechanical, count: None }), "{len}");
+        assert_eq!(read(&f), Some(Shutter::new(ShutterKind::Mechanical, None)), "{len}");
         let r = header_read(&f);
         assert_eq!(r.shutter, read(&f), "{len}");
         assert!(r.bytes_read <= HEADER_PREFIX, "{len}: read {} bytes", r.bytes_read);
