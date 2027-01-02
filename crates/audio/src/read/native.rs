@@ -1,7 +1,7 @@
 //! The native decode path: craft-media's demuxers (ISO BMFF / QuickTime, Matroska / WebM), raw
-//! ADTS, AC-3 and MPEG audio streams, and WAV / AIFF PCM, feeding [`TrackDecoder`].
-//! [`Native::open`] answers `None` for a stream with no native codec (FLAC, Vorbis in Matroska,
-//! ...) or a container these demuxers do not read; the caller then uses symphonia.
+//! ADTS, AC-3 and MPEG audio streams, `.flac` files, and WAV / AIFF PCM, feeding [`TrackDecoder`].
+//! [`Native::open`] answers `None` for a stream with no native codec (Vorbis in Matroska, ...) or
+//! a container these demuxers do not read; the caller then uses symphonia.
 //!
 //! Every container is a [`Packets`] source over a [`Src`], read packet by packet, so a decode
 //! streams. Timing follows the containers: MP4 edit lists (AAC priming, Opus pre-skip), Matroska
@@ -10,6 +10,7 @@
 //! delay and padding from its LAME tag, so a file decodes to exactly its presentation length.
 
 use super::aiff;
+use super::flac_file::{self, FlacFrame};
 use super::id3v2_len;
 use super::source::{Src, io_error};
 use super::wav::{self, WavParse};
@@ -84,6 +85,9 @@ enum Packets<'a> {
         /// The packets that follow a granule position jump [`bound_gaps`] took out.
         jumps: Vec<bool>,
     },
+    /// The frames of a `.flac` file, with the lost audio before each; `counted` once the loss
+    /// before frame `next` is counted as damage.
+    Flac { frames: Vec<FlacFrame>, src: Src<'a>, next: usize, counted: bool },
     /// Frames of a raw stream: `(offset, length, decoded frames)`.
     Raw { frames: Vec<(u64, u32, u32)>, src: Src<'a>, next: usize },
     /// Interleaved PCM in `start..start + frames * frame_bytes` (WAV, AIFF).
@@ -115,6 +119,12 @@ impl Packets<'_> {
                 *next += 1;
                 Some(src.read(at, len as usize).map(whole))
             }
+            Packets::Flac { frames, src, next, counted } => {
+                let f = *frames.get(*next)?;
+                *next += 1;
+                *counted = false;
+                Some(src.read(f.offset, f.len as usize).map(whole))
+            }
             Packets::Pcm { src, start, frames, frame_bytes, next_frame } => {
                 let n = (*frames - *next_frame).min(PCM_PACKET_FRAMES);
                 if n == 0 {
@@ -132,16 +142,30 @@ impl Packets<'_> {
         }
     }
 
-    /// Where the next packet's decoded audio starts on the decoded timeline, for Ogg: a packet
-    /// after a lost page is placed by its page's granule position, after a gap. `None` for the
-    /// other containers and at the end.
+    /// Where the next packet's decoded audio starts on the decoded timeline, for Ogg and `.flac`
+    /// files: a packet after a lost Ogg page is placed by its page's granule position, and a FLAC
+    /// frame after lost frames by its frame number, after a gap. `None` for the other containers
+    /// and at the end.
     fn next_start(&self) -> Option<u64> {
         match self {
             Packets::Ogg { next, starts, .. } => {
                 let base = starts.first().copied()?;
                 starts.get(*next).map(|&s| u64::try_from(s.saturating_sub(base)).unwrap_or(0))
             }
+            Packets::Flac { frames, next, .. } => frames.get(*next).map(|f| f.start.saturating_add(f.lost)),
             _ => None,
+        }
+    }
+
+    /// Whether FLAC frames were lost before the next frame and that loss is not counted yet; it is
+    /// counted from now on.
+    fn count_loss(&mut self) -> bool {
+        match self {
+            Packets::Flac { frames, next, counted, .. } if !*counted && frames.get(*next).is_some_and(|f| f.lost > 0) => {
+                *counted = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -205,6 +229,13 @@ impl Packets<'_> {
                 });
                 let (i, s) = at_or_before(starts, frame);
                 *next = i;
+                Ok(s)
+            }
+            Packets::Flac { frames, next, counted, .. } => {
+                // A frame's place starts with the silence for the audio lost before it.
+                let (i, s) = at_or_before(frames.iter().map(|f| f.start), frame);
+                *next = i;
+                *counted = false;
                 Ok(s)
             }
             Packets::Pcm { frames, next_frame, .. } => {
@@ -425,6 +456,13 @@ impl<'a> Native<'a> {
         match sniffed.or(detected) {
             Some(Container::Wav) if wav::is_wav(&head) => single(open_wav(src)),
             Some(Container::Aiff) if aiff::is_aiff(&head) => single(open_aiff(src)),
+            // A tag longer than the head leaves the marker to its own read, whose failure is the
+            // source's, not an unknown format.
+            Some(Container::Flac) => match src.read_upto(at, 4) {
+                Ok(marker) if marker == b"fLaC" => single(Some(open_flac(src, at))),
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            },
             Some(Container::Ogg) if ogg::sniff(body) => open_ogg(src, track),
             Some(c @ (Container::Mp4 | Container::QuickTime)) if head.get(4..8) == Some(b"ftyp") => open_mp4(src, c, track),
             Some(c @ (Container::Matroska | Container::WebM)) if body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) => open_mkv(src, c, track),
@@ -455,10 +493,14 @@ impl<'a> Native<'a> {
                 self.check_decoded()?;
                 return Ok(None);
             }
-            // The frames of a lost Ogg page are silence, so the packets after it keep the places
-            // their granule positions give them; a long gap is filled a block at a time, and its
-            // part before a seek target is passed over.
+            // The frames of a lost Ogg page or of lost FLAC frames are silence, so the packets after
+            // them keep the places their granule positions or frame numbers give them; a long gap
+            // is filled a block at a time, and its part before a seek target is passed over. A
+            // FLAC loss counts as one damaged packet when its gap is reached.
             if let Some(s) = self.packets.next_start().filter(|&s| s > self.pos && self.info.channels > 0) {
+                if self.packets.count_loss() {
+                    self.info.damaged += 1;
+                }
                 if self.pos < self.from {
                     self.pos = s.min(self.from);
                     continue;
@@ -683,6 +725,24 @@ fn pcm_track<'a>(
     // The file's own description wins: its layout (an extensible mask) and stored sample format.
     n.info = AudioInfo { frames, ..info };
     Some(Ok(n))
+}
+
+/// A `.flac` file from `at`. Frames that fail their CRC-16 are left out, and the audio they held
+/// is silence, where the frame numbers after them say it was (as long as the declared length
+/// allows).
+fn open_flac<'a>(src: &Src<'a>, at: u64) -> Result<Native<'a>> {
+    let file = flac_file::open(src, at)?;
+    let params = CodecParams::new(CodecId::Flac)
+        .with_sample_rate(file.info.sample_rate)
+        .with_channels(u16::from(file.info.channels))
+        .with_extradata(file.extradata);
+    // A declared length ends the stream; without one, the index says how long it is, unless it
+    // is empty because no frame decoded: that is damage, not an empty track.
+    let declared = (file.info.total_samples > 0).then_some(file.info.total_samples);
+    let frames = declared.or((!file.frames.is_empty() || !file.rejected).then_some(file.end));
+    let packets = Packets::Flac { frames: file.frames, src: src.clone(), next: 0, counted: false };
+    native(Container::Flac, packets, &params, &[], 0, declared, frames)
+        .ok_or_else(|| AudioError::Malformed("FLAC: the STREAMINFO does not configure a decoder".into()))
 }
 
 /// Reads a raw stream in windows, for [`raw_frames`].
@@ -1702,6 +1762,23 @@ mod adts_tests {
         let file = w.finish().unwrap().into_inner();
         let (_, buf) = decode(&file, None).unwrap();
         assert_eq!(buf.frames(), 13 * 1024);
+    }
+
+    /// A source that fails where a `.flac` file's marker is read, after a tag longer than the
+    /// head, reports the failure rather than an unknown format.
+    #[test]
+    fn a_source_failing_at_the_flac_marker_is_an_io_error() {
+        let size = 300_000u32;
+        let tag = [
+            b"ID3\x03\x00\x00".to_vec(),
+            [size >> 21, size >> 14, size >> 7, size].iter().map(|v| (v & 0x7F) as u8).collect(),
+            vec![0; size as usize],
+        ]
+        .concat();
+        let good = tag.len() as u64 + 2;
+        let bytes = [tag, b"fLaC".to_vec(), vec![0; 64]].concat();
+        let src = super::Src::Shared(std::sync::Arc::new(Failing { bytes, good }));
+        assert!(matches!(super::Native::open(&src, Some(Container::Flac), None), Some(Err(AudioError::Io(_)))));
     }
 
     #[test]
