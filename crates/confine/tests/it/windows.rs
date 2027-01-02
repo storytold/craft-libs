@@ -164,6 +164,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                         let line = format!("/d /c mklink /J \"{}\" \"{}\"", sub.display(), layout.outside.display());
                         if Command::new("cmd").raw_arg(line).output().is_ok_and(|out| out.status.success()) {
                             junction = true;
+                            junctions.fetch_add(1, Ordering::SeqCst);
                             let seen = {
                                 let mut state = lock(&race);
                                 state.junction_live = true;
@@ -186,11 +187,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
             let confinement = layout.confinement();
             for attempt in 0..ATTEMPTS {
                 {
-                    let mut state = if attempt == 0 {
-                        wait_until(&race, &moved, |r| r.junction_live || r.swapper_done)
-                    } else {
-                        lock(&race)
-                    };
+                    let mut state = wait_until(&race, &moved, |r| attempt > 0 || r.junction_live || r.swapper_done);
                     if state.junction_live {
                         state.started_on_junction += 1;
                     }
