@@ -126,6 +126,34 @@ fn moving_a_freehand_outline_shifts_every_point_by_the_pointers_step() {
     assert_eq!(draft.move_to(at(0.0, 0.0, 1.0)), None);
 }
 
+#[test]
+fn a_closed_polygon_reopens_with_its_points_and_straight_segments() {
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)] {
+        draft.press(at(x, y, 1.0), true);
+        draft.release(at(x, y, 1.0));
+    }
+    let Some(DraftEvent::Closed { points, straight }) = draft.close() else { panic!("three points close") };
+    assert_eq!(draft.reopen(Vec::new(), Vec::new()), None, "nothing to reopen");
+    let past_the_end = straight.iter().copied().chain([points.len() + 4]).collect();
+    assert_eq!(draft.reopen(points.clone(), past_the_end), Some(DraftEvent::Changed));
+    assert_eq!(draft.points(), points.as_slice());
+    assert_eq!(draft.straight(), straight.as_slice(), "indices past the end go");
+    assert!(draft.takes_retract(), "the outline waits for the next click");
+    assert_eq!(draft.rubber_band(), Some([points[2], points[2]]));
+    assert_eq!(draft.reopen(points.clone(), Vec::new()), None, "an open outline stays as it is");
+    // It carries on as if never closed: a click adds a vertex, a click on the start closes.
+    assert_eq!(draft.press(at(0.0, 100.0, 1.0), true), Some(DraftEvent::Changed));
+    draft.release(at(0.0, 100.0, 1.0));
+    assert!(
+        matches!(draft.press(at(1.0, 1.0, 1.0), true), Some(DraftEvent::Closed { points, straight }) if points.len() == 4 && straight == [1, 2, 3])
+    );
+
+    let mut lasso = OutlineDraft::new(DraftKind::Mixed, REACH);
+    assert_eq!(lasso.reopen(points, Vec::new()), None, "only a Polygonal draft reopens");
+    assert!(!lasso.is_open());
+}
+
 // A Polygonal Lasso vertex is set where the button goes up: a drag without ⌥ carries the pressed vertex to the
 // release (the first one too) and leaves nothing at the press; a click without movement keeps its vertex.
 #[test]
@@ -221,4 +249,33 @@ fn a_key_held_since_the_first_press_waits_for_a_new_press() {
     alt.drag(with(350.0, 320.0, Mods::ALT));
     alt.drag(with(400.0, 330.0, Mods::ALT));
     assert!(alt.points().len() >= 4, "pressed again: the drag draws freehand {:?}", alt.points());
+}
+
+/// A retracted vertex put back with `restore` leaves the rest of the outline as it was: ⇧ held since the first press
+/// still sets the operation, not a snap, on the next click.
+#[test]
+fn a_restored_vertex_keeps_the_keys_held_since_the_first_press() {
+    let shift = |x: f64, y: f64| DraftPoint::new(Point::new(x, y), Mods::SHIFT, 1.0);
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for (x, y) in [(0.0, 0.0), (100.0, 0.0)] {
+        draft.press(shift(x, y), true);
+        draft.release(shift(x, y));
+    }
+    assert_eq!(draft.retract(), Some(DraftEvent::Changed));
+    assert_eq!(draft.restore(Point::new(100.0, 0.0), true), Some(DraftEvent::Changed));
+    assert_eq!(draft.straight(), [1]);
+    draft.press(shift(160.0, 20.0), true);
+    assert_eq!(draft.points().last(), Some(&Point::new(160.0, 20.0)), "the held ⇧ doesn't snap");
+    assert_eq!(OutlineDraft::new(DraftKind::Freehand, REACH).restore(Point::ZERO, false), None, "Polygonal only");
+}
+
+/// Enter on a two-point Polygonal outline closes it as a line that carries its straight segment.
+#[test]
+fn a_closed_line_carries_its_straight_segment() {
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for (x, y) in [(0.0, 0.0), (100.0, 0.0)] {
+        draft.press(at(x, y, 1.0), true);
+        draft.release(at(x, y, 1.0));
+    }
+    assert!(matches!(draft.close(), Some(DraftEvent::ClosedLine { straight, .. }) if straight == [1]));
 }

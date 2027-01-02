@@ -1030,7 +1030,7 @@ The crop frame's pure geometry: the box, where a press lands on it, what each ge
 
 An outline being drawn by a selection or freeform tool, and how it closes: [`OutlineDraft`].
 
-- `craft_behavior::geometry::draft::DraftEvent`: `pub enum DraftEvent { Started { intent: Mods }, Changed, Closed { points: Vec<Point>, straight: Vec<usize> }, ClosedLine { points: Vec<Point> }, Cancelled }`. What a call on an [`OutlineDraft`] did.
+- `craft_behavior::geometry::draft::DraftEvent`: `pub enum DraftEvent { Started { intent: Mods }, Changed, Closed { points: Vec<Point>, straight: Vec<usize> }, ClosedLine { points: Vec<Point>, straight: Vec<usize> }, Cancelled }`. What a call on an [`OutlineDraft`] did.
 - `craft_behavior::geometry::draft::DraftKind`: `pub enum DraftKind { Freehand, Mixed, Polygonal }`. Which tool's rules an [`OutlineDraft`] follows.
 - `craft_behavior::geometry::draft::DraftPoint`: `pub struct DraftPoint { pub at: Point, pub mods: Mods, pub zoom: f64 }`. One pointer sample for an [`OutlineDraft`].
   - `pub fn new(at: Point, mods: Mods, zoom: f64) -> Self`. A sample at `at` (document units) with `mods` held, at `zoom` screen points per unit.
@@ -1053,6 +1053,8 @@ An outline being drawn by a selection or freeform tool, and how it closes: [`Out
   - `pub fn retract_clicked(&mut self) -> Option<DraftEvent>`. The Lasso's retract: as [`retract`], except that a [`DraftKind::Mixed`] outline loses only its clicked corners, newest first.
   - `pub fn close(&mut self) -> Option<DraftEvent>`. Closes an open outline (Enter, a double-click): [`DraftEvent::Closed`] with 3 or more points, [`DraftEvent::ClosedLine`] with 2 for [`DraftKind::Polygonal`], else [`DraftEvent::Cancelled`]. `None` with no outline.
   - `pub fn close_at(&mut self, at: DraftPoint) -> Option<DraftEvent>`. A press at `at` that ends the outline with it (the Polygonal Lasso's ⌘-click): the press's vertex (where a plain click would place it) is added as the last one and the outline closes, as [`close`] does.
+  - `pub fn reopen(&mut self, points: Vec<Point>, mut straight: Vec<usize>) -> Option<DraftEvent>`. Opens `points` again as an outline waiting for the next click, with `straight` as its [`straight`] indices (those past the end are dropped), when no outline is open: a tool's undo of a close. [`DraftKind::Polygonal`] only, the one kind whose outline between clicks has no button state to restore; the modifier latches start released (the keys that began the outline were let go long before).
+  - `pub fn restore(&mut self, point: Point, straight: bool) -> Option<DraftEvent>`. Puts back the vertex [`retract`] took, `point`, as the outline's last, its incoming segment straight when `straight`: a tool's redo of a retracted vertex.
   - `pub fn cancel(&mut self) -> Option<DraftEvent>`. Drops an open outline: [`DraftEvent::Cancelled`]; `None` with no outline.
   - `pub fn points(&self) -> &[Point]`. The outline's points so far, in document units; empty with no outline.
   - `pub fn straight(&self) -> &[usize]`. Indices into [`points`] whose incoming segment is straight.

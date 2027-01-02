@@ -129,6 +129,8 @@ pub enum DraftEvent {
     ClosedLine {
         /// The outline's 2 points.
         points: Vec<Point>,
+        /// Indices of the points whose incoming segment is straight (`[1]`, or empty for an ⌥-drag).
+        straight: Vec<usize>,
     },
     /// The outline was dropped: Esc, the last vertex retracted, a document change, or a close
     /// with fewer than 3 points (2 for [`DraftKind::Polygonal`] give
@@ -569,7 +571,7 @@ impl OutlineDraft {
         self.reset();
         Some(match points.len() {
             3.. => DraftEvent::Closed { points, straight },
-            2 if self.kind == DraftKind::Polygonal => DraftEvent::ClosedLine { points },
+            2 if self.kind == DraftKind::Polygonal => DraftEvent::ClosedLine { points, straight },
             _ => DraftEvent::Cancelled,
         })
     }
@@ -591,6 +593,44 @@ impl OutlineDraft {
             }
         }
         self.close()
+    }
+
+    /// Opens `points` again as an outline waiting for the next click, with `straight` as its
+    /// [`straight`](Self::straight) indices (those past the end are dropped), when no outline is open: a
+    /// tool's undo of a close. [`DraftKind::Polygonal`] only, the one kind whose outline between clicks
+    /// has no button state to restore; the modifier latches start released (the keys that began the
+    /// outline were let go long before). The rubber band starts at the last point; the document key
+    /// stays. `None`, changing nothing, for another kind, with an outline already open, or with no
+    /// points or a point that isn't finite.
+    pub fn reopen(&mut self, points: Vec<Point>, mut straight: Vec<usize>) -> Option<DraftEvent> {
+        if self.kind != DraftKind::Polygonal || self.is_open() || points.is_empty() || points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+            return None;
+        }
+        self.reset();
+        let len = points.len();
+        straight.retain(|&i| i < len);
+        self.cursor = points.last().copied();
+        self.points = points;
+        self.straight = straight;
+        self.polygonal = true;
+        Some(DraftEvent::Changed)
+    }
+
+    /// Puts back the vertex [`retract`](Self::retract) took, `point`, as the outline's last, its
+    /// incoming segment straight when `straight`: a tool's redo of a retracted vertex. Everything
+    /// else about the open outline stays as it is, the modifier latches included. The rubber band
+    /// starts at `point`. [`DraftKind::Polygonal`] only; `None`, changing nothing, for another kind,
+    /// unless [`takes_retract`](Self::takes_retract), or for a point that isn't finite.
+    pub fn restore(&mut self, point: Point, straight: bool) -> Option<DraftEvent> {
+        if self.kind != DraftKind::Polygonal || !self.takes_retract() || !point.x.is_finite() || !point.y.is_finite() {
+            return None;
+        }
+        if straight {
+            self.straight.push(self.points.len());
+        }
+        self.points.push(point);
+        self.cursor = Some(point);
+        Some(DraftEvent::Changed)
     }
 
     /// Drops an open outline: [`DraftEvent::Cancelled`]; `None` with no outline.
