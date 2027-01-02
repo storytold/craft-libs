@@ -410,12 +410,18 @@ impl<'a, K: Value> CellSpace<'a, K> {
 
     /// Whether a walk may stop at `c`: shown, selectable, and a merged cell only at its top-left.
     fn visitable(&self, c: CellAt<u32>) -> bool {
-        !self.is_hidden(c) && self.merge_at(c).is_none_or(|m| m.top_left() == c) && self.is_selectable(c)
+        !self.is_hidden(c) && self.takes_stop(c)
+    }
+
+    /// Whether a walk may stop at the shown cell `c`: selectable, and a merged cell only at its top-left.
+    fn takes_stop(&self, c: CellAt<u32>) -> bool {
+        self.merge_at(c).is_none_or(|m| m.top_left() == c) && self.is_selectable(c)
     }
 
     /// The next visitable cell after `from` (before it with `back`) inside `range` whose row and column are not in `out`,
     /// walking along rows for Tab and down columns for Enter, wrapping to the next line; `from` `None` starts at the
-    /// range's first (last) cell, which counts itself. A merged `from` is left from its far edge.
+    /// range's first (last) cell, which counts itself. A merged `from` is left from its far edge. A hidden line is passed
+    /// as a whole, so a walk past hidden lines takes as many steps as there are lines, and none for their cells.
     fn scan(
         &self,
         range: CellRange<u32>,
@@ -434,36 +440,46 @@ impl<'a, K: Value> CellSpace<'a, K> {
                 CellAdvance::Enter => CellAt::new(minor, major),
             }
         };
-        let (major0, minor0) = pair(range.top_left());
-        let (major1, minor1) = pair(CellAt::new(range.bottom(), range.right()));
-        let step = if back { -1 } else { 1 };
-        let (mut major, mut minor) = match from {
-            None if back => (major1, minor1),
-            None => (major0, minor0),
-            Some(c) => {
-                let (major, minor) = pair(c);
-                let merge = self.merge_at(c);
-                let (_, edge) = pair(merge.as_ref().map_or(c, |m| if back { m.top_left() } else { CellAt::new(m.bottom(), m.right()) }));
-                (major, if merge.is_some() { edge } else { minor } + step)
-            }
+        let (hidden_majors, hidden_minors) = match along {
+            CellAdvance::Tab => (self.hidden_rows, self.hidden_columns),
+            CellAdvance::Enter => (self.hidden_columns, self.hidden_rows),
         };
-        loop {
-            if minor > minor1 {
-                minor = minor0;
-                major += 1;
-            } else if minor < minor0 {
-                minor = minor1;
-                major -= 1;
+        let shows = |hidden: Option<&dyn Fn(u32) -> bool>, line: i64| hidden.is_none_or(|hidden| !hidden(line as u32));
+        let corners = (pair(range.top_left()), pair(CellAt::new(range.bottom(), range.right())));
+        let ((major_start, minor_start), (major_end, minor_end)) = if back { (corners.1, corners.0) } else { corners };
+        let step = if back { -1 } else { 1 };
+        let walk = |from: i64, to: i64| (0..=(to - from) * step).map(move |by| from + by * step);
+        let stop = |major: i64, minor: i64| Some(cell((major, minor))).filter(|c| self.takes_stop(*c) && !out.contains(&(c.row, c.column)));
+        let mut next_major = major_start;
+        if let Some(c) = from {
+            let (major, _) = pair(c);
+            let (_, edge) = pair(self.merge_at(c).map_or(c, |m| if back { m.top_left() } else { CellAt::new(m.bottom(), m.right()) }));
+            if shows(hidden_majors, major) {
+                let mut rest = walk(edge + step, minor_end).filter(|minor| shows(hidden_minors, *minor));
+                if let Some(found) = rest.find_map(|minor| stop(major, minor)) {
+                    return Some(found);
+                }
             }
-            if major > major1 || major < major0 {
-                return None;
-            }
-            let c = cell((major, minor));
-            if self.visitable(c) && !out.contains(&(c.row, c.column)) {
-                return Some(c);
-            }
-            minor += step;
+            next_major = major + step;
         }
+        let mut majors = walk(next_major, major_end).filter(|major| shows(hidden_majors, *major));
+        // The first whole line finds which cells of a line show, as runs in the order of the walk. The next lines go over
+        // these runs.
+        let first = majors.next()?;
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        for minor in walk(minor_start, minor_end).filter(|minor| shows(hidden_minors, *minor)) {
+            if let Some(found) = stop(first, minor) {
+                return Some(found);
+            }
+            match runs.last_mut() {
+                Some((_, last)) if *last + step == minor => *last = minor,
+                _ => runs.push((minor, minor)),
+            }
+        }
+        if runs.is_empty() {
+            return None;
+        }
+        majors.find_map(|major| runs.iter().flat_map(|&(from, to)| walk(from, to)).find_map(|minor| stop(major, minor)))
     }
 }
 
