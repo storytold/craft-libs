@@ -330,7 +330,7 @@ impl Component for CaptionButton {
             (Face::Adwaita, _) => (states(cx.color(colors.text.normal.with_alpha(ADWAITA_DISC_ALPHA)), hover, pressed), normal),
             // KWin inverts a lit button: the disc takes the glyph colour (Close its red) and the glyph the bar's.
             (Face::Breeze, true) => (states(transparent, close, close_pressed), close_text),
-            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.text.muted)), cx.color(colors.surface.chrome)),
+            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.text.muted)), cx.color(colors.surface.menu_bar)),
         };
         let glyph = IconLook::new(
             if key.face.round() { ROUND_GLYPH } else { WINDOWS_GLYPH },

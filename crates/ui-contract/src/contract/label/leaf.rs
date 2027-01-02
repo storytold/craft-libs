@@ -635,11 +635,13 @@ pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String>
     Some(colon_of(&env.words::<CommonWords>()))
 }
 
-/// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
-/// Translucent ink is measured as it shows over each.
+/// Whether `ink` passes text contrast on every surface a label sits on: chrome, the bars, background, panel, dialog
+/// and popup. Translucent ink is measured as it shows over each.
 fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
     let min = craft_theme::text_contrast_min(cx.contrast());
-    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup].iter().all(|&kind| {
+    let bars = [SurfaceKind::MenuBar, SurfaceKind::OptionsBar, SurfaceKind::ToolBar, SurfaceKind::StatusBar];
+    let rest = [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup];
+    bars.into_iter().chain(rest).all(|kind| {
         let fill = craft_theme::Rgba::from(cx.surface(kind).fill);
         craft_theme::contrast_ratio(craft_theme::over(ink, fill), fill) >= min
     })

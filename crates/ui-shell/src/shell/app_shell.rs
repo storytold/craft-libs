@@ -75,6 +75,8 @@ type VersionFn<'a, S> = Box<dyn Fn(&S) -> Option<u64> + 'a>;
 #[derive(Clone, crate::contract::MemoProps)]
 struct SlotPlace {
     key: SlotKey,
+    /// The surface of the pane ([`Placed::surface`]).
+    surface: SurfaceKind,
     edge: PaneEdge,
     /// The slot's extent along its edge, as it was laid out.
     extent: f32,
@@ -124,7 +126,7 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, floating_at, label, popups, over_desktop: _ } =
+    let SlotPlace { key, surface, edge, extent, room, by_content, mirrored, floating, fixed_float, floating_at, label, popups, over_desktop: _ } =
         place.clone();
     let slot_of = OptionsSlotOf(Env::of(ui).get::<ShellEntry>().0.filter(|_| key == keys::OPTIONS).map(|shell| shell.reveals_key()));
     let options = key == keys::OPTIONS;
@@ -157,8 +159,8 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     // other slot takes its extent and fills its rect.
     let pane = ShellPane::new(key).edge(edge);
     let pane = if by_content { pane.at_content_extent(room) } else { pane.extent(extent).at(room) };
-    // Every slot is a chrome pane: it paints the surface under its bar or rail and the rule toward the body.
-    let mut region = ShellRegion::chrome(pane).id_salt(("slot", key));
+    // Every slot is a chrome pane: it paints the surface of its bar or rail under it and the rule toward the body.
+    let mut region = ShellRegion::chrome(pane).surface(surface).id_salt(("slot", key));
     region.slot_of = Some(slot_of);
     // A slot sized by its content stacks it from the slot's outer edge: a top pane's own layout centres one line in its
     // height, which would lay a strip and the row under it side by side.
@@ -386,9 +388,9 @@ impl ShellRegion {
         Self::with_props(ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout))
     }
 
-    /// A bar or rail pane at an edge of the window: it paints the chrome surface over the whole pane and a divider
-    /// along its inner edge. A bar or rail inside that is smaller than the pane leaves no band of the backdrop, and the
-    /// pane meets the body at the rule.
+    /// A bar or rail pane at an edge of the window: it paints the chrome surface, or the one set with `surface`,
+    /// over the whole pane and a divider along its inner edge. A bar or rail inside that is smaller than the pane leaves
+    /// no band of the backdrop, and the pane meets the body at the rule.
     pub fn chrome(pane: ShellPane) -> Self {
         let mut region = Self::pane(pane);
         region.props = region.props.surface(SurfaceKind::Chrome).edge_rule(true);
@@ -475,6 +477,19 @@ impl<S> Placed<'_, S> {
             PaneEdge::Bottom => 1,
             PaneEdge::Start => 2,
             _ => 3,
+        }
+    }
+
+    /// The surface the slot's pane paints, which is that of the bar or rail it holds: a bar smaller than its pane then
+    /// leaves no band of another colour. The shell cannot tell what a host's own top or bottom slot holds (a ribbon, a
+    /// find bar), so its pane is the plain chrome.
+    fn surface(&self) -> SurfaceKind {
+        match self.edge {
+            _ if self.title => SurfaceKind::MenuBar,
+            _ if self.options => SurfaceKind::OptionsBar,
+            _ if self.slot.key() == keys::STATUS => SurfaceKind::StatusBar,
+            PaneEdge::Start | PaneEdge::End => SurfaceKind::ToolBar,
+            _ => SurfaceKind::Chrome,
         }
     }
 
@@ -1323,7 +1338,7 @@ impl<'a, S> AppShell<'a, S> {
                         let covered = !paged && covers(&placed.slot, only || (bars && placed.bars));
                         if *shown && !covering && !covered && dragged.is_some() && rect_of(placed.slot.key()).is_positive() {
                             let band = ShellPane::new("options_band").edge(placed.edge).at(rect_of(placed.slot.key()));
-                            let mut band = ShellRegion::chrome(band).id_salt("options_band");
+                            let mut band = ShellRegion::chrome(band).surface(placed.surface()).id_salt("options_band");
                             band.props = band.props.fixed_extent();
                             band.show(ui, |_, _| {});
                         }
@@ -1342,6 +1357,7 @@ impl<'a, S> AppShell<'a, S> {
                             corner.zip(floating_options).map(|(corner, geometry)| (geometry.rect(corner, extent, region), geometry.strip_width));
                         let place = SlotPlace {
                             key,
+                            surface: placed.surface(),
                             edge: placed.edge,
                             extent,
                             room: if floats {

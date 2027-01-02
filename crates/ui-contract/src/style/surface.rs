@@ -143,7 +143,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     let r = &tokens.shape.radius;
     let fill = kind.fill_token().map_or(Rgba::TRANSPARENT, |token| c.get(token));
     let radius = match kind {
-        K::Background | K::Canvas | K::Chrome | K::Scrim | K::Brand | K::ToolPalette => 0.0,
+        K::Background | K::Canvas | K::Chrome | K::MenuBar | K::OptionsBar | K::ToolBar | K::StatusBar | K::Scrim | K::Brand | K::ToolPalette => 0.0,
         K::Panel | K::Frame => r.panel,
         K::Raised | K::Pressed | K::Sunken | K::Well | K::Knob => r.control,
         K::Popup | K::Dialog => r.surface,
@@ -160,7 +160,9 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
         Edge::Flat => {
             let stroke = |c: Rgba| SurfaceEdge::Border(Stroke::new(StrokeStep::W1.width(1.0), color(c)));
             match kind {
-                K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand => SurfaceEdge::None,
+                K::Background | K::Canvas | K::Chrome | K::MenuBar | K::OptionsBar | K::ToolBar | K::StatusBar | K::Panel | K::Scrim | K::Brand => {
+                    SurfaceEdge::None
+                }
                 K::Raised | K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame => stroke(c.line.border),
                 K::Sunken | K::Pressed | K::Well => stroke(c.line.control_edge),
                 K::Knob => stroke(c.line.knob_edge),
@@ -172,7 +174,9 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
         Edge::Bevel { light, midlight, shadow, dark, width } => {
             let ring = |top_left: Rgba, bottom_right: Rgba| BevelRing::new(color(top_left), color(bottom_right));
             let rings = match kind {
-                K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand => None,
+                K::Background | K::Canvas | K::Chrome | K::MenuBar | K::OptionsBar | K::ToolBar | K::StatusBar | K::Panel | K::Scrim | K::Brand => {
+                    None
+                }
                 K::Raised | K::Knob => Some((ring(light, dark), ring(midlight, shadow))),
                 K::Popup | K::Dialog | K::Floating | K::ToolPalette => Some((ring(midlight, dark), ring(light, shadow))),
                 K::Sunken | K::Well => Some((ring(shadow, light), ring(dark, midlight))),

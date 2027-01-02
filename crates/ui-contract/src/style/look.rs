@@ -171,8 +171,17 @@ pub enum SurfaceKind {
     Background,
     /// A canvas pasteboard.
     Canvas,
-    /// Bars, title bars and rails.
+    /// Window chrome without a colour of its own: a ribbon, a bar or strip that is none of the four below.
     Chrome,
+    /// The bar across a window's top: the title bar with its menus. It looks like `Chrome` until a theme gives it a
+    /// colour (`surface.menu_bar`), as the three bars below do.
+    MenuBar,
+    /// The bar of the current tool's settings (`surface.options_bar`).
+    OptionsBar,
+    /// The bar or column of tools (`surface.tool_bar`).
+    ToolBar,
+    /// The bar across a window's bottom (`surface.status_bar`).
+    StatusBar,
     /// Docked panels.
     Panel,
     /// Raised controls and cards.
@@ -203,10 +212,14 @@ pub enum SurfaceKind {
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 16] = [
+    pub const ALL: [SurfaceKind; 20] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
+        SurfaceKind::MenuBar,
+        SurfaceKind::OptionsBar,
+        SurfaceKind::ToolBar,
+        SurfaceKind::StatusBar,
         SurfaceKind::Panel,
         SurfaceKind::Raised,
         SurfaceKind::Pressed,
@@ -229,6 +242,10 @@ impl SurfaceKind {
             SurfaceKind::Background => T::SurfaceBackground,
             SurfaceKind::Canvas => T::SurfaceCanvas,
             SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::MenuBar => T::SurfaceMenuBar,
+            SurfaceKind::OptionsBar => T::SurfaceOptionsBar,
+            SurfaceKind::ToolBar => T::SurfaceToolBar,
+            SurfaceKind::StatusBar => T::SurfaceStatusBar,
             SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
             SurfaceKind::Raised => T::SurfaceRaised,
             SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
