@@ -3,11 +3,12 @@
 //! group of a field the layout works out from where it lands closes (`PAGE`, `NUMPAGES`,
 //! `SECTIONPAGES`, `SECTION`, `PAGEREF`), a result that is plain text in one formatting, in the
 //! paragraph the field started in, is replaced by an [`Inline::Field`] holding the instruction
-//! (`\fldinst`) and that result, as for a DOCX field. Any other field, a result over several
-//! paragraphs or formats, or one holding pictures or other objects stays what the reader made of
-//! it: a field's result is drawn as one piece that does not wrap, so a long `MERGEFIELD` result
-//! in a narrow table cell would overflow it. Only `import` keeps fields: `parse`, the flow
-//! reader, reads their results as text.
+//! (`\fldinst`) and that result, as for a DOCX field. So is a `SEQ` field, whose result is one
+//! short number: as text it lost the code that renumbers it (storytold/wordcraft#7115). Any other
+//! field, a result over several paragraphs or formats, or one holding pictures or other objects
+//! stays what the reader made of it: a field's result is drawn as one piece that does not wrap,
+//! so a long `MERGEFIELD` result in a narrow table cell would overflow it. Only `import` keeps
+//! fields: `parse`, the flow reader, reads their results as text.
 
 use super::reader::Reader;
 use super::state::Dest;
@@ -112,7 +113,7 @@ impl Reader {
             return;
         }
         let instr = self.fields.get(f.index).map_or("", |s| s.trim());
-        if !page_dependent(instr) {
+        if !page_dependent(instr) && !sequence(instr) {
             return;
         }
         let instr = instr.to_string();
@@ -136,6 +137,12 @@ impl Reader {
 fn page_dependent(instr: &str) -> bool {
     let name = instr.split_whitespace().next().unwrap_or("");
     ["PAGE", "NUMPAGES", "SECTIONPAGES", "SECTION", "PAGEREF"].iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// A `SEQ` field, which numbers the figures, tables and the like of one sequence. Its result is
+/// that one number, too short to need wrapping, and it is kept as the field's stored result.
+fn sequence(instr: &str) -> bool {
+    instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("SEQ"))
 }
 
 /// The text the field's result added to the paragraph and its formatting, when that is plain
