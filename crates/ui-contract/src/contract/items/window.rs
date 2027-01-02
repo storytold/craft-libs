@@ -104,11 +104,13 @@ pub(super) struct Placed<K> {
     view: f32,
     /// How far the pass goes on to an end of the list, instead of showing the row it reveals.
     to_end: Option<f64>,
+    /// Whether the row it reveals was come to from below: one higher than the view then shows its end.
+    goes_up: bool,
 }
 
 impl<K: Clone + Eq + Hash> Placed<K> {
     pub(super) fn new(rows: RowWindow<K>) -> Self {
-        Placed { rows, arranged: None, key: None, view: 0.0, to_end: None }
+        Placed { rows, arranged: None, key: None, view: 0.0, to_end: None, goes_up: false }
     }
 
     /// The offsets, in the coordinates the rows are placed in, that show the start and the end of the list.
@@ -390,11 +392,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         Some(extents.start(self.source.index_of(key)?))
     }
 
-    /// Goes on to the end that the key `mv` names, when it moved the lead there: the end of the list, also where its last rows
-    /// are not measured yet.
-    pub(super) fn window_to_end(&mut self, mv: NavMove) {
+    /// How the row that the key `mv` moved the lead to comes into view. At an end that is the end of the list, also where its last
+    /// rows are not measured yet.
+    pub(super) fn window_goes(&mut self, mv: NavMove) {
         if let Some(window) = &mut self.window {
-            window.to_end = to_end(mv);
+            (window.to_end, window.goes_up) = (to_end(mv), matches!(mv, NavMove::Up | NavMove::PageUp));
         }
     }
 
@@ -442,6 +444,35 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         Some(self.off_section(&layout, at, !is_last))
     }
 
+    /// An arrow or a page key at the lead row `at`, where that is higher than the view and goes on below or above it: shows more
+    /// of the row, by a step or by a page that keeps a step of what shows, up to the row's end. False where the key goes on to
+    /// another row: nothing more of this one is on that side, or it is out of view.
+    pub(super) fn read_on(&mut self, core: &CxCore<'_>, at: usize, mv: NavMove) -> bool {
+        let (is_down, is_page) = match mv {
+            NavMove::Down => (true, false),
+            NavMove::Up => (false, false),
+            NavMove::PageDown => (true, true),
+            NavMove::PageUp => (false, true),
+            _ => return false,
+        };
+        let Some(window) = self.window.as_mut().filter(|window| window.shows(at)) else { return false };
+        let (extents, offset, view) = (window.rows.list().extents(), window.rows.list().offset(), f64::from(window.view));
+        let (top, extent) = (extents.start(at) - offset, f64::from(extents.extent(at)));
+        let bottom = top + extent;
+        let rest = if is_down { bottom - view } else { -top };
+        if extent <= view + SLIP || rest <= SLIP || top >= view || bottom <= 0.0 {
+            return false;
+        }
+        let step = f64::from(edge_step(window.view));
+        let by = if is_page { (view - step).max(step) } else { step }.min(rest);
+        window.rows.list_mut().scroll_by(if is_down { by } else { -by });
+        if !core.memory.is_peek() && !crate::runtime::measure::active(&core.ctx) {
+            focus::note_body_scroll(&core.ctx, core.id);
+        }
+        self.arrange_window(&core.ctx);
+        true
+    }
+
     /// Whether the rows in view may come to lie elsewhere, as some are not measured.
     pub(super) fn waits_to_show(&self) -> bool {
         self.window_waits() && self.window.as_ref().is_some_and(|window| !window.rows.list().follows_end())
@@ -450,11 +481,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Shows row `at` in the view, by the least move or in its middle.
     pub(super) fn reveal_in_window(&mut self, ctx: &Context, at: usize, center: bool) {
         let Some(window) = &mut self.window else { return };
+        let goes_up = std::mem::take(&mut window.goes_up);
         match window.to_end.take() {
             Some(by) => window.rows.list_mut().scroll_by(by),
             None => window.rows.reveal_row(&*self.source, at, if center { RevealAlign::Center } else { RevealAlign::Nearest }),
         }
         self.arrange_window(ctx);
+        let Some(window) = self.window.as_mut().filter(|window| goes_up && window.shows(at)) else { return };
+        let more = f64::from(window.rows.list().extents().extent(at)) - f64::from(window.view);
+        if more > SLIP {
+            window.rows.list_mut().scroll_by(more);
+            self.arrange_window(ctx);
+        }
     }
 
     /// The rows a page key passes, from the row `from`: as many as make the view less the row itself, so that one row shows
@@ -471,7 +509,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The height a drag at an edge of the view goes by: the first row's, or a share of the view where rows have any height.
     pub(super) fn edge_row(&self, layout: &C::ItemLayout, view: f32) -> f32 {
         match &self.window {
-            Some(_) => (view * EDGE_SHARE).clamp(EDGE_BAND.0, EDGE_BAND.1),
+            Some(_) => edge_step(view),
             None => layout.rect(0, ScrollPos::default()).height(),
         }
     }
@@ -597,6 +635,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             *window = placed.rows;
         }
     }
+}
+
+/// The step a list with rows of any height scrolls by, in a view `view` high.
+fn edge_step(view: f32) -> f32 {
+    (view * EDGE_SHARE).clamp(EDGE_BAND.0, EDGE_BAND.1)
 }
 
 /// The first or the last row of `list` that is whole in view, or that is in view at all if none is.

@@ -35,6 +35,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             {
                 continue;
             }
+            if mods == MoveMods::PLAIN && lead.is_some_and(|at| self.read_on(cx.core, at, mv)) {
+                continue;
+            }
             // A range of cells that extends moves from its head, which is not the lead (the active cell).
             let start = lead
                 .map(|at| (at, self.lead.column))
@@ -88,7 +91,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     // A row that is in view already stays where it is, however high it is.
                     if begun.is_none() || self.waits_to_show() {
                         self.reveal_with(layout, to);
-                        self.window_to_end(if follows { NavMove::End } else { mv });
+                        self.window_goes(if follows { NavMove::End } else { mv });
                     } else {
                         // What is around the list shows it.
                         self.reveal_around = Some((to, self.input_at));

@@ -684,6 +684,47 @@ fn the_keyboard_goes_through_all_rows() {
     }
 }
 
+/// A message higher than the view is read by the keyboard: the arrows and page keys come to the edge of it that they go to
+/// first, go through all of it, leaving nothing out, and only then go on to the next one.
+#[trial]
+fn the_keyboard_goes_through_a_message_higher_than_the_view() {
+    let view = f64::from(VIEW.y);
+    for (key, goes_down) in [(Key::ArrowDown, true), (Key::ArrowUp, false), (Key::PageDown, true), (Key::PageUp, false)] {
+        let jobs = jobs();
+        let mut rows = Messages::plain(60);
+        rows.write(30, 24);
+        let mut rig = Rig::new(rows, RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        rig.selection = Some(Selection::default());
+        rig.finish(&jobs);
+        rig.frame(Vec::new());
+        rig.frame(vec![input::key_press(Key::Tab, Modifiers::NONE)]);
+        rig.frame(Vec::new());
+        rig.state.reveal_and_focus(if goes_down { 29 } else { 31 }, RevealAlign::Center);
+        rig.settle(|| ());
+        let start = focused(&mut rig);
+        assert_eq!(start, Some(if goes_down { 29 } else { 31 }), "{key:?}: of {:?}", rig.seen);
+        let (mut seen, mut next) = (Vec::new(), None);
+        for _ in 0..60 {
+            rig.frame(vec![input::key_press(key, Modifiers::NONE)]);
+            (0..3).for_each(|_| rig.frame(Vec::new()));
+            next = focused(&mut rig);
+            if next != Some(30) {
+                break;
+            }
+            let (_, top, height) = *rig.seen.iter().find(|row| row.0 == 30).unwrap_or_else(|| panic!("{key:?}: it is in view"));
+            seen.push((-top, f64::from(height)));
+        }
+        let height = seen[0].1;
+        assert!(height > view * 2.0 && seen.len() > 2, "{key:?}: {height} high, {seen:?}");
+        // How far it is from the edge that the key comes to first.
+        let way: Vec<f64> = seen.iter().map(|(at, _)| if goes_down { *at } else { height - view - at }).collect();
+        assert!(way[0] < 0.6, "{key:?}: from its edge: {way:?}");
+        assert!(way.windows(2).all(|pair| pair[1] > pair[0] && pair[1] - pair[0] < view), "{key:?}: nothing is left out: {way:?}");
+        assert!((way[way.len() - 1] - (height - view)).abs() < 0.6, "{key:?}: to its other edge: {way:?} of {height}");
+        assert!(next.is_some_and(|next| if goes_down { next > 30 } else { next < 30 }), "{key:?}: then to {next:?}");
+    }
+}
+
 /// A jump to a message leaves the focus at it once it shows, and the arrow keys go on from there. One that only shows a
 /// message leaves the focus where it was.
 #[trial]

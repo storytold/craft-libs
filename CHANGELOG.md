@@ -137,7 +137,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   draws over the rows by itself, in the list's layer and with its middle in the rows: an app that turned the page for those has
   to stop that, or take the key from egui's input.
 - The first arrow or page key in such a list goes on from the rows in view, and not from the start or the end of the list. Home
-  and End go there as before, and so does every other collection. While the current row waits for a font the list has the
+  and End go there as before, and so does every other collection. In a row higher than the view the arrows and page keys show
+  more of that row first, and go on to the next one at its end. While the current row waits for a font the list has the
   focus for assistive technology.
 - `CardPaint::outline` gives a card a wider outline, inside its frame, so that its row keeps its height. A `RowBackdrop` can
   stay off the gap under the row (`inset`), have round corners (`rounded`) and fade in and out (`eased`). It can have several
