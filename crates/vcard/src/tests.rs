@@ -171,8 +171,8 @@ fn address() -> impl Strategy<Value = PostalAddress> {
 
 fn contact() -> impl Strategy<Value = Contact> {
     let names = (line(), line(), line(), line(), line(), line(), line(), line());
-    let emails = proptest::collection::vec((label(&["work", "home", "other"]), filled_line()), 0..4);
-    let phones = proptest::collection::vec((label(&["mobile", "work", "home", "fax", "pager", "other"]), filled_line()), 0..4);
+    let emails = proptest::collection::vec((label(&["work", "home", "other"]), filled_line(), any::<bool>()), 0..4);
+    let phones = proptest::collection::vec((label(&["mobile", "work", "home", "fax", "pager", "other"]), filled_line(), any::<bool>()), 0..4);
     let lists = (
         emails,
         phones,
@@ -185,7 +185,8 @@ fn contact() -> impl Strategy<Value = Contact> {
         let (display_name, first, middle, last, nickname, company, title, department) = names;
         let (emails, phones, addresses, websites, categories) = lists;
         let (birthday, notes, favorite, uid) = rest;
-        let labeled = |list: Vec<(String, String)>| list.into_iter().map(|(label, value)| Labeled { label, value }).collect();
+        let labeled =
+            |list: Vec<(String, String, bool)>| list.into_iter().map(|(label, value, preferred)| Labeled { label, value, preferred }).collect();
         Contact {
             display_name,
             first,
@@ -408,4 +409,31 @@ fn a_card_cut_anywhere_never_panics() {
         survives(&text[..cut]);
         survives(&text[cut..]);
     }
+}
+
+#[test]
+fn preferred_email_survives_a_round_trip() {
+    let cards = crate::parse("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEMAIL;TYPE=WORK,PREF:ada@work.example\r\nEND:VCARD\r\n");
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].emails[0].preferred);
+    let out = crate::write(&[&cards[0]]);
+    assert!(out.contains("PREF"), "{out}");
+    let again = crate::parse(&out);
+    assert!(again[0].emails[0].preferred);
+}
+
+#[test]
+fn preferred_custom_label_survives_a_round_trip() {
+    let cards =
+        crate::parse("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nitem1.EMAIL;TYPE=PREF:ada@family.example\r\nitem1.X-ABLabel:Family\r\nEND:VCARD\r\n");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].emails.len(), 1);
+    assert_eq!(cards[0].emails[0].label, "Family");
+    assert!(cards[0].emails[0].preferred);
+    let out = crate::write(&[&cards[0]]);
+    assert!(out.contains("X-ABLabel:Family"), "{out}");
+    assert!(out.contains("PREF"), "{out}");
+    let again = crate::parse(&out);
+    assert_eq!(again[0].emails[0].label, "Family");
+    assert!(again[0].emails[0].preferred);
 }
