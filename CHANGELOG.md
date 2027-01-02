@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: embedded objects stay visible in Word 2003 XML
+
+- `write_wordml2003` writes the picture of an embedded or linked object, such as a worksheet, as a picture. Before, the
+  object was left out entirely. The object's own data is still not written, so it can't be opened from the 2003 file.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
