@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: the preset manager drops events about rows it no longer shows
+
+- `HostedPresetManager::names` and `rows` with other names, and a change of the kind, drop the events not yet taken that
+  name a preset or a group, such as a Delete, a Rename or a command of the row menu. Before, their index could name
+  another preset when the app took them. A press of the footer's Delete or of a button in `selection_actions` that is
+  not yet taken is dropped too, as those of Rename…, Delete and the item actions were already.
+- `rows` with the same names drops those presses too when it makes a group of every selected preset.
+- From a kind change until the app sets the names of the new kind, `take` reports no event about a row, and the commands
+  of the row menu are disabled.
+- An app that refreshes the names of the kind shown calls `take` first to lose no event. A pick of another kind drops the
+  events about the rows of the kind before, whenever the app calls `take`.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

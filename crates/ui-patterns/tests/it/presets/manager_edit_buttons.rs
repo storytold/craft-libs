@@ -1,6 +1,7 @@
 //! `HostedPresetManager` with its edit buttons: Save Set…, Rename… and Delete stay greyed until a preset is selected,
 //! a press of Rename… or Delete reports the selected preset, and nothing is selected after it.
 
+use super::press;
 use craft_ui::contract::{Entry, Role, SelectMode};
 use craft_ui::dialog::{DialogHost, StackDialog};
 use craft_ui::patterns::presets::{HostedPresetManager, PresetManagerEdit, PresetRow};
@@ -31,11 +32,6 @@ fn opened() -> (Rc<RefCell<DialogHost>>, Fixture) {
 fn enabled(fixture: &Fixture, label: &str) -> bool {
     let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
     !fixture.tree().is_disabled_key(button.node)
-}
-
-fn press(fixture: &mut Fixture, label: &str) {
-    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
-    fixture.click(&target).idle(4);
 }
 
 fn edits(host: &Rc<RefCell<DialogHost>>) -> Vec<PresetManagerEdit<usize>> {
