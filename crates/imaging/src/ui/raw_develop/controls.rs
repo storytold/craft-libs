@@ -19,6 +19,8 @@ use super::mixer;
 use super::words::RawDevelopWords;
 use crate::raw::{RawDevelopSettings, VignetteStyle};
 use crate::ui::curve::{Curve, CurveEditor, ToneRamp};
+use crate::ui::histogram::{ChannelColor, HistogramData};
+use crate::ui::scopes::ScopeFrame;
 
 /// What the control column reports.
 #[derive(Debug)]
@@ -167,6 +169,14 @@ fn tint_stops() -> Vec<DataColor> {
     ]
 }
 
+/// The picture's histogram as the Curve section draws it behind the curve: the composite channel of the frame the
+/// scope shows, the first of its set, which the host has counted for the scope already. The column has one curve and
+/// no channel to pick, so the histogram is neutral. `None` for a frame without channels.
+pub(super) fn histogram_of(frame: &ScopeFrame<'_>) -> Option<HistogramData> {
+    let composite = frame.histogram.channels.first()?;
+    Some(HistogramData::tone(composite.bins, ChannelColor::default()))
+}
+
 /// The curve's levels: the settings hold point curves in 0..=255.
 const LEVELS: f32 = 255.0;
 
@@ -244,10 +254,14 @@ impl<'p> Rows<'p> {
         }
     }
 
-    /// The Curve section's editor over the point curve.
-    fn curve(&mut self, ui: &mut Ui, label: &Label) {
+    /// The Curve section's editor over the point curve, with the picture's `histogram` behind the curve when there is one.
+    fn curve(&mut self, ui: &mut Ui, label: &Label, histogram: Option<&HistogramData>) {
         let curve = curve_of(&self.base.point_curve);
-        let shown = CurveEditor::new(label.clone(), Bind::given(curve)).levels(LEVELS as u32).show(ui);
+        let mut editor = CurveEditor::new(label.clone(), Bind::given(curve)).levels(LEVELS as u32);
+        if let Some(histogram) = histogram {
+            editor = editor.histogram(histogram);
+        }
+        let shown = editor.show(ui);
         self.pass.edit.extend(lift(shown.edit.events, self.base, &|settings: &mut RawDevelopSettings, curve: Curve| {
             settings.point_curve = points_of(&curve);
         }));
@@ -316,18 +330,22 @@ pub struct RawDevelopPanel<'a> {
     /// The demosaic select shows while a raw is being opened.
     #[prop]
     demosaic: Option<Demosaic>,
+    /// The picture's histogram, drawn behind the curve in the Curve section's graph. The host counts it and decides
+    /// which picture it is of; without one the graph shows its grid and the curve alone.
+    #[prop]
+    curve_histogram: Option<&'a HistogramData>,
 }
 
 impl<'a> RawDevelopPanel<'a> {
     /// The panel over `settings`.
     pub fn new(settings: Bind<'a, RawDevelopSettings>) -> Self {
-        RawDevelopPanel { settings, demosaic: None }
+        RawDevelopPanel { settings, demosaic: None, curve_histogram: None }
     }
 
     /// Draws the sections. A body that runs twice in one pass (the measuring run, then the real one) builds its rows
     /// afresh each run; only the real run sees input, so the edit is the real run's.
     pub fn show(self, ui: &mut Ui) -> RawDevelopPanelOutput {
-        let Self { mut settings, demosaic } = self;
+        let Self { mut settings, demosaic, curve_histogram } = self;
         let words = Env::of(ui).words::<RawDevelopWords>();
         let defaults = RawDevelopSettings::default();
         // Across the Settings column, so the slider rows span it as the scope strip above them does.
@@ -350,7 +368,7 @@ impl<'a> RawDevelopPanel<'a> {
                 rows.table(ui, &words, GRAIN);
             });
             section(&words.section_curve, "curve", false).show(ui, |ui, _| {
-                rows.curve(ui, &words.section_curve);
+                rows.curve(ui, &words.section_curve, curve_histogram);
                 rows.table(ui, &words, CURVE_REGIONS);
                 rows.splits(ui, &words);
             });
