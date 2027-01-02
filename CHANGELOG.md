@@ -4600,6 +4600,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Windows opened with `show_viewport_deferred`, and the ones opened from inside them, are followed as before. Apps change
   nothing.
 
+### craft-timeline: a track height is dragged at its header
+
+- A row's height edge is grabbed at the track's header only. It reached across the lane, so a press on a clip or on
+  empty time close to the line between two tracks started a height drag. Over the lane the press now goes to the lane.
+  This changes what a drag does in every app that shows `Timeline` or `TrackStack` rows.
+
 ### craft-ui-contract: a window left out of a pass that runs again stays open
 
 - When egui discards a pass of the main window and runs it again, a window that only the discarded pass left out still

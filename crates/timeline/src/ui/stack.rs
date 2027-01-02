@@ -917,7 +917,7 @@ pub struct TrackEvent {
     pub refused: bool,
     /// The colour strip was clicked: its rect, which the app hangs the label menu from (`Anchor::Rect`).
     pub label_menu: Option<Rect>,
-    /// A drag of the row's edge, or a double click on the header.
+    /// A drag of the row's edge at its header, or a double click on the header.
     pub height: Option<DragEvent<f32>>,
     /// The row's height before the `height` gesture began, which a cancelled drag goes back to.
     pub height_from: f32,
@@ -1680,8 +1680,10 @@ impl Component for TrackRow<'_> {
         // bar, so the divider keeps its own hit area.
         let beyond = if self.above_divider { 0.0 } else { reach };
         let bottom = if self.beside_divider { row.bottom() - cx.style.divider_reach } else { row.bottom() };
+        // The edge is the header's: over the lane a press by the line between two tracks is the lane's.
+        let headers = self.headers();
         let drag = |part: PartKey, y: f32, beyond: f32, cx: &mut PartsCx<'_, Self>| {
-            let grab = Rect::from_min_max(Pos2::new(row.left(), y - reach), Pos2::new(row.right(), y + beyond));
+            let grab = Rect::from_min_max(Pos2::new(headers.left(), y - reach), Pos2::new(headers.right(), y + beyond));
             cx.part(part, grab)
                 .sense(Sense::DRAG)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
