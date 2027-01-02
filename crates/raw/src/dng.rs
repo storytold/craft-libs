@@ -3,7 +3,7 @@
 
 use crate::gaintable::GainTableMap;
 use crate::profile::{HsvTable, ProfileLook, ToneCurve};
-use crate::tiffraw::{Packing, read_image_in};
+use crate::tiffraw::{Packing, check_image, read_image_in};
 use crate::{
     BlackLevel, Camera, Cfa, CinemaTags, ColorData, LevelSource, LevelSources, Limits, Matrix3, Mode, Orientation, RawData, RawError, RawFormat,
     RawImage, RawNotices, Rect, Result, Timecode, opcodes,
@@ -19,6 +19,72 @@ pub(crate) fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
         .filter(|i| i.u32(t::NEW_SUBFILE_TYPE).unwrap_or(0) == 0)
         .filter(|i| matches!(i.u16(t::PHOTOMETRIC), Some(photometric::CFA) | Some(photometric::LINEAR_RAW)))
         .max_by_key(|i| i.u64(t::IMAGE_WIDTH).unwrap_or(0).saturating_mul(i.u64(t::IMAGE_LENGTH).unwrap_or(0)))
+}
+
+/// Refuse a VC-5 image whose IFD declares another raster than the codec makes: one integer sample per pixel behind a
+/// colour filter array, stored as decoded. A colour filter array that isn't a 2×2 cell is corrupt, whatever else the
+/// IFD declares.
+fn check_vc5_declarations(ifd: &Ifd, info: &ImageInfo) -> Result<()> {
+    if info.photometric == photometric::CFA
+        && (ifd.bytes(t::CFA_PATTERN_EP).is_none_or(|p| p.len() != 4) || ifd.u64s(t::CFA_REPEAT_PATTERN_DIM).is_some_and(|dim| dim != [2, 2]))
+    {
+        return Err(RawError::Corrupt("bad GoPro VC-5 CFAPattern".into()));
+    }
+    let factor = |tag| ifd.u16(tag).unwrap_or(1);
+    let why = if info.samples_per_pixel != 1 {
+        format!("{} samples per pixel", info.samples_per_pixel)
+    } else if info.photometric != photometric::CFA {
+        "no colour filter array".into()
+    } else if info.sample_format != 1 || !(12..=16).contains(&info.bits()) {
+        format!("{}-bit samples of format {}", info.bits(), info.sample_format)
+    } else if factor(t::ROW_INTERLEAVE_FACTOR) > 1 || factor(t::COLUMN_INTERLEAVE_FACTOR) > 1 {
+        "interleaved rows or columns".into()
+    } else {
+        return Ok(());
+    };
+    Err(RawError::Unsupported(format!("GoPro VC-5 raw with {why}")))
+}
+
+/// The layout of a GoPro GPR's VC-5 stream, from the 2×2 `CFAPattern`. `ifd0` is only asked whether an older
+/// LightCraft wrote the file (see the CFA in [`decode_ifd`]). The caller has run [`check_vc5_declarations`].
+fn vc5_layout(ifd0: &Ifd, ifd: &Ifd, info: &ImageInfo) -> Result<crate::vc5::Layout> {
+    let (w, h) = (info.width as usize, info.height as usize);
+    // The stream's layout is physical: CFAPattern's colour codes (0 red, 1 green, 2 blue), not the plane indices
+    // CFAPlaneColor maps them to, which `decode_ifd` applies to `RawImage::cfa` as for any DNG.
+    let pattern = ifd.bytes(t::CFA_PATTERN_EP).unwrap_or_default().to_vec();
+    // the pattern is anchored at ActiveArea; the stream's layout at the tile origin
+    let (top, left) = match ifd.u64s(t::ACTIVE_AREA).as_deref() {
+        Some([top, left, bottom, right]) if bottom > top && right > left && *bottom <= h as u64 && *right <= w as u64 => {
+            (*top as usize, *left as usize)
+        }
+        _ => (0, 0),
+    };
+    let at_area = Cfa { width: 2, height: 2, pattern, origin_x: 0, origin_y: 0 };
+    let legacy_writer = [ifd, ifd0].iter().any(|i| i.string(t::SOFTWARE).as_deref().map(str::trim) == Some("LightCraft"));
+    let cfa = if legacy_writer { at_area } else { at_area.shifted((2 - left % 2) % 2, (2 - top % 2) % 2) };
+    crate::vc5::Layout::from_cfa(&cfa.pattern).ok_or_else(|| RawError::Unsupported(format!("GoPro VC-5 raw with CFA pattern {:?}", cfa.pattern)))
+}
+
+/// The mosaic of a GoPro GPR: one tile holding the whole image as a VC-5 stream ([`crate::vc5`]). The caller has
+/// checked the image against its [`Limits`] ([`check_image`]) and [`check_vc5_declarations`].
+fn vc5_image(bytes: &[u8], info: &ImageInfo, layout: crate::vc5::Layout) -> Result<Vec<u16>> {
+    let (w, h) = (info.width as usize, info.height as usize);
+    let chunks = info.chunks(bytes.len() as u64);
+    let [chunk] = chunks.as_slice() else {
+        return Err(RawError::Unsupported(format!("GoPro VC-5 raw in {} tiles", chunks.len())));
+    };
+    if chunk.x != 0 || chunk.y != 0 || chunk.plane != 0 || (chunk.width as usize) < w || (chunk.height as usize) < h {
+        return Err(RawError::Unsupported("GoPro VC-5 tile smaller than the image".into()));
+    }
+    let end = chunk
+        .offset
+        .checked_add(chunk.len)
+        .filter(|&end| end <= bytes.len() as u64)
+        .ok_or_else(|| RawError::Corrupt("VC-5 tile range outside the file".into()))?;
+    let start = usize::try_from(chunk.offset).map_err(|_| RawError::Corrupt("VC-5 tile offset is too large".into()))?;
+    let end = usize::try_from(end).map_err(|_| RawError::Corrupt("VC-5 tile end is too large".into()))?;
+    let src = bytes.get(start..end).ok_or_else(|| RawError::Corrupt("VC-5 tile outside the file".into()))?;
+    crate::vc5::decode(src, w, h, layout)
 }
 
 /// Undo the DNG 1.7 row/column interleave, which reorders the stored raster without changing its
@@ -266,15 +332,6 @@ pub(crate) fn decode_reduced(bytes: &[u8], min_long: usize, limits: &Limits) -> 
 fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, format: RawFormat, limits: &Limits) -> Result<RawImage> {
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("TIFF without an IFD".into()))?;
     let raw = main;
-    // GoPro's GPR: a DNG whose raw data is VC-5 coded, which is not decoded (yet). Named here, before
-    // the generic "TIFF compression 9" of the chunk decoder. Header mode still describes the file
-    // (a GPR has no embedded preview, and a library keeps the photo with this reason shown, as it
-    // does for any file whose pixels fail to decode, rather than refusing to import it).
-    if mode == Mode::Full
-        && let Some(c) = pixels.u16(t::COMPRESSION).filter(|&c| c == t::compression::VC5)
-    {
-        return Err(RawError::Unsupported(format!("DNG compression {c} (GoPro VC-5) is not decoded yet")));
-    }
     let mut info = pixels.image()?;
     if std::ptr::eq(pixels, raw) {
         extend_understated_strip(bytes, &mut info, raw);
@@ -284,7 +341,7 @@ fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, f
     if !matches!(cpp, 1 | 3 | 4) {
         return Err(RawError::Unsupported(format!("{cpp} samples per pixel")));
     }
-    let bits = info.bits() as u32;
+    let mut bits = info.bits() as u32;
     // DNG 1.4 stores lossy JPEG at 8 bits per sample: the tiles are 8-bit baseline JPEGs whatever the tag says,
     // and reading them as a deeper sample would put the picture at the bottom of its range
     if info.compression == t::compression::LOSSY_JPEG {
@@ -295,7 +352,21 @@ fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, f
             return Err(RawError::Unsupported(format!("lossy JPEG DNG with {cpp} samples per pixel")));
         }
     }
-    let mut data = read_image_in(mode, bytes, &info, tiff.order, Packing::Msb, limits)?;
+    // GoPro's GPR: the raw image is one VC-5 coded tile (`crate::vc5`), whose depth is the codec's, not the tag's
+    let mut data = if info.compression == t::compression::VC5 {
+        check_image(bytes, &info, limits)?;
+        match check_vc5_declarations(pixels, &info).and_then(|()| vc5_layout(ifd0, pixels, &info)) {
+            Ok(layout) => {
+                bits = layout.bits();
+                RawData::U16(if mode == Mode::Full { vc5_image(bytes, &info, layout)? } else { Vec::new() })
+            }
+            // a sound image the codec doesn't read: the header probe still describes it, as declared
+            Err(RawError::Unsupported(_)) if mode == Mode::Header => read_image_in(mode, bytes, &info, tiff.order, Packing::Msb, limits)?,
+            Err(e) => return Err(e),
+        }
+    } else {
+        read_image_in(mode, bytes, &info, tiff.order, Packing::Msb, limits)?
+    };
 
     // DNG 1.7 interleaved storage: the raster is a permutation of the mosaic, so undo it before
     // anything reads a sample as a pixel.

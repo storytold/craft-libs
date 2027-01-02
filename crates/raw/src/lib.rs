@@ -159,6 +159,8 @@ mod srw;
 mod tiffraw;
 #[cfg_attr(not(feature = "dng"), allow(dead_code))]
 mod unpack;
+#[cfg(feature = "dng")]
+mod vc5;
 
 #[cfg(feature = "dng")]
 pub use dngwrite::{DngCompression, DngWriteOptions, write_dng};
