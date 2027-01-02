@@ -341,6 +341,13 @@ Retained XFDF source contributors (move-aware blame): Brandon Thomas, Marco Arnu
 
 `crates/media-source/tests/it/y4m.rs` contains original repository-authored synthetic test data under MIT OR Apache-2.0: literal YUV samples and a sparse reader that reports only the length of an oversized frame. It does not use external media or decoder output.
 
+## DICOM writer
+
+The Secondary Capture writer in `crates/image-codecs/src/codecs/dicom.rs` adapts
+[el-j's EncoderCraft `dicom.rs` at 8160c70e](https://github.com/el-j/encoderCraft/blob/8160c70ebb32aa1df27ab05c60c0a1ec1ec4bcb6/crates/image-codecs/src/dicom.rs) (MIT OR Apache-2.0).
+EncoderCraft's notice for this code: "Copyright (c) 2026 ArtCraft Team and the EncoderCraft contributors", licensed MIT OR Apache-2.0,
+the licences of this repository (`LICENSE-MIT`, `LICENSE-APACHE`).
+
 ## Material graph runtime
 
 `crates/material-graph` moves the graph text format, parser, evaluator, pixel-program compiler, and tests from
