@@ -290,7 +290,7 @@ impl<'a> PrintPanel<'a> {
             } else {
                 select
             };
-            if let Some(destination) = select.show(ui).value() {
+            if let Some(destination) = select.show(ui).landed() {
                 if *destination != now.destination {
                     *chosen = Some(destination.clone());
                 }
@@ -338,7 +338,7 @@ impl<'a> PrintPanel<'a> {
                             Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
                                 let picked =
                                     Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
-                                if let Some(duplex) = picked.value().copied() {
+                                if let Some(duplex) = picked.landed().copied() {
                                     now.duplex = duplex;
                                 }
                             });
@@ -418,7 +418,7 @@ impl<'a> PrintPanel<'a> {
             if !duplex_by_layout {
                 Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
                     let picked = Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
-                    if let Some(duplex) = picked.value().copied() {
+                    if let Some(duplex) = picked.landed().copied() {
                         now.duplex = duplex;
                     }
                 });

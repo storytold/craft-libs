@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, Value};
+use craft_behavior::{DocKey, EditEvent, EditEvents, EditedPart, IconId, Mixed, Value, newer_or_start};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
@@ -780,7 +780,7 @@ impl<M: Value> Pass<'_, M> {
         let current = self.values.mode.clone();
         let pick = Field::new(caption.clone())
             .id_salt("mode")
-            .show(ui, |ui, _| Select::new(caption.clone(), Bind::given(current.clone()), entries).show(ui).value().cloned())
+            .show(ui, |ui, _| Select::new(caption.clone(), Bind::given(current.clone()), entries).show(ui).landed().cloned())
             .inner
             .flatten();
         if let Some(mode) = pick {
@@ -799,7 +799,7 @@ impl<M: Value> Pass<'_, M> {
         let current = *mode;
         let pick = Field::new(words.mode.clone())
             .id_salt("mode")
-            .show(ui, |ui, _| Select::new(words.mode.clone(), Bind::given(current), &entries).show(ui).value().copied())
+            .show(ui, |ui, _| Select::new(words.mode.clone(), Bind::given(current), &entries).show(ui).landed().copied())
             .inner
             .flatten();
         if let Some(next) = pick.filter(|next| *next != current) {
@@ -865,20 +865,33 @@ impl<M: Value> Pass<'_, M> {
             }
             entries.push(Entry::new(index, name.clone()));
         }
-        let shown = self.values.mixer.combination.min(MIXER_COMBINATIONS.len() - 1);
-        let pick = Field::new(words.combination.clone())
-            .side(SideLabel::new().kind(LabelKind::Hidden))
-            .id_salt("mixer-combination")
-            .show(ui, |ui, _| Select::new(words.combination.clone(), Bind::given(shown), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(index) = pick {
-            self.set_with(&words.combination, |v| {
-                v.mixer.combination = index;
-                if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(index) {
-                    (v.mixer.wet, v.mixer.load, v.mixer.mix) = (*wet, *load, *mix);
-                }
+        let entry_of = |mixer: &MixerValues| mixer.combination.min(MIXER_COMBINATIONS.len() - 1);
+        // Escape puts back what a combination sets, and keeps each value that the app changed in the meantime.
+        let merged = |start: &MixerValues, left: &MixerValues, now: &MixerValues| MixerValues {
+            combination: newer_or_start(&start.combination, &left.combination, &now.combination),
+            wet: newer_or_start(&start.wet, &left.wet, &now.wet),
+            load: newer_or_start(&start.load, &left.load, &now.load),
+            mix: newer_or_start(&start.mix, &left.mix, &now.mix),
+            ..now.clone()
+        };
+        let set = |mixer: &mut MixerValues, index: usize| {
+            mixer.combination = index;
+            if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(index) {
+                (mixer.wet, mixer.load, mixer.mix) = (*wet, *load, *mix);
+            }
+        };
+        let mut next = self.values.mixer.clone();
+        let shown =
+            Field::new(words.combination.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt("mixer-combination").show(ui, |ui, cx| {
+                let edited = cx.memory::<EditedPart<MixerValues>>();
+                // The Custom entry has no values of its own.
+                let is_custom = |index: &usize| MIXER_COMBINATIONS.get(*index).is_some_and(Option::is_none);
+                let entry = edited.entry(entry_of(&next), entry_of, is_custom);
+                let pick = Select::new(words.combination.clone(), Bind::given(entry), &entries).show(ui);
+                edited.land_entry(&pick.events, &mut next, merged, set);
             });
+        if shown.inner.is_some() {
+            self.set_with(&words.combination, |v| v.mixer = next);
         }
     }
 }

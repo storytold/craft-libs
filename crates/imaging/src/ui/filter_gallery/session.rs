@@ -70,6 +70,18 @@ pub enum EffectChange {
         /// The key of the filter to pick.
         filter: String,
     },
+    /// The filter and the settings of the effect layer at `index` from before a list of filters opened: Escape closed the
+    /// list after it had applied others. The filter need not be in the catalog, and the eye stays. The workspace takes the
+    /// undo steps of the open list back with it.
+    #[non_exhaustive]
+    PutBack {
+        /// The effect layer's index, bottom first.
+        index: usize,
+        /// The key of the filter.
+        filter: String,
+        /// The parameter values.
+        fields: DialogFields,
+    },
     /// The settings of the effect layer at `index`.
     #[non_exhaustive]
     Fields {
@@ -110,6 +122,11 @@ impl EffectChange {
     /// Picks `filter` for the effect layer at `index`.
     pub fn set_filter(index: usize, filter: impl Into<String>) -> Self {
         Self::SetFilter { index, filter: filter.into() }
+    }
+
+    /// Puts `filter` with its parameter values `fields` back in the effect layer at `index`.
+    pub fn put_back(index: usize, filter: impl Into<String>, fields: DialogFields) -> Self {
+        Self::PutBack { index, filter: filter.into(), fields }
     }
 
     /// Sets the parameter values of the effect layer at `index`.
@@ -261,6 +278,13 @@ impl FilterGallerySession {
             EffectChange::SetFilter { index, filter } => match self.effects.get_mut(index) {
                 Some(effect) if effect.filter != filter && catalog.filter(&filter).is_some() => {
                     *effect = EffectLayer { visible: effect.visible, ..EffectLayer::of(&filter, catalog, effect.id) };
+                    true
+                }
+                _ => false,
+            },
+            EffectChange::PutBack { index, filter, fields } => match self.effects.get_mut(index) {
+                Some(effect) if effect.filter != filter || effect.fields != fields => {
+                    (effect.filter, effect.fields) = (filter, fields);
                     true
                 }
                 _ => false,

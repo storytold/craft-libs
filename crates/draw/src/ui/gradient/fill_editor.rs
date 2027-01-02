@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, EditedPart, Mixed};
+use craft_behavior::{EditEvent, EditEvents, EditedPart, Mixed, same_in_f32};
 use craft_color_ui::ui::ScreenPickGesture;
 use craft_color_ui::ui::gradient::{GradientEditor, GradientStops, StopColor, StopRef};
 use craft_theme::Srgba;
@@ -25,6 +25,12 @@ use crate::ui::absorb;
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// The range of the Scale field, in percent (Photoshop's).
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 10.0..=150.0;
+
+/// [`newer_or_start`](craft_behavior::newer_or_start) for a number that an app can keep in `f32`: the number that the edit
+/// `left`, written back in that precision, is no change.
+fn newer_in_f32(start: &f64, left: &f64, now: &f64) -> f64 {
+    if same_in_f32(*left, *now) { *start } else { *now }
+}
 
 craft_ui::words! {
     /// The words of the gradient fill rows.
@@ -173,21 +179,19 @@ impl<'a> GradientFillEditor<'a> {
             Row::new().show(ui, |ui, _| {
                 Text::new(words.angle.clone()).show(ui);
                 let dial = AngleDial::new(Bind::given(now.angle)).label(words.angle.clone()).range(ANGLE_RANGE).show(ui);
-                let before_dial = fill.angle;
                 absorb(&mut events, &mut fill, dial.events, |fill, angle| fill.angle = angle);
                 let field =
                     NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
                 let part = cx.memory_at::<EditedPart<f64>>("angle");
-                // The dial edits the same angle, so a cancel in the field keeps an angle that the dial set.
-                if fill.angle != before_dial {
-                    part.take_in(&fill.angle, |_, _, now| *now);
-                }
+                // The dial edits the same angle, and the app can change it. A cancel in the field keeps what they set.
+                part.take_in(&fill.angle, newer_in_f32);
                 events.extend(part.lift(&field.edit.events, field.empty_draft, &mut fill, |fill| &mut fill.angle, |fill, angle| fill.angle = angle));
             });
             Row::new().show(ui, |ui, _| {
                 Text::new(words.scale.clone()).show(ui);
                 let field = NumberField::new(words.scale.clone(), Bind::given(Some(now.scale * 100.0))).range(SCALE_RANGE).unit("%").show(ui);
                 let part = cx.memory_at::<EditedPart<f64>>("scale");
+                part.take_in(&fill.scale, newer_in_f32);
                 events.extend(part.lift(
                     &field.edit.events,
                     field.empty_draft,

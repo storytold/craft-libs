@@ -33,10 +33,11 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
 
-use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, IconId, NumberCodec, PixelSize, Selection};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, IconId, NumberCodec, PixelSize, Selection, newer_or_start};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
+use std::cell::RefCell;
 use std::ops::RangeInclusive;
 
 // Keep file-action words separate so existing exhaustive SaveForWebWords literals remain valid.
@@ -233,7 +234,7 @@ fn slider_when(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: 
         if percent {
             slider = slider.unit_kind(UnitKind::Percent);
         }
-        picked = slider.show(ui).value().cloned().map(|v| v.round().clamp(*range.start(), *range.end()) as u8);
+        picked = slider.show(ui).edit.events.landed().map(|v| v.round().clamp(*range.start(), *range.end()) as u8);
     });
     picked
 }
@@ -323,8 +324,8 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             }
         });
         Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
-            format_row(ui, kit, options, asked);
-            format_options(ui, kit, options, live);
+            format_row(ui, kit, options, live, asked);
+            format_options(ui, kit, options, live, asked);
         });
         if options.format.indexed() {
             color_table_section(ui, kit, options.reduction(), live, asked);
@@ -565,7 +566,7 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
             .show(ui)
             .edit;
         unparsed = edit.unparsed;
-        if let Some(k) = edit.value().copied() {
+        if let Some(k) = edit.landed().copied() {
             live.optimize.k = Some(f64::from(k));
         }
         if edit.submitted && edit.submit_mods == craft_keymap::Mods::NONE {
@@ -574,7 +575,7 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
     });
     let starts = [Entry::new(OptimizeStart::Current, words.start_current.clone()), Entry::new(OptimizeStart::Auto, words.start_auto.clone())];
     row(ui, &words.optimize_start, "optimize-start", |ui| {
-        if let Some(start) = Select::new(words.optimize_start.clone(), Bind::given(live.optimize.start), &starts).show(ui).value().copied() {
+        if let Some(start) = Select::new(words.optimize_start.clone(), Bind::given(live.optimize.start), &starts).show(ui).landed().copied() {
             live.optimize.start = start;
         }
     });
@@ -584,7 +585,7 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
         Entry::new(OptimizeScope::CurrentSlice, words.scope_current.clone()),
     ];
     row(ui, &words.optimize_use, "optimize-use", |ui| {
-        if let Some(scope) = Select::new(words.optimize_use.clone(), Bind::given(live.optimize.scope), &scopes).show(ui).value().copied() {
+        if let Some(scope) = Select::new(words.optimize_use.clone(), Bind::given(live.optimize.scope), &scopes).show(ui).landed().copied() {
             live.optimize.scope = scope;
         }
     });
@@ -601,24 +602,96 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
     });
 }
 
-fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, asked: &mut Asked) {
+/// The picked preset whose color table the entries of an open list replace.
+#[derive(Clone, Default)]
+struct HeldPreset {
+    /// The preset picked when the list opened.
+    before: Option<String>,
+    /// The preset that the list's last entry left as the picked one; `None` while the list has applied no entry.
+    left: Option<Option<String>>,
+    /// What decides the generated palette, as the list's last entry left it.
+    palette: Option<Palette>,
+}
+
+/// What [`SaveForWebOptions::reduction`] gives.
+type Palette = (WebFormat, ColorTable, u16, bool);
+
+impl HeldPreset {
+    /// Takes in `options`, the settings before the pass's events of the list. A color table or a count of colors that the
+    /// app set while the list is open stays, so the table of the preset is not picked again.
+    fn take_in(&mut self, options: &SaveForWebOptions) {
+        if self.palette.is_some_and(|palette| palette != options.reduction()) {
+            *self = HeldPreset::default();
+        }
+    }
+
+    /// Follows a pass's `events` of the list, which left the settings `options`. `applied` is the preset that the list
+    /// applied in the pass, `picked` the picked preset before it, given with the `presets`. Returns the preset to pick
+    /// again when a cancel puts the settings from before back.
+    fn follow<T>(
+        &mut self,
+        events: &EditEvents<T>,
+        options: &SaveForWebOptions,
+        applied: Option<&String>,
+        (picked, presets): (Option<&String>, &[WebPreset]),
+    ) -> Option<String> {
+        if events.began() {
+            *self = HeldPreset { before: picked.cloned(), left: None, palette: None };
+        }
+        if events.value().is_some() {
+            self.left = Some(applied.cloned());
+            self.palette = Some(options.reduction());
+            return None;
+        }
+        events.landed()?;
+        let HeldPreset { before, left, .. } = std::mem::take(self);
+        // A preset that the app picked while the list was open stays.
+        let replaced = before.as_ref() != picked && left.is_some_and(|left| left.as_ref() == picked);
+        before.filter(|name| replaced && presets.iter().any(|preset| preset.name == *name))
+    }
+}
+
+/// The running edit of the Format list.
+#[derive(Clone, Default)]
+struct FormatEdit {
+    options: EditedPart<SaveForWebOptions>,
+    preset: HeldPreset,
+}
+
+/// The running edit of the Color Table list: the table with its automatic count.
+#[derive(Clone, Default)]
+struct TableEdit {
+    table: EditedPart<(ColorTable, bool)>,
+    preset: HeldPreset,
+}
+
+fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &Live, asked: &mut Asked) {
     let words = kit.words;
     let entries: Vec<Entry<WebFormat>> = kit.formats.iter().map(|format| Entry::new(*format, Label::from(format.name()))).collect();
-    row(ui, &words.format, "format", |ui| {
-        if let Some(format) = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui).value().cloned()
-            && let Some(name) = switch_format(options, kit.presets, format)
-        {
+    Field::new(words.format.clone()).id_salt("format").show(ui, |ui, cx| {
+        let picked = Select::new(words.format.clone(), Bind::given(options.format), &entries).show(ui);
+        let edit = cx.memory::<FormatEdit>();
+        // Escape keeps each setting that the app changed while the list was open.
+        edit.options.take_in(options, SaveForWebOptions::merged);
+        edit.preset.take_in(options);
+        let applied = RefCell::new(None);
+        edit.options.land(&picked.events.clone().map(Some), false, options, |options, format| {
+            applied.replace(switch_format(options, kit.presets, format));
+        });
+        let applied = applied.into_inner().filter(|_| picked.value().is_some());
+        let again = edit.preset.follow(&picked.events, options, applied.as_ref(), (live.picked_preset.as_ref(), kit.presets));
+        if let Some(name) = again.or(applied) {
             asked.picked_preset = Some(name);
         }
     });
 }
 
 /// The rows of the chosen format.
-fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live) {
+fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, units, .. } = *kit;
     match options.format {
         WebFormat::Gif | WebFormat::Png8 => {
-            color_table_row(ui, kit, options);
+            color_table_row(ui, kit, options, live, asked);
             colors_row(ui, kit, options);
             dither_row(ui, words, options);
             // No Dither has no amount: the slider greys and keeps its value.
@@ -779,7 +852,7 @@ fn jpeg_quality_rows(
             .range(BLUR)
             .show(ui);
         let set = |blur: &mut f64, typed: f64| *blur = held_blur(typed);
-        cx.memory::<EditedPart<f64>>().land(&field.edit.events, field.empty_draft, &mut options.blur, set);
+        cx.memory::<EditedPart<f64>>().land_whole(&field.edit.events, field.empty_draft, &mut options.blur, set);
     });
 }
 
@@ -812,14 +885,22 @@ fn color_table_entries(words: &SaveForWebWords, list_words: &TableListWords, tab
     entries
 }
 
-fn color_table_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+fn color_table_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &Live, asked: &mut Asked) {
     let words = kit.words;
     let list_words = Env::of(ui).words::<TableListWords>();
     let entries = color_table_entries(words, &list_words, kit.color_tables);
-    row(ui, &words.color_table, "table", |ui| {
+    Field::new(words.color_table.clone()).id_salt("table").show(ui, |ui, cx| {
         let select = Select::new(words.color_table.clone(), Bind::given(options.color_table), &entries).tooltip(list_words.tip.clone());
-        if let Some(table) = select.show(ui).value().cloned() {
-            options.pick_color_table(table);
+        let picked = select.show(ui);
+        let edit = cx.memory::<TableEdit>();
+        let mut table = (options.color_table, options.auto_colors);
+        edit.table.take_in(&table, newer_or_start);
+        edit.preset.take_in(options);
+        if edit.table.land(&picked.events.clone().map(Some), false, &mut table, |table, pick| *table = SaveForWebOptions::table_pick(pick)) {
+            (options.color_table, options.auto_colors) = table;
+        }
+        if let Some(name) = edit.preset.follow(&picked.events, options, None, (live.picked_preset.as_ref(), kit.presets)) {
+            asked.picked_preset = Some(name);
         }
     });
 }
@@ -1083,13 +1164,14 @@ fn slices_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
         _ => 2,
     };
     row(ui, &words.slices, "slices", |ui| {
-        if let Some(kind) = Select::new(words.slices.clone(), Bind::given(current), &entries).show(ui).value().cloned() {
-            options.slices = match kind {
+        let picked = Select::new(words.slices.clone(), Bind::given(current), &entries).show(ui);
+        picked.apply_to(&mut options.slices, |slices, kind| {
+            *slices = match kind {
                 0 => WebSlices::All,
                 1 => WebSlices::User,
-                _ => WebSlices::Selected(options.slices.selected().to_vec()),
+                _ => WebSlices::Selected(slices.selected().to_vec()),
             };
-        }
+        });
     });
     if !vector && let Some(on) = check(ui, &words.save_html, "html", options.html) {
         options.html = on;
@@ -1100,7 +1182,7 @@ fn slices_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
 fn output_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
     let entries = [Entry::new(false, words.output_images.clone()), Entry::new(true, words.output_html.clone())];
     row(ui, &words.output, "output", |ui| {
-        if let Some(html) = Select::new(words.output.clone(), Bind::given(options.html), &entries).show(ui).value().copied() {
+        if let Some(html) = Select::new(words.output.clone(), Bind::given(options.html), &entries).show(ui).landed().copied() {
             options.html = html;
         }
     });
@@ -1115,7 +1197,7 @@ fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
         Entry::new(Dither::Noise, words.noise.clone()),
     ];
     row(ui, &words.dither, "dither", |ui| {
-        if let Some(dither) = Select::new(words.dither.clone(), Bind::given(options.dither), &entries).show(ui).value().cloned() {
+        if let Some(dither) = Select::new(words.dither.clone(), Bind::given(options.dither), &entries).show(ui).landed().cloned() {
             options.dither = dither;
         }
     });
@@ -1131,7 +1213,7 @@ fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut 
     ];
     row(ui, &words.transparency_dither, "transparency-dither", |ui| {
         let select = Select::new(words.transparency_dither.clone(), Bind::given(options.transparency_dither), &entries);
-        if let Some(dither) = select.show(ui).value().cloned() {
+        if let Some(dither) = select.show(ui).landed().cloned() {
             options.transparency_dither = dither;
         }
     });
@@ -1224,7 +1306,7 @@ fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOp
         Entry::new(WebMetadata::All, words.metadata_all.clone()),
     ];
     row(ui, &words.metadata, "metadata", |ui| {
-        if let Some(metadata) = Select::new(words.metadata.clone(), Bind::given(options.metadata), &entries).show(ui).value().cloned() {
+        if let Some(metadata) = Select::new(words.metadata.clone(), Bind::given(options.metadata), &entries).show(ui).landed().cloned() {
             options.metadata = metadata;
         }
     });
@@ -1333,7 +1415,7 @@ fn size_section(
                 link.set_width(width);
                 options.set_exact_size(link);
             });
-            if let Some(unit) = field.unit.value().copied() {
+            if let Some(unit) = field.unit.landed().copied() {
                 link.set_unit(unit);
             }
         });
@@ -1347,7 +1429,7 @@ fn size_section(
                 link.set_height(height);
                 options.set_exact_size(link);
             });
-            if let Some(unit) = field.unit.value().copied() {
+            if let Some(unit) = field.unit.landed().copied() {
                 link.set_unit(unit);
             }
         });
@@ -1372,7 +1454,7 @@ fn size_section(
                 let methods = Resample::entries(sizing, &RESAMPLE_METHODS);
                 row(ui, &sizing.resample_method, "resample", |ui| {
                     if let Some(method) =
-                        Select::new(sizing.resample_method.clone(), Bind::given(options.resample), &methods).show(ui).value().copied()
+                        Select::new(sizing.resample_method.clone(), Bind::given(options.resample), &methods).show(ui).landed().copied()
                     {
                         options.resample = method;
                     }
@@ -1392,7 +1474,7 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
         Entry::new(WebAntiAlias::Type, words.anti_alias_type.clone()),
     ];
     row(ui, &words.anti_alias, "anti-alias", |ui| {
-        if let Some(mode) = Select::new(words.anti_alias.clone(), Bind::given(options.anti_alias), &entries).show(ui).value().cloned() {
+        if let Some(mode) = Select::new(words.anti_alias.clone(), Bind::given(options.anti_alias), &entries).show(ui).landed().cloned() {
             options.anti_alias = mode;
         }
     });
@@ -1414,9 +1496,8 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
         let entries: Vec<Entry<usize>> = artboards.iter().enumerate().map(|(at, name)| Entry::new(at, Label::from(name.clone()))).collect();
         row(ui, &words.artboard, "artboard", |ui| {
             let current = options.artboard.unwrap_or(0);
-            if let Some(at) = Select::new(words.artboard.clone(), Bind::given(current), &entries).show(ui).value().copied() {
-                options.artboard = Some(at);
-            }
+            let picked = Select::new(words.artboard.clone(), Bind::given(current), &entries).show(ui);
+            picked.apply_to(&mut options.artboard, |artboard, at| *artboard = Some(*at));
         });
     }
 }

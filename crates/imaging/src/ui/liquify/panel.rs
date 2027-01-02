@@ -198,20 +198,26 @@ impl Rows<'_> {
         self.slider(ui, &words.opacity, base.backdrop_opacity, 0.0..=100.0, None, |s, v| s.backdrop_opacity = v);
     }
 
+    /// Keeps a control's edit: each value in the settings that the controls before it leave.
+    fn take<T: Clone + 'static>(&mut self, events: EditEvents<T>, set: Field<T>) {
+        let base = self.pass.edit.landed().unwrap_or(self.base).clone();
+        self.pass.edit.extend(lift(events, &base, set));
+    }
+
     /// A slider with a number field over the number `value`; its edit is the pass's edit.
     fn slider(&mut self, ui: &mut Ui, label: &Label, value: f64, range: RangeInclusive<f64>, unit: Option<UnitKind>, set: Field<f64>) {
         let mut field = SliderField::new(label.clone(), Bind::given(value), range).step(1.0);
         if let Some(kind) = unit {
             field = field.unit_kind(kind);
         }
-        self.pass.edit.extend(lift(field.show(ui).edit.events, self.base, set));
+        self.take(field.show(ui).edit.events, set);
     }
 
     /// A check box over `value`; the new value when the user toggled it, whose edit is the pass's edit.
     fn check(&mut self, ui: &mut Ui, label: &Label, value: bool, set: Field<bool>) -> Option<bool> {
         let events = Checkbox::new(Bind::given(value)).label(label.clone()).show(ui).events;
         let toggled = events.value().copied();
-        self.pass.edit.extend(lift(events, self.base, set));
+        self.take(events, set);
         toggled
     }
 
@@ -229,8 +235,8 @@ impl Rows<'_> {
         let mut picked = None;
         FieldRow::new(label.clone()).show(ui, |ui, _| {
             let events = Select::new(label.clone(), Bind::given(current.clone()), &entries).show(ui).events;
-            picked = events.value().cloned();
-            self.pass.edit.extend(lift(events, self.base, set));
+            picked = events.landed().cloned();
+            self.take(events, set);
         });
         picked
     }

@@ -4,6 +4,7 @@
 //! through the scope's [`Units`] reader when the tool needs a number.
 
 use craft_behavior::geometry::crop::{CropGuide, GuideShow};
+use craft_behavior::newer_or_start;
 use craft_ui::canvas::CropShield;
 use craft_ui::runtime::env::{UnitKind, Units};
 
@@ -559,6 +560,21 @@ impl CropSettings {
 }
 
 impl CropSizeFields {
+    /// The size that Escape puts back: `start` with each value that the app changed since the edit `left` the size, where
+    /// `now` is the current one. A length has its unit in it, and the number of the resolution goes with its unit.
+    pub(super) fn merged(start: &Self, left: &Self, now: &Self) -> Self {
+        let resolution = |size: &Self| (size.resolution.clone(), size.resolution_unit);
+        let (resolution, resolution_unit) = newer_or_start(&resolution(start), &resolution(left), &resolution(now));
+        CropSizeFields {
+            width: newer_or_start(&start.width, &left.width, &now.width),
+            height: newer_or_start(&start.height, &left.height, &now.height),
+            resolution,
+            resolution_unit,
+            width_unit: newer_or_start(&start.width_unit, &left.width_unit, &now.width_unit),
+            height_unit: newer_or_start(&start.height_unit, &left.height_unit, &now.height_unit),
+        }
+    }
+
     /// The resolution in px/in, or `None` when the field is empty or not a positive number.
     pub fn resolution_ppi(&self) -> Option<f64> {
         // pc: crates/ui-egui/src/tools/crop_size.rs:122 `resolution_ppi`.

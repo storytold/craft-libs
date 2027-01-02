@@ -1168,6 +1168,11 @@ impl Param {
         self
     }
 
+    /// Whether a change of the row's value changes other values ([`changed`](Self::changed)).
+    pub(crate) fn has_change_rule(&self) -> bool {
+        self.options.as_deref().is_some_and(|options| !options.resets.is_empty() || options.on_change.is_some())
+    }
+
     /// Drops reset keys and runs the rule when the row's value changed; a whole number held as an int or a number is the same.
     pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
         let unchanged = match (fields.get(&self.key), before) {

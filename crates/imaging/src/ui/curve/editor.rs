@@ -69,15 +69,35 @@ struct Memory {
     fields: [Option<Coordinate>; 2],
 }
 
-/// The point that a field's gesture edits, and the exact level that the field's axis of the point had when the gesture
-/// began.
+/// The point that a field's gesture edits, and the exact level of the field's axis that a cancel gives the point.
 #[derive(Clone, Copy, Debug)]
 struct Coordinate {
     point: usize,
     level: f32,
+    /// The level that the gesture's latest event left.
+    left: f32,
+}
+
+/// The level on the `axis` of the point `i` of `curve`.
+fn level_of(curve: &Curve, i: usize, axis: usize) -> Option<f32> {
+    curve.points()?.get(i).map(|point| point[axis])
 }
 
 impl Coordinate {
+    /// The coordinate of `point` at `level`, which no event has changed.
+    fn new(point: usize, level: f32) -> Self {
+        Coordinate { point, level, left: level }
+    }
+
+    /// Takes in a level that the app gave the point in `curve` since the gesture's latest event, so that a cancel keeps it.
+    /// The fields can show the same number for both levels. A difference under one level is the rounding of an app that
+    /// keeps whole levels.
+    fn take_in(&mut self, curve: &Curve, axis: usize) {
+        if let Some(now) = level_of(curve, self.point, axis).filter(|now| (now - self.left).abs() >= 1.0) {
+            (self.level, self.left) = (now, now);
+        }
+    }
+
     /// `curve` with this level on the `axis` of the point, and everything else as it is. An input outside the inputs of
     /// the two neighbors becomes the nearest whole level between them, and the point keeps its input when there is none.
     fn put_back(self, curve: &Curve, axis: usize) -> Curve {
@@ -496,9 +516,12 @@ impl FieldsRow<'_> {
                 let moved = self.rules.moved(base, i, to)?;
                 // The rules round both numbers of the point. The one of the other field keeps its exact level.
                 let other = 1 - axis;
-                let after = Coordinate { point: i, level: to[other] }.put_back(&moved, other);
+                let after = Coordinate::new(i, to[other]).put_back(&moved, other);
                 (after != *base).then_some(after)
             };
+            if let Some(field) = &mut root.memory::<Memory>().fields[axis] {
+                field.take_in(&now, axis);
+            }
             for event in &report.events {
                 if let Some(event) = lift(event, &now, &mut root.memory::<Memory>().fields[axis], axis, self.at, make) {
                     curve.reborrow().write(root, &event);
@@ -538,7 +561,7 @@ fn lift(
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
             let point = at?;
-            *began = Some(Coordinate { point, level: now.points()?.get(point)?[axis] });
+            *began = Some(Coordinate::new(point, level_of(now, point, axis)?));
             Some(EditEvent::begin(*id, Mixed::Same(now.clone()), label.clone(), *doc_key))
         }
         EditEvent::Update { id, .. } => {
@@ -546,7 +569,9 @@ fn lift(
             let base = start.put_back(now, axis);
             let value = (*event.value()?)?;
             // The point's own value puts it back where the gesture began, as the field does when its text is deleted.
-            Some(EditEvent::update(*id, make(&base, start.point, value).unwrap_or(base)))
+            let next = make(&base, start.point, value).unwrap_or(base);
+            *began = Some(Coordinate { left: level_of(&next, start.point, axis).unwrap_or(start.left), ..start });
+            Some(EditEvent::update(*id, next))
         }
         EditEvent::Commit { id, .. } => {
             let start = began.take()?;
@@ -556,8 +581,10 @@ fn lift(
                 None => EditEvent::cancel(*id, CancelReason::Unchanged, Some(Mixed::Same(base))),
             })
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let before = began.take().map(|start| Mixed::Same(start.put_back(now, axis)));
+        EditEvent::Cancel { id, reason, before, .. } => {
+            // Without a value from before the edit, the app changed the coordinate and its change stays.
+            let start = began.take().filter(|_| before.is_some());
+            let before = start.map(|start| Mixed::Same(start.put_back(now, axis)));
             Some(EditEvent::cancel(*id, *reason, before))
         }
         EditEvent::Set { label, doc_key, .. } => {

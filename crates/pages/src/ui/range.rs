@@ -405,7 +405,7 @@ impl PageRangeOptions {
             Entry::new(Subset::Odd, words.odd_only.clone()),
         ];
         let picked = Select::new(words.subset.clone(), Bind::given(range.subset), &entries).show(ui);
-        if let Some(chosen) = picked.value().copied() {
+        if let Some(chosen) = picked.landed().copied() {
             fields.set(key.to_owned(), Self::field_value(&PageRange { subset: chosen, ..range }));
         }
         picked.response
@@ -447,7 +447,7 @@ impl PageRangeOptions {
         let subset_inline = inline || line;
         let mut pick_subset = |ui: &mut Ui| {
             let picked = Select::new(words.subset.clone(), Bind::given(range.subset), &entries).show(ui);
-            if let Some(chosen) = picked.value().copied() {
+            if let Some(chosen) = picked.landed().copied() {
                 subset = Some(chosen);
             }
         };

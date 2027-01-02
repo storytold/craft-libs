@@ -403,8 +403,8 @@ impl NumberCell {
         (out.edit.events, out.out_of_range)
     }
 
-    /// The edit of the field shown in `ui` and the alert of a typed value that was clamped; an emptied field keeps the
-    /// value. For a cell that always has a value.
+    /// The edit of the field shown in `ui` and the alert of a typed value that was clamped; an edit that
+    /// leaves the field empty ends as a cancel. For a cell that always has a value.
     pub fn show(&self, ui: &mut Ui) -> (EditEvents<f64>, Option<RangeAlert>) {
         let (events, alert) = self.show_optional(ui);
         (events.filter_map_or_cancel(|number| number), alert)

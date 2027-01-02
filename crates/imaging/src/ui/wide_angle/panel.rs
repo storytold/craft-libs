@@ -85,7 +85,8 @@ impl<'a> WideAnglePanel<'a> {
                     Entry::new(WideAngleModel::Perspective, words.perspective.clone()),
                     Entry::new(WideAngleModel::FullSpherical, words.full_spherical.clone()),
                 ];
-                if let Some(&picked) = Select::new(words.correction.clone(), Bind::given(session.model), &models).show(ui).value() {
+                let chosen = Select::new(words.correction.clone(), Bind::given(session.model), &models).show(ui);
+                if let Some(&picked) = chosen.landed().filter(|model| chosen.value().is_some() || **model != session.model) {
                     let mut after = session.clone();
                     after.model = picked;
                     edit.push(EditEvent::set(Mixed::Same(session.clone()), after, Arc::from(words.correction.as_str()), None));
@@ -114,8 +115,9 @@ impl<'a> WideAnglePanel<'a> {
                         .unit_kind(unit)
                         .step(step)
                         .id_salt(name(&words).as_str());
+                    let base = edit.landed().unwrap_or(session).clone();
                     edit.extend(field.show(ui).edit.events.map(|value| {
-                        let mut shown = session.clone();
+                        let mut shown = base.clone();
                         set(&mut shown, value);
                         shown
                     }));
@@ -139,7 +141,7 @@ impl<'a> WideAnglePanel<'a> {
                             .size(ControlSize::Sm)
                             .sizing(Sizing::Content)
                             .id_salt(("orientation", index));
-                        if let Some(&orientation) = select.show(ui).value() {
+                        if let Some(&orientation) = select.show(ui).landed() {
                             constraint = constraint.take().or(Some(WideAngleConstraintEdit::Orient { index, orientation }));
                         }
                         let delete = Button::new(words.delete.clone())

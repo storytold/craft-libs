@@ -410,7 +410,7 @@ impl TextColumnsDialog {
                     self.write(&previous, *number, &get, &set);
                 }
                 // The columns changed under the gesture, and a revert would take that change back too.
-                EditEvent::Cancel { reason, .. } if reason.document_moved() => {}
+                EditEvent::Cancel { reason, before, .. } if before.is_none() || reason.document_moved() => {}
                 EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
                     if let Some(run) = running {
                         self.put_back(&run, &get, &set);
@@ -586,12 +586,10 @@ impl TextColumnsDialog {
             })
             .collect();
         let current = self.edited.apply.map_or(Mixed::Mixed, Mixed::Same);
-        let picked = Field::new(words.apply_to.clone())
-            .show(ui, |ui, _| Select::new(words.apply_to.clone(), Bind::given(current), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(choice) = picked {
-            self.edited.apply = Some(choice);
+        let picked =
+            Field::new(words.apply_to.clone()).show(ui, |ui, _| Select::new(words.apply_to.clone(), Bind::given(current), &entries).show(ui)).inner;
+        if let Some(picked) = picked {
+            picked.apply_to(&mut self.edited.apply, |apply, choice| *apply = Some(*choice));
         }
     }
 

@@ -53,12 +53,19 @@ pub(super) fn background_cells(ui: &mut Ui, words: &ArtboardWords, background: A
     };
     let mut pick = BackgroundPick::default();
     Row::new().show(ui, |ui, _| {
-        match Select::new(words.background.clone(), Bind::given(now), &entries).show(ui).value().copied() {
-            Some(Choice::White) => pick.picked = Some(ArtboardBackground::White),
-            Some(Choice::Black) => pick.picked = Some(ArtboardBackground::Black),
-            Some(Choice::Transparent) => pick.picked = Some(ArtboardBackground::Transparent),
+        let chosen = Select::new(words.background.clone(), Bind::given(now), &entries).show(ui);
+        let mut next = background;
+        let applied = chosen.apply_to(&mut next, |next, choice| match choice {
+            Choice::White => *next = ArtboardBackground::White,
+            Choice::Black => *next = ArtboardBackground::Black,
+            Choice::Transparent => *next = ArtboardBackground::Transparent,
+            Choice::Other => {}
+        });
+        match chosen.value() {
             Some(Choice::Other) => pick.pick_color = Some(request(custom)),
-            None => {}
+            Some(_) => pick.picked = Some(next),
+            // Escape in the open list gives the background from before, also a custom color.
+            None => pick.picked = (applied == craft_behavior::Applied::Restored).then_some(next),
         }
         if let Some(color) = custom
             && let Some(asked) = Swatch::new(words.background_color.clone(), color).picker(BACKGROUND_KEY).show(ui).pick_color

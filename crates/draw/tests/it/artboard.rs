@@ -1,14 +1,39 @@
 //! The Artboard tool's placing rule and the overlay's press areas, driven through the canvas fixtures' pointer input.
 
-use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, CanvasView, EditEvent};
-use craft_draw::ui::{ArtboardEvent, ArtboardTool};
+use craft_draw::ui::{ArtboardEvent, ArtboardItem, ArtboardProperties, ArtboardTool};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::Draw;
-use craft_ui::testing::{ToolFixture, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// Two fields of the Artboard section that report in one pass both change the board.
+#[trial]
+fn two_fields_of_the_properties_that_report_in_one_pass_both_apply() {
+    let start = Rect::new(10.0, 20.0, 110.0, 70.0);
+    for (labels, values, left) in
+        [(["Width", "Height"], [200.0, 300.0], Rect::new(10.0, 20.0, 210.0, 320.0)), (["X", "Y"], [40.0, 60.0], Rect::new(40.0, 60.0, 140.0, 110.0))]
+    {
+        let held = Rc::new(Cell::new(start));
+        let shown = Rc::clone(&held);
+        let mut fixture = Fixture::new(move |ui| {
+            let board = ArtboardItem::new("Board", shown.get());
+            let out = ArtboardProperties::new(&board, &[]).show(ui);
+            if let Some(rect) = out.rect.landed() {
+                shown.set(*rect);
+            }
+        });
+        fixture.settle();
+        let fields = labels.map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field")));
+        let events = [0, 1].map(|at| access_request_on(AccessActionKind::SetValue(values[at]), &fields[at]));
+        fixture.frame(events.to_vec()).settle();
+        assert_eq!(held.get(), left, "{labels:?}");
+    }
+}
 
 /// The tool for the fixture: it sets the shared placing size before every call and keeps the events the tool reported,
 /// as the app would.

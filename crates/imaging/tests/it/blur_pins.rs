@@ -6,14 +6,14 @@ use std::rc::Rc;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CanvasView, Cursor, CursorIcon};
 use craft_imaging::ui::blur_pins::{
-    AXIS_HANDLES, BlurGrab, BlurKind, BlurPin, BlurPins, BlurPinsOverlay, DEFAULT_AMOUNT, IrisShape, PinReach, drag, feather_handles, grab,
-    iris_point, round_handle,
+    AXIS_HANDLES, BlurGrab, BlurKind, BlurPin, BlurPins, BlurPinsOverlay, BlurPinsPanel, DEFAULT_AMOUNT, IrisShape, PinReach, drag, feather_handles,
+    grab, iris_point, round_handle,
 };
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Modifiers, Pos2, Rect, pos2};
+use egui::{Key, Modifiers, Pos2, Rect, pos2};
 
 const BOUNDS: [f64; 4] = [0.0, 0.0, 1000.0, 800.0];
 
@@ -195,6 +195,65 @@ fn blur_pins_ring_drag_turns_the_amount_over_several_frames() {
     // Three quarter turns: 15 + 0.75 * 500.
     let amount = o.pins.borrow().pins[0].amount;
     assert!((amount - 390.0).abs() < 1.0, "{amount}");
+}
+
+/// Escape in the amount field puts the pin's amount back. After the app selected another pin with the typed amount, it
+/// leaves that pin alone.
+#[trial]
+fn escape_in_the_amount_field_changes_only_the_pin_that_was_edited() {
+    for (app_selects, expected) in [(false, [15.0, 30.0]), (true, [30.0, 30.0])] {
+        let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
+        let shown = Rc::clone(&pins);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = BlurPinsPanel::new(&mut shown.borrow_mut()).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+        assert_eq!(pins.borrow().pins[0].amount, 30.0, "the typed amount shows at once");
+        if app_selects {
+            pins.borrow_mut().selected = Some(1);
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let amounts = pins.borrow().pins.iter().map(|pin| pin.amount).collect::<Vec<_>>();
+        assert_eq!(amounts, expected, "the app selects another pin: {app_selects}");
+    }
+}
+
+/// A change of the pins by the app.
+type PinChange = fn(&mut BlurPins);
+
+/// The app removes the first pin, or replaces it, while its amount is typed. The pin that is then at its index has the typed
+/// amount too, and Escape leaves that pin alone. After the app adds a pin behind it, Escape still puts the amount back.
+#[trial]
+fn escape_leaves_a_pin_that_took_the_place_of_the_edited_one() {
+    let remove: PinChange = |pins| {
+        pins.pins.remove(0);
+    };
+    let replace: PinChange = |pins| pins.pins[0] = BlurPin::new(0.9, 0.9, 30.0);
+    let add: PinChange = |pins| pins.pins.push(BlurPin::new(0.9, 0.9, 50.0));
+    for (case, change, expected) in
+        [("removes", remove, vec![30.0]), ("replaces", replace, vec![30.0, 30.0]), ("adds one behind", add, vec![15.0, 30.0, 50.0])]
+    {
+        let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
+        let shown = Rc::clone(&pins);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = BlurPinsPanel::new(&mut shown.borrow_mut()).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+        assert_eq!(pins.borrow().pins[0].amount, 30.0, "the typed amount shows at once");
+        change(&mut pins.borrow_mut());
+        assert_eq!(pins.borrow().selected, Some(0), "the app {case} the pin and keeps the selected index");
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let amounts = pins.borrow().pins.iter().map(|pin| pin.amount).collect::<Vec<_>>();
+        assert_eq!(amounts, expected, "the app {case} the pin");
+    }
 }
 
 /// Assistive technology sets a pin's amount, up to its kind's most, and selects the pin; a request during a drag is

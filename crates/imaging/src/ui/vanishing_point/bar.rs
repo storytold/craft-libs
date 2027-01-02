@@ -81,13 +81,6 @@ impl<'a> VanishingPointBar<'a> {
         let mut paste_width = EditEvents::new();
         let shown = Bar::new(words.options.clone(), BarKind::Options).show(ui, |ui, _| {
             (edit, paste_width) = (EditEvents::new(), EditEvents::new());
-            let set = |change: fn(&mut VanishingPointSettings, f64)| {
-                move |value: f64| {
-                    let mut next = *settings;
-                    change(&mut next, value);
-                    next
-                }
-            };
             if tool == VanishingTool::Stamp {
                 type StampCell<'a> = (&'static str, &'a Label, f64, RangeInclusive<f64>, UnitKind, fn(&mut VanishingPointSettings, f64));
                 let cells: [StampCell<'_>; 3] = [
@@ -96,22 +89,18 @@ impl<'a> VanishingPointBar<'a> {
                     ("opacity", &words.opacity, settings.stamp.opacity, StampSettings::PERCENT, UnitKind::Percent, |s, v| s.stamp.opacity = v),
                 ];
                 for (key, caption, value, range, kind, change) in cells {
-                    edit.extend(number(ui, key, caption, value, range, kind).map(set(change)));
+                    take(&mut edit, settings, number(ui, key, caption, value, range, kind), change);
                 }
                 let aligned = Checkbox::new(Bind::given(settings.stamp.aligned)).label(words.aligned.clone()).show(ui);
-                edit.extend(
-                    aligned.events.map(|on| VanishingPointSettings { stamp: super::StampSettings { aligned: on, ..settings.stamp }, ..*settings }),
-                );
+                take(&mut edit, settings, aligned.events, |s, on| s.stamp.aligned = on);
                 Divider::vertical().show(ui);
             }
-            edit.extend(
-                number(ui, "grid-size", &words.grid_size, settings.grid_size, VanishingPointSettings::GRID_SIZE, UnitKind::Pixels)
-                    .map(set(|s, v| s.grid_size = v)),
-            );
+            let grid_size = number(ui, "grid-size", &words.grid_size, settings.grid_size, VanishingPointSettings::GRID_SIZE, UnitKind::Pixels);
+            take(&mut edit, settings, grid_size, |s, v| s.grid_size = v);
             if has_clip {
                 Divider::vertical().show(ui);
                 let pasted = Checkbox::new(Bind::given(settings.paste)).label(words.paste.clone()).show(ui);
-                edit.extend(pasted.events.map(|on| VanishingPointSettings { paste: on, ..*settings }));
+                take(&mut edit, settings, pasted.events, |s, on| s.paste = on);
                 if settings.paste {
                     let percent = paste.width * 100.0;
                     paste_width = number(ui, "paste-width", &words.width, percent, PASTE_WIDTH, UnitKind::Percent).map(|v| v / 100.0);
@@ -120,14 +109,29 @@ impl<'a> VanishingPointBar<'a> {
             if has_clip || has_strokes || tool == VanishingTool::Stamp {
                 Divider::vertical().show(ui);
                 let layer = Checkbox::new(Bind::given(settings.new_layer)).label(words.new_layer.clone()).show(ui);
-                edit.extend(layer.events.map(|on| VanishingPointSettings { new_layer: on, ..*settings }));
+                take(&mut edit, settings, layer.events, |s, on| s.new_layer = on);
             }
         });
         VanishingPointBarOutput { response: shown.response.clone(), edit, paste_width }
     }
 }
 
-/// One captioned number cell: the edit of `value`, if the user made one this pass. A cell left empty keeps its value.
+/// Adds the events of one control to `edit`: each value set by `set` in the settings that the controls before it leave.
+fn take<T>(
+    edit: &mut EditEvents<VanishingPointSettings>,
+    settings: &VanishingPointSettings,
+    events: EditEvents<T>,
+    set: fn(&mut VanishingPointSettings, T),
+) {
+    let base = *edit.landed().unwrap_or(settings);
+    edit.extend(events.map(|value| {
+        let mut next = base;
+        set(&mut next, value);
+        next
+    }));
+}
+
+/// One captioned number cell: the edit of `value`, if the user made one this pass.
 fn number(ui: &mut Ui, key: &'static str, caption: &Label, value: f64, range: RangeInclusive<f64>, kind: UnitKind) -> EditEvents<f64> {
     let mut edited = EditEvents::new();
     Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {

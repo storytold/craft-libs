@@ -361,7 +361,7 @@ impl<'a> LevelsPanel<'a> {
                         if !entries.is_empty() {
                             Text::new(words.channel.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
                             let select = Select::new(words.channel.clone(), Bind::given(channel), &entries).sizing(Sizing::Content).show(ui);
-                            if let Some(&at) = select.value() {
+                            if let Some(&at) = select.landed() {
                                 picked = at;
                             }
                         }

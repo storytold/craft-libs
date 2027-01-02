@@ -341,7 +341,7 @@ impl<'a> ColorRangeDialog<'a> {
                             Entry::new(PreviewMode::WhiteMatte, preview_words.white_matte.clone()),
                             Entry::new(PreviewMode::QuickMask, preview_words.quick_mask.clone()),
                         ];
-                        picked_preview = Select::new(words.selection_preview.clone(), Bind::given(preview_mode), &modes).show(ui).value().copied();
+                        picked_preview = Select::new(words.selection_preview.clone(), Bind::given(preview_mode), &modes).show(ui).landed().copied();
                     });
                 });
             });

@@ -106,7 +106,6 @@ fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
     const RANGE: std::ops::RangeInclusive<f64> = 10.0..=3200.0;
     let words = Env::of(ui).words::<DialogWords>();
     Row::new().show(ui, |ui, cx| {
-        let before_commands = (view.device_zoom(), view.is_fit());
         while let Some((command, _)) = cx.take_command::<ViewCommands>() {
             // A sampling-window reframe can exceed the explicit controls' ceiling after this command was queued.
             // Zoom In must not lower that fitted zoom when the queued command is consumed.
@@ -138,15 +137,15 @@ fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
         let mut zoom = (view.device_zoom(), view.is_fit());
         let set = |zoom: &mut (f64, bool), percent: f64| *zoom = (percent.clamp(*RANGE.start(), *RANGE.end()) / 100.0, false);
         let edited = cx.memory::<EditedPart<(f64, bool)>>();
-        // A cancel in the field keeps a zoom that a command set.
-        if zoom != before_commands {
-            edited.take_in(&zoom, |_, _, now| *now);
-        }
-        if edited.land(&field.edit.events, field.empty_draft, &mut zoom, set) {
+        // A cancel in the field keeps a zoom or a fit that a command or the app set, also where the field shows the same
+        // number for it.
+        if edited.land_whole(&field.edit.events, field.empty_draft, &mut zoom, set) {
             match zoom {
                 (_, true) => view.apply(ViewCommands::FitOnScreen),
                 (device, false) => view.set_device_zoom(device),
             };
+            // The view keeps the zoom in its own range and precision.
+            edited.stored_as(&(view.device_zoom(), view.is_fit()));
         }
         if clicked(&Button::new(words.full_window_fit_in_view.clone()).size(ControlSize::Sm).show(ui)) {
             view.apply(ViewCommands::FitOnScreen);

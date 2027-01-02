@@ -535,6 +535,167 @@ fn a_refused_list_leaves_the_canvas_size_its_unit_and_its_relative_box() {
     assert_eq!(listed(&host, id), before);
 }
 
+/// Escape in the open Preset list of New Guide Layout puts back the preset and the rows of the user's own, which the
+/// preset alone does not set.
+#[trial]
+fn escape_in_the_guide_layout_preset_list_puts_the_whole_layout_back() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    values.options.preset = GuideLayoutPreset::EightColumns;
+    values.options.rows = GuideGroup::new(true, 4, None, GuideLength::pixels(10.0));
+    let dialog =
+        HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(dialog);
+    fixture.settle();
+    let before = listed(&host, id);
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(listed(&host, id), before, "the arrow key applies the next preset");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(listed(&host, id), before, "Escape puts the layout back");
+}
+
+/// Escape during a typed width or gutter of New Guide Layout puts back the stored percentage, while the fields show
+/// pixels.
+#[trial]
+fn escape_in_a_guide_layout_length_puts_the_percentage_back() {
+    for label in ["Width", "Gutter"] {
+        let mut values = GuideLayoutValues::default();
+        values.options.columns = GuideGroup::new(true, 3, Some(GuideLength::percent(20.0)), GuideLength::percent(1.5));
+        let dialog =
+            HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(dialog);
+        fixture.settle();
+        let columns = || listed(&host, id)["columns"].clone();
+        let before = columns();
+        assert!(before.is_object(), "the dialog lists its columns");
+        let field = fixture.by_label(label).expect("the length field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        assert_ne!(columns(), before, "{label}: the typed length applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(columns(), before, "{label}: Escape puts the percentage back");
+    }
+}
+
+/// A setting that the app changes while the Preset list of New Guide Layout is open stays after Escape, and the preset
+/// whose values it changed reads Custom.
+#[trial]
+fn a_setting_that_the_app_changes_under_the_guide_layout_preset_list_stays() {
+    let mut start = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut start.options);
+    start.options.preset = GuideLayoutPreset::EightColumns;
+    let held = Rc::new(RefCell::new(start));
+    let shown = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = &mut *shown.borrow_mut();
+        let _ =
+            GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), Bind::bound(values)).opened(Bind::given(true)).show(ui);
+    });
+    fixture.settle();
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(held.borrow().options, start.options, "the arrow key applies the next preset");
+    held.borrow_mut().options.center_columns = true;
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let mut left = start.options;
+    (left.center_columns, left.preset) = (true, GuideLayoutPreset::Custom);
+    assert_eq!(held.borrow().options, left);
+}
+
+/// Automation sets Center Columns or the rows while the Preset list of New Guide Layout is open, which turns the preset to
+/// Custom. Escape then puts back the other fields that the list replaced. A preset that automation picks stays whole.
+#[trial]
+fn a_field_that_automation_sets_under_the_guide_layout_preset_list_stays() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    let mut rows = GuideLayoutValues::default();
+    rows.options.rows = GuideGroup::new(true, 4, None, GuideLength::pixels(10.0));
+    let (_, other, other_id) = open_guide_layout(rows);
+    let rows = listed(&other, other_id)["rows"].clone();
+    for (field, value) in [("centerColumns", json!(true)), ("rows", rows), ("preset", json!("fiveColumnsThreeRows"))] {
+        let (mut fixture, host, id) = open_guide_layout(values);
+        let mut left = listed(&host, id);
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id)["preset"], json!("twelveColumns"), "{field}: the arrow key applies the next preset");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, field, value.clone()).expect("the dialog takes the field");
+        fixture.settle();
+        if field == "preset" {
+            left = listed(&host, id);
+        } else {
+            (left[field], left["preset"]) = (value, json!("custom"));
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id), left, "{field}");
+    }
+}
+
+/// New Guide Layout on `values`, settled.
+fn open_guide_layout(values: GuideLayoutValues) -> (Fixture, Rc<RefCell<DialogHost>>, DialogId) {
+    let dialog =
+        HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(dialog);
+    fixture.settle();
+    (fixture, host, id)
+}
+
+/// A number typed into a field turns the preset to Custom. Escape puts the number and the preset back; Enter keeps both.
+#[trial]
+fn escape_in_a_field_of_a_guide_layout_preset_puts_the_preset_back() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    for key in [Key::Escape, Key::Enter] {
+        let (mut fixture, host, id) = open_guide_layout(values);
+        let before = listed(&host, id);
+        let field = fixture.by_label("Gutter").expect("the gutter of the columns");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        let typed = listed(&host, id);
+        assert_ne!(typed["preset"], before["preset"], "{key:?}: the typed gutter turns the preset to Custom");
+        // Tab ends the edit as Enter does, and leaves the dialog open.
+        let key = if key == Key::Enter { Key::Tab } else { key };
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id), if key == Key::Escape { before } else { typed }, "{key:?}");
+    }
+}
+
+/// Escape leaves a length that the app sets during the typing, also when only its unit differs from the typed one.
+#[trial]
+fn a_guide_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
+    for label in ["Width", "Gutter"] {
+        let layout = |width, gutter| {
+            let mut values = GuideLayoutValues::default();
+            values.options.columns = GuideGroup::new(true, 3, Some(width), gutter);
+            open_guide_layout(values)
+        };
+        let (_, app, app_id) = layout(GuideLength::pixels(50.0), GuideLength::pixels(50.0));
+        let set = listed(&app, app_id)["columns"].clone();
+        let (mut fixture, host, id) = layout(GuideLength::percent(20.0), GuideLength::percent(1.5));
+        let field = fixture.by_label(label).expect("the length field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        assert_ne!(listed(&host, id)["columns"], set, "{label}: the typed length keeps the percentage");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "columns", set.clone()).expect("the dialog takes the columns");
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id)["columns"], set, "{label}: the lengths of the app stay");
+    }
+}
+
 /// New Guide Layout opened on a preset with rows of the user's own keeps both after a refused list.
 #[trial]
 fn a_refused_list_leaves_the_guide_layout_preset_and_its_rows() {
@@ -1058,6 +1219,42 @@ fn image_size_resample_off_width_in_centimetres_changes_only_the_resolution() {
     assert_eq!(answered.size, PixelSize::new(400, 300), "the pixels stay");
     assert_eq!(answered.resample, None);
     assert!((answered.pixels_per_inch - 36.0028).abs() < 1e-3);
+}
+
+/// Image Size in inches with Resample and the link on. Automation sets the width while a resolution is typed, or the
+/// resolution while a width is typed. Escape puts back the typed number and keeps the one that automation set, so the
+/// pixels are the ones that give both.
+#[trial]
+fn a_size_that_automation_sets_during_an_edit_of_the_resolution_keeps_its_length() {
+    for (label, typed, field, value, [width, resolution], side) in [
+        ("Resolution", "200", "width", 2.0, [2.0, 100.0], 200),
+        // 200.98 and 100.49 pixels: the pixels come from the length and not from the pixels that it gave before.
+        ("Resolution", "200", "width", 1.0049, [1.0049, 100.0], 100),
+        // At 20 pixels per inch the new width has the 20 pixels of the old one.
+        ("Resolution", "20", "width", 1.02, [1.02, 100.0], 102),
+        ("Width", "2", "resolution", 200.0, [1.0, 200.0], 200),
+    ] {
+        let case = format!("{label} {typed}, then {field} {value}");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let values = ImageSizeValues::new(PixelSize::new(100, 100)).pixels_per_inch(100.0).unit(UnitKind::Inches);
+        host.borrow_mut().open(image_size_of(values));
+        fixture.settle();
+        let number = |key: &str| open_fields(&host)[key].as_f64().unwrap_or(f64::NAN);
+        assert!((number("width") - 1.0).abs() < 1e-9 && (number("resolution") - 100.0).abs() < 1e-9, "{case}: the start");
+        let target = fixture.by_label(label).expect("the edited field");
+        fixture.click(&target).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        set_open_field(&mut fixture, &host, field, json!(value));
+        assert!((number(field) - value).abs() < 1e-9, "{case}: the number of automation applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!((number("width") - width).abs() < 1e-9, "{case}: the width is {}", number("width"));
+        assert!((number("resolution") - resolution).abs() < 1e-9, "{case}: the resolution is {}", number("resolution"));
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().confirm::<HostedImageSize>(&ctx), "{case}: OK is enabled");
+        let answered = host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).expect("OK answers");
+        assert_eq!(answered.size, PixelSize::new(side, side), "{case}");
+    }
 }
 
 /// Not measured, so today's behaviour stays: Resample off reached without the checkbox (automation's `"resample":

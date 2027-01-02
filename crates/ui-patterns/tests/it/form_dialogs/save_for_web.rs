@@ -2627,6 +2627,169 @@ fn the_jpeg_quality_name_and_the_quality_follow_each_other() {
     }
 }
 
+/// Escape in the open Format list puts back every setting that the change of the format replaced.
+#[trial]
+fn escape_in_the_format_list_puts_the_settings_back() {
+    // Each other format lands on a preset with settings of its own.
+    let presets = [WebFormat::Gif, WebFormat::Png8, WebFormat::Png24].map(|format| {
+        let mut options = gif(16);
+        (options.format, options.quality) = (format, 80);
+        WebPreset::new(format!("{format:?} 16"), options).switched_from([WebFormat::Jpeg])
+    });
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).presets(presets.to_vec()));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
+    fixture.settle();
+    let start = current(&host);
+    assert_eq!((start.format, start.quality), (WebFormat::Jpeg, 45), "the dialog starts on a JPEG of the user's own");
+    let list = fixture.by_label("Format").expect("the Format list");
+    fixture.click(&list).settle();
+    // The list stops at its ends, so one of the two keys reaches another format.
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    if current(&host).format == start.format {
+        fixture.key(Key::ArrowUp, Modifiers::NONE).idle(4);
+    }
+    assert_ne!(current(&host).format, start.format, "an arrow key applies another format");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(current(&host), start, "Escape puts the settings back");
+}
+
+/// The combo box whose name starts with `name`.
+fn list_named(fixture: &Fixture, name: &str) -> craft_ui::testing::Target {
+    let lists = fixture.by_role(Role::COMBO_BOX).into_iter();
+    let mut named = lists.filter(|list| fixture.tree().name_of(list.node).is_some_and(|label| label.starts_with(name)));
+    named.next().unwrap_or_else(|| panic!("the {name} list"))
+}
+
+/// Sets `fields` of the open dialog in turn, as automation does.
+fn set_fields(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, fields: &[(&str, serde_json::Value)]) {
+    for (field, value) in fields {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        web.set_json_field(fixture.ctx(), field, value.clone()).unwrap_or_else(|refusal| panic!("{field}: {refusal}"));
+    }
+    fixture.idle(4);
+}
+
+/// The Restrictive table and its automatic count are one setting: a count that the app sets under an open list stays, and
+/// Escape does not make it automatic again or take the table away alone.
+#[trial]
+fn a_count_that_the_app_sets_under_an_open_list_keeps_its_table() {
+    // The arrow key in the Color Table list applies Restrictive, and the one in the Format list a preset with another table.
+    for (name, table) in [("Color Table", ColorTable::Adaptive), ("Format", ColorTable::Restrictive)] {
+        let mut options = gif(16);
+        (options.color_table, options.auto_colors) = (table, table == ColorTable::Restrictive);
+        let presets = [WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24].map(|format| {
+            let mut options = gif(16);
+            (options.format, options.color_table) = (format, ColorTable::Adaptive);
+            WebPreset::new(format!("{format:?} 16"), options).switched_from([WebFormat::Gif])
+        });
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).presets(presets.to_vec()));
+        fixture.settle();
+        let start = current(&host);
+        let list = list_named(&fixture, name);
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        assert_ne!(current(&host).color_table, start.color_table, "{name}: the arrow key applies another table");
+        if name == "Format" {
+            set_fields(&host, &mut fixture, &[("colorTable", "restrictive".into())]);
+        }
+        set_fields(&host, &mut fixture, &[("colors", 32.into())]);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        let left = current(&host);
+        assert_eq!(left.format, start.format, "{name}: Escape puts the format back");
+        assert_eq!((left.color_table, left.auto_colors, left.colors), (ColorTable::Restrictive, false, 32), "{name}: the count of the app stays");
+    }
+}
+
+/// The matte color and its entry are one setting. A matte that the app sets while the Format list is open stays after
+/// Escape, also when its color is the one that the previewed preset gave.
+#[trial]
+fn a_matte_that_the_app_sets_under_the_format_list_stays_whole() {
+    let mut options = gif(16);
+    (options.matte, options.matte_kind) = ([255, 255, 255], WebMatte::White);
+    let presets = [WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24].map(|format| {
+        let mut options = gif(16);
+        (options.format, options.matte, options.matte_kind) = (format, [0, 0, 0], WebMatte::Black);
+        WebPreset::new(format!("{format:?} 16"), options).switched_from([WebFormat::Gif])
+    });
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).presets(presets.to_vec()));
+    let matte = || {
+        let options = current(&host);
+        (options.matte, options.matte_kind)
+    };
+    assert_eq!(matte(), ([255, 255, 255], WebMatte::White));
+    let list = list_named(&fixture, "Format");
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(matte(), ([0, 0, 0], WebMatte::Black), "the arrow key applies a preset with a black matte");
+    set_fields(&host, &mut fixture, &[("matte", serde_json::json!([0, 0, 0]))]);
+    assert_eq!(matte(), ([0, 0, 0], WebMatte::Other), "a color set on its own is a picked color");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(current(&host).format, WebFormat::Gif, "Escape puts the format back");
+    assert_eq!(matte(), ([0, 0, 0], WebMatte::Other), "the matte of the app stays");
+}
+
+/// A color table that the app sets while the Format list is open stays after Escape: the host is not asked for the table of
+/// the preset from before.
+#[trial]
+fn a_table_that_the_app_sets_under_the_format_list_is_not_replaced_by_the_presets() {
+    let (host, mut fixture) =
+        open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![WebPreset::new("GIF 16", gif(16))]));
+    let picker = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&picker).settle();
+    let entry = fixture.by_label("GIF 16").expect("the preset entry");
+    fixture.click(&entry).settle();
+    let picked = ColorTableEdit::Preset("GIF 16".into());
+    let asked = |host: &Rc<RefCell<DialogHost>>| table_events(host).iter().filter(|(edit, _)| *edit == picked).count();
+    assert_eq!(asked(&host), 1, "the pick asks for the preset's table");
+    let format = current(&host).format;
+    let list = list_named(&fixture, "Format");
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_ne!(current(&host).format, format, "the arrow key applies another format");
+    assert_ne!(current(&host).color_table, ColorTable::Adaptive);
+    set_fields(&host, &mut fixture, &[("colorTable", "adaptive".into())]);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!((current(&host).format, current(&host).color_table), (format, ColorTable::Adaptive), "the table of the app stays");
+    // The first request was taken above, so the list here has the events since then.
+    let events = table_events(&host);
+    assert_eq!(events.iter().filter(|(edit, _)| *edit == picked).count(), 0, "no second request: {events:?}");
+}
+
+/// Escape in the open Format list or Color Table list asks the host again for the color table of the preset that was
+/// picked when the list opened, and keeps a setting that the app changed while the list was open.
+#[trial]
+fn escape_in_a_list_that_replaced_the_presets_color_table_asks_for_it_again() {
+    for name in ["Format", "Color Table"] {
+        let preset = WebPreset::new("GIF 16", gif(16));
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![preset.clone()]));
+        let picker = fixture.by_label("Preset").expect("the Preset list");
+        fixture.click(&picker).settle();
+        let entry = fixture.by_label("GIF 16").expect("the preset entry");
+        fixture.click(&entry).settle();
+        let picked = (ColorTableEdit::Preset("GIF 16".into()), Vec::new());
+        assert_eq!(table_events(&host).last(), Some(&picked), "{name}: the pick asks for the preset's table");
+
+        let mut start = current(&host);
+        let list = list_named(&fixture, name);
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        assert_ne!(current(&host), start, "{name}: the arrow key applies another entry");
+        assert!(table_events(&host).iter().any(|(edit, _)| matches!(edit, ColorTableEdit::Restore)), "{name}: which drops the preset's table");
+        host.borrow_mut()
+            .get_mut::<HostedSaveForWeb>()
+            .expect("open")
+            .set_json_field(fixture.ctx(), "interlaced", (!start.interlaced).into())
+            .unwrap();
+        start.interlaced = !start.interlaced;
+        fixture.idle(4);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(current(&host), start, "{name}: Escape puts back what the list changed");
+        let events = table_events(&host);
+        assert_eq!(events.last(), Some(&picked), "{name}: and asks for the preset's table again: {events:?}");
+    }
+}
+
 /// Escape in the open quality name list puts back the quality from before the list opened, not the quality of the
 /// name the arrow keys reached or of the name the list opened on.
 #[trial]

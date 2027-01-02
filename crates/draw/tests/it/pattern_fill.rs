@@ -142,6 +142,18 @@ fn type_tab(fixture: &mut Fixture, field: &Target, text: &str) {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
 }
 
+/// Angle and Scale that are set in the same pass both change the options.
+#[trial]
+fn angle_and_scale_set_in_the_same_pass_both_apply() {
+    let held = Rc::new(RefCell::new(PatternFillOptions::bitmap("bubbles")));
+    let (mut fixture, _) = editor(&held);
+    let angle = named(&fixture, Role::SPIN_BUTTON, "Angle");
+    let scale = named(&fixture, Role::SPIN_BUTTON, "Scale");
+    fixture.frame(vec![access_request_on(AccessActionKind::SetValue(45.0), &angle), access_request_on(AccessActionKind::SetValue(50.0), &scale)]);
+    fixture.settle();
+    assert_eq!((held.borrow().angle, held.borrow().scale), (45.0, 50.0));
+}
+
 /// The Angle row has a degree field beside the dial (photocraft#16346): a typed angle is held and the dial follows it,
 /// a typed fraction is kept, a typed angle past the range is held to it, and a dial drag shows in the field.
 #[trial]

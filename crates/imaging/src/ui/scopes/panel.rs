@@ -310,7 +310,7 @@ impl Pass<'_> {
                     .side(SideLabel::new().role(FieldLabelRole::Describes))
                     .show(ui, |ui, _| Select::new(words.channel_name.clone(), Bind::given(shown_key.to_owned()), &entries).show(ui))
             });
-            picked = field.inner.and_then(|field| field.inner).and_then(|select| select.value().cloned());
+            picked = field.inner.and_then(|field| field.inner).and_then(|select| select.landed().cloned());
             let button = IconButton::new(IconId::new("rotate_cw")).label(words.uncached_refresh.clone()).show(ui);
             refresh = clicked(&button);
         });
@@ -330,7 +330,7 @@ impl Pass<'_> {
         let entries: Vec<Entry<String>> = sources.iter().map(|source| Entry::new(source.key.to_owned(), source.label.to_owned())).collect();
         let mut picked = None;
         Field::new(words.source.clone()).side(SideLabel::new().role(FieldLabelRole::Describes)).show(ui, |ui, _| {
-            picked = Select::new(words.source_name.clone(), Bind::given(current.to_owned()), &entries).show(ui).value().cloned();
+            picked = Select::new(words.source_name.clone(), Bind::given(current.to_owned()), &entries).show(ui).landed().cloned();
         });
         if let Some(picked) = picked.filter(|picked| picked != current) {
             self.panel.state.settings.source = picked;

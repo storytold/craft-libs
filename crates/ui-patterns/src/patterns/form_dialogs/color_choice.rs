@@ -62,10 +62,11 @@ pub(super) fn color_row<C: ColorChoice>(
     let mut asked = None;
     Field::new(texts.label.clone()).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            match Select::new(texts.label.clone(), Bind::given(current), &entries).show(ui).value().copied() {
-                Some(chosen) if chosen.is_custom() => asked = Some(chosen),
-                Some(named) => *color = named,
-                None => {}
+            let chosen = Select::new(texts.label.clone(), Bind::given(current), &entries).show(ui);
+            match chosen.value().copied() {
+                Some(custom) if custom.is_custom() => asked = Some(custom),
+                // Escape in the open list gives the color from before, also a custom one.
+                _ => *color = chosen.landed().copied().unwrap_or(current),
             }
             if current.is_custom() && Swatch::new(name(current), current.srgba()).show(ui).clicked {
                 asked = Some(current);

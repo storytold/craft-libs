@@ -1,7 +1,7 @@
 //! [`FileListPicker`]: a list of chosen files (or one folder) with Browse, Remove and the other list buttons, inside a
 //! dialog that loads several files.
 
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Selection};
+use craft_behavior::{DisplayOrder, EditEvent, EditedPart, ItemSource, Selection, newer_or_start};
 use craft_host::{PickId, PickKind, PickRequest};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
@@ -188,11 +188,14 @@ impl<'a> FileListPicker<'a> {
                 let mut pass = pass.borrow_mut();
                 let now = pass.load(cx);
                 let modes = [Entry::new(FileListMode::Files, words.files.clone()), Entry::new(FileListMode::Folder, words.folder.clone())];
-                Field::new(words.use_label.clone()).id_salt("use").show(ui, |ui, _| {
-                    if let Some(mode) = Select::new(words.use_label.clone(), Bind::given(now.mode), &modes).id_salt("mode").show(ui).value().copied()
-                    {
-                        now.mode = mode;
-                        now.selected = None;
+                Field::new(words.use_label.clone()).id_salt("use").show(ui, |ui, cx| {
+                    let chosen = Select::new(words.use_label.clone(), Bind::given(now.mode), &modes).id_salt("mode").show(ui);
+                    let mut next = (now.mode, now.selected.clone());
+                    let edited = cx.memory::<EditedPart<(FileListMode, Option<PathBuf>)>>();
+                    // Escape keeps a file that the app selected while the list was open.
+                    edited.take_in(&next, |start, left, now| (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1)));
+                    if edited.land(&chosen.events.clone().map(Some), false, &mut next, |next, mode| *next = (mode, None)) {
+                        (now.mode, now.selected) = next;
                     }
                 });
             });

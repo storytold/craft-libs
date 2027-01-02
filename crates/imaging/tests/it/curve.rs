@@ -406,6 +406,22 @@ fn a_number_set_after_a_deletion_in_one_frame_moves_the_point() {
     assert_eq!(curve.borrow().points().map(|points| points[1]), Some([102.0, 63.0]));
 }
 
+/// An input that the app gives the point while Input is typed stays, before and after Escape: a level that the field shows as
+/// another number, and the level 103, which it shows as the typed 40 percent. An app that stores the typed level with a
+/// rounding under one level changes nothing.
+#[trial]
+fn an_input_that_the_app_sets_while_it_is_typed_stays() {
+    for (app, left) in [(150.0, 150.0), (103.0, 103.0), (102.25, 63.0)] {
+        let (mut fixture, curve) = typed_percent(63.0);
+        *curve.borrow_mut() = Curve::smooth(vec![[0.0, 0.0], [app, 63.0], [255.0, 255.0]]);
+        let input = || curve.borrow().points().map(|points| points[1]);
+        fixture.settle();
+        assert_eq!(input(), Some([app, 63.0]), "{app}: no pass takes the level of the app back");
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        assert_eq!(input(), Some([left, 63.0]), "{app}: after Escape");
+    }
+}
+
 /// Escape in Input puts the point's input back and keeps the output that assistive technology set during the typing.
 #[trial]
 fn an_output_set_while_the_input_is_typed_stays() {

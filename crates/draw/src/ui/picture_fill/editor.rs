@@ -298,7 +298,7 @@ fn number(ui: &mut Ui, label: &Label, key: &'static str, value: f64, kind: UnitK
 fn pick<T: Value + 'static>(ui: &mut Ui, label: &Label, key: &'static str, current: T, entries: &[Entry<T>]) -> Option<T> {
     let mut picked = None;
     Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
-        picked = Select::new(label.clone(), Bind::given(current.clone()), entries).show(ui).value().cloned();
+        picked = Select::new(label.clone(), Bind::given(current.clone()), entries).show(ui).landed().cloned();
     });
     picked
 }

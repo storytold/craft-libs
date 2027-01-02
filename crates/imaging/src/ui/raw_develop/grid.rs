@@ -460,9 +460,7 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
             RawSortBy::ALL.into_iter().filter(|sort| sort.has_data(items)).map(|sort| Entry::new(sort, sort.word(words))).collect();
         let shown = if browse.sort.has_data(items) { browse.sort } else { RawSortBy::Added };
         let picked = Select::new(words.sort_by.clone(), Bind::given(shown), &sorts).sizing(Sizing::Content).show(ui);
-        if let Some(sort) = picked.value() {
-            browse.sort = *sort;
-        }
+        picked.apply_to(&mut browse.sort, |sort, by| *sort = *by);
         let reverse = Checkbox::new(Bind::given(browse.reverse)).label(words.sort_reverse.clone()).show(ui);
         if let Some(on) = reverse.value() {
             browse.reverse = *on;
@@ -485,7 +483,7 @@ pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
             Entry::new(RatingCompare::AtMost, words.rating_at_most.clone()),
         ];
         let compare = Select::new(words.filter_rating.clone(), Bind::given(filter.compare), &compares).sizing(Sizing::Content).show(ui);
-        if let Some(compare) = compare.value() {
+        if let Some(compare) = compare.landed() {
             filter.compare = *compare;
         }
         let stars = Rating::new(Bind::given(filter.stars), 5).label(words.filter_stars.clone()).show(ui);
@@ -527,7 +525,7 @@ pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
             let entries: Vec<Entry<Option<String>>> = std::iter::once(Entry::new(None, words.filter_any.clone()))
                 .chain(offered.into_iter().map(|v| Entry::new(Some(v.clone()), v)))
                 .collect();
-            if let Some(picked) = Select::new(name, Bind::given(held.clone()), &entries).sizing(Sizing::Content).show(ui).value() {
+            if let Some(picked) = Select::new(name, Bind::given(held.clone()), &entries).sizing(Sizing::Content).show(ui).landed() {
                 held.clone_from(picked);
             }
         }

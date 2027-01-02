@@ -214,8 +214,8 @@ impl Component for StrokeButton<'_> {
             StrokeEditor::new(words.title.clone(), Bind::given(style.clone())).sections(sections).closed(closed).corners(corners).show(ui)
         });
         let Some(out) = out else { return };
-        let emptied = out.empty_draft.is_some() && out.empty_draft == out.field;
-        for event in out.events {
+        for (event, field) in out.events.into_iter().zip(out.event_fields) {
+            let emptied = out.empty_draft == Some(field);
             match event {
                 EditEvent::Set { after, .. } => cx.set(after),
                 EditEvent::Begin { .. } => cx.begin(),
@@ -226,7 +226,18 @@ impl Component for StrokeButton<'_> {
                     cx.propose(after);
                     cx.commit();
                 }
-                EditEvent::Cancel { reason, .. } => cx.cancel(reason),
+                EditEvent::Cancel { reason, before, .. } => {
+                    // The editor gives the style from before the canceled number, with what its other controls set since.
+                    // The button's own cancel gives the whole style from before, so those settings are set again.
+                    let is_shown = matches!(cx.gesture_before(), Some(Mixed::Same(held)) if held.validate().is_ok());
+                    let left = before.and_then(|before| before.same().cloned()).filter(|left| is_shown && left.validate().is_ok());
+                    cx.cancel(reason);
+                    if let Some(left) = left
+                        && cx.value() != Some(&left)
+                    {
+                        cx.set(left);
+                    }
+                }
                 _ => {}
             }
             // The value after the editor's edit is what the host holds next: recorded, so it does not count as a change
