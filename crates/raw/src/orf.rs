@@ -36,12 +36,34 @@
 //!   (`corpus_orf_cfa_patterns`). The samples' active areas start at even offsets, so they can't tell whether the
 //!   pattern is anchored at the sensor origin (assumed) or at the active area. Files without a usable tag fall back
 //!   to the green diagonal found from the data, which can't tell red from blue (GRBG or RGGB is assumed).
+//!
+//! Lens distortion (ImageProcessing `0x150a`, four FLOATs; its meaning below is our own measurement). Micro Four
+//! Thirds lenses leave part of their distortion to the camera, whose JPEG shows it corrected. The correction is
+//! applied as an `OpcodeList3` `WarpRectilinear` over the active area, like the RW2 reader's:
+//!
+//! - The values `[k1, k2, k3, k0]` are directly the DNG radial form: an output pixel at radius `u` (distance from the
+//!   centre of the active area over its half diagonal) takes the sensor point at `u·(k0 + k1u² + k2u⁴ + k3u⁶)`.
+//!   `k0` is 1 at the wide end and drops below 1 towards the long end (0.973 at 42 mm), where the camera zooms in.
+//! - A tag that is not four FLOATs, all-zero `k1`–`k3` with `k0 = 1`, values that are not finite, a `k0` outside
+//!   0.75–1.25, a source radius that does not rise over the whole frame (checked exactly, from its slope), or a
+//!   corner that maps outside 0.75–1.25 of the half diagonal leave the photo uncorrected.
+//!
+//! [Chosen among coefficient orders, directions and normalisations (half diagonal, half width, half height) by
+//! fitting radial curves between our uncorrected render and the embedded preview JPEG of four contributor-owned
+//! photos (E-M10 Mark II, M.Zuiko 14–42 mm EZ at 14, 15, 25 and 42 mm). With no free parameter the values give the
+//! JPEG's geometry within 0.03 % of the half diagonal at 14–25 mm and 0.08 % at 42 mm, where a further zoom of
+//! 0.12 % remains unexplained, against up to 6.4 % uncorrected. Reading `k0` as 1 instead fails at 25 and 42 mm.
+//! ImageProcessing `0x1510` holds four values of the same shape: equal to `0x150a` at 25 mm, close at 42 mm, and at
+//! 14–15 mm a stronger curve that fits only with a further zoom; it is not used. Other bodies and lenses are
+//! untested.]
 
 use crate::orfc;
 use crate::shared::{cfa_from_exif, white_from_data_sourced};
 use crate::tiffraw::{Packing, read_image};
 use crate::unpack::unpack_msb;
-use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result};
+use crate::{
+    BlackLevel, Camera, Cfa, ColorData, Limits, Mode, Opcode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result,
+};
 use craft_tiff::image::chunk_bytes;
 use craft_tiff::makernote::MakerNote;
 use craft_tiff::{Ifd, Tiff, Value, makernote, tags as t};
@@ -60,6 +82,8 @@ const MN_WB_BLUE: u16 = 0x1018;
 const MN_BLACK: u16 = 0x1012;
 const MN_VALID_BITS: u16 = 0x102c;
 const CROP: [u16; 4] = [0x0612, 0x0613, 0x0614, 0x0615];
+/// ImageProcessing: the camera's lens distortion correction (see the module docs).
+const DISTORTION: u16 = 0x150a;
 
 /// The Olympus maker note.
 pub(crate) fn maker_note(bytes: &[u8], tiff: &Tiff) -> Option<MakerNote> {
@@ -383,7 +407,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         linearized: false,
         linearization_table: None,
         pixel_aspect: 1.0,
-        opcodes: OpcodeLists::default(),
+        opcodes: OpcodeLists { list3: ip.as_ref().and_then(distortion).into_iter().collect(), ..Default::default() },
         camera: tiff.ifds.first().map(Camera::from_ifd0).unwrap_or_default(),
         cinema: Default::default(),
         lens_metadata: Default::default(),
@@ -392,6 +416,38 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     };
     img.validate_for(mode)?;
     Ok(img)
+}
+
+/// The camera's lens distortion correction (ImageProcessing `0x150a`, see the module docs) as a DNG
+/// `WarpRectilinear` for `OpcodeList3`, relative to the active area. `None` when the file has none, when it is the
+/// identity, or when the values are implausible (the photo is then shown uncorrected rather than wrongly warped).
+fn distortion(ip: &Ifd) -> Option<Opcode> {
+    // only the four FLOATs the camera writes: any other type or count is not this correction
+    let Some(Value::Float(k)) = ip.value(DISTORTION) else { return None };
+    let &[k1, k2, k3, k0] = k.as_slice() else { return None };
+    let [k1, k2, k3, k0] = [k1, k2, k3, k0].map(f64::from);
+    if ![k0, k1, k2, k3].iter().all(|k| k.is_finite()) || !(0.75..=1.25).contains(&k0) || [k0, k1, k2, k3] == [1.0, 0.0, 0.0, 0.0] {
+        return None;
+    }
+    // the sensor radius an output radius u takes its pixel from is u·(k0 + k1u² + k2u⁴ + k3u⁶); it must rise over the
+    // whole frame, so its slope k0 + 3k1t + 5k2t² + 7k3t³ (t = u²) must stay positive on [0, 1]: at both ends and at
+    // the slope's turning points in between, where 3k1 + 10k2t + 21k3t² = 0
+    let slope = |t: f64| k0 + t * (3.0 * k1 + t * (5.0 * k2 + t * 7.0 * k3));
+    let (a, b, c) = (21.0 * k3, 10.0 * k2, 3.0 * k1);
+    let turns = if a == 0.0 {
+        vec![-c / b]
+    } else {
+        // the roots as q/a and c/q, which avoids the cancellation in -b ± √d when b² dwarfs 4ac
+        let d = b * b - 4.0 * a * c;
+        let q = -0.5 * (b + d.sqrt().copysign(b));
+        if d < 0.0 { vec![] } else { vec![q / a, if q == 0.0 { 0.0 } else { c / q }] }
+    };
+    let inside = turns.into_iter().filter(|t| (0.0..=1.0).contains(t));
+    if !inside.chain([0.0, 1.0]).all(|t| slope(t) > 0.0) {
+        return None;
+    }
+    let corner = k0 + k1 + k2 + k3;
+    (0.75..=1.25).contains(&corner).then(|| Opcode::WarpRectilinear { planes: vec![[k0, k1, k2, k3, 0.0, 0.0]], center: [0.5, 0.5] })
 }
 
 /// The large preview JPEG referenced by CameraSettings `PreviewImageStart/Length` (relative to the note base).
@@ -683,6 +739,60 @@ mod tests {
         }
         ifd.extend_from_slice(&0u32.to_le_bytes());
         (IMAGE_PROCESSING, 7, ifd)
+    }
+
+    /// The `OpcodeList3` of a 16 × 4 ORF whose ImageProcessing (the note's only long value) holds the FLOATs `k`
+    /// under the distortion tag; the values follow that sub-directory, at an offset from the TIFF header.
+    fn distortion_warps(k: &[f32]) -> Vec<Opcode> {
+        distortion_warps_as(11, k.len() as u32, k.iter().flat_map(|v| v.to_le_bytes()).collect())
+    }
+
+    /// Like [`distortion_warps`], with the tag stored as TIFF type `typ`, `count` values, `values` its bytes.
+    fn distortion_warps_as(typ: u16, count: u32, values: Vec<u8>) -> Vec<Opcode> {
+        let (w, h) = (16u32, 4u32);
+        let words: Vec<u8> = (0..w * h).flat_map(|i| (((200 + i * 37) % 4096) as u16).to_le_bytes()).collect();
+        let note = |at: usize| {
+            let values_at = at + 8 + 2 + 12 + 4 + 2 + 12 + 4;
+            let mut ifd = 1u16.to_le_bytes().to_vec();
+            ifd.extend([&DISTORTION.to_le_bytes()[..], &typ.to_le_bytes(), &count.to_le_bytes(), &(values_at as u32).to_le_bytes()].concat());
+            ifd.extend_from_slice(&0u32.to_le_bytes());
+            ifd.extend_from_slice(&values);
+            olymp_note(at, &[(IMAGE_PROCESSING, 7, ifd)])
+        };
+        let file = |at| orf_with_note(w, h, 16, words.clone(), Some(RGGB), Some(note(at)));
+        let at = file(0).windows(6).position(|b| b == b"OLYMP\0").unwrap();
+        crate::decode(&file(at)).unwrap().opcodes.list3
+    }
+
+    /// The camera's barrel correction reaches the develop as the DNG warp it already is; a missing, identity, folding
+    /// or far-off correction leaves the photo uncorrected.
+    #[test]
+    fn camera_distortion_correction_becomes_a_warp() {
+        // the E-M10 Mark II's values at 15 mm on the M.Zuiko 14–42 mm EZ
+        let k = [-0.085_893_63, 0.025_988_4, -0.006_425_614, 1.0];
+        let warps = distortion_warps(&k);
+        let [Opcode::WarpRectilinear { planes, center }] = warps.as_slice() else { panic!("{warps:?}") };
+        assert_eq!(*center, [0.5, 0.5]);
+        let [[k0, k1, k2, k3, t1, t2]] = planes[..] else { panic!("{planes:?}") };
+        let source = |u: f64| u * (k0 + u * u * (k1 + u * u * (k2 + u * u * k3)));
+        assert!(source(1.0) < 0.95 && source(0.5) < 0.5, "a barrel correction pulls the frame's edges from nearer the centre");
+        assert_eq!([t1, t2], [0.0, 0.0]);
+        assert!(distortion_warps(&[]).is_empty(), "no correction recorded");
+        assert!(distortion_warps(&[0.0, 0.0, 0.0, 1.0]).is_empty(), "the identity");
+        assert!(distortion_warps(&[-1.5, 0.0, 0.0, 1.0]).is_empty(), "folds over inside the frame");
+        assert!(distortion_warps(&[0.4, 0.0, 0.0, 1.0]).is_empty(), "corner far outside the sensor");
+        // the long end: a mild pincushion correction with the camera's zoom in k0
+        let tele = distortion_warps(&[0.023_53, 0.004_88, 0.001_18, 0.972_66]);
+        let [Opcode::WarpRectilinear { planes, .. }] = tele.as_slice() else { panic!("{tele:?}") };
+        assert!(planes[0][0] < 1.0 && planes[0][1] > 0.0, "{planes:?}");
+        assert!(distortion_warps(&[-0.08, 0.02, -0.006, 0.5]).is_empty(), "a zoom far beyond the camera's");
+        assert!(distortion_warps(&[f32::NAN, 0.0, 0.0, 1.0]).is_empty(), "not finite");
+        // turns back only just before the corner (u ≈ 0.998), where sampled radii can miss it
+        assert!(distortion_warps(&[-0.418, 0.0, 0.0, 1.25]).is_empty(), "folds over between samples");
+        // a k3 so small that the textbook quadratic formula loses the turning point near t = 0.3
+        assert!(distortion_warps(&[-3.0, 3.0, 1e-20, 1.0]).is_empty(), "folds over at a turning point");
+        let doubles = k.iter().flat_map(|&v| f64::from(v).to_le_bytes()).collect();
+        assert!(distortion_warps_as(12, 4, doubles).is_empty(), "not the camera's FLOATs");
     }
 
     /// The red and blue levels are relative to WB_GLevel (`0x011f`), 256 when it is absent or zero (as in
