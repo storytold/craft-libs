@@ -166,6 +166,51 @@ fn the_meta_dictionary_holds_the_class_model_of_the_file() {
     }
 }
 
+/// AAF Stored Format Specification v1.0.1 §1.2.1: a property is stored in the form of its type, so
+/// a set of references is not a vector of them. Every property of every object written has the
+/// form of the type that the file's own meta-dictionary declares for it.
+#[test]
+fn every_property_is_stored_in_the_form_of_its_type() {
+    let root = store::read(&written(&rich_document(), false)).unwrap();
+    let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
+    let types: HashMap<&[u8], &Obj> = meta.objs(pid::META_TYPE_DEFINITIONS).iter().map(|t| (t.data(pid::META_IDENTIFICATION).unwrap(), t)).collect();
+    // local tags are unique in a file, so a tag alone finds the definition
+    let type_of: HashMap<u16, &Obj> = meta
+        .objs(pid::META_CLASS_DEFINITIONS)
+        .iter()
+        .flat_map(|c| c.objs(pid::CLASS_PROPERTIES))
+        .map(|p| (p.u16(pid::PROPERTY_LOCAL_ID).unwrap(), types[p.data(pid::PROPERTY_TYPE).unwrap()]))
+        .collect();
+    let element = |t: &Obj, p: u16| types[&weak_target(t.get(p), path::META_TYPES)[..]].class;
+    let mut all = Vec::new();
+    walk(root.strong(pid::ROOT_HEADER).unwrap(), &mut all);
+    for (p, v) in all.iter().flat_map(|o| &o.props) {
+        let t = type_of[p];
+        let (collection, class) = match t.class {
+            ids::meta::TYPE_SET => ("set", element(t, pid::SET_ELEMENT_TYPE)),
+            ids::meta::TYPE_VARIABLE_ARRAY => ("vector", element(t, pid::VARIABLE_ARRAY_ELEMENT_TYPE)),
+            class => ("", class),
+        };
+        let expected = match class {
+            ids::meta::TYPE_STRONG_REFERENCE => ("strong", collection),
+            ids::meta::TYPE_WEAK_REFERENCE => ("weak", collection),
+            ids::meta::TYPE_STREAM => ("stream", ""),
+            _ => ("data", ""),
+        };
+        let stored = match v {
+            Value::Data(_) => ("data", ""),
+            Value::Strong(_) => ("strong", ""),
+            Value::StrongVec(_) => ("strong", "vector"),
+            Value::StrongSet(..) => ("strong", "set"),
+            Value::Weak(..) => ("weak", ""),
+            Value::WeakVec(..) => ("weak", "vector"),
+            Value::WeakSet(..) => ("weak", "set"),
+            Value::Stream(_) => ("stream", ""),
+        };
+        assert_eq!(stored, expected, "property {p:#06x}, of type {:?}", t.string(pid::META_NAME));
+    }
+}
+
 /// AAF Object Specification v1.1 §27.19: a weak reference type's TargetSet holds "the AUIDs that
 /// specify the properties from the root of the file to the property that has the
 /// StrongReferenceSet" of its targets. Walked from the root object through the property
@@ -403,6 +448,8 @@ fn assert_written_file(bytes: &[u8], small: bool) {
     assert!(root.strong(pid::ROOT_META_DICTIONARY).is_some());
     let header = root.strong(pid::ROOT_HEADER).unwrap();
     let content = assert_header(header);
+    // required (AAF Object Specification v1.1 §6.5), so it is there, empty, when all media is linked
+    assert!(matches!(content.get(pid::ESSENCE_DATA), Some(Value::StrongSet(_, key)) if *key == pid::ESSENCE_MOB_ID), "ContentStorage EssenceData");
     let dict = header.strong(pid::DICTIONARY).unwrap();
     let definitions = Definitions {
         data: keys(dict, pid::DATA_DEFINITIONS),
@@ -608,6 +655,7 @@ fn store_round_trips_every_stored_form() {
         )
         .with(0x0006, Value::Weak(path::DATA_DEFS.to_vec(), 0x1B01, vec![5; 16]))
         .with(0x0007, Value::WeakVec(path::DATA_DEFS.to_vec(), 0x1B01, vec![vec![4; 16], vec![5; 16]]))
+        .with(0x0009, Value::WeakSet(path::DATA_DEFS.to_vec(), 0x1B01, vec![vec![4; 16], vec![5; 16]]))
         .with(0x0008, Value::Stream((0..10_000u32).map(|i| i as u8).collect()));
     for v in [craft_cfb::Version::V3, craft_cfb::Version::V4] {
         let bytes = store::write(&root, v).unwrap();
