@@ -19,9 +19,10 @@ use std::path::Path;
 /// A missing or differing volume UUID or creation date is refused. Otherwise a bookmark that is not stale is accepted,
 /// whatever path it resolved to: two different files on one volume with equal creation dates cannot be told apart, so a
 /// replacement that shares both is accepted here. A stale bookmark is accepted only when it resolved to a path other
-/// than the recorded one, which shows Foundation tracked the moved original. A stale bookmark that resolved to the
-/// recorded path is the fallback to a replacement at the old name, so it is refused, and so is a stale bookmark that
-/// recorded no path.
+/// than the recorded one; that is consistent with Foundation tracking the moved original, but it does not prove it,
+/// since a different file elsewhere sharing the volume UUID and creation date would also be accepted. A stale
+/// bookmark that resolved to the recorded path may be the fallback to a replacement at the old name, so it is
+/// refused, and so is a stale bookmark that recorded no path.
 pub(crate) fn default_bookmark_accepted(
     volume: Option<bool>,
     created: Option<bool>,
