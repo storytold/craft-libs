@@ -22,7 +22,7 @@
 //! | `vmd` | `vmd` | Sierra VMD video (8-bit paletted): decoder (`vmd-decode`) |
 //! | `cinepak` | `cinepak` | Cinepak (Compact Video / CVID): decoder (`cinepak-decode`) |
 //! | `bink` | `bink` | Bink video (Bink 1, revisions `f` and `i`): decoder (`bink-decode`) |
-//! | `dv` | `dv` | DV (IEC 61834-2, SMPTE ST 314): 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2) decoder (`dv-decode`) |
+//! | `dv` | `dv` | DV (IEC 61834-2, SMPTE ST 314): 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2) decoder of the pictures and the sound (`dv-decode`) |
 //!
 //! No codec is on by default. Feature `threads` spreads the work of the codecs that support it
 //! over rayon worker threads.

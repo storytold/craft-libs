@@ -1754,6 +1754,12 @@ Each is off, or as before, unless the app sets it.
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
 
+### craft-video: the sound in DV frames
+
+- New: `dv::audio` decodes the sound inside a DV frame: 16-bit at 48, 44.1 or 32 kHz, the four 12-bit channels of
+  consumer DV, and the four channels of DVCPRO50. `dv::audio_header` gives the rate, the number of samples and which
+  channels hold sound, the first two from the start of the frame alone (`dv::AUDIO_HEADER_BYTES`).
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

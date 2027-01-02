@@ -1,7 +1,7 @@
 //! DV decoding against ffmpeg as the reference (oracle; skipped when ffmpeg is absent, a failure with
 //! `CRAFT_MEDIA_REQUIRE_ORACLES=1`): ffmpeg-made 25 Mb/s DV (525/60 4:1:1, 625/50 4:2:0) and DVCPRO50 (4:2:2), with
 //! and without the 2-4-8 DCT, decode to ffmpeg's pictures in their own sampling. DV leaves the inverse DCT's
-//! arithmetic to the decoder, so the planes are compared by PSNR. And damaged frames: errors or pictures, never a
+//! arithmetic to the decoder, so the planes are compared by PSNR; the sound is compared exactly. And damaged frames: errors or pictures, never a
 //! panic.
 
 use craft_media_testkit::fixtures;
@@ -147,6 +147,149 @@ fn fifty_megabit_dv_decodes_as_ffmpeg_decodes_it() {
     compare(&ff, &path, System::Lines625, Sampling::C422, true);
 }
 
+/// ffmpeg's samples of audio stream `stream` of the DV file `path`, its two channels interleaved.
+fn ffmpeg_sound(ff: &Path, path: &Path, stream: usize) -> Vec<i16> {
+    let map = format!("0:a:{stream}");
+    let out = Command::new(ff)
+        .args(["-v", "error", "-nostdin", "-f", "dv", "-i"])
+        .arg(path)
+        .args(["-map", map.as_str(), "-c", "copy", "-f", "s16le", "-"])
+        .output()
+        .expect("run ffmpeg");
+    assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
+    out.stdout.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
+}
+
+/// Compares the sound of the frames in `path` with ffmpeg's, sample for sample, each pair of channels being one of
+/// ffmpeg's streams.
+fn compare_sound(ff: &Path, path: &Path, frame_bytes: usize, sample_rate: u32, channels: usize) {
+    let bytes = std::fs::read(path).expect("read the DV file");
+    let mut ours = vec![Vec::new(); channels / 2];
+    for frame in bytes.chunks_exact(frame_bytes) {
+        let sound = dv::audio(frame).expect("sound").expect("a frame with sound");
+        assert_eq!((sound.header.sample_rate, sound.channels.len()), (sample_rate, channels), "{}", path.display());
+        let start = dv::audio_header(&frame[..dv::AUDIO_HEADER_BYTES]).expect("a header").expect("a source pack");
+        assert_eq!((start.sample_rate, start.samples), (sample_rate, sound.header.samples), "the frame's start is enough");
+        for (pair, ours) in sound.channels.as_chunks::<2>().0.iter().zip(&mut ours) {
+            ours.extend(pair[0].iter().zip(&pair[1]).flat_map(|(&a, &b)| [a, b]));
+        }
+    }
+    for (stream, ours) in ours.iter().enumerate() {
+        assert!(ours.iter().any(|&v| v != 0), "{}: stream {stream} is silent", path.display());
+        assert!(*ours == ffmpeg_sound(ff, path, stream), "{}: stream {stream} differs", path.display());
+    }
+}
+
+#[test]
+fn the_sound_that_ffmpeg_records_decodes_to_its_samples() {
+    let Some(ff) = craft_media_testkit::ffmpeg() else { return };
+    let (ntsc, pal) = (System::Lines525.frame_bytes(), System::Lines625.frame_bytes());
+    let Some(path) = dv_file(&ff, "ntsc.dv", "720x480", "30000/1001", "yuv411p", "4:3", false) else { return };
+    compare_sound(&ff, &path, ntsc, 48_000, 2);
+    let Some(path) = dv_file(&ff, "pal_wide.dv", "720x576", "25", "yuv420p", "16:9", true) else { return };
+    compare_sound(&ff, &path, pal, 48_000, 2);
+    // 50 Mb/s: four channels, from two stereo streams.
+    let path = craft_media_testkit::fixture_subdir("dv").join("dv50_four_channels.dv");
+    let made = fixtures::generate(&path, |tmp| {
+        let mut cmd = Command::new(&ff);
+        cmd.args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x576:rate=25"]);
+        for source in ["anoisesrc=r=48000:seed=1:a=0.5", "anoisesrc=r=48000:seed=2:a=0.5"] {
+            cmd.args(["-f", "lavfi", "-i", source]);
+        }
+        cmd.args(["-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "0.4", "-c:v", "dvvideo", "-pix_fmt", "yuv422p"]);
+        cmd.args(["-c:a", "pcm_s16le", "-ac", "2", "-f", "dv"]).arg(tmp);
+        cmd.status().is_ok_and(|s| s.success())
+    });
+    let Some(path) = made else { return };
+    compare_sound(&ff, &path, 2 * pal, 48_000, 4);
+
+    // A frame whose first channel of DIF sequences has no valid sound (TF1) keeps that of the second: channels 3 and 4.
+    let bytes = std::fs::read(&path).expect("read the DV file");
+    let mut frame = bytes[2 * pal..4 * pal].to_vec();
+    let whole = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    for sequence in frame[..pal].as_chunks_mut::<{ dv::SEQUENCE }>().0 {
+        sequence[5] |= 0x80;
+    }
+    let half = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    assert_eq!(half.header.recorded, [false, false, true, true]);
+    assert!(half.channels[..2].iter().flatten().all(|&v| v == 0));
+    assert_eq!(half.channels[2..], whole.channels[2..]);
+    // Only the whole frame tells of it: its start holds nothing of the second channel.
+    assert_eq!(dv::audio_header(&frame), Ok(Some(half.header)));
+    assert_eq!(dv::audio_header(&frame[..dv::AUDIO_HEADER_BYTES]), Ok(None));
+    // The same bytes as two 25 Mb/s frames: the second one's sound is not the first one's.
+    for sequence in frame[pal..].as_chunks_mut::<{ dv::SEQUENCE }>().0 {
+        sequence[1] &= !0x08;
+    }
+    assert_eq!(dv::audio(&frame), Ok(None));
+}
+
+/// The rates and the 12-bit sound that ffmpeg reads but does not write: its frames, with their AAUX source packs
+/// rewritten and random bytes for sound.
+#[test]
+fn camcorder_rates_and_twelve_bit_sound_decode_as_ffmpeg_decodes_them() {
+    let Some(ff) = craft_media_testkit::ffmpeg() else { return };
+    for (name, size, rate, pixels, system) in
+        [("ntsc.dv", "720x480", "30000/1001", "yuv411p", System::Lines525), ("pal.dv", "720x576", "25", "yuv420p", System::Lines625)]
+    {
+        let Some(path) = dv_file(&ff, name, size, rate, pixels, "4:3", false) else { return };
+        let source = std::fs::read(path).expect("read the DV file");
+        for (smp, quantization, sample_rate, channels) in [(1u8, 0u8, 44_100, 2), (2, 0, 32_000, 2), (2, 1, 32_000, 4)] {
+            let mut bytes = source[..4 * system.frame_bytes()].to_vec();
+            let mut random = 1u32;
+            for block in bytes.as_chunks_mut::<{ dv::DIF_BLOCK }>().0.iter_mut().filter(|block| block[0] >> 5 == 3) {
+                if block[3] == 0x50 {
+                    // AF SIZE, CHN, SMP and QU.
+                    block[4] = block[4] & 0xC0 | 9;
+                    block[5] = block[5] & !0x60 | quantization << 5;
+                    block[7] = block[7] & 0xC0 | smp << 3 | quantization;
+                }
+                for byte in &mut block[8..] {
+                    random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *byte = (random >> 24) as u8;
+                }
+            }
+            let path = craft_media_testkit::fixture_subdir("dv").join(format!("sound_{}_{name}_{smp}_{quantization}", std::process::id()));
+            std::fs::write(&path, bytes).expect("write the changed file");
+            compare_sound(&ff, &path, system.frame_bytes(), sample_rate, channels);
+            std::fs::remove_file(&path).expect("remove the changed file");
+        }
+    }
+}
+
+/// A channel without sound (audio mode 1111) is silent and says so, and so are the samples of a DIF sequence whose
+/// sound is marked invalid (TF1); a frame that marks all of it so has none.
+#[test]
+fn sound_that_was_not_recorded_is_silence() {
+    let Some(ff) = craft_media_testkit::ffmpeg() else { return };
+    let Some(path) = dv_file(&ff, "ntsc.dv", "720x480", "30000/1001", "yuv411p", "4:3", false) else { return };
+    let bytes = std::fs::read(path).expect("read the DV file");
+    // Not the first frame: the tone starts there.
+    let size = System::Lines525.frame_bytes();
+    let mut frame = bytes[size..2 * size].to_vec();
+    let whole = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    assert_eq!(whole.header.recorded, [true, true, false, false]);
+
+    // The second channel's packs are in the second half of the DIF sequences.
+    for block in frame[size / 2..].as_chunks_mut::<{ dv::DIF_BLOCK }>().0.iter_mut().filter(|block| block[0] >> 5 == 3 && block[3] == 0x50) {
+        block[5] |= 0x0F;
+    }
+    let one = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    assert_eq!(one.header.recorded, [true, false, false, false]);
+    assert_eq!(one.channels[0], whole.channels[0]);
+    assert!(one.channels[1].iter().all(|&v| v == 0));
+
+    frame[5] |= 0x80;
+    let part = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    let lost = part.channels[0].iter().zip(&whole.channels[0]).filter(|(a, b)| a != b).count();
+    assert!(lost > 0 && lost <= whole.header.samples.div_ceil(5), "{lost} samples of one DIF sequence in five");
+
+    for sequence in frame.as_chunks_mut::<{ dv::SEQUENCE }>().0 {
+        sequence[5] |= 0x80;
+    }
+    assert_eq!(dv::audio(&frame), Ok(None));
+}
+
 /// Every truncation and seeded damage of a real frame: a picture or an error, never a panic; a frame cut short of
 /// its DIF sequences is an error.
 #[test]
@@ -156,16 +299,18 @@ fn damaged_frames_are_errors_or_pictures() {
     let bytes = std::fs::read(path).expect("read the DV file");
     let frame = bytes[..System::Lines525.frame_bytes()].to_vec();
     for cut in [0, 7, dv::DIF_BLOCK, 1_000, frame.len() - 1] {
-        assert!(dv::decode(&frame[..cut]).is_err(), "a frame cut to {cut} bytes");
+        assert!(dv::decode(&frame[..cut]).is_err() && dv::audio(&frame[..cut]).is_err(), "a frame cut to {cut} bytes");
     }
     for value in [0x00u8, 0xFF, 0x55] {
         // The header block is kept, so the frame is still taken for DV.
         let mut flat = frame.clone();
         flat[dv::DIF_BLOCK..].fill(value);
         let _ = dv::decode(&flat);
+        let _ = dv::audio(&flat);
     }
     craft_media_testkit::hostile::hammer("dv", &frame, 64, |data| {
         let _ = dv::decode(data);
+        let _ = dv::audio(data);
     });
 }
 
