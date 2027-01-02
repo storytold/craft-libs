@@ -515,3 +515,29 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// A slide-number field holds the number its slide has now, not the one it had; a master's keeps its text.
+#[test]
+fn a_moved_slide_has_its_new_number() {
+    let mut p = deck();
+    let field = Run { text: "1".into(), props: RunProps::default(), kind: craft_pptx::text::RunKind::Field { field: "slidenum".into() } };
+    let text = TextBody { paragraphs: vec![Paragraph { runs: vec![field], ..Default::default() }], ..Default::default() };
+    let shape = Shape { text: Some(text), ..Default::default() };
+    add(&mut p, shape.clone());
+    let mut other = p.slides[0].clone();
+    Arc::make_mut(&mut other).id = SlideId(p.alloc_id().unwrap());
+    p.slides.insert(0, other);
+    let id = ShapeId(p.alloc_id().unwrap());
+    Arc::make_mut(&mut p.masters[0]).shapes.push(Shape { id, ..shape });
+    p.first_slide_number = 4;
+    let bytes = common::export(&p);
+    for (name, n) in [("slides/slide1", 4), ("slides/slide2", 5), ("slideMasters/slideMaster1", 1)] {
+        let xml = common::part(&bytes, &format!("ppt/{name}.xml"));
+        assert!(xml.contains(&format!("<a:t>{n}</a:t></a:fld>")), "{name}: {xml}");
+    }
+    // The first number is cut to what a file can hold, and the fields go on from there.
+    p.first_slide_number = 20_000;
+    let bytes = common::export(&p);
+    assert!(common::part(&bytes, "ppt/presentation.xml").contains("firstSlideNum=\"9999\""));
+    assert!(common::part(&bytes, "ppt/slides/slide2.xml").contains("<a:t>10000</a:t></a:fld>"));
+}

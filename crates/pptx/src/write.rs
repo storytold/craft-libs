@@ -103,11 +103,13 @@ pub type Raster<'a> = &'a dyn Fn(&crate::MediaItem) -> Option<Vec<u8>>;
 pub struct Out {
     pub name: String,
     pub rels: RelsOut,
+    /// The number of the slide, when the part is a slide or its notes page.
+    slide_number: Option<u32>,
 }
 
 impl Out {
     fn new(name: &str) -> Self {
-        Out { name: name.to_string(), rels: RelsOut::default() }
+        Out { name: name.to_string(), rels: RelsOut::default(), slide_number: None }
     }
 }
 
@@ -117,6 +119,9 @@ pub(crate) struct Snk<'s, 'a>(pub &'s mut Exp<'a>, pub &'s mut Out);
 impl Sink for Snk<'_, '_> {
     fn part_name(&self) -> &str {
         &self.1.name
+    }
+    fn slide_number(&self) -> Option<u32> {
+        self.1.slide_number
     }
     fn rel(&mut self, kind: &str, target: &str, external: bool) -> String {
         self.1.rels.add(kind, target, external)
@@ -753,6 +758,7 @@ pub fn export_with(
     for (i, s) in p.slides.iter().enumerate() {
         let sname = format!("ppt/slides/slide{}.xml", i + 1);
         let mut so = Out::new(&sname);
+        so.slide_number = Some(first_number(p).saturating_add(u32::try_from(i).unwrap_or(u32::MAX)));
         if let Some(lp) = layout_parts.get(&s.layout) {
             so.rels.add("slideLayout", &craft_opc::relative(&sname, lp), false);
         }
@@ -760,6 +766,7 @@ pub fn export_with(
             let nname = format!("ppt/notesSlides/notesSlide{}.xml", i + 1);
             so.rels.add("notesSlide", &craft_opc::relative(&sname, &nname), false);
             let mut no = Out::new(&nname);
+            no.slide_number = so.slide_number;
             no.rels.add("notesMaster", &craft_opc::relative(&nname, notes_master), false);
             no.rels.add("slide", &craft_opc::relative(&nname, &sname), false);
             let xml = notes_xml(&mut x, &mut no, &s.notes);
@@ -1216,11 +1223,16 @@ fn write_embedded_fonts(x: &mut Exp, o: &mut Out) -> Vec<WrittenFont> {
     out
 }
 
+/// The number of the first slide, as far as a file can hold it.
+fn first_number(p: &Presentation) -> u32 {
+    p.first_slide_number.min(9999)
+}
+
 fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: Option<&str>, handout: Option<&str>, slides: &[String]) -> Vec<u8> {
     let fonts = write_embedded_fonts(x, o);
     let p = x.p;
     let mut w = Writer::document();
-    let first = (p.first_slide_number != 1).then_some(p.first_slide_number.min(9999));
+    let first = Some(first_number(p)).filter(|n| *n != 1);
     root_open(
         &mut w,
         "p:presentation",
