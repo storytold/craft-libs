@@ -369,10 +369,15 @@ impl Rows<'_> {
                     cx.labelled(ui, "landscape", words.landscape.clone(), after.clone(), Radio::new(Orientation::Landscape));
                 });
             });
-            if let Some(orientation) = group.output.value().copied() {
-                setup.set_orientation(orientation);
-                *form.memory::<Turned>() = Turned::of(setup);
-            }
+            // The sections after this one have read a turn in its own pass, and the ones before it in the next, so a turn that
+            // is one pass old ends here.
+            *form.memory::<Turned>() = match group.output.value().copied() {
+                Some(orientation) => {
+                    setup.set_orientation(orientation);
+                    Turned::of(setup)
+                }
+                None => Turned::default(),
+            };
         });
     }
 

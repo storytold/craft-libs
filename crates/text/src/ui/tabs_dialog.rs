@@ -217,20 +217,17 @@ impl TabStopsDialog {
         // `None` for a row that was not edited is less than every place in the list.
         let turn = |at: usize| edited.iter().position(|row| *row == at);
         let followed = self.selected.and_then(|at| self.stops.get(at)).copied();
-        let mut kept: Vec<(usize, TabStop)> = Vec::with_capacity(self.stops.len());
-        for (at, stop) in self.stops.iter().enumerate() {
-            match kept.iter().position(|(_, other)| (other.position - stop.position).abs() < SAME_POSITION) {
-                // The edited row holds its ground; the row that drifted onto it goes.
-                Some(held) if kept.get(held).is_some_and(|(was, _)| turn(*was) > turn(at)) => {}
-                Some(held) => {
-                    kept.remove(held);
-                    kept.push((at, *stop));
-                }
-                None => kept.push((at, *stop)),
+        let mut rows: Vec<(usize, TabStop)> = self.stops.iter().copied().enumerate().collect();
+        // The row that wins over all others comes first. Among rows that were not edited, the lower one wins.
+        rows.sort_by_key(|(at, _)| std::cmp::Reverse((turn(*at), *at)));
+        let mut kept: Vec<TabStop> = Vec::with_capacity(rows.len());
+        for (_, stop) in rows {
+            if !kept.iter().any(|other| (other.position - stop.position).abs() < SAME_POSITION) {
+                kept.push(stop);
             }
         }
-        kept.sort_by(|a, b| a.1.position.total_cmp(&b.1.position));
-        self.stops = kept.into_iter().map(|(_, stop)| stop).collect();
+        kept.sort_by(|a, b| a.position.total_cmp(&b.position));
+        self.stops = kept;
         self.selected = followed.and_then(|moved| self.stops.iter().position(|stop| (stop.position - moved.position).abs() < SAME_POSITION));
     }
 

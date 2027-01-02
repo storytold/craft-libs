@@ -130,6 +130,19 @@ fn changes_of_two_rows_in_one_frame_reach_their_own_rows_when_stops_merge() {
     }
 }
 
+/// Three stops move onto a fourth, each within the distance that merges two stops of the one moved last. That one stays
+/// alone.
+#[trial]
+fn the_stop_moved_last_replaces_every_stop_that_it_meets() {
+    let at = |position: f32| stop(position, TabAlign::Left, TabLeader::None);
+    let last = |position: f32| stop(position, TabAlign::Decimal, TabLeader::Dot);
+    let mut dialog = TabStopsDialog::new(vec![at(72.0), at(144.0), at(216.0), last(288.0)], 36.0);
+    for (row, position) in [(0, 143.75), (2, 144.25), (3, 144.0)] {
+        dialog.edit_position(row, position);
+    }
+    assert_eq!(dialog.result().stops, [last(144.0)]);
+}
+
 /// Assistive technology moves the first stop past the second and selects the second in one frame. The selection is on the
 /// second stop, which is now the first row.
 #[trial]
