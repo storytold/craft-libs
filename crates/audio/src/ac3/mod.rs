@@ -115,6 +115,10 @@ impl Header {
     }
 }
 
+/// The fewest bytes a syncframe with a header and a checksum has.
+#[cfg(feature = "ac3-decode")]
+const MIN_FRAME_BYTES: usize = 8;
+
 /// Parse the frame header at the start of `b`.
 pub fn parse_header(b: &[u8]) -> Result<Header> {
     if b.len() < 7 || b[0] != 0x0B || b[1] != 0x77 {
@@ -164,6 +168,17 @@ pub fn parse_header(b: &[u8]) -> Result<Header> {
         strmtyp: 0,
         substreamid: 0,
     })
+}
+
+/// Whether the checksums of the whole syncframe `frame` hold (A/52 §7.10.1): AC-3 has one over the
+/// first 5/8 of the frame and one over the rest, E-AC-3 one over the frame.
+#[cfg(feature = "ac3-decode")]
+pub(crate) fn checksum_holds(h: &Header, frame: &[u8]) -> bool {
+    let words = frame.len() / 2;
+    let first = if h.is_eac3() { frame.len() } else { 2 * (words / 2 + words / 8) };
+    // The checksums are CRC-16s that leave no remainder; the sync word is not covered.
+    let holds = |part: Option<&[u8]>| part.is_some_and(|p| program::crc16(p) == 0);
+    frame.len() >= MIN_FRAME_BYTES && holds(frame.get(2..first)) && holds(frame.get(first..))
 }
 
 /// MSB-first bit reader over the shared [`BitReader`]. Reads past the end give zeros, and

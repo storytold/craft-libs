@@ -143,9 +143,9 @@ impl std::fmt::Debug for TrackDecoder {
 impl TrackDecoder {
     /// A decoder for the track `params` describes. `lookahead` holds the track's first packets
     /// (up to [`LOOKAHEAD_PACKETS`]; empty when they are not at hand): HE-AAC signalled only
-    /// inside the stream is found in them, and AC-3 and MPEG audio take their rate and channel
-    /// layout (MPEG audio its layer too) from the first frame. Without them those are taken from
-    /// `params` and set from the first decoded packet.
+    /// inside the stream is found in them, AC-3 takes its rate and channel layout from the first
+    /// syncframe whose checksum holds (else from what most syncframes name), and MPEG audio its rate, layout and layer from the first
+    /// frame. Without them those are taken from `params` and set from the first decoded packet.
     ///
     /// Streams without codec configuration are accepted where the packets carry it: AAC with
     /// empty `extradata` takes its configuration from the ADTS headers of the lookahead (MPEG-TS,
@@ -163,9 +163,9 @@ impl TrackDecoder {
         let _ = lookahead;
         let rate = params.sample_rate.unwrap_or(0);
         let channels = usize::from(params.channels.unwrap_or(0));
-        // AC-3 and MPEG audio read their parameters from the first frame; AAC reads the lookahead;
+        // MPEG audio reads its parameters from the first frame; AAC and AC-3 read the lookahead;
         // Opus needs none.
-        #[cfg_attr(not(any(feature = "ac3-decode", feature = "mpa-decode")), allow(unused_variables))]
+        #[cfg_attr(not(feature = "mpa-decode"), allow(unused_variables))]
         let first = lookahead.first().copied().unwrap_or_default();
         // MP4 and Matroska packets may hold several MPEG audio frames: then they are not all
         // one frame long.
@@ -245,8 +245,8 @@ impl TrackDecoder {
                 (Inner::Flac(Box::new(track)), CodecId::Flac, rate, layout, sample_format)
             }
             #[cfg(feature = "ac3-decode")]
-            CodecId::Ac3 | CodecId::Eac3 => match ac3::parse_header(first) {
-                Ok(h) if eac3_access_units(first).first().is_some_and(|unit| eac3_programme_7_1(unit)) => (
+            CodecId::Ac3 | CodecId::Eac3 => match ac3_stream_header(lookahead) {
+                Some(h) if lookahead.iter().flat_map(|p| eac3_access_units(p)).any(eac3_programme_7_1) => (
                     Inner::Eac3Programme {
                         programme: Box::new(ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1)),
                         core: Box::default(),
@@ -258,11 +258,11 @@ impl TrackDecoder {
                     ChannelLayout::SURROUND_7_1,
                     SampleFormat::Compressed,
                 ),
-                Ok(h) => {
+                Some(h) => {
                     let codec = if h.is_eac3() { CodecId::Eac3 } else { CodecId::Ac3 };
                     (Inner::Ac3(Box::default(), Ac3Packets::of(lookahead)), codec, h.sample_rate, ac3_layout(&h), SampleFormat::Compressed)
                 }
-                Err(_) => (
+                None => (
                     Inner::Ac3(Box::default(), Ac3Packets::default()),
                     params.codec,
                     rate,
@@ -454,6 +454,7 @@ impl TrackDecoder {
             }
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(d, shape) => {
+                check_ac3_checksums(packet)?;
                 let mut out: Vec<Vec<f32>> = Vec::new();
                 let mut p = 0;
                 while let Some(rest) = packet.get(p..).filter(|r| !r.is_empty()) {
@@ -481,6 +482,7 @@ impl TrackDecoder {
             }
             #[cfg(feature = "ac3-decode")]
             Inner::Eac3Programme { programme, core, shape, core_last } => {
+                check_ac3_checksums(packet)?;
                 let mut out: Vec<Vec<f32>> = Vec::new();
                 for unit in eac3_access_units(packet) {
                     // Each unit decodes on its own: a complete 7.1 unit through the programme
@@ -594,8 +596,18 @@ impl TrackDecoder {
             }
             #[cfg(feature = "flac-decode")]
             Inner::Flac(track) => track.packet_frames(data),
+            // The audio after the silence must not overlap with the audio before it.
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) | Inner::Eac3Programme { .. } => Some(ac3_packet_frames(data)),
+            Inner::Ac3(d, _) => {
+                d.reset();
+                Some(ac3_packet_frames(data))
+            }
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme { programme, core, .. } => {
+                programme.reset();
+                core.reset();
+                Some(ac3_packet_frames(data))
+            }
             #[cfg(feature = "mpa-decode")]
             // a packet lost before any has decoded is a frame
             Inner::Mpa { .. } => Some(match mpa_packet_frames(data) {
@@ -922,6 +934,47 @@ fn ac3_syncframes(packet: &[u8]) -> impl Iterator<Item = ac3::Header> + '_ {
         p += h.frame_bytes.max(1);
         Some(h)
     })
+}
+
+/// The whole syncframes `packet` holds, with their headers, up to the first that is damaged in its
+/// header or cut short.
+#[cfg(feature = "ac3-decode")]
+fn whole_ac3_syncframes(packet: &[u8]) -> impl Iterator<Item = (ac3::Header, &[u8])> {
+    let mut rest = packet;
+    std::iter::from_fn(move || {
+        let h = ac3::parse_header(rest).ok()?;
+        let (frame, after) = rest.split_at_checked(h.frame_bytes.max(1))?;
+        rest = after;
+        Some((h, frame))
+    })
+}
+
+/// The header of the first primary syncframe in `packets` whose checksum holds: a damaged header can
+/// name another format.
+#[cfg(feature = "ac3-decode")]
+pub(crate) fn intact_ac3_header(packets: &[&[u8]]) -> Option<ac3::Header> {
+    packets.iter().flat_map(|p| whole_ac3_syncframes(p)).find(|(h, frame)| h.is_primary() && ac3::checksum_holds(h, frame)).map(|(h, _)| h)
+}
+
+/// The header of the format an AC-3 track's first `packets` name: the first intact syncframe's, else
+/// the one most syncframes share, the earliest on a tie.
+#[cfg(feature = "ac3-decode")]
+fn ac3_stream_header(packets: &[&[u8]]) -> Option<ac3::Header> {
+    intact_ac3_header(packets).or_else(|| {
+        let headers: Vec<ac3::Header> = packets.iter().flat_map(|p| ac3_syncframes(p)).filter(ac3::Header::is_primary).collect();
+        let format = |h: &ac3::Header| (h.sample_rate, h.acmod, h.lfeon, h.is_eac3());
+        headers.iter().rev().max_by_key(|h| headers.iter().filter(|o| format(o) == format(h)).count()).copied()
+    })
+}
+
+/// Refuse a packet with a damaged primary syncframe before any of it is decoded, so the decoder
+/// keeps its state and the packet can be concealed at its whole length.
+#[cfg(feature = "ac3-decode")]
+fn check_ac3_checksums(packet: &[u8]) -> Result<()> {
+    if whole_ac3_syncframes(packet).any(|(h, frame)| h.is_primary() && !ac3::checksum_holds(&h, frame)) {
+        return Err(AudioError::Malformed("AC-3 syncframe checksum mismatch".into()));
+    }
+    Ok(())
 }
 
 /// The frames an AC-3 / E-AC-3 packet decodes to: those of every primary syncframe in it (an MP4
@@ -1424,6 +1477,73 @@ mod tests {
         assert_eq!(dec.decode(&damaged).unwrap().channels[0].len(), 256);
         assert_eq!(dec.conceal(None).unwrap().channels[0].len(), 1536, "a lost packet is as long as the last whole one");
         assert_eq!(dec.frames_per_packet(), Some(1536), "a damaged packet does not make the packets' lengths differ");
+    }
+
+    #[cfg(all(feature = "ac3-decode", feature = "ac3-encode", feature = "eac3-encode"))]
+    mod ac3_checksums {
+        use super::*;
+        use crate::ac3::encoder::{Codec, CodingMode, Config, Encoder};
+
+        const CODECS: [(Codec, CodecId); 2] = [(Codec::Ac3, CodecId::Ac3), (Codec::Eac3, CodecId::Eac3)];
+
+        /// Four packets of a tone at 44.1 kHz, whose AC-3 frames are not a multiple of 16 bytes.
+        fn packets(codec: Codec, mode: CodingMode) -> Vec<Vec<u8>> {
+            let config = Config { codec, mode, lfe: false, sample_rate: 44_100, bitrate_kbps: 192 };
+            let mut enc = Encoder::new(config).unwrap();
+            let signal: Vec<f32> = (0..1536 * 4).map(|i| 0.3 * (i as f32 * 0.17).sin()).collect();
+            enc.push(&vec![signal.as_slice(); config.channels()]).unwrap().into_iter().map(|p| p.data).collect()
+        }
+
+        fn flipped(packet: &[u8], at: usize) -> Vec<u8> {
+            let mut damaged = packet.to_vec();
+            damaged[at] ^= 1;
+            damaged
+        }
+
+        /// The format comes from the first intact syncframe, also inside a packet of several, and
+        /// neither a damaged one (either half of an AC-3 frame) nor one cut short names it.
+        #[test]
+        fn a_damaged_syncframe_does_not_name_the_format() {
+            for (codec, id) in CODECS {
+                let good = &packets(codec, CodingMode::Stereo)[0];
+                let mono = &packets(codec, CodingMode::Mono)[0];
+                let params = CodecParams::new(id);
+                for wrong in [flipped(mono, 8), flipped(mono, mono.len() - 3), mono[..mono.len() / 2].to_vec()] {
+                    let dec = TrackDecoder::new(&params, &[&wrong, good]).unwrap();
+                    assert_eq!((dec.sample_rate(), dec.channels()), (44_100, 2), "{id:?}");
+                }
+                let damaged = [(mono, 3), (good, 3), (good, 4)].map(|(packet, end)| flipped(packet, packet.len() - end));
+                assert_eq!(
+                    TrackDecoder::new(&params, &damaged.each_ref().map(Vec::as_slice)).unwrap().channels(),
+                    2,
+                    "{id:?}: none is intact, most are stereo"
+                );
+                let grouped = [flipped(mono, 8), good.clone()].concat();
+                assert_eq!(TrackDecoder::new(&params, &[&grouped]).unwrap().channels(), 2, "{id:?}");
+            }
+        }
+
+        /// A packet with a damaged syncframe fails whole and leaves the decoder as it was; its
+        /// concealment is as long as its audio, and the audio after it starts clean.
+        #[test]
+        fn a_damaged_packet_fails_whole_and_the_track_recovers() {
+            for (codec, id) in CODECS {
+                let good = packets(codec, CodingMode::Stereo);
+                let params = CodecParams::new(id);
+                let decoder = || TrackDecoder::new(&params, &[&good[0]]).unwrap();
+                let (mut dec, mut intact) = (decoder(), decoder());
+                assert_eq!(dec.decode(&good[0]).unwrap().channels, intact.decode(&good[0]).unwrap().channels);
+                let damaged = flipped(&good[2], good[2].len() - 1);
+                let grouped = [good[1].clone(), damaged.clone()].concat();
+                assert!(matches!(dec.decode(&damaged), Err(AudioError::Malformed(_))), "{id:?}");
+                assert!(matches!(dec.decode(&grouped), Err(AudioError::Malformed(_))), "{id:?}");
+                assert_eq!(dec.decode(&good[1]).unwrap().channels, intact.decode(&good[1]).unwrap().channels, "{id:?}: a failure changes no state");
+                let silence = dec.conceal(Some(&grouped)).unwrap();
+                assert_eq!(silence.frames(), 2 * 1536, "{id:?}");
+                assert!(silence.channels.iter().flatten().all(|&s| s == 0.0));
+                assert_eq!(dec.decode(&good[3]).unwrap().channels, decoder().decode(&good[3]).unwrap().channels, "{id:?}: no overlap from before");
+            }
+        }
     }
 
     #[test]

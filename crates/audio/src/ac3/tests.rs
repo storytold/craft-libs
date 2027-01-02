@@ -46,7 +46,8 @@ impl W {
 }
 
 /// An E-AC-3 syncframe of `words` 16-bit words: syncinfo and a bsi with no optional metadata
-/// (fscod < 3 with `numblkscod`), then `audio` writes the rest; zero padded.
+/// (fscod < 3 with `numblkscod`), then `audio` writes the rest; zero padded, with
+/// its checksum at the end.
 fn eac3_frame(strmtyp: u32, substreamid: u32, words: u32, numblkscod: u32, acmod: u32, audio: impl FnOnce(&mut W)) -> Vec<u8> {
     let mut w = W::default();
     w.put(16, 0x0B77);
@@ -70,7 +71,9 @@ fn eac3_frame(strmtyp: u32, substreamid: u32, words: u32, numblkscod: u32, acmod
     w.put(1, 0); // addbsie
     audio(&mut w);
     let mut b = w.b;
-    b.resize(words as usize * 2, 0);
+    b.resize(words as usize * 2 - 2, 0);
+    let crc = program::crc16(&b[2..]);
+    b.extend(crc.to_be_bytes());
     b
 }
 
