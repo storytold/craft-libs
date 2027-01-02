@@ -5,7 +5,7 @@ use craft_behavior::{FixedPart, FlowItem, Insets, MotionMode, PartKey, PlanBlock
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{PaintUi, Props as _, Role};
-use craft_ui::list::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanSlot, RowBackdrop};
+use craft_ui::list::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanSlot, RowBackdrop, RowBar, RowTint};
 use craft_ui::primitives::{FontsMeasure, HAlign, MarkKind, PaintShape, SpanPaint, StrokeWidth};
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::style::DataColor;
@@ -451,6 +451,68 @@ fn a_backdrop_covers_the_content_and_fades() {
         }
         assert_eq!(wash(&mut rig), None);
     }
+}
+
+/// The washes of a backdrop lie one over the other, each as strong as the app says in that frame, and can reach beyond the row. Its
+/// bar can have round ends and its own place. None of it changes a size.
+#[trial]
+fn a_backdrop_has_washes_as_strong_as_asked_and_a_bar_of_its_own() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut rig = Rig::new(RowPlan::new(vec![text("Found"), PlanBlock::Gap(20.0)]), direction);
+        rig.frame(Vec::new());
+        let row = rig.frame(Vec::new()).row.expect("it is shown");
+        let mut look = |dress: Dress| {
+            rig.dress = dress;
+            assert_eq!(rig.frame(Vec::new()).row, Some(row));
+            let (bars, washes): (Vec<_>, Vec<_>) = rects_of(&mut rig.frames)
+                .into_iter()
+                .filter(|(_, rect)| rect.fill.a() > 0 && rect.rect.height() > 5.0)
+                .partition(|(_, rect)| rect.rect.width() < 20.0);
+            (bars, washes)
+        };
+        let (_, plain) = look(|row| row.backdrop(Some(RowBackdrop::new("").wash(RowTint::Located))));
+        let (bars, washes) = look(|row| {
+            let bar = RowBar::new(RowTint::Located).inset(Insets::vertical(3.0)).rounded().strength(0.5);
+            row.backdrop(Some(RowBackdrop::new("").wash(RowTint::Hover).wash_at(RowTint::Located, 0.5).outset(4.0).edge(bar)))
+        });
+        assert_eq!((plain.len(), washes.len(), bars.len()), (1, 2, 1), "{direction:?}");
+        assert_ne!(washes[0].1.fill, washes[1].1.fill);
+        assert!(washes[1].1.fill.a() < plain[0].1.fill.a(), "{direction:?}: it is fainter");
+        for (clip, wash) in &washes {
+            assert_eq!(wash.rect, row.expand(4.0));
+            assert!(clip.top() <= wash.rect.top() && wash.rect.bottom() <= clip.bottom(), "{direction:?}: {:?} in {clip:?}", wash.rect);
+        }
+        let bar = &bars[0].1;
+        assert_eq!((bar.rect.top() - row.top(), row.bottom() - bar.rect.bottom()), (3.0, 3.0));
+        assert_eq!(if direction == Direction::Ltr { bar.rect.left() - row.left() } else { row.right() - bar.rect.right() }, 0.0);
+        assert_ne!(bar.corner_radius, CornerRadius::ZERO);
+        let (bars, washes) =
+            look(|row| row.backdrop(Some(RowBackdrop::new("").wash_at(Tone::Warn, 0.0).edge(RowBar::new(Tone::Warn).strength(0.0)))));
+        assert!(bars.is_empty() && washes.is_empty());
+    }
+}
+
+/// A sign in a text has the accent itself, which is not the ink that words have in the accent tone.
+#[trial]
+fn a_bullet_has_the_accent_and_not_its_ink() {
+    const BULLET: u32 = 3;
+    const WORD: u32 = 4;
+    let plan = RowPlan::new(vec![
+        PlanBlock::Text(TextSpec::spans(vec![span("\u{2022} ", BULLET)])),
+        PlanBlock::Text(TextSpec::spans(vec![span("word", WORD)])),
+    ]);
+    let mut rig = Rig::new(plan, Direction::Ltr);
+    rig.dress = |row| {
+        row.spans(|paint| match paint {
+            BULLET => SpanPaint::new().accent(),
+            _ => SpanPaint::new().tone(Tone::Accent),
+        })
+    };
+    let mut ink = |text: &str| {
+        rig.frame(Vec::new());
+        ink_of(&mut rig, text)
+    };
+    assert_ne!(ink("\u{2022}"), ink("word"));
 }
 
 /// The outline of a card is whole on each side, also where the row starts between two pixels and where it is a wide one, which

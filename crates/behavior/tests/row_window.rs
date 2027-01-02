@@ -1045,7 +1045,7 @@ fn what_is_opened_at_the_end_and_closed_again_leaves_the_list_following() {
             }
         };
         press(&mut window, 0.0);
-        (rows.write(last), rows.write(last));
+        (0..2).for_each(|_| rows.write(last));
         painted_with(&mut window, &rows, 1, FRAME);
         painted_with(&mut window, &rows, 1, 5.0);
         assert!(!window.list().follows_end() && !window.list().at_end(), "{context}");

@@ -135,7 +135,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and End go there as before, and so does every other collection. While the current row waits for a font the list has the
   focus for assistive technology.
 - `CardPaint::outline` gives a card a wider outline, inside its frame, so that its row keeps its height. A `RowBackdrop` can
-  stay off the gap under the row (`inset`), have round corners (`rounded`) and fade in and out (`eased`).
+  stay off the gap under the row (`inset`), have round corners (`rounded`) and fade in and out (`eased`). It can have several
+  washes (`RowTint`: a tone, that of the pointer, that of a place that was found), each as strong as the app says in a frame
+  (`wash_at`), which reach a little beyond the row (`outset`), and a bar with round ends and a place of its own (`RowBar`).
+- `SpanPaint::accent` draws a sign, as a bullet, in the accent itself and not in the ink of a tone.
 - New blocks of a `RowPlan`: `Lead` puts something beside wrapped text, and `Code` shows lines that do not wrap, which
   scroll sideways by the wheel, a bar and the Left and Right keys. A `Clamp` has `is_open`, a chip can be as wide as its
   text (`FlowItem::labelled`), and a stretch of text has a type size of its own (`TextSpan::role`). `FlowItem` is made by

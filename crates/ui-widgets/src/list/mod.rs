@@ -24,7 +24,7 @@ mod words;
 pub use code_view::PlanCodeStyle;
 pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent, LogListLook};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
-pub use plan_row::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanRowOutput, PlanRowStyle, PlanSlot, RowBackdrop};
+pub use plan_row::{CardKind, CardPaint, PlanMark, PlanRow, PlanRowEvent, PlanRowOutput, PlanRowStyle, PlanSlot, RowBackdrop, RowBar, RowTint};
 pub use predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTab, RowTest, RowText};
 pub use rich_list::{RichList, RichListState, RichListStyle, RichRows};
 pub use row::{

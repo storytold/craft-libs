@@ -144,16 +144,84 @@ impl PlanMark {
     }
 }
 
+/// The colour of a wash or a bar of a [`RowBackdrop`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RowTint {
+    /// Of a tone: its soft fill, and its ink for a bar.
+    Tone(Tone),
+    /// As what is under the pointer ([`PlanRowStyle::hover`]).
+    Hover,
+    /// As what a search found or a jump led to ([`PlanRowStyle::located`], and for a bar [`PlanRowStyle::located_bar`]).
+    Located,
+}
+
+impl From<Tone> for RowTint {
+    fn from(tone: Tone) -> Self {
+        Self::Tone(tone)
+    }
+}
+
+/// The bar of a [`RowBackdrop`] along the reading start, as wide as [`PlanRowStyle::quote_width`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RowBar {
+    /// Its colour.
+    pub tint: RowTint,
+    /// How strong it is, from 0 to 1.
+    pub strength: f32,
+    /// How far it stays from the sides of the row; `None` for the start of the wash, between its round corners.
+    pub inset: Option<Insets>,
+    /// It has round ends.
+    pub is_rounded: bool,
+}
+
+impl RowBar {
+    /// A bar in `tint` with square ends.
+    pub fn new(tint: impl Into<RowTint>) -> Self {
+        RowBar { tint: tint.into(), strength: 1.0, inset: None, is_rounded: false }
+    }
+
+    /// As strong as `strength`, from 0 to 1, in this frame.
+    #[must_use]
+    pub fn strength(mut self, strength: f32) -> Self {
+        self.strength = strength;
+        self
+    }
+
+    /// Stays `inset` from the sides of the row, wherever the wash is.
+    #[must_use]
+    pub fn inset(mut self, inset: Insets) -> Self {
+        self.inset = Some(inset);
+        self
+    }
+
+    /// With round ends.
+    #[must_use]
+    pub fn rounded(mut self) -> Self {
+        self.is_rounded = true;
+        self
+    }
+}
+
+impl<T: Into<RowTint>> From<T> for RowBar {
+    fn from(tint: T) -> Self {
+        Self::new(tint)
+    }
+}
+
 /// What is painted behind all of a [`PlanRow`]. None of it changes a height.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct RowBackdrop {
-    /// A wash of this tone over the whole row.
-    pub wash: Option<Tone>,
-    /// A bar of this tone along the reading start.
-    pub edge: Option<Tone>,
+    /// The washes over the whole row, one over the other, each with its strength from 0 to 1.
+    pub washes: Vec<(RowTint, f32)>,
+    /// A bar along the reading start.
+    pub edge: Option<RowBar>,
     /// How far it stays from the sides of the row: from the gap that the plan leaves to the next row.
     pub inset: Insets,
+    /// How far the washes reach beyond that on each side.
+    pub outset: f32,
     /// It has the corners of the style ([`PlanRowStyle::corners`]).
     pub is_rounded: bool,
     /// It fades in where the row gets it while it is on screen, and out where the row loses it.
@@ -169,17 +237,32 @@ impl RowBackdrop {
         RowBackdrop { says: says.into(), ..RowBackdrop::default() }
     }
 
-    /// Washes the row in `tone`.
+    /// Washes the row in `tint`, over the washes it has already.
     #[must_use]
-    pub fn wash(mut self, tone: Tone) -> Self {
-        self.wash = Some(tone);
+    pub fn wash(self, tint: impl Into<RowTint>) -> Self {
+        self.wash_at(tint, 1.0)
+    }
+
+    /// The same as strong as `strength`, from 0 to 1, in this frame: for a wash that the app fades itself, as one that goes
+    /// away after a while. It asks for the next frame then.
+    #[must_use]
+    pub fn wash_at(mut self, tint: impl Into<RowTint>, strength: f32) -> Self {
+        self.washes.push((tint.into(), strength));
         self
     }
 
-    /// Has a bar in `tone` along the reading start. With a wash it makes the row stand out to those who do not see the colour.
+    /// Has a bar along the reading start. With a wash it makes the row stand out to those who do not see the colour.
     #[must_use]
-    pub fn edge(mut self, tone: Tone) -> Self {
-        self.edge = Some(tone);
+    pub fn edge(mut self, bar: impl Into<RowBar>) -> Self {
+        self.edge = Some(bar.into());
+        self
+    }
+
+    /// Lets the washes reach `outset` points beyond the row on each side, as far as the list shows and up to
+    /// `space.gap.row`. The row before is painted already, so the end of its gap is washed too: leave such a gap.
+    #[must_use]
+    pub fn outset(mut self, outset: f32) -> Self {
+        self.outset = outset;
         self
     }
 
@@ -295,6 +378,12 @@ pub struct PlanRowStyle {
     pub quote: StyleColor,
     /// How wide that line is, and the bar at the edge of a [`RowBackdrop`].
     pub quote_width: f32,
+    /// The wash of [`RowTint::Hover`].
+    pub hover: StyleColor,
+    /// The wash of [`RowTint::Located`].
+    pub located: StyleColor,
+    /// The bar of [`RowTint::Located`].
+    pub located_bar: StyleColor,
     /// How high the fade at a cut is ([`PlanRow::fades_cuts`]), up to half of what shows.
     pub fade: f32,
     /// The corners of an accent card and of a round [`RowBackdrop`]; the other kinds of cards have those of their surface.
@@ -683,6 +772,9 @@ impl Component for PlanRow<'_> {
             accent_link: inks(colors.accent.on_soft, colors.accent.on_soft),
             quote: cx.color(colors.line.mark),
             quote_width: cx.tokens.stroke.heavy,
+            hover: cx.color(colors.state.hover),
+            located: cx.color(colors.state.r#match),
+            located_bar: cx.color(colors.data.yellow),
             corners: UiTokens::corner(cx.tokens.shape.radius.surface),
             fade: cx.scroll_style().fade.length,
         }
@@ -690,6 +782,11 @@ impl Component for PlanRow<'_> {
 
     fn sense(&self) -> Sense {
         Sense::CLICK | Sense::FOCUS
+    }
+
+    /// The washes of a backdrop can reach beyond the row.
+    fn paint_outset(tokens: &UiTokens) -> f32 {
+        tokens.space.gap.row
     }
 
     fn wraps_whole(&self) -> bool {
@@ -903,23 +1000,32 @@ impl PlanRow<'_> {
         let eased = cx.anim(BACKDROP, if self.backdrop.is_some() { 1.0_f32 } else { 0.0 }, spec::OPEN_RISE);
         let Some(backdrop) = self.backdrop.as_ref().or(self.leaving.as_ref().filter(|_| eased > 0.0)) else { return ground };
         let share = if backdrop.is_eased { eased } else { 1.0 };
-        let rect = Flow::new(cx.rect, cx.flow.is_rtl()).inset(backdrop.inset);
+        let row = Flow::new(cx.rect, cx.flow.is_rtl());
+        let rect = row.inset(backdrop.inset).expand(at_least_0(backdrop.outset));
         let corners = if backdrop.is_rounded { cx.style.corners } else { CornerRadius::ZERO };
-        let tone = |pick: fn(Tone, &Tokens) -> Rgba, tone: Tone| {
-            let full = ui.with_style(cx.resolved.variant, |scope| scope.color(pick(tone, scope.tokens)));
-            StyleColor(full.egui().gamma_multiply(share))
+        let tinted = |tint: RowTint, of_tone: fn(Tone, &Tokens) -> Rgba, located: StyleColor, strength: f32| {
+            let full = match tint {
+                RowTint::Tone(tone) => ui.with_style(cx.resolved.variant, |scope| scope.color(of_tone(tone, scope.tokens))),
+                RowTint::Hover => cx.style.hover,
+                RowTint::Located => located,
+            };
+            StyleColor(full.egui().gamma_multiply(share * at_least_0(strength).min(1.0)))
         };
         // That a row is selected has to stay visible.
-        if let Some(wash) = backdrop.wash.filter(|_| cx.resolved.selected != Some(true)) {
-            let fill = tone(Tone::soft_fill, wash);
+        for (tint, strength) in backdrop.washes.iter().filter(|_| cx.resolved.selected != Some(true)) {
+            let fill = tinted(*tint, Tone::soft_fill, cx.style.located, *strength);
             ui.draw().fill(&PaintShape::Rect(rect, corners), fill);
             ground = over(ground, fill);
         }
-        if let Some(edge) = backdrop.edge {
+        if let Some(bar) = backdrop.edge {
             // Between the round corners.
-            let side = rect.shrink2(Vec2::new(0.0, f32::from(corners.nw.max(corners.sw)).min(rect.height() / 2.0)));
+            let between = || rect.shrink2(Vec2::new(0.0, f32::from(corners.nw.max(corners.sw)).min(rect.height() / 2.0)));
+            let side = bar.inset.map_or_else(between, |inset| row.inset(inset));
             let line = start_line(side, cx.style.quote_width, cx.flow.is_rtl());
-            ui.draw().fill(&PaintShape::Rect(line, CornerRadius::ZERO), tone(Tone::ink, edge));
+            let ends = if bar.is_rounded { UiTokens::corner(line.width() / 2.0) } else { CornerRadius::ZERO };
+            if line.is_positive() {
+                ui.draw().fill(&PaintShape::Rect(line, ends), tinted(bar.tint, Tone::ink, cx.style.located_bar, bar.strength));
+            }
         }
         ground
     }
@@ -1044,6 +1150,11 @@ fn say(spec: &TextSpec, said: &mut String) -> bool {
         said.push_str(&span.text);
     }
     true
+}
+
+/// `value`, or 0 if it is less or no number.
+fn at_least_0(value: f32) -> f32 {
+    if value.is_finite() { value.max(0.0) } else { 0.0 }
 }
 
 /// A line `width` wide along the reading start of `rect`.
