@@ -1224,8 +1224,6 @@ fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) 
     }
 }
 
-/// Craft patch (stream state): ends the marked-content sequences that the current content leaves
-/// open, so none of them hides or tags what its caller draws next.
 /// Craft patch (layer drawing rules): the group or membership dictionary that the properties of
 /// a `BDC /OC` name: the entry of the resources' `/Properties` that a name selects, with its
 /// reference unless it is written in place, or the `/OC` key of an inline dictionary, which must
@@ -1246,6 +1244,8 @@ fn optional_content_of<'a>(
     Some((props.get::<Dict<'_>>(OC).unwrap_or_default(), Some(r)))
 }
 
+/// Craft patch (stream state): ends the marked-content sequences that the current content leaves
+/// open, so none of them hides or tags what its caller draws next.
 fn end_open_marked_content<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
     while !context.marked_content_floor_reached() {
         context.ocg_state.end_marked_content();

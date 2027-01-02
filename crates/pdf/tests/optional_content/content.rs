@@ -344,7 +344,7 @@ fn a_visibility_expression_given_by_reference_is_read_to_the_same_depth() {
         assert!(drawn_with(shows, expression, &objects), "{what}: the fallback shows");
     }
     // The same object twice, not inside itself, is no cycle.
-    assert!(drawn_with(hides, "[/And 9 0 R 9 0 R]", &["[/Or 6 0 R]"]), "one object used twice is read twice");
+    assert!(drawn_with(hides, "[/And 9 0 R 9 0 R]", &["[/Or 6 0 R]"]), "one object used twice is no cycle");
     // A reference does not take an expression past the limit: 33 arrays are read, 34 are not.
     for n in [1, 2, 32, 33, 34, 35, 100] {
         let (expression, objects) = chain_by_reference(n);
