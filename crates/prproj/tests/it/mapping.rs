@@ -7,7 +7,8 @@ use craft_prproj::{
 use craft_timeline::build::gain_to_db;
 use craft_timeline::fx::Standard;
 use craft_timeline::interchange::{
-    BinEntry, Catalog as _, Generator, Interpolation, ItemKind, Label, MarkerKind as TlMarkerKind, MediaKind, MediaRef, ParamValue, TransitionAlign,
+    BinEntry, Catalog, EffectDef, EffectInstance, Generator, Interpolation, ItemKind, Label, MarkerKind as TlMarkerKind, MediaKind, MediaRef,
+    ParamValue, TrackKind, TransitionAlign,
 };
 use craft_timeline::time::{TICKS_PER_SECOND, Tick};
 
@@ -213,6 +214,7 @@ fn a_shared_transition_joins_both_clips_and_one_sided_ones_fade() {
         end: Some(s(3)),
         head,
         name: "Dip to Black".into(),
+        match_name: None,
         duration: s(2),
     };
     let mut a = clip("a", 0, 2);
@@ -220,11 +222,26 @@ fn a_shared_transition_joins_both_clips_and_one_sided_ones_fade() {
     let mut b = clip("b", 2, 6);
     b.transitions = vec![
         shared(true),
-        SourceTransition { object_id: "out".into(), start: Some(s(5)), end: Some(s(6)), head: false, name: "Cross Dissolve".into(), duration: s(1) },
+        SourceTransition {
+            object_id: "out".into(),
+            start: Some(s(5)),
+            end: Some(s(6)),
+            head: false,
+            name: "Cross Dissolve".into(),
+            match_name: None,
+            duration: s(1),
+        },
     ];
     let mut c = clip("c", 8, 10);
-    c.transitions =
-        vec![SourceTransition { object_id: String::new(), start: None, end: None, head: true, name: "Cross Dissolve".into(), duration: s(5) }];
+    c.transitions = vec![SourceTransition {
+        object_id: String::new(),
+        start: None,
+        end: None,
+        head: true,
+        name: "Cross Dissolve".into(),
+        match_name: None,
+        duration: s(5),
+    }];
     let doc = document(vec![sequence("s", vec![track("video", 0, vec![a, b, c])])]);
     let (imported, _) = run(&doc);
     let track = &timeline(&imported, "Sequence s").video_tracks[0];
@@ -242,6 +259,71 @@ fn a_shared_transition_joins_both_clips_and_one_sided_ones_fade() {
     assert_eq!((legacy.start, legacy.end()), (s(8), s(10)), "a legacy fade sits at the clip edge, no longer than the clip");
 }
 
+/// Effect id and report of a transition shown as `name` with `match_name`, on a video track.
+fn imported_transition(name: &str, match_name: &str, catalog: &dyn Catalog) -> (String, Report) {
+    let mut a = clip("a", 0, 4);
+    a.transitions = vec![SourceTransition {
+        object_id: "t".into(),
+        start: Some(s(3)),
+        end: Some(s(4)),
+        head: false,
+        name: name.into(),
+        match_name: Some(match_name.into()),
+        duration: s(1),
+    }];
+    let (imported, report) = run_with(&document(vec![sequence("s", vec![track("video", 0, vec![a])])]), catalog);
+    (timeline(&imported, "Sequence s").video_tracks[0].transitions[0].effect.effect.clone(), report)
+}
+
+#[test]
+fn a_transition_named_in_another_language_is_found_by_its_match_name() {
+    for (match_name, effect) in [
+        ("AE.ADBE Cross Dissolve New", "cross_dissolve"),
+        ("AE.ADBE Dip To Black", "dip_to_black_legacy"),
+        ("ADBE Film Dissolve", "film_dissolve"),
+        ("AE.AE_Impact_Dip_To_Black", "dip_to_black"),
+        ("AE.Impact_Additive_Dissolve", "additive_dissolve"),
+        ("AE.AE_Impact_Blur_To_Color", "dip_to_color"),
+        ("AE.ADBE MorphCut", "morph_cut"),
+    ] {
+        let (found, report) = imported_transition("Fondu", match_name, &AppCatalog);
+        assert_eq!(found, effect, "{match_name}");
+        assert!(!report.mentions("not supported"), "{match_name}: {report}");
+    }
+}
+
+#[test]
+fn a_transition_the_app_knows_by_neither_name_is_reported_as_shown() {
+    let (found, report) = imported_transition("Panoramique", "AE.ADBE Whip", &TestCatalog);
+    assert_eq!(found, "cross_dissolve");
+    assert!(report.mentions("\"Panoramique\" is not supported"), "{report}");
+}
+
+/// The test catalog plus an app's own transitions, one of them in a legacy form.
+struct AppCatalog;
+
+impl Catalog for AppCatalog {
+    fn effect(&self, id: &str) -> Option<EffectDef> {
+        TestCatalog.effect(id)
+    }
+    fn effect_by_name(&self, name: &str) -> Option<EffectDef> {
+        let own = [("Dip to Black (Legacy)", "dip_to_black_legacy"), ("Dip to Color", "dip_to_color"), ("Morph Cut", "morph_cut")];
+        match own.iter().find(|(own_name, _)| own_name.eq_ignore_ascii_case(name)) {
+            Some((_, id)) => TestCatalog.effect("dip_to_black").map(|d| EffectDef { id: (*id).into(), ..d }),
+            None => TestCatalog.effect_by_name(name),
+        }
+    }
+    fn intrinsic(&self, kind: TrackKind) -> Vec<EffectInstance> {
+        TestCatalog.intrinsic(kind)
+    }
+}
+
+#[test]
+fn a_name_the_app_knows_is_taken_as_shown() {
+    assert_eq!(imported_transition("Dip to Black", "AE.ADBE Dip To Black", &AppCatalog).0, "dip_to_black");
+    assert_eq!(imported_transition("Fondu au noir", "AE.ADBE Dip To Black", &TestCatalog).0, "dip_to_black", "no legacy form");
+}
+
 #[test]
 fn a_transition_before_the_sequence_start_is_clamped() {
     let mut a = clip("a", 0, 4);
@@ -251,6 +333,7 @@ fn a_transition_before_the_sequence_start_is_clamped() {
         end: Some(s(1)),
         head: true,
         name: "Cross Dissolve".into(),
+        match_name: None,
         duration: s(2),
     }];
     let (imported, report) = run(&document(vec![sequence("s", vec![track("video", 0, vec![a])])]));

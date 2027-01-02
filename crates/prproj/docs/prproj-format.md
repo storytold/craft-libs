@@ -193,10 +193,15 @@ hash's payload.
 A caption item's `BlockVectorItem@ObjectRef` → `FormattedTextData`, base64, decoded as above.
 Undecodable text is reported.
 
-`HeadTransition`/`TailTransition@ObjectRef` → a transition: `DisplayName`, `Start`, `End`. A
-transition track item has absolute timeline times, and the clips on both sides of a cut name the
-same one (its ObjectID). Older projects store a clip-edge fade with no timeline range of its own.
-A transition that ends before it starts is skipped with a warning.
+`HeadTransition`/`TailTransition@ObjectRef` → a transition: `DisplayName`, `MatchName`, `Start`,
+`End`. A transition track item has absolute timeline times, and the clips on both sides of a cut
+name the same one (its ObjectID). Older projects store a clip-edge fade with no timeline range of
+its own. A transition that ends before it starts is skipped with a warning.
+
+`DisplayName` is in the language of the interface that saved the project (`Weiche Blende
+(Vorgängerversion)`); `MatchName` is not (`AE.ADBE Cross Dissolve New`). The `ADBE` match names are
+the transitions now shown as "(Legacy)"; the current ones are `Impact` names, such as
+`AE.AE_Impact_Dip_To_Black`.
 
 ## Import mapping
 
@@ -226,7 +231,7 @@ used throughout: ticks, frame pixels from the top left, percent, degrees, dB.
 | `motion` / `motion_keys` | `fx::MOTION` `position`, `scale`, `rotation` | Position × frame size; set when animated or away from centre, 100 %, 0°; reported once when the catalog has no Motion (likewise Volume and Channel Volume) |
 | `audio` | `fx::VOLUME` `level`, `fx::CHANNEL_VOLUME` `left`, `right` | `level_db`, silence at the model's floor (`build::gain_to_db(0.0)`) |
 | `color` | the catalog's `Lumetri Color` (else id `lumetri`) | One instance per component; controls matched by parameter id, values as stored; without one in the catalog, reported once |
-| `transitions` | `Track::transitions` | Joined by ObjectID across the cut (two fades, reported, when overlap placement put the clips on different tracks); one-sided ones fade from or to nothing; legacy fades at the clip edge, no longer than the clip; clamped to start at 0; effect from `build::transition_effect` |
+| `transitions` | `Track::transitions` | Joined by ObjectID across the cut (two fades, reported, when overlap placement put the clips on different tracks); one-sided ones fade from or to nothing; legacy fades at the clip edge, no longer than the clip; clamped to start at 0; effect by a `DisplayName` the catalog knows, else by `MatchName`, through `build::transition_effect` |
 
 Keyframes keep their source ticks; a hold keyframe is `Interpolation::Hold`.
 

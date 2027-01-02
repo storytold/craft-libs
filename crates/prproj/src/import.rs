@@ -9,9 +9,11 @@
 //!
 //! Ported from FilmCraft's Premiere import (storytold/filmcraft#4504, building on #2312).
 
+mod transition;
+
 use std::collections::{HashMap, HashSet};
 
-use craft_timeline::build::{Builder, Imported, MediaSpec, gain_to_db, kind_from_ext, set_param, settings_for, transition_effect};
+use craft_timeline::build::{Builder, Imported, MediaSpec, gain_to_db, kind_from_ext, set_param, settings_for};
 use craft_timeline::fx;
 use craft_timeline::interchange::{
     Bin, BinEntry, BinId, ClipId, EffectKind, Ext, Generator, ImportOptions, Interpolation, ItemId, ItemKind, Keyframe as TlKeyframe, Label,
@@ -729,7 +731,7 @@ impl<'d> Imp<'d, '_, '_> {
             self.warn(format!("transition \"{}\" joins clips that were placed on different tracks; imported as a fade on each", t.name));
         }
         let mut temporary = Report::default();
-        let effect = transition_effect(self.b.catalog, &t.name, kind == TrackKind::Audio, &mut temporary);
+        let effect = transition::effect_of(self.b.catalog, t, kind == TrackKind::Audio, &mut temporary);
         let id = TransitionId(self.b.alloc());
         let align = if cut == start {
             TransitionAlign::StartAtCut
