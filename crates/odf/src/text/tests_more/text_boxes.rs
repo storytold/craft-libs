@@ -316,6 +316,114 @@ fn linked_text_boxes_stay_linked() {
 }
 
 #[test]
+fn snipped_box_keeps_its_cut_mirroring_and_vertical_text() {
+    use craft_wordmodel::props::TextVert;
+
+    for (horizontal, vertical) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut d = open(r#"text:anchor-type="paragraph""#, "<text:p>Turned text</text:p>");
+        let id = links(&d)[0].0;
+        d.parts.get_mut(&id).unwrap().body.vert = TextVert::Vert;
+        d.objects_mut(&|_| true, &mut |o| {
+            if let InlineObject::Shape { kind, float, .. } = o {
+                *kind = ShapeKind::Snip1Rect;
+                float.flip_h = horizontal;
+                float.flip_v = vertical;
+            }
+        });
+        let saved = crate::text::tests::export_model(&d).unwrap();
+        let back = import(&saved).unwrap();
+        let o = &back.body[0].as_para().unwrap().objects[0];
+        let InlineObject::Shape { kind: ShapeKind::Freeform, freeform: Some(path), float, story: Some(id), .. } = o else {
+            panic!("expected an editable clipped outline with a text story")
+        };
+        assert_eq!((float.flip_h, float.flip_v), (horizontal, vertical));
+        assert_eq!(back.parts[id].body.vert, TextVert::Vert);
+        let pts = &path.paths[0].pts;
+        assert!(path.paths[0].closed && pts.len() >= 5);
+        // Default cut is 16667/100000 of the short side in both directions.
+        let cut = (path.w.min(path.h) * 0.16667).round();
+        assert_eq!((path.w - pts[1][0], pts[2][1]), (cut, cut), "cut in the integer ODF view box");
+    }
+}
+
+#[test]
+fn overflow_reaches_and_continues_through_snipped_frames() {
+    let mut d = linked(
+        r#"<draw:frame draw:name="A"><draw:text-box draw:chain-next-name="B"><text:p>Overflow text</text:p></draw:text-box></draw:frame><draw:frame draw:name="B"><draw:text-box draw:chain-next-name="C"/></draw:frame><draw:frame draw:name="C"><draw:text-box/></draw:frame>"#,
+    );
+    let head = links(&d)[0].0;
+    d.objects_mut(&|_| true, &mut |o| {
+        if let InlineObject::Shape { kind, story: Some(id), .. } = o
+            && *id != head
+        {
+            *kind = ShapeKind::Snip1Rect;
+        }
+    });
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(xml.matches("<draw:path ").count(), 2);
+    assert_eq!(xml.matches("Overflow text").count(), 1);
+    let back = import(&saved).unwrap();
+    let chains = back.text_box_chains();
+    assert_eq!(chains.len(), 1);
+    assert_eq!(chains[0].len(), 3);
+    assert_eq!(back.parts[&chains[0][0]].blocks[0].as_para().unwrap().text, "Overflow text");
+}
+
+#[test]
+fn linked_inline_outline_preserves_its_baseline() {
+    for raise in [-8.0, 0.0, 12.0] {
+        let mut d = linked(
+            r#"<draw:frame draw:name="A"><draw:text-box draw:chain-next-name="B"><text:p>Overflow</text:p></draw:text-box></draw:frame><draw:frame draw:name="B"><draw:text-box/></draw:frame>"#,
+        );
+        let head = links(&d)[0].0;
+        d.objects_mut(&|_| true, &mut |o| {
+            if let InlineObject::Shape { kind, float, story: Some(id), .. } = o
+                && *id == head
+            {
+                *kind = ShapeKind::Snip1Rect;
+                float.y = raise;
+                float.z = 3;
+            }
+        });
+        for _ in 0..2 {
+            d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+            let InlineObject::Group { float, children, .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing outline and frame") };
+            assert_eq!(float.wrap, Wrap::Inline);
+            let position = d.body[0].as_para().unwrap().props_of_char(0).position.unwrap_or(0.0);
+            assert!((position - raise).abs() < 0.01, "expected {raise}, got {position}");
+            assert_eq!((children[0].x, children[0].y), (children[1].x, children[1].y));
+        }
+    }
+}
+
+#[test]
+fn a_linked_shape_in_a_full_group_keeps_its_text_and_stacking_order() {
+    let count = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+    let rects = r#"<draw:rect draw:z-index="2" svg:width="1in" svg:height="1in"/>"#.repeat(count - 1);
+    let mut d = linked(&format!(
+        r#"<draw:g>{rects}<draw:frame draw:name="A" draw:z-index="1" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="B"><text:p>Grouped overflow</text:p></draw:text-box></draw:frame></draw:g><draw:frame draw:name="B"><draw:text-box/></draw:frame>"#
+    ));
+    d.objects_mut(&|o| matches!(o, InlineObject::Group { .. }), &mut |o| {
+        let InlineObject::Group { children, .. } = o else { return };
+        let InlineObject::Shape { kind, .. } = &mut children.last_mut().unwrap().obj else { panic!("missing frame") };
+        *kind = ShapeKind::Snip1Rect;
+    });
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        let InlineObject::Group { children, .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing group") };
+        assert_eq!(children.len(), count);
+        let InlineObject::Shape { kind: ShapeKind::Freeform, float, story: Some(id), .. } = &children[count - 1].obj else {
+            panic!("missing clipped text frame")
+        };
+        let InlineObject::Shape { float: sibling, .. } = &children[0].obj else { panic!("missing sibling") };
+        assert!(float.z > 0 && float.z < sibling.z);
+        assert_eq!(d.parts[id].blocks[0].as_para().unwrap().text, "Grouped overflow");
+        assert!(d.parts[id].body.next.is_some());
+    }
+}
+
+#[test]
 fn a_chain_to_nothing_itself_or_round_is_not_linked() {
     let d = linked(
         r#"<draw:frame draw:name="A" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="A"><text:p>x</text:p></draw:text-box></draw:frame><draw:frame draw:name="B" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="missing"/></draw:frame><draw:frame draw:name="C" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="D"/></draw:frame><draw:frame draw:name="D" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="C"/></draw:frame>"#,
@@ -452,4 +560,80 @@ fn a_frames_drawn_stroke_is_its_line_when_it_has_no_border() {
     assert_eq!(line(&open_with(stroke)), Some((craft_wordmodel::props::Rgb::BLACK, 0.25)));
     assert_eq!(line(&open_with(&format!(r#"{stroke} fo:border="none""#))), None);
     assert_eq!(line(&open_with("")), None);
+}
+
+#[test]
+fn a_rotated_growing_linked_frame_stays_with_its_outline() {
+    let mut d = linked(
+        r#"<draw:g><draw:rect svg:width="1in" svg:height="1in"/><draw:frame draw:name="A" svg:x="18pt" svg:y="24pt" svg:width="1in" svg:height="0.5in"><draw:text-box draw:chain-next-name="B"><text:p>Overflow</text:p></draw:text-box></draw:frame></draw:g><draw:frame draw:name="B"><draw:text-box/></draw:frame>"#,
+    );
+    let mut head = None;
+    d.objects_mut(&|o| matches!(o, InlineObject::Group { .. }), &mut |o| {
+        let InlineObject::Group { children, .. } = o else { return };
+        let InlineObject::Shape { kind, float, story, .. } = &mut children[1].obj else { panic!("missing text frame") };
+        *kind = ShapeKind::Snip1Rect;
+        float.rot = 30.0;
+        head = *story;
+    });
+    d.parts.get_mut(&head.unwrap()).unwrap().body.auto_fit = true;
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        let InlineObject::Group { children, .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing group") };
+        assert_eq!(children.len(), 2, "the outline and its text must reopen as one member");
+        let member = &children[1];
+        let InlineObject::Shape { kind: ShapeKind::Freeform, float, story: Some(id), .. } = &member.obj else { panic!("missing clipped text frame") };
+        assert!((member.x - 18.0).abs() < 0.01 && (member.y - 24.0).abs() < 0.01);
+        assert!((float.rot - 30.0).abs() < 0.01);
+        assert!(d.parts[id].body.auto_fit && d.parts[id].body.next.is_some());
+        assert_eq!(d.parts[id].blocks[0].as_para().unwrap().text, "Overflow");
+    }
+}
+
+#[test]
+fn an_inline_text_box_uses_its_effective_height_for_baseline_alignment() {
+    let baseline = |frame_height: &str, box_height: &str| {
+        let content = format!(
+            r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles>
+            <style:style style:name="middle" style:family="graphic"><style:graphic-properties style:vertical-rel="baseline" style:vertical-pos="middle"/></style:style>
+            </office:automatic-styles><office:body><office:text><text:p><draw:frame draw:style-name="middle" text:anchor-type="as-char" svg:width="1in" {frame_height}>
+            <draw:text-box {box_height}/></draw:frame></text:p></office:text></office:body></office:document-content>"#
+        );
+        let d = import(&package(&content, None)).unwrap();
+        d.body[0].as_para().unwrap().props_of_char(0).position.unwrap_or_default()
+    };
+    let fixed = baseline(r#"svg:height="36pt""#, "");
+    assert!(fixed < 0.0);
+    assert_eq!(baseline("", r#"fo:min-height="36pt""#), fixed);
+    assert_eq!(baseline(r#"svg:height="36pt""#, r#"fo:min-height="12pt""#), fixed);
+}
+
+#[test]
+fn newly_linked_frames_keep_their_connection_after_save() {
+    fn frame(name: &str, next: &str) -> String {
+        format!(r#"<text:p><draw:frame draw:name="{name}"><draw:text-box{next}><text:p>{name}</text:p></draw:text-box></draw:frame></text:p>"#)
+    }
+    for target_in_table in [false, true] {
+        let target = frame("Destination", "");
+        let target = if target_in_table {
+            format!("<table:table><table:table-row><table:table-cell>{target}</table:table-cell></table:table-row></table:table>")
+        } else {
+            target
+        };
+        let content = format!(
+            r#"<office:document-content {NS_T} {NS_D}><office:body><office:text>{}{}{}{target}</office:text></office:body></office:document-content>"#,
+            frame("Unrelated", r#" draw:chain-next-name="OriginalTarget""#),
+            frame("OriginalTarget", ""),
+            frame("Source", "")
+        );
+        let mut doc = import(&package(&content, None)).unwrap();
+        let id = |d: &Document, name: &str| *d.parts.iter().find(|(_, p)| p.blocks[0].as_para().unwrap().text == name).unwrap().0;
+        let (source, dest) = (id(&doc, "Source"), id(&doc, "Destination"));
+        doc.parts.get_mut(&source).unwrap().body.next = Some(dest);
+        let saved = export(&doc).unwrap();
+        let xml = crate::text::tests::content_of(&saved);
+        assert!(xml.contains(r#"draw:chain-next-name="OriginalTarget""#));
+        let back = import(&saved).unwrap();
+        assert_eq!(back.parts[&id(&back, "Unrelated")].body.next, Some(id(&back, "OriginalTarget")));
+        assert_eq!(back.parts[&id(&back, "Source")].body.next, Some(id(&back, "Destination")), "target in table: {target_in_table}");
+    }
 }

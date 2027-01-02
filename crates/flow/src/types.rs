@@ -354,6 +354,8 @@ pub struct BoxLook {
     pub chain: Option<Box<Chain>>,
     /// Which way a text box's text runs (turned down or up).
     pub vert: craft_wordmodel::props::TextVert,
+    /// Vertical alignment of the text inside its frame.
+    pub anchor: craft_wordmodel::props::VAlign,
     /// A custom shape's geometry as read (ODT; see `ShapeExtra::odf_geometry`).
     pub geometry: Option<std::sync::Arc<String>>,
 }
@@ -386,6 +388,7 @@ impl Default for BoxLook {
             conn: None,
             chain: None,
             vert: Default::default(),
+            anchor: Default::default(),
             geometry: None,
         }
     }

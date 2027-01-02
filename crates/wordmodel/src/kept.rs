@@ -144,6 +144,17 @@ impl KeptXml {
         }
         self.tables.get(&table_fingerprint(t))
     }
+    /// A table's own fingerprint covers its cells, but their frame stories live in separate parts.
+    pub fn table_as_read(&self, doc: &crate::Document, t: &crate::Table) -> Option<&Arc<str>> {
+        let xml = self.table(t)?;
+        let mut held = Vec::new();
+        for row in &t.rows {
+            for cell in &row.cells {
+                paras(&cell.blocks, 0, &mut held);
+            }
+        }
+        held.into_iter().all(|p| self.stories_as_read(doc, p)).then_some(xml)
+    }
     /// Whether the comments paragraph `p` holds (those it begins, with their replies) are as
     /// read and are all the comments its kept markup `xml` holds: a reply written elsewhere
     /// in the file, or one added since, isn't in it.
@@ -337,27 +348,31 @@ impl KeptXml {
 /// How deep [`story_fingerprint`] follows stories in stories (text boxes in text boxes, notes).
 const MAX_STORY_DEPTH: usize = 8;
 
-/// What story `id` (a text box's or a shape's text) is: its blocks, and the stories and notes
-/// they hold in turn.
+/// What story `id` (a text box's or a shape's text) is: its text body properties, blocks and the
+/// stories and notes those blocks hold in turn.
 pub fn story_fingerprint(doc: &crate::Document, id: u32) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let incoming = in_scope(doc, |sc| sc.incoming.get_or_insert_with(|| std::rc::Rc::new(incoming_frames(doc))).clone())
+        .unwrap_or_else(|| std::rc::Rc::new(incoming_frames(doc)));
     let mut todo = vec![(id, 0usize)];
     let mut seen = std::collections::HashSet::new();
     while let Some((id, depth)) = todo.pop() {
         if !seen.insert(id) {
             continue;
         }
-        let blocks = doc.parts.get(&id).map(|p| &p.blocks);
-        match serde_json::to_vec(&(id, blocks)) {
+        let part = doc.parts.get(&id);
+        // A newly linked destination must be written under the name its source now uses.
+        incoming.get(&id).hash(&mut h);
+        match serde_json::to_vec(&(id, part)) {
             Ok(v) => v.hash(&mut h),
             Err(_) => u64::MAX.hash(&mut h),
         }
         if depth >= MAX_STORY_DEPTH {
             continue;
         }
-        let Some(blocks) = blocks else { continue };
+        let Some(part) = part else { continue };
         let mut held = Vec::new();
-        paras(blocks, 0, &mut held);
+        paras(&part.blocks, 0, &mut held);
         for p in held {
             for o in &p.objects {
                 todo.extend(o.text_boxes().into_iter().map(|s| (s, depth + 1)));
@@ -368,6 +383,19 @@ pub fn story_fingerprint(doc: &crate::Document, id: u32) -> u64 {
         }
     }
     h.finish()
+}
+
+/// The preceding frame of each destination in a valid text chain.
+fn incoming_frames(doc: &crate::Document) -> HashMap<u32, u32> {
+    #[cfg(test)]
+    INCOMING_BUILDS.with(|n| n.set(n.get() + 1));
+    let mut incoming = HashMap::new();
+    for chain in doc.text_box_chains() {
+        for pair in chain.windows(2) {
+            incoming.insert(pair[1], pair[0]);
+        }
+    }
+    incoming
 }
 
 /// Most replies a comment's fingerprint follows (hostile input).
@@ -385,6 +413,7 @@ pub fn comments_fingerprint(doc: &crate::Document, root: u32) -> (u64, usize) {
 struct Scope {
     /// The document's address: it can't move or change while borrowed for the writing.
     doc: usize,
+    incoming: Option<std::rc::Rc<HashMap<u32, u32>>>,
     replies: Option<std::rc::Rc<HashMap<u32, Vec<u32>>>>,
     pages: Option<u64>,
 }
@@ -395,6 +424,7 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    static INCOMING_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times [`replies`] was built (tests).
     static REPLY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -412,7 +442,7 @@ impl Drop for Restore {
 /// Run `f`, which writes `doc`, with what the kept markup asks of `doc` worked out at most once.
 pub fn while_writing<R>(doc: &crate::Document, f: impl FnOnce() -> R) -> R {
     let key = std::ptr::from_ref(doc) as usize;
-    let prev = SCOPE.with(|s| s.replace(Some(Scope { doc: key, replies: None, pages: None })));
+    let prev = SCOPE.with(|s| s.replace(Some(Scope { doc: key, incoming: None, replies: None, pages: None })));
     let _restore = Restore(prev);
     f()
 }
@@ -583,12 +613,13 @@ impl crate::Document {
         }
         // The text boxes' and shapes' stories as read, for paragraphs showing them.
         if self.kept.get().is_some_and(|k| !k.pending.is_empty()) {
-            let fps: HashMap<u32, u64> = self
-                .parts
-                .iter()
-                .filter(|(_, p)| matches!(p.kind, crate::PartKind::TextBox | crate::PartKind::Footnote | crate::PartKind::Endnote))
-                .map(|(id, _)| (*id, story_fingerprint(self, *id)))
-                .collect();
+            let fps: HashMap<u32, u64> = while_writing(self, || {
+                self.parts
+                    .iter()
+                    .filter(|(_, p)| matches!(p.kind, crate::PartKind::TextBox | crate::PartKind::Footnote | crate::PartKind::Endnote))
+                    .map(|(id, _)| (*id, story_fingerprint(self, *id)))
+                    .collect()
+            });
             if let Some(k) = self.kept.get_mut() {
                 k.story_fps = fps;
             }
@@ -726,13 +757,18 @@ mod tests {
         let mut k = KeptXml { format: "odt".into(), ..Default::default() };
         k.paras.insert(fp, Arc::from("<text:p>Body</text:p>"));
         k.groups.insert(fp, (1, 1));
+        let next = doc.add_part(crate::PartKind::TextBox, Vec::new());
+        doc.parts.get_mut(&id).unwrap().body.next = Some(next);
+        k.story_fps.insert(next, story_fingerprint(&doc, next));
         k.story_fps.insert(id, story_fingerprint(&doc, id));
+        let before = INCOMING_BUILDS.with(std::cell::Cell::get);
         doc.kept = Kept::new(k);
         doc.fill_objects(&|o| matches!(o, InlineObject::Field { result, .. } if result.is_empty()), &mut |o| {
             if let InlineObject::Field { result, .. } = o {
                 *result = "filled".into();
             }
         });
+        assert_eq!(INCOMING_BUILDS.with(std::cell::Cell::get) - before, 2, "one incoming-link index build per pass");
         let p = doc.body[0].as_para().unwrap();
         assert_ne!(fingerprint(p), fp, "the paragraph's fingerprint moved");
         let k = doc.kept.get().unwrap();

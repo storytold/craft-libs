@@ -203,6 +203,8 @@ pub struct ShapeExtra {
     /// 100000ths of the shorter side, at most [`MAX_CORNER`]; `None` draws [`DEFAULT_CORNER`].
     /// A [`ShapeKind::Frame`]'s border width (`frame`'s `adj1`), in the same units; `None`
     /// draws [`DEFAULT_FRAME`].
+    /// For [`ShapeKind::Snip1Rect`], `adj` sets the cut along each edge in the same units.
+    /// An absent adjustment uses the preset's 16667.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner: Option<u32>,
     /// The outline dash pattern; absent in older saved documents means solid.
