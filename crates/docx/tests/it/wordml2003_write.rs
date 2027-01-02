@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft_docx::{XmlKind, read_xml, sniff_xml, write_wordml2003};
 use craft_wordmodel::numbering::ListKind;
-use craft_wordmodel::para::NoteKind;
+use craft_wordmodel::para::{Anchor, Float, FloatAlign, NoteKind, Wrap, WrapText};
 use craft_wordmodel::props::{Align, CharProps, NumRef, ParaProps, PropChange, Rgb, RowProps, TableProps, TextColor};
 use craft_wordmodel::section::SectionProps;
 use craft_wordmodel::table::{Cell, Table};
@@ -250,6 +250,80 @@ fn picture_brightness_and_contrast_round_trip() {
     for (g, want) in got.iter().zip(cases) {
         let near = |a: i32, b: i32| (a - b).abs() <= 2;
         assert!(near(g.bright, want.bright) && near(g.contrast, want.contrast) && g.transparency == 0, "{g:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn a_cropped_picture_stays_cropped() {
+    let mut d = Document::new();
+    let key = d.add_media(tiny_png(), "png");
+    let crops = [[0.0; 4], [0.125, 0.05, 0.25, 0.1]];
+    let picture = |crop| InlineObject::Image {
+        media: key.clone(),
+        w: 30.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Default::default(),
+        crop,
+        fx: Default::default(),
+        ole: None,
+    };
+    let mut p = Paragraph::new();
+    for crop in crops {
+        p.insert_object(p.len(), picture(crop), &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p)];
+    let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
+    let got: Vec<_> =
+        paras(&back)[0].objects.iter().filter_map(|o| if let InlineObject::Image { crop, w, .. } = o { Some((*crop, *w)) } else { None }).collect();
+    assert_eq!(got.len(), crops.len());
+    for ((got, width), want) in got.into_iter().zip(crops) {
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.001), "{got:?} vs {want:?}");
+        assert!((width - 30.0).abs() < 0.1, "the cropped part keeps its size");
+    }
+}
+
+#[test]
+fn a_floating_picture_keeps_its_place() {
+    let mut d = Document::new();
+    let key = d.add_media(tiny_png(), "png");
+    let placed =
+        Float { x: 72.0, y: 36.0, h_rel: Anchor::Page, v_rel: Anchor::Margin, dist: 9.0, dist_top: 3.0, dist_bottom: 6.0, ..Float::default() };
+    let floats = [
+        Float::default(),
+        Float { wrap: Wrap::Square, wrap_text: WrapText::Left, ..placed.clone() },
+        Float { wrap: Wrap::Tight, outside_cell: true, ..placed.clone() },
+        Float { wrap: Wrap::TopAndBottom, h_align: Some(FloatAlign::Center), v_align: Some(FloatAlign::End), ..placed.clone() },
+        Float { wrap: Wrap::BehindText, h_rel: Anchor::Column, v_rel: Anchor::Paragraph, ..placed.clone() },
+        Float { wrap: Wrap::InFrontOfText, hidden: true, ..placed },
+    ];
+    let mut p = Paragraph::new();
+    for float in &floats {
+        let object = InlineObject::Image {
+            media: key.clone(),
+            w: 30.0,
+            h: 20.0,
+            alt: String::new(),
+            float: float.clone(),
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        };
+        p.insert_object(p.len(), object, &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p)];
+    let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
+    let got: Vec<_> =
+        paras(&back)[0].objects.iter().filter_map(|o| if let InlineObject::Image { float, .. } = o { Some(float) } else { None }).collect();
+    assert_eq!(got.len(), floats.len());
+    for (got, want) in got.into_iter().zip(&floats) {
+        let named = |f: &Float| (f.wrap, f.wrap_text, f.h_rel, f.v_rel, f.h_align, f.v_align, f.hidden, f.outside_cell);
+        assert_eq!(named(got), named(want));
+        // An aligned picture has no offset of its own.
+        let offset = |f: &Float| if f.h_align.is_some() { [0.0; 2] } else { [f.x, f.y] };
+        let lengths = |f: &Float| [offset(f)[0], offset(f)[1], f.dist, f.dist_top, f.dist_bottom];
+        let same = lengths(got).iter().zip(lengths(want)).all(|(g, w)| (g - w).abs() < 0.1);
+        assert!(want.wrap == Wrap::Inline || same, "{got:?} vs {want:?}");
     }
 }
 

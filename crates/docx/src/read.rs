@@ -38,6 +38,7 @@ use crate::units::{flag, int, on_off, tw, u32_of};
 use crate::xml::El;
 pub(crate) use props::PropCtx;
 use story::StoryCtx;
+pub(crate) use story::drawing_place;
 
 mod meta;
 mod parts;

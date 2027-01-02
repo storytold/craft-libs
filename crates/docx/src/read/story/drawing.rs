@@ -337,7 +337,7 @@ impl Reader<'_> {
         };
         let media = self.media_for(rels, embed)?;
         let rect = pic.find("a:srcRect");
-        let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));
+        let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crate::units::crop_fraction).unwrap_or(0.0));
         let radius = props
             .and_then(|e| e.child("a:effectLst"))
             .and_then(|e| e.child("a:softEdge"))
@@ -695,19 +695,6 @@ impl Reader<'_> {
     }
 }
 
-/// An `a:srcRect` edge (ECMA-376 Part 1, `ST_Percentage`): `12.5%` and `12500` crop the same fraction.
-fn crop_fraction(value: &str) -> Option<f32> {
-    let value = value.trim();
-    if value.len() > 40 {
-        return None;
-    }
-    let fraction = match value.strip_suffix('%') {
-        Some(percent) => craft_xml::value::to_f64(percent)? / 100.0,
-        None => int(value)? as f64 / 100_000.0,
-    };
-    Some(fraction.clamp(0.0, 1.0) as f32)
-}
-
 /// The frame of a `w:drawing`: its `wp:inline` or `wp:anchor` element, the size in points,
 /// the alternative text, and the placement with its effect extent (rotation not yet settled).
 struct Frame<'a> {
@@ -717,6 +704,13 @@ struct Frame<'a> {
     h: f32,
     alt: String,
     float: Float,
+}
+
+/// Where a `w:drawing` stands (its `wp:inline` or `wp:anchor`) and its stacking order in the file.
+pub(crate) fn drawing_place(d: &El) -> Option<(Float, u32)> {
+    let float = drawing_frame(d, Default::default())?.float;
+    let order = float.z.saturating_sub(1);
+    Some((float, order))
 }
 
 fn drawing_frame(d: &El, file_orders: craft_wordmodel::para::FileOrders) -> Option<Frame<'_>> {
