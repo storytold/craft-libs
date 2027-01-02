@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  # For the sample files that an earlier run on main keeps as an artifact.
-  actions: read
 
 env:
   # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
@@ -75,30 +73,6 @@ jobs:
           path: ${{ runner.temp }}/crw-samples
           key: crw-samples-${{ hashFiles('crates/crw/tests/samples.json') }}
           restore-keys: crw-samples-
-      # GitHub removes the entry when newer ones of other workflows need its room. A run on main also
-      # keeps the files for 90 days as an artifact with the name of the entry. Any pull request can
-      # upload an artifact with that name, so only those of this repository's main count.
-      - name: Look for the files that main keeps
-        id: kept
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.samples.outputs.cache-primary-key }}
-        run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" --jq '
-            [.artifacts[] | select(.expired | not) | .workflow_run
-              | select(.head_branch == "main" and .head_repository_id == .repository_id)][0].id // empty') || run=
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - name: Take the files that main keeps
-        # Also beside an entry of an earlier manifest, which can lack some of the files.
-        if: steps.samples.outputs.cache-hit != 'true' && steps.kept.outputs.run != ''
-        # Without them the next step downloads the files from their hosts.
-        continue-on-error: true
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: ${{ steps.samples.outputs.cache-primary-key }}
-          path: ${{ runner.temp }}/crw-samples
-          run-id: ${{ steps.kept.outputs.run }}
-          github-token: ${{ github.token }}
       - name: Fetch the pinned CC0 sample files (raw.pixls.us or web.archive.org)
         run: python scripts/fetch-crw-samples.py "$RUNNER_TEMP/crw-samples"
       - name: Save the CC0 sample files
@@ -107,18 +81,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/crw-samples
           key: ${{ steps.samples.outputs.cache-primary-key }}
-      - name: Keep the CC0 sample files for 90 days
-        if: github.ref == 'refs/heads/main' && steps.kept.outputs.run == ''
-        # The tests have the files, and the next run on main tries the upload again.
-        continue-on-error: true
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: ${{ steps.samples.outputs.cache-primary-key }}
-          path: ${{ runner.temp }}/crw-samples
-          if-no-files-found: error
-          retention-days: 90
-          # The files are compressed already.
-          compression-level: 0
       - run: cargo test -p craft-crw --release --locked --lib -- integration::samples --nocapture
         env:
           CRAFT_CRW_SAMPLES: ${{ runner.temp }}/crw-samples
