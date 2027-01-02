@@ -1,7 +1,11 @@
 # Craft bzip2-rs adapter
 
 Production modules are copied from crates.io `bzip2-rs` 0.1.2 (MIT OR Apache-2.0).
-`upstream-source.json` records the exact registry source hashes, before local edits.
+`SOURCE.json` records the hash of the `.crate` download and, for every file here except itself and this
+README, the hash in the package (`source_sha256`, `null` for a new file) and the hash here (`sha256`).
+The patched files are `Cargo.toml`, `rustfmt.toml`, `src/bitreader.rs`, `src/block/mod.rs`,
+`src/decoder/mod.rs`, `src/decoder/reader.rs` and `src/lib.rs`. `src/decoder/slice.rs` and the files
+in `tests/fixtures` are new.
 Both upstream licence texts and its README are retained. Upstream test sample files
 and development dependencies are not bundled. The block tests and executable low-level decoder example use original deterministic
 fixtures under `tests/fixtures`, with generation instructions and hashes there.

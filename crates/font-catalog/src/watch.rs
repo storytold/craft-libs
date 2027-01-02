@@ -29,7 +29,7 @@ pub(crate) enum Notice {
     Folders { paths: Vec<PathBuf>, lost: bool },
     /// A scan ended, so there can be other folders to watch.
     Scanned,
-    /// The [`Watch`] was dropped.
+    /// The [`Watch`] was dropped, or the catalog was stopped ([`Catalog::stop`]).
     Stop,
 }
 
@@ -76,17 +76,18 @@ pub(crate) fn start_store(catalog: &Arc<Catalog>, interval: Duration, reload: im
     spawn(catalog, "font-catalog-store", Scope::Store, interval, |_| reload)
 }
 
-/// Rescans, then calls `on_change` unless the watch was dropped meanwhile.
+/// Rescans, then calls `on_change` unless the watch was dropped or the catalog stopped meanwhile.
 fn rescan_then<F: Fn(&Catalog)>(alive: Weak<()>, on_change: F) -> impl Fn(&Catalog) + use<F> {
     move |catalog| {
         catalog.rescan();
-        if alive.strong_count() != 0 {
+        if alive.strong_count() != 0 && !catalog.is_stopped() {
             on_change(catalog);
         }
     }
 }
 
-/// Starts the thread of a watch. `reload` is given what tells whether the [`Watch`] is still held.
+/// Starts the thread of a watch, unless the catalog was stopped. `reload` is given what tells whether the [`Watch`] is
+/// still held.
 fn spawn<F: Fn(&Catalog) + Send + 'static>(
     catalog: &Arc<Catalog>,
     name: &str,
@@ -100,8 +101,13 @@ fn spawn<F: Fn(&Catalog) + Send + 'static>(
     let reload = reload(alive.clone());
     catalog.add_watch(alive.clone(), tx.clone());
     look_when_ready(catalog, tx.clone());
-    let (me, own) = (Arc::downgrade(catalog), tx.clone());
+    let watch = Watch { inbox: tx.clone(), alive: Some(held) };
+    // After `add_watch`, so that a catalog stopped from here on tells this watch.
+    let Some(work) = catalog.begin_work() else { return watch };
+    let (me, own) = (Arc::downgrade(catalog), tx);
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+        // Dropped last, when the thread has closed what it asked the system for.
+        let _work = work;
         let asks = |catalog: &Arc<Catalog>| scope == Scope::Fonts && catalog.asks_the_system();
         let _service = me.upgrade().filter(asks).and_then(|_| service_notices(own.clone()));
         let folders = Folders::new(own, scope);
@@ -109,7 +115,7 @@ fn spawn<F: Fn(&Catalog) + Send + 'static>(
         let timing = Timing { interval, ..TIMING };
         Worker { scope, catalog: me, alive, folders, timing, looked: now, asked: now, probed: now, reload }.run(&inbox);
     });
-    Watch { inbox: tx, alive: Some(held) }
+    watch
 }
 
 /// Sends [`Notice::Fonts`] when the first scan is done. The thread looks at nothing before, so this stands for what it

@@ -130,7 +130,8 @@ pub enum ValidationError {
     MissingDocumentDate,
     /// The PDF contains transparency, which is forbidden by some standards (e.g. PDF/A-1).
     Transparency(Option<Location>),
-    /// The PDF contains an image with `interpolate` set to `true`.
+    /// The PDF contains an image that asks for smoothing, or one whose soft mask does
+    /// (`CustomImage::interpolate_alpha`).
     ImageInterpolation(Option<Location>),
     /// Overprint mode 1 (`/OPM 1`) was combined with fill or stroke overprint while CMYK
     /// colors are ICCBased.

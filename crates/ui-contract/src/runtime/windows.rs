@@ -81,7 +81,7 @@ pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use stacking::corrected as corrected_order;
 pub(crate) use viewport::{
     PopupOpen, SizeOwner, ViewportOpen, close_popup, keep_focus_in_opener, place_popup, popup_opener, show_popup, show_viewport, take_close_request,
-    unplaced,
+    under_popup, unplaced,
 };
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
@@ -1137,6 +1137,11 @@ impl Record {
     /// A window that shows no pixels is out of desktop hit testing and the tool-window keyboard cycle.
     fn is_hidden(&self) -> bool {
         self.hidden || self.opacity_yields_to_popup
+    }
+
+    /// The window this popup window was opened from; `None` for any other window, a lifted layer's or a drop mark's too.
+    fn popup_opener(&self) -> Option<ViewportId> {
+        self.opener.filter(|_| !self.lifted && self.marks.is_none())
     }
 
     /// Takes over what `builder` says of a window no mount opened. What a command gave the window before holds until its

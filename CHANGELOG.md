@@ -15,6 +15,125 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Without the feature a Windows job prints the PDF as it is. The driver's grayscale request still applies, the job is
   not refused, and the receipt says the pages stayed in colour when the driver kept colour mode.
 
+### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
+
+- `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
+  when the set has fewer fonts of that name than GDI lists, has one from outside the folders of installed fonts, or has
+  no font for a full name that GDI lists.
+  Fonts that are loaded at run time are still listed by their own files. Before, GDI was asked for every font at each
+  launch.
+- When several installed files have the same font name, `gdi_font_files` lists all of them, also when GDI is asked for
+  that name. If DirectWrite gives no font set, GDI is asked for every font as before and can give one file for such fonts.
+
+### craft-font-catalog, craft-font-os-windows: a scan on Windows lists DirectWrite's fonts without opening them
+
+- A catalog's scan and `listed_font_files` take the files of the installed fonts from DirectWrite's font set. Before,
+  DirectWrite opened every installed font for it at each launch, also with a saved font list. If DirectWrite gives no
+  such list, the files are looked up as before.
+- On Windows a scan no longer builds the collection of `system::collection()`, unless DirectWrite gives no such list.
+  The first call of `collection()` builds it, and `system::generation()` is 0 until then. An app that wants it ready
+  calls `collection()` on a background thread.
+- `listed_font_files` on Windows gives the files of the font store that have a font file's extension without opening
+  them. As before, the store is walked to a limited depth.
+- On every system, a font that the font service or a lister names inside the font store has `Source::Store`, also in a
+  folder deeper than the scan walks, and when a system or app folder holds it too. Before, such a font had
+  `Source::System` or `Source::App`. `Catalog::store_changed` compares the folders of such fonts too.
+- New: `craft_font_os_windows::directwrite_font_files(check)`.
+
+### craft-font-catalog, craft-font-os-windows: an app can end the font scan before it quits
+
+- New: `app::stop()` ends the scans, the rescan of an activation and the watches of the global catalog, and waits at most
+  `app::STOP_LIMIT` (2 seconds) for them. Call it after the last window has closed and before `main` returns. Without it,
+  the process can end while a thread is inside the system's font service, and on Windows such a process can end with an
+  access violation (0xc0000005). A test program that starts the scan calls it at its end.
+- New: `Catalog::stop(limit)` does the same for any catalog. A scan stops between two fonts and keeps nothing it read,
+  and the saved font list stays as it was. The catalog starts no scan and no watch afterwards.
+- New: `craft_font_os_windows::gdi_font_files_while(refresh, go_on)` and `directwrite_font_files_while(check, go_on)`,
+  which stop before the next font.
+
+### craft-dialogs, craft-host: file dialogs open for an XWayland window on compositors other than GNOME's
+
+- In a Wayland session an app whose window runs through XWayland no longer names that window as the parent of Open,
+  Folder and Save dialogs, except on GNOME. On niri before 26.12 the named parent made GNOME's file chooser crash, and
+  no dialog showed. X11 sessions and GNOME keep the dialog attached to the window.
+- On Linux and the BSDs the log has a line when a file dialog ends without a file. A Save that the user ends with Cancel
+  in the portal's dialog, or that the app cancels, writes none.
+- The default log filter of craft-platform (`LogNames::default_filter`) now keeps the `info` lines of craft-dialogs.
+- New `DesktopKind::from_vars` in craft-host reads the kind of desktop from environment variables. craft-window and
+  craft-platform use it in place of their own copies of the rules. An empty `KDE_FULL_SESSION` or
+  `GNOME_DESKTOP_SESSION_ID` now counts as unset.
+
+### craft-plotter: an HP-GL plot that is cut off can be ended with the pen up
+
+- New `hpgl::ending::PlotFollower` reads an HP-GL or HP-GL/2 file in pieces while it is sent. Its `ending` says at any
+  byte how many more bytes of the file finish the open coordinate pair, curve or instruction, and which bytes end the
+  plot after them.
+- It ends an open label with the terminator in force, leaves polygon mode without drawing, lifts the pen and puts it
+  away. A file that switches the printer language also gets the Universal Exit Language.
+- `Ending::complete` is `false` when an instruction was still open after 1,024 bytes or the given bytes show that the file
+  ends inside one. When `Ending::more` is larger than the rest of the file, the file ends inside printer data. The plot
+  is then not complete either, whatever `complete` says: the plotter can take the closing bytes as data and leave the pen
+  down.
+- Nothing calls it yet.
+- The HP-GL reader no longer counts leading zeros among the 18 digits of a number that it reads, so a padded number such
+  as `0000000000000000005` is 5.
+
+### craft-font-manager, craft-ui-contract: a menu over the font list keeps the preview off the fonts under it
+
+- In a floating panel the font list shows in a window of its own, and so does a menu opened from it, such as Script.
+  The fonts under that menu are not previewed while the pointer is on it, and a preview ends when the menu opens over
+  it. Before, they were previewed where the window system also reports the pointer's moves to the list's window. The same
+  holds for every window under a popup window opened from it. The window keeps its hover while a button is held and in
+  the pass of its release. A popup that passes the pointer changes nothing, nor does one on a platform that reports no
+  window places.
+- New `CollectionProps::settled_lead`, also a builder of `List` and the other collections, says what a collection reports
+  when the row of its lead leaves and no key had placed the lead there. `SettledLead::Reported`, the default, is a move
+  by the keys, as before. `SettledLead::Silent` reports nothing, and the font list, `ComboBox` and a `Select` without
+  `preview` use it. A family that leaves the font list under the pointer, such as one whose star is taken off while the
+  list shows favorites only, hands its preview to the family that takes its place under the pointer. Before, that family
+  stayed previewed after the pointer had left the list. The same holds for a recent family whose recent row leaves while
+  the list still shows the family among all families. `FontPickerOutput::rested` reports the family that took its place
+  after the tooltip delay, also while the pointer stays still. An entry that an app takes out of the open list of a
+  `ComboBox`, or of a `Select` without `preview`, no longer changes the text or the value when the pointer was on it
+  last.
+- `ComboBoxOutput::preview` ends when text typed over an option that the arrow keys reached leaves that option out of the
+  list. Before, the option stayed previewed.
+- A secondary click on a font of the library list picks its row as a click does, also while a name is typed. Before, it
+  counted as the typed name then, and `FontPickerOutput::picked_style` was `None`.
+
+### craft-font-manager, craft-text: steps through the families add one recent font
+
+- Steps of the closed font field that follow one another, with the arrow keys or the wheel, add one family to
+  `FontPickerSettings::recent`: the last one they picked. Before, each arrow key and each wheel gesture added one. Steps
+  that end on a host row add no family. When something else changes the recent families between two steps, the family of
+  the earlier step stays.
+- New `FontPickerOutput::picked_by` says how a family or a host row was picked: `FontPick::Row` in the open list,
+  `FontPick::Typed` by name, or `FontPick::Step` in the closed field. `CharacterControlsOutput`, `TypeBarOutput`,
+  `FormatTextOutput` and `TextStyleOptionsOutput` have it as `family_picked_by` with the feature `font-picker`.
+- `CharacterControlsOutput`, `TypeBarOutput` and `TextStyleOptionsOutput` report the key of a picked host row as
+  `host_picked`. Before, they dropped it, so an app could not run a row that it had added to their font list.
+
+### craft-ui-contract: page keys and edge scrolling work in a sheet whose first row is hidden
+
+- Page Up and Page Down in a collection move by a view of rows when its first row is hidden. Before, they moved by one
+  row.
+- A drag or a marquee held at the top or bottom edge scrolls such a collection. Before, it did not scroll.
+- In `craft-behavior`, a page of any size in a grid stops at the first and last rows. Before, a very large one overflowed.
+
+### craft-figcraft-format, craft-deckcraft-format, craft-document-bundle, craft-update: an empty deflated ZIP entry without data is read
+
+- `SeekArchive::read`, `Package::read` and `read_preview_from` return an empty member that is marked as deflated and has no
+  compressed data at all. They refused it as damaged before. A portable Windows package with such a file is now unpacked.
+- New `craft_zip::entry::zip_file_has_no_data` tells a caller that opens entries of a `zip::ZipArchive` itself whether an
+  entry is of this kind. `craft_zip::deflated_entry_without_data_sample` (feature `test-support`) makes an archive of one.
+
+### craft-design-lint: `test-lint` reports a vendored package without a `SOURCE.json`
+
+- `vendor/stale-hash` now also reports a folder directly in `vendor` that has a `Cargo.toml` and no `SOURCE.json`. It passed
+  before, and so did every local change in it. A repository with such a copy adds the record, or keeps the finding in its
+  baseline. The names count as they are stored, so a `source.json` is not the record on any system. A record that cannot be
+  looked up is now an error of the run.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
@@ -297,6 +416,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   page returned an error.
 - Where a panic aborts, as on wasm32, it still ends the program.
 
+### craft-pdf, craft-raw, craft-image-codecs: a JPEG that makes the decoder panic is refused
+
+- A PDF page is drawn without a JPEG image on which the decoder panics, such as some whose first color component has
+  fewer samples than another one. Before, rendering the page returned an error.
+- Reading a DNG or TIFF file with such a JPEG returns an error. Before, the panic reached the caller.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
+### craft-testkit: a small JPEG whose sampling factors and scans the test chooses
+
+- New `craft_testkit::jpeg::gray` gives a baseline JPEG of 8 x 8 gray pixels with three components, for tests of readers
+  with frames that encoders seldom write.
+
+### craft-design-lint: `test-lint` checks that the panics of two image decoders are caught
+
+- New rule `image/uncaught-panic`: a call of `hayro_jpeg2000` or `zune_jpeg` that reads an image outside a closure given
+  to `catch_unwind` or to a helper named `guarded`. Both decoders panic on some files.
+- The rule reads code outside tests, and the copies in `vendor` too. A marker
+  `// image/uncaught-panic: allow(<reason>)` exempts a line.
+
 ### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
 
 - A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
@@ -316,6 +454,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   in a locked folder that it cannot check, because the user of the tests can write there all the same. `painting::check`
   compares the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+- `Report::unchecked` names what a suite could not check: a command that takes no call, a destination in a folder that
+  cannot be locked, a write that cannot be stopped, and a writer or a scene whose check ended early. A listed fault in
+  such a row is not reported as one that no longer fails.
 
 ### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
 
@@ -331,6 +472,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   in the last column when its own is past it. `fitted_active` is the cell that is selected in place of an active cell
   whose column left, which `toggle` takes out. `nearest` is the cell in the last row or column for a position past it, or
   the first cell of a merged cell there.
+- `CellSelection::add`, `add_range` and `toggle` keep the other ranges and the cell selected in place of a lost one.
+  Before, Cmd/Ctrl+click on a second cell or a header dropped the other ranges when the row or the column of the active
+  cell was gone.
 - `CellGrid` fits the selection of its `GridState` to the model in each pass. An open cell that leaves the sheet closes,
   and its text is not reported. An arrow moves the reference of a formula on from the last row or column when its own
   left, and the text of the formula stays as it is until then. A fill, a move or a resize by dragging is canceled with
@@ -345,6 +489,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   host's selection stays as it is until then.
 - An arrow in such a collection selects again, from the lead's cell, after the row of the active cell left. Before, it
   moved the lead and selected nothing.
+
+### craft-ui-contract: a fast double click counts when another button goes down after it
+
+- A double click on a window's title bar, a dock group's header or a tab strip counts when its second press comes in one
+  frame with the release before it and the secondary or middle button goes down elsewhere in the next frame. Before, the
+  second press did nothing.
 
 ### craft-audio-dsp: a raised voice no longer folds back, and the voice pitch effect holds its level around 0
 
@@ -687,6 +837,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pointer under it in such a pass. `CanvasOutput::auto_scrolling` is now true during such a pan too.
 - A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
   instead of the arrow.
+
+### craft-pathops: an end that stands nearest a point has no length to go
+
+- `extend_length_to` gives exactly 0 when the end is less than 0.0001 pt away from the place nearest the point. Before, it
+  gave a rest of up to a few millionths of a point, so an app that extended a path to the same point again moved the end
+  and, in a straight line or along an arc, could add an anchor.
+- With `ExtendMode::Arc`, the length is measured on the circle that the end follows. Before, the end stopped a fraction of a
+  point beside the nearest place, or well short of it when the point was near the center of the circle.
+- `extend_open` cuts a curve more exactly when it shortens a path. Before, a straight line that went on from the cut could
+  end up to about 0.1 pt beside the place nearest a point that was 10,000 pt away.
+
+### craft-pathops: dashes divided again by the same lengths stay whole
+
+- `divide_dashes` without `fit` gives a rest shorter than 0.0001 pt at the end of a run to the piece before it. Before, a
+  dash cut from a curve could measure a few millionths of a point more than the dash length, and dividing it again cut a
+  piece of that length off its end.
+- A dash or a gap shorter than 0.0002 pt is still a piece of its own, also at the end of a run: only a rest shorter than
+  half a dash and half a gap joins the piece before it.
+- `divide_dashes` divides a path when `room` is exactly the number of pieces. Before, it refused a path that ends with a
+  dash when `room` was too small for the gap after that dash.
+- `divide_dashes` counts a stretch of segments that are not divided toward `room` and returns `None` when there is no room
+  for it. Before, it could return more than `room` pieces. Dashes and gaps of a billionth of a point or less, which are
+  never cut, do not count.
 
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
@@ -1764,6 +1937,20 @@ Each is off, or as before, unless the app sets it.
 - With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
+### craft-imaging: Photo Filter's preset select in a dialog
+
+- In a dialog (`AdjustContext::dialog`), `PhotoFilterEditor`'s preset select stays enabled while Color is selected, and
+  picking a preset selects Filter and sets the preset's colour. The Properties panel keeps the select disabled under
+  Color (storytold/photocraft#25856).
+- The arrow keys in the select's open list preview a preset as a running edit of the value, so Escape puts the colour
+  back; before, the previewed colour stayed. A preview does not select Filter, only a pick does. This holds in the
+  Properties panel too: under Filter, hosts get `Begin`, `Update` and `Commit` or `Cancel` where each previewed preset
+  was a `Set`.
+- The "Custom" entry stays in the open list while a preview runs from a custom colour, so Enter picks the preset that
+  was previewed; before, the entries moved up one and Enter picked the next preset.
+- The adjustment editors' `edit.shown` is the restored value in the pass that cancels a gesture, not the proposal the
+  cancel withdrew.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 

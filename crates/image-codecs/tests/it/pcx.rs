@@ -26,6 +26,27 @@ fn rle_row(out: &mut Vec<u8>, row: &[u8]) {
     }
 }
 
+/// A file of a red and a green pixel, with a plane for each color.
+pub fn color_planes() -> Vec<u8> {
+    let mut b = header(8, 3, 2, 1, 2);
+    for row in [&[255, 0][..], &[0, 255][..], &[0, 0][..]] {
+        rle_row(&mut b, row);
+    }
+    b
+}
+
+/// A file of a red and a green pixel, with a palette of 256 colors after them.
+pub fn palette_of_256() -> Vec<u8> {
+    let mut b = header(8, 1, 2, 1, 2);
+    rle_row(&mut b, &[1, 2]);
+    b.push(0x0c);
+    let mut palette = vec![0; 256 * 3];
+    palette[3..6].copy_from_slice(&[255, 0, 0]);
+    palette[6..9].copy_from_slice(&[0, 255, 0]);
+    b.extend(palette);
+    b
+}
+
 #[test]
 fn pcx_is_readable_but_not_writable() {
     assert_eq!(from_extension("archive.PCX"), Some(Format::Pcx));
@@ -36,10 +57,7 @@ fn pcx_is_readable_but_not_writable() {
 
 #[test]
 fn decodes_three_plane_rgb_and_keeps_dpi() {
-    let mut b = header(8, 3, 2, 1, 2);
-    for row in [&[255, 0][..], &[0, 255][..], &[0, 0][..]] {
-        rle_row(&mut b, row);
-    }
+    let b = color_planes();
     assert_eq!(detect(&b), Some(Format::Pcx));
     let im = decode(&b).unwrap();
     assert_eq!(im.layout(), ChannelLayout::Rgb);
@@ -51,14 +69,7 @@ fn decodes_three_plane_rgb_and_keeps_dpi() {
 
 #[test]
 fn decodes_256_colour_vga_palette() {
-    let mut b = header(8, 1, 2, 1, 2);
-    rle_row(&mut b, &[1, 2]);
-    b.push(0x0c);
-    let mut palette = vec![0; 256 * 3];
-    palette[3..6].copy_from_slice(&[255, 0, 0]);
-    palette[6..9].copy_from_slice(&[0, 255, 0]);
-    b.extend(palette);
-    assert_eq!(decode(&b).unwrap().data(), &[255, 0, 0, 0, 255, 0]);
+    assert_eq!(decode(&palette_of_256()).unwrap().data(), &[255, 0, 0, 0, 255, 0]);
 }
 
 #[test]
