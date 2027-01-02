@@ -56,8 +56,9 @@ impl Unit {
 /// only before exactly three digits; so does one space between digits (`1 234`), in any locale.
 ///
 /// The one of `.` and `,` that is not the decimal separator is a decimal separator too where it cannot group digits: it
-/// is the number's only mark, and the digits after it are not three. With a decimal comma `18.5` is 18.5 as `18,5` is,
-/// while `1.234` and `1.234.567` stay whole numbers, and `18.5.3`, `18.5,3` and `18.` are no numbers.
+/// is the number's only mark, and the digits after it are not three, or only a zero or nothing is before it. With a
+/// decimal comma `18.5` is 18.5 as `18,5` is, and `0.125` is 0.125. `1.234` and `1.234.567` are whole numbers where `.` is
+/// the group separator and no numbers where it is not, and `18.5.3`, `18.5,3` and `18.` are no numbers.
 /// [`Reader::own_decimal_only`] turns this off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reader {

@@ -667,19 +667,23 @@ fn a_media_unit_reads_only_its_own_spelling() {
 }
 
 /// Under a decimal comma, a decimal point reads as the comma does where it cannot group digits, also where the locale
-/// groups digits with a space.
+/// groups digits with a space. A point before three digits groups them only where the locale writes groups with it. A
+/// locale that groups with a space refuses it, as it may be either mark.
 #[trial]
 fn a_unit_reader_takes_a_decimal_point_under_a_decimal_comma() {
     use craft_i18n::{WordSet as _, Words};
     use craft_ui::runtime::env::{PointSize, UnitKind, UnitWords, Units};
     use std::sync::Arc;
 
-    for tag in ["de", "sv", "fr"] {
+    for (tag, groups_with_a_point) in [("de", true), ("sv", false), ("fr", false)] {
         let format = Arc::new(craft_i18n::Format::from_tag(tag));
         let units = Units::new(format, Arc::new(UnitWords::english()), Arc::new(Words::english()), PointSize::default());
         let reader = units.reader(Some(UnitKind::Millimetres));
-        for (text, want) in [("18.5", 18.5), ("18,5", 18.5), ("18.5 mm", 18.5), ("0.125", 0.125), ("1.234", 1234.0), ("1.234,5", 1234.5)] {
+        for (text, want) in [("18.5", 18.5), ("18,5", 18.5), ("18.5 mm", 18.5), ("0.125", 0.125), ("1 234,5", 1234.5)] {
             assert_eq!(reader.read(text, None), Ok(want), "{text} under {tag}");
+        }
+        for (text, grouped) in [("1.234", 1234.0), ("1.234,5", 1234.5), ("1.234.567", 1_234_567.0)] {
+            assert_eq!(reader.read(text, None).ok(), groups_with_a_point.then_some(grouped), "{text} under {tag}");
         }
         for text in ["18.5.3", "18.5,3", "18."] {
             assert!(reader.read(text, None).is_err(), "{text} under {tag} is no number");

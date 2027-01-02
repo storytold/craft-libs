@@ -10,9 +10,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   user can correct it. Before, the last number that the text passed through stayed applied. Fields that keep their value
   on purpose (`keeps_rejected`) and fields that end the edit (`cancel_rejected_submit`) work as before.
 - A number field takes a decimal typed with the one of `.` and `,` that is not the locale's decimal mark, where that mark
-  cannot group digits: it is the only mark of the number, and the digits after it are not three. With a decimal comma,
-  `18.5` is 18.5, and `1.234` is still 1234. Strict reading is unchanged. `Reader::own_decimal_only` turns this off for a
-  field that answers such text itself.
+  cannot group digits: it is the only mark of the number, and the digits after it are not three, or only a zero or
+  nothing is before it. With a decimal comma, `18.5` is 18.5 and `0.125` is 0.125. `1.234` is still 1234 in a locale that
+  groups digits with a point, and is still refused in one that groups them with a space. Strict reading is unchanged, and
+  a field that filters typed characters still drops the other mark as it is typed. `Reader::own_decimal_only` turns this
+  off for a field that answers such text itself.
 - `NumberOutput::empty_draft` and `LinkedOutput::empty_draft` are also true after Enter refused the text, until the user
   changes it. An app that writes a typed number to several objects then gives each object its own number back.
   `TextOutcome::put_back` has the value to show in such a pass.
@@ -23,7 +25,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   edit of the cells that were selected before.
 - `LinkedFields` keeps what a field was left with when another of its fields changes in the same pass, unless the check of
   the binding refuses it.
-- In free transform, Escape during an edit keeps a preset and a reference point that were set after the edit began, and
+- In free transform, a preset and a reference point that are set during an edit stay when the edit goes on, and Escape
   takes back only the edit. A warp that is set during an edit ends the edit and keeps the box.
 
 ### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before

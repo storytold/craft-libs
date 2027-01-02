@@ -130,6 +130,57 @@ fn a_cancel_keeps_a_preset_or_a_reference_point_set_during_the_typing() {
     }
 }
 
+/// A preset or a reference point that the app sets while a number is typed stays when the typing goes on and when Enter
+/// commits the number. The box is the one that the typed number and then the edit make. Each value of the typing is made
+/// from the box it began on, so the edit applies once. Undo takes back the number and the edit together.
+#[trial]
+fn typing_on_keeps_a_preset_or_a_reference_point_set_during_the_typing() {
+    let edits: [fn() -> TransformEdit<Warp>; 3] = [
+        || TransformEdit::Preset(TransformPreset::Rotate90Clockwise),
+        || TransformEdit::Preset(TransformPreset::FlipHorizontal),
+        || TransformEdit::Pivot(Anchor9::TopLeft),
+    ];
+    let start = BoxState::from_rect(FRAME);
+    let typed = |scale: f64| row(start.scaled_about_pivot(scale, 1.0));
+    for edit in edits {
+        // The width typed first and the edit after it, each once.
+        let in_turn = |scale: f64| {
+            let mut s = session();
+            s.apply(TransformEdit::Fields(Box::new(set(typed(scale)))), 0.0);
+            s.apply(edit(), 0.1);
+            *s.state()
+        };
+        let case = format!("{:?}", edit());
+        assert_ne!(in_turn(3.0), typed(3.0).state, "{case}: the edit changes the box");
+
+        let (mut s, id) = typing_a_width();
+        s.apply(edit(), 0.2);
+        assert_eq!(*s.state(), in_turn(2.0), "{case}: the edit applies to the typed box");
+        for scale in [2.5, 3.0] {
+            s.apply(TransformEdit::Fields(Box::new(update(id, typed(scale)))), 0.3);
+            assert_eq!(*s.state(), in_turn(scale), "{case}: the next typed width has the edit");
+        }
+        s.apply(TransformEdit::Fields(Box::new(commit(id, typed(3.0)))), 0.4);
+        assert_eq!(*s.state(), in_turn(3.0), "{case}: so has the committed one");
+        s.settle(0.5, false);
+        assert!(s.undo(), "{case}: the typing and the edit are a step");
+        assert_eq!((*s.state(), s.can_undo()), (start, false), "{case}: one step");
+
+        let (mut s, id) = typing_a_width();
+        s.apply(edit(), 0.2);
+        s.apply(TransformEdit::Fields(Box::new(update(id, typed(3.0)))), 0.3);
+        s.apply(TransformEdit::Fields(Box::new(EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(row(start)))))), 0.4);
+        let mut alone = session();
+        alone.apply(edit(), 0.0);
+        assert_eq!(s.state(), alone.state(), "{case}: Escape after more typing takes back the number alone");
+        // The next typing starts afresh.
+        let (from, id) = (*s.state(), GestureId::new(2));
+        s.apply(TransformEdit::Fields(Box::new(begin(id))), 0.5);
+        s.apply(TransformEdit::Fields(Box::new(update(id, row(from.moved(doc(5.0, 0.0)))))), 0.6);
+        assert_eq!(*s.state(), from.moved(doc(5.0, 0.0)), "{case}: the edit of the typing before is not made again");
+    }
+}
+
 /// A warp that the app sets while a number is typed ends the typing: the box under the warp stays as it is, a cancel of
 /// the typing takes nothing back, and Undo works.
 #[trial]
