@@ -98,6 +98,56 @@ fn content_cells_fit_the_icons_and_keep_their_measure() {
     assert!(widest_runs(cells.ctx()).is_empty(), "a pointer move measured the tiles again: {:?}", widest_runs(cells.ctx()));
 }
 
+/// Shows a field with a grid whose first tile is an icon and whose other tiles are pictures. The cells take their size
+/// from the tiles while `content_cells` is true. Each call of the returned closure runs three frames and gives the
+/// narrowest width at which they painted a picture.
+fn narrowest_picture(content_cells: Rc<Cell<bool>>) -> impl FnMut() -> f32 {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::form::Field;
+    use craft_ui::list::ThumbAspect;
+    use std::cell::RefCell;
+
+    let keys: Vec<usize> = (0..200).collect();
+    let widths = Rc::new(RefCell::new(Vec::<f32>::new()));
+    let painted = Rc::clone(&widths);
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Field::new("Pictures").show(ui, |ui, _| {
+            let grid = TileGrid::new("Pictures").caption(CaptionPlace::None).rows_stamp(1);
+            let grid = if content_cells.get() { grid.content_cells() } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| {
+                let tile = Tile::new(format!("Picture {key}"));
+                if *key == 0 {
+                    tile.icon(IconSpec::svg(IconId::new("settings")))
+                } else {
+                    let painted = Rc::clone(&painted);
+                    tile.thumb(ThumbAspect::SQUARE, move |_, rect| painted.borrow_mut().push(rect.width()))
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    move || {
+        widths.borrow_mut().clear();
+        fixture.idle(3);
+        widths.borrow().iter().copied().fold(f32::INFINITY, f32::min)
+    }
+}
+
+/// A grid under a label measures its first tile for the narrowest width of the label's control. When its cells begin to
+/// take their size from the tiles, they take it from the largest tile, in the first pass already.
+#[trial]
+fn cells_that_begin_to_fit_their_tiles_take_the_size_of_the_largest() {
+    let mut fitted_from_the_start = narrowest_picture(Rc::new(Cell::new(true)));
+    let expected = fitted_from_the_start();
+    let content_cells = Rc::new(Cell::new(false));
+    let mut narrowest = narrowest_picture(Rc::clone(&content_cells));
+    narrowest();
+    content_cells.set(true);
+    let now = narrowest();
+    assert!((now - expected).abs() < 0.5, "a picture is {now} wide, and {expected} in a grid whose cells always fit their tiles");
+}
+
 /// Counts tile key reads and lets the source advertise its direct lookup.
 struct CountedTiles<'a> {
     reads: &'a Cell<usize>,

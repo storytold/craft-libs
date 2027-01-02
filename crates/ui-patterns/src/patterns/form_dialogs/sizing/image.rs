@@ -6,7 +6,7 @@ use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, whole_number};
 use crate::form::{Field, SliderField, SliderFieldLayout};
 use crate::layout_components::Row;
-use crate::patterns::form_dialogs::TypedSide;
+use crate::patterns::form_dialogs::{FormReset, TypedSide};
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
 use crate::runtime::focus::{self, Initial};
@@ -286,20 +286,30 @@ pub struct ImageSize<'a> {
     /// OK files the values in `held` and the dialog stays open until the host answers.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<ImageSizeValues>>,
+    /// Where the hosted dialog keeps Reset.
+    #[prop(vis = "pub(crate)")]
+    hosted_reset: Option<&'a mut FormReset<ImageSizeValues>>,
 }
 
 impl<'a> ImageSize<'a> {
     /// The dialog over `values`.
     pub fn new(values: Bind<'a, ImageSizeValues>) -> Self {
-        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: Initial::FirstField, held: None }
+        ImageSize {
+            values,
+            open: None,
+            methods: Vec::new(),
+            bytes_per_pixel: 4.0,
+            initial_focus: Initial::FirstField,
+            held: None,
+            hosted_reset: None,
+        }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> ImageSizeOutput {
-        let ImageSize { values, open, methods, bytes_per_pixel, initial_focus, held } = self;
+        let ImageSize { values, open, methods, bytes_per_pixel, initial_focus, held, hosted_reset } = self;
         let kit = Kit::new(ui).resample_off_greys_pixels();
         let entries = Resample::entries(kit.words(), &methods);
-        let first_method = entries.first().and_then(|entry| entry.value().copied());
 
         let words = kit.words();
         let title = words.image_size_title.clone();
@@ -308,11 +318,9 @@ impl<'a> ImageSize<'a> {
             title,
             open,
             values,
-            (held, initial_focus),
+            (held, hosted_reset, initial_focus),
             |ui, state| {
-                if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
-                    state.method = first;
-                }
+                state.method = listed_method(state.method, &methods);
                 let (now, original) = (state.size.pixels(), state.size.original());
                 let tone = kit.tone_of(now);
                 let size = kit.file_size(now, bytes_per_pixel);
@@ -417,6 +425,15 @@ fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String
     });
 }
 
+/// The method the list shows for `method`: itself where `methods` has it, else the first of them. Without `methods` the
+/// list has every method.
+fn listed_method(method: Resample, methods: &[Resample]) -> Resample {
+    match methods.first() {
+        Some(&first) if !methods.contains(&method) => first,
+        _ => method,
+    }
+}
+
 /// Builds the dialog over the host-owned values of a [`HostedImageSize`] for one pass.
 type Build = dyn for<'b> Fn(Bind<'b, ImageSizeValues>) -> ImageSize<'b> + Send;
 
@@ -438,6 +455,8 @@ pub struct HostedImageSize {
     hold: bool,
     /// The OK the host holds back until it answers `answer_ok`.
     held: HeldAnswer<ImageSizeValues>,
+    /// Its value shares the unit memory of `values`, as every clone of them does, so Reset keeps the unit shown last.
+    reset: FormReset<ImageSizeValues>,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -447,10 +466,14 @@ impl HostedImageSize {
     pub const KEY: &'static str = "sizing.imageSize";
 
     /// A dialog opening with `values`; `build` makes it over the values (`ImageSize::new` with its settings).
-    pub fn new(values: ImageSizeValues, build: impl for<'b> Fn(Bind<'b, ImageSizeValues>) -> ImageSize<'b> + Send + 'static) -> Self {
+    pub fn new(mut values: ImageSizeValues, build: impl for<'b> Fn(Bind<'b, ImageSizeValues>) -> ImageSize<'b> + Send + 'static) -> Self {
+        // The values open with the method that the list shows, whatever was set.
+        let methods = build(Bind::bound(&mut values)).methods;
+        values.method = listed_method(values.method, &methods);
         HostedImageSize {
             id: dialog_id(Self::KEY),
             open: true,
+            reset: FormReset::new(values.clone()),
             values,
             build: Box::new(build),
             hold: false,
@@ -626,12 +649,20 @@ impl StackDialog for HostedImageSize {
         Ok(())
     }
 
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.values)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.reset.reset(ctx, &mut self.values)
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ImageSizeResult>> {
-        let dialog = (self.build)(Bind::bound(&mut self.values)).opened(Bind::bound(&mut self.open));
+        let dialog = (self.build)(Bind::bound(&mut self.values)).opened(Bind::bound(&mut self.open)).hosted_reset(&mut self.reset);
         let dialog = if self.hold { dialog.held(&mut self.held) } else { dialog };
         let shown = dialog.show(ui);
         #[cfg(feature = "testing")]

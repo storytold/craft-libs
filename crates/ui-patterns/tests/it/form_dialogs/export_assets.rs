@@ -7,7 +7,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::patterns::form_dialogs::{ExportAsDialog, ExportAsResult, ExportAsset, ExportOptions, ExportSize, HostedExportAs};
 use craft_ui::runtime::requests::{HostAnswer, PathKind, PathRequest};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, check_host_reset, trial};
 use egui::{Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -21,7 +21,7 @@ const WIDE: PixelSize = PixelSize::new(1200, 800);
 /// The second artboard: taller than wide.
 const TALL: PixelSize = PixelSize::new(400, 900);
 
-fn artboards() -> Vec<ExportAsset> {
+pub(super) fn artboards() -> Vec<ExportAsset> {
     vec![ExportAsset::new("a1", "Artboard 1", WIDE), ExportAsset::new("a2", "Artboard 2", TALL)]
 }
 
@@ -286,14 +286,14 @@ fn a_scale_over_the_limit_for_an_artboard_is_held_to_the_limit() {
 }
 
 /// Presses Export and takes the save request it files, leaving the save dialog open.
-fn press_export(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) -> PathRequest {
+pub(super) fn press_export(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) -> PathRequest {
     let button = fixture.by_label("Export…").expect("the Export button");
     fixture.click(&button).idle(4);
     host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).expect("Export asks where to write")
 }
 
-/// Alt+Reset while the save dialog is open leaves the ticks the request was filed for: one ticked artboard asked for a
-/// file, and the answer writes that one artboard to it, not the two Reset would tick.
+/// While the save dialog is open, Alt leaves Cancel in the footer and the ticks stay as the request was filed for: one
+/// ticked artboard asked for a file, and the answer writes that one artboard to it, not the two Reset would tick.
 #[trial]
 fn reset_keeps_the_ticks_while_the_save_dialog_is_open() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -306,14 +306,47 @@ fn reset_keeps_the_ticks_while_the_save_dialog_is_open() {
     assert!(!matches!(request.kind, PathKind::Folder), "one artboard asks for a file");
 
     fixture.hold(Modifiers::ALT).idle(2);
-    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
-    fixture.click(&reset).idle(4);
+    assert!(fixture.by_label("Reset").is_none(), "Alt offers no Reset while the save dialog is open");
+    assert!(fixture.by_label("Cancel").is_some(), "Alt leaves Cancel in the footer");
     fixture.hold(Modifiers::NONE).idle(4);
     assert_eq!(ticked(&host), ["a1"], "the ticks stay as the request was filed for");
 
     if let Some(dialog) = host.borrow_mut().get_mut::<HostedExportAs>() {
         dialog.answer_path(request.key.clone(), PathBuf::from("/tmp/out.png"));
     }
+    fixture.idle(6);
+    let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
+    assert_eq!(written(&result), [("a1".to_owned(), WIDE)], "the file holds the one artboard it was asked for");
+}
+
+/// The host's Reset restores the opening ticks. While the save request is out, and from its answer to the pass that takes
+/// it, there is nothing to reset: the ticks stay as the request was filed for. A canceled request ends that.
+#[trial]
+fn a_reset_of_the_host_leaves_the_ticks_to_the_save_request() {
+    let poster = |_: &egui::Context| HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(artboards());
+    check_host_reset(poster, &[("assets", json!(["a1"]))]);
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(poster(&ctx));
+    fixture.idle(10);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "assets", json!(["a1"])), Ok(()));
+    fixture.idle(4);
+    let keeps_the_ticks = |when: &str| {
+        assert!(!host.borrow().can_reset_by_id(id), "{when}: there is nothing to reset");
+        assert!(!host.borrow_mut().reset_by_id(&ctx, id), "{when}: Reset restores nothing");
+        assert_eq!(ticked(&host), ["a1"], "{when}: the ticks stay");
+    };
+    assert!(!matches!(press_export(&host, &mut fixture).kind, PathKind::Folder), "one artboard asks for a file");
+    keeps_the_ticks("while the request is out");
+    host.borrow_mut().get_mut::<HostedExportAs>().expect("the dialog is open").cancel_requests();
+    fixture.idle(4);
+    assert!(host.borrow().can_reset_by_id(id), "the canceled request leaves the tick to reset");
+
+    let request = press_export(&host, &mut fixture);
+    host.borrow_mut().get_mut::<HostedExportAs>().expect("the dialog is open").answer_path(request.key.clone(), PathBuf::from("/tmp/out.png"));
+    keeps_the_ticks("until a pass takes the answer");
     fixture.idle(6);
     let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
     assert_eq!(written(&result), [("a1".to_owned(), WIDE)], "the file holds the one artboard it was asked for");

@@ -858,15 +858,15 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
     /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs`, in a view
     /// `filtered` made the items' positions in the caller's source, and in a scope with a `Change` every value of the
-    /// scope).
+    /// scope). A kept measure of the first item only (`width_from_items`) is not used once every item is measured.
     fn measures_items(&self) -> bool {
         false
     }
 
     /// Whether the width the collection asks for, where its body does not give it one, holds its widest row. A
-    /// collection whose cells take their size from the collection (a grid of thumbnail cards) answers false: it asks
-    /// for `ideal_width`, and the items step does not build its items to measure a width it does not read. On by
-    /// default.
+    /// collection whose cells take their size from the collection (a grid of thumbnail cards, the cells of a sheet)
+    /// answers false: it asks for `ideal_width`, and the items step does not build its items to measure a width it does
+    /// not read. Under a label it builds the first item, for the least width of them all. On by default.
     fn width_from_items(&self) -> bool {
         true
     }

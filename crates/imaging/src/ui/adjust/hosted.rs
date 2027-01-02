@@ -9,7 +9,7 @@ use craft_ui::dialog::{
     ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
     whole_number,
 };
-use craft_ui::patterns::form_dialogs::{FormDialog, FormDialogWords};
+use craft_ui::patterns::form_dialogs::{FormDialog, FormDialogWords, FormReset};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::sections::FooterButton;
@@ -133,6 +133,7 @@ pub struct HostedAdjustDialog<V, E = ()> {
     remember: Option<SaveKey>,
     canvas: Option<egui::Id>,
     reset_with: Option<ResetWith<V>>,
+    reset: FormReset<V>,
     picker: Option<TonePicker>,
     channel: usize,
     clipping: Option<LevelsClip>,
@@ -180,6 +181,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             remember: None,
             canvas: None,
             reset_with: None,
+            reset: FormReset::default(),
             picker: None,
             channel: 0,
             clipping: None,
@@ -367,6 +369,11 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
     pub fn take_asks(&mut self) -> Vec<E> {
         std::mem::take(&mut self.asks)
     }
+
+    /// The value Reset sets now: the opening one, or what [`reset_with`](HostedAdjustDialog::reset_with) makes of it.
+    fn reset_target(&self) -> V {
+        self.reset_with.as_deref().map_or_else(|| self.opening.clone(), |target| target(&self.value, &self.opening))
+    }
 }
 
 impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> StackDialog for HostedAdjustDialog<V, E> {
@@ -398,6 +405,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             clipping,
             select_point,
             reset_with,
+            reset,
             hold,
             held,
             footer,
@@ -415,16 +423,18 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         let (mut side_picker, mut side_channel, mut side_clipping) = (*picker, *channel, *clipping);
         let side_before = (side_picker, side_channel, side_clipping);
         let side_comparing = Cell::new(false);
-        let form =
-            FormDialog::new(title.clone(), Bind::bound(value)).opened(Bind::bound(open)).button_place(*button_place).opening(opening.clone()).shaped(
-                move |dialog| {
-                    let dialog = dialog.resizable(resizable);
-                    match remember {
-                        Some(key) => dialog.remember(key),
-                        None => dialog,
-                    }
-                },
-            );
+        let form = FormDialog::new(title.clone(), Bind::bound(value))
+            .opened(Bind::bound(open))
+            .button_place(*button_place)
+            .opening(opening.clone())
+            .hosted_reset(reset)
+            .shaped(move |dialog| {
+                let dialog = dialog.resizable(resizable);
+                match remember {
+                    Some(key) => dialog.remember(key),
+                    None => dialog,
+                }
+            });
         let form = match side.as_deref() {
             None => form.preview(Some(Bind::bound(&mut *preview))),
             // The form shows its Preview box before the footer's controls: after them, the box is the dialog's own.
@@ -573,6 +583,19 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             }
         }
         Ok(())
+    }
+
+    fn can_reset(&self) -> bool {
+        self.value != self.reset_target()
+    }
+
+    fn reset(&mut self, ctx: &Context) -> bool {
+        self.edited |= self.can_reset();
+        let target = self.reset_target();
+        self.reset.reset_to(ctx, &mut self.value, target);
+        // Reset clears the footer press waiting for the next pass.
+        self.pressed = None;
+        true
     }
 
     fn cancelled(&mut self, _: &Context) {

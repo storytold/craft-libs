@@ -429,6 +429,11 @@ impl Collection for CellGrid<'_> {
         space.merges(self.model.merges()).selectable(&*self.selectable)
     }
 
+    /// Its columns have their own widths (`ideal_width`), so no row is built to measure one.
+    fn width_from_items(&self) -> bool {
+        false
+    }
+
     /// Its columns at the zoom: under a body sized from its content (a chart's data in a dialog) the sheet is as wide as
     /// its cells, as it is as tall as its rows with the natural height.
     fn ideal_width(&self, _: Option<Vec2>, _: craft_ui::contract::Line, _: &StyleCx<'_>) -> f32 {

@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
+use craft_behavior::CancelReason;
 use egui::{Context, Ui, ViewportId};
 use serde_json::Value;
 
@@ -213,13 +214,15 @@ pub trait StackDialog: Any + Send {
         Ok(())
     }
 
-    /// Whether the dialog has a Reset now. `false` by default.
+    /// Whether the dialog has a Reset to run now. `false` by default. A dialog may answer `false` too while its values are
+    /// the ones that its Reset sets.
     fn can_reset(&self) -> bool {
         false
     }
 
-    /// Puts the values back as the dialog's Reset does; the dialog stays open. `false` when it has no Reset (the
-    /// default).
+    /// Puts the values back as the dialog's Reset does; the dialog stays open. `true` when the dialog has a Reset, also
+    /// when no value changes, and `false` when it has none (the default). After it, the host ends every running edit
+    /// ([`DialogHost::reset_by_id`]).
     fn reset(&mut self, _ctx: &Context) -> bool {
         false
     }
@@ -1297,19 +1300,30 @@ impl DialogHost {
         }
     }
 
-    /// Runs the reset of the open dialog `id`; `false` for an unknown id or a dialog without a Reset.
+    /// Runs the reset of the open dialog `id`; `false` for an unknown id, a dialog that has no Reset now, or one that closes
+    /// with the answer the app accepted ([`HeldOk::Accepted`]). A dialog can have no Reset for a time, for example while it
+    /// asks for a file name.
+    ///
+    /// A Reset ends every running edit with [`CancelReason::HostChanged`]
+    /// ([`cancel_all`](crate::runtime::edit::cancel_all)). Escape in a list that was open then leaves the restored value.
     pub fn reset_by_id(&mut self, ctx: &Context, id: DialogId) -> bool {
         let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) else { return false };
+        if dialog.held_state() == Some(HeldOk::Accepted) {
+            return false;
+        }
         let done = dialog.reset(ctx);
         if done {
+            crate::runtime::edit::cancel_all(ctx, CancelReason::HostChanged);
             ctx.request_repaint();
         }
         done
     }
 
-    /// Whether the open dialog `id` has a Reset now; `false` for an unknown id.
+    /// Whether the open dialog `id` has a Reset to run now ([`StackDialog::can_reset`]); `false` for an unknown id, and for a
+    /// dialog that closes with the answer the app accepted ([`HeldOk::Accepted`]). A hosted form answers `false` also while
+    /// its values are the ones that Reset sets. Text typed into a field and not in the values yet does not count.
     pub fn can_reset_by_id(&self, id: DialogId) -> bool {
-        self.open.iter().find(|dialog| dialog.id() == id).is_some_and(|dialog| dialog.can_reset())
+        self.open.iter().find(|dialog| dialog.id() == id).is_some_and(|dialog| dialog.held_state() != Some(HeldOk::Accepted) && dialog.can_reset())
     }
 
     /// The open dialog `id` ([`dialog_id`](super::dialog_id) of its key) as `Any`, for an app with

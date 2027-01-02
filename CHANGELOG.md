@@ -167,6 +167,93 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
   one had the width of the first.
 
+### craft-ui-patterns, craft-ui-panels: the dialog host resets the hosted forms that Alt resets
+
+- `DialogHost::reset_by_id` and `can_reset_by_id` work on these hosted forms too: the format options, image size, canvas
+  size, export, save for web, new document, properties, guide and workspace dialogs, and the hosted forms of
+  `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-print` and `craft-timeline`. Before, they
+  worked on a `HostedParamDialog` alone. The hosted save PDF dialog has no Reset of the host yet.
+- `can_reset_by_id` tells whether the dialog has a Reset to run now. A hosted form answers false also while its values
+  are the ones that Reset sets. `reset_by_id` answers true for a dialog with a Reset, also when it has nothing to
+  change, and false for a dialog without one. A parameter dialog has none when it is read-only or turns its Reset off
+  (`alt_resets(false)` without `reset_button(true)`). Before, the host could reset such a parameter dialog, and
+  `reset_by_id` answered false for a parameter dialog that had nothing to change.
+- Once the app has accepted the answer of a dialog that holds OK, the dialog closes with that answer, and both methods
+  answer false for it. Before, a Reset then changed the values of a `HostedParamDialog` and `reset_by_id` answered true,
+  while the answer stayed as it was.
+- `FormReset` holds the values that a hosted form opened with. A dialog gives it to its form with
+  `FormDialog::hosted_reset` and answers `StackDialog::can_reset` and `StackDialog::reset` from it. The host's Reset and
+  the form's own Reset restore the same values.
+- Reset in the hosted save for web dialog reports the `Restore` of the color table when it changes how the palette is
+  reduced. Before, the button reported none.
+- Reset in the hosted New Document dialog restores the details memory that the app gave with `HostedNewDocument::memory`.
+  Before, the button cleared that memory.
+- The mixed marks of `DialogFields` count in `==` and in `DialogFields::changed`. Reset Panel takes the mark from a mixed
+  row, and a row without a default then has no value: Reset, by the host or in the footer, marks it again. Before, Reset
+  was disabled there. A custom row that changes only the mark of its key now edits the values. Before, that change was
+  lost. A whole number is equal there as a `FieldValue::Int` and as a `FieldValue::Number`. Before, setting the same
+  number in the other form enabled Reset.
+- The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
+  resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
+  settings. A hosted save for web dialog without the preview color list opens with the default preview color, also when a
+  dialog with the list remembered another one. `HostedImageSize::new` opens with the first listed resample method when
+  the list leaves out the given one.
+- The export and save for web dialogs have no Reset while they ask for a file name: holding Alt leaves Cancel in the
+  footer. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
+  `preset` from automation too. Before, the file name could have the extension of one format and the result another
+  format. When Save, Done or Remember comes right after a click on a pane of the 4-Up view, it waits until the dialog has
+  the settings of that pane. The host cannot reset the dialog in that time either.
+- After Remember, the host's Reset of a save for web dialog restores the remembered settings, as the footer's does.
+  While automation's `remember` waits for the next pass, the host cannot reset the dialog.
+- In a dialog that shows in a window of its own, the host's Reset drops the text typed into a field, and `confirm_by_id`
+  answers nothing while that text is not valid. Before, the text stayed in the field after a Reset, and `confirm_by_id`
+  answered with the last valid value.
+- `PatternFillDialog::changed` and `ContourEditorDialog::changed` tell of a change between two passes, such as a Reset
+  of the host, at once and in the next pass. Before, the next pass dropped it.
+- `HostedPropertiesDialog::refuse` keeps OK off for the refused values alone. When a Reset of the host or automation
+  sets other values between two passes, `confirm_by_id` answers at once and the next pass draws OK enabled. Before,
+  `confirm_by_id` answered nothing until the next pass, and that pass still drew OK disabled.
+- A Reset of the host drops the answers that the app gave and the dialog has not applied yet: a color, a path, the files
+  of a folder, an eyedropper sample and the settings that Optimize to File Size found. It also drops a press of a footer
+  row or of an adjustment's own footer button that waits for the next pass. Save for Web keeps a waiting color of its
+  color table when the Reset leaves the palette's reduction as it is, unless the color would pick the Custom table.
+  `HostedPropertiesDialog::reset_tab` drops the answers for the rows of its tab. Before, the next pass of a
+  `HostedParamDialog` or a `HostedPropertiesDialog` applied them over the restored values. A dialog type of an app that
+  holds `HostRequests` calls the new `HostRequests::drop_answers` in its `StackDialog::reset`.
+- A Reset of the host ends every edit that runs, such as a drag or the preview in an open list. Before, Escape in a list
+  that was still open put the value from before the preview over the restored one.
+- The rows of a print dialog that the app gives no value have their defaults from the first pass on, in every section,
+  and Print answers with them. The rows that `HostedPrint::set_sections` adds to an open dialog have them at once. Before,
+  a row got its default when its section was shown first, which enabled Reset with nothing edited. A dialog type of an
+  app that adds rows to its `DialogFields` while it is open calls the new `FormReset::open_rows`.
+- A row that the app adds to an open `HostedParamDialog` or `HostedPropertiesDialog` has its default from the next pass
+  on, also in a tab that is not shown, and Reset restores that default. Before, the new row enabled Reset with nothing
+  edited, and Reset removed its value.
+- Reset in the hosted Layer Style dialog restores the draft given to `HostedLayerStyle::new`, also when the app changed
+  the draft with `draft_mut` before the first pass. Before, Reset restored the changed draft. An app that fills the draft
+  before the dialog shows passes the filled draft to `new`. `HostedLayerStyle::name` changes only the name of the draft
+  that Reset restores.
+- `craft_ui::testing::check_host_reset` and `check_reset_drops_answer` are new. A test gives the first one a hosted
+  dialog and values for its fields, and it checks that a Reset of the host restores every listed field and keeps the
+  dialog open. The second one takes an answer of the app and checks that a Reset right after it drops it.
+
+### craft-color-ui, craft-imaging: a value that the app sets during an edit stays
+
+- When the app sets the value of a `ColorPicker`, of an adjustment editor with slider rows or of a `CurveEditor` while
+  the user drags or types in it, the edit ends and the app's value stays. Before, these editors then put back the value
+  from before the edit. The `Cancel` that they report for it has no `before`.
+
+### craft-audio, craft-table, craft-ui-contract, craft-ui-widgets: a sheet builds only the rows it shows
+
+- A `CellGrid` in a dialog sized from its content, under a label or in a body that scrolls sideways built every row of
+  the sheet in each pass to find the widest one. A sheet takes its width from its columns, so it now builds the rows in
+  view alone.
+- A `SwatchTable` or a `PadGrid` in one of these places built every cell twice in each pass, once to measure it. It now
+  asks for the width that its style gives its columns and builds each cell once.
+- Under a label, a collection that answers false to `Collection::width_from_items`, such as a `CellGrid` or a `TileGrid`
+  of cards, builds its first item for its least width, and no other.
+- A `TileGrid` of cards in a body that scrolls sideways asks for the width of its card columns, as in every other body.
+
 ### craft-testkit: suites for every command, writer and scene of an app
 
 - New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file

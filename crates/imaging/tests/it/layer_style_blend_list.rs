@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams};
 use craft_imaging::ui::layer_style::HostedLayerStyle;
 use craft_ui::contract::{Entry, Role};
-use craft_ui::dialog::{DialogHost, DialogResult};
+use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::testing::access::name;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -133,6 +133,28 @@ fn escape_puts_back_the_mode_the_keys_previewed() {
     assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the key's mode previews");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "Escape puts the mode back");
+}
+
+/// A host Reset under the open list restores the mode that the dialog opened with, which the list may preview at that
+/// moment. Escape then closes the list and leaves the restored mode.
+#[trial]
+fn escape_leaves_the_mode_a_host_reset_restored_under_the_open_list() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Normal"));
+    let id = host.borrow().get::<HostedLayerStyle>().map(StackDialog::id).expect("the dialog is open");
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.click(&multiply).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the click picks the mode");
+    open_modes(&mut fixture);
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "the key previews the opening mode");
+
+    assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "the dialog has a Reset");
+    fixture.settle();
+    assert!(option(&fixture, "Multiply").is_some(), "the list is still open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(option(&fixture, "Multiply").is_none(), "Escape closes the list");
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "and leaves the restored mode");
 }
 
 /// The layer's own mode, which the list lacks, stays a row of the open list while another mode previews, so the

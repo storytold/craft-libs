@@ -8,9 +8,10 @@ use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CanvasGesture, Sampler as _, ShowContainer as _};
 use craft_ui::dialog::{Alert, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::layout_components::Stack;
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset};
 use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::measure;
 use craft_ui::sections::DialogRole;
 use craft_ui::text::{RangeAlert, TextWords};
 use egui::Ui;
@@ -44,7 +45,10 @@ pub struct PatternFillDialog {
     swatches: Vec<PatternSwatch>,
     patterns: Option<PresetSource<'static, String>>,
     pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
+    /// The last pass changed the values, or the values changed between it and the pass before.
     changed: bool,
+    /// The values changed since the last pass: the host reset them, or the app or its automation set one.
+    changed_since: bool,
     canvas: Option<egui::Id>,
     /// Whether the dialog is open: bound to the form's open state, so the host's dialog closes with it.
     open: bool,
@@ -57,6 +61,7 @@ pub struct PatternFillDialog {
     new_preset: bool,
     /// The pattern of each press of that button the app has not taken yet, oldest first.
     new_presets: Vec<String>,
+    reset: FormReset<PatternFillOptions>,
 }
 
 impl PatternFillDialog {
@@ -64,12 +69,14 @@ impl PatternFillDialog {
     pub fn new(options: PatternFillOptions, swatches: Vec<PatternSwatch>) -> Self {
         PatternFillDialog {
             id: dialog_id("patternFill"),
+            reset: FormReset::new(options.clone()),
             initial: options.clone(),
             current: options,
             swatches,
             patterns: None,
             pattern_picker: None,
             changed: false,
+            changed_since: false,
             canvas: None,
             open: true,
             range_alert: None,
@@ -116,7 +123,7 @@ impl PatternFillDialog {
     /// app refreshes its preview.
     pub fn set_phase(&mut self, phase: [f64; 2]) {
         self.current.phase = phase;
-        self.changed = true;
+        self.changed_since = true;
     }
 
     /// The values the fields show now, for the app's live preview.
@@ -124,9 +131,10 @@ impl PatternFillDialog {
         &self.current
     }
 
-    /// Whether the values changed in the last pass the dialog drew (the app refreshes its preview).
+    /// Whether the values changed in the last pass the dialog drew (the app refreshes its preview). A change between two
+    /// passes, such as a Reset of the host or a set field, is reported at once and in the next pass.
     pub fn changed(&self) -> bool {
-        self.changed
+        self.changed || self.changed_since
     }
 
     /// The typed value the editor held to its range, while its alert waits for
@@ -204,17 +212,17 @@ impl StackDialog for PatternFillDialog {
             }
             _ => return Err(FieldRefusal::Unknown.message(field)),
         }
-        self.changed = true;
+        self.changed_since = true;
         Ok(())
     }
 
     /// Sets every field of `fields` or none: a refusal puts the values back as they were, a stored fractional
     /// scale included (setting it back through [`set_json_field`](Self::set_json_field) would round it).
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let (before, changed) = (self.current.clone(), self.changed);
+        let (before, changed) = (self.current.clone(), self.changed_since);
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.current, self.changed) = (before, changed);
+                (self.current, self.changed_since) = (before, changed);
                 return Err(refusal);
             }
         }
@@ -224,6 +232,15 @@ impl StackDialog for PatternFillDialog {
     /// Answers the current values, as OK does.
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<Self::Result> {
         Some(self.current.clone())
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.current)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.changed_since |= self.can_reset();
+        self.reset.reset(ctx, &mut self.current)
     }
 
     fn id(&self) -> DialogId {
@@ -239,12 +256,14 @@ impl StackDialog for PatternFillDialog {
             patterns,
             pattern_picker,
             changed,
+            changed_since,
             canvas,
             open,
             range_alert,
             held_press,
             new_preset,
             new_presets,
+            reset,
             ..
         } = self;
         let before = current.clone();
@@ -258,6 +277,7 @@ impl StackDialog for PatternFillDialog {
         let mut copied = false;
         let form = FormDialog::new(words.title.clone(), Bind::bound(&mut *current))
             .opened(Bind::bound(open))
+            .hosted_reset(reset)
             .shaped(|dialog| dialog.close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get()));
         let shown = form.show(ui, |ui, _, value| {
             // A drag on the document moves the pattern, linked with the layer or not: the modal layer lets that press
@@ -289,7 +309,10 @@ impl StackDialog for PatternFillDialog {
         if copied {
             new_presets.push(current.pattern.clone());
         }
-        *changed = *current != before;
+        // A measuring run leaves a change since the last pass to the real run.
+        if !measure::active(ui.ctx()) {
+            *changed = std::mem::take(changed_since) || *current != before;
+        }
         *held_press = held_now.get() && down;
         if shown.accepted.is_some() || shown.closed.is_some() {
             // The dialog closes in this pass: an alert the host has not taken has nothing left to open over.

@@ -2,7 +2,7 @@
 //! `DialogHost`. The app encodes: the dialog asks for the panes it shows with a revision, and the app answers each
 //! with a [`WebVariant`].
 
-use super::form::FormDialog;
+use super::form::{FormDialog, FormReset};
 use super::host_requests::{HostRequests, PreviewRequest};
 use super::preview::PreviewView;
 use super::size_model::LinkedSize;
@@ -687,6 +687,8 @@ pub struct SaveForWebOutput {
     /// The active preview pane. Adopting an alternative makes Optimized current unless a newer pane click selected another.
     pub selected: WebPane,
     pub(super) variant_pending: bool,
+    /// A press of Save, Done or Remember waits for the pending variant.
+    pub(super) finish_pending: bool,
     /// This pass's colour table edits.
     pub table: Vec<ColorTableEvent>,
     /// This pass's preset row events.
@@ -811,7 +813,7 @@ pub struct SaveForWebDialog<'a> {
     /// remembered set replaces the bound settings when the dialog opens.
     #[prop]
     remember: Option<SaveKey>,
-    /// Whether the host's file dialog is open: Save… waits.
+    /// Whether the host's file dialog is open: Save… waits, and holding Alt leaves Cancel in the footer.
     #[prop]
     saving: bool,
     /// The host's answers to earlier requests: the matte colour and the path of the file to write.
@@ -895,6 +897,11 @@ pub struct SaveForWebDialog<'a> {
     background: Option<[u8; 3]>,
     /// What automation sets on the dialog's own state, applied once.
     inputs: Vec<WebInput>,
+    /// Whether the settings and the view already start from the remembered ones, so the first pass recalls nothing: a
+    /// hosted dialog recalls before any pass, and automation may have set a field since.
+    recalled: bool,
+    /// Where [`HostedSaveForWeb`] keeps Reset.
+    hosted_reset: Option<&'a mut FormReset<SaveForWebOptions>>,
 }
 
 impl<'a> SaveForWebDialog<'a> {
@@ -934,6 +941,8 @@ impl<'a> SaveForWebDialog<'a> {
             foreground: None,
             background: None,
             inputs: Vec::new(),
+            recalled: false,
+            hosted_reset: None,
         }
     }
 
@@ -977,6 +986,8 @@ impl<'a> SaveForWebDialog<'a> {
             foreground,
             background,
             inputs,
+            recalled,
+            hosted_reset,
         } = self;
         let mut view_held = view.map(Held::new);
         let mut frame_held = frame.map(Held::new);
@@ -994,6 +1005,7 @@ impl<'a> SaveForWebDialog<'a> {
         let mut form = FormDialog::new(words.title.clone(), options)
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
+            .alt_resets(!saving)
             .extra_buttons([FooterButton::new(done_label, DialogRole::Other).stays_open(true)])
             // The content supplies scrolling: the shared body scrolls in a narrow layout, and the previews and
             // settings scroll separately in a wide layout.
@@ -1008,6 +1020,9 @@ impl<'a> SaveForWebDialog<'a> {
             .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
+        }
+        if let Some(reset) = hosted_reset {
+            form = form.hosted_reset(reset);
         }
 
         let mut after = Live::default();
@@ -1026,12 +1041,8 @@ impl<'a> SaveForWebDialog<'a> {
             if !live.started {
                 let saved = remember.as_ref().and_then(|key| cx.saved::<Option<Last>>(key).clone());
                 live = Live::open(size, saved.as_ref());
-                if let Some(last) = &saved {
-                    *options = last.options.remembered();
-                    // A dialog without the list cannot show or reset a colour an opted-in build remembered.
-                    if !preview_color {
-                        options.preview_color = WebPreviewColor::default();
-                    }
+                if let Some(last) = saved.as_ref().filter(|_| !recalled) {
+                    *options = last.options.recalled(preview_color);
                     restored = true;
                 }
             }
@@ -1291,6 +1302,7 @@ impl<'a> SaveForWebDialog<'a> {
         };
         // Automation's Remember is the button's.
         let picked_remember = (done_remembers && shown.picked == Some(DONE_BUTTON)) || (remember_button && reported.remember);
+        let mut finish_pending = false;
         let (action, remembers) = if crate::runtime::measure::active(ui.ctx()) {
             (None, false)
         } else {
@@ -1306,6 +1318,7 @@ impl<'a> SaveForWebDialog<'a> {
                 }
                 deferred.remember |= picked_remember;
                 if live.pending_variant.is_some() {
+                    finish_pending = deferred.finish.is_some() || deferred.remember;
                     return (None, false);
                 }
                 let action = deferred.finish.take().filter(|action| {
@@ -1356,6 +1369,7 @@ impl<'a> SaveForWebDialog<'a> {
             frame: live.frame,
             selected: live.selected,
             variant_pending: live.pending_variant.is_some(),
+            finish_pending,
             table: reported.table,
             preset_events: reported.presets,
             browser_preview: browser_pressed,

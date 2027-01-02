@@ -181,6 +181,82 @@ fn initial_host_memory_survives_automation_before_the_first_frame() {
     }
 }
 
+/// What the details row of [`Counted`] shows of its memory.
+fn noted(fixture: &Fixture) -> String {
+    fixture.texts().iter().find_map(|painted| painted.text.strip_prefix("Noted").map(|notes| notes.trim().to_owned())).expect("the details row")
+}
+
+/// A Reset of the host and the Reset of the footer restore the details memory that the app gave. A field that
+/// automation set is noted in that memory, also before the first pass, and Reset takes the note back.
+#[trial]
+fn reset_restores_the_details_memory_that_the_app_gave() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options)));
+    let id = host.borrow_mut().open(dialog.memory(vec!["given".to_owned()]));
+    for from_footer in [false, true] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(1)), Ok(()));
+        fixture.idle(10);
+        assert_eq!(noted(&fixture), "given count", "from_footer {from_footer}: the set field is noted");
+        if from_footer {
+            fixture.hold(Modifiers::ALT).idle(2);
+            let reset = fixture.by_label("Reset").expect("Alt turns Close into Reset");
+            fixture.click(&reset).idle(4);
+            fixture.hold(Modifiers::NONE);
+        } else {
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "the count is reset");
+        }
+        fixture.idle(10);
+        assert_eq!(super::hosted::listed(&host, id)["count"], json!(0), "from_footer {from_footer}: the count is back");
+        assert_eq!(noted(&fixture), "given", "from_footer {from_footer}: the details rows have the memory of the app again");
+    }
+}
+
+/// A Reset of the host restores the settings and clears what the details rows keep. The shown tab stays, and the rows
+/// keep a field set after Reset. Reset also closes the Save Document Preset pane and clears the rows at the opening settings.
+#[trial]
+fn a_reset_of_the_host_clears_the_memory_of_the_details_rows() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Two", Counted { name: String::new(), count: 2 }).expect("a saved preset");
+    let dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options))).saved(saved);
+    let id = host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    for (field, value) in [("count", json!(1)), ("preset", json!("Two")), ("tab", json!("saved"))] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, field, value), Ok(()), "{field} is taken");
+    }
+    fixture.idle(10);
+    assert_eq!(noted(&fixture), "count card", "the set field and the card are noted");
+
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the count is reset");
+    let restored = super::hosted::listed(&host, id);
+    assert_eq!((&restored["count"], &restored["tab"]), (&json!(0), &json!("saved")), "the count is back at once and the tab stays");
+    fixture.idle(10);
+    assert_eq!(noted(&fixture), "", "the details rows keep nothing");
+
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "preset", json!("Two")), Ok(()));
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the card is reset");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(3)), Ok(()));
+    fixture.idle(10);
+    assert_eq!(noted(&fixture), "count", "the field set after the Reset is noted, and the card is not");
+
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(0)), Ok(()));
+    fixture.idle(4);
+    assert!(!noted(&fixture).is_empty(), "the details rows keep the field edit");
+    let save = fixture.by_label("Save Document Preset").expect("the Save Document Preset button");
+    fixture.click(&save).idle(10);
+    assert!(fixture.by_label("Preset Name").is_some(), "the pane asks for a name");
+    assert!(fixture.by_label("Bump").is_none(), "the pane hides the details rows");
+    assert!(!host.borrow().can_reset_by_id(id), "the settings are as they opened");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "Reset runs at the opening settings");
+    fixture.idle(10);
+    assert!(fixture.by_label("Preset Name").is_none(), "Reset closes the pane");
+    assert_eq!(noted(&fixture), "", "Reset clears what the details rows keep");
+}
+
 /// A host's settings type edits its own details row through the dialog; its `fitted` runs after the edit, the action it
 /// asked for comes out once per click, and Create answers the edited settings.
 #[trial]

@@ -19,7 +19,7 @@ use craft_theme::{ChannelPrecision, ColorModel, DefaultOn, ModelValues, RgbModel
 use craft_ui::choice::{SwatchArrangement, SwatchSpacing, SwatchTable};
 use craft_ui::contract::{
     Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, LeastWidth, Sampler as _, SaveKey, Show as _, ShowCollection as _,
-    ShowContainer as _,
+    ShowContainer as _, retire_drafts,
 };
 use craft_ui::dialog::{
     Alert, BlockingOverlay, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields,
@@ -32,7 +32,7 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{HostRequests, ResetFooter};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::focus::{self, Initial};
 use craft_ui::runtime::overlay::{Backdrop, CloseReason};
 use craft_ui::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer};
 use craft_ui::runtime::words::CommonWords;
@@ -355,6 +355,8 @@ pub struct ColorPickerDialog {
     hex_notations: bool,
     /// [`external`](Self::external).
     external: bool,
+    /// The focus scope of the fields, from the first pass that shows them.
+    scope: Option<Id>,
 }
 
 /// What the tabbed body shows besides the memory and the colour it edits.
@@ -531,6 +533,7 @@ impl ColorPickerDialog {
             eyedropper: true,
             canvas_samples: true,
             external: false,
+            scope: None,
             canvas: None,
             screen_busy: false,
             memory: ColorPickerMemory::default(),
@@ -951,6 +954,13 @@ impl ColorPickerDialog {
         &mut self.requests
     }
 
+    /// What Reset does: the opening colour, picked from no swatch.
+    fn restore_opening(&mut self) {
+        self.current = self.opening;
+        self.picked_swatch = None;
+        self.restored_swatch = false;
+    }
+
     /// What OK does: stores the remembered field component and Only Web Colors, and answers with the colour.
     fn accept(&mut self, _: &Context) -> Option<ColorPickerResult> {
         let picked = self.current?;
@@ -1082,6 +1092,26 @@ impl StackDialog for ColorPickerDialog {
         self.accept(ctx)
     }
 
+    /// A swatch picked at the opening colour is a change Reset takes back. While another dialog stands in for the
+    /// picker there is no Reset.
+    fn can_reset(&self) -> bool {
+        !self.external && (self.current != self.opening || self.picked_swatch.is_some())
+    }
+
+    fn reset(&mut self, ctx: &Context) -> bool {
+        if self.external {
+            return false;
+        }
+        self.start_headless(ctx);
+        if let Some(scope) = self.scope {
+            retire_drafts(ctx, scope, None);
+        }
+        self.restore_opening();
+        self.requests.drop_answers();
+        self.sample = None;
+        true
+    }
+
     fn instance(&self) -> Option<DialogId> {
         self.instance
     }
@@ -1180,9 +1210,8 @@ impl StackDialog for ColorPickerDialog {
             }
         };
         let footer = ResetFooter::new(ui, None, true);
-        // A swatch picked at the opening colour is a change Reset takes back.
-        let changed = self.current != self.opening || self.picked_swatch.is_some();
-        let mut buttons = footer.buttons(FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(self.current.is_some()), changed).to_vec();
+        let ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(self.current.is_some());
+        let mut buttons = footer.buttons(ok, self.can_reset()).to_vec();
         let full = self.layout == ColorPickerDialogLayout::Full;
         // The buttons after OK and Cancel are placed by position; their indices are read back from the list.
         let mut toggle_at = None;
@@ -1226,6 +1255,7 @@ impl StackDialog for ColorPickerDialog {
             picked_swatch,
             working_rgb,
             placement,
+            scope,
             ..
         } = self;
         let working_rgb = working_rgb.as_deref().map(|model| model as &dyn ColorModel);
@@ -1255,6 +1285,9 @@ impl StackDialog for ColorPickerDialog {
             .roomy(true)
             .close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get())
             .show(ui, |ui, cx| {
+                if !craft_ui::runtime::measure::active(ui.ctx()) {
+                    *scope = focus::open_scope(ui.ctx());
+                }
                 if let Some(canvas) = keep_open {
                     cx.keep_view_open(canvas);
                 }
@@ -1357,9 +1390,7 @@ impl StackDialog for ColorPickerDialog {
             return None;
         }
         if !ok && picked == Some(1) && footer.resetting() {
-            self.current = self.opening;
-            self.picked_swatch = None;
-            self.restored_swatch = false;
+            self.restore_opening();
             return None;
         }
         if picked.is_some() && picked == add_at {

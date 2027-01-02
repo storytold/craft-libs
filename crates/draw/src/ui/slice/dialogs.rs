@@ -11,7 +11,7 @@ use craft_ui::dialog::{DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, 
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::patterns::form_dialogs::{FormDialog, HostRequests};
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset, HostRequests};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, LengthUnits, UnitKind};
 use craft_ui::runtime::requests::{ColorRequest, HostAnswer};
@@ -226,6 +226,7 @@ pub struct SliceOptionsDialog {
     kinds: Vec<SliceKind>,
     requests: HostRequests,
     held: Option<HeldAnswer<SliceOptions>>,
+    reset: FormReset<SliceOptions>,
 }
 
 impl SliceOptionsDialog {
@@ -233,6 +234,7 @@ impl SliceOptionsDialog {
     pub fn new(options: SliceOptions) -> Self {
         SliceOptionsDialog {
             id: dialog_id("slice.options"),
+            reset: FormReset::new(options.clone()),
             options,
             kinds: vec![SliceKind::Image, SliceKind::NoImage],
             requests: HostRequests::new(),
@@ -432,7 +434,7 @@ impl StackDialog for SliceOptionsDialog {
         let background_labels = [&words.background_none, &words.background_matte, &words.background_white, &words.background_black];
         let measuring = craft_ui::runtime::measure::active(ui.ctx());
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
-        let mut dialog = FormDialog::new(words.options_title.clone(), Bind::bound(&mut self.options)).answers(answers);
+        let mut dialog = FormDialog::new(words.options_title.clone(), Bind::bound(&mut self.options)).answers(answers).hosted_reset(&mut self.reset);
         if let Some(held) = &mut self.held {
             dialog = dialog.held(held);
         }
@@ -533,6 +535,18 @@ impl StackDialog for SliceOptionsDialog {
             held.file(self.options.clone());
         }
         None
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.options)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        let reset = self.reset.reset(ctx, &mut self.options);
+        if reset {
+            self.requests.drop_answers();
+        }
+        reset
     }
 
     fn confirms_accepted(&self) -> bool {
@@ -653,16 +667,19 @@ pub struct DivideSlicesDialog {
     axes: Axes,
     lengths: LengthUnits,
     held: Option<HeldAnswer<Axes>>,
+    reset: FormReset<Axes>,
 }
 
 impl DivideSlicesDialog {
     /// The dialog starting from `divide`.
     pub fn new(divide: DivideSlices) -> Self {
+        let axes = Axes::of(divide);
         DivideSlicesDialog {
             id: dialog_id("slice.divide"),
-            axes: Axes::of(divide),
+            axes,
             lengths: LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0),
             held: None,
+            reset: FormReset::new(axes),
         }
     }
 
@@ -681,6 +698,7 @@ impl DivideSlicesDialog {
                 axis.size = AxisState::size_of(size, axis.size);
             }
         }
+        self.reset = FormReset::new(self.axes);
         self
     }
 }
@@ -801,7 +819,7 @@ impl StackDialog for DivideSlicesDialog {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<DivideSlices>> {
         let words = Env::of(ui).words::<SliceWords>();
         let lengths = self.lengths;
-        let mut dialog = FormDialog::new(words.divide_title.clone(), Bind::bound(&mut self.axes));
+        let mut dialog = FormDialog::new(words.divide_title.clone(), Bind::bound(&mut self.axes)).hosted_reset(&mut self.reset);
         if let Some(held) = &mut self.held {
             dialog = dialog.held(held);
         }
@@ -829,6 +847,14 @@ impl StackDialog for DivideSlicesDialog {
             held.file(self.axes);
         }
         None
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.axes)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.reset.reset(ctx, &mut self.axes)
     }
 
     fn confirms_accepted(&self) -> bool {

@@ -8,6 +8,7 @@ use craft_behavior::EditEvent;
 use craft_print::ui::{
     Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintSection, PrintSheet, Printer, Settings, SheetPage, State,
 };
+use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
@@ -16,7 +17,7 @@ use craft_ui::primitives::TextureCache;
 use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::runtime::overlay::{self, CloseReason};
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, check_reset_drops_answer, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, Shape, TextureId, Ui, Vec2, pos2, vec2};
 
@@ -154,6 +155,208 @@ fn the_json_form_adds_to_the_listing() {
     let listed = dialog.json_fields().expect("a listing");
     assert_eq!(listed["paper"], serde_json::json!([432.0, 792.0]));
     assert!(listed.get("copies").is_some(), "the settings keys stay");
+}
+
+/// The print dialog with one section, whose Mark weight the app sets to half a point.
+fn with_mark_weight() -> HostedPrint {
+    let marks = PrintSection::new("Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]);
+    HostedPrint::new(State::default(), DialogFields::from_pairs([("markWeight", 0.5)]), vec![marks]).layout(PrintLayout::Sections)
+}
+
+/// A Reset of the host restores the values of the sections, before the first pass too. The copies are a setting of the print
+/// job, which a Reset leaves.
+#[trial]
+fn a_reset_of_the_host_restores_the_values_of_the_sections() {
+    for passes in [0, 6] {
+        let (mut fixture, host) = unshown_print(with_mark_weight());
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+        fixture.idle(passes);
+        let held = || {
+            let host = host.borrow();
+            let dialog = host.get::<HostedPrint>().expect("the dialog is open");
+            (dialog.fields().number("markWeight"), dialog.json_fields().and_then(|listed| listed["copies"].as_u64()))
+        };
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the dialog opens with nothing to reset");
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "copies", serde_json::json!(3)), Ok(()));
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the copies are nothing to reset");
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "markWeight", serde_json::json!(2.0)), Ok(()));
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the weight is reset");
+        assert_eq!(held(), (Some(0.5), Some(3)), "after {passes} passes: the weight is back and the copies stay");
+        fixture.idle(4);
+        assert_eq!(held(), (Some(0.5), Some(3)), "after {passes} passes: the next ones keep both");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: nothing is left to reset");
+    }
+}
+
+fn unshown_print(dialog: HostedPrint) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    (fixture, host)
+}
+
+fn with_section_defaults() -> HostedPrint {
+    let sections = vec![
+        PrintSection::new("Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]),
+        PrintSection::new("Paper", vec![Param::number("paperWidth", "Paper width", 612.0, 1.0, 0)]),
+    ];
+    HostedPrint::new(State::default(), DialogFields::new(), sections).layout(PrintLayout::Sections)
+}
+
+#[trial]
+fn a_reset_of_the_host_restores_defaults_in_every_print_section() {
+    for passes in [0, 6] {
+        let (mut fixture, host) = unshown_print(with_section_defaults());
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+        let set = |key, value| assert_eq!(host.borrow_mut().set_json_field(&ctx, id, key, value), Ok(()));
+        fixture.idle(passes);
+        set("markWeight", serde_json::json!(2.0));
+        assert!(host.borrow().can_reset_by_id(id), "after {passes} passes: the mark weight is edited");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the mark weight is reset");
+        fixture.idle(4);
+        let defaults = || {
+            let host = host.borrow();
+            let fields = host.get::<HostedPrint>().expect("the dialog is open").fields();
+            (fields.number("markWeight"), fields.number("paperWidth"))
+        };
+        assert_eq!(defaults(), (Some(0.25), Some(612.0)), "after {passes} passes: both sections have their opening defaults");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: nothing is left to reset");
+
+        set("section", serde_json::json!("Paper"));
+        fixture.idle(4);
+        assert!(fixture.by_label("Paper width").is_some(), "after {passes} passes: the second section is shown");
+        assert_eq!(defaults(), (Some(0.25), Some(612.0)), "after {passes} passes: showing the second section keeps both defaults");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: showing the second section leaves nothing to reset");
+    }
+}
+
+/// The rows that the app adds to an open print dialog have their defaults at once, in every section, and a Reset leaves them
+/// at those. The same holds before the first pass, once an edit has opened the values.
+#[trial]
+fn rows_that_the_app_adds_to_a_print_dialog_are_nothing_to_reset() {
+    for passes in [0, 6] {
+        let (mut fixture, host) = unshown_print(with_mark_weight());
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+        fixture.idle(passes);
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "markWeight", serde_json::json!(2.0)), Ok(()));
+        let marks = vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2), Param::number("markOffset", "Offset", 6.0, 1.0, 0)];
+        let sections =
+            vec![PrintSection::new("Marks", marks), PrintSection::new("Paper", vec![Param::number("paperWidth", "Paper width", 612.0, 1.0, 0)])];
+        host.borrow_mut().get_mut::<HostedPrint>().expect("the dialog is open").set_sections(sections);
+        let held = || {
+            let host = host.borrow();
+            let fields = host.get::<HostedPrint>().expect("the dialog is open").fields();
+            ["markWeight", "markOffset", "paperWidth"].map(|key| fields.number(key))
+        };
+        assert_eq!(held(), [Some(2.0), Some(6.0), Some(612.0)], "after {passes} passes: the edit stays and the new rows have their defaults");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the weight is reset");
+        fixture.idle(4);
+        assert_eq!(held(), [Some(0.5), Some(6.0), Some(612.0)], "after {passes} passes: the weight is back and the new rows stay");
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the new rows are nothing to reset");
+    }
+}
+
+#[trial]
+fn setting_a_print_row_to_its_default_before_the_first_pass_is_nothing_to_reset() {
+    let (mut fixture, host) = unshown_print(with_section_defaults());
+    let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+    assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, "markWeight", serde_json::json!(0.25)), Ok(()));
+    assert!(!host.borrow().can_reset_by_id(id), "the default is the opening value before the first pass");
+    fixture.idle(6);
+    assert!(!host.borrow().can_reset_by_id(id), "the next passes keep the opening value");
+}
+
+/// A section value that the app gives as an integer and automation sets to the same number is unchanged: there is nothing
+/// to reset, and before the first pass the app can still fill in the value that Reset restores.
+#[trial]
+fn setting_a_whole_print_value_to_the_same_number_is_nothing_to_reset() {
+    for (passes, opening) in [(0, 1.5), (6, 1.0)] {
+        let marks = PrintSection::new("Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]);
+        let fields = DialogFields::from_pairs([("markWeight", 1_i64)]);
+        let (mut fixture, host) = unshown_print(HostedPrint::new(State::default(), fields, vec![marks]).layout(PrintLayout::Sections));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+        let set = |value: f64| assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "markWeight", serde_json::json!(value)), Ok(()));
+        fixture.idle(passes);
+        set(1.0);
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the number is the same");
+        if passes == 0 {
+            host.borrow_mut().get_mut::<HostedPrint>().expect("the dialog is open").fields_mut().set("markWeight", opening);
+        }
+        fixture.idle(6);
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the next ones leave nothing to reset");
+        set(2.0);
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the weight is reset");
+        let held = host.borrow().get::<HostedPrint>().and_then(|dialog| dialog.fields().number("markWeight"));
+        assert_eq!(held, Some(opening), "after {passes} passes: the weight is back");
+    }
+}
+
+fn with_ink_color() -> HostedPrint {
+    let marks = PrintSection::new("Marks", vec![Param::new("ink", "Ink", ParamKind::color(Some([0.0; 3])))]);
+    HostedPrint::new(State::default(), DialogFields::new(), vec![marks]).layout(PrintLayout::Sections)
+}
+
+#[trial]
+fn a_reset_drops_a_print_section_color_answer() {
+    check_reset_drops_answer(|_| with_ink_color(), |dialog| dialog.requests_mut().answer_color("ink", Srgba::rgb(1.0, 0.0, 1.0)));
+}
+
+#[trial]
+fn a_reset_before_the_first_pass_drops_a_print_answer() {
+    let (mut fixture, host) = unshown_print(with_ink_color());
+    let id = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedPrint>().expect("the dialog is open");
+        dialog.requests_mut().answer_color("ink", Srgba::rgb(1.0, 0.0, 1.0));
+        dialog.id()
+    };
+    assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "Reset runs before the first pass.");
+    fixture.idle(4);
+    let ink = host.borrow().get::<HostedPrint>().and_then(|dialog| dialog.fields().color("ink"));
+    assert_eq!(ink, Some([0.0; 3]), "The ink field keeps the row's default color.");
+    assert!(!host.borrow().can_reset_by_id(id), "The dialog has no changes to reset.");
+}
+
+/// Until the first pass the app fills in the values that a Reset restores. It still does after a set that changes none of
+/// them: a setting of the print job, the value a row holds, a value the row refuses and a list the dialog refuses. Before
+/// that pass the dialog has a Reset too, with nothing to restore.
+#[trial]
+fn a_set_that_changes_no_section_value_leaves_the_opening_values_to_the_app() {
+    let cases: &[(&[(&str, serde_json::Value)], bool)] = &[
+        (&[("copies", serde_json::json!(3))], true),
+        (&[("markWeight", serde_json::json!(0.5))], true),
+        (&[("markWeight", serde_json::json!("heavy"))], false),
+        (&[("markWeight", serde_json::json!(2.0)), ("noSuchField", serde_json::json!(1.0))], false),
+    ];
+    for &(list, taken) in cases {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        let ctx = fixture.ctx().clone();
+        let mut dialog = with_mark_weight();
+        let set = match list {
+            [(field, value)] => dialog.set_json_field(&ctx, field, value.clone()),
+            _ => dialog.set_json_fields(&ctx, &list.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect::<Vec<_>>()),
+        };
+        assert_eq!(set.is_ok(), taken, "{list:?}: {set:?}");
+        dialog.fields_mut().set("markWeight", 1.5);
+        let id = host.borrow_mut().open(dialog);
+        assert!(!host.borrow().can_reset_by_id(id), "{list:?}: there is nothing to reset before the first pass");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "{list:?}: the dialog has a Reset before the first pass");
+        fixture.idle(6);
+        assert!(!host.borrow().can_reset_by_id(id), "{list:?}: the value the app filled in is the opening one");
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "markWeight", serde_json::json!(2.0)), Ok(()));
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "{list:?}: the weight is reset");
+        let weight = host.borrow().get::<HostedPrint>().and_then(|dialog| dialog.fields().number("markWeight"));
+        assert_eq!(weight, Some(1.5), "{list:?}: to the value the app filled in");
+    }
 }
 
 /// A hosted print dialog on a three-sheet document, run through a `DialogHost`.

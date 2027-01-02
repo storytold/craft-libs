@@ -2,14 +2,16 @@
 //! values as the fields automation reads and sets.
 
 use craft_host::target::Os;
+use craft_theme::Srgba;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogId};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows, TabLayout,
 };
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::sampler;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, check_host_reset, trial};
 use egui::{Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -362,6 +364,217 @@ fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
         assert_eq!(after.get(field), Some(value), "{field} takes the batch's value: {after}");
     }
     assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
+}
+
+#[trial]
+fn a_reset_drops_a_waiting_properties_footer_flip() {
+    for layout in [TabLayout::Strip, TabLayout::List] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::measured_fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+            let grid = Param::new("grid", "Show Grid", ParamKind::bool(false)).in_footer("Hide Grid");
+            let tabs = vec![PropertiesTab::new("Appearance", Vec::new())];
+            PropertiesDialog::new("properties", "Properties", tabs, values).tab_layout(layout).shared(vec![PropertyRow::field(grid)])
+        }));
+        fixture.idle(6);
+        let grid = || listed(&host, id)["grid"].clone();
+        let button = fixture.by_label("Show Grid").expect("the shared footer button");
+        fixture.press(&button).release(&button);
+        assert_eq!(grid(), json!(false), "{layout:?}: the flip waits for the next pass");
+
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "{layout:?}: the properties dialog has a Reset");
+        fixture.idle(4);
+        assert_eq!(grid(), json!(false), "{layout:?}: Reset keeps the opening value");
+        assert!(!host.borrow().can_reset_by_id(id), "{layout:?}: nothing is left to reset");
+
+        let button = fixture.by_label("Show Grid").expect("the shared footer button");
+        fixture.click(&button).idle(4);
+        assert_eq!(grid(), json!(true), "{layout:?}: a press after Reset flips the value");
+    }
+}
+
+#[trial]
+fn resetting_one_tab_drops_its_answer_and_applies_the_shared_answer() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+        let tab = PropertyRow::field(Param::new("fill", "Fill", ParamKind::color(Some([1.0; 3]))));
+        let shared = PropertyRow::field(Param::new("outline", "Outline", ParamKind::color(Some([0.0; 3]))));
+        let tabs = vec![PropertiesTab::new("Appearance", vec![tab]).resettable()];
+        PropertiesDialog::new("properties", "Properties", tabs, values).shared(vec![shared])
+    }));
+    fixture.idle(6);
+    let opening = listed(&host, id);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "fill", json!([0.0, 0.0, 0.0])), Ok(()));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedPropertiesDialog>().expect("the dialog is open");
+        let picked = Srgba::rgb(1.0, 0.0, 1.0);
+        dialog.answer_color("fill", picked);
+        dialog.answer_color("outline", picked);
+        assert!(dialog.reset_tab(), "Reset Panel restores the edited fill");
+    }
+    fixture.idle(4);
+    let after = listed(&host, id);
+    assert_eq!(after["fill"], opening["fill"], "Reset Panel keeps the tab row at its opening default");
+    assert_eq!(after["outline"], json!([1.0, 0.0, 1.0]), "the shared row applies its answer");
+}
+
+/// The host's Reset covers the rows of every tab, with the row that opened without a value and the one that opened mixed. A
+/// form whose rows are read-only has no Reset.
+#[trial]
+fn a_reset_of_the_host_restores_every_tab_and_the_mixed_marks() {
+    check_host_reset(
+        |_| {
+            HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values))
+        },
+        &[("size", json!(20.0)), ("title", json!("hello")), ("extra", json!(5.0)), ("indent", json!(7.0))],
+    );
+
+    let mut fields = DialogFields::new();
+    fields.set_mixed("title");
+    let locked = Arc::new(AtomicBool::new(false));
+    let read_only = Arc::clone(&locked);
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", fields, move |values| {
+        PropertiesDialog::new("properties", "Properties", tabs(), values).read_only(read_only.load(Ordering::Relaxed))
+    }));
+    fixture.settle();
+    let mixed = || host.borrow().get_by_id::<HostedPropertiesDialog>(id).map(|dialog| dialog.fields().is_mixed("title"));
+    assert_eq!(mixed(), Some(true), "Title opens mixed");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "title", json!("hello")), Ok(()));
+    assert_eq!(mixed(), Some(false), "a text is no mixed value");
+
+    locked.store(true, Ordering::Relaxed);
+    assert!(!host.borrow().can_reset_by_id(id), "a read-only form has nothing to reset");
+    assert!(!host.borrow_mut().reset_by_id(&ctx, id), "and its Reset restores nothing");
+    assert_eq!(listed(&host, id).get("title"), Some(&json!("hello")), "the text stays");
+    locked.store(false, Ordering::Relaxed);
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the edit is still there to reset");
+    assert_eq!(mixed(), Some(true), "Title is mixed again");
+    fixture.settle();
+    assert_eq!(mixed(), Some(true), "the next passes keep the mark");
+}
+
+/// Reset Panel takes the mixed mark from a row without a default, which then has no value. The dialog has a Reset for that,
+/// and both the host's and the footer's mark the row again.
+#[trial]
+fn reset_restores_the_mixed_mark_that_reset_panel_took() {
+    for from_footer in [false, true] {
+        let mut fields = DialogFields::new();
+        fields.set_mixed("extra");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host
+            .borrow_mut()
+            .open(HostedPropertiesDialog::new("properties", fields, |values| PropertiesDialog::new("properties", "Properties", tabs(), values)));
+        fixture.idle(6);
+        let state = || {
+            let host = host.borrow();
+            let fields = host.get_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").fields();
+            (fields.is_mixed("extra"), fields.contains("extra"), host.can_reset_by_id(id))
+        };
+        assert_eq!(state(), (true, false, false), "from_footer {from_footer}: Extra opens mixed, with nothing to reset");
+
+        let reset_panel = fixture.by_label("Reset Panel").expect("a resettable tab shows the Reset Panel button");
+        fixture.click(&reset_panel).idle(4);
+        assert_eq!(state(), (false, false, true), "from_footer {from_footer}: Reset Panel takes the mark and leaves no value");
+
+        if from_footer {
+            fixture.hold(Modifiers::ALT).idle(2);
+            let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+            fixture.click(&reset).idle(4);
+            fixture.hold(Modifiers::NONE);
+        } else {
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset");
+        }
+        fixture.idle(4);
+        assert_eq!(state(), (true, false, false), "from_footer {from_footer}: Extra is mixed again");
+    }
+}
+
+/// The reason a host gives in the two tests below.
+const TOO_LARGE: &str = "Too large";
+
+/// Whether the dialog's OK is drawn disabled, and whether the reason of the host's refusal shows.
+fn refusal_drawn(fixture: &Fixture) -> (bool, bool) {
+    let ok = fixture.by_label("OK").expect("the OK button");
+    (fixture.tree().is_disabled_key(ok.node), fixture.by_label(TOO_LARGE).is_some())
+}
+
+/// A refusal of the host ends when a Reset or a set between two passes changes the values: OK answers with them before the
+/// next pass, and the next pass draws it enabled.
+#[trial]
+fn a_change_between_two_passes_ends_the_refusal_of_the_host() {
+    for (case, reset, size) in [("a Reset", true, 12.0), ("a set", false, 30.0)] {
+        for confirmed in [true, false] {
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let mut fixture = super::hosted::fixture(&host);
+            let ctx = fixture.ctx().clone();
+            let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+                PropertiesDialog::new("properties", "Properties", tabs(), values)
+            }));
+            fixture.idle(6);
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(20.0)), Ok(()));
+            host.borrow_mut().get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").refuse(Some(Label::from(TOO_LARGE)));
+            fixture.idle(4);
+            assert_eq!(refusal_drawn(&fixture), (true, true), "{case}: the refusal shows and keeps OK off");
+            assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "{case}: OK does not answer with the refused values");
+
+            if reset {
+                assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the dialog has a Reset");
+            } else {
+                assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(size)), Ok(()), "{case}");
+            }
+            if confirmed {
+                assert!(host.borrow_mut().confirm_by_id(&ctx, id), "{case}: OK answers before the next pass");
+                let answer = host.borrow_mut().take::<HostedPropertiesDialog>().and_then(DialogResult::ok).expect("OK answers the values");
+                assert_eq!(answer.number("size"), Some(size), "{case}: the answer has the changed value");
+            } else {
+                fixture.frame(Vec::new());
+                assert_eq!(refusal_drawn(&fixture), (false, false), "{case}: the next pass draws OK enabled and no reason");
+            }
+        }
+    }
+}
+
+/// Refused values stay refused when a Reset and a set between two passes restore them, because a host that compares the
+/// values of each pass finds no change. The dialog opened with the refused values, or a set gave them.
+#[trial]
+fn a_reset_to_the_refused_values_keeps_the_refusal_of_the_host() {
+    for opened_with in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = super::hosted::fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), |values| {
+            PropertiesDialog::new("properties", "Properties", tabs(), values)
+        }));
+        fixture.idle(6);
+        let set = || assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "size", json!(20.0)), Ok(()));
+        let reset = || assert!(host.borrow_mut().reset_by_id(&ctx, id), "the size is reset");
+        if !opened_with {
+            set();
+        }
+        host.borrow_mut().get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").refuse(Some(Label::from(TOO_LARGE)));
+        if opened_with {
+            set();
+            reset();
+        } else {
+            reset();
+            set();
+        }
+        for passes in [0, 1] {
+            fixture.idle(passes);
+            let confirmed = host.borrow_mut().confirm_by_id(&ctx, id);
+            assert!(!confirmed, "opened with {opened_with}, after {passes} passes: OK does not answer with the refused values");
+        }
+        assert_eq!(refusal_drawn(&fixture), (true, true), "opened with {opened_with}: the reason shows and OK stays off");
+    }
 }
 
 #[trial]

@@ -15,7 +15,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Label, Scale};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, check_reset_drops_answer, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
 use craft_color_ui::ui::{PanelSession, SystemPanel};
@@ -2538,6 +2538,73 @@ fn an_external_color_picker_blocks_the_window_and_answers_the_colour_the_app_set
     dialogs.borrow_mut().get_mut_by_id::<ColorPickerDialog>(id).expect("open").set_external(false);
     fixture.idle(4);
     assert!(fixture.by_label("OK").is_some(), "with the stand-in off the picker shows itself");
+}
+
+/// A Reset of the host returns to the opening color with its typed values, before the first pass too. A dialog whose color
+/// another window edits has no Reset of its own.
+#[trial]
+fn a_reset_of_the_host_returns_to_the_opening_color_with_its_typed_values() {
+    let values = ModelValues::new("cmyk", &[10.0, 20.0, 30.0, 40.0]);
+    let opened = Srgba::from_hex("#123456").expect("a color");
+    for passes in [0, 6] {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-reset", name: "Picker reset", version: "0" }).build()));
+        let ctx = fixture.ctx().clone();
+        let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", opened).kept(values));
+        fixture.idle(passes);
+        let colors = || dialogs.borrow().get::<ColorPickerDialog>().map(|dialog| (dialog.current(), dialog.opening())).expect("the picker is open");
+        assert!(!dialogs.borrow().can_reset_by_id(id), "after {passes} passes: the dialog opens with nothing to reset");
+        let set = dialogs.borrow_mut().set_json_field(&ctx, id, "color", serde_json::json!("#ff0000"));
+        assert_eq!(set, Ok(()), "after {passes} passes: the color is a field of the dialog");
+
+        dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker is open").set_external(true);
+        assert!(!dialogs.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the other window resets its own color");
+        dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker is open").set_external(false);
+        assert!(dialogs.borrow().can_reset_by_id(id), "after {passes} passes: the color can be reset");
+        assert!(dialogs.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: Reset restores the color");
+
+        let (current, opening) = colors();
+        assert_eq!(current, opening, "after {passes} passes: the opening color is back before the next pass");
+        assert_eq!(current.and_then(|picked| picked.model), Some(values), "after {passes} passes: with its typed values");
+        fixture.idle(4);
+        assert_eq!(colors(), (current, opening), "after {passes} passes: the next ones keep it");
+        assert!(!dialogs.borrow().can_reset_by_id(id), "after {passes} passes: nothing is left to reset");
+    }
+}
+
+/// A Reset of the host while a hex color is typed leaves the opening color, when an earlier edit had changed the color
+/// that the typing began with.
+#[trial]
+fn a_reset_of_the_host_while_a_hex_color_is_typed_leaves_the_opening_color() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    let ctx = fixture.ctx().clone();
+    let opened = Srgba::from_hex("#123456").expect("a color");
+    let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", opened).web_colors_remembered(false));
+    fixture.idle(6);
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "color", serde_json::json!("#ff0000")), Ok(()));
+    fixture.idle(4);
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("336699");
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#336699"), "the typed digits set the color");
+
+    assert!(dialogs.borrow_mut().reset_by_id(&ctx, id), "the picker has a Reset");
+    fixture.idle(4);
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#123456"), "the opening color stays");
+    assert!(!dialogs.borrow().can_reset_by_id(id), "nothing is left to reset");
+}
+
+#[trial]
+fn a_reset_drops_an_eyedropper_answer() {
+    check_reset_drops_answer(
+        |_| ColorPickerDialog::new("fill", "Fill", Srgba::rgb(0.0, 0.0, 0.0)),
+        |dialog| dialog.requests().answer_eyedropper("fill", SWATCH_BLUE),
+    );
 }
 
 /// A typed hex goes through the host's constraint once when it commits: a constraint that halves red gives f00 (a

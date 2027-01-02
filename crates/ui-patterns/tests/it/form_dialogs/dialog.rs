@@ -3267,6 +3267,28 @@ fn a_footer_row_flips_its_value_and_automation_sets_it() {
 }
 
 #[trial]
+fn a_reset_drops_a_waiting_parameter_footer_flip() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "grid", DialogFields::new(), gridded));
+    fixture.idle(6);
+    let grid = || on_dialog(&host, |dialog| dialog.fields().bool("grid")).flatten();
+    let button = fixture.by_label("Show Grid").expect("the footer has the row's button");
+    fixture.press(&button).release(&button);
+    assert_eq!(grid(), Some(false), "the flip waits for the next pass");
+
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the parameter dialog has a Reset");
+    fixture.idle(4);
+    assert_eq!(grid(), Some(false), "Reset keeps the opening value");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+
+    let button = fixture.by_label("Show Grid").expect("the footer still has the row's button");
+    fixture.click(&button).idle(4);
+    assert_eq!(grid(), Some(true), "a press after Reset flips the value");
+}
+
+#[trial]
 fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
     let mut fixture = host_fixture(&host, &twice);

@@ -2215,7 +2215,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             (_, _) => {
                 // The floor is of the whole collection, the style's padding included.
                 let floor = env.get::<crate::contract::overlay::LayerFloor>().0 - self.style_room().x;
-                let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
+                let widest = self.largest(ui.ctx(), id).filter(|_| comp.width_from_items()).map_or(0.0, |largest| largest.x);
                 // Columns side by side at their own widths: a `Content` column takes its widest cell, not the share of
                 // the widest row it would get.
                 let columns = if self.header.has_columns() { self.header.content_width() } else { 0.0 };

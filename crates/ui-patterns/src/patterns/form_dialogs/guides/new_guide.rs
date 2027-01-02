@@ -3,7 +3,9 @@
 use super::layout::{GuideLength, GuideUnits};
 use crate::runtime::requests::HostAnswer;
 
-use super::{FormDialog, GUIDE_LIMIT, GuideDialogWords, HostRequests, NEW_GUIDE_COLOR_KEY, apply_color_answers, color_json, color_row, read_color};
+use super::{
+    FormDialog, FormReset, GUIDE_LIMIT, GuideDialogWords, HostRequests, NEW_GUIDE_COLOR_KEY, apply_color_answers, color_json, color_row, read_color,
+};
 use crate::canvas_data::{Guide, GuideColor, GuideKey};
 
 use crate::choice::{Radio, RadioGroup, Segmented};
@@ -176,9 +178,12 @@ pub struct NewGuideDialog<'a> {
     /// confirmed ones for the next open. Edit Selected Guides neither recalls nor stores.
     #[prop]
     remember: Option<SaveKey>,
-    /// Whether the values already start from the remembered ones, so the first pass recalls nothing: a hosted
-    /// dialog recalls before any pass, and automation may have set a field since.
+    /// Whether the values already start from the edited guide's or the remembered ones, so the first pass fills nothing in:
+    /// a hosted dialog fills them before any pass, and automation may have set a field since.
     recalled: bool,
+    /// Where the hosted dialog keeps Reset.
+    #[prop(vis = "pub(crate)")]
+    hosted_reset: Option<&'a mut FormReset<NewGuideValues>>,
     /// How the guide is coloured: with a Colour row, or in the app's preference.
     #[prop]
     coloring: GuideColoring,
@@ -206,6 +211,7 @@ impl<'a> NewGuideDialog<'a> {
             open: None,
             remember: None,
             recalled: false,
+            hosted_reset: None,
             coloring: GuideColoring::default(),
             automation_key: None,
             title: None,
@@ -226,7 +232,7 @@ impl<'a> NewGuideDialog<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewGuideOutput {
         let memory = self.memory_key().cloned();
-        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, title, .. } = self;
+        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, hosted_reset, coloring, automation_key, title, .. } = self;
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();
@@ -237,6 +243,9 @@ impl<'a> NewGuideDialog<'a> {
         }
         if let Some(open) = open {
             dialog = dialog.opened(open);
+        }
+        if let Some(reset) = hosted_reset {
+            dialog = dialog.hosted_reset(reset);
         }
         let choice = env.get::<GuideOrientationChoice>();
         let mut orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
@@ -249,12 +258,11 @@ impl<'a> NewGuideDialog<'a> {
         }
         let mut ok_enabled = true;
         let shown = dialog.show(ui, |ui, form, values| {
-            let first = form.first();
-            if let (true, Some((guide, preference))) = (first, &edit) {
-                *values = NewGuideValues::of_guide(guide, *preference);
-            }
-            if let (true, false, Some(remembered)) = (first, recalled, memory.as_ref().and_then(|key| recall(ui.ctx(), key))) {
-                *values = remembered;
+            if form.first()
+                && !recalled
+                && let Some(opening) = opening_of(ui.ctx(), edit.as_ref(), memory.as_ref())
+            {
+                *values = opening;
             }
             apply_color_answers(form.take_answers(), NEW_GUIDE_COLOR_KEY, &mut values.color);
             if let Some(message) = &error {
@@ -302,6 +310,15 @@ struct Remembered {
     along: Axis,
     position_px: f64,
     color: [u8; 4],
+}
+
+/// The values a dialog opens with in place of the binding's: the edited guide's, or the ones a new guide remembers in
+/// `memory`. `None` keeps the binding's.
+fn opening_of(ctx: &egui::Context, edit: Option<&(Guide, Rgba)>, memory: Option<&SaveKey>) -> Option<NewGuideValues> {
+    match edit {
+        Some((guide, preference)) => Some(NewGuideValues::of_guide(guide, *preference)),
+        None => recall(ctx, memory?),
+    }
 }
 
 /// The values remembered under `key`, once a new guide was confirmed with it.
@@ -413,8 +430,10 @@ pub struct HostedNewGuideDialog {
     /// The app's message shown above the fields, set with [`set_error`](Self::set_error); it replaces the one
     /// `build` gives while set.
     error: Option<Label>,
-    /// Whether the remembered values were recalled into `values`: once, before the first show, OK or set reads them.
+    /// Whether `values` were filled from the edited guide or the remembered ones: once, before the first show, OK, set or
+    /// Reset reads them.
     recalled: bool,
+    reset: FormReset<NewGuideValues>,
     /// Whether the last pass's OK took the values: `false` while the Position text did not parse.
     ok_enabled: bool,
 }
@@ -430,20 +449,25 @@ impl HostedNewGuideDialog {
             open: true,
             error: None,
             recalled: false,
+            reset: FormReset::new(values),
             ok_enabled: true,
         }
     }
 
-    /// Replaces the opening values with the remembered ones, once, as the dialog's first pass would: automation may
-    /// set or confirm before any pass.
+    /// Replaces the values given to [`new`](Self::new) with the edited guide's or the remembered ones, once, as the
+    /// dialog's first pass would: automation may set, reset or confirm before any pass. Reset restores them.
     fn recall(&mut self, ctx: &egui::Context) {
         if std::mem::replace(&mut self.recalled, true) {
             return;
         }
-        let memory = (self.build)(Bind::bound(&mut self.values)).memory_key().cloned();
-        if let Some(remembered) = memory.and_then(|key| recall(ctx, &key)) {
-            self.values = remembered;
+        let opening = {
+            let dialog = (self.build)(Bind::bound(&mut self.values));
+            opening_of(ctx, dialog.edit.as_ref(), dialog.memory_key())
+        };
+        if let Some(opening) = opening {
+            self.values = opening;
         }
+        self.reset = FormReset::new(self.values);
     }
 
     /// The values the dialog shows.
@@ -498,7 +522,10 @@ impl StackDialog for HostedNewGuideDialog {
     /// Sets a field as its row does: `position` is in the ruler unit and held to the guide limit; `color` picks the
     /// named colour it matches, else Custom.
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
-        self.recall(ctx);
+        // Before the first show a refusal leaves the app's values, as a refused list does.
+        if !self.recalled {
+            return self.set_json_fields(ctx, &[(field.to_owned(), value)]);
+        }
         let units = (self.build)(Bind::bound(&mut self.values)).units;
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         let values = &mut self.values;
@@ -529,14 +556,30 @@ impl StackDialog for HostedNewGuideDialog {
     /// the remembered values were not read before, they come in with the first field: an empty list leaves them out, and
     /// a refusal takes them out again.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let before = (self.values, self.recalled, self.ok_enabled);
+        let before = (self.values, self.recalled, self.ok_enabled, self.reset.clone());
         for (field, value) in fields {
+            self.recall(ctx);
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.values, self.recalled, self.ok_enabled) = before;
+                (self.values, self.recalled, self.ok_enabled, self.reset) = before;
                 return Err(refusal);
             }
         }
         Ok(())
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.values)
+    }
+
+    /// Restores the values, and OK takes them: the restored position replaces the text the field held.
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.recall(ctx);
+        self.ok_enabled = true;
+        let reset = self.reset.reset(ctx, &mut self.values);
+        if reset {
+            self.requests.drop_answers();
+        }
+        reset
     }
 
     fn id(&self) -> DialogId {
@@ -547,7 +590,8 @@ impl StackDialog for HostedNewGuideDialog {
         self.recall(ui.ctx());
         let measuring = crate::runtime::measure::active(ui.ctx());
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
-        let mut dialog = (self.build)(Bind::bound(&mut self.values)).answers(answers).opened(Bind::bound(&mut self.open));
+        let mut dialog =
+            (self.build)(Bind::bound(&mut self.values)).answers(answers).opened(Bind::bound(&mut self.open)).hosted_reset(&mut self.reset);
         dialog.recalled = true;
         if self.error.is_some() {
             dialog.error = self.error.clone();

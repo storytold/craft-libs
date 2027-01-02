@@ -32,11 +32,14 @@ pub mod sections;
 #[cfg(feature = "testing")]
 mod testing_internals;
 
-/// The fixture, the suite runner and the story helpers, with `internals`: crate-private logic the trials check
-/// without a frame.
+/// The fixture, the suite runner and the story helpers, with `check_host_reset`, the check of a hosted dialog's Reset, and
+/// `internals`: crate-private logic the trials check without a frame.
 #[cfg(feature = "testing")]
 pub mod testing {
+    mod host_reset;
+
     pub use craft_ui_widgets::testing::*;
+    pub use host_reset::{check_host_reset, check_reset_drops_answer};
 
     pub mod internals {
         //! Crate-private logic the trials check without a frame.

@@ -352,6 +352,8 @@ pub struct FormatOptionsOutput {
     pub closed: Option<CloseReason>,
     /// The options, the pass the dialog closed as OK.
     pub result: Option<FormatOptions>,
+    /// The focus scope of the rows, while they show.
+    scope: Option<egui::Id>,
 }
 
 impl Outcome for FormatOptionsOutput {
@@ -432,7 +434,7 @@ impl<'a> FormatOptionsDialog<'a> {
         }
         let shown = dialog.show(ui);
         let result = shown.result.as_ref().map(|result| answer(start, &result.fields));
-        FormatOptionsOutput { response: shown.response, closed: shown.closed, result }
+        FormatOptionsOutput { response: shown.response, closed: shown.closed, result, scope: shown.scope }
     }
 }
 
@@ -485,6 +487,8 @@ pub struct HostedFormatOptions {
     fields: DialogFields,
     /// The values right after the fields were opened (defaults filled): what Reset restores.
     opening: DialogFields,
+    /// The focus scope of the rows, from the first pass on: Reset drops what was typed into them.
+    scope: Option<egui::Id>,
     /// The numbering of the options the estimate is asked for.
     revisions: Revisions<FormatOptions>,
     /// The request the app has not taken yet.
@@ -522,6 +526,7 @@ impl HostedFormatOptions {
             words: Env::of_root(ctx).words::<FormatOptionsWords>(),
             fields: DialogFields::new(),
             opening: DialogFields::new(),
+            scope: None,
             revisions: Revisions::default(),
             wanted: None,
             estimate: None,
@@ -604,6 +609,18 @@ impl StackDialog for HostedFormatOptions {
         Ok(())
     }
 
+    fn can_reset(&self) -> bool {
+        self.fields != self.opening
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(scope) = self.scope {
+            crate::contract::retire_drafts(ctx, scope, None);
+        }
+        self.fields = self.opening.clone();
+        true
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
@@ -619,6 +636,8 @@ impl StackDialog for HostedFormatOptions {
             opening: Some(self.opening.clone()),
         }
         .show(ui);
+        // A measuring run opens no scope.
+        self.scope = shown.scope.or(self.scope);
         #[cfg(feature = "testing")]
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);

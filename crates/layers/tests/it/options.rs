@@ -3,13 +3,16 @@
 
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::options::LayersSettings;
+use craft_layers::ui::options::{LayersOptions, LayersOptionsDialog, LayersSettings};
 use craft_layers::ui::panel::LayersPanel;
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart};
 use craft_ui::contract::Tracked;
+use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::list::{ThumbPoints, ThumbSize};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Vec2};
+use craft_ui::testing::{Fixture, Registry, trial};
+use egui::{Modifiers, Rect, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The panel's room: wide enough for a row's parts and inside the 800 by 600 screen of a fixture.
 const PANEL: Vec2 = Vec2::new(420.0, 560.0);
@@ -32,6 +35,48 @@ fn a_custom_thumbnail_size_round_trips_through_the_saved_section() {
     too_large["options"]["thumbnail_size"]["Custom"] = serde_json::Value::from(u16::MAX);
     let clamped: LayersSettings = serde_json::from_value(too_large).expect("a size outside the range still reads");
     assert_eq!(clamped.options.thumbnail_size, ThumbSize::Custom(ThumbPoints::new(ThumbPoints::MAX)), "the size is clamped");
+}
+
+/// A Reset of the host restores the options that Layers Panel Options opened with, and OK answers them.
+#[trial]
+fn a_reset_of_the_host_restores_the_panel_options() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(LayersOptionsDialog::new(LayersOptions::default()));
+    fixture.idle(10);
+    assert!(!host.borrow().can_reset_by_id(id), "the dialog opens with nothing to reset");
+    let expand = fixture.by_label("Expand New Effects").expect("the check box");
+    fixture.click(&expand).idle(4);
+    assert!(host.borrow().can_reset_by_id(id), "the host can reset the click");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "Reset restores the check box");
+    assert!(!host.borrow().can_reset_by_id(id), "nothing is left to reset");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).idle(4);
+    let answer = host.borrow_mut().take::<LayersOptionsDialog>().and_then(DialogResult::ok);
+    assert_eq!(answer, Some(LayersOptions::default()), "OK answers the opening options");
+}
+
+/// The story of Layers Panel Options keeps the options it opened with, so its footer's Reset takes an edit back.
+#[trial]
+fn the_footer_reset_takes_back_an_edit_in_the_story_of_the_panel_options() {
+    let registry = Registry::of(&[testing::register]);
+    let story = registry.stories().iter().find(|entry| (entry.type_name)().ends_with("LayersOptionsDialog")).expect("the dialog's story");
+    let mut fixture = Fixture::story(&story.story);
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(10);
+    let expand = fixture.by_label("Expand New Effects").expect("the check box");
+    let opening = fixture.tree().toggled_of(expand.node);
+    fixture.click(&expand).idle(4);
+    assert_ne!(fixture.tree().toggled_of(expand.node), opening, "the click changes the check box");
+
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    assert!(!fixture.tree().is_disabled_key(reset.node), "the edit enables Reset");
+    fixture.click(&reset).idle(2);
+    fixture.hold(Modifiers::NONE).idle(4);
+    assert_eq!(fixture.tree().toggled_of(expand.node), opening, "Reset restores the check box");
 }
 
 /// The rect of the Background row and of its thumbnail in a panel whose settings are `settings`.

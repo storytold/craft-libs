@@ -12,7 +12,7 @@ use craft_ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ListWords, ThumbSize};
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset};
 use craft_ui::runtime::env::Env;
 use craft_ui::sections::GroupBox;
 use egui::{Color32, ColorImage, Context, Ui};
@@ -282,12 +282,13 @@ fn sample_image() -> ColorImage {
 pub struct LayersOptionsDialog {
     id: DialogId,
     options: LayersOptions,
+    reset: FormReset<LayersOptions>,
 }
 
 impl LayersOptionsDialog {
     /// The dialog over `initial`: the panel's current Panel Options.
     pub fn new(initial: LayersOptions) -> Self {
-        Self { id: dialog_id("layers-options"), options: initial }
+        Self { id: dialog_id("layers-options"), reset: FormReset::new(initial.clone()), options: initial }
     }
 }
 
@@ -302,7 +303,8 @@ impl StackDialog for LayersOptionsDialog {
         let env = Env::of(ui);
         let words = env.words::<LayersOptionsWords>();
         let list = env.words::<ListWords>();
-        let shown = FormDialog::new(words.title.clone(), Bind::bound(&mut self.options)).show(ui, |ui, _, options| {
+        let form = FormDialog::new(words.title.clone(), Bind::bound(&mut self.options)).hosted_reset(&mut self.reset);
+        let shown = form.show(ui, |ui, _, options| {
             GroupBox::new(words.thumbnail_size.clone(), None).show(ui, |ui, _| {
                 RadioGroup::new(words.thumbnail_size.clone(), Bind::bound(&mut options.thumbnail_size)).show(ui, |ui, cx| {
                     Stack::new().show(ui, |ui, _| {
@@ -349,5 +351,13 @@ impl StackDialog for LayersOptionsDialog {
 
     fn confirm(&mut self, _ctx: &Context) -> Option<LayersOptions> {
         Some(self.options.clone())
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.options)
+    }
+
+    fn reset(&mut self, ctx: &Context) -> bool {
+        self.reset.reset(ctx, &mut self.options)
     }
 }

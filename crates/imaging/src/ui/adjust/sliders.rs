@@ -639,7 +639,11 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
                 let after = make(&base, after);
                 Some(EditEvent::commit(*id, Mixed::Same(base), after))
             }
-            EditEvent::Cancel { id, reason, .. } => Some(EditEvent::cancel(*id, *reason, self.began.take().map(Mixed::Same))),
+            EditEvent::Cancel { id, reason, before, .. } => {
+                // The event has no value before it when the app changed the value under the gesture. That value stays.
+                let began = self.began.take().filter(|_| before.is_some());
+                Some(EditEvent::cancel(*id, *reason, began.map(Mixed::Same)))
+            }
             EditEvent::Set { after, label, doc_key, .. } => {
                 Some(EditEvent::set(Mixed::Same(self.before()), make(&self.now, after), label.clone(), *doc_key))
             }

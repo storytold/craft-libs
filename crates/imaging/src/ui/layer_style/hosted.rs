@@ -10,7 +10,7 @@ use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, DisabledLook, Entry, MeasureCx, PaintUi, Props as _, Role, Sampler as _, Show as _,
 };
 use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset};
 use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
@@ -202,6 +202,7 @@ pub struct HostedLayerStyle {
     label: Label,
     open: bool,
     draft: LayerStyleDraft,
+    reset: FormReset<LayerStyleDraft>,
     channel_names: Vec<String>,
     blend_if_names: Option<Vec<String>>,
     blend_if_entries: Option<Vec<Entry<usize>>>,
@@ -240,6 +241,7 @@ impl HostedLayerStyle {
             id: dialog_id(KEY),
             label: label.into(),
             open: true,
+            reset: FormReset::new(draft.clone()),
             draft,
             channel_names,
             blend_if_names: None,
@@ -396,10 +398,15 @@ impl HostedLayerStyle {
     }
 
     /// Shows the Name field above the effect list on every page, holding `name` (the layer's): the draft's
-    /// [`name`](LayerStyleDraft::name). The text at OK comes back in [`LayerStyleAnswer::name`].
+    /// [`name`](LayerStyleDraft::name). The text at OK comes back in [`LayerStyleAnswer::name`]. Reset restores this text
+    /// and leaves the rest of the draft it restores as it is.
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
-        self.draft.name = Some(name.into());
+        let name = name.into();
+        let mut opening = self.reset.opening().unwrap_or(&self.draft).clone();
+        opening.name = Some(name.clone());
+        self.reset = FormReset::new(opening);
+        self.draft.name = Some(name);
         self
     }
 
@@ -413,7 +420,9 @@ impl HostedLayerStyle {
         self.comparing
     }
 
-    /// The draft, for the app's answers to [`LayerStyleAsk`]s (an applied style preset, stored defaults).
+    /// The draft, for the app's answers to [`LayerStyleAsk`]s (an applied style preset, stored defaults). Every change is
+    /// an edit, also before the first pass: Reset restores the draft given to [`new`](Self::new), with the text given to
+    /// [`name`](Self::name).
     pub fn draft_mut(&mut self) -> &mut LayerStyleDraft {
         &mut self.draft
     }
@@ -473,6 +482,7 @@ impl StackDialog for HostedLayerStyle {
             label,
             open,
             draft,
+            reset,
             channel_names,
             blend_if_names,
             blend_if_entries,
@@ -510,6 +520,7 @@ impl StackDialog for HostedLayerStyle {
         let mut preview = previewing;
         let shown = FormDialog::new(label.clone(), Bind::bound(&mut *draft))
             .opened(Bind::bound(open))
+            .hosted_reset(reset)
             .preview(Some(Bind::bound(&mut preview)))
             .button_place(ButtonPlace::Side)
             .extra_buttons([FooterButton::new(new_style, DialogRole::Other).stays_open(true)])
@@ -622,6 +633,14 @@ impl StackDialog for HostedLayerStyle {
 
     fn confirm(&mut self, _: &Context) -> Option<LayerStyleAnswer> {
         Some(LayerStyleAnswer::of(&self.draft))
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.draft)
+    }
+
+    fn reset(&mut self, ctx: &Context) -> bool {
+        self.reset.reset(ctx, &mut self.draft)
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {

@@ -9,7 +9,7 @@ use craft_ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDi
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{FormDialog, FormReset};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::open::{OpenRequest, request_open};
@@ -138,6 +138,7 @@ pub struct MarkerDialog {
     error: Option<Label>,
     automation_key: Option<Arc<str>>,
     add_color: bool,
+    reset: FormReset<MarkerDraft>,
 }
 
 // The link rule is a closure: two dialogs hold the same rule when they hold the same `Arc`.
@@ -159,6 +160,7 @@ impl PartialEq for MarkerDialog {
             && self.error == other.error
             && self.automation_key == other.automation_key
             && self.add_color == other.add_color
+            && self.reset.opening() == other.reset.opening()
     }
 }
 
@@ -179,6 +181,7 @@ impl MarkerDialog {
         };
         MarkerDialog {
             id: marker.id,
+            reset: FormReset::new(draft.clone()),
             draft,
             format,
             fields: MarkerFields::Basic,
@@ -200,6 +203,7 @@ impl MarkerDialog {
 
     /// The draft the dialog starts from.
     pub fn draft(mut self, draft: MarkerDraft) -> Self {
+        self.reset = FormReset::new(draft.clone());
         self.draft = draft;
         self
     }
@@ -384,6 +388,7 @@ impl StackDialog for MarkerDialog {
         let narrow = review && ui.ctx().content_rect().width() < env.tokens.size.dialog.columns;
         let place = if narrow { ButtonPlace::Foot } else { ButtonPlace::Side };
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
+            .hosted_reset(&mut self.reset)
             .ok_key("apply")
             .outer_gesture(true)
             // A row of the buttons reads Done, Cancel, then the Review's own buttons in their order, as FilmCraft's.
@@ -527,6 +532,14 @@ impl StackDialog for MarkerDialog {
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
+    }
+
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.draft)
+    }
+
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        self.reset.reset(ctx, &mut self.draft)
     }
 }
 

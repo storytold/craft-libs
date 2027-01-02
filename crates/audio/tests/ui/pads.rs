@@ -189,3 +189,53 @@ fn a_bottom_up_pad_reads_its_position_in_the_source() {
     let expected = [(10, 0, 4), (11, 1, 5), (12, 2, 0), (13, 3, 1), (14, 4, 2), (15, 5, 3)];
     assert_eq!(seen, expected, "the key, the position in the source and the place on screen");
 }
+
+/// A grid of pads reads the width it asks for from the style. So a host sized by its content, and a label that asks for
+/// the least width of its control, do not build every pad once more to measure it.
+#[trial]
+fn a_pad_grid_that_is_given_no_width_builds_each_pad_once() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::form::Field;
+    use craft_ui::layout_components::{Row, Stack};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        GivesTheWidth,
+        SizedByItsContent,
+        Label,
+    }
+    // The most pads that one pass built. Each pass reads the count of the pass before it.
+    let most_built = |host: Host| {
+        let most = Rc::new(Cell::new(0));
+        let seen = most.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let built = craft_ui::testing::row_builds(ui.ctx()).iter().map(|(_, builds)| builds).sum::<u32>();
+            seen.set(seen.get().max(built));
+            let pads: Vec<usize> = (0..PADS).collect();
+            let source = keyed(&pads, |pad: &usize| *pad);
+            let grid = |ui: &mut egui::Ui| {
+                let _ = PadGrid::new("Pads").show_items(ui, &source, &mut |key, _| Pad::new(format!("{}", key + 1)));
+            };
+            match host {
+                Host::GivesTheWidth => grid(ui),
+                Host::SizedByItsContent => {
+                    let _ = Row::new().show(ui, |ui, _| {
+                        let _ = Stack::new().show(ui, |ui, _| grid(ui));
+                    });
+                }
+                Host::Label => {
+                    let _ = Field::new("Pads").show(ui, |ui, _| grid(ui));
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 480.0)).idle(4);
+        most.get()
+    };
+    let given = most_built(Host::GivesTheWidth);
+    assert!(given as usize >= PADS, "every pad is shown: {given}");
+    for host in [Host::SizedByItsContent, Host::Label] {
+        let built = most_built(host);
+        assert!(built as usize >= PADS, "{host:?}: every pad is shown: {built}");
+        assert!(built < 2 * given, "{host:?}: a pass built {built} pads, and {given} where the host gives the width");
+    }
+}

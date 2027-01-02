@@ -794,6 +794,16 @@ impl SaveForWebOptions {
         options
     }
 
+    /// The options that a dialog opens with from these remembered ones. A dialog that does not show the preview color
+    /// list (`preview_color` is false) cannot show or reset its choice, so it opens with the default one.
+    pub(super) fn recalled(&self, preview_color: bool) -> Self {
+        let mut options = self.remembered();
+        if !preview_color {
+            options.preview_color = WebPreviewColor::default();
+        }
+        options
+    }
+
     /// What decides the palette the encoder generates: a change of it drops the host's edits of the generated table.
     /// An automatic count ignores `colors`, so the count is left out while it is on.
     pub(super) fn reduction(&self) -> (WebFormat, ColorTable, u16, bool) {

@@ -2914,12 +2914,14 @@ pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, c
     }
 }
 
-/// The keys of the rows of `params` whose values differ between `before` and `after`: a row's own key, its unit key, a
-/// custom row's companions or a Files row's folder and mode. Every record of the rows an edit changed reads this rule.
+/// The keys of the rows of `params` whose values or mixed marks differ between `before` and `after`: a row's own key, its
+/// unit key, a custom row's companions or a Files row's folder and mode. Every record of the rows an edit changed reads
+/// this rule.
 pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &DialogFields) -> Vec<String> {
     let differs = |key: &str| match (before.get(key), after.get(key)) {
         (Some(before), Some(after)) => !before.same_as(after),
-        (before, after) => before != after,
+        (None, None) => before.is_mixed(key) != after.is_mixed(key),
+        _ => true,
     };
     params
         .iter()
@@ -2977,4 +2979,21 @@ pub(crate) fn fill_defaults(params: &[Param], fields: &mut DialogFields) {
             fields.set(units.key(), FieldValue::Text(unit.id.clone()));
         }
     }
+}
+
+/// Opens the rows of `params` that a hosted dialog has added since it opened: each key that `opening` has no value or
+/// mixed mark for gets its row's default there, and in `fields` too unless `fields` has one of its own. So an added row
+/// is nothing to reset, and Reset restores its default.
+pub(crate) fn open_added_rows(params: &[Param], opening: &mut DialogFields, fields: &mut DialogFields) {
+    let mut opened = opening.clone();
+    fill_defaults(params, &mut opened);
+    if opened.len() == opening.len() {
+        return;
+    }
+    for (key, value) in opened.iter() {
+        if !opening.contains(key) && !fields.contains(key) && !fields.is_mixed(key) {
+            fields.set(key, value.clone());
+        }
+    }
+    *opening = opened;
 }

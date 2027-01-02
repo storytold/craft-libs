@@ -79,4 +79,5 @@ pub(crate) mod transform_interpolation_label;
 pub(crate) mod presets;
 
 // dialogs-w13
+pub(crate) mod hosted_reset;
 pub(crate) mod pattern_fill;

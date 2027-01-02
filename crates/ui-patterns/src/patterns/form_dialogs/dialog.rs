@@ -10,7 +10,7 @@ use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, List
 
 use super::form::{FormDialog, FormDialogWords};
 use super::host_requests::HostRequests;
-use super::param::{Param, ParamKind, edited_rows, fill_defaults, open_fields, set_color_field};
+use super::param::{Param, ParamKind, edited_rows, fill_defaults, open_added_rows, open_fields, set_color_field};
 use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 
 use super::rows::{AccessLink, AccessRelay, AccessShare, ParamRows, ParamRowsOutput, RadioLayout};
@@ -538,6 +538,9 @@ pub struct ParamDialog<'a> {
     /// The host's answers to the requests of earlier passes; the dialog writes them into its values first.
     #[prop]
     answers: Vec<HostAnswer>,
+    /// Whether this pass drops a footer flip queued before a host Reset.
+    #[prop(vis = "pub(crate)")]
+    drop_footer_flip: bool,
     /// Marks the bound values as opened by the host with `opening`, so the first pass doesn't open them again and
     /// Reset restores `opening`.
     #[prop(vis = "pub(crate)")]
@@ -666,6 +669,7 @@ impl<'a> ParamDialog<'a> {
             below: None,
             shaped: None,
             answers: Vec::new(),
+            drop_footer_flip: false,
             values_opened: None,
             centre: None,
             preview_colors: Vec::new(),
@@ -834,6 +838,7 @@ impl<'a> ParamDialog<'a> {
             below,
             shaped,
             answers,
+            drop_footer_flip,
             values_opened,
             centre,
             preview_colors,
@@ -1006,7 +1011,7 @@ impl<'a> ParamDialog<'a> {
                 }
             }
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
-            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
+            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values, drop_footer_flip);
             if let Some(presets) = &presets {
                 let mut memory = std::mem::take(cx.memory::<PresetMemory>());
                 // A hosted dialog's applied preset stands in for the memory's while the row shows.
@@ -1457,10 +1462,11 @@ fn footer_flips<R>(ctx: &Context, f: impl FnOnce(&mut FooterFlips) -> R) -> R {
 }
 
 impl FooterToggles {
-    pub(super) fn apply(ctx: &Context, owner: egui::Id, rows: &[&Param], values: &mut DialogFields) {
-        if !rows.is_empty()
+    pub(super) fn apply(ctx: &Context, owner: egui::Id, rows: &[&Param], values: &mut DialogFields, drop_flip: bool) {
+        if (!rows.is_empty() || drop_flip)
             && !crate::runtime::measure::active(ctx)
             && let Some(flip) = footer_flips(ctx, |flips| flips.ready.remove(&owner))
+            && !drop_flip
             && let Some(param) = rows.iter().find(|param| param.key == flip && param.visible(values) && param.enabled(values))
         {
             let before = values.get(&flip).cloned();
@@ -2105,6 +2111,8 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    /// A Reset ran since the last pass: the next one drops a press of a footer row that waits for it.
+    drop_footer_flip: bool,
     /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
     /// host gives one.
     drawn_colors: Option<Option<DrawnColors>>,
@@ -2278,6 +2286,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drop_footer_flip: false,
             drawn_colors: None,
             row_alert: None,
             previews,
@@ -2585,11 +2594,23 @@ impl HostedParamDialog {
         self.requests.take_help_link()
     }
 
-    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them.
-    fn reset_goal(&self) -> DialogFields {
+    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them. `None` in a dialog whose
+    /// footer never shows Reset: a read-only one, or one with neither `alt_resets` nor a Reset button.
+    fn reset_goal(&self) -> Option<DialogFields> {
         let mut fields = self.fields.clone();
-        let reset_to = (self.build)(&mut fields).reset_to;
-        reset_target(&self.opening, reset_to.as_ref())
+        let ParamDialog { read_only, alt_resets, reset_button, reset_to, .. } = (self.build)(&mut fields);
+        let resets = !read_only && (alt_resets || reset_button);
+        resets.then(|| reset_target(&self.opening, reset_to.as_ref()))
+    }
+
+    /// Gives the rows that `build` added since the dialog opened their defaults, in the values and in the ones Reset
+    /// restores. It reads the rows over the opening values: a row that `build` adds for an edited value is a part of that
+    /// edit.
+    fn open_added_rows(&mut self) {
+        let mut values = self.opening.clone();
+        let ParamDialog { params, tabs, .. } = (self.build)(&mut values);
+        let rows = every_param(params, &tabs).into_owned();
+        open_added_rows(&rows, &mut self.opening, &mut self.fields);
     }
 
     /// Reconciles model invalidations with the registered drafts before acceptance can read them.
@@ -2858,6 +2879,7 @@ impl StackDialog for HostedParamDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        self.open_added_rows();
         let was_waiting = self.held.is_waiting();
         let finishing = self.held.is_accepted();
         let measuring = crate::runtime::measure::active(ui.ctx());
@@ -2901,6 +2923,7 @@ impl StackDialog for HostedParamDialog {
             .preview_on(Bind::bound(&mut self.preview_on))
             .values_opened(self.opening.clone())
             .answers(answers)
+            .drop_footer_flip(!measuring && std::mem::take(&mut self.drop_footer_flip))
             .preview_colors(self.requests.previewed_colors().to_vec())
             .field_refusals(self.field_refusals.clone());
         if let Some(drawn) = &self.drawn_colors {
@@ -3055,18 +3078,20 @@ impl StackDialog for HostedParamDialog {
         Ok(())
     }
 
-    /// Whether the Reset footer's restore would change the values.
+    /// Whether the dialog has a Reset that would change the values.
     fn can_reset(&self) -> bool {
-        self.fields != self.reset_goal()
+        self.reset_goal().is_some_and(|goal| self.fields != goal)
     }
 
-    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them.
+    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them. `true` also when the dialog
+    /// has these values already; `false`, with the dialog as it was, when its footer never shows Reset.
     fn reset(&mut self, ctx: &Context) -> bool {
+        let Some(goal) = self.reset_goal() else { return false };
         self.retire_drafts(ctx);
-        let target = self.reset_goal();
-        let changed = self.fields != target;
-        self.fields = target;
-        changed
+        self.fields = goal;
+        self.requests.drop_answers();
+        self.drop_footer_flip = true;
+        true
     }
 
     /// Answers OK as the button does: none while OK is disabled. The result keeps what a remembering dialog saves. A

@@ -24,7 +24,7 @@ pub use new_guide::{
 use super::color_choice::{self, ColorChoice, ColorRowTexts, apply_color_answers};
 use crate::runtime::requests::HostAnswer;
 
-use super::{FormDialog, HostRequests};
+use super::{FormDialog, FormReset, HostRequests};
 use crate::canvas_data::{Guide, GuideColor};
 
 use crate::choice::Checkbox;
@@ -309,6 +309,9 @@ pub struct GuideLayoutDialog<'a> {
     /// Binds the Preview check box to `preview`; without it every open starts with Preview on.
     #[prop]
     preview: Option<Bind<'a, bool>>,
+    /// Where the hosted dialog keeps Reset.
+    #[prop(vis = "pub(crate)")]
+    hosted_reset: Option<&'a mut FormReset<GuideLayoutValues>>,
 }
 
 impl<'a> GuideLayoutDialog<'a> {
@@ -324,12 +327,13 @@ impl<'a> GuideLayoutDialog<'a> {
             answers: Vec::new(),
             open: None,
             preview: None,
+            hosted_reset: None,
         }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> GuideLayoutOutput {
-        let GuideLayoutDialog { units, document, values, artboards, existing, first_key, answers, open, preview } = self;
+        let GuideLayoutDialog { units, document, values, artboards, existing, first_key, answers, open, preview, hosted_reset } = self;
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();
@@ -337,6 +341,9 @@ impl<'a> GuideLayoutDialog<'a> {
             FormDialog::new(words.layout_title.clone(), values).outer_gesture(true).answers(answers).preview(preview).button_place(ButtonPlace::Side);
         if let Some(open) = open {
             dialog = dialog.opened(open);
+        }
+        if let Some(reset) = hosted_reset {
+            dialog = dialog.hosted_reset(reset);
         }
         let valid = RefCell::new(None::<Vec<Guide>>);
         let last = RefCell::new(None::<Vec<Guide>>);
@@ -611,6 +618,7 @@ pub struct HostedGuideLayoutDialog {
     /// The Preview check box, bound to the dialog's `preview` prop so automation reads and sets it. Starts on, as
     /// the unbound dialog does at every open.
     preview_on: bool,
+    reset: FormReset<GuideLayoutValues>,
 }
 
 impl HostedGuideLayoutDialog {
@@ -624,6 +632,7 @@ impl HostedGuideLayoutDialog {
             requests: HostRequests::new(),
             open: true,
             preview_on: true,
+            reset: FormReset::new(values),
         }
     }
 
@@ -723,6 +732,19 @@ impl StackDialog for HostedGuideLayoutDialog {
         Ok(())
     }
 
+    fn can_reset(&self) -> bool {
+        self.reset.can_reset(&self.values)
+    }
+
+    /// Restores the layout and the color. The Preview box stays as it is.
+    fn reset(&mut self, ctx: &egui::Context) -> bool {
+        let reset = self.reset.reset(ctx, &mut self.values);
+        if reset {
+            self.requests.drop_answers();
+        }
+        reset
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
@@ -734,6 +756,7 @@ impl StackDialog for HostedGuideLayoutDialog {
             .answers(answers)
             .opened(Bind::bound(&mut self.open))
             .preview(Bind::bound(&mut self.preview_on))
+            .hosted_reset(&mut self.reset)
             .show(ui);
         self.preview = shown.preview;
         self.requests.extend(shown.requests);
