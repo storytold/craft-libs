@@ -142,6 +142,15 @@ impl GraphInputWidget {
         bounds
     }
 
+    /// Copy the widget's range, clamp, step and list of choices to `input`, and select the editor that the widget names.
+    ///
+    /// An option that the widget does not have leaves that setting of `input` unchanged, and so does a minimum or maximum
+    /// that is not a number. A list becomes empty when the value of a complete pair of value and label is not an integer,
+    /// and a last value without a label is ignored.
+    ///
+    /// The stored editor is cleared when `input` cannot use the widget's editor, or when that editor is both the first
+    /// choice of `input` and the usual one of its value type. The dropdown of an integer list is therefore stored. A
+    /// widget with an unknown name leaves the stored editor unchanged.
     pub fn configure(&self, input: &mut ExposedParameter) {
         for (name, text) in &self.options {
             match name.as_str() {

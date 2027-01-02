@@ -108,6 +108,7 @@ impl ExposedParameter {
             && (self.option_values.is_empty() || self.option_values.len() == self.options.len())
     }
 
+    /// The editors that this input can use, with the usual one first. For an integer list that is the dropdown.
     pub fn editor_choices(&self) -> &'static [ParameterEditor] {
         if self.has_integer_list() {
             &[ParameterEditor::Dropdown, ParameterEditor::Slider, ParameterEditor::Input, ParameterEditor::Function]
@@ -116,6 +117,9 @@ impl ExposedParameter {
         }
     }
 
+    /// The editor to show: the stored one if this input can use it, and otherwise the first of
+    /// [`editor_choices`](Self::editor_choices). An input without choices, such as a curve, gets
+    /// [`ParameterEditor::Input`].
     pub fn editor(&self) -> ParameterEditor {
         let choices = self.editor_choices();
         self.editor.filter(|editor| choices.contains(editor)).or_else(|| choices.first().copied()).unwrap_or(ParameterEditor::Input)

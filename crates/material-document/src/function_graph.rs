@@ -50,6 +50,8 @@ impl FunctionGraph {
         id
     }
 
+    /// A function with one constant node for `value`, which is also the output. [`add_constant`](Self::add_constant)
+    /// names the values that such a node cannot return.
     pub fn constant(value: Value) -> FunctionGraph {
         let mut graph = FunctionGraph::default();
         graph.output = Some(graph.add_constant(value));
@@ -88,6 +90,11 @@ impl FunctionGraph {
         }
     }
 
+    /// Add a constant node for `value`, and return the node's id. The output of the function stays the same.
+    ///
+    /// A color is stored as four floats, and a choice as an integer when its index fits in an `i32`. A larger index and
+    /// a value without a constant operation, such as a curve, are stored unchanged, and evaluating their node is an
+    /// error.
     pub fn add_constant(&mut self, value: Value) -> u32 {
         let operation = match &value {
             Value::Float(_) => "const_float1",
