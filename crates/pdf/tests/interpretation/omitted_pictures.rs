@@ -315,6 +315,12 @@ const TRUNCATED: InterpreterWarning = InterpreterWarning::ContentTruncated;
 /// on carry a hidden `/OC`, those from `clipped_from` on start with a clip that leaves no area, and
 /// the form at `empty_at` holds no content.
 fn chain(hidden_from: u32, clipped_from: u32, empty_at: u32) -> Vec<u8> {
+    chain_with(hidden_from, clipped_from, empty_at, "")
+}
+
+/// As [`chain`], with `box_and_matrix` (for example `/BBox [0 0 0 0]`) in the dictionary of the
+/// form that meets the limit, in place of its `/BBox [0 0 4 2]` when it names a box.
+fn chain_with(hidden_from: u32, clipped_from: u32, empty_at: u32, box_and_matrix: &str) -> Vec<u8> {
     let mut objects = String::new();
     for n in 0..60u32 {
         let next = if n == 59 { "/Im0 Do".to_owned() } else { format!("/F{} Do", n + 1) };
@@ -322,7 +328,8 @@ fn chain(hidden_from: u32, clipped_from: u32, empty_at: u32) -> Vec<u8> {
         let clip = if n >= clipped_from { "0 0 1 1 re W n 3 0 1 1 re W n " } else { "" };
         let oc = if n >= hidden_from { "/OC 9 0 R" } else { "" };
         let resources = format!("/XObject << /F{} {} 0 R /Im0 10 0 R >>", n + 1, 20 + n + 1);
-        let dict = format!("/Type /XObject /Subtype /Form /BBox [0 0 4 2] {oc} /Resources << {resources} >>");
+        let shape = if n == 51 && !box_and_matrix.is_empty() { box_and_matrix } else { "/BBox [0 0 4 2]" };
+        let dict = format!("/Type /XObject /Subtype /Form {shape} {oc} /Resources << {resources} >>");
         objects.push_str(&stream(20 + n, &dict, &format!("{clip}{next}")));
     }
     objects.push_str(&rgb_image(10, ""));
@@ -577,5 +584,23 @@ fn a_lost_inline_image_on_the_canvas_is_reported_on_a_culling_device() {
     let content = "q 4 0 0 2 0 0 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q";
     for (i, run) in draw_on(&file(IMAGE_RES, content, "", ""), 2, true).iter().enumerate() {
         assert!(has(run, FAILURE), "draw {i}: {:?}", run.warnings);
+    }
+}
+
+#[test]
+fn a_form_past_the_limit_with_no_area_is_silent() {
+    // Drawn, its own clip would leave nothing: an empty box, a box of one line, a matrix that
+    // collapses it.
+    for shape in ["/BBox [0 0 0 0]", "/BBox [3 0 3 2]", "/BBox [0 0 4 2] /Matrix [0 0 0 0 1 1]", "/BBox [0 0 4 2] /Matrix [2 1 4 2 0 0]"] {
+        for (i, run) in draw(&chain_with(99, 99, 99, shape), 2).iter().enumerate() {
+            assert!(!has(run, TRUNCATED), "{shape}, draw {i}: {:?}", run.warnings);
+        }
+    }
+}
+
+#[test]
+fn a_form_past_the_limit_with_an_area_is_still_reported() {
+    for shape in ["/BBox [0 0 4 2]", "/BBox [0 0 0.01 0.01]", "/BBox [4 2 0 0] /Matrix [1 0 0 1 1 1]", "/BBox [0 0 4 2] /Matrix [1 1 -1 1 0 0]"] {
+        assert_reported(&chain_with(99, 99, 99, shape), TRUNCATED, 0);
     }
 }

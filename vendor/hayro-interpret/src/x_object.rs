@@ -332,12 +332,24 @@ pub(crate) fn draw_form_xobject<'a, 'b>(
 
 /// Craft patch (omission reports): a form the nesting or paint limit keeps from being drawn is
 /// reported as `ContentTruncated` when it would have painted: its content draws, its clip has an
-/// area and its own `/OC` is visible.
+/// area, its own `/BBox` placed by the current matrix has an area (drawn, it is clipped to that
+/// box) and its own `/OC` is visible.
 fn report_unentered_form(x_object: &FormXObject<'_>, context: &mut Context<'_>) {
     let clip = context.bbox();
-    if clip.x1 > clip.x0 && clip.y1 > clip.y0 && paints(x_object.decoded.as_ref()) {
+    if clip.x1 > clip.x0
+        && clip.y1 > clip.y0
+        && !form_box_has_no_area(x_object, context)
+        && paints(x_object.decoded.as_ref())
+    {
         report_if_seen(InterpreterWarning::ContentTruncated, &x_object.dict, context);
     }
+}
+
+/// Craft patch (omission reports): whether the clip a form draws inside, its `/BBox` placed by its
+/// `/Matrix` and the current matrix, covers no area.
+fn form_box_has_no_area(x_object: &FormXObject<'_>, context: &Context<'_>) -> bool {
+    let [x0, y0, x1, y1] = x_object.bbox;
+    x0 == x1 || y0 == y1 || crate::util::is_flat(&(context.get().ctm * x_object.matrix))
 }
 
 fn draw_form_xobject_once<'a, 'b>(
