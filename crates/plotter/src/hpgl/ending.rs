@@ -29,8 +29,10 @@ pub struct Ending {
     pub closing: Vec<u8>,
     /// Whether the plot ends between two whole steps, as far as the given bytes show. It is `false`
     /// when an instruction is still open after [`LOOKAHEAD`] bytes, and when the file ends inside a
-    /// mnemonic, a pair, a curve, a PJL line, an escape sequence or its data. Then the last coordinate can be cut short, or the
-    /// plotter can take the closing bytes as a part of what is open and leave the pen down.
+    /// mnemonic, a pair, a curve, a PJL line, an escape sequence or its data, or inside a label
+    /// whose terminator is printed. Then the last coordinate can be cut short, the terminator can be
+    /// drawn where the file has none, or the plotter can take the closing bytes as a part of what is
+    /// open and leave the pen down.
     pub complete: bool,
 }
 
@@ -61,6 +63,8 @@ pub struct PlotFollower {
     held: Vec<u8>,
     /// The label terminator.
     terminator: u8,
+    /// The plotter draws the label terminator as the last character of the label (`DT` mode 0).
+    printed: bool,
     /// Polygon mode is on.
     polygon: bool,
     /// The file switched the printer language, so the device knows [`EXIT`].
@@ -133,7 +137,17 @@ impl Default for PlotFollower {
 impl PlotFollower {
     /// Starts at the first byte of a file.
     pub fn new() -> Self {
-        Self { begun: false, inside: None, state: State::default(), held: Vec::new(), terminator: ETX, polygon: false, printer: false, job: false }
+        Self {
+            begun: false,
+            inside: None,
+            state: State::default(),
+            held: Vec::new(),
+            terminator: ETX,
+            printed: false,
+            polygon: false,
+            printer: false,
+            job: false,
+        }
     }
 
     /// Reads the next bytes that were sent.
@@ -158,7 +172,8 @@ impl PlotFollower {
     ///
     /// - A list of coordinates (`PU`, `PD`, `PA`, `PR`, `BZ`, `BR`, `PE`) ends after a whole pair or
     ///   curve. Any other instruction gets the rest of its parameters.
-    /// - A label ends with the terminator in force, and a quoted string with its quote.
+    /// - A label ends with the terminator in force, and a quoted string with its quote. A label whose
+    ///   terminator is printed (`DT` mode 0) gets the rest of its text.
     /// - Polygon mode ends without drawing the polygon.
     /// - Then `PU;SP0;` lifts the pen and puts it away.
     /// - In a file that switches the printer language, the Universal Exit Language follows, and
@@ -213,11 +228,14 @@ impl PlotFollower {
                 }
             }
             Some(Inside::Character { terminator }) => {
+                let mut parameters = Parameters::default();
                 // Polygon mode ignores DT.
                 if *terminator && !self.polygon {
                     self.terminator = if byte == b';' { ETX } else { byte };
+                    self.printed = false;
+                    parameters.op = *b"DT";
                 }
-                self.inside = (byte != b';').then(|| Inside::Parameters(Parameters::default()));
+                self.inside = (byte != b';').then_some(Inside::Parameters(parameters));
             }
             Some(Inside::Encoded(data)) => {
                 if data.ends_with(byte) {
@@ -226,14 +244,14 @@ impl PlotFollower {
             }
             Some(Inside::Parameters(parameters)) => {
                 if !parameters.take(byte) {
-                    let (op, first) = (parameters.op, parameters.first());
+                    let (op, first, given) = (parameters.op, parameters.first(), parameters.first.is_some());
                     self.inside = None;
-                    if &op == b"PM" {
-                        match first {
-                            0 => self.polygon = true,
-                            2 => self.polygon = false,
-                            _ => {}
-                        }
+                    match (&op, first) {
+                        (b"PM", 0) => self.polygon = true,
+                        (b"PM", 2) => self.polygon = false,
+                        // Without a mode, the terminator is not printed.
+                        (b"DT", 0) => self.printed = given,
+                        _ => {}
                     }
                     return byte == b';';
                 }
@@ -318,14 +336,16 @@ impl PlotFollower {
     }
 
     fn defaults(&mut self) {
-        (self.terminator, self.polygon) = (ETX, false);
+        (self.terminator, self.printed, self.polygon) = (ETX, false, false);
     }
 
     /// Whether the plot can end here, before the byte `next` of the file (`None`: no byte is known).
     fn can_end_before(&self, next: Option<u8>) -> bool {
         match &self.inside {
             None => self.held.is_empty() && self.state.at_rest(),
-            Some(Inside::Label | Inside::Character { .. }) => true,
+            // A terminator that is printed would be drawn in the middle of the text.
+            Some(Inside::Label) => !self.printed,
+            Some(Inside::Character { .. }) => true,
             Some(Inside::Parameters(parameters)) => next.is_none_or(|next| parameters.can_end_before(next)),
             Some(Inside::Encoded(data)) => data.bad || (data.values == 0 && !data.flagged),
         }

@@ -57,6 +57,17 @@ fn the_open_instruction_ends_before_the_pen_lifts() {
         ("IN;DT*;DT;LBab", "c", "", "\x03PU;SP0;"),
         ("IN;DT*;IN;LBab", "c", "", "\x03PU;SP0;"),
         ("IN;DT", "*;LBab*", "", ";PU;SP0;"),
+        // In mode 0 the terminator is drawn, so it goes out only where the file has it.
+        ("IN;DT*,0;LBa", "bc*;PU;", "bc*", "PU;SP0;"),
+        ("IN;DT*,0;LBabc*", ";PU;", "", "PU;SP0;"),
+        ("IN;DT*,0LBa", "b*;PU;", "b*", "PU;SP0;"),
+        ("IN;DT*,", "0;LBab*", "0", ";PU;SP0;"),
+        // Another DT, the defaults and a DT without a mode end mode 0, and SM has no mode.
+        ("IN;DT*,0;DT*;LBa", "b*", "", "*PU;SP0;"),
+        ("IN;DT*,0;DT#,1;LBa", "b#", "", "#PU;SP0;"),
+        ("IN;DT*,0;DT;LBa", "b\x03", "", "\x03PU;SP0;"),
+        ("IN;DT*,0;IN;LBa", "b\x03", "", "\x03PU;SP0;"),
+        ("IN;SM*,0;LBa", "b\x03", "", "\x03PU;SP0;"),
         ("IN;CO\"PD1,", "2\";PU;", "", "\";PU;SP0;"),
         // Polygon mode, which ignores SP.
         ("IN;PM0;PD1,2;", "PD3,4;PM2;FP;", "", "PM2;PU;SP0;"),
@@ -72,6 +83,8 @@ fn the_open_instruction_ends_before_the_pen_lifts() {
         ("IN;PM-.49;PD1,2;", "PD3,4;", "", "PM2;PU;SP0;"),
         // It ignores DT.
         ("IN;PM0;DT*;LBab", "c\x03", "", "\x03PM2;PU;SP0;"),
+        ("IN;PM0;DT*,0;LBab", "c\x03", "", "\x03PM2;PU;SP0;"),
+        ("IN;DT*,0;PM0;DT#,1;LBab", "c*", "c*", "PM2;PU;SP0;"),
         // A file that stops inside a mnemonic or an escape sequence.
         ("IN;P", "", "", ";PU;SP0;"),
         ("IN;\x1b", "", "", ";PU;SP0;"),
@@ -102,8 +115,8 @@ fn a_printer_file_ends_with_the_universal_exit() {
         (&long_job, "b\"\r\n@PJL\r\n", "b\"\r\n", &job),
         (&closed_job, "@PJL\r\n", "", EXIT),
         ("\x1bE\x1b%0BIN;PD1,2;", "PD3,4;", "", &pen_up),
-        // The exit gives back the label terminator.
-        ("\x1b%0BDT*;\x1b%-12345X\x1b%0BLBa", "b\x03", "", &format!("\x03{pen_up}")),
+        // The exit gives back the label terminator and its mode.
+        ("\x1b%0BDT*,0;\x1b%-12345X\x1b%0BLBa", "b\x03", "", &format!("\x03{pen_up}")),
         // Raster data is whole before anything else is sent, and PCL takes no HP-GL.
         ("\x1b%0A\x1b*b5Wab", "cde\x1b*b5Wabcde", "cde", EXIT),
         ("\x1b%0A\x1b*b", "5WabcdePU;", "5Wabcde", EXIT),
@@ -154,7 +167,7 @@ fn files() -> Vec<Vec<u8>> {
     seven_bit.extend(b";PU;SP0;");
     vec![
         b"IN;SP1;PU0,0;PD409,732,142.5,-88 7,+9;PR;PD10,20,30,40;PU;CI50;PA0,0;AA100,0,90;SP0;".to_vec(),
-        b"IN;SP1;PU0,0;PD100,0;LBa;PD5;\x03PD200,0;DT*,1;LBb\x03;PD6*;PU;SM*;CO\"x;LBno\";PD300,300;SM;PU;SP0;".to_vec(),
+        b"IN;SP1;PU0,0;PD100,0;LBa;PD5;\x03PD200,0;DT*,1;LBb\x03;PD6*;PU;SM*;CO\"x;LBno\";PD300,300;SM;DT#,0;LBc;PD7#;PD400,0;PU;SP0;".to_vec(),
         b"BP5,\"a;b\";IN;SP2;PM0;PD2000,0,2000,2000;PM1;PD10,10,500,20;PM2;FP;EP;BZ1,2,3,4,500,6,7,8,9,10,11,900;PU;".to_vec(),
         b"IN;SP1;PM0;PD100,0;PM-2;DT*;LBa;\x03PM2.9;PD0,200;PM1.5;EP;PU0,0;PD300,300;PU;".to_vec(),
         encoded.clone(),
@@ -212,10 +225,25 @@ fn an_endless_instruction_ends_after_the_lookahead() {
     // The known bytes end in a number that can go on.
     assert!(!ending(b"IN;PD5,", &[b'1'; LOOKAHEAD]).complete);
     assert!(ending(b"IN;PD5,", &[b'1'; LOOKAHEAD - 1]).complete, "the file ends after the number");
-    // The file ends with a whole step, or inside one.
-    for (file, complete) in
-        [("IN;PD1,2", true), ("IN;PU", true), ("IN;PD10,", false), ("IN;PD1,2,3", false), ("IN;BZ1,2,3,4", false), ("IN;AA1,2,", false)]
+    // A label whose terminator is drawn: the terminator is the last byte that is read, or the one after.
+    for (text, more, closing, complete) in
+        [(LOOKAHEAD - 1, LOOKAHEAD, "PU;SP0;", true), (LOOKAHEAD, LOOKAHEAD, "*PU;SP0;", false), (LOOKAHEAD + 1, LOOKAHEAD, "*PU;SP0;", false)]
     {
+        let next = format!("{}*;PU;", "a".repeat(text));
+        let end = ending(b"IN;DT*,0;LB", next.as_bytes());
+        assert_eq!((end.more, &end.closing[..], end.complete), (more as u64, closing.as_bytes(), complete), "{text} characters");
+    }
+    // The file ends with a whole step, or inside one.
+    for (file, complete) in [
+        ("IN;PD1,2", true),
+        ("IN;PU", true),
+        ("IN;PD10,", false),
+        ("IN;PD1,2,3", false),
+        ("IN;BZ1,2,3,4", false),
+        ("IN;AA1,2,", false),
+        ("IN;DT*;LBa", true),
+        ("IN;DT*,0;LBa", false),
+    ] {
         assert_eq!(ending(file.as_bytes(), b"").complete, complete, "{file}");
     }
     // A long number in an escape sequence, and a count of data larger than any file.
