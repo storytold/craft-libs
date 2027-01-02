@@ -44,7 +44,11 @@ pub enum Architecture {
     Aarch64,
 }
 
-/// Guest firmware mode inferred from `QEMU.UEFIBoot` or `System.Boot`.
+/// Guest firmware mode inferred from `QEMU.UEFIBoot` and the architecture for the QEMU backend.
+///
+/// The Apple backend always reports [`Firmware::Uefi`], including macOS guests (which start from
+/// the macOS boot loader) and Linux guests with `System.Boot.UEFIBoot` false; callers must check
+/// [`Machine::operating_system`] and [`Machine::direct_kernel_boot`] for those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Firmware {
@@ -108,11 +112,13 @@ pub struct Machine {
     pub backend: Backend,
     pub configuration_version: Option<u32>,
     pub architecture: Option<Architecture>,
+    /// Firmware mode; always [`Firmware::Uefi`] for the Apple backend (see [`Firmware`]).
     pub firmware: Firmware,
     /// Explicit vCPU count when configured; `None` when UTM leaves CPU count automatic (`0`).
     pub cpus: Option<u16>,
     pub memory_mib: u32,
-    /// Optional guest OS label inferred from `System.Boot.OperatingSystem` or `Information.Icon`.
+    /// Optional guest OS label inferred from `System.Boot.OperatingSystem` or `Information.Icon`,
+    /// falling back to `Android` when the machine name contains `android` or `lineage`.
     pub guest: Option<String>,
     /// Raw `System.Boot.OperatingSystem` value when present (Apple backend, e.g. `"Linux"`, `"macOS"`).
     pub operating_system: Option<String>,
@@ -267,26 +273,12 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
         && boot.and_then(|d| d.get("EfiVariableStoragePath")).and_then(Value::as_str).is_some_and(|path| !path.is_empty());
     let mut direct_kernel_boot = boot.and_then(|d| d.get("LinuxKernelPath")).and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty());
 
-    let firmware = match backend {
-        Backend::Qemu => {
-            let uefi = qemu.and_then(|d| d.get("UEFIBoot")).and_then(as_bool);
-            match (architecture, uefi) {
-                (Some(Architecture::Aarch64), Some(false)) => return Err(Error::UnsupportedFirmware),
-                (Some(Architecture::Aarch64), _) => Firmware::Uefi,
-                (Some(Architecture::X86), Some(true)) => return Err(Error::UnsupportedFirmware),
-                (_, Some(true)) => Firmware::Uefi,
-                (_, Some(false)) | (_, None) => Firmware::Bios,
-            }
-        }
-        Backend::Apple => {
-            if boot.and_then(|d| d.get("UEFIBoot")).and_then(as_bool) == Some(false)
-                && operating_system.as_deref().is_some_and(|os| os.eq_ignore_ascii_case("linux"))
-            {
-                direct_kernel_boot = true;
-            }
-            Firmware::Uefi
-        }
-    };
+    if backend == Backend::Apple
+        && boot.and_then(|d| d.get("UEFIBoot")).and_then(as_bool) == Some(false)
+        && operating_system.as_deref().is_some_and(|os| os.eq_ignore_ascii_case("linux"))
+    {
+        direct_kernel_boot = true;
+    }
 
     let sound = match backend {
         Backend::Qemu => root.get("Sound").and_then(Value::as_array).is_some_and(|items| !items.is_empty()),
@@ -299,54 +291,72 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
 
     let mut disks = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(drives) = root.get("Drive").and_then(Value::as_array) {
-        for drive in drives {
-            if !matches!(drive, Value::Dict(_)) {
-                return Err(Error::InvalidPlist("Drive entry must be a dictionary".into()));
-            }
-            let image_type = drive.get("ImageType").and_then(Value::as_str).map(str::trim);
-            let read_only = drive.get("ReadOnly").and_then(as_bool).unwrap_or(false);
-            let interface = drive
-                .get("Interface")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                .map(str::to_owned);
-
-            if let Some(kind) = image_type {
-                match kind.to_ascii_lowercase().as_str() {
-                    "disk" => {}
-                    "linuxkernel" => {
-                        direct_kernel_boot = true;
-                        continue;
-                    }
-                    "cd" | "none" | "bios" | "efi" | "linuxinitrd" | "linuxdtb" => continue,
-                    _ => continue,
-                }
-            }
-
-            let Some(raw_name) = drive.get("ImageName").and_then(Value::as_str) else {
-                continue;
-            };
-            if raw_name.is_empty() {
-                continue;
-            }
-            // Apple backend drives omit ImageType; optical media is recognised by the .iso extension
-            // only, because ReadOnly also applies to ordinary read-only disk images.
-            if image_type.is_none() && has_extension_ci(raw_name, "iso") {
-                continue;
-            }
-            validate_filename(raw_name)?;
-            let format = DiskFormat::from_filename(raw_name).ok_or_else(|| Error::UnsupportedDiskFormat(raw_name.to_owned()))?;
-            if !seen.insert(raw_name.to_lowercase()) {
-                return Err(Error::DuplicateDisk);
-            }
-            if disks.len() >= MAX_DISKS {
-                return Err(Error::TooManyDisks { max: MAX_DISKS });
-            }
-            disks.push(DiskSpec { image_name: raw_name.to_owned(), format, interface, read_only });
+    let drives = match root.get("Drive") {
+        None => &[][..],
+        Some(value) => value.as_array().ok_or_else(|| Error::InvalidPlist("Drive must be an array".into()))?,
+    };
+    for drive in drives {
+        if !matches!(drive, Value::Dict(_)) {
+            return Err(Error::InvalidPlist("Drive entry must be a dictionary".into()));
         }
+        let image_type = drive.get("ImageType").and_then(Value::as_str).map(str::trim);
+        let read_only = drive.get("ReadOnly").and_then(as_bool).unwrap_or(false);
+        let interface = drive
+            .get("Interface")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(str::to_owned);
+
+        if let Some(kind) = image_type {
+            match kind.to_ascii_lowercase().as_str() {
+                "disk" => {}
+                "linuxkernel" => {
+                    direct_kernel_boot = true;
+                    continue;
+                }
+                "cd" | "none" | "bios" | "efi" | "linuxinitrd" | "linuxdtb" => continue,
+                _ => continue,
+            }
+        }
+
+        let Some(raw_name) = drive.get("ImageName").and_then(Value::as_str) else {
+            continue;
+        };
+        if raw_name.is_empty() {
+            continue;
+        }
+        // Apple backend drives omit ImageType; optical media is recognised by the .iso extension
+        // only, because ReadOnly also applies to ordinary read-only disk images.
+        if image_type.is_none() && has_extension_ci(raw_name, "iso") {
+            continue;
+        }
+        validate_filename(raw_name)?;
+        let format = DiskFormat::from_filename(raw_name).ok_or_else(|| Error::UnsupportedDiskFormat(raw_name.to_owned()))?;
+        if !seen.insert(raw_name.to_lowercase()) {
+            return Err(Error::DuplicateDisk);
+        }
+        if disks.len() >= MAX_DISKS {
+            return Err(Error::TooManyDisks { max: MAX_DISKS });
+        }
+        disks.push(DiskSpec { image_name: raw_name.to_owned(), format, interface, read_only });
     }
+
+    // Decided after the Drive loop because a LinuxKernel drive marks a QEMU machine as direct kernel boot.
+    let firmware = match backend {
+        Backend::Qemu => {
+            let uefi = qemu.and_then(|d| d.get("UEFIBoot")).and_then(as_bool);
+            match (architecture, uefi) {
+                (Some(Architecture::Aarch64), Some(false)) if direct_kernel_boot => Firmware::Uefi,
+                (Some(Architecture::Aarch64), Some(false)) => return Err(Error::UnsupportedFirmware),
+                (Some(Architecture::Aarch64), _) => Firmware::Uefi,
+                (Some(Architecture::X86), Some(true)) => return Err(Error::UnsupportedFirmware),
+                (_, Some(true)) => Firmware::Uefi,
+                (_, Some(false)) | (_, None) => Firmware::Bios,
+            }
+        }
+        Backend::Apple => Firmware::Uefi,
+    };
 
     if disks.is_empty() {
         return Err(Error::NoDisks);
@@ -418,13 +428,17 @@ fn validate_filename(name: &str) -> Result<(), Error> {
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    // Windows ignores trailing spaces in the stem, so `NUL .img` opens the NUL device.
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
     matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -437,6 +451,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "COM\u{00B9}"
             | "COM\u{00B2}"
             | "COM\u{00B3}"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -482,7 +497,7 @@ fn infer_guest(operating_system: Option<&str>, icon: Option<&str>, name: &str) -
         }
     }
     let lower = name.to_ascii_lowercase();
-    if lower.contains("android") || lower.contains("lineage") || lower.contains("bliss") {
+    if lower.contains("android") || lower.contains("lineage") {
         return Some("Android".to_owned());
     }
     None
@@ -674,6 +689,11 @@ mod tests {
             r"sub\disk.qcow2",
             ".hidden.qcow2",
             "CON.qcow2",
+            "NUL .img",
+            "COM0.qcow2",
+            "LPT0.img",
+            "CONIN$.img",
+            "CONOUT$.raw",
             "http://a/b.qcow2",
             " vda.qcow2",
             "vda.qcow2 ",
@@ -742,12 +762,42 @@ mod tests {
             <key>System</key><dict><key>Boot</key><dict><key>OperatingSystem</key><string>Linux</string><key>UEFIBoot</key><false/></dict></dict>
             <key>Drive</key><array><dict><key>ImageName</key><string>root.img</string><key>ReadOnly</key><false/></dict></array>
         </dict></plist>"#;
-        assert!(parse_config(direct_linux.as_bytes()).expect("direct linux").direct_kernel_boot);
+        let direct_linux = parse_config(direct_linux.as_bytes()).expect("direct linux");
+        assert!(direct_linux.direct_kernel_boot);
+        assert_eq!(direct_linux.firmware, Firmware::Uefi);
 
         let x86_bios = x86_uefi.replace("<true/>", "<false/>");
         let parsed_x86 = parse_config(x86_bios.as_bytes()).expect("valid x86 bios");
         assert_eq!((parsed_x86.architecture, parsed_x86.firmware), (Some(Architecture::X86), Firmware::Bios));
         assert_eq!(parsed_x86.memory_mib, DEFAULT_MEMORY_MIB);
+    }
+
+    #[test]
+    fn handles_qemu_direct_kernel_boot_malformed_drive_and_name_guess() {
+        let arm_kernel_boot = r#"<plist version="1.0"><dict>
+            <key>Backend</key><string>QEMU</string>
+            <key>System</key><dict><key>Architecture</key><string>aarch64</string></dict>
+            <key>QEMU</key><dict><key>UEFIBoot</key><false/></dict>
+            <key>Drive</key><array>
+                <dict><key>ImageType</key><string>LinuxKernel</string><key>ImageName</key><string>vmlinuz</string></dict>
+                <dict><key>ImageType</key><string>LinuxInitrd</string><key>ImageName</key><string>initrd</string></dict>
+                <dict><key>ImageType</key><string>LinuxDTB</string><key>ImageName</key><string>board.dtb</string></dict>
+                <dict><key>ImageType</key><string>Disk</string><key>ImageName</key><string>root.qcow2</string></dict>
+            </array>
+        </dict></plist>"#;
+        let parsed_arm = parse_config(arm_kernel_boot.as_bytes()).expect("aarch64 QEMU direct kernel boot");
+        assert!(parsed_arm.direct_kernel_boot);
+        assert_eq!(parsed_arm.firmware, Firmware::Uefi);
+
+        let drive_dict = r#"<plist version="1.0"><dict>
+            <key>Backend</key><string>QEMU</string>
+            <key>Drive</key><dict><key>ImageName</key><string>a.qcow2</string></dict>
+        </dict></plist>"#;
+        assert!(matches!(parse_config(drive_dict.as_bytes()), Err(Error::InvalidPlist(_))));
+
+        let blissful =
+            ANDROID_ARM64_PLIST.replace("<string>android</string>", "<string>unknown</string>").replace("LineageOS on arm64", "Blissful Debian");
+        assert_eq!(parse_config(blissful.as_bytes()).expect("named machine").guest, None);
     }
 
     #[test]
