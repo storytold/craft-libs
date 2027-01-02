@@ -1310,18 +1310,24 @@ fn ellipsis_between(full: &str, pieces: &[Piece], index: usize, rtl_text: bool) 
 
 /// The marks that close the embeddings, overrides and isolates `text` leaves open, the innermost first.
 fn closing_marks(text: &str) -> String {
+    direction_scopes(text).into_iter().rev().map(|(_, close)| close).collect()
+}
+
+/// Byte ranges of still active direction controls and the marks that close them, outermost first.
+fn direction_scopes(text: &str) -> Vec<(Range<usize>, char)> {
     let mut open = Vec::new();
     // Where in `open` each open isolate is, so a mark that ends no isolate costs no search.
     let mut isolates = Vec::new();
-    for c in text.chars() {
+    for (at, c) in text.char_indices() {
+        let mark = at..at + c.len_utf8();
         match c {
-            '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push('\u{202C}'),
+            '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push((mark, '\u{202C}')),
             '\u{2066}'..='\u{2068}' => {
                 isolates.push(open.len());
-                open.push('\u{2069}');
+                open.push((mark, '\u{2069}'));
             }
             // Ends the innermost embedding or override, but not one outside an open isolate.
-            '\u{202C}' if open.last() == Some(&c) => {
+            '\u{202C}' if open.last().is_some_and(|(_, close)| *close == c) => {
                 open.pop();
             }
             // Ends the innermost isolate and what is open inside it. Without an open isolate it ends nothing.
@@ -1333,7 +1339,7 @@ fn closing_marks(text: &str) -> String {
             _ => {}
         }
     }
-    open.into_iter().rev().collect()
+    open
 }
 
 /// A laid-out cut of a text and the tone of each of its ranges.
@@ -1516,7 +1522,7 @@ fn number_chars(name: &str, extension: usize) -> usize {
     if extension == 0 {
         return 0;
     }
-    shown_chars(name).rev().skip(extension).take_while(char::is_ascii_digit).count()
+    shown_chars(name).rev().skip(extension).take_while(|&c| craft_i18n::decimal_digit(c).is_some()).count()
 }
 
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
@@ -1561,7 +1567,17 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
         let last_row = before_tail.rsplit_once('\n').map_or(before_tail, |(_, last)| last);
         ends[total - tail] - (last_row.len() - last_row.trim_end_matches(is_direction_mark).len())
     };
-    let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(tail_start..kept.end)];
+    let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis];
+    if matches!(wrap, Wrap::ElideName) && head == 0 && tail > 0 {
+        // Keep the scopes active before the suffix, without repeating adjacent marks already in it.
+        let before = full.get(kept.start..tail_start).unwrap_or_default();
+        let row = before.rsplit_once('\n').map_or(before, |(_, last)| last);
+        let offset = tail_start - row.len();
+        for (mark, _) in direction_scopes(row) {
+            pieces.push(Piece::Keep(offset + mark.start..offset + mark.end));
+        }
+    }
+    pieces.push(Piece::Keep(tail_start..kept.end));
     pieces.retain(|piece| !matches!(piece, Piece::Keep(range) if range.is_empty()));
     pieces
 }
@@ -2163,6 +2179,33 @@ pub(crate) mod memo_tests {
                 assert!(!shown.contains('\n') && !shown.contains("part"), "{count} characters kept: {shown}");
             }
         });
+    }
+
+    fn name_tail(name: &str) -> String {
+        let kept = 0..name.len();
+        let pieces = cut_pieces(name, &shown_ends(name, kept.clone()), kept, Wrap::ElideName, 5);
+        shown_pieces(name, &pieces).concat()
+    }
+
+    #[trial]
+    fn name_tail_keeps_a_decimal_frame_digit_in_every_script() {
+        for (number, last) in [("0123", '3'), ("٠١٢٣", '٣'), ("０１２３", '３'), ("०१२३", '३'), ("01٢۳", '۳')] {
+            assert_eq!(name_tail(&format!("DSC_{number}.NEF")), format!("…{last}.NEF"));
+        }
+        assert_eq!(name_tail("DSC_Ⅳ.NEF"), "D….NEF");
+    }
+
+    #[trial]
+    fn name_tail_carries_only_the_direction_scopes_still_open_at_the_cut() {
+        for (name, expected) in [
+            ("\u{202e}DSC_0123.NEF\u{202c}", "…\u{202e}3.NEF\u{202c}"),
+            ("\u{2068}DSC_\u{202e}0123.NEF\u{202c}\u{2069}", "…\u{2068}\u{202e}3.NEF\u{202c}\u{2069}"),
+            ("\u{202e}DSC\u{202c}_0123.NEF", "…3.NEF"),
+            ("\u{2066}DSC\u{202e}_\u{2069}0123.NEF", "…3.NEF"),
+            ("\u{202e}DSC\n_0123.NEF", "…3.NEF"),
+        ] {
+            assert_eq!(name_tail(name), expected);
+        }
     }
 
     /// What each of `pieces`, cut from `full`, shows.
