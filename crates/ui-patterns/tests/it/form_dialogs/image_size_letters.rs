@@ -1,5 +1,6 @@
 //! photocraft#19862: Image Size's Width, Height and Resolution refuse a typed letter that no unit spells, as the
-//! reference application does, and keep taking digits and unit text. Canvas Size keeps taking every character.
+//! reference application does, and keep taking digits and unit text. Canvas Size keeps taking every character. An Image
+//! Size field that is left empty keeps its size.
 
 use craft_behavior::PixelSize;
 use craft_ui::dialog::{DialogHost, DialogResult};
@@ -8,6 +9,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, vec2};
 use std::cell::RefCell;
@@ -73,6 +75,26 @@ fn image_size_fields_refuse_a_letter_no_unit_spells() {
     type_over(&mut fixture, "Width", "600 px");
     assert!(fixture.texts().iter().any(|run| run.text.contains("600 px")), "the unit text stays in the field");
     assert_eq!(confirm(&mut fixture, &host).size.width, 600, "600 px in Width reads 600");
+}
+
+/// A linked Width whose text is deleted puts back both sides from before the typing, when the sides were not in the
+/// opening proportions.
+#[trial]
+fn a_linked_width_left_empty_puts_both_sides_back() {
+    let host = image_host();
+    let mut fixture = open_fixture(&host);
+    let link = fixture.by_label("Maintain aspect ratio").expect("the link between the sides");
+    fixture.click(&link).idle(2);
+    type_over(&mut fixture, "Height", "100");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(3);
+    let link = fixture.by_label("Maintain aspect ratio").expect("the link between the sides");
+    fixture.click(&link).idle(2);
+    type_over(&mut fixture, "Width", "600");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(3);
+    let result = confirm(&mut fixture, &host);
+    assert!(result.linked, "the sides are linked again");
+    assert_eq!(result.size, PixelSize::new(1200, 100), "the sides from before the typing are back");
 }
 
 /// Canvas Size was not measured: it keeps taking every character.

@@ -4,13 +4,13 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Editing, LEAST_PERCENT, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope,
     OptimizeStart, PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias,
-    WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, shown_percent, web_size_at,
+    WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, percent_of, shown_percent, web_size_at,
 };
 use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 
 use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -18,6 +18,7 @@ use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use super::model::set_pixels;
 use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
+use crate::patterns::form_dialogs::size_model::SizePart;
 use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::patterns::presets::{
     NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource, PresetWords,
@@ -31,7 +32,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
 
-use craft_behavior::{CancelReason, EditEvent, IconId, NumberCodec, Selection};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, IconId, NumberCodec, PixelSize, Selection};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
@@ -331,7 +332,7 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
                 asked.output_settings |= clicked(&Button::new(words.open.clone()).id_salt("output-settings").show(ui));
             }
         });
-        size_section(ui, words, sizing, units, &mut live.link, options, document);
+        size_section(ui, words, sizing, units, live, options, document);
     });
 }
 
@@ -743,15 +744,15 @@ fn jpeg_quality_rows(
     if !blur {
         return;
     }
-    row(ui, &jpeg.blur, "blur", |ui| {
+    Field::new(jpeg.blur.clone()).id_salt("blur").show(ui, |ui, cx| {
         let field = NumberField::new(jpeg.blur.clone(), Bind::given(Some(options.blur)))
             .codec(NumberCodec::new(units.reader(None), 2).fixed())
             .step(0.01)
             .commit_decimals(2)
-            .range(BLUR);
-        if let Some(&blur) = field.show(ui).edit.events.landed_number() {
-            options.blur = held_blur(blur);
-        }
+            .range(BLUR)
+            .show(ui);
+        let set = |blur: &mut f64, typed: f64| *blur = held_blur(typed);
+        cx.memory::<EditedPart<f64>>().land(&field.edit.events, field.empty_draft, &mut options.blur, set);
     });
 }
 
@@ -1181,6 +1182,69 @@ fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOp
     });
 }
 
+/// The output size as the Width, Height and Percent fields edit it: the exact size or the percent of the settings, with
+/// the fields' own part of the linked size.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct WebSize {
+    size: Option<PixelSize>,
+    percent: f64,
+    link: SizePart,
+}
+
+impl WebSize {
+    fn of(options: &SaveForWebOptions, link: &LinkedSize) -> Self {
+        WebSize { size: options.size, percent: options.percent, link: link.part() }
+    }
+
+    fn put(self, options: &mut SaveForWebOptions, link: &mut LinkedSize) {
+        options.size = self.size;
+        options.percent = self.percent;
+        link.put(self.link);
+    }
+
+    /// The size `start` with what another control changed since the edit `left` the size, where `now` is the current size
+    /// of a document of `original` pixels.
+    fn merged(start: &Self, left: &Self, now: &Self, original: PixelSize) -> Self {
+        let link = SizePart::merged(&start.link, &left.link, &now.link);
+        let pixels = link.pixels();
+        let (size, percent) = if pixels == now.link.pixels() {
+            (now.size, now.percent)
+        } else if pixels == start.link.pixels() {
+            (start.size, start.percent)
+        } else {
+            (Some(pixels), percent_of(pixels, original))
+        };
+        WebSize { size, percent, link }
+    }
+}
+
+/// Applies the `events` of the size field whose running gesture is in `edited`. A typed number goes through `set`. A
+/// canceled or empty edit puts back the exact size from before it, and keeps what another field changed in the meantime.
+fn land_size(
+    options: &mut SaveForWebOptions,
+    link: &mut LinkedSize,
+    edited: &mut EditedPart<WebSize>,
+    (events, empty): (&EditEvents<Option<f64>>, bool),
+    set: impl Fn(&mut SaveForWebOptions, &mut LinkedSize, f64),
+) {
+    let original = link.original();
+    let mut now = WebSize::of(options, link);
+    edited.take_in(&now, |start, left, now| WebSize::merged(start, left, now, original));
+    if events.is_empty() {
+        return;
+    }
+    let (base, base_link) = (options.clone(), link.clone());
+    let wrote = edited.land(events, empty, &mut now, |size, number| {
+        let (mut options, mut link) = (base.clone(), base_link.clone());
+        size.clone().put(&mut options, &mut link);
+        set(&mut options, &mut link, number);
+        *size = WebSize::of(&options, &link);
+    });
+    if wrote {
+        now.put(options, link);
+    }
+}
+
 /// Image Size: Width and Height in pixels or percent, the Percent row and, for a raster document, the Resample method
 /// or, for a vector one, Anti-aliasing, Clip to Artboard and the Artboard.
 fn size_section(
@@ -1188,10 +1252,11 @@ fn size_section(
     words: &SaveForWebWords,
     sizing: &SizingWords,
     units: &Units,
-    link: &mut LinkedSize,
+    live: &mut Live,
     options: &mut SaveForWebOptions,
     document: &WebDocument,
 ) {
+    let Live { link, size_edits: [width_edit, height_edit, percent_edit], .. } = live;
     let kinds = [Entry::new(UnitKind::Pixels, units.name(UnitKind::Pixels)), Entry::new(UnitKind::Percent, units.name(UnitKind::Percent))];
     Section::fixed(words.image_size.clone()).id_salt("size").show(ui, |ui, _| {
         row(ui, &words.width, "width", |ui| {
@@ -1200,10 +1265,10 @@ fn size_section(
                 .unit_label(words.size_unit.clone())
                 .range(range)
                 .show(ui);
-            if let Some(&v) = field.edit.events.landed_number() {
-                link.set_width(v);
+            land_size(options, link, width_edit, (&field.edit.events, field.empty_draft), |options, link, width| {
+                link.set_width(width);
                 options.set_exact_size(link);
-            }
+            });
             if let Some(unit) = field.unit.value().copied() {
                 link.set_unit(unit);
             }
@@ -1214,10 +1279,10 @@ fn size_section(
                 .unit_label(words.size_unit.clone())
                 .range(range)
                 .show(ui);
-            if let Some(&v) = field.edit.events.landed_number() {
-                link.set_height(v);
+            land_size(options, link, height_edit, (&field.edit.events, field.empty_draft), |options, link, height| {
+                link.set_height(height);
                 options.set_exact_size(link);
-            }
+            });
             if let Some(unit) = field.unit.value().copied() {
                 link.set_unit(unit);
             }
@@ -1226,13 +1291,14 @@ fn size_section(
             let percent = shown_percent(options, link.pixels(), link.original());
             let field = NumberField::new(words.percent.clone(), Bind::given(Some(percent)))
                 .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), 2))
-                .range(LEAST_PERCENT..=MAX_PERCENT);
-            if let Some(&v) = field.show(ui).edit.events.landed_number() {
-                let v = if v.is_finite() { v.clamp(LEAST_PERCENT, MAX_PERCENT) } else { percent };
-                set_pixels(link, web_size_at(link.original(), v));
-                options.percent = v;
+                .range(LEAST_PERCENT..=MAX_PERCENT)
+                .show(ui);
+            land_size(options, link, percent_edit, (&field.edit.events, field.empty_draft), |options, link, typed| {
+                let typed = if typed.is_finite() { typed.clamp(LEAST_PERCENT, MAX_PERCENT) } else { percent };
+                set_pixels(link, web_size_at(link.original(), typed));
+                options.percent = typed;
                 options.size = None;
-            }
+            });
         });
         if let Some(on) = check(ui, &words.constrain, "constrain", link.is_linked()) {
             options.constrain(link, on);

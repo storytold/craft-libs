@@ -547,11 +547,32 @@ impl<T> EditEvents<Option<T>> {
 /// events to the current value. A typed number changes the value. An edit that is canceled, that ends without a number
 /// or whose text is deleted puts the exact part back and leaves the rest of the value as it is.
 #[derive(Clone, Debug, PartialEq)]
-pub struct EditedPart<P>(Option<(GestureId, P)>);
+pub struct EditedPart<P>(Option<Running<P>>);
+
+/// The running gesture of an [`EditedPart`]: the part as it was at the start, and as the latest event left it.
+#[derive(Clone, Debug, PartialEq)]
+struct Running<P> {
+    id: GestureId,
+    start: P,
+    left: P,
+}
 
 impl<P> Default for EditedPart<P> {
     fn default() -> Self {
         EditedPart(None)
+    }
+}
+
+impl<P: Clone + PartialEq> EditedPart<P> {
+    /// Takes in a change that another control made to the part while the field's gesture runs, so that a later cancel keeps
+    /// it. `now` is the current part. When it differs from the part that the gesture's latest event left,
+    /// `merged(start, left, now)` gives the part that a cancel puts back from then on. Call it before
+    /// [`land`](Self::land) where several fields edit the same part.
+    pub fn take_in(&mut self, now: &P, merged: impl FnOnce(&P, &P, &P) -> P) {
+        if let Some(running) = self.0.as_mut().filter(|running| running.left != *now) {
+            running.start = merged(&running.start, &running.left, now);
+            running.left = now.clone();
+        }
     }
 }
 
@@ -583,7 +604,8 @@ impl<P: Clone> EditedPart<P> {
         for (at, event) in events.iter().enumerate() {
             match event {
                 EditEvent::Begin { id, label, doc_key, .. } => {
-                    self.0 = Some((*id, part(whole).clone()));
+                    let start = part(whole).clone();
+                    self.0 = Some(Running { id: *id, left: start.clone(), start });
                     lifted.push(EditEvent::begin(*id, Mixed::Same(whole.clone()), label.clone(), *doc_key));
                 }
                 EditEvent::Update { id, value } => {
@@ -593,7 +615,7 @@ impl<P: Clone> EditedPart<P> {
                         Some(number) if !emptied => set(whole, *number),
                         _ => *part(whole) = start.clone(),
                     }
-                    self.0 = Some((*id, start));
+                    self.0 = Some(Running { id: *id, start, left: part(whole).clone() });
                     lifted.push(EditEvent::update(*id, whole.clone()));
                 }
                 EditEvent::Commit { id, after, .. } => {
@@ -630,7 +652,7 @@ impl<P: Clone> EditedPart<P> {
 
     /// The part from the start of the gesture `id`: `now` when the gesture's `Begin` was not seen.
     fn start_of(&self, id: GestureId, now: &P) -> P {
-        self.0.as_ref().filter(|(running, _)| *running == id).map_or_else(|| now.clone(), |(_, start)| start.clone())
+        self.0.as_ref().filter(|running| running.id == id).map_or_else(|| now.clone(), |running| running.start.clone())
     }
 }
 
@@ -990,6 +1012,19 @@ mod tests {
         ];
         assert_eq!(tens(&mut whole, passes), expected, "each event starts from the value before it");
         assert_eq!(whole, [80, 1], "the second edit leaves the number of the first");
+
+        // Another field changes the second of two numbers that one part holds.
+        let mut edited = EditedPart::default();
+        let mut pair = [43, 1];
+        let first = |pair: &mut [i32; 2], tens: i32| *pair = [tens * 10, 0];
+        edited.land(&EditEvent::update(ID, Some(7)).into(), false, &mut pair, first);
+        assert_eq!(pair, [70, 0], "the number changes both");
+        let keep = |start: &[i32; 2], left: &[i32; 2], now: &[i32; 2]| [0, 1].map(|at| if now[at] == left[at] { start[at] } else { now[at] });
+        edited.take_in(&pair, keep);
+        pair[1] = 5;
+        edited.take_in(&pair, keep);
+        edited.land(&EditEvent::cancel(ID, CancelReason::Escape, Some(held)).into(), false, &mut pair, first);
+        assert_eq!(pair, [43, 5], "the cancel keeps what the other field changed");
 
         let mut part = 43;
         let nothing: EditEvents<Option<i32>> = EditEvents::new();

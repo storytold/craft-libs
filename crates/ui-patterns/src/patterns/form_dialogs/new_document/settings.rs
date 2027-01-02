@@ -4,10 +4,11 @@
 use super::presets::{ColorProfiles, DocumentOptions, DocumentPreset, NewDocumentPresetWords, Orientation, PresetCategory, RESOLUTION_UNITS};
 use super::{NewDocumentWords, cards, details, restore_all};
 use crate::patterns::form_dialogs::LinkedSize;
+use crate::patterns::form_dialogs::size_model::SizePart;
 use crate::patterns::presets::PresetId;
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
-use craft_behavior::PixelSize;
+use craft_behavior::{EditedPart, PixelSize};
 use egui::Ui;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -298,8 +299,8 @@ impl Default for RasterSetup {
 pub struct RasterMemory {
     /// The width, height and resolution fields of the settings.
     pub(super) size: LinkedSize,
-    /// The size before a running edit of a size field, for putting it back when the edit is cancelled.
-    pub(super) gesture: Option<LinkedSize>,
+    /// The size from before a running edit of the width, the height and the resolution field, which a cancel puts back.
+    pub(super) size_edits: [EditedPart<SizePart>; 3],
     /// A Web or Mobile card turned Artboards on, so a card of another tab turns it off again; the user's own tick ends
     /// it.
     pub(super) preset_artboard: bool,
@@ -309,7 +310,7 @@ pub struct RasterMemory {
 
 impl Default for RasterMemory {
     fn default() -> Self {
-        RasterMemory { size: LinkedSize::new(PixelSize::new(1, 1)), gesture: None, preset_artboard: false, relink: true }
+        RasterMemory { size: LinkedSize::new(PixelSize::new(1, 1)), size_edits: Default::default(), preset_artboard: false, relink: true }
     }
 }
 
@@ -409,7 +410,7 @@ impl DocumentSettings for DocumentOptions {
             }
         }
         memory.relink = true;
-        memory.gesture = None;
+        memory.size_edits = Default::default();
     }
 
     fn details(ui: &mut Ui, values: &mut Self, cx: &mut DetailsCx<'_, Self>) {

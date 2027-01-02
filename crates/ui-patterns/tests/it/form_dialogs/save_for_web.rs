@@ -110,6 +110,29 @@ fn a_blur_left_empty_keeps_its_number() {
     assert_eq!(current(&host).blur, 0.5, "the number from before the typing is back");
 }
 
+/// A Percent, Width or Height field whose text is deleted puts back the exact size and the percent from before the
+/// typing, when the sides of the size are not in the document's proportions.
+#[trial]
+fn a_web_size_field_left_empty_keeps_the_exact_size() {
+    let exact = Some(PixelSize::new(150, 50));
+    for (label, typed, changed) in
+        [("Percent", "50", None), ("Width", "60", Some(PixelSize::new(60, 50))), ("Height", "60", Some(PixelSize::new(150, 60)))]
+    {
+        let mut options = SaveForWebOptions::default();
+        options.constrain_proportions = false;
+        options.size = exact;
+        options.percent = 75.0;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+        let field = fixture.by_label(label).expect("the size field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(4);
+        assert_eq!(current(&host).size, changed, "{label}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+        assert_eq!((current(&host).size, current(&host).percent), (exact, 75.0), "{label}: the size and the percent are back");
+    }
+}
+
 #[trial]
 fn initial_exact_size_respects_save_for_webs_side_limit() {
     let mut options = SaveForWebOptions::default();

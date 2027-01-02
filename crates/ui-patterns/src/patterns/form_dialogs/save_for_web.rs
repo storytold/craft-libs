@@ -23,7 +23,7 @@ use crate::runtime::memory::{Remember as _, SaveKey, with_shown};
 
 use crate::runtime::motion::Animate;
 use crate::runtime::overlay::CloseReason;
-use craft_behavior::{PixelSize, Selection};
+use craft_behavior::{EditedPart, PixelSize, Selection};
 use craft_keymap::{Chord, Key, Mods};
 
 use craft_theme::{Rgba, variant::Tone};
@@ -374,6 +374,8 @@ enum WebInput {
 struct Live {
     started: bool,
     link: LinkedSize,
+    /// The size from before a running edit of the Width, the Height and the Percent field, which a cancel puts back.
+    size_edits: [EditedPart<options::WebSize>; 3],
     view: WebView,
     shared: PreviewView,
     selected: WebPane,
@@ -463,6 +465,7 @@ impl Default for Live {
         Live {
             started: false,
             link: LinkedSize::new(PixelSize::new(1, 1)),
+            size_edits: Default::default(),
             view: WebView::default(),
             shared: PreviewView::fitting().zoom_range(ZOOM_RANGE),
             selected: WebPane::Encoded(0),
@@ -506,6 +509,7 @@ impl Live {
     /// Puts back the size from when the dialog opened and asks for new encodes.
     fn reset(&mut self) {
         self.link = web_link(self.link.original());
+        self.size_edits = Default::default();
         self.revision += 1;
     }
 

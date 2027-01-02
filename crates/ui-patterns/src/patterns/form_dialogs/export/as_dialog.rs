@@ -32,6 +32,7 @@ use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow, ThumbSize, ToggleCell, ToggleState};
 
+use crate::patterns::form_dialogs::size_model::merged_pixels;
 use crate::patterns::form_dialogs::{
     EXPORT_MAX_SCALE, FormDialog, FormOutput, HostRequests, LinkedSize, MAX_DOCUMENT_SIDE, PreviewPane, PreviewRequest, PreviewState, PreviewView,
     Resample, ResetFooter, ResetPick, SizeError, SizingWords, resize_from_scale_up_to,
@@ -45,7 +46,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, NumberPick};
 
-use craft_behavior::{ColumnKey, ColumnWidth, Mixed, PixelSize, Selection, keyed};
+use craft_behavior::{ColumnKey, ColumnWidth, EditedPart, Mixed, PixelSize, Selection, keyed};
 
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Response, Ui};
@@ -153,6 +154,81 @@ fn quality_marks(format: &ExportFormat, words: &ExportWords) -> Vec<(f64, Label)
     vec![(f64::from(*steps.start()), words.quality_low.clone()), (f64::from(*steps.end()), words.quality_high.clone())]
 }
 
+/// The output size as the Scale, Width and Height fields edit it, with the warning and the error of its last edit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SizeEdit {
+    size: ExportSize,
+    /// See [`Held::inexact`].
+    inexact: bool,
+    error: Option<SizeError>,
+}
+
+impl SizeEdit {
+    /// The size `start` with what another control changed since the edit `left` the size, where `now` is the current size.
+    fn merged(start: &Self, left: &Self, now: &Self, source: PixelSize) -> Self {
+        let current = now.size.output(source);
+        let opening = start.size.output(source);
+        let merged = merged_pixels(opening, left.size.output(source), current);
+        if merged == current {
+            *now
+        } else if merged == opening {
+            *start
+        } else {
+            SizeEdit { size: ExportSize::pixels(merged.width, merged.height), ..*now }
+        }
+    }
+
+    /// Sets the size to `scale` percent of `source`. The flag `held` is true when the scale was held to its limits.
+    fn set_scale(&mut self, source: PixelSize, scale: f64, held: bool) {
+        match resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE) {
+            Ok(_) => *self = SizeEdit { size: ExportSize::Scale(scale), inexact: held || inexact_scale(source, scale), error: None },
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Sets the width, or the height, to `typed` pixels, and the other side to match with `lock`. The side is held to the
+    /// linked limit: 200 pixels wide on a 1 × 4001 source is 74. The flag `held` is true when the field held the number
+    /// to its range.
+    fn set_side(&mut self, source: PixelSize, lock: bool, is_width: bool, typed: f64, held: bool) {
+        let (own, other) = if is_width { (source.width, source.height) } else { (source.height, source.width) };
+        let (_, max) = side_range(own, other, lock);
+        let side = typed.round().min(max);
+        let mut linked = linked_at(source, self.size.output(source), lock);
+        if is_width {
+            linked.set_width(side);
+        } else {
+            linked.set_height(side);
+        }
+        let ratio = f64::from(other.max(1)) / f64::from(own.max(1));
+        let inexact = held || typed.round() > max || rounded(typed) || (lock && rounded(side * ratio));
+        let PixelSize { width, height, .. } = linked.pixels();
+        *self = SizeEdit { size: ExportSize::pixels(width, height), inexact, error: None };
+    }
+
+    /// Links the sides again: the height follows the width.
+    fn constrain(&mut self, source: PixelSize) {
+        let size = self.size.output(source);
+        let width = f64::from(size.width);
+        let mut linked = linked_at(source, size, true);
+        linked.set_width(width);
+        let pixels = linked.pixels();
+        // The linked height is also held back when it had to be cut to the limit.
+        let wanted = width * f64::from(source.height.max(1)) / f64::from(source.width.max(1));
+        let inexact = rounded(wanted) || wanted.round() != f64::from(pixels.height);
+        *self = SizeEdit { size: ExportSize::pixels(pixels.width, pixels.height), inexact, error: None };
+    }
+}
+
+/// The linked width and height of a `source` size that is now `size`.
+fn linked_at(source: PixelSize, size: PixelSize, lock: bool) -> LinkedSize {
+    let mut linked = LinkedSize::new(source);
+    linked.lock(false);
+    linked.set_width(f64::from(size.width));
+    linked.set_height(f64::from(size.height));
+    linked.lock(lock);
+    linked
+}
+
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
 /// gave, the preview view and the scale edit the last pass refused.
 #[derive(Clone)]
@@ -170,6 +246,8 @@ struct Held {
     /// The size the last pass ended with: a different one at the next pass came from Reset or a preset, which are
     /// exact sizes, so the warning of the earlier edit no longer applies.
     size_seen: Option<ExportSize>,
+    /// The size from before a running edit of the Scale, the Width and the Height field, which a cancel puts back.
+    size_edits: [EditedPart<SizeEdit>; 3],
     /// The view of the preset picker.
     picker: PresetState<String>,
     /// Which row's settings the form's value holds, counted from 0; unused without an asset list.
@@ -191,6 +269,7 @@ impl Default for Held {
             error: None,
             inexact: false,
             size_seen: None,
+            size_edits: Default::default(),
             picker: PresetState::default(),
             value_row: 0,
             opened_assets: None,
@@ -1714,14 +1793,13 @@ impl Pass<'_> {
             ExportSize::Pixels { width, .. } => f64::from(width) / f64::from(source.width.max(1)) * PERCENT,
         };
         let top_scale = max_scale(source);
-        let mut linked = LinkedSize::new(source);
-        linked.lock(false);
-        linked.set_width(f64::from(size.width));
-        linked.set_height(f64::from(size.height));
-        linked.lock(options.lock_aspect);
+        let mut edit = SizeEdit { size: options.size, inexact: held.inexact, error: held.error };
+        for edited in &mut held.size_edits {
+            edited.take_in(&edit, |start, left, now| SizeEdit::merged(start, left, now, source));
+        }
+        let [scale_edit, width_edit, height_edit] = &mut held.size_edits;
         let presets: Vec<Entry<NumberPick>> =
             SCALE_PRESETS.iter().map(|&scale| Entry::new(NumberPick::Number(scale), format!("{}%", self.units.number(scale, 0..=0)))).collect();
-        let (mut scaled, mut scale_held) = (None, false);
         row(ui, &words.scale, "scale", |ui| {
             let shown = ((scale * 1000.0).round() / 1000.0).clamp(1.0, top_scale);
             let field = NumberField::new(words.scale.clone(), Bind::given(Some(shown)))
@@ -1736,12 +1814,16 @@ impl Pass<'_> {
                 _ => None,
             };
             // A preset past the limit (500 percent of a 100000 pixel side) applies held to it and says so.
-            scale_held = field.out_of_range.is_some() || picked.is_some_and(|picked| picked > top_scale);
-            scaled = picked.or_else(|| field.edit.events.landed_number().copied()).map(|scale| scale.clamp(1.0, top_scale));
+            let scale_held = field.out_of_range.is_some() || picked.is_some_and(|picked| picked > top_scale);
+            let set = |edit: &mut SizeEdit, scale: f64| edit.set_scale(source, scale.clamp(1.0, top_scale), scale_held);
+            scale_edit.land(&field.edit.events, field.empty_draft, &mut edit, set);
+            if let Some(picked) = picked {
+                set(&mut edit, picked);
+            }
         });
-        let mut resized = None;
         let lock = options.lock_aspect;
-        for (salt, name, value, is_width) in [("width", &words.width, size.width, true), ("height", &words.height, size.height, false)] {
+        let sides = [("width", &words.width, size.width, true, width_edit), ("height", &words.height, size.height, false, height_edit)];
+        for (salt, name, value, is_width, side_edit) in sides {
             let (own, other) = if is_width { (source.width, source.height) } else { (source.height, source.width) };
             let (min, max) = side_range(own, other, lock);
             // The range reaches up to the value shown, so a valid Scale result just above the linked limit (75 pixels on
@@ -1753,53 +1835,21 @@ impl Pass<'_> {
                     .step(UnitKind::Pixels.step())
                     .range(min..=top)
                     .show(ui);
-                if let Some(&typed) = field.edit.events.landed_number() {
-                    // An edit is held to the linked limit, not to the value that was there: 200 pasted on that source is
-                    // 74 pixels.
-                    let held_to = typed.round().min(max);
-                    if is_width {
-                        linked.set_width(held_to);
-                    } else {
-                        linked.set_height(held_to);
-                    }
-                    let held_back = field.out_of_range.is_some() || typed.round() > max;
-                    let ratio = f64::from(other.max(1)) / f64::from(own.max(1));
-                    resized = Some(held_back || rounded(typed) || (lock && rounded(held_to * ratio)));
-                }
+                let held = field.out_of_range.is_some();
+                side_edit.land(&field.edit.events, field.empty_draft, &mut edit, |edit, typed| edit.set_side(source, lock, is_width, typed, held));
             });
         }
         let mut constrain = options.lock_aspect;
         check(ui, &words.constrain, "constrain", &mut constrain);
         if constrain != options.lock_aspect {
-            linked.lock(constrain);
             options.lock_aspect = constrain;
             if constrain {
-                linked.set_width(f64::from(size.width));
-                let ratio = f64::from(source.height.max(1)) / f64::from(source.width.max(1));
-                // The linked height is also held back when it had to be cut to the limit.
-                let wanted = f64::from(size.width) * ratio;
-                resized = Some(rounded(wanted) || wanted.round() != f64::from(linked.pixels().height));
+                edit.constrain(source);
             }
         }
-        match scaled {
-            Some(scale) => match resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE) {
-                Ok(_) => {
-                    options.size = ExportSize::Scale(scale);
-                    held.error = None;
-                    held.inexact = scale_held || inexact_scale(source, scale);
-                }
-                Err(error) => held.error = Some(error),
-            },
-            None => {
-                if let Some(inexact) = resized {
-                    let pixels = linked.pixels();
-                    options.size = ExportSize::pixels(pixels.width, pixels.height);
-                    held.error = None;
-                    held.inexact = inexact;
-                }
-            }
-        }
-
+        options.size = edit.size;
+        held.inexact = edit.inexact;
+        held.error = edit.error;
         held.size_seen = Some(options.size);
         row(ui, &self.sizing.resample, "resample", |ui| {
             let entries = Resample::entries(&self.sizing, self.methods);

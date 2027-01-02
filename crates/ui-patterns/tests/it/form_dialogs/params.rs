@@ -2072,7 +2072,8 @@ fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
                 let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
                 fixture.click(&field).settle();
                 fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-                assert!(fixture.texts().iter().any(|text| text.text == "7"), "{case}: the field shows the typed text");
+                let typed = fixture.texts().into_iter().find(|text| text.text == "7").map(|text| text.text);
+                assert_eq!(typed.as_deref(), Some("7"), "{case}: the field shows the typed text");
                 assert_eq!(held(), Some(start.clone()), "{case}: the typed number does not apply yet");
 
                 for events in frames {
@@ -2085,6 +2086,28 @@ fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
                 assert!(other.is_none(), "{case}: an event gives another number: {other:?}");
             }
         }
+    }
+}
+
+/// The opacity field of a color row shows whole percent. An edit that is canceled or left empty puts back the alpha with
+/// every digit and keeps a color that the row takes while the field is typed in.
+#[trial]
+fn an_opacity_left_without_a_number_keeps_every_digit_of_the_alpha() {
+    const ALPHA: f32 = 0.12345;
+    let press = |key| key_press(key, Modifiers::NONE);
+    let endings = [("the deletion and Tab in one frame", vec![press(Key::Backspace), press(Key::Tab)]), ("Escape", vec![press(Key::Escape)])];
+    for (case, events) in endings {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("fill", FieldValue::Rgba([1.0, 0.0, 0.0, ALPHA]));
+        let mut fixture = rows(vec![Param::new("fill", "Fill", ParamKind::color_with_alpha(None))], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        assert_eq!(values.borrow().rgba("fill"), Some([1.0, 0.0, 0.0, 0.07]), "{case}: the typed opacity applies");
+        values.borrow_mut().set("fill", FieldValue::Rgba([0.0, 1.0, 0.0, 0.07]));
+        fixture.idle(2);
+        fixture.frame(events).settle();
+        assert_eq!(values.borrow().rgba("fill"), Some([0.0, 1.0, 0.0, ALPHA]), "{case}: the alpha is back under the new color");
     }
 }
 

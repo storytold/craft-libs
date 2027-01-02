@@ -36,7 +36,7 @@ use crate::text::{NumberField, NumberPrecision, PopupSliderPlace, RangeAlert, Se
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
-use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step};
 use craft_host::PickRequest;
 use craft_keymap::{Chord, Key, Mods};
 
@@ -2536,7 +2536,7 @@ impl<'p> Pass<'p> {
             None => color.map_or(Mixed::Mixed, |rgba| Mixed::Same(Srgba::from_array(rgba))),
         };
         line.show(ui, |ui| {
-            beside(ui, |ui| {
+            Row::new().show(ui, |ui, cx| {
                 let mut swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose");
                 if let (Some(drawn), Mixed::Same(color)) = (self.drawn, shown) {
                     swatch = swatch.drawn(Srgba { a: color.a, ..drawn(color) });
@@ -2557,8 +2557,12 @@ impl<'p> Pass<'p> {
                         .id_salt("opacity");
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
-                    if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.events.landed_number()) {
-                        self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
+                    // The field shows whole percent, so a canceled edit puts back the alpha itself.
+                    let edited = cx.memory::<EditedPart<f32>>();
+                    if let Some([r, g, b, mut a]) = color
+                        && edited.land(&shown.edit.events, shown.empty_draft, &mut a, |a, percent| *a = (percent / 100.0) as f32)
+                    {
+                        self.work.set(line.key, FieldValue::Rgba([r, g, b, a]));
                     }
                 }
                 if option.eyedropper() {

@@ -22,7 +22,7 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{HeaderStrength, Section};
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
-use craft_behavior::{ColumnWidth, EditEvent, EditEvents, IconId, NumberCodec, PixelSize};
+use craft_behavior::{ColumnWidth, IconId, NumberCodec, PixelSize};
 use craft_theme::Srgba;
 use egui::Ui;
 
@@ -55,32 +55,6 @@ impl BackgroundKind {
             BackgroundContents::BackgroundColor => Self::BackgroundColor,
             BackgroundContents::Transparent => Self::Transparent,
             BackgroundContents::Custom(_) => Self::Custom,
-        }
-    }
-}
-
-/// Applies the edits of a width, height or resolution field to the linked fields, in order. A gesture that is cancelled,
-/// or that leaves its field empty, puts back the fields from before it.
-fn apply_number(memory: &mut RasterMemory, events: &EditEvents<Option<f64>>, set: impl Fn(&mut LinkedSize, f64)) {
-    for event in events.clone().filter_map_or_cancel(|number| number) {
-        match event {
-            EditEvent::Begin { .. } => memory.gesture = Some(memory.size.clone()),
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = memory.gesture.take() {
-                    memory.size = before;
-                }
-            }
-            _ => {
-                if memory.gesture.is_none() && matches!(event, EditEvent::Update { .. }) {
-                    memory.gesture = Some(memory.size.clone());
-                }
-                if let Some(value) = event.value() {
-                    set(&mut memory.size, *value);
-                }
-                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                    memory.gesture = None;
-                }
-            }
         }
     }
 }
@@ -165,7 +139,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     }
     if memory.relink || !values.shown_by(&memory.size) {
         memory.size = values.linked(units.points_per_inch());
-        memory.gesture = None;
+        memory.size_edits = Default::default();
         memory.relink = false;
     }
     let before = values.clone();
@@ -218,7 +192,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                     .codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end()))
                     .step(kind.step())
                     .show(ui);
-                apply_number(memory, &shown.edit.events, |size, value| size.set_height(value));
+                memory.size.land(&mut memory.size_edits[1], &shown.edit.events, shown.empty_draft, LinkedSize::set_height);
                 return;
             }
             let shown = UnitSelect::new(side.name(words).clone(), Bind::given(Some(value)), Bind::given(memory.size.unit()), &size_units)
@@ -227,7 +201,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                 .cell_number(true)
                 .sizing(Sizing::FillWidth)
                 .show(ui);
-            apply_number(memory, &shown.edit.events, |size, value| size.set_width(value));
+            memory.size.land(&mut memory.size_edits[0], &shown.edit.events, shown.empty_draft, LinkedSize::set_width);
             if let Some(kind) = shown.unit.value().copied() {
                 memory.size.set_unit(kind);
             }
@@ -275,7 +249,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         .cell_number(true)
         .sizing(Sizing::FillWidth)
         .show(ui);
-        apply_number(memory, &shown.edit.events, LinkedSize::set_resolution);
+        memory.size.land(&mut memory.size_edits[2], &shown.edit.events, shown.empty_draft, LinkedSize::set_resolution);
         if let Some(kind) = shown.unit.value().copied() {
             memory.size.set_resolution_unit(kind);
         }

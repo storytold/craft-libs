@@ -10,6 +10,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -946,4 +947,29 @@ fn a_scale_preset_and_a_linked_side_past_the_pixel_limit_are_held_to_it() {
     assert_eq!(options.borrow().size, ExportSize::Scale(7498.0), "left alone");
     type_into(&mut fixture, "Width", "200");
     assert_eq!(options.borrow().size, ExportSize::pixels(74, 296_074), "held to the linked limit");
+}
+
+/// A size field whose text is deleted puts back the output size from before the typing: a size in pixels stays one after
+/// an edit of Scale, and a scale stays one after an edit of Width, also past the limit of a typed side.
+#[trial]
+fn an_export_size_field_left_empty_puts_the_exact_size_back() {
+    let apart = ExportSize::pixels(100, 50);
+    for (source, size, lock, label, typed, changed) in [
+        (PixelSize::new(100, 100), apart, false, "Scale", "50", ExportSize::Scale(50.0)),
+        (PixelSize::new(1, 4001), ExportSize::Scale(7498.0), true, "Width", "50", ExportSize::pixels(50, 200_050)),
+        (PixelSize::new(1, 4001), ExportSize::Scale(7498.0), true, "Height", "4001", ExportSize::pixels(1, 4001)),
+    ] {
+        let mut given = ExportOptions::default();
+        given.size = size;
+        given.lock_aspect = lock;
+        let options = Rc::new(RefCell::new(given));
+        let mut fixture = export_as(source, &options);
+        let field = fixture.by_label(label).expect("the size field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(2);
+        assert_eq!(options.borrow().size, changed, "{label}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        assert_eq!(options.borrow().size, size, "{label}: the size from before the typing is back");
+    }
 }
