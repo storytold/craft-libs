@@ -11,16 +11,17 @@ use super::window::PreferencesState;
 use super::words::PreferencesWords;
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, Gap, Lazy, LeastWidth, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _, ShowCollection as _,
-    ShowContainer as _, announce,
+    ShowContainer as _, Sizing, announce,
 };
 use crate::dialog::TitleSlot;
-use crate::display::{Shade, Text};
+use crate::display::{Divider, Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};
 use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{List, ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
+use crate::patterns::form_dialogs::section_list::section_body;
 use crate::popover::PopupList;
 use crate::primitives::IconSpec;
 use crate::runtime::access::{announce_focus_entry, part_key};
@@ -28,11 +29,11 @@ use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::ColorRequest;
-use crate::sections::{GroupBox, Section};
+use crate::sections::{GroupBox, HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::tabs::{DialogTabLook, Tab, TabStrip, TabWidth};
 use crate::text::TextField;
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SelectionChange};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SelectionChange, SizeHint};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
@@ -96,6 +97,10 @@ pub struct PreferencesPage<'a> {
     /// Lays the pages out as `layout` says.
     #[prop]
     layout: PreferencesLayout,
+    /// In the paged layout, give the search and page list a column of their own, with optional
+    /// [page icons](PreferencesModel::page_icon) and roomier headings and rows. Narrow rooms keep the compact layout.
+    #[prop]
+    spacious: bool,
     /// Keys the page's controls under the key: Reset Section is `<key>.reset`, and in [`PreferencesLayout::Cards`],
     /// where each card has its own, `<key>.reset.<page id>`.
     #[prop(into)]
@@ -211,13 +216,21 @@ const LINE_PART: &str = "description line";
 impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
-        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, search_slot: None, descriptions: false, line: None }
+        PreferencesPage {
+            state,
+            layout: PreferencesLayout::default(),
+            spacious: false,
+            automation_key: None,
+            search_slot: None,
+            descriptions: false,
+            line: None,
+        }
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
     /// the body's real run, so a measuring run of the body applies nothing.
     pub fn show<H: PreferencesModel + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesPageOutput {
-        let PreferencesPage { mut state, layout, automation_key, search_slot, descriptions, line } = self;
+        let PreferencesPage { mut state, layout, spacious, automation_key, search_slot, descriptions, line } = self;
         let key = automation_key.as_deref();
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
@@ -251,14 +264,16 @@ impl<'a> PreferencesPage<'a> {
             out.rows.describe = descriptions;
             out.rows.line_after = line.and_then(|line| Some((cx.memory_at::<LineMemory>(LINE_PART).named.clone()?, line.id)));
             let listed: Vec<String>;
+            let responsive = spacious && layout == PreferencesLayout::Paged;
+            let spacious = responsive && ui.available_width() >= env.tokens.size.dialog.columns;
+            let look = Look { words: &words, units: &units, layout, spacious, responsive, key };
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter => {
                     let collator = env.collator();
                     let order = |a: &str, b: &str| collator.compare(a, b);
                     let order: Option<LabelOrder<'_>> = (layout == PreferencesLayout::Classic).then_some(&order);
-                    let look = Look { words: &words, units: &units, layout, key };
                     let snap = show_body(ui, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
-                        snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order)
+                        snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order, spacious)
                     });
                     results::wake(cx, &work);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
@@ -266,7 +281,7 @@ impl<'a> PreferencesPage<'a> {
                 }
                 PreferencesLayout::Cards => {
                     let snap = cards_snapshot(&*host, &Matcher::new(&folder, work.search.trim()));
-                    show_cards(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout, key }, &mut out);
+                    show_cards(ui, &mut *host, &snap, &mut work, &look, &mut out);
                     listed = snap.shown.iter().map(|page| page.id.clone()).collect();
                     let shown = snap.shown.iter().find(|page| page.id == work.selected).or(snap.shown.first());
                     shown.map(|page| page.id.clone())
@@ -275,8 +290,8 @@ impl<'a> PreferencesPage<'a> {
                     // The tabs have no search field, so no suggestions: every page is listed, whatever search another
                     // layout left.
                     let everything = Matcher::new(&env.folder(), "");
-                    let snap = snapshot(&*host, &everything, &work.selected, None);
-                    show_tabs(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout, key }, &mut out);
+                    let snap = snapshot(&*host, &everything, &work.selected, None, false);
+                    show_tabs(ui, &mut *host, &snap, &mut work, &look, &mut out);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
                     snap.shown.map(|page| page.id)
                 }
@@ -355,6 +370,25 @@ struct Snapshot {
     suggestions: Vec<(search::Suggestion, Label)>,
 }
 
+impl Snapshot {
+    fn entry(&self, key: &str) -> Option<&PageEntry> {
+        self.list.iter().find(|entry| entry.id == key)
+    }
+
+    fn row(&self, key: &str) -> ListRow<'static> {
+        let entry = self.entry(key);
+        let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+        if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
+            row = row.tooltip(hint);
+        }
+        let row = match entry.and_then(|entry| entry.icon.clone()) {
+            Some(icon) => row.icon(IconSpec::svg(icon)),
+            None => row,
+        };
+        if entry.is_some_and(|entry| entry.dimmed) { row.ink(RowInk::Dimmed) } else { row }
+    }
+}
+
 /// What the host's pages look like under the search as cards: the cards to show, in order, and how many settings the
 /// search matched.
 struct CardsSnapshot {
@@ -371,18 +405,19 @@ type LabelOrder<'a> = &'a dyn Fn(&str, &str) -> std::cmp::Ordering;
 /// The listed pages of `host` under `matcher`, and the part of the selected page the search keeps (the first listed
 /// page when the search hides the selected one). With an `order`, the settings the suggestion list offers, sorted
 /// by it.
-fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected: &str, order: Option<LabelOrder<'_>>) -> Snapshot {
+fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected: &str, order: Option<LabelOrder<'_>>, spacious: bool) -> Snapshot {
     let pages = host.pages();
     let listed = search::list_pages(&pages, matcher);
     let list = listed
         .iter()
         .map(|l| {
             let page = &pages[l.index];
+            let icon = if spacious { host.page_icon(page.id) } else { None };
             PageEntry {
                 id: page.id.to_owned(),
                 title: Label::from(page.title.to_owned()),
                 hint: page.hint.map(|hint| Label::from(hint.to_owned())),
-                icon: page.icon.clone(),
+                icon: icon.or_else(|| page.icon.clone()),
                 dimmed: l.dimmed,
             }
         })
@@ -451,32 +486,41 @@ struct Look<'a> {
     words: &'a PreferencesWords,
     units: &'a Units,
     layout: PreferencesLayout,
+    spacious: bool,
+    responsive: bool,
     key: Option<&'a str>,
 }
 
 /// The page list's rows: one per listed page, keyed by the page id.
-struct Pages<'a>(&'a [PageEntry]);
+struct Pages<'a> {
+    entries: &'a [PageEntry],
+    size: SizeHint,
+}
 
 impl DisplayOrder<String> for Pages<'_> {
     fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 
     fn key(&self, at: usize) -> String {
-        self.0[at].id.clone()
+        self.entries[at].id.clone()
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        Some(std::borrow::Cow::Borrowed(self.0[at].title.as_str()))
+        Some(std::borrow::Cow::Borrowed(self.entries[at].title.as_str()))
     }
 }
 
-impl ItemSource<String> for Pages<'_> {}
+impl ItemSource<String> for Pages<'_> {
+    fn size_hint(&self, _: usize) -> SizeHint {
+        self.size
+    }
+}
 
 /// Shows the search field (in `slot` when the window's title row keeps one for it), the page list and the page, and returns the snapshot `build` made of the host's pages
 /// under the search. `state.search` and `state.selected` change as the user types and picks; the rows' edits and a
-/// press of Reset Section go to `out`. The snapshot is built after the search field's pass, so the suggestion list,
-/// the page list and the keys the field passes on to them all follow the text the field holds now.
+/// press of Reset Section go to `out`. The snapshot follows the search field in both layouts, so the list and the page
+/// match the text the field holds now.
 fn show_body<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
     host: &mut H,
@@ -484,7 +528,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
     look: &Look<'_>,
     slot: Option<TitleSlot>,
     out: &mut BodyOut,
-    build: impl FnOnce(&H, &PreferencesState) -> Snapshot,
+    build: impl Fn(&H, &PreferencesState) -> Snapshot,
 ) -> Snapshot {
     let words = look.words;
     let list_id = ui.scope_id().with("pages");
@@ -495,47 +539,79 @@ fn show_body<H: PreferencesModel + ?Sized>(
     // While the suggestion list is open the field drives it, else the page list. The field keeps the key focus either way.
     let suggestions_id = ui.scope_id().with("suggestions");
     let driven = if classic && suggesting(state) { suggestions_id } else { list_id };
-    let field = (look.layout != PreferencesLayout::ClassicFooter).then(|| {
-        let field = TextField::search(words.search_label.clone(), Bind::bound(&mut state.search)).keeps_on_escape().drives(driven);
+    let in_column = look.spacious && slot.is_none();
+    let search = |ui: &mut Ui, text: &mut String| {
+        let mut field = TextField::search(words.search_label.clone(), Bind::bound(text)).keeps_on_escape().drives(driven);
+        if look.responsive {
+            // Resizing moves the field between the page and the navigation column.
+            field = field.id(list_id.with("search"));
+        }
+        if in_column {
+            field = field.sizing(Sizing::FillWidth);
+        }
         match slot {
             // In the title row's room, left of the close action, as wide as the room.
             Some(slot) => slot.hold(ui, |ui, rect| field.placeholder(words.title_search_placeholder.clone()).show_at(ui, rect).response),
             None => field.placeholder(words.search_placeholder.clone()).show(ui).response,
         }
-    });
-    let snap = build(&*host, state);
+    };
+    let field = (!in_column && look.layout != PreferencesLayout::ClassicFooter).then(|| search(ui, &mut state.search));
+    let mut snap = build(&*host, state);
     out.mark = results::mark(ui, out.now, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
     if let Some(field) = field.as_ref().filter(|_| classic) {
         state.suggestions.follow(&state.search);
         out.escaped |= show_suggestions(ui, field, suggestions_id, &snap, state, words);
         results::show(ui, field, &*host, state, words);
     }
-    let Some(page) = &snap.shown else {
+    let no_matches = |ui: &mut Ui| {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
-        return snap;
     };
-    let source = Pages(&snap.list);
-    let title_of = |key: &String| snap.list.iter().find(|entry| entry.id == *key).map_or_else(Label::default, |entry| entry.title.clone());
-    let mut sections =
-        SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone()).select_when_narrow(title_of);
-    if look.layout.framed() {
-        sections = sections.framed();
+    let mut picked = None;
+    if !in_column && snap.shown.is_none() {
+        no_matches(ui);
+    } else if look.spacious {
+        let tokens = &Env::of(ui).tokens;
+        let body = &tokens.typography.body;
+        let height = tokens.size.bar.options.max(tokens.size.row.item).max(tokens.size.row.tree);
+        let size = SizeHint::Height(height.max(body.line_height).max(body.size));
+        Row::new().fill().gap(Gap::Section).show(ui, |ui, cx| {
+            // Keep the field in the same scope when the last match disappears. On an edit both
+            // columns and the footer need the new snapshot before they handle this frame's input.
+            Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::SideMenu)).gap(Gap::Section).show(ui, |ui, _| {
+                if in_column {
+                    let previous = state.search.clone();
+                    search(ui, &mut state.search);
+                    if state.search != previous {
+                        snap = build(&*host, state);
+                        out.mark = results::mark(ui, out.now, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
+                    }
+                }
+                if let Some(page) = &snap.shown {
+                    let source = Pages { entries: &snap.list, size };
+                    let sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id);
+                    if let Some(key) = sections.show_section_list(ui, cx, Sizing::Fill, |key| snap.row(key)) {
+                        picked = Some(key);
+                    }
+                }
+            });
+            Divider::vertical().show(ui);
+            let label = snap.shown.as_ref().map(|page| page.title.clone());
+            section_body(cx, label).gap(Gap::Section).show(ui, |ui, _| match &snap.shown {
+                Some(page) => show_page(ui, host, page, snap.searching, look, out),
+                None => no_matches(ui),
+            });
+        });
+    } else if let Some(page) = &snap.shown {
+        let source = Pages { entries: &snap.list, size: SizeHint::Auto };
+        let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone())
+            .id(list_id)
+            .body_label(page.title.clone())
+            .select_when_narrow(|key| snap.entry(key).map_or_else(Label::default, |entry| entry.title.clone()));
+        if look.layout.framed() {
+            sections = sections.framed();
+        }
+        picked = sections.show(ui, |key| snap.row(key), |ui| show_page(ui, host, page, snap.searching, look, out));
     }
-    let picked = sections.show(
-        ui,
-        |key| {
-            let entry = snap.list.iter().find(|entry| entry.id == *key);
-            let mut row = ListRow::new(title_of(key));
-            if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
-                row = row.tooltip(hint);
-            }
-            if let Some(icon) = entry.and_then(|entry| entry.icon.clone()) {
-                row = row.icon(IconSpec::svg(icon));
-            }
-            if entry.is_some_and(|entry| entry.dimmed) { row.ink(RowInk::Dimmed) } else { row }
-        },
-        |ui| show_page(ui, host, page, snap.searching, look, out),
-    );
     if let Some(key) = picked {
         state.selected = key;
     }
@@ -713,7 +789,7 @@ fn show_tabs<H: PreferencesModel + ?Sized>(
         Notice::new(Tone::Info, look.words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
         return;
     };
-    let source = Pages(&snap.list);
+    let source = Pages { entries: &snap.list, size: SizeHint::Auto };
     let kind = Env::of(ui).get::<DialogTabLook>().kind();
     let strip = TabStrip::new(look.words.pages_label.clone()).kind(kind).width(TabWidth::Fill).shown(page.id.clone()).show_items(
         ui,
@@ -747,14 +823,14 @@ fn show_tabs<H: PreferencesModel + ?Sized>(
 
 /// The page's title, groups, footnote and Reset Section.
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
-    let Look { words, units, layout, key } = *look;
+    let Look { words, units, layout, spacious, key, .. } = *look;
     let classic = layout.framed();
     if out.mark.is_some() {
         results::note_page_top(ui);
     }
     // A framed page list names the page beside it, and the shown tab names the page over it.
     if !classic && layout != PreferencesLayout::Tabs {
-        Text::new(page.title.clone()).role(TypeRole::Title).show(ui);
+        Text::new(page.title.clone()).role(if spacious { TypeRole::PageTitle } else { TypeRole::Title }).show(ui);
     }
     if page.custom {
         Stack::new().show(ui, |ui, _| out.custom_changed |= results::mark_for_host(ui, out.mark.as_ref(), |ui| host.custom_page(ui, &page.id)));
@@ -762,11 +838,15 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
         Notice::new(Tone::Info, words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
     }
     if !page.groups.is_empty() {
-        FieldGroup::new(page.title.clone()).show(ui, |ui, _| {
+        let mut fields = FieldGroup::new(page.title.clone());
+        if spacious {
+            fields = fields.gap(Gap::PageSection);
+        }
+        fields.show(ui, |ui, _| {
             show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
                 let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
-                    show_columns(ui, at, &group.rows, |ui, row| {
+                    show_columns(ui, at, &group.rows, spacious, |ui, row| {
                         results::show_marked(ui, out.mark.as_ref(), &row.key, |ui| {
                             show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows);
                         });
@@ -777,7 +857,11 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                         GroupBox::new(title.clone(), None).id_salt(at).show(ui, |ui, _| rows(ui));
                     }
                     Some(title) => {
-                        Section::fixed(title.clone()).id_salt(at).show(ui, |ui, _| rows(ui));
+                        let mut section = Section::fixed(title.clone()).id_salt(at);
+                        if spacious {
+                            section = section.strength(HeaderStrength::Heading).header_gap(Gap::PageHeading);
+                        }
+                        section.show(ui, |ui, _| rows(ui));
                     }
                     None => rows(ui),
                 }
@@ -856,7 +940,9 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
             let mut rows = |ui: &mut Ui| {
                 let name = group.title.clone().unwrap_or_else(|| page.title.clone());
                 FieldGroup::new(name).show(ui, |ui, _| {
-                    show_columns(ui, at, &group.rows, |ui, row| show_row(ui, host, row, units, (PreferencesLayout::Cards, key), &mut out.rows));
+                    show_columns(ui, at, &group.rows, false, |ui, row| {
+                        show_row(ui, host, row, units, (PreferencesLayout::Cards, key), &mut out.rows)
+                    });
                 });
             };
             match &group.title {
@@ -883,15 +969,16 @@ const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)
 /// columns of equal width side by side, the other rows in order down the first and those down the second. Two columns
 /// wider at their least than the room stand one under the other. One drag sets every check box of the group it crosses,
 /// in either column and in the rows the host draws.
-fn show_columns(ui: &mut Ui, at: usize, rows: &[ShownRow], mut row: impl FnMut(&mut Ui, &ShownRow)) {
+fn show_columns(ui: &mut Ui, at: usize, rows: &[ShownRow], spacious: bool, mut row: impl FnMut(&mut Ui, &ShownRow)) {
+    let stack = || if spacious { Stack::new().gap(Gap::Item) } else { Stack::new() };
     if !rows.iter().any(|shown| shown.second_column) {
-        Stack::new().toggle_sweep().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
+        stack().toggle_sweep().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
         return;
     }
     let columns = Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack);
     columns.toggle_sweep().id_salt(at).show(ui, |ui, _| {
         for second in [false, true] {
-            Stack::new()
+            stack()
                 .id_salt((at, second))
                 .show(ui, |ui, _| rows.iter().filter(|shown| shown.second_column == second).for_each(|shown| row(ui, shown)));
         }

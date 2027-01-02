@@ -101,18 +101,19 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     /// Returns the section picked this pass.
     // PLAN: ty.X70 gives `body: impl FnOnce`; a container runs its body again for a measuring pass, so `body` and
     // `foot` are `FnMut`.
-    pub fn show(self, ui: &mut Ui, row: impl FnMut(&K) -> ListRow<'static>, body: impl FnMut(&mut Ui)) -> Option<K> {
-        let SectionList { label, source, shown, id, body_label, foot, framed, select_title } = self;
-        let mut parts = Parts { label, source, shown, id, body_label, foot, framed, row, body, picked: None };
+    pub fn show(mut self, ui: &mut Ui, row: impl FnMut(&K) -> ListRow<'static>, body: impl FnMut(&mut Ui)) -> Option<K> {
+        let select_title = self.select_title.take();
+        let mut parts = Parts { sections: self, row, body, picked: None };
         match select_title {
             None => parts.beside(ui, None),
             Some(title) => {
+                let id = parts.sections.id;
                 // The container gives each section list ids of its own, also beside another one of the same label.
                 Stack::new().fill().show(ui, |ui, cx| {
                     // Both arrangements take these ids, so the keyboard focus and the body's scroll stay when the
                     // window narrows or widens past the change.
                     let home = cx.key("arranged");
-                    parts.id = Some(id.unwrap_or_else(|| cx.key("nav")));
+                    parts.sections.id = Some(id.unwrap_or_else(|| cx.key("nav")));
                     // The width asked for the body is the same for every section, so a pick does not change the
                     // arrangement.
                     let fits = fits_one_line(ui, cx.key("beside"), |ui| {
@@ -132,17 +133,18 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
         }
         parts.picked
     }
+
+    /// Draw the list inside the caller's column, after any search field has filtered its source.
+    /// Both halves use the enclosing row's context so a section change resets the corresponding body.
+    pub(crate) fn show_section_list(&self, ui: &mut Ui, cx: &BodyCx<'_>, sizing: Sizing, row: impl FnMut(&K) -> ListRow<'static>) -> Option<K> {
+        let reveal = self.section_changed(ui, cx, true);
+        self.draw_list(ui, reveal, sizing, row)
+    }
 }
 
 /// What the arrangements of a [`SectionList`] draw, and the section picked in one of them.
 struct Parts<'a, K: Clone + Eq + Hash + Send + Sync + 'static, R, B> {
-    label: Label,
-    source: &'a dyn ItemSource<K>,
-    shown: K,
-    id: Option<egui::Id>,
-    body_label: Option<Label>,
-    foot: Option<Foot<'a>>,
-    framed: bool,
+    sections: SectionList<'a, K>,
     row: R,
     body: B,
     picked: Option<K>,
@@ -157,7 +159,7 @@ where
     /// The row of the list's column and the body: a framed list stands apart from the body, an unframed one has the
     /// divider between them.
     fn columns(&self) -> Row {
-        if self.framed { Row::new().gap(Gap::Section) } else { Row::new() }
+        if self.sections.framed { Row::new().gap(Gap::Section) } else { Row::new() }
     }
 
     /// The list's column beside the body, in a row with the id `home`.
@@ -167,14 +169,11 @@ where
             line = line.id(home);
         }
         line.show(ui, |ui, cx| {
-            let body_id = cx.key("body");
-            // The list reveals the shown section's row when it owns its scroll. Inside a vertically scrolling body, the
-            // list takes its rows' height and a reveal would scroll the enclosing body.
-            let reveal = self.section_changed(ui, cx, body_id, true);
+            let reveal = self.sections.section_changed(ui, cx, true);
             self.sidebar(ui, reveal);
             // A dialog as wide as its content keeps the room the list and the body need beside each other. Without it
             // the dialog settles at a narrow body's width, where the select would take the list's place.
-            self.show_body(ui, body_id, home.map(|_| LeastWidth::DockColumn));
+            self.show_body(ui, cx, home.map(|_| LeastWidth::DockColumn));
         });
     }
 
@@ -193,7 +192,7 @@ where
 
     /// The select in the list's place above the body, in a stack with the id `home`.
     fn under_select(&mut self, ui: &mut Ui, home: egui::Id, title: &dyn Fn(&K) -> Label) {
-        let source = self.source;
+        let source = self.sections.source;
         let entries: Vec<Entry<K>> = (0..source.len())
             .map(|at| {
                 let section = source.key(at);
@@ -206,41 +205,42 @@ where
             })
             .collect();
         Stack::new().fill().id(home).show(ui, |ui, cx| {
-            let body_id = cx.key("body");
-            self.section_changed(ui, cx, body_id, false);
-            let mut select = Select::new(self.label.clone(), Bind::given(self.shown.clone()), &entries).sizing(Sizing::FillWidth).no_wheel_picking();
-            if let Some(id) = self.id {
+            let sections = &mut self.sections;
+            sections.section_changed(ui, cx, false);
+            let mut select =
+                Select::new(sections.label.clone(), Bind::given(sections.shown.clone()), &entries).sizing(Sizing::FillWidth).no_wheel_picking();
+            if let Some(id) = sections.id {
                 select = select.id(id);
             }
             // A move through the open menu proposes a value; only a commit picks the section, when the source still
             // offers it.
             let edit = select.show(ui);
             let offered = |key: &K| entries.iter().any(|entry| entry.is_enabled() && entry.value() == Some(key));
-            if let Some(key) = edit.events.committed().filter(|key| **key != self.shown && offered(key)) {
+            if let Some(key) = edit.events.committed().filter(|key| **key != sections.shown && offered(key)) {
                 self.picked = Some(key.clone());
             }
-            if let Some(foot) = self.foot.as_mut() {
+            if let Some(foot) = sections.foot.as_mut() {
                 foot(ui);
             }
-            self.show_body(ui, body_id, None);
+            self.show_body(ui, cx, None);
         });
     }
 
     /// The list and the content under it, in the frame of a framed list or with the divider after them.
     fn sidebar(&mut self, ui: &mut Ui, reveal: bool) {
-        if self.framed {
+        if self.sections.framed {
             Stack::new().surface(SurfaceKind::Frame).pad(Pad::Tight).sizing(Sizing::FillHeight).show(ui, |ui, _| {
                 self.list(ui, reveal);
-                if let Some(foot) = self.foot.as_mut() {
+                if let Some(foot) = self.sections.foot.as_mut() {
                     foot(ui);
                 }
             });
             return;
         }
-        if self.foot.is_some() {
+        if self.sections.foot.is_some() {
             Stack::new().show(ui, |ui, _| {
                 self.list(ui, reveal);
-                if let Some(foot) = self.foot.as_mut() {
+                if let Some(foot) = self.sections.foot.as_mut() {
                     foot(ui);
                 }
             });
@@ -251,6 +251,22 @@ where
     }
 
     fn list(&mut self, ui: &mut Ui, reveal: bool) {
+        if let Some(key) = self.sections.draw_list(ui, reveal, Sizing::Content, &mut self.row) {
+            self.picked = Some(key);
+        }
+    }
+
+    fn show_body(&mut self, ui: &mut Ui, cx: &BodyCx<'_>, least: Option<LeastWidth>) {
+        let mut shown_body = section_body(cx, self.sections.body_label.clone());
+        if let Some(least) = least {
+            shown_body = shown_body.least_width(least);
+        }
+        shown_body.show(ui, |ui, _| (self.body)(ui));
+    }
+}
+
+impl<K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'_, K> {
+    fn draw_list(&self, ui: &mut Ui, reveal: bool, sizing: Sizing, mut row: impl FnMut(&K) -> ListRow<'static>) -> Option<K> {
         // A list of sections to go to, as a tree's rows, takes the tree row height (`size.row.tree`, which
         // follows `size.row.item` unless the app sets it).
         let mut sections = List::<K>::new(self.label.clone())
@@ -259,7 +275,7 @@ where
             .activate(ActivateOn::Click)
             .allow_empty(false)
             .header(false)
-            .sizing(Sizing::Content)
+            .sizing(sizing)
             .selection(Bind::given(Selection::single(self.shown.clone())));
         if let Some(id) = self.id {
             sections = sections.id(id);
@@ -268,35 +284,24 @@ where
             // Inside a vertically scrolling body a reveal would scroll that body, so only the keyboard's row moves.
             sections = if Env::of(ui).in_vertical_scroll() { sections.lead_to(self.shown.clone()) } else { sections.reveal(self.shown.clone()) };
         }
-        let row = &mut self.row;
+        let mut picked = None;
         let listed = sections.show_items(ui, self.source, &mut |key, _| row(key));
         for event in listed.events {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(key) = keys.into_iter().last()
             {
-                self.picked = Some(key);
+                picked = Some(key);
             }
         }
-    }
-
-    /// The body, scrolled on its own under `body_id`, at least `least` wide where it takes its content's width.
-    fn show_body(&mut self, ui: &mut Ui, body_id: egui::Id, least: Option<LeastWidth>) {
-        let mut shown_body = Stack::new().id(body_id).fill().scroll(Scroll::vertical());
-        if let Some(least) = least {
-            shown_body = shown_body.least_width(least);
-        }
-        if let Some(label) = &self.body_label {
-            shown_body = shown_body.label(label.clone());
-        }
-        shown_body.show(ui, |ui, _| (self.body)(ui));
+        picked
     }
 
     /// Whether the shown section changed since the last pass, or the list (`listed`) took the select's place, so the
-    /// list reveals the section's row and its arrow keys start there. A change resets the scroll of the body `body_id`
+    /// list reveals the section's row and its arrow keys start there. A change resets the scroll of the body
     /// before the body is laid out. The last key is kept for the session, as the scroll position is, so hiding and
     /// showing the same section does not reset it. It is recorded before the reset, so reruns of this frame see the new
     /// key. A measuring run, in which `reset_scroll` does nothing, leaves it alone.
-    fn section_changed(&self, ui: &Ui, cx: &BodyCx<'_>, body_id: egui::Id, listed: bool) -> bool {
+    fn section_changed(&self, ui: &Ui, cx: &BodyCx<'_>, listed: bool) -> bool {
         if ui.is_sizing_pass() || measure::active(ui.ctx()) {
             return false;
         }
@@ -311,8 +316,17 @@ where
             (changed, returned)
         });
         if changed {
-            reset_scroll(ui.ctx(), body_id);
+            reset_scroll(ui.ctx(), cx.key("body"));
         }
         changed || returned
+    }
+}
+
+/// The area that scrolls independently of the navigation list, keyed to its selection.
+pub(crate) fn section_body(cx: &BodyCx<'_>, label: Option<Label>) -> Stack<'static> {
+    let body = Stack::new().id(cx.key("body")).fill().scroll(Scroll::vertical());
+    match label {
+        Some(label) => body.label(label),
+        None => body,
     }
 }
