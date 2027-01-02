@@ -1227,6 +1227,9 @@ pub struct ClipLane<'a> {
     /// The selected edit points, drawn as brackets.
     #[prop]
     edit_points: &'a [EditPointInfo],
+    /// Whether a transition of any track is selected: a click on empty space lets go of it too.
+    #[prop]
+    transition_selected: bool,
     /// The selected gap, drawn filled.
     #[prop(optional)]
     gap: Option<TimeRange>,
@@ -1376,6 +1379,7 @@ impl<'a> ClipLane<'a> {
             content: None,
             transition_content: None,
             edit_points: &[],
+            transition_selected: false,
             gap: None,
             in_out: None,
             clip_line: None,
@@ -2326,7 +2330,11 @@ impl<'a> ClipLane<'a> {
             Some(PressPhase::Cancel { .. }) => {
                 if let Some(Sweep(marquee, _)) = cx.press_slot::<Sweep>().take() {
                     let base = marquee.cancel();
-                    events.select = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
+                    // With no clip selected before or now, there is nothing to put back: a `Clear` here would also let
+                    // go of the transitions and edit points that the box left alone.
+                    if !(base.is_empty() && self.selection.is_empty()) {
+                        events.select = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
+                    }
                 }
             }
             _ => {}
@@ -2358,7 +2366,8 @@ impl<'a> ClipLane<'a> {
             {
                 events.gap = Some(geometry.axis.tick_at(pos.x, geometry.lane.left()));
             }
-            if !press.mods.shift && !press.mods.cmd && !(self.selection.is_empty() && self.edit_points.is_empty()) {
+            let held = self.transition_selected || !(self.selection.is_empty() && self.edit_points.is_empty());
+            if !press.mods.shift && !press.mods.cmd && held {
                 events.select = Some(SelectionChange::Clear);
             }
             return;
