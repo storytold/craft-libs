@@ -32,8 +32,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-raw: a written DNG keeps the shape of non-square pixels
 
-- `write_dng`, `write_dng_view` and `write_lossy_dng` write `DefaultScale` when the pixels are taller than wide, as in a
-  Nikon D1X NEF. Before, the DNG of such a raw opened squashed to half its height. DNGs with square pixels don't change.
+- `write_dng`, `write_dng_view` and `write_lossy_dng` write `DefaultScale` when the pixels are 1.5 to 4 times as
+  tall as wide, the range that `decode` reads, as in a Nikon D1X NEF. Before, the DNG of such a raw opened squashed to half its height. DNGs with square pixels don't change.
 - `DngImage` has a new field, `pixel_aspect`. Set it to the raw's `pixel_aspect`, or to 1.0 when the rows are already
   stretched, as in the prepared pixels of a lossy DNG.
 
