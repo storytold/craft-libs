@@ -43,8 +43,7 @@ pub fn decode_rgba_with_dpi(bytes: &[u8], limits: DecodeLimits) -> Result<(RgbaI
         max_pixels: limits.max_pixels,
         max_alloc: limits.max_alloc_bytes,
     };
-    let decoded = craft_image_codecs::decode_with(bytes, &craft_image_codecs::DecodeOptions { limits: decode_limits, ..Default::default() })
-        .map_err(map_codec_error)?;
+    let decoded = crate::bridge::decode(None, bytes, decode_limits)?;
     let output_bytes = u64::from(decoded.width()).saturating_mul(u64::from(decoded.height())).saturating_mul(4);
     if output_bytes > limits.max_alloc_bytes {
         return Err(CodecError::LimitExceeded(format!("{output_bytes} RGBA bytes exceed max {}", limits.max_alloc_bytes)));

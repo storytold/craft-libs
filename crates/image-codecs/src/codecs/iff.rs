@@ -4,8 +4,8 @@
 //!
 //! Read: 1–8 bitplanes with a palette (or a gray ramp when there is none) with masking 0/1/2, and
 //! 24-bitplane "deep" ILBMs (8 planes each of red, green and blue, least significant bit first,
-//! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
-//! else is a clear `Unsupported`/`Malformed` error, never a panic.
+//! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Four-plane HAM-E screens
+//! with an embedded palette are recovered at one RGB pixel per pair of screen positions.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
@@ -16,6 +16,8 @@ use crate::fidelity::Plan;
 use crate::format::{Format, looks_like_iff};
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
+
+pub(crate) mod hame;
 
 const F: Format = Format::Iff;
 
@@ -141,6 +143,10 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
 }
 
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+    decode_with_hame(b, limits, true)
+}
+
+pub(crate) fn decode_with_hame(b: &[u8], limits: &Limits, recover_hame: bool) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
@@ -152,7 +158,14 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
-    limits.check(h.width, h.height, layout, SampleType::U8)?;
+    // Reject oversized bitmaps before unpacking the planes. Only a confirmed
+    // trigger can justify checking a smaller output after reading the palettes.
+    let bitmap_limit = limits.check(h.width, h.height, layout, SampleType::U8);
+    if let Err(err) = &bitmap_limit
+        && !(recover_hame && hame::recovery_may_fit(b, &h, limits))
+    {
+        return Err(err.clone());
+    }
 
     // Palette: three bytes per colour; missing entries read as black.
     let cmap = chunks(b).find(|c| &c.id == b"CMAP").map(|c| c.data).filter(|p| !p.is_empty());
@@ -181,22 +194,11 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     }
     Limits::check_plausible(total_bytes as u64, body.len(), if h.compression == 0 { 1 } else { 128 })?;
     let mut stored = crate::options::alloc_zeroed::<u8>(total_bytes)?;
-    let mut cursor = 0usize;
-    for row in stored.chunks_mut(plane_row.max(1)).take(total_rows) {
-        match h.compression {
-            0 => {
-                let src =
-                    body.get(cursor..cursor.checked_add(plane_row).ok_or_else(|| bad("BODY overflow"))?).ok_or_else(|| bad("truncated BODY data"))?;
-                let n = row.len().min(src.len());
-                row[..n].copy_from_slice(&src[..n]);
-                cursor += plane_row;
-            }
-            _ => {
-                let tail = body.get(cursor..).ok_or_else(|| bad("truncated BODY data"))?;
-                cursor += unpack_byte_run1(tail, row)?;
-            }
-        }
+    read_rows(body, h.compression, plane_row, &mut stored)?;
+    if recover_hame && let Some(screen) = hame::Screen::recognize(b, &h, cmap, &stored) {
+        return screen.decode(b, &h, &stored, limits);
     }
+    bitmap_limit?;
 
     let mut out = Vec::new();
     out.try_reserve_exact(w.saturating_mul(hh).saturating_mul(layout.channels()))
@@ -207,7 +209,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
-                (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
+                planar_index(&stored, y * rows_planes * plane_row, plane_row, planes, x)
             };
             let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
             out.extend_from_slice(&c);
@@ -219,6 +221,23 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
     Image::from_u8(h.width, h.height, layout, out)
+}
+
+/// Read whole plane rows, also used to check a control line without decoding the picture.
+fn read_rows(mut body: &[u8], compression: u8, plane_row: usize, out: &mut [u8]) -> Result<(), CodecError> {
+    if compression == 0 {
+        out.copy_from_slice(body.get(..out.len()).ok_or_else(|| bad("truncated BODY data"))?);
+    } else {
+        for row in out.chunks_exact_mut(plane_row) {
+            let used = unpack_byte_run1(body, row)?;
+            body = body.get(used..).ok_or_else(|| bad("truncated BODY data"))?;
+        }
+    }
+    Ok(())
+}
+
+fn planar_index(stored: &[u8], base: usize, plane_row: usize, planes: usize, x: usize) -> usize {
+    (0..planes).filter(|&p| bit_at(stored, base + p * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
 }
 
 /// The bit for pixel `x` of a stored plane row at `base` (bits run MSB-first).
@@ -327,6 +346,8 @@ pub(crate) fn encode(src: &Image, plan: Plan) -> Result<Vec<u8>, CodecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod hame_tests;
 
     /// A `FORM ILBM` with a `BMHD`, `CMAP` and `BODY`. `planes` plane rows per row,
     /// `compression` 0 (stored) or 1 (ByteRun1), MSB-first.

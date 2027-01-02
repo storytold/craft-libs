@@ -5,9 +5,19 @@ use craft_image_codecs::{DecodeOptions, Format, Metadata};
 
 pub(crate) fn format(format: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let shared_limits = craft_image_codecs::Limits::new(limits.max_width, limits.max_height, limits.max_pixels, limits.max_alloc);
-    let options = DecodeOptions { limits: shared_limits, ..DecodeOptions::default() };
-    let image = craft_image_codecs::decode_as_with(format, bytes, &options).map_err(from_shared_error)?;
-    from_shared_image(image)
+    from_shared_image(decode(Some(format), bytes, shared_limits)?)
+}
+
+// Both older entry points expose the stored IFF screen, even when its pixels
+// form a HAM-E trigger. Leave format detection and pixel decoding to the codec.
+pub(crate) fn decode(format: Option<Format>, bytes: &[u8], limits: craft_image_codecs::Limits) -> Result<craft_image_codecs::Image, CodecError> {
+    let options = DecodeOptions { limits, ..DecodeOptions::default() };
+    match format.or_else(|| craft_image_codecs::detect(bytes)) {
+        Some(Format::Iff) => craft_image_codecs::decode_iff_bitmap(bytes, &options),
+        Some(format) => craft_image_codecs::decode_as_with(format, bytes, &options),
+        None => Err(craft_image_codecs::CodecError::UnknownFormat),
+    }
+    .map_err(from_shared_error)
 }
 
 pub(crate) fn shared_image(image: &Image) -> Result<craft_image_codecs::Image, CodecError> {
