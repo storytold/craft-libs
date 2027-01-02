@@ -358,6 +358,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
                     || fx.outer_shadow.is_some()
                     || fx.reflection.is_some()
                     || fx.soft_edge.is_some()
+                    || fx.raw3d.is_none()
                 {
                     dml::effects(w, fx);
                 }
@@ -878,9 +879,11 @@ fn media(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, m: &crate
     w.close();
     let poster = crate::style::PictureFill { media: m.poster.unwrap_or_default(), crop: m.crop, ..Default::default() };
     dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", &poster);
-    let mut s3 = s.clone();
-    s3.fill = None;
-    sp_pr(w, x, o, &s3, true);
+    let mut s2 = s.clone();
+    if matches!(s2.fill, Some(Fill::Background | Fill::Group)) {
+        s2.fill = None;
+    }
+    sp_pr(w, x, o, &s2, true);
     w.close();
 }
 
