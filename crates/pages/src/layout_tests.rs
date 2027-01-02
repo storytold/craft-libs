@@ -57,8 +57,8 @@ fn hide_white_space_cuts_margins_and_keeps_coordinates() {
 #[trial]
 fn hide_white_space_records_an_uncut_bottom_as_the_moved_rects_height() {
     let sizes = [Size::new(100.0, 101.0); 4];
-    let mut laid = place_pages(&sizes, 1.0, viewport(), &LayoutOptions::ACROBAT, &SPACING);
-    laid.hide_white_space(&[(10.3, 90.1); 4], 1.0, 80.0, &SPACING);
+    let mut laid = place_pages(&sizes, 1.5, viewport(), &LayoutOptions::ACROBAT, &SPACING);
+    laid.hide_white_space(&[(10.3, 90.1); 4], 1.5, 80.0, &SPACING);
     let last = laid.rects.len() - 1;
     assert_eq!(laid.bands[last].1, laid.rects[last].height(), "the last page's bottom is uncut");
     assert_eq!(laid.bands[0].0, 0.0, "the first page's top is uncut");
