@@ -42,7 +42,7 @@ craft_ui::words! {
         assign_working: "profile.assignWorking" = "Assign working space";
         assign_profile: "profile.assignProfile" = "Assign profile:";
         remember: "profile.remember" = "Remember this choice for future images";
-        remember_tip: "profile.rememberTip" = "Turn the prompt back on with Ask On Mismatch in Edit \u{203a} Color Settings.";
+        remember_tip: "profile.rememberTip" = "To show this prompt again, go to Edit \u{203a} Color Settings and select Ask When Opening under Profile Mismatches.";
         rgb: "profile.rgb" = "RGB";
         cmyk: "profile.cmyk" = "CMYK";
         gray: "profile.gray" = "Gray";
