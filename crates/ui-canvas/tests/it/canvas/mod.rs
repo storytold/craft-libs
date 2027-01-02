@@ -37,6 +37,9 @@ pub(crate) mod bar_scrubby_tooltip_tests;
 pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
+pub(crate) mod navigator_zoom_field_arrows;
+pub(crate) mod navigator_zoom_field_commit;
+pub(crate) mod navigator_zoom_field_range;
 
 pub(crate) mod node_graph;
 

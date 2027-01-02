@@ -37,6 +37,7 @@ pub struct ZoomField {
     view: Option<CanvasView>,
     document: Size,
     stepper: bool,
+    commit_percent: bool,
     scrub: bool,
     enabled: bool,
     status_bar: bool,
@@ -76,6 +77,7 @@ impl ZoomField {
             view,
             document,
             stepper: false,
+            commit_percent: false,
             scrub: false,
             enabled: true,
             status_bar: false,
@@ -94,6 +96,7 @@ impl ZoomField {
             view: None,
             document,
             stepper: false,
+            commit_percent: false,
             scrub: false,
             enabled: true,
             status_bar: false,
@@ -124,6 +127,14 @@ impl ZoomField {
     #[must_use]
     pub fn colon_ratio(mut self, on: bool) -> Self {
         self.colon_ratio = on;
+        self
+    }
+
+    /// Keep typed and stepped percentages in the field until commit. Arrow keys step by one
+    /// percentage point (ten with Shift) instead of following the zoom scheme's rungs.
+    #[must_use]
+    pub fn commit_percent(mut self) -> Self {
+        self.commit_percent = true;
         self
     }
 
@@ -213,7 +224,13 @@ impl ZoomField {
         if let Some(range) = range.clone() {
             field = field.range(range);
         }
-        if self.stepper {
+        if self.commit_percent {
+            field = field.step(1.0).bar_steps().applies_on_commit();
+        }
+        // The field shares its stepper between keys and wheel. Only Up and Down edit by
+        // percentage points. Other input, including an unfocused wheel, keeps the zoom ladder.
+        let arrow = self.commit_percent && ui.input(|input| input.key_pressed(egui::Key::ArrowUp) || input.key_pressed(egui::Key::ArrowDown));
+        if (self.commit_percent || self.stepper) && !arrow {
             field = field.stepper(move |percent: f64, dir: i32, _scale: f64| scheme.percent(scheme.step(scheme.device(percent), dir, document)));
         }
         if self.scrub {
