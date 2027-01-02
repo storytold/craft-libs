@@ -805,6 +805,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn is_open(&self) -> bool`. A gesture is open: a caller that restores a draft waits for it to end.
   - `pub fn step(&mut self, now: &mut T, step: Step) -> bool`. Steps `now` back or forward.
   - `pub fn take_back(&mut self) -> Option<T>`. Takes back the newest undo step without a redo entry, for an edit that was refused: `settled` returns to the value before the step, which is returned for the caller to apply, and the redo steps stay as they were. `None` when there is no step.
+  - `pub fn rebase(&mut self, mut change: impl FnMut(&mut T))`. Changes every value the history holds, from the oldest undo step to the last redo step, for a change made outside it that undo and redo must not take back.
   - `pub fn can_undo(&self) -> bool`. An undo would change something.
   - `pub fn undo_value(&self) -> Option<&T>`. The value an undo would restore: the value before the latest step.
   - `pub fn can_redo(&self) -> bool`. A redo would change something.
@@ -4166,7 +4167,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn id(&self) -> &str`. The tool's id as the apps' tool commands spell it (`tool.rectangularMarquee` without the `tool.` prefix), for automation and the keymap catalog; a custom tool's is its icon's name.
   - `pub fn from_id(id: &str) -> Option<ToolIcon>`. The built-in tool for an id, `None` for an unknown one and for a custom tool.
 - `craft_ui::primitives::WellFill`: `pub enum WellFill { Color(Srgba), Mixed, Question, QuestionOnWhite, None, Empty }`. What a swatch well shows.
-- `craft_ui::primitives::Wrap`: `pub enum Wrap { Line, Wrap, Clip, Elide, ElideStart, ElideMiddle, ElidePath, Clamp(u8) }`. How a run fits its room.
+- `craft_ui::primitives::Wrap`: `pub enum Wrap { Line, Wrap, Clip, Elide, ElideStart, ElideMiddle, ElideName, ElidePath, Clamp(u8) }`. How a run fits its room.
   - `pub const fn cuts(self) -> bool`. Whether the run is one line cut to its room.
 - `craft_ui::primitives::app_icon_names`: `pub fn app_icon_names() -> AppIconNames`. The names the registered app icon sets draw, sorted; app sets registered later move its revision.
 - `craft_ui::primitives::cancel_press_of`: `pub fn cancel_press_of(ctx: &Context, owner: Id)`. Ends the press `owner` holds open the way Escape ends a captured press: the next lifecycle run of the arena it is open in reports `PressPhase::Cancel` with `PressCancel::Host`, and step 9 cancels the gesture the press carries (`CancelReason::HostChanged`).

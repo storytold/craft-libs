@@ -332,7 +332,7 @@ impl Component for Link {
     }
 
     fn cut_first(&self) -> bool {
-        matches!(self.fit(), Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
+        self.fit().cuts()
     }
 
     fn wraps_whole(&self) -> bool {

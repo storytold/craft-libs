@@ -15,7 +15,7 @@ use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::memory::Remember as _;
-use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid, TileMark};
+use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid, TileMark, TileStatus};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
 use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
@@ -31,12 +31,28 @@ const PRESS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.filmstrip_pre
 /// The run slot of the selection at a right-button press, kept until its release.
 const RIGHT_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.filmstrip_right");
 
+/// How far the app is with a filmstrip raw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RawFilmState {
+    /// Its picture and settings can be shown.
+    #[default]
+    Ready,
+    /// The app still reads it: its tile, and the preview while it is the raw shown, show the busy mark. It can be
+    /// selected, marked and edited meanwhile.
+    Loading,
+    /// The app could not read it: its tile says so.
+    Unreadable,
+}
+
 /// One filmstrip tile.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RawFilmItem {
     /// The raw's name.
     pub name: String,
+    /// Whether the raw is ready, still loading or unreadable.
+    pub state: RawFilmState,
     /// The raw has edits.
     pub edited: bool,
     /// The tile's picture.
@@ -66,6 +82,7 @@ impl RawFilmItem {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            state: RawFilmState::Ready,
             edited: false,
             picture: None,
             rating: 0,
@@ -77,6 +94,13 @@ impl RawFilmItem {
             demosaic: None,
             defaults: None,
         }
+    }
+
+    /// Sets whether the raw is ready, still loading or unreadable.
+    #[must_use]
+    pub fn state(mut self, state: RawFilmState) -> Self {
+        self.state = state;
+        self
     }
 
     /// Sets the raw's default settings, which Reset to Default gives it.
@@ -142,17 +166,26 @@ impl DisplayOrder<usize> for Order<'_> {
 
 impl ItemSource<usize> for Order<'_> {}
 
-/// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture, the edited dot, and with `show_marks` its stars and colour label (named in its
+/// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture (the busy mark
+/// while the raw loads), the edited dot, and with `show_marks` its stars and colour label (named in its
 /// tooltip and accessible name, not by colour alone). A rejected photo shows the reject flag under a veil; one marked
 /// for deletion is dimmed with a trash badge over it.
 pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: bool) -> Tile<'static> {
     let mut tile = Tile::new(item.name.clone());
     if let Some(picture) = item.picture {
-        let wide = picture.size.x.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        let high = picture.size.y.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        tile = tile.thumb(ThumbAspect::new(wide, high), move |cx, rect| {
-            cx.picture(picture.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+        let aspect = ThumbAspect::of_size(picture.size.x, picture.size.y);
+        // The grid's cells are square: the picture keeps its own shape, centred in its cell.
+        tile = tile.thumb(aspect, move |cx, rect| {
+            cx.picture(picture.id, aspect.fit_in(rect), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
         });
+    } else if item.state != RawFilmState::Ready {
+        // The shape of most photos, so the strip keeps its length when the picture comes.
+        tile = tile.thumb(ThumbAspect::new(3, 2), |_, _| {});
+    }
+    match item.state {
+        RawFilmState::Ready => {}
+        RawFilmState::Loading => tile = tile.status(TileStatus::Loading),
+        RawFilmState::Unreadable => tile = tile.status(TileStatus::Unreadable),
     }
     if item.edited {
         tile = tile.mark(TileMark::new(IconId::new("circle_filled"), words.edited.clone()));

@@ -225,6 +225,11 @@ fn tile_unreadable_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_loading(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Harbour.tif").status(TileStatus::Loading).show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_with_a_cut_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("A very long recording name that cannot fit in its tile caption.mov").show(ui).into()
 }

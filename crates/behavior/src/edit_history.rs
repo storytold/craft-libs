@@ -153,6 +153,24 @@ impl<T: Value> EditHistory<T> {
         Some(T::clone(&self.settled))
     }
 
+    /// Changes every value the history holds, from the oldest undo step to the last redo step, for a change made outside it that
+    /// undo and redo must not take back.
+    pub fn rebase(&mut self, mut change: impl FnMut(&mut T)) {
+        let weigh = self.budget.map(|(_, weigh)| weigh);
+        let mut rebase = |value: &mut Arc<T>, weight: &mut usize| {
+            change(Arc::make_mut(value));
+            *weight = weigh.map_or(0, |weigh| weigh(value));
+        };
+        for entry in &mut self.undo {
+            rebase(&mut entry.value, &mut entry.weight);
+        }
+        rebase(&mut self.settled, &mut self.settled_weight);
+        for entry in self.redo.iter_mut().rev() {
+            rebase(&mut entry.value, &mut entry.weight);
+        }
+        self.trim();
+    }
+
     /// An undo would change something.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -182,6 +200,22 @@ mod tests {
 
     fn set(before: i32, after: i32) -> EditEvent<i32> {
         EditEvent::set(Mixed::Same(before), after, "Fill".into(), None)
+    }
+
+    #[test]
+    fn a_rebase_changes_the_values_of_every_step() {
+        let set = |before: (i32, i32), after: (i32, i32)| EditEvent::set(Mixed::Same(before), after, Arc::from("Edit"), None);
+        let mut history = EditHistory::new(&(0, 0));
+        history.record(&set((0, 0), (1, 0)));
+        history.record(&set((1, 0), (2, 0)));
+        let mut now = (2, 0);
+        assert!(history.step(&mut now, Step::Undo));
+        history.rebase(|value| value.1 = 5);
+        now.1 = 5;
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now, (0, 5));
+        assert!(history.step(&mut now, Step::Redo) && history.step(&mut now, Step::Redo));
+        assert_eq!(now, (2, 5));
     }
 
     #[test]

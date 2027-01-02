@@ -82,6 +82,8 @@ craft_ui::words! {
         group_remove: "rawDevelop.groupRemove" = "Remove";
         /// The Masking group.
         group_masking: "rawDevelop.groupMasking" = "Masking";
+        /// The accessible name of the busy mark in place of a photo that is still loading.
+        loading: "rawDevelop.loading" = "Loading";
         /// The accessible name of the filmstrip.
         filmstrip: "rawDevelop.filmstrip" = "Raw files";
         /// The tip of the edited dot on a filmstrip tile.

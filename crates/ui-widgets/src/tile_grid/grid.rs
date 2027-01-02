@@ -1414,8 +1414,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.content_cells
     }
 
-    /// The caption place, the detail line, the card look, the picture edge, the row rules, the actions' place and whether checks show, which `dress`
-    /// gives every tile.
+    /// The caption place, the detail line, the card look, the picture edge, the row rules, the actions' place, whether
+    /// checks show and whether the selection is a pick beside the current tile, which `dress` gives every tile.
     fn dress_inputs(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1434,6 +1434,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             self.name_lines,
         )
             .hash(&mut hasher);
+        self.items.picks_beside_current.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -1479,14 +1480,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         *self.laid.borrow_mut() = Some(layout.clone());
     }
 
-    /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look, and its
-    /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
+    /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look,
+    /// whether its selection is a pick beside the current tile, and its row's rename state. Under `checks` a tile's
+    /// check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
         let tile = self
             .arranged(tile)
             .caption(self.caption)
             .detail_line(self.detail_line)
             .ruled_row(self.ruled_rows())
+            .pick_beside_current(self.items.picks_beside_current)
             .renaming(row.renaming)
             .selected(row.selected);
         if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile }

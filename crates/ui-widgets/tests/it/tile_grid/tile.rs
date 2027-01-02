@@ -51,6 +51,24 @@ fn a_status_tip_shows_on_hover() {
     }
 }
 
+/// The accessible name says "Loading" whether the busy mark is drawn or not.
+#[trial]
+fn a_loading_tile_paints_the_busy_mark() {
+    use craft_ui::tile_grid::TileStatus;
+    let shapes = |status: TileStatus| {
+        let scene = move |ui: &mut egui::Ui| {
+            in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0)), |ui| {
+                Tile::new("Asset").status(status.clone()).show(ui);
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &scene);
+        frames.frame_shapes(&scene).len()
+    };
+    let (loading, plain) = (shapes(TileStatus::Loading), shapes(TileStatus::Normal));
+    assert!(loading > plain, "{loading} shapes, {plain} without the mark");
+}
+
 /// The colour the name "Asset" is painted in, on a tile `selected` with `status`.
 fn name_colour(status: craft_ui::tile_grid::TileStatus, selected: bool) -> Option<Color32> {
     let scene = move |ui: &mut egui::Ui| {
@@ -368,6 +386,26 @@ fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
     shapes
 }
 
+/// A file name too long for a narrow tile is cut before its extension, which stays whole after the ellipsis.
+#[trial]
+fn a_long_file_name_under_a_narrow_tile_keeps_its_extension() {
+    let name = "a-very-long-example-photo-name-from-the-summer.jpeg";
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(72.0, 200.0)), |ui| {
+            Tile::new(name).show(ui);
+        });
+    });
+    fixture.room(vec2(300.0, 300.0)).settle();
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| if let Shape::Text(text) = shape { Some(text.galley.job.text.clone()) } else { None })
+        .collect();
+    let cut = texts.iter().find(|text| text.contains('\u{2026}')).unwrap_or_else(|| panic!("the name is cut: {texts:?}"));
+    let (head, tail) = cut.split_once('\u{2026}').expect("the ellipsis");
+    assert!(name.starts_with(head) && !head.is_empty() && tail.ends_with(".jpeg") && name.ends_with(tail), "{cut}");
+}
+
 /// A card marked as a whole (`CardMark::Card`) shows its choice as an outline round the whole card, where a card's
 /// default mark rings its picture: selecting it adds no ring inside the card, and one round all of it.
 #[trial]
@@ -459,6 +497,23 @@ fn a_framed_selection_ring_stands_off_the_picture_without_a_halo() {
     let ring = framed.first().expect("a framed picture's ring").rect;
     assert!(ring.contains_rect(picture) && ring.left() < picture.left() && ring.top() < picture.top(), "the ring {ring:?} stands off {picture:?}");
     assert!(framed.len() < open.len(), "a framed ring has no halo: {} rings against an open picture's {}", framed.len(), open.len());
+}
+
+/// A selected tile whose selection is a pick beside a current tile is ringed thinner and in another ink than a
+/// selected tile is otherwise, which is how the current tile is ringed.
+#[trial]
+fn a_pick_beside_a_current_tile_has_a_ring_of_its_own() {
+    let ring = |pick: bool| {
+        let (picture, rings) = picture_and_rings(move || Tile::new("1").pick_beside_current(pick).selected(true));
+        let ring = rings.first().expect("a selected tile's ring").clone();
+        assert_eq!(ring.rect, picture, "the ring lies against the picture");
+        (ring.stroke.width, ring.stroke.color)
+    };
+    let ((plain_width, plain_ink), (pick_width, pick_ink)) = (ring(false), ring(true));
+    assert!(pick_width < plain_width, "a pick's ring is thinner: {pick_width} against {plain_width}");
+    assert_ne!(pick_ink, plain_ink, "and in another ink");
+    let unpicked = picture_and_rings(|| Tile::new("1").pick_beside_current(true)).1.len();
+    assert!(unpicked < picture_and_rings(|| Tile::new("1").pick_beside_current(true).selected(true)).1.len(), "a tile not picked has no ring");
 }
 
 /// A selected tile under `PictureEdge::Fill` shows its choice as a fill across the cell, with no ring round its glyph,
@@ -1278,4 +1333,30 @@ fn a_selected_band_tile_keeps_its_whole_card_selection_and_no_picture_well() {
     assert_eq!(plateless.picture, selected.picture, "plateless moves no band picture");
     assert_eq!(plateless.fills, selected.fills, "plateless changes no band tile's fills");
     assert_eq!(plateless.strokes, selected.strokes, "plateless changes no band tile's outline or frame");
+}
+
+/// On a tile as small as RAW Develop's filmstrip shows, the stars have no room: the flag and the label's dot still show,
+/// and stars alone leave no empty bar over the picture (photocraft#27673).
+#[trial]
+fn a_tile_too_small_for_its_stars_keeps_flag_and_label_and_shows_no_empty_bar() {
+    let (_, glyphs, dots) = badges(57.0);
+    assert_eq!((glyphs.len(), dots.len()), (1, 1), "the flag and the dot show without the stars");
+
+    let painted = |rating: Option<u8>| {
+        let mut frames = Frames::new();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(57.0, 400.0)), |ui| {
+                    let tile = Tile::new("IMG_0002.jpg").bar(BadgeVisibility::Always);
+                    match rating {
+                        Some(stars) => tile.rating(stars).show(ui),
+                        None => tile.show(ui),
+                    };
+                });
+            });
+        }
+        shapes.iter().map(Shape::visual_bounding_rect).filter(|rect| rect.is_positive()).count()
+    };
+    assert_eq!(painted(Some(3)), painted(None), "a bar with nothing on it is not drawn");
 }

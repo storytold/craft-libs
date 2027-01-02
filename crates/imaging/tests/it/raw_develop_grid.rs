@@ -88,6 +88,33 @@ fn g_turns_the_grid_view_on_in_place_of_the_preview_and_it_stays_on_for_the_next
 }
 
 #[trial]
+fn the_shown_photo_is_ringed_apart_from_the_other_selected_photos() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "select", json!([1]));
+    // The innermost stroked frame inside the tile whose name starts with `name`: its selection ring.
+    let ring = |fixture: &mut Fixture, name: &str| {
+        let tiles = fixture.by_role(Role::LIST_ITEM);
+        let tile = tiles.iter().find(|target| fixture.tree().name_of(target.node).is_some_and(|text| text.starts_with(name))).expect("a tile").rect;
+        fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && tile.expand(1.0).contains_rect(rect.rect))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            .map(|rect| (rect.stroke.width, rect.stroke.color))
+    };
+    let (shown_width, shown_ink) = ring(&mut fixture, "b.CR3").expect("the shown photo's ring");
+    let (picked_width, picked_ink) = ring(&mut fixture, "a.NEF").expect("the other selected photo's ring");
+    assert!(picked_width < shown_width && picked_ink != shown_ink, "{picked_width} {picked_ink:?} against {shown_width} {shown_ink:?}");
+    assert_eq!(ring(&mut fixture, "c.CR3"), None, "a photo not selected has no ring");
+
+    // The shown photo's ring is the same with nothing selected beside it.
+    set(&host, &mut fixture, "select", json!([]));
+    assert_eq!(ring(&mut fixture, "b.CR3"), Some((shown_width, shown_ink)));
+    assert_eq!(ring(&mut fixture, "a.NEF"), None);
+}
+
+#[trial]
 fn sort_by_offers_only_what_there_is_data_for_and_orders_the_strip() {
     let (host, mut fixture) = opened();
     let sorts = fields(&host)["browse"]["sorts"].clone();
@@ -172,6 +199,33 @@ fn in_the_grid_a_photo_the_filter_hides_takes_no_marks() {
     assert_eq!(order(&host).as_array().map(Vec::len), Some(3), "no filter shows every photo");
     set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3.0}}));
     assert_eq!(order(&host), json!([1]), "stars written with a zero fraction filter as well");
+}
+
+#[trial]
+fn a_long_file_name_keeps_its_extension_on_the_smallest_grid_tiles() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let long = "a-very-long-example-photo-name-from-the-summer.jpeg";
+    let items: Vec<RawFilmItem> = [long, "b.CR3"].into_iter().map(RawFilmItem::new).collect();
+    let open = RawDevelopOpen::new(long, PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+    fixture.idle(10);
+    // The grid view at its smallest tile size: the room under a tile holds only a few characters.
+    set(&host, &mut fixture, "browse", json!({"grid": true, "gridSize": 0.6}));
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Text(text) = shape { Some(text.galley.job.text.clone()) } else { None })
+        .collect();
+    let cut = texts.iter().find(|text| text.starts_with("a-") && text.contains('\u{2026}')).unwrap_or_else(|| panic!("the name is cut: {texts:?}"));
+    let (head, tail) = cut.split_once('\u{2026}').expect("the ellipsis");
+    assert!(long.starts_with(head) && !head.is_empty() && tail.ends_with(".jpeg") && long.ends_with(tail), "{cut}");
+    // The tile in Grid View, not the one of the filmstrip beside it.
+    let tree = fixture.tree();
+    let grid = fixture.by_role(Role::LIST_BOX).into_iter().find(|list| tree.name_of(list.node) == Some("Grid View")).expect("the grid");
+    let tiles = fixture.by_role(Role::LIST_ITEM).into_iter().filter(|tile| grid.rect.contains(tile.rect.center()));
+    let names: Vec<&str> = tiles.filter_map(|tile| tree.name_of(tile.node)).collect();
+    assert!(names.contains(&long), "the tile's accessible name is the whole file name: {names:?}");
 }
 
 #[trial]

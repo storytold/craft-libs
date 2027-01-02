@@ -19,6 +19,12 @@ pub enum Wrap {
     /// One line, cut with an ellipsis in the middle, the end keeping a quarter of what stays: file names, where the
     /// extension and version suffix say as much as the start.
     ElideMiddle,
+    /// One line, cut as [`Wrap::ElideMiddle`] cuts, but a file name's extension stays whole after the ellipsis while a
+    /// character of the name fits before it: `holiday-pano….NEF`. A number that ends the name stays with the
+    /// extension, since it is what tells one photo of a shoot from the next (`DSC…0123.NEF`); in less room its last
+    /// digits stay and the name's start goes (`…123.NEF`). An extension is the last dot, not the first character,
+    /// and the one to five letters or digits after it; text without one is cut as `ElideMiddle` cuts it.
+    ElideName,
     /// One line, a folder or file path that drops leading folders first (`…/Pictures/Library`, `…\Pictures`), so the
     /// name at its end stays; a last name too long by itself is cut at its end.
     ElidePath,
@@ -30,6 +36,6 @@ pub enum Wrap {
 impl Wrap {
     /// Whether the run is one line cut to its room.
     pub const fn cuts(self) -> bool {
-        matches!(self, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
+        matches!(self, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElideName | Wrap::ElidePath)
     }
 }

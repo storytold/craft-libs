@@ -251,6 +251,8 @@ pub enum TileStatus {
     Unreadable,
     /// The picture failed: a failure badge; the thumbnail painter shows the failure.
     Failed,
+    /// The file is still being read: the busy mark over the picture area, and "Loading" in the accessible name.
+    Loading,
 }
 
 /// When the badge bar (rating, flag, colour dot) shows.

@@ -29,6 +29,7 @@ mod sync;
 mod words;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,7 +46,7 @@ use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, read_json, serde_fields, set_serde_field, whole_number,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{Spinner, SpinnerSize, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
@@ -59,7 +60,7 @@ use egui::{Context, Id, Ui};
 
 pub use commands::RawDevelopCommands;
 pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
-pub use filmstrip::{RawFilmItem, RawFilmstrip, RawFilmstripOutput};
+pub use filmstrip::{RawFilmItem, RawFilmState, RawFilmstrip, RawFilmstripOutput};
 pub use grid::{RatingCompare, RawBrowse, RawFilmMeta, RawFilter, RawLabel, RawSortBy, StripOrientation};
 pub use save_images::SaveImagesWords;
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
@@ -427,11 +428,16 @@ pub struct RawDevelopWorkspace {
     demosaic: Option<Demosaic>,
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
+    /// The marks and demosaic each filmstrip raw came with: a different one was chosen in the dialog.
+    came: Vec<Came>,
     current: usize,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
+    /// What the app was last told of each filmstrip raw, by an [`RawDevelopEvent::Item`] or as the raw shown when it was
+    /// edited: a raw that then loads with other settings is reported again, also when the edit was undone.
+    reported: BTreeMap<usize, (RawDevelopSettings, Option<Demosaic>)>,
     /// How many raws were selected, and how many there were, when the counts were last announced.
     announced: (usize, usize),
     /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
@@ -509,6 +515,7 @@ impl RawDevelopWorkspace {
             history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
             selected: Selection::single(open.current),
             items,
+            reported: BTreeMap::new(),
             announced: (1, open.filmstrip.len()),
             opened: open.settings.clone(),
             defaults: open.defaults,
@@ -524,6 +531,7 @@ impl RawDevelopWorkspace {
             settings: open.settings,
             original: open.original,
             demosaic: open.demosaic,
+            came: open.filmstrip.iter().map(Came::of).collect(),
             filmstrip: open.filmstrip,
             current: open.current,
             navigation: open.navigation,
@@ -691,6 +699,11 @@ impl RawDevelopWorkspace {
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
+        // Changing demosaic alone creates no history step. The app still needs the file settings when the raw arrives.
+        let demosaic_changed = self.came.get(left).is_some_and(|came| came.demosaic != self.demosaic);
+        if demosaic_changed || self.history.can_undo() || self.history.can_redo() {
+            self.reported.insert(left, (self.settings.clone(), self.demosaic));
+        }
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
             *slot = Some(self.settings.clone());
@@ -702,6 +715,10 @@ impl RawDevelopWorkspace {
             item.demosaic = self.demosaic;
         }
         if let Some(item) = self.filmstrip.get_mut(current) {
+            // The app's own news about a raw still loading is no choice made in the dialog.
+            if let Some(came) = self.came.get_mut(current).filter(|came| came.demosaic == item.demosaic) {
+                came.demosaic = demosaic;
+            }
             item.demosaic = demosaic;
         }
         self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone() });
@@ -802,10 +819,16 @@ impl RawDevelopWorkspace {
     }
 
     /// The report of filmstrip raw `index`'s settings and demosaic.
-    fn item_event(&self, index: usize) -> RawDevelopEvent {
-        let settings = self.items.get(index).cloned().flatten().unwrap_or_default();
-        let demosaic = self.filmstrip.get(index).and_then(|item| item.demosaic);
+    fn item_event(&mut self, index: usize) -> RawDevelopEvent {
+        let (settings, demosaic) = self.item_now(index);
+        self.reported.insert(index, (settings.clone(), demosaic));
         RawDevelopEvent::Item { index, settings: Box::new(settings), demosaic }
+    }
+
+    /// Filmstrip raw `index`'s settings and demosaic now.
+    fn item_now(&self, index: usize) -> (RawDevelopSettings, Option<Demosaic>) {
+        let settings = self.items.get(index).cloned().flatten().unwrap_or_default();
+        (settings, self.filmstrip.get(index).and_then(|item| item.demosaic))
     }
 
     /// Gives the other raws the settings a history step holds, reporting each that changed.
@@ -863,6 +886,7 @@ impl RawDevelopWorkspace {
             let mut shown = RawFilmItem::new(self.subject.clone()).settings(self.opened.clone()).defaults(self.defaults.clone());
             shown.demosaic = self.demosaic;
             items.push(shown.settings.clone());
+            self.came.push(Came::of(&shown));
             self.filmstrip.push(shown);
             self.current = 0;
             self.selected = Selection::single(0);
@@ -870,7 +894,48 @@ impl RawDevelopWorkspace {
         self.save_inputs.resize(self.filmstrip.len(), None);
         self.save_inputs.push(Some(save_input));
         items.push(item.settings.clone());
+        self.came.push(Came::of(&item));
         self.filmstrip.push(item);
+    }
+
+    /// Puts `item` in place of filmstrip tile `index`: the app's news about a raw that was [`RawFilmState::Loading`]. The
+    /// stars, label, marks and demosaic given to the tile meanwhile stay, and so does what an edit changed in its settings;
+    /// everything else is what `item` brings, also in the steps of the history from before. A raw that was edited, or
+    /// reported while it was loading, is reported again ([`RawDevelopEvent::Item`]) when that changes what it was reported
+    /// with. An `item` without a picture keeps the tile's. The raw shown takes its settings with
+    /// [`show_item`](Self::show_item). `save_input` is what the file names of Save Images read from it.
+    pub fn set_item(&mut self, index: usize, item: RawFilmItem, save_input: NameInput) {
+        let (Some(tile), Some(held)) = (self.filmstrip.get_mut(index), self.items.get(index)) else { return };
+        if let Some(input) = self.save_inputs.get_mut(index) {
+            *input = Some(save_input);
+        }
+        // Showing a placeholder can fill in default settings without the photographer making an edit.
+        let edited = index != self.current && *held != tile.settings && held.clone().unwrap_or_default() != tile.settings.clone().unwrap_or_default();
+        let moved = tile.settings != item.settings;
+        if moved {
+            let mut last = None;
+            self.history.rebase(|step| loaded(&mut step.items, index, &tile.settings, &item.settings, &mut last));
+            if index != self.current {
+                loaded(&mut self.items, index, &tile.settings, &item.settings, &mut last);
+            }
+        }
+        let came = self.came.get_mut(index).map_or_else(|| Came::of(tile), |came| std::mem::replace(came, Came::of(&item)));
+        let given = Came::of(tile);
+        *tile = RawFilmItem {
+            rating: if given.rating == came.rating { item.rating } else { given.rating },
+            label: if given.label == came.label { item.label } else { given.label },
+            rejected: if given.rejected == came.rejected { item.rejected } else { given.rejected },
+            delete: if given.delete == came.delete { item.delete } else { given.delete },
+            demosaic: if given.demosaic == came.demosaic { item.demosaic } else { given.demosaic },
+            picture: item.picture.or(tile.picture),
+            edited: item.edited || (edited && tile.edited),
+            ..item
+        };
+        let outdated = index != self.current && self.reported.get(&index).is_some_and(|told| *told != self.item_now(index));
+        if (edited && moved) || outdated {
+            let report = self.item_event(index);
+            self.queued.push(report);
+        }
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -1110,10 +1175,65 @@ struct Batch {
     save_options: Option<SaveImagesOptions>,
 }
 
+/// Every raw's settings before and after a raw had loaded, shared by the history's steps: `loaded` copies them once.
+type LoadedItems = Option<[Arc<Vec<Option<RawDevelopSettings>>>; 2]>;
+
+/// The marks and the demosaic of a filmstrip raw as the app gave them.
+#[derive(Clone, Copy)]
+struct Came {
+    rating: u8,
+    label: Option<RawLabel>,
+    rejected: bool,
+    delete: bool,
+    demosaic: Option<Demosaic>,
+}
+
+impl Came {
+    fn of(item: &RawFilmItem) -> Self {
+        Came { rating: item.rating, label: item.label, rejected: item.rejected, delete: item.delete, demosaic: item.demosaic }
+    }
+}
+
+/// Gives raw `index` in `items` the settings `opens` it opens with in place of `placeholder`, the ones it had while it was
+/// loading. What an edit changed from the placeholder stays. `last` is what the call before changed.
+fn loaded(
+    items: &mut Arc<Vec<Option<RawDevelopSettings>>>,
+    index: usize,
+    placeholder: &Option<RawDevelopSettings>,
+    opens: &Option<RawDevelopSettings>,
+    last: &mut LoadedItems,
+) {
+    if let Some([_, after]) = last.as_ref().filter(|[before, _]| Arc::ptr_eq(before, items)) {
+        *items = after.clone();
+        return;
+    }
+    let Some(held) = items.get(index) else { return };
+    let next = if held == placeholder { opens.clone() } else { edited_over(placeholder, held, opens) };
+    let before = items.clone();
+    if let Some(slot) = Arc::make_mut(items).get_mut(index) {
+        *slot = next;
+    }
+    *last = Some([before, items.clone()]);
+}
+
+/// `opens` with what changed from `placeholder` to `held`: an edit made before the raw had loaded must not take the
+/// place of the settings it did not touch.
+fn edited_over(
+    placeholder: &Option<RawDevelopSettings>,
+    held: &Option<RawDevelopSettings>,
+    opens: &Option<RawDevelopSettings>,
+) -> Option<RawDevelopSettings> {
+    let value = |settings: &Option<RawDevelopSettings>| serde_json::to_value(settings.clone().unwrap_or_default());
+    let (Ok(old), Ok(new), Ok(mut merged)) = (value(placeholder), value(held), value(opens)) else { return held.clone() };
+    merge_changes(&old, &new, &mut merged);
+    serde_json::from_value(merged).map_or_else(|_| held.clone(), Some)
+}
+
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
 struct Checkpoint {
     settings: RawDevelopSettings,
     items: Arc<Vec<Option<RawDevelopSettings>>>,
+    reported: BTreeMap<usize, (RawDevelopSettings, Option<Demosaic>)>,
     history: EditHistory<Develop>,
     selected: Selection<usize>,
     demosaic: Option<Demosaic>,
@@ -1138,6 +1258,7 @@ impl Checkpoint {
         Checkpoint {
             settings: w.settings.clone(),
             items: w.items.clone(),
+            reported: w.reported.clone(),
             history: w.history.clone(),
             selected: w.selected.clone(),
             demosaic: w.demosaic,
@@ -1160,6 +1281,7 @@ impl Checkpoint {
     fn restore(self, w: &mut RawDevelopWorkspace, ctx: &Context) {
         w.settings = self.settings;
         w.items = self.items;
+        w.reported = self.reported;
         w.history = self.history;
         w.selected = self.selected;
         w.demosaic = self.demosaic;
@@ -1209,6 +1331,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let save_words = env.words::<SaveImagesWords>();
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
+        // The raws of a filmstrip differ in size: the picture is the one the source has now.
+        self.size = source.after().size();
         self.open_scope(&ctx, source);
         self.read_slots(&ctx);
         let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
@@ -1538,6 +1662,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 Some(checker) => canvas.checkerboard(checker),
                                 None => canvas,
                             };
+                            if !grid_on && items.get(current.get()).is_some_and(|item| item.state == RawFilmState::Loading) {
+                                let room = ui.available_rect_before_wrap();
+                                Spinner::new().extent(SpinnerSize::Control).label(words.loading.clone()).show_at(ui, room);
+                                return;
+                            }
                             if grid_on {
                                 let out = grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
                                 if let Some(index) = out.picked {

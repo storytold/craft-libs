@@ -16,7 +16,7 @@ use crate::contract::{
     Props as _, Role, Styled as _, WordSetCx as _, style_of,
 };
 use crate::display::lamp::lamp_face;
-use crate::display::{Badge, EmptyFace, Picture, empty_edge};
+use crate::display::{Badge, EmptyFace, Picture, empty_edge, spinner};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
 use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -464,10 +464,10 @@ pub struct TileStyle {
     /// The veil over a dimmed, rejected or hidden picture on a sunken surface.
     pub dim_on_sunken: StyleColor,
     /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
-    /// line at rest round a framed picture.
+    /// line at rest round a framed picture. A pick beside a current tile (`pick_beside_current`) takes the normal ink.
     pub ring: Stateful<StyleColor>,
     /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
-    /// picture).
+    /// picture). A pick beside a current tile takes the medium width.
     #[style(closed = "the grid keeps the ring's room outside the picture from the same tokens; a `TokenAdjust` changes both")]
     ring_width: Stateful<f32>,
     /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
@@ -639,6 +639,13 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     card_mark: CardMark,
+    /// The tile's selection is a pick kept beside a current tile (the grid's `picks_beside_current`, applied to its
+    /// tiles): a selected tile that is not the current one is ringed in the normal ink, thinner than the current
+    /// tile's accent ring, so the two are told apart by more than their colour. A tile whose selection is a fill or an
+    /// outline round all of it (a band tile, a filled one, a card marked as a whole) shows it as before.
+    #[style_key]
+    #[prop]
+    pick_beside_current: bool,
     /// The paper colour of a page card (document data); replaces the sunken well and draws a crisp frame border.
     #[prop(into)]
     paper: Option<DataColor>,
@@ -775,6 +782,7 @@ impl<'a> Tile<'a> {
             picture_edge: PictureEdge::Open,
             ruled_row: false,
             card_mark: CardMark::Picture,
+            pick_beside_current: false,
             paper: None,
             icon_zoom: None,
             detail: None,
@@ -1037,12 +1045,11 @@ impl<'a> Tile<'a> {
         if bar_shown {
             let rect = Rect::from_min_max(egui::pos2(picture.left(), floor - sizes.bar), egui::pos2(picture.right(), floor));
             // The stars and the flag run from the start, the dot sits at the end, each with an inset after it. A part
-            // that does not fit in what the earlier ones left is left out, and so is every part after it.
+            // that does not fit in what the earlier ones left is left out; a smaller one after it still shows, so a
+            // small tile keeps its flag and its label's dot when the stars are too wide for it.
             let mut room = Flow::new(rect, rtl).take_start(sizes.inset).1;
-            let mut fitting = true;
             let mut take = |width: f32, at_end: bool| {
-                fitting &= width + sizes.inset <= room.rect().width();
-                fitting.then(|| {
+                (width + sizes.inset <= room.rect().width()).then(|| {
                     if at_end {
                         let (taken, rest) = room.take_end(width + sizes.inset);
                         room = rest;
@@ -1064,8 +1071,11 @@ impl<'a> Tile<'a> {
                 .filter(|_| self.dot_on_bar())
                 .and_then(|_| take(sizes.dot, true))
                 .map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
-            floor = rect.top();
-            bar = Some(rect);
+            // No bar over the picture when nothing on it fits.
+            if stars.is_some() || flag.is_some() || dot.is_some() {
+                floor = rect.top();
+                bar = Some(rect);
+            }
         }
         let margin = sizes.inset + sizes.tight;
         let check = self.check.map(|_| {
@@ -1173,6 +1183,13 @@ fn badge_rects(
     })
 }
 
+/// The ink and the width of the ring of a selected tile that is not the current one. A pick beside a current tile
+/// (`pick`) takes `own`, the normal ink at a thinner width, so it differs from the current tile's ring in shape as
+/// well as colour; any other selected tile takes `current`, the ring the current tile has.
+fn picked_ring(pick: bool, current: (StyleColor, f32), own: (StyleColor, f32)) -> (StyleColor, f32) {
+    if pick { own } else { current }
+}
+
 /// Returns `zoom` sanitized if it is finite and positive, or `1.0` if non-finite or `<= 0.0`.
 /// When `zoom` is `None`, falls back to `default`.
 fn clean_zoom(zoom: Option<f32>, default: f32) -> f32 {
@@ -1241,6 +1258,9 @@ impl Component for Tile<'_> {
         };
         let framed = key.picture_edge == PictureEdge::Framed;
         let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.indicator));
+        let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
+        // The ring of a selected tile that is not current: the current tile's, or a pick's own.
+        let (on, on_width) = picked_ring(key.pick_beside_current, (accent, thick), (c(text.normal), tokens.stroke.medium));
         // A framed band tile keeps the frame line round its picture in every state: the whole tile shows the selection
         // (fill and border), so the picture needs no accent ring, only its edge.
         let band_framed = framed && key.action_place == TileActionPlace::Band;
@@ -1249,10 +1269,9 @@ impl Component for Tile<'_> {
         } else {
             Stateful::new(line)
                 .off(States::new(line, c(text.muted), c(text.muted), line))
-                .on(States::new(accent, accent, accent, accent))
+                .on(States::new(on, on, on, on))
                 .when(Flags::CURRENT, accent)
         };
-        let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
         // An empty face draws its own edge.
         let rest = if framed && key.empty_face == EmptyFace::None { thin } else { 0.0 };
         let page_card = key.card && key.card_text.flat();
@@ -1264,7 +1283,10 @@ impl Component for Tile<'_> {
         } else if key.action_place == TileActionPlace::Band || filled || card_marked {
             Stateful::new(0.0)
         } else {
-            Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
+            Stateful::new(rest)
+                .off(States::new(rest, thin, thin, rest))
+                .on(States::new(on_width, on_width, on_width, on_width))
+                .when(Flags::CURRENT, thick)
         };
         let round = if framed && !band_framed { tokens.shape.radius.sm } else { 0.0 };
         let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
@@ -1676,6 +1698,7 @@ impl Component for Tile<'_> {
             }
             self.paint_range_and_scrub(&draw, cx, picture);
         }
+        self.paint_loading(ui, cx, picture, face_ink);
         self.paint_band(ui, cx, &placed);
         self.paint_bar(ui, cx, &placed);
         self.paint_pills(ui, cx, &placed);
@@ -1762,7 +1785,8 @@ impl Tile<'_> {
                 (true, _) => run.wrap(Wrap::Clamp(lines)).align(HAlign::Center),
                 // The detail keeps the line's end, so the name is cut at its own end.
                 (false, CaptionPlace::BelowInline) => run.elide(),
-                (false, _) => run.wrap(Wrap::ElideMiddle),
+                // A file's name keeps its extension whole, which says what the file is.
+                (false, _) => run.wrap(Wrap::ElideName),
             };
             Some((placed.name, run))
         } else {
@@ -1910,6 +1934,7 @@ impl Tile<'_> {
             TileStatus::Offline(None) => details.push(words.offline.as_str().to_owned()),
             TileStatus::Unreadable => details.push(words.unreadable.as_str().to_owned()),
             TileStatus::Failed => details.push(words.failed.as_str().to_owned()),
+            TileStatus::Loading => details.push(words.loading.as_str().to_owned()),
             _ => {}
         }
         if let Some(n) = self.stack {
@@ -1932,6 +1957,15 @@ impl Tile<'_> {
         if let Some(fraction) = self.scrub {
             let x = flow.span(fraction.clamp(0.0, 1.0) * picture.width(), 0.0).min.x;
             draw.stroke(&PaintShape::Path(vec![Pos2::new(x, picture.top()), Pos2::new(x, picture.bottom())]), StrokeWidth::Thin, cx.style.scrub);
+        }
+    }
+
+    /// The busy mark of a file that is still being read, over the picture area.
+    fn paint_loading(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, picture: Rect, ink: StyleColor) {
+        if matches!(self.status, TileStatus::Loading) {
+            let sizes = &cx.style.sizes;
+            let side = sizes.face_large.min(picture.width().min(picture.height()).max(0.0));
+            spinner::draw(ui, cx, Rect::from_center_size(picture.center(), Vec2::splat(side)), sizes.tight, ink);
         }
     }
 
