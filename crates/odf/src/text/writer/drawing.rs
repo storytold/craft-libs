@@ -326,11 +326,22 @@ impl Writer {
     fn image_frame(&mut self, img: &model::Img, place: Place<'_>, inner: &str, out: &mut String) {
         let n = self.pictures.len();
         let clip = clip_attr(img);
+        // An object's frame isn't a picture to mirror (nor is one read as mirrored). Regenerated
+        // pictures always emit explicit `style:mirror` (including `none` when unflipped): the model
+        // cannot distinguish explicit `none` from an unsupported inherited `horizontal-on-odd`/
+        // `-on-even`, so emitting `none` guarantees explicit cancellation is never lost against a
+        // kept `Graphics` or default graphic style (unedited paragraphs keep the original markup).
+        let mirror = if img.object.is_some() {
+            ""
+        } else {
+            let (fh, fv) = place.float().map_or((false, false), |f| (f.flip_h, f.flip_v));
+            crate::text::frames::mirror_attr(fh, fv)
+        };
         // Always placed by a style: in line, standing on the baseline (LibreOffice puts a frame
         // with no placement at the line's top).
         let (anchor, props, xy) = placement(place, img.w, img.h);
         let (anchor, style) =
-            (anchor, format!(" draw:style-name=\"{}\"{xy}", self.graphic_style(format!("{}{props}{clip}", super::GRAPHICS_PARENT))));
+            (anchor, format!(" draw:style-name=\"{}\"{xy}", self.graphic_style(format!("{}{props}{clip}{mirror}", super::GRAPHICS_PARENT))));
         let z = place.z_index(self.stacking);
         out.push_str(&format!(
             "<draw:frame draw:name=\"{}Image{n}\"{style}{anchor} svg:width=\"{}\" svg:height=\"{}\" draw:z-index=\"{z}\">{inner}",

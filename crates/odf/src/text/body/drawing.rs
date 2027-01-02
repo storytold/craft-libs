@@ -103,6 +103,16 @@ impl Body<'_> {
                 f.flip_h |= h;
                 f.flip_v ^= v;
             }
+            // A picture is mirrored by its frame's style; a text box, object or equation isn't.
+            let mirror = std::mem::take(&mut self.frame_mirror);
+            if boxed.is_none()
+                && eq.is_none()
+                && chart.is_none()
+                && object.is_none()
+                && let Some(f) = &mut float
+            {
+                (f.flip_h, f.flip_v) = mirror;
+            }
             // Kept when it floats, or turns or mirrors the object in line.
             let float = float.filter(|f| {
                 f.wrap != craft_wordmodel::para::Wrap::Inline || crate::text::frames::turned(f) || f.flip_h || f.flip_v || f.y != 0.0 || f.z != 0
