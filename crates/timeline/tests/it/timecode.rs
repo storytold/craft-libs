@@ -36,6 +36,24 @@ fn a_drag_on_a_timecode_field_moves_the_time() {
     assert!(time(&mut fixture) > start(), "a drag to the right moved the time on");
 }
 
+fn coarse_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TimecodeField::new("Time", data.bind("time", start()), TimeFormat::timecode(FrameRate::FPS_30)).drag_step(10).show(ui).edit.into()
+}
+
+/// A format counted in frames too fine to pick one by one (audio samples) asks for more frames a point of drag.
+#[trial]
+fn a_drag_step_moves_that_many_frames_a_point() {
+    let mut coarse = Fixture::story(&Story::new("timecode-coarse", coarse_field));
+    coarse.settle();
+    let [fine_by, coarse_by] = [fixture(), coarse].map(|mut fixture| {
+        let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+        fixture.drag(&target, Vec2::new(20.0, 0.0));
+        fixture.settle();
+        time(&mut fixture) - start()
+    });
+    assert!(fine_by > Tick::ZERO && coarse_by > Tick(fine_by.0 * 5), "ten frames a point go much further: {fine_by:?} {coarse_by:?}");
+}
+
 #[trial]
 fn left_on_the_selected_timecode_starts_from_its_last_digit() {
     let mut fixture = fixture();
