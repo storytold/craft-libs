@@ -170,7 +170,8 @@ struct Memory {
 /// - A width or height typed past [`CreateShapeOptions::SIZE`] keeps the nearest end and raises the range alert,
 ///   which the app opens from [`take_range_alert`](Self::take_range_alert) (#13358). A typed unit converts
 ///   through the document (`3 cm` in a pixel field), and text that is no number brings the last size back and raises
-///   the invalid-entry alert the same way. A size set out of range through automation shows
+///   the invalid-entry alert the same way. Create Polygon's Sides and Star Ratio raise the range alert past their
+///   ranges too (storytold/photocraft#13311); a star's don't. A size set out of range through automation shows
 ///   [`CreateShapeWords::bad_size`] under the fields and disables OK; so does a click farther than 300,000 px from
 ///   the origin ([`CreateShapeWords::bad_position`]).
 /// - OK answers [`CreatedShape`] at the click (centred on it with From Center, unrounded) and
@@ -187,11 +188,11 @@ pub struct CreateShapeDialog {
     open: bool,
     /// The title of the range alert; the dialog's own title when `None`.
     alert_title: Option<Label>,
-    /// The last alert a size field raised, with the env it showed in (which words it), until the app takes it.
+    /// The last alert a field raised, with the env it showed in (which words it), until the app takes it.
     range_alert: Option<(SizeAlert, Env)>,
 }
 
-/// What a size field says about the text it was left with.
+/// What a field says about the text it was left with.
 enum SizeAlert {
     /// A number past the range: the closest value is in.
     Range(RangeAlert),
@@ -334,7 +335,8 @@ impl CreateShapeDialog {
     }
 
     /// The alert of a width or height typed past [`CreateShapeOptions::SIZE`], or of text there that is no number,
-    /// worded once; `None` until a size field raises one, and after it was taken.
+    /// or of Create Polygon's Sides or Star Ratio typed past theirs, worded once; `None` until a field raises one, and
+    /// after it was taken.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (alert, env) = self.range_alert.take()?;
         let title = self.alert_title.clone().unwrap_or_else(|| title_of(self.options.kind, &env.words::<CreateShapeWords>()));
@@ -514,13 +516,21 @@ fn body(
             });
         }
         if matches!(kind, ShapeKind::Polygon | ShapeKind::Star) {
+            // Create Polygon's Sides and Star Ratio raise the range alert for a number typed past their ranges, as the
+            // sizes do (storytold/photocraft#13311). The Star's own dialog measures other fields (storytold/photocraft#16871),
+            // so a star keeps clamping without one.
+            let alerts = kind == ShapeKind::Polygon;
             Field::new(Label::from(words.sides.as_str().to_owned())).show(ui, |ui, _| {
                 let field = NumberField::new(words.sides.as_str().to_owned(), Bind::given(Some(f64::from(values.sides))))
                     .range(f64::from(*SIDES.start())..=f64::from(*SIDES.end()))
                     .step(1.0)
                     .commit_decimals(0);
-                if let Some(value) = field.show(ui).value().copied().flatten() {
+                let out = field.show(ui);
+                if let Some(value) = out.value().copied().flatten() {
                     values.sides = value.round().clamp(f64::from(*SIDES.start()), f64::from(*SIDES.end())) as u32;
+                }
+                if alerts && let Some(alert) = out.out_of_range {
+                    *typed = Some(SizeAlert::Range(alert));
                 }
             });
             Field::new(Label::from(words.star_ratio.as_str().to_owned())).show(ui, |ui, _| {
@@ -529,10 +539,14 @@ fn body(
                     .range(1.0..=100.0)
                     .unit(numbers.symbol(UnitKind::Percent))
                     .commit_decimals(1);
-                if let Some(value) = field.show(ui).value().copied().flatten()
+                let out = field.show(ui);
+                if let Some(value) = out.value().copied().flatten()
                     && (value - percent).abs() > f64::EPSILON
                 {
                     values.star_ratio = (value / 100.0).clamp(0.01, 1.0);
+                }
+                if alerts && let Some(alert) = out.out_of_range {
+                    *typed = Some(SizeAlert::Range(alert));
                 }
             });
         }
@@ -544,8 +558,8 @@ fn body(
     match answer(values, words, numbers) {
         Ok(shape) => {
             *latest.borrow_mut() = Some(remembered(values, &shape));
-            // A size typed past its range and clamped in this pass, or text that is no number, keeps the dialog open
-            // with its alert, as when the size was committed before OK (#4162).
+            // A number typed past its range and clamped in this pass, or text that is no number, keeps the dialog open
+            // with its alert, as when the number was committed before OK (#4162).
             typed.is_none()
         }
         Err(message) => {
