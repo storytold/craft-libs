@@ -166,8 +166,58 @@ const FOREIGN_TEXT: &[u8] = b"written by another program";
 /// at some.
 const STEPS: [usize; 8] = [0, 1, 2, 3, 5, 8, 13, 21];
 
-/// The files below a folder by their path in it, with their bytes. A folder is there with `None`.
-type Tree = BTreeMap<PathBuf, Option<Vec<u8>>>;
+/// What a folder holds under a name.
+#[derive(Clone, Debug, Eq)]
+enum Entry {
+    Folder,
+    /// A file, with its bytes.
+    File(Vec<u8>),
+    /// A symbolic link.
+    Link {
+        /// The path that it holds. An absolute path in the place of the write starts at that place.
+        to: PathBuf,
+        /// Whether something is there.
+        leads: bool,
+        /// The file or the folder that it leads to, under an empty path, and what is in the folder. Empty when that is in the
+        /// place of the write, or a folder around it.
+        outside: Tree,
+    },
+}
+
+impl PartialEq for Entry {
+    /// Compares entries before and after one write. A link can start to resolve when the writer creates its target.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Folder, Self::Folder) => true,
+            (Self::File(bytes), Self::File(other_bytes)) => bytes == other_bytes,
+            (Self::Link { to, outside, .. }, Self::Link { to: other_to, outside: other_outside, .. }) => to == other_to && outside == other_outside,
+            _ => false,
+        }
+    }
+}
+
+impl Entry {
+    /// The bytes of a file.
+    fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::File(bytes) => Some(bytes),
+            Self::Folder | Self::Link { .. } => None,
+        }
+    }
+
+    /// Whether `made` is the folder or the link that this one is in another place of a write. A link that leads to something
+    /// here has to do so there. What is in a file that it leads to can differ.
+    fn is_again(&self, made: &Self) -> bool {
+        match (self, made) {
+            (Self::Folder, Self::Folder) => true,
+            (Self::Link { to, leads, .. }, Self::Link { to: made_to, leads: made_leads, .. }) => to == made_to && (*made_leads || !leads),
+            _ => false,
+        }
+    }
+}
+
+/// What is below a folder, by the path in it.
+type Tree = BTreeMap<PathBuf, Entry>;
 
 /// Whether a file, or a folder that it is in, has the name of one that is not finished: a hidden name, or one that ends
 /// in `.part` or `.tmp`.
@@ -179,9 +229,9 @@ fn is_temporary(path: &Path) -> bool {
 }
 
 /// What a write made or changed, by the folder before and after it.
-fn changed<'t>(before: &Tree, after: &'t Tree) -> Vec<(&'t Path, Option<&'t [u8]>)> {
-    let changed = after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes));
-    changed.map(|(path, bytes)| (path.as_path(), bytes.as_deref())).collect()
+fn changed<'t>(before: &Tree, after: &'t Tree) -> Vec<(&'t Path, &'t Entry)> {
+    let changed = after.iter().filter(|(path, entry)| before.get(*path) != Some(entry));
+    changed.map(|(path, entry)| (path.as_path(), entry)).collect()
 }
 
 /// Writes with the writers of `part` to each [`Destination`], and stops each write at some of its steps and by each of
@@ -236,20 +286,42 @@ impl Place {
         self.folder.path().join("beside")
     }
 
-    /// Every file of the place.
+    /// Everything in the place. A symbolic link stays a link, and its entry holds what it leads to outside the place.
     fn tree(&self) -> io::Result<Tree> {
+        let root = fs::canonicalize(self.folder.path())?;
+        let outside = |link: &Path| match fs::canonicalize(link) {
+            Ok(at) if at.starts_with(&root) || root.starts_with(&at) => Ok(Tree::new()),
+            Ok(at) if at.is_dir() => {
+                let mut tree = self.below(&at, &|_| Ok(Tree::new()))?;
+                tree.insert(PathBuf::new(), Entry::Folder);
+                Ok(tree)
+            }
+            Ok(at) if at.is_file() => Ok(Tree::from([(PathBuf::new(), Entry::File(fs::read(at)?))])),
+            _ => Ok(Tree::new()),
+        };
+        self.below(self.folder.path(), &outside)
+    }
+
+    /// Everything in the folder `top`. `outside` gives what the entry of a symbolic link holds of the place that it leads to.
+    fn below(&self, top: &Path, outside: &dyn Fn(&Path) -> io::Result<Tree>) -> io::Result<Tree> {
         let mut tree = Tree::new();
-        let mut folders = vec![self.folder.path().to_path_buf()];
+        let mut folders = vec![top.to_path_buf()];
         while let Some(folder) = folders.pop() {
-            for entry in fs::read_dir(folder)? {
-                let path = entry?.path();
-                let name = path.strip_prefix(self.folder.path()).unwrap_or(&path).to_path_buf();
-                if path.is_dir() {
-                    tree.insert(name, None);
+            for found in fs::read_dir(folder)? {
+                let found = found?;
+                let (path, kind) = (found.path(), found.file_type()?);
+                let name = path.strip_prefix(top).unwrap_or(&path).to_path_buf();
+                let entry = if kind.is_symlink() {
+                    let held = fs::read_link(&path)?;
+                    let to = held.strip_prefix(self.folder.path()).map_or_else(|_| held.clone(), |inner| Path::new("/").join(inner));
+                    Entry::Link { to, leads: path.exists(), outside: outside(&path)? }
+                } else if kind.is_dir() {
                     folders.push(path);
+                    Entry::Folder
                 } else {
-                    tree.insert(name, Some(fs::read(&path)?));
-                }
+                    Entry::File(fs::read(&path)?)
+                };
+                tree.insert(name, entry);
             }
         }
         Ok(tree)
@@ -301,7 +373,7 @@ impl<A: WritesFiles> Suite<'_, A> {
             }
         }
         let mut after = place.tree().map_err(|e| e.to_string())?;
-        for path in before.iter().filter(|(path, bytes)| after.get(*path) != Some(bytes)).map(|(path, _)| path) {
+        for path in before.iter().filter(|(path, entry)| after.get(*path) != Some(entry)).map(|(path, _)| path) {
             let what = if after.contains_key(path) { "changed" } else { "is gone" };
             self.fail(OTHERS, "", &format!("{} {what}", path.display()));
         }
@@ -312,7 +384,8 @@ impl<A: WritesFiles> Suite<'_, A> {
             self.fail(LEFTOVER, "", &format!("{} stays", path.display()));
         }
         after.retain(|path, _| counts(path));
-        if after.values().all(Option::is_none) || given.is_some_and(|file| !after.contains_key(&file)) {
+        let lacks = |file: PathBuf| matches!(after.get(&file), None | Some(Entry::Link { .. }));
+        if after.values().all(|entry| entry.bytes().is_none()) || given.is_some_and(lacks) {
             return Err(format!("writes {:?} for {}", after.keys().collect::<Vec<_>>(), place.to.display()));
         }
         Ok(Some(after))
@@ -322,7 +395,7 @@ impl<A: WritesFiles> Suite<'_, A> {
     fn state(&mut self, state: Destination, whole: &Tree) -> io::Result<()> {
         let place = Place::new(self.writer)?;
         // The file that is there: the one that the writer is given, or the first one that it names.
-        let first = whole.iter().find(|(_, bytes)| bytes.is_some()).map(|(path, _)| place.folder.path().join(path));
+        let first = whole.iter().find(|(_, entry)| entry.bytes().is_some()).map(|(path, _)| place.folder.path().join(path));
         let target = first.filter(|_| self.writer.file.is_none()).unwrap_or_else(|| place.to.clone());
         let own = self.prepared(state, &place, &target)?;
         let mut session = self.app.saved(&own, &place.beside(), self.writer);
@@ -347,7 +420,7 @@ impl<A: WritesFiles> Suite<'_, A> {
         };
         let after = place.tree()?;
         self.compare(state.name(), &result, (&before, &after), whole);
-        if state.is_changed() && before.iter().any(|(path, bytes)| bytes.as_deref() == Some(FOREIGN_TEXT) && after.get(path) != Some(bytes)) {
+        if state.is_changed() && before.iter().any(|(path, entry)| entry.bytes() == Some(FOREIGN_TEXT) && after.get(path) != Some(entry)) {
             self.fail(FOREIGN, state.name(), &format!("replaced, and the writer reports {result:?}"));
         }
         Ok(())
@@ -374,7 +447,7 @@ impl<A: WritesFiles> Suite<'_, A> {
     /// such step.
     fn stopped(&mut self, state: &str, stop: Stop, whole: &Tree) -> io::Result<bool> {
         let place = Place::new(self.writer)?;
-        for path in whole.iter().filter(|(_, bytes)| bytes.is_some()).map(|(path, _)| place.folder.path().join(path)) {
+        for path in whole.iter().filter(|(_, entry)| entry.bytes().is_some()).map(|(path, _)| place.folder.path().join(path)) {
             path.parent().map_or(Ok(()), fs::create_dir_all)?;
             fs::write(path, FOREIGN_TEXT)?;
         }
@@ -436,13 +509,13 @@ impl<A: WritesFiles> Suite<'_, A> {
     }
 
     /// Checks the files that a write made or changed: each one is complete, and is another one of the files in `whole`.
-    /// Gives the files in `whole` that are not among them, without those that had the same bytes before.
+    /// Gives missing files and links in `whole`. A link that stayed in place must still match the baseline output.
     fn made<'t>(&mut self, state: &str, (before, after): (&Tree, &Tree), whole: &'t Tree) -> Vec<&'t Path> {
         let (app, writer) = (self.app, self.writer);
-        let files: Vec<(&Path, &[u8])> = whole.iter().filter_map(|(path, bytes)| Some((path.as_path(), bytes.as_deref()?))).collect();
+        let files: Vec<(&Path, &[u8])> = whole.iter().filter_map(|(path, entry)| Some((path.as_path(), entry.bytes()?))).collect();
         let changed = changed(before, after);
         // A file that gets the bytes that it has does not change. One that is only like the file to write was not written.
-        let has = |tree: &Tree, path: &Path, wanted: &[u8]| tree.get(path).and_then(Option::as_deref) == Some(wanted);
+        let has = |tree: &Tree, path: &Path, wanted: &[u8]| tree.get(path).and_then(Entry::bytes) == Some(wanted);
         let same = files.iter().filter(|(path, wanted)| has(before, path, wanted) && has(after, path, wanted));
         let same: Vec<&Path> = same.map(|(path, _)| *path).collect();
         // A writer that keeps the files there gives its own ones other names, in the same folder and with the same ending.
@@ -454,29 +527,40 @@ impl<A: WritesFiles> Suite<'_, A> {
         // The changed files come first, so that one of the others takes a place only when each of them keeps one.
         let mut pairs = paired(changed.len() + same.len(), files.len(), &|at, place| {
             let (file, wanted) = files[place];
-            let Some((path, bytes)) = changed.get(at) else { return same[at - changed.len()] == file };
-            can_be(path, file) && bytes.is_some_and(|bytes| app.is_complete(writer, wanted, bytes))
+            let Some((path, entry)) = changed.get(at) else { return same[at - changed.len()] == file };
+            can_be(path, file) && entry.bytes().is_some_and(|bytes| app.is_complete(writer, wanted, bytes))
         });
-        for (at, (path, bytes)) in changed.iter().enumerate() {
+        for (at, (path, entry)) in changed.iter().enumerate() {
             if pairs.contains(&Some(at)) {
                 continue;
             }
             let free = |place: usize| pairs[place].is_none_or(|other| other >= changed.len());
             let place = (0..files.len()).find(|place| free(*place) && can_be(path, files[*place].0));
-            match (place, bytes) {
-                (Some(place), Some(bytes)) => {
+            match (place, *entry) {
+                (Some(place), Entry::File(bytes)) => {
                     pairs[place] = Some(at);
                     let (file, wanted) = files[place];
                     let what = format!("{} has {} bytes, and a whole {} has {}", path.display(), bytes.len(), file.display(), wanted.len());
                     self.fail(COMPLETE, state, &what);
                 }
-                (_, None) if whole.get(*path) == Some(&None) => {}
+                _ if whole.get(*path).is_some_and(|wanted| wanted.is_again(entry)) => {}
+                (_, Entry::Link { to, .. }) if before.get(*path).is_some_and(|old| !matches!(old, Entry::Link { to: old, .. } if old == to)) => {
+                    self.fail(OTHERS, state, &format!("{} is a link to {} now", path.display(), to.display()));
+                }
                 _ if before.contains_key(*path) => self.fail(OTHERS, state, &format!("{} changed", path.display())),
                 _ => self.fail(LEFTOVER, state, &format!("{} stays", path.display())),
             }
         }
-        let missing = files.iter().zip(&pairs).filter(|(_, at)| at.is_none());
-        missing.map(|((path, _), _)| *path).collect()
+        let missing = files.iter().zip(&pairs).filter(|(_, at)| at.is_none()).map(|((path, _), _)| *path);
+        let links = whole.iter().filter(|(path, wanted)| {
+            matches!(wanted, Entry::Link { .. })
+                && match after.get(*path) {
+                    // The loop already checked links that the write made or changed.
+                    Some(entry @ Entry::Link { .. }) => before.get(*path) == Some(entry) && !wanted.is_again(entry),
+                    _ => true,
+                }
+        });
+        missing.chain(links.map(|(path, _)| path.as_path())).collect()
     }
 }
 
@@ -542,19 +626,25 @@ impl Drop for Locked {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::fs;
     use std::path::{Path, PathBuf};
+    use std::{fs, io};
 
-    use super::{COMPLETE, LEFTOVER, Locked, Report, Stop, Stopped, Suite, TempDir, Tree, Writer, WritesFiles, paired};
+    use super::{COMPLETE, Entry, LEFTOVER, Locked, Report, Stop, Stopped, Suite, TempDir, Tree, Writer, WritesFiles, paired};
+
+    /// An app with one writer.
+    struct Files {
+        file: Option<&'static str>,
+        write: fn(&Path) -> io::Result<()>,
+    }
 
     /// An app whose files before and after a write a test gives.
-    struct Files;
+    const GIVEN: Files = Files { file: None, write: |_| Ok(()) };
 
     impl WritesFiles for Files {
         type Saved = ();
 
         fn writers(&self) -> Vec<Writer> {
-            vec![Writer { name: "package".into(), file: None }]
+            vec![Writer { name: "package".into(), file: self.file.map(Into::into) }]
         }
 
         fn failures(&self) -> Vec<String> {
@@ -563,8 +653,8 @@ mod tests {
 
         fn saved(&self, _: &Path, _: &Path, _: &Writer) {}
 
-        fn write(&self, (): &mut (), _: &Writer, _: &Path) -> Result<(), String> {
-            Ok(())
+        fn write(&self, (): &mut (), _: &Writer, to: &Path) -> Result<(), String> {
+            (self.write)(to).map_err(|e| e.to_string())
         }
 
         fn write_stopped(&self, (): &mut (), _: &Writer, _: &Path, _: Stop) -> Stopped {
@@ -578,11 +668,123 @@ mod tests {
     /// The rules that a package breaks which is done and turns the files `before` into `after`. It makes the files `whole`
     /// in an empty folder.
     fn broken(whole: Texts, before: Texts, after: Texts) -> Vec<&'static str> {
-        let tree = |files: Texts| files.iter().map(|(name, text)| (PathBuf::from(name), Some(text.as_bytes().to_vec()))).collect::<Tree>();
-        let (writer, mut report) = (Files.writers().remove(0), Report::default());
-        let mut suite = Suite { app: &Files, writer: &writer, report: &mut report };
-        suite.compare("other-file", &Ok(()), (&tree(before), &tree(after)), &tree(whole));
+        let tree = |files: Texts| files.iter().map(|(name, text)| (PathBuf::from(name), Entry::File(text.as_bytes().to_vec()))).collect::<Tree>();
+        compared(&tree(whole), &tree(before), &tree(after))
+    }
+
+    /// [`broken`] for folders that can hold more than files.
+    fn compared(whole: &Tree, before: &Tree, after: &Tree) -> Vec<&'static str> {
+        let (writer, mut report) = (GIVEN.writers().remove(0), Report::default());
+        let mut suite = Suite { app: &GIVEN, writer: &writer, report: &mut report };
+        suite.compare("other-file", &Ok(()), (before, after), whole);
         report.failures().iter().map(|f| f.rule).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_a_file_or_a_folder_is_noticed() {
+        let away = TempDir::new("away").unwrap();
+        fs::write(away.path().join("file.txt"), "text").unwrap();
+        fs::create_dir(away.path().join("folder")).unwrap();
+        fs::write(away.path().join("folder/inner.txt"), "text").unwrap();
+        // What becomes a link, what the link leads to, and the broken rules. Only the last one is new.
+        let rows = [
+            ("file.txt", away.path().join("file.txt"), vec![super::OTHERS]),
+            ("file.txt", away.path().join("missing"), vec![super::OTHERS]),
+            ("folder", away.path().join("folder"), vec![super::OTHERS; 2]),
+            // A link that leads back to the folder that it is in.
+            ("folder", PathBuf::from("."), vec![super::OTHERS; 2]),
+            ("new.txt", away.path().join("file.txt"), vec![LEFTOVER]),
+        ];
+        for (name, to, rules) in rows {
+            let place = super::Place::new(&GIVEN.writers()[0]).unwrap();
+            let beside = place.beside();
+            fs::write(beside.join("file.txt"), "text").unwrap();
+            fs::create_dir(beside.join("folder")).unwrap();
+            fs::write(beside.join("folder/inner.txt"), "text").unwrap();
+            let before = place.tree().unwrap();
+            match name {
+                "file.txt" => fs::remove_file(beside.join(name)).unwrap(),
+                "folder" => fs::remove_dir_all(beside.join(name)).unwrap(),
+                _ => {}
+            }
+            std::os::unix::fs::symlink(&to, beside.join(name)).unwrap();
+            let after = place.tree().unwrap();
+            let path = Path::new("beside").join(name);
+            let entry = after.get(&path).cloned().unwrap();
+            let there = !to.ends_with("missing");
+            assert!(matches!(&entry, Entry::Link { to: held, leads, .. } if *held == to && *leads == there), "{name} to {to:?}: {entry:?}");
+            assert_eq!(compared(&Tree::new(), &before, &after), rules, "{name} to {to:?}");
+            if name == "new.txt" {
+                let whole = Tree::from([(path, entry)]);
+                assert_eq!(compared(&whole, &before, &after), Vec::<&str>::new(), "a link that the writer always makes");
+                assert_eq!(compared(&whole, &before, &before), [COMPLETE], "the writer leaves its link out");
+                fs::write(&to, "a later text").unwrap();
+                assert_eq!(compared(&whole, &before, &place.tree().unwrap()), Vec::<&str>::new(), "the file that it leads to differs");
+                fs::remove_file(&to).unwrap();
+                assert_eq!(compared(&whole, &before, &place.tree().unwrap()), [LEFTOVER], "the link leads to nothing");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_links_are_compared_across_a_write() {
+        let away = TempDir::new("away").unwrap();
+        let file = away.path().join("file.txt");
+        fs::write(&file, "text").unwrap();
+        let folder = away.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inner.txt"), "text").unwrap();
+        let place = super::Place::new(&GIVEN.writers()[0]).unwrap();
+        let art = PathBuf::from("to/art.txt");
+        let whole = Tree::from([(art, Entry::File(b"other".to_vec()))]);
+        let link = place.beside().join("link.txt");
+        // What a link leads to, the file that is written, what the writer makes, and the broken rules.
+        let rows: [(&Path, &Path, &Tree, &[&str]); _] = [
+            (&file, &file, &Tree::new(), &[super::OTHERS]),
+            (&folder, &folder.join("inner.txt"), &Tree::new(), &[super::OTHERS]),
+            (Path::new("../to/art.txt"), &place.inside().join("art.txt"), &whole, &[]),
+        ];
+        for (to, written, whole, rules) in rows {
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            let before = place.tree().unwrap();
+            assert_eq!(compared(&Tree::new(), &before, &before), Vec::<&str>::new());
+            fs::write(written, "other").unwrap();
+            assert_eq!(compared(whole, &before, &place.tree().unwrap()), rules, "{to:?}");
+            fs::remove_file(&link).unwrap();
+        }
+        let empty = away.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        std::os::unix::fs::symlink(&empty, &link).unwrap();
+        let before = place.tree().unwrap();
+        fs::remove_dir(&empty).unwrap();
+        assert_eq!(compared(&Tree::new(), &before, &place.tree().unwrap()), [super::OTHERS], "the empty folder is gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_to_a_file_of_the_same_write_is_no_other_one_in_another_place() {
+        let places = [(); 2].map(|()| super::Place::new(&GIVEN.writers()[0]).unwrap());
+        let before = places[1].tree().unwrap();
+        for place in &places {
+            let art = place.inside().join("art.txt");
+            fs::write(&art, "text").unwrap();
+            std::os::unix::fs::symlink(&art, place.inside().join("link.txt")).unwrap();
+        }
+        let [whole, after] = places.each_ref().map(|place| place.tree().unwrap());
+        assert_eq!(compared(&whole, &before, &after), Vec::<&str>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_under_the_name_to_write_is_not_the_written_file() {
+        let linked = |to: &Path| {
+            fs::write(to.with_file_name("copy.txt"), "text")?;
+            std::os::unix::fs::symlink("copy.txt", to)
+        };
+        let report = super::check(&Files { file: Some("art.txt"), write: linked }, super::Part::WHOLE);
+        assert_eq!(report.failures().iter().map(|f| f.rule).collect::<Vec<_>>(), [super::WRITES]);
     }
 
     #[test]
