@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: text with a phonetic guide is kept in Word 2003 XML
+
+- `write_wordml2003` writes a phonetic guide (`w:ruby`) and the text under it. Before, both were left out.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

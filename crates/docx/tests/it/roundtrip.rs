@@ -3171,6 +3171,12 @@ fn ruby_phonetic_guide_round_trips_as_w_ruby() {
     assert_eq!(q.plain_text(), "Read 漢字 daily.");
     assert_eq!(q.objects, vec![ruby]);
     assert_eq!(q.props_of_char(5).bold, Some(true));
+
+    // Word 2003 XML has the same elements.
+    let old = craft_docx::read_xml(&craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+    let q = paras(&old)[0];
+    assert_eq!(q.plain_text(), "Read 漢字 daily.");
+    assert_eq!(q.objects, paras(&r)[0].objects);
 }
 
 /// #354: the sides text wraps on (`@wrapText`) are read and written for Square, Tight and
