@@ -324,8 +324,13 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     let nested = "mod api {\n    pub(crate) use crate::row::Row;\n}\nfn offered(row: &api::Row) -> bool { match row { api::Row::Submenu(rows) => rows.iter().all(offered),\n    _ => true,\n} }\n";
     // Another enum of that name has a variant of the same name.
     let beside = "use crate::{model, row};\nfn offered(row: &row::Row, cell: &model::Row) -> bool {\n    let keyed = matches!(cell, model::Row::Keyed(_));\n    match row { row::Row::Submenu(rows) => rows.iter().all(|row| offered(row, cell)),\n        _ => keyed,\n    }\n}\n";
+    // The path starts at a crate, and a `use` item in the function names the module.
+    let absolute = "use crate::row::Row;\nfn offered(row: &Row) -> bool {\n    match row {\n        ::fx::row::Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
+    let inside = "fn offered(row: &crate::row::Row) -> bool {\n    use crate::row as local;\n    match row {\n        local::Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
     for (file, src) in [
-        ("lib.rs", "mod bar;\nmod beside;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
+        ("absolute.rs", absolute),
+        ("inside.rs", inside),
+        ("lib.rs", "mod absolute;\nmod inside;\nmod bar;\nmod beside;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
         // One variant names the enum by its path, and `Value::Model` holds another enum of the same name.
         (
             "row.rs",
@@ -345,10 +350,8 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     };
     let (alone, in_crate) = (found(&StaticScope::new()), found(&StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap()));
     assert_eq!(alone, [], "the file alone does not tell what the enum holds");
-    assert_eq!(
-        in_crate,
-        ["src/bar.rs", "src/beside.rs", "src/nested.rs", "src/renamed.rs"].map(|file| (file.to_owned(), 5, "contract/recursive-match"))
-    );
+    let files = ["src/absolute.rs", "src/bar.rs", "src/beside.rs", "src/inside.rs", "src/nested.rs", "src/renamed.rs"];
+    assert_eq!(in_crate, files.map(|file| (file.to_owned(), 5, "contract/recursive-match")));
 }
 
 #[test]
@@ -606,6 +609,30 @@ fn beside_a_cell(row: &rows::Row, cell: &cells::Row) -> usize {
     }
 }
 
+fn by_an_import(row: &rows::Row) -> usize {
+    use self::rows as local;
+    match row {
+        local::Row::Group(rows) => rows.iter().map(by_an_import).sum(),
+        _ => 1, // reported
+    }
+}
+
+fn of_an_imported_cell(row: &cells::Row) -> usize {
+    use self::cells::Row;
+    match row {
+        Row::Group(rows) => rows.iter().map(of_an_imported_cell).sum(),
+        _ => 1,
+    }
+}
+
+fn of_an_imported_row(row: &rows::Row) -> usize {
+    use self::rows::Row;
+    match row {
+        Row::Group(rows) => rows.iter().map(of_an_imported_row).sum(),
+        _ => 1, // reported
+    }
+}
+
 fn named_by_another_path(row: &rows::Row) -> usize {
     if let self::rows::Row::Keyed(_) = row {
         return 0;
@@ -733,6 +760,8 @@ fn a_recursive_match_follows_each_part_of_a_field_on_its_own() {
         ("Self::Named(rows) => rows.iter().map(|(_, row)| row.count_ones()).sum()", 1),
         ("Self::Named(rows) => rows[&1].count_ones()", 1),
         ("Self::Named(rows) => rows.get(&1).map_or(0, |row| row.count_ones())", 1),
+        ("Self::Named(rows) => { rows.clone().retain(|_, row| row.count_ones() > 0); 0 }", 1),
+        ("Self::Named(rows) => { rows.clone().retain(|code, _| code.count_ones() > 0); 0 }", 0),
         ("Self::Many(Some(rows)) => rows.count_ones()", 0),
         ("Self::Many(Some(rows)) => rows[0].count_ones()", 1),
         ("Self::Group(rows) => match rows.as_slice() { [_, rest @ ..] => rest.count_ones(), _ => 0 }", 0),

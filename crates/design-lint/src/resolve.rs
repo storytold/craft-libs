@@ -149,6 +149,8 @@ impl Index {
         let here = |rest| Some((krate.to_owned(), from.to_vec(), rest));
         match segs[0].as_str() {
             "crate" => Some((krate.to_owned(), Vec::new(), &segs[1..])),
+            // The next name is a crate, whatever the module calls so.
+            "::" => segs.get(1).filter(|name| self.trees.contains_key(*name)).map(|name| (name.clone(), Vec::new(), &segs[2..])),
             "self" => here(&segs[1..]),
             "super" => {
                 let mut module = from.to_vec();

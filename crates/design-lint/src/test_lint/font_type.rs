@@ -1,6 +1,6 @@
 //! `api/font-type`: a public function whose signature names a type of a font crate.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use syn::visit::{self, Visit};
@@ -114,8 +114,8 @@ struct Module<'a> {
     public: bool,
     /// The paths behind each name that a `use` item brings in: more than one when each is for another system.
     imports: HashMap<String, Vec<Vec<String>>>,
-    /// The paths of the `pub use` items that give a name.
-    reexports: Vec<Vec<String>>,
+    /// The names that `pub use` items give, and the path of each.
+    reexports: Vec<(String, Vec<String>)>,
     /// The paths of the `use` items that end in `*`, and whether each is `pub`.
     globs: Vec<(bool, Vec<String>)>,
     /// The modules of this file that [`Self::globs`] lead to.
@@ -141,7 +141,7 @@ impl Module<'_> {
             };
             if public {
                 self.shown.insert(name.clone());
-                self.reexports.push(path.clone());
+                self.reexports.push((name.clone(), path.clone()));
             }
             self.imports.entry(name).or_default().push(path);
         }
@@ -152,11 +152,20 @@ impl Module<'_> {
         self.defined.contains(name) || self.imports.contains_key(name) || self.children.contains_key(name)
     }
 
+    /// The names that win over those of a glob. A module covers another module alone, not a function of its name.
+    fn covers(&self) -> impl Iterator<Item = String> {
+        let modules = self.children.keys().map(|name| format!("mod {name}"));
+        self.defined.iter().chain(self.imports.keys()).cloned().chain(modules)
+    }
+
     /// Whether `name` is a type of the module that is not `pub`.
     fn hides(&self, name: &str) -> bool {
         self.defined.contains(name) && !self.shown.contains(name)
     }
 }
+
+/// The names that a glob does not bring in, because the module with the glob has others of these names.
+type Covered = BTreeSet<String>;
 
 /// The modules of a file and what code outside the file can name of them.
 struct Tree<'a> {
@@ -164,8 +173,8 @@ struct Tree<'a> {
     crate_root: bool,
     /// The file itself first, and each module before those in it.
     modules: Vec<Module<'a>>,
-    /// The modules whose public items all have a name outside the file.
-    open: HashSet<usize>,
+    /// The modules whose public items have a name outside the file, apart from the names that are covered.
+    open: HashSet<(usize, Covered)>,
     /// The names in other modules that a `pub use` takes out of them.
     named: HashSet<(usize, String)>,
 }
@@ -193,7 +202,7 @@ impl<'a> Tree<'a> {
                 Item::Mod(child) => {
                     let name = child.ident.to_string();
                     let inside = child.content.as_ref().map(|(_, items)| {
-                        let path = [path.as_slice(), &[name.clone()]].concat();
+                        let path = [path.as_slice(), std::slice::from_ref(&name)].concat();
                         self.add(items, Module { path, parent: Some(at), public: is_public(&child.vis), ..Module::default() })
                     });
                     self.modules[at].children.entry(name.clone()).or_default().extend(inside);
@@ -239,22 +248,26 @@ impl<'a> Tree<'a> {
 
     /// Fills [`Self::open`] and [`Self::named`], from the file itself through its public modules and `pub use` items.
     fn open_modules(&mut self) {
-        let (mut open, mut named, mut next) = (HashSet::new(), HashSet::new(), vec![0]);
-        while let Some(at) = next.pop() {
-            if !open.insert(at) {
+        let (mut open, mut named, mut next) = (HashSet::new(), HashSet::new(), vec![(0, Covered::new())]);
+        while let Some((at, covered)) = next.pop() {
+            if !open.insert((at, covered.clone())) {
                 continue;
             }
             let module = &self.modules[at];
-            next.extend(module.children.values().flatten().filter(|child| self.modules[**child].public));
-            next.extend(module.brought.iter().filter(|(public, _)| *public).map(|(_, from)| *from));
-            for path in &module.reexports {
+            for (name, children) in module.children.iter().filter(|(name, _)| !covered.contains(&format!("mod {name}"))) {
+                let public = children.iter().filter(|child| self.modules[**child].public && !covered.contains(name));
+                next.extend(public.map(|child| (*child, Covered::new())));
+            }
+            let around: Covered = covered.iter().cloned().chain(module.covers()).collect();
+            next.extend(module.brought.iter().filter(|(public, _)| *public).map(|(_, from)| (*from, around.clone())));
+            for (_, path) in module.reexports.iter().filter(|(name, _)| !covered.contains(name)) {
                 let (mut passed, mut ends) = (HashSet::new(), Vec::new());
                 self.follow(at, path, &mut passed, &mut ends);
                 // A name that the path passes is public too, and the file need not show what is behind it.
                 named.extend(passed);
                 for end in ends {
                     match end {
-                        End::Module(from) => next.push(from),
+                        End::Module(from) => next.push((from, Covered::new())),
                         End::Item(home, name) => drop(named.insert((home, name))),
                         End::Outside(_) => {}
                     }
@@ -330,7 +343,7 @@ impl<'a> Tree<'a> {
 
     /// Whether code outside the file can name the public item `name` of the module at `at`.
     fn shows(&self, at: usize, name: &str) -> bool {
-        self.open.contains(&at) || self.named.contains(&(at, name.to_owned()))
+        self.open.iter().any(|(open, covered)| *open == at && !covered.contains(name)) || self.named.contains(&(at, name.to_owned()))
     }
 
     /// The modules and the name of the type or trait that `path` names in the module at `at`, or `None` when code outside the

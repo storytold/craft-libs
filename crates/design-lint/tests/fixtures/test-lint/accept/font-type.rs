@@ -130,6 +130,13 @@ pub mod beside_it {
     pub fn provided(provider: &impl MetadataProvider) {}
 }
 
+// The root has a function of its own in place of the one that the glob would bring in.
+mod covered {
+    pub fn measured(font: &skrifa::FontRef) {}
+}
+pub use covered::*;
+pub fn measured() {}
+
 // Two globs that lead to each other.
 pub mod left_side {
     pub use super::right_side::*;

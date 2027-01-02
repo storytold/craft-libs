@@ -8,13 +8,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
-use syn::{Item, ItemImpl, ItemMod, Macro};
+use syn::{Item, ItemImpl, ItemMod, ItemUse, Macro};
 
 use crate::resolve::{Index, Module};
 use crate::test_lint::{evaluated_macro_args, type_path};
 
 use super::bindings::matched;
-use super::types::{Definition, Home, TypeFacts, Types, add_impl, definition, registered_idents, segments, self_name, variants_holding};
+use super::types::{Definition, Home, TypeFacts, Types, add_impl, definition, imported, registered_idents, segments, self_name, variants_holding};
 
 type Key = (String, Vec<String>, String);
 
@@ -29,15 +29,39 @@ fn key_of(index: &Index, krate: &str, module: &Module, name: &str) -> Option<Key
 }
 
 /// The names of a module, the types of its `impl` blocks, and the types whose variants and functions its code names.
-struct Written(HashSet<Vec<String>>);
+#[derive(Default)]
+struct Written {
+    paths: HashSet<Vec<String>>,
+    /// What the `use` items in its functions bring in.
+    imports: Vec<(String, Vec<String>)>,
+}
+
+impl Written {
+    fn of(index: &Index, module: &Module) -> HashSet<Vec<String>> {
+        let mut written = Self::default();
+        // The index has the names that the module itself imports.
+        index.items(module).into_iter().filter(|item| !matches!(item, Item::Use(_))).for_each(|item| written.visit_item(item));
+        let Self { mut paths, imports } = written;
+        for (name, import) in imports {
+            let through: Vec<_> = paths.iter().filter(|path| path[0] == name).map(|path| [import.as_slice(), &path[1..]].concat()).collect();
+            paths.extend(through);
+        }
+        paths.extend(module.names.keys().map(|name| vec![name.clone()]));
+        paths
+    }
+}
 
 impl<'ast> Visit<'ast> for Written {
     // A module has facts of its own.
     fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
 
     fn visit_item_impl(&mut self, block: &'ast ItemImpl) {
-        self.0.extend(type_path(&block.self_ty));
+        self.paths.extend(type_path(&block.self_ty));
         visit::visit_item_impl(self, block);
+    }
+
+    fn visit_item_use(&mut self, import: &'ast ItemUse) {
+        self.imports.extend(imported(import));
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
@@ -45,7 +69,7 @@ impl<'ast> Visit<'ast> for Written {
         of.pop();
         // The name of a module starts with a small letter.
         if of.last().is_some_and(|name| name != "Self" && name.starts_with(char::is_uppercase)) {
-            self.0.insert(of);
+            self.paths.insert(of);
         }
         visit::visit_path(self, path);
     }
@@ -109,9 +133,7 @@ pub(crate) fn build(index: &Index, rel: &dyn Fn(&Path) -> PathBuf) -> BTreeMap<P
                     types.insert(name, facts.clone());
                 }
             }
-            let mut written = Written(module.names.keys().map(|name| vec![name.clone()]).collect());
-            index.items(module).into_iter().for_each(|item| written.visit_item(item));
-            for path in written.0 {
+            for path in Written::of(index, module) {
                 let Some(key) = key_of_path(index, krate, module, &path) else { continue };
                 if let Some(facts) = defs.get(&key) {
                     let (krate, module_path, name) = key;

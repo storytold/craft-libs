@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Item, ItemImpl, ItemMod, Visibility};
 
-use crate::rules::is_test_attr;
+use crate::rules::{flatten_use, is_test_attr};
 
 /// Facts about one type name.
 #[derive(Clone, Debug, Default)]
@@ -115,6 +115,14 @@ pub(crate) enum Home {
 pub(crate) fn segments(path: &syn::Path) -> Vec<String> {
     let start = path.leading_colon.iter().map(|_| "::".to_owned());
     start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
+}
+
+/// The names that `import` brings in with the path of each, which starts with `::` where the item does. Globs are left out.
+pub(crate) fn imported(import: &syn::ItemUse) -> impl Iterator<Item = (String, Vec<String>)> + use<> {
+    let mut names = Vec::new();
+    let mut start: Vec<String> = import.leading_colon.iter().map(|_| "::".to_owned()).collect();
+    flatten_use(&mut start, &import.tree, &mut names);
+    names.into_iter().filter_map(|(name, path)| Some((name?, path)))
 }
 
 /// The facts of the type names a file mentions.

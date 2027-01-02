@@ -35,7 +35,7 @@ use crate::time_bounds::{impl_item_attrs, item_attrs, trait_item_attrs};
 use super::Cx;
 use super::bindings::{Scopes, Source, matched, visit_evaluated, visit_match, visit_scopes};
 use super::double_press::bare;
-use super::types::{Definition, Held, Holding, Home, definition, segments};
+use super::types::{Definition, Held, Holding, Home, definition, imported, segments};
 
 /// A recursive function takes a variant that holds the enum by its wildcard arm.
 pub const ID: &str = "contract/recursive-match";
@@ -99,11 +99,12 @@ impl<'ast> Visit<'ast> for Enums {
     }
 }
 
-/// The enums that a module or a block declares.
+/// The enums that a module or a block declares, and what its `use` items bring in.
 struct Scope {
     /// The path of the module; `None` for a block too.
     module: ModulePath,
     enums: HashMap<String, Definition>,
+    imports: HashMap<String, Vec<String>>,
 }
 
 struct Functions<'a, 'c> {
@@ -131,8 +132,11 @@ impl Functions<'_, '_> {
 
     /// Reads code that sees the enums among `items`, those of the module at `module` or of a block, before those around it.
     fn in_scope<'i>(&mut self, module: ModulePath, items: impl Iterator<Item = &'i Item>, walk: impl FnOnce(&mut Self)) {
-        let enums = items.filter(|item| !self.skipped(item_attrs(item))).filter_map(enum_of).collect();
-        self.scopes.push(Scope { module, enums });
+        let items: Vec<&Item> = items.filter(|item| !self.skipped(item_attrs(item))).collect();
+        let enums = items.iter().copied().filter_map(enum_of).collect();
+        let imports =
+            items.into_iter().filter_map(|item| if let Item::Use(import) = item { Some(imported(import)) } else { None }).flatten().collect();
+        self.scopes.push(Scope { module, enums, imports });
         walk(self);
         self.scopes.pop();
     }
@@ -165,9 +169,27 @@ impl Functions<'_, '_> {
         if *path == ["Self"] { self.owner.as_deref() } else { Some(path) }
     }
 
+    /// `path` with the path of the `use` item in front that brings in its first name. Blocks are searched up to the module
+    /// around them. A path that the crate's facts have stays as it is, and an enum hides an import further out.
+    fn spelled_out(&self, path: &[String]) -> Vec<String> {
+        for Scope { module, enums, imports } in self.scopes.iter().rev() {
+            let known = module.as_ref().is_some_and(|module| self.cx.types.definition(module, &path.join("::")).is_some());
+            if known || matches!(path, [only] if enums.contains_key(only)) {
+                break;
+            }
+            if let Some((import, rest)) = path.split_first().and_then(|(first, rest)| Some((imports.get(first)?, rest))) {
+                return [import.as_slice(), rest].concat();
+            }
+            if module.is_some() {
+                break;
+            }
+        }
+        path.to_vec()
+    }
+
     /// The type that `path` names from the code being read. Of a path in test code, only the last name is looked up.
     fn type_at(&self, path: &[String]) -> Option<&Definition> {
-        let path = self.written(path)?;
+        let path = self.spelled_out(self.written(path)?);
         let (name, modules) = path.split_last()?;
         if modules.is_empty() || self.in_test { self.type_named(name) } else { self.type_in(modules, name) }
     }
@@ -426,6 +448,13 @@ fn takes_all(pat: &Pat) -> bool {
 /// What the method `method`, called on `held`, gives to the parameter at `parameter` of a closure that is its argument at
 /// `argument`. The first parameter of a fold is the result so far, and the one of a scan is its state.
 fn given(held: &Held, method: &Ident, argument: usize, parameter: usize) -> Option<Held> {
+    // A map gives the key and the value one by one.
+    if let Held::Map(key, value) = held
+        && (method == "retain" || method == "extract_if")
+    {
+        let side = if parameter == 0 { key } else { value };
+        return side.as_deref().cloned();
+    }
     match (method.to_string().as_str(), argument, parameter) {
         ("fold" | "rfold" | "try_fold" | "try_rfold" | "scan", _, 0) => None,
         ("map_err" | "or_else" | "unwrap_or_else" | "is_err_and" | "inspect_err", ..) | ("map_or_else", 0, _) => held.error(),

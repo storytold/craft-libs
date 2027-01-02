@@ -137,6 +137,13 @@ mod first {
 }
 pub use first::counted;
 
+// A private module covers no function of its name that a glob brings in.
+mod outlines {
+    pub fn traced(font: &skrifa::FontRef) {} // reported
+}
+mod traced {}
+pub use outlines::*;
+
 pub mod around {
     use super::*;
 
