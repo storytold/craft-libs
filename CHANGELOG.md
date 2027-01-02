@@ -2195,6 +2195,13 @@ Each is off, or as before, unless the app sets it.
   process ended.
 - `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
+### craft-imaging: RAW Develop shows stars and colour labels apart, and sets labels under the preview
+
+- **Breaking:** the `browse` automation field writes `showRatings` and `showLabels` where it wrote `showMarks`. `showMarks`
+  is still read and sets both; together with either of the new fields it is refused. Values saved before are read.
+- `RawBrowse` has `show_labels`, `RawFilmstrip` has `shows_labels`, and `RawDevelopCommands` has `ShowLabels`.
+- The bar under the preview has a toggle for each colour label and a Set as Reject button.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
