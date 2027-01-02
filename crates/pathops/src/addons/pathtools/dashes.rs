@@ -138,10 +138,11 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     // a dash or a gap that is very short itself still makes a piece. A rest shorter than `TINY` is never cut.
     let shortest = if gap > TINY { SAME_LENGTH.min(gap / 2.0) } else { SAME_LENGTH };
     let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0).max(TINY);
-    // Even the longest step can only advance by its length plus rounding error.
-    let longest = dash.max(gap);
-    let count = end / longest;
-    if !count.is_finite() || end / (longest + end * f64::EPSILON) > room as f64 {
+    // Count whole periods using an upper bound on how far their steps can advance with rounding.
+    // If this bound overflows, the loop checks the piece limit.
+    let pieces_per_period = if gap > 0.0 { 2 } else { 1 };
+    let period = dash + gap + pieces_per_period as f64 * (end * f64::EPSILON);
+    if (end / period).floor() > (room / pieces_per_period) as f64 {
         return None;
     }
     let mut out = vec![];
@@ -187,7 +188,8 @@ fn fitted_spans(len: f64, dash: f64, gap: f64, whole_loop: bool, room: usize) ->
     if !(pattern_len.is_finite() && scale.is_finite() && scale > 0.0) {
         return None;
     }
-    let (dash, gap) = (dash * scale, gap * scale);
+    let dash = dash * scale;
+    let gap = if gaps > 0 { gap * scale } else { 0.0 };
     if !(dash.is_finite() && gap.is_finite()) {
         return None;
     }
@@ -274,6 +276,24 @@ mod tests {
             assert_eq!(divide_dashes(&sp, None, spec, 1).unwrap(), [(sp, Piece::Dash)]);
         }
         assert!(divide_dashes(&line(10.00011), None, spec, 1).is_none());
+    }
+
+    #[test]
+    fn an_unfitted_run_counts_dashes_and_gaps_toward_room() {
+        let spec = DashSpec { dash: 100.0, gap: 1.0, fit: false };
+        assert_eq!(spans(202.0, spec, false, 4).unwrap().len(), 4);
+        assert!(spans(202.0, spec, false, 3).is_none());
+        assert!(spans(100_000_000.0, spec, false, 1_000_000).is_none());
+
+        let spec = DashSpec { dash: 1e308, gap: 1e308, fit: false };
+        assert_eq!(spans(100.0, spec, false, 1).unwrap(), [(0.0, 100.0, Piece::Dash)]);
+        assert!(spans(1.5e308, spec, false, 1).is_none());
+    }
+
+    #[test]
+    fn a_fitted_run_with_one_dash_does_not_scale_the_gap() {
+        let spec = DashSpec { dash: 1.0, gap: 1e307, fit: true };
+        assert_eq!(spans(1000.0, spec, false, 1).unwrap(), [(0.0, 1000.0, Piece::Dash)]);
     }
 
     /// A fitted run has the exact number of pieces and ends with a dash a few billionths of a point long.
