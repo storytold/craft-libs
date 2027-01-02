@@ -15,6 +15,30 @@ pub(crate) fn par_rows<T: Send + Sync>(buf: &mut [T], w: usize, ch: usize, f: im
     buf.chunks_mut(stride).enumerate().for_each(|(y, row)| f(y, row));
 }
 
+/// Applies `f(y, a_row, b_row)` to matching `w`-wide rows of `a` and `b` (in parallel on native targets).
+pub(crate) fn par_rows2<T: Send + Sync>(a: &mut [T], b: &mut [T], w: usize, f: impl Fn(usize, &mut [T], &mut [T]) + Sync + Send) {
+    let stride = w.max(1);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        a.par_chunks_mut(stride).zip(b.par_chunks_mut(stride)).enumerate().for_each(|(y, (ra, rb))| f(y, ra, rb));
+    }
+    #[cfg(target_arch = "wasm32")]
+    a.chunks_mut(stride).zip(b.chunks_mut(stride)).enumerate().for_each(|(y, (ra, rb))| f(y, ra, rb));
+}
+
+/// Runs `a` and `b` potentially in parallel on native targets, or sequentially on wasm32.
+pub(crate) fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rayon::join(a, b)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (a(), b())
+    }
+}
+
 /// Maps `f` over `0..n` (in parallel on native targets), keeping order.
 pub(crate) fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_arch = "wasm32"))]

@@ -198,79 +198,181 @@ fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 /// Box mean of a single-channel buffer (radius `r`, edge clamped): rows in parallel, then
-/// columns in parallel bands with running column sums (cache-friendly, no transposes).
+/// columns in parallel horizontal strips subdivided into L1-sized column bands (no transpose,
+/// per-band heap allocations or full-frame scatter pass).
 /// With a frame origin, restart the running sums at the same frame coordinates for a full
 /// frame or a region. The region must supply the full window of the checkpoint before each
 /// retained output coordinate as well as the right and bottom support.
 fn box_mean_on_grid(v: &[f32], w: usize, h: usize, r: usize, origin: Option<[usize; 2]>) -> Vec<f32> {
-    if r == 0 || w == 0 || h == 0 {
+    if r == 0 || w == 0 || h == 0 || (w == 1 && h == 1) {
         return v.to_vec();
     }
+    let mut out = vec![0.0f32; w * h];
+    let mut tmp = if w > 1 && h > 1 { vec![0.0f32; w * h] } else { Vec::new() };
+    box_mean_on_grid_into(v, &mut tmp, &mut out, w, h, r, origin);
+    out
+}
+
+/// Horizontal box-mean pass of radius `r` on `v` (`w × h`, `w > 1`) into `dst`, keeping
+/// `BOX_RESTART_STRIDE` frame checkpoints when `origin` is given.
+fn box_mean_horizontal(v: &[f32], dst: &mut [f32], w: usize, r: usize, origin: Option<[usize; 2]>) {
     let n = (2 * r + 1) as f64;
-    let mut tmp = vec![0.0f32; w * h];
-    if w == 1 {
-        // Every horizontal tap reads the one column: its mean is the column itself.
-        tmp.copy_from_slice(v);
-    } else {
-        par_rows(&mut tmp, w, 1, |y, row| {
-            let src = &v[y * w..(y + 1) * w];
-            let at = |k: i64| src[k.clamp(0, w as i64 - 1) as usize] as f64;
-            let sum_at = |x: i64| (x - r as i64..=x + r as i64).map(at).sum::<f64>();
-            let mut acc = sum_at(0);
-            for (x, o) in row.iter_mut().enumerate() {
-                if x != 0 && origin.is_some_and(|[left, _]| (left + x) % BOX_RESTART_STRIDE == 0) {
-                    acc = sum_at(x as i64);
+    let rr = r as i64;
+    let last = w - 1;
+    let last_i = last as i64;
+    par_rows(dst, w, 1, |y, row| {
+        let src = &v[y * w..(y + 1) * w];
+        let at = |k: i64| f64::from(src[k.clamp(0, last_i) as usize]);
+        if let Some([left_origin, _]) = origin {
+            let mut seg_start = 0usize;
+            let first_cp = (BOX_RESTART_STRIDE - left_origin % BOX_RESTART_STRIDE) % BOX_RESTART_STRIDE;
+            let mut seg_end = if first_cp == 0 { BOX_RESTART_STRIDE } else { first_cp }.min(w);
+            while seg_start < w {
+                let mut acc = 0.0f64;
+                if r < w && seg_start >= r && seg_start <= last - r {
+                    for &val in &src[seg_start - r..=seg_start + r] {
+                        acc += f64::from(val);
+                    }
+                } else {
+                    for k in (seg_start as i64 - rr)..=(seg_start as i64 + rr) {
+                        acc += at(k);
+                    }
                 }
-                *o = (acc / n) as f32;
-                acc += at(x as i64 + r as i64 + 1) - at(x as i64 - r as i64);
+                if r < w && seg_start >= r && seg_end <= w - r {
+                    for x in seg_start..seg_end - 1 {
+                        row[x] = (acc / n) as f32;
+                        acc += f64::from(src[x + r + 1]) - f64::from(src[x - r]);
+                    }
+                    row[seg_end - 1] = (acc / n) as f32;
+                } else {
+                    for x in seg_start..seg_end {
+                        row[x] = (acc / n) as f32;
+                        if x + 1 < seg_end {
+                            acc += at(x as i64 + rr + 1) - at(x as i64 - rr);
+                        }
+                    }
+                }
+                seg_start = seg_end;
+                seg_end = (seg_start + BOX_RESTART_STRIDE).min(w);
             }
-        });
+        } else {
+            let left = f64::from(src[0]);
+            let mut acc = (r + 1) as f64 * left;
+            for k in 1..=r {
+                acc += f64::from(src[k.min(last)]);
+            }
+            if w > 2 * r + 1 {
+                for (x, o) in row[..r].iter_mut().enumerate() {
+                    *o = (acc / n) as f32;
+                    acc += f64::from(src[x + r + 1]) - left;
+                }
+                let mid_end = w - r - 1;
+                for x in r..mid_end {
+                    row[x] = (acc / n) as f32;
+                    acc += f64::from(src[x + r + 1]) - f64::from(src[x - r]);
+                }
+                let right = f64::from(src[last]);
+                for x in mid_end..w {
+                    row[x] = (acc / n) as f32;
+                    acc += right - f64::from(src[x - r]);
+                }
+            } else {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = (acc / n) as f32;
+                    acc += at(x as i64 + rr + 1) - at(x as i64 - rr);
+                }
+            }
+        }
+    });
+}
+
+/// Writes the radius-`r` box mean of `v` (`w × h`) into `out`, using `tmp` (`w × h` when
+/// `w > 1 && h > 1`) as horizontal-pass scratch.
+fn box_mean_on_grid_into(v: &[f32], tmp: &mut [f32], out: &mut [f32], w: usize, h: usize, r: usize, origin: Option<[usize; 2]>) {
+    let len = w * h;
+    if len == 0 {
+        return;
+    }
+    if r == 0 || (w == 1 && h == 1) {
+        out[..len].copy_from_slice(&v[..len]);
+        return;
     }
     if h == 1 {
         // Every vertical tap reads the one row: its mean is the row itself.
-        return tmp;
+        box_mean_horizontal(v, &mut out[..len], w, r, origin);
+        return;
     }
+    // Every horizontal tap reads the one column when `w == 1`: skip the horizontal pass.
+    let vert_src: &[f32] = if w == 1 {
+        &v[..len]
+    } else {
+        box_mean_horizontal(v, &mut tmp[..len], w, r, origin);
+        &tmp[..len]
+    };
     const BAND: usize = 256;
-    let bands = util::par_map(w.div_ceil(BAND), |b| {
-        let (x0, x1) = (b * BAND, ((b + 1) * BAND).min(w));
-        let bw = x1 - x0;
-        let row = |y: i64| &tmp[y.clamp(0, h as i64 - 1) as usize * w + x0..y.clamp(0, h as i64 - 1) as usize * w + x1];
-        let sum_at = |acc: &mut [f64], y: i64| {
-            acc.fill(0.0);
-            for y in y - r as i64..=y + r as i64 {
-                for (a, v) in acc.iter_mut().zip(row(y)) {
-                    *a += *v as f64;
+    let n = (2 * r + 1) as f64;
+    let last_y = h as i64 - 1;
+    let rr = r as i64;
+    let run_strip = |y0: usize, strip: &mut [f32]| {
+        let sh = strip.len() / w;
+        for b in 0..w.div_ceil(BAND) {
+            let x0 = b * BAND;
+            let bw = BAND.min(w - x0);
+            let mut acc_buf = [0.0f64; BAND];
+            let acc = &mut acc_buf[..bw];
+            for yy in (y0 as i64 - rr)..=(y0 as i64 + rr) {
+                let off = yy.clamp(0, last_y) as usize * w + x0;
+                for (a, &val) in acc.iter_mut().zip(&vert_src[off..off + bw]) {
+                    *a += f64::from(val);
                 }
             }
-        };
-        let mut acc = vec![0.0f64; bw];
-        sum_at(&mut acc, 0);
-        let mut out = vec![0.0f32; bw * h];
-        for y in 0..h {
-            if y != 0 && origin.is_some_and(|[_, top]| (top + y) % BOX_RESTART_STRIDE == 0) {
-                sum_at(&mut acc, y as i64);
-            }
-            for (o, a) in out[y * bw..(y + 1) * bw].iter_mut().zip(&acc) {
-                *o = (*a / n) as f32;
-            }
-            let (add, sub) = (row(y as i64 + r as i64 + 1), row(y as i64 - r as i64));
-            for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
-                *a += f64::from(*p) - f64::from(*m);
+            for sy in 0..sh {
+                let dst = &mut strip[sy * w + x0..sy * w + x0 + bw];
+                for (o, &a) in dst.iter_mut().zip(&*acc) {
+                    *o = (a / n) as f32;
+                }
+                if sy + 1 < sh {
+                    let y = (y0 + sy) as i64;
+                    let add_off = (y + rr + 1).min(last_y) as usize * w + x0;
+                    let sub_off = (y - rr).max(0) as usize * w + x0;
+                    let add = &vert_src[add_off..add_off + bw];
+                    let sub = &vert_src[sub_off..sub_off + bw];
+                    for ((a, &p), &m) in acc.iter_mut().zip(add).zip(sub) {
+                        *a += f64::from(p) - f64::from(m);
+                    }
+                }
             }
         }
-        out
-    });
-    // The vertical bands no longer borrow the horizontal pass.
-    drop(tmp);
-    let mut out = vec![0.0f32; w * h];
-    for (b, band) in bands.iter().enumerate() {
-        let (x0, x1) = (b * BAND, ((b + 1) * BAND).min(w));
-        let bw = x1 - x0;
-        for y in 0..h {
-            out[y * w + x0..y * w + x1].copy_from_slice(&band[y * bw..(y + 1) * bw]);
+    };
+    if let Some([_, top]) = origin {
+        // Align vertical strips to frame-coordinate `BOX_RESTART_STRIDE` checkpoints so a padded
+        // crop starts each block on the exact same row and running sum as the full frame.
+        let first_cp = (BOX_RESTART_STRIDE - top % BOX_RESTART_STRIDE) % BOX_RESTART_STRIDE;
+        let prefix_rows = first_cp.min(h);
+        if prefix_rows == 0 {
+            par_rows(&mut out[..len], w, BOX_RESTART_STRIDE.min(h), |strip_idx, strip| {
+                run_strip(strip_idx * BOX_RESTART_STRIDE, strip);
+            });
+        } else if prefix_rows == h {
+            run_strip(0, &mut out[..len]);
+        } else {
+            let (head, tail) = out[..len].split_at_mut(prefix_rows * w);
+            let tail_h = h - prefix_rows;
+            util::join(
+                || run_strip(0, head),
+                || {
+                    par_rows(tail, w, BOX_RESTART_STRIDE.min(tail_h), |strip_idx, strip| {
+                        run_strip(prefix_rows + strip_idx * BOX_RESTART_STRIDE, strip);
+                    });
+                },
+            );
         }
+    } else {
+        let strip_h = r.saturating_mul(4).clamp(64, 256).min(h);
+        par_rows(&mut out[..len], w, strip_h, |strip_idx, strip| {
+            run_strip(strip_idx * strip_h, strip);
+        });
     }
-    out
 }
 
 /// Approximate Gaussian (three box passes).
@@ -287,10 +389,22 @@ fn box_means(v: &[f32], w: usize, h: usize, radii: &[usize]) -> Vec<f32> {
 
 fn box_means_on_grid(v: &[f32], w: usize, h: usize, radii: &[usize], origin: Option<[usize; 2]>) -> Vec<f32> {
     let mut out = v.to_vec();
-    for &r in radii {
-        out = box_mean_on_grid(&out, w, h, r, origin);
+    if w > 0 && h > 0 && (w > 1 || h > 1) && radii.iter().any(|&r| r > 0) {
+        let mut tmp = if w > 1 && h > 1 { vec![0.0f32; w * h] } else { Vec::new() };
+        let mut next = vec![0.0f32; w * h];
+        for &r in radii.iter().filter(|&&r| r > 0) {
+            box_mean_on_grid_into(&out, &mut tmp, &mut next, w, h, r, origin);
+            std::mem::swap(&mut out, &mut next);
+        }
     }
     out
+}
+
+/// On nearly flat HDR patches, rounding the two moments can give a negative variance that
+/// cancels `eps` or turns a self-guided slope negative. A zero slope uses the signal mean
+/// when the guide has no measurable variance.
+fn guided_slope(variance: f32, covariance: f32, eps: f32) -> f32 {
+    if variance <= 0.0 { 0.0 } else { covariance / (variance + eps) }
 }
 
 /// Fast guided filter (K. He, J. Sun, *Fast Guided Filter*, arXiv 2015): the linear
@@ -333,29 +447,72 @@ impl ClarityGuide {
         let [w, h] = region.size;
         let (sw, sh) = (w.div_ceil(s), h.div_ceil(s));
         let [left, top] = region.origin.map(|v| v / s);
-        let mean = |values: &[f32]| box_mean_on_grid(values, sw, sh, rs, Some([left, top]));
+        let origin = Some([left, top]);
+        let sn = sw * sh;
         let down = |v: &[f32]| -> Vec<f32> {
-            let mut o = vec![0.0f32; sw * sh];
-            let mut c = vec![0.0f32; sw * sh];
-            for y in 0..h {
-                for x in 0..w {
-                    let k = (y / s) * sw + x / s;
-                    o[k] += v[y * w + x];
-                    c[k] += 1.0;
+            let mut out = vec![0.0f32; sn];
+            par_rows(&mut out, sw, 1, |sy, out_row| {
+                let y0 = sy * s;
+                let y1 = (y0 + s).min(h);
+                let mut cnt = vec![0.0f32; sw];
+                for y in y0..y1 {
+                    let src = &v[y * w..(y + 1) * w];
+                    for (x, &val) in src.iter().enumerate() {
+                        let sx = x / s;
+                        out_row[sx] += val;
+                        cnt[sx] += 1.0;
+                    }
                 }
-            }
-            o.iter().zip(&c).map(|(a, b)| a / b.max(1.0)).collect()
+                for (o, c) in out_row.iter_mut().zip(&cnt) {
+                    *o /= c.max(1.0);
+                }
+            });
+            out
         };
-        let (si, sp) = (down(i), down(p));
-        let mi = mean(&si);
-        let mp = mean(&sp);
-        let ip: Vec<f32> = si.iter().zip(&sp).map(|(a, b)| a * b).collect();
-        let ii: Vec<f32> = si.iter().map(|a| a * a).collect();
-        let mip = mean(&ip);
-        let mii = mean(&ii);
-        let a: Vec<f32> = (0..sw * sh).map(|k| (mip[k] - mi[k] * mp[k]) / ((mii[k] - mi[k] * mi[k]).max(0.0) + eps)).collect();
-        let b: Vec<f32> = (0..sw * sh).map(|k| mp[k] - a[k] * mi[k]).collect();
-        Self { step: s, origin: [left, top], size: [sw, sh], slope: mean(&a), offset: mean(&b) }
+        let mut tmp = if sw > 1 && sh > 1 { vec![0.0f32; sn] } else { Vec::new() };
+        let si = down(i);
+        let mut mi = vec![0.0f32; sn];
+        box_mean_on_grid_into(&si, &mut tmp, &mut mi, sw, sh, rs, origin);
+        let mut ii: Vec<f32> = si.iter().map(|&a| a * a).collect();
+        let mut mii = vec![0.0f32; sn];
+        box_mean_on_grid_into(&ii, &mut tmp, &mut mii, sw, sh, rs, origin);
+        let (a, b) = if std::ptr::eq(i, p) {
+            util::par_rows2(&mut mii, &mut ii, sw, |y, ar, br| {
+                let mir = &mi[y * sw..(y + 1) * sw];
+                for k in 0..ar.len() {
+                    let var = ar[k] - mir[k] * mir[k];
+                    let av = guided_slope(var, var, eps);
+                    ar[k] = av;
+                    br[k] = mir[k] - av * mir[k];
+                }
+            });
+            (mii, ii)
+        } else {
+            let sp = down(p);
+            let mut mp = vec![0.0f32; sn];
+            box_mean_on_grid_into(&sp, &mut tmp, &mut mp, sw, sh, rs, origin);
+            for k in 0..sn {
+                ii[k] = si[k] * sp[k];
+            }
+            let mut mip = vec![0.0f32; sn];
+            box_mean_on_grid_into(&ii, &mut tmp, &mut mip, sw, sh, rs, origin);
+            util::par_rows2(&mut mip, &mut ii, sw, |y, ar, br| {
+                let (mir, mpr, miir) = (&mi[y * sw..(y + 1) * sw], &mp[y * sw..(y + 1) * sw], &mii[y * sw..(y + 1) * sw]);
+                for k in 0..ar.len() {
+                    let variance = miir[k] - mir[k] * mir[k];
+                    let covariance = ar[k] - mir[k] * mpr[k];
+                    let av = guided_slope(variance, covariance, eps);
+                    ar[k] = av;
+                    br[k] = mpr[k] - av * mir[k];
+                }
+            });
+            (mip, ii)
+        };
+        let mut slope = vec![0.0f32; sn];
+        let mut offset = vec![0.0f32; sn];
+        box_mean_on_grid_into(&a, &mut tmp, &mut slope, sw, sh, rs, origin);
+        box_mean_on_grid_into(&b, &mut tmp, &mut offset, sw, sh, rs, origin);
+        Self { step: s, origin: [left, top], size: [sw, sh], slope, offset }
     }
 
     fn apply(&self, i: &[f32], region: DevelopRegion) -> Vec<f32> {
@@ -367,15 +524,19 @@ impl ClarityGuide {
         par_rows(&mut out, w, 1, |y, row| {
             let (y0, y1, ty) = guide_axis(region.origin[1] + y, self.step, frame_sh);
             let (y0, y1) = (y0.saturating_sub(top).min(sh - 1), y1.saturating_sub(top).min(sh - 1));
+            let (s0, s1) = (&self.slope[y0 * sw..(y0 + 1) * sw], &self.slope[y1 * sw..(y1 + 1) * sw]);
+            let (o0, o1) = (&self.offset[y0 * sw..(y0 + 1) * sw], &self.offset[y1 * sw..(y1 + 1) * sw]);
+            let ir = &i[y * w..(y + 1) * w];
             for (x, o) in row.iter_mut().enumerate() {
                 let (x0, x1, tx) = guide_axis(region.origin[0] + x, self.step, frame_sw);
                 let (x0, x1) = (x0.saturating_sub(left).min(sw - 1), x1.saturating_sub(left).min(sw - 1));
-                let sample = |v: &[f32]| {
-                    let a = v[y0 * sw + x0] + (v[y0 * sw + x1] - v[y0 * sw + x0]) * tx;
-                    let b = v[y1 * sw + x0] + (v[y1 * sw + x1] - v[y1 * sw + x0]) * tx;
-                    a + (b - a) * ty
-                };
-                *o = sample(&self.slope) * i[y * w + x] + sample(&self.offset);
+                let sa = s0[x0] + (s0[x1] - s0[x0]) * tx;
+                let sb = s1[x0] + (s1[x1] - s1[x0]) * tx;
+                let slope = sa + (sb - sa) * ty;
+                let oa = o0[x0] + (o0[x1] - o0[x0]) * tx;
+                let ob = o1[x0] + (o1[x1] - o1[x0]) * tx;
+                let offset = oa + (ob - oa) * ty;
+                *o = slope * ir[x] + offset;
             }
         });
         out
@@ -394,25 +555,72 @@ fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f
 }
 
 fn guided_on_grid(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32, origin: Option<[usize; 2]>) -> Vec<f32> {
-    let mean = |values: &[f32]| box_mean_on_grid(values, w, h, r, origin);
-    let mi = mean(i);
-    let mp = mean(p);
-    let mip = {
-        let ip: Vec<f32> = i.iter().zip(p).map(|(a, b)| a * b).collect();
-        mean(&ip)
-    };
-    let mii = {
-        let ii: Vec<f32> = i.iter().map(|a| a * a).collect();
-        mean(&ii)
-    };
-    let a: Vec<f32> = (0..w * h).map(|k| (mip[k] - mi[k] * mp[k]) / ((mii[k] - mi[k] * mi[k]).max(0.0) + eps)).collect();
-    let b: Vec<f32> = (0..w * h).map(|k| mp[k] - a[k] * mi[k]).collect();
-    drop((mi, mp, mip, mii));
-    let ma = mean(&a);
-    drop(a);
-    let mb = mean(&b);
-    drop(b);
-    (0..w * h).map(|k| ma[k] * i[k] + mb[k]).collect()
+    let n = w * h;
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut tmp = if w > 1 && h > 1 { vec![0.0f32; n] } else { Vec::new() };
+    let mut mi = vec![0.0f32; n];
+    box_mean_on_grid_into(i, &mut tmp, &mut mi, w, h, r, origin);
+    let mut ii = vec![0.0f32; n];
+    par_rows(&mut ii, w, 1, |y, row| {
+        for (o, &iv) in row.iter_mut().zip(&i[y * w..(y + 1) * w]) {
+            *o = iv * iv;
+        }
+    });
+    let mut mii = vec![0.0f32; n];
+    box_mean_on_grid_into(&ii, &mut tmp, &mut mii, w, h, r, origin);
+    if std::ptr::eq(i, p) {
+        util::par_rows2(&mut mii, &mut ii, w, |y, ar, br| {
+            let mir = &mi[y * w..(y + 1) * w];
+            for k in 0..ar.len() {
+                let var = ar[k] - mir[k] * mir[k];
+                let av = guided_slope(var, var, eps);
+                ar[k] = av;
+                br[k] = mir[k] - av * mir[k];
+            }
+        });
+        box_mean_on_grid_into(&mii, &mut tmp, &mut mi, w, h, r, origin);
+        box_mean_on_grid_into(&ii, &mut tmp, &mut mii, w, h, r, origin);
+        par_rows(&mut ii, w, 1, |y, row| {
+            let (mar, mbr, ir) = (&mi[y * w..(y + 1) * w], &mii[y * w..(y + 1) * w], &i[y * w..(y + 1) * w]);
+            for k in 0..row.len() {
+                row[k] = mar[k] * ir[k] + mbr[k];
+            }
+        });
+        return ii;
+    }
+    let mut mp = vec![0.0f32; n];
+    box_mean_on_grid_into(p, &mut tmp, &mut mp, w, h, r, origin);
+    par_rows(&mut ii, w, 1, |y, row| {
+        let (ir, pr) = (&i[y * w..(y + 1) * w], &p[y * w..(y + 1) * w]);
+        for (o, (&iv, &pv)) in row.iter_mut().zip(ir.iter().zip(pr)) {
+            *o = iv * pv;
+        }
+    });
+    let mut mip = vec![0.0f32; n];
+    box_mean_on_grid_into(&ii, &mut tmp, &mut mip, w, h, r, origin);
+    util::par_rows2(&mut mip, &mut ii, w, |y, ar, br| {
+        let (mir, mpr, miir) = (&mi[y * w..(y + 1) * w], &mp[y * w..(y + 1) * w], &mii[y * w..(y + 1) * w]);
+        for k in 0..ar.len() {
+            let variance = miir[k] - mir[k] * mir[k];
+            let covariance = ar[k] - mir[k] * mpr[k];
+            let av = guided_slope(variance, covariance, eps);
+            ar[k] = av;
+            br[k] = mpr[k] - av * mir[k];
+        }
+    });
+    drop(mi);
+    box_mean_on_grid_into(&mip, &mut tmp, &mut mp, w, h, r, origin);
+    drop(mip);
+    box_mean_on_grid_into(&ii, &mut tmp, &mut mii, w, h, r, origin);
+    par_rows(&mut ii, w, 1, |y, row| {
+        let (mar, mbr, ir) = (&mp[y * w..(y + 1) * w], &mii[y * w..(y + 1) * w], &i[y * w..(y + 1) * w]);
+        for k in 0..row.len() {
+            row[k] = mar[k] * ir[k] + mbr[k];
+        }
+    });
+    ii
 }
 
 /// Monotone cubic (Fritsch–Carlson) through `pts` (x ascending, 0..=1), evaluated into a LUT via
@@ -1354,61 +1562,194 @@ struct DehazeFrame {
 }
 
 impl DehazeFrame {
+    fn apply_transmission(&self, q: &mut [f32; 4], tv: f32) {
+        let amount = self.amount;
+        for (channel, air) in q.iter_mut().zip(self.air) {
+            let i = *channel;
+            let j = (i - air) / tv + air;
+            *channel = if amount >= 0.0 { i + (j - i) * amount } else { i + (air - i) * (-amount) * 0.5 * (1.0 - tv * 0.5) };
+        }
+    }
+
     fn apply_pixel(&self, q: &mut [f32; 4], x: usize, y: usize) {
         let [sw, sh] = self.size;
         let ks = self.factor;
         let tv = util::bilinear(&self.transmission, sw, sh, 1, 0, (x as f32 + 0.5) / ks - 0.5, (y as f32 + 0.5) / ks - 0.5)
             .clamp(spatial::DEHAZE_T_FLOOR, 1.0);
-        for (channel, air) in q.iter_mut().zip(self.air) {
-            let i = *channel;
-            let j = (i - air) / tv + air;
-            let amount = self.amount;
-            *channel = if amount >= 0.0 { i + (j - i) * amount } else { i + (air - i) * (-amount) * 0.5 * (1.0 - tv * 0.5) };
-        }
+        self.apply_transmission(q, tv);
     }
 
     fn apply(&self, px: &mut [[f32; 4]], w: usize, origin: [usize; 2]) {
+        let [sw, sh] = self.size;
+        if px.is_empty() || sw == 0 || sh == 0 {
+            return;
+        }
+        let ks = self.factor;
+        let [ox, oy] = origin;
+        let (max_x, max_y) = ((sw - 1) as f32, (sh - 1) as f32);
         par_rows(px, w, 1, |y, row| {
+            let fy = (((oy + y) as f32 + 0.5) / ks - 0.5).clamp(0.0, max_y);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(sh - 1);
+            let ty = fy - y0 as f32;
+            let (t0, t1) = (&self.transmission[y0 * sw..(y0 + 1) * sw], &self.transmission[y1 * sw..(y1 + 1) * sw]);
             for (x, q) in row.iter_mut().enumerate() {
-                self.apply_pixel(q, origin[0] + x, origin[1] + y);
+                let fx = (((ox + x) as f32 + 0.5) / ks - 0.5).clamp(0.0, max_x);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(sw - 1);
+                let tx = fx - x0 as f32;
+                let top_v = t0[x0] + (t0[x1] - t0[x0]) * tx;
+                let bot_v = t1[x0] + (t1[x1] - t1[x0]) * tx;
+                let tv = (top_v + (bot_v - top_v) * ty).clamp(spatial::DEHAZE_T_FLOOR, 1.0);
+                self.apply_transmission(q, tv);
             }
         });
     }
+}
+
+/// Separable `(2r + 1)²` minimum or maximum filter (van Herk–Gil–Werman prefix/suffix blocks):
+/// `O(1)` comparisons per pixel regardless of `r`, bit-identical to `.fold(start, pick)`
+/// (including `NaN` and all-`NaN` windows).
+fn rank_filter_2d(v: &[f32], sw: usize, sh: usize, r: usize, start: f32, pick: fn(f32, f32) -> f32) -> Vec<f32> {
+    if sw == 0 || sh == 0 {
+        return Vec::new();
+    }
+    if r == 0 {
+        return v[..sw * sh].iter().map(|&x| pick(start, x)).collect();
+    }
+    let k = 2 * r + 1;
+    let mut a = vec![0.0f32; sw * sh];
+    if sw == 1 {
+        for (o, &x) in a.iter_mut().zip(&v[..sw * sh]) {
+            *o = pick(start, x);
+        }
+    } else {
+        let strip_rows = 32.min(sh);
+        par_rows(&mut a, sw, strip_rows, |strip_idx, strip| {
+            let y0 = strip_idx * strip_rows;
+            let mut prefix = vec![0.0f32; sw];
+            let mut suffix = vec![0.0f32; sw];
+            let last = sw - 1;
+            for (ry, dst) in strip.chunks_exact_mut(sw).enumerate() {
+                let src = &v[(y0 + ry) * sw..(y0 + ry + 1) * sw];
+                for blk in 0..sw.div_ceil(k) {
+                    let s = blk * k;
+                    let e = ((blk + 1) * k).min(sw);
+                    prefix[s] = pick(start, src[s]);
+                    for i in (s + 1)..e {
+                        prefix[i] = pick(prefix[i - 1], src[i]);
+                    }
+                    suffix[e - 1] = pick(start, src[e - 1]);
+                    for i in (s..(e - 1)).rev() {
+                        suffix[i] = pick(src[i], suffix[i + 1]);
+                    }
+                }
+                for (i, o) in dst.iter_mut().enumerate() {
+                    let lo = i.saturating_sub(r);
+                    let hi = (i + r).min(last);
+                    *o = if lo / k < hi / k {
+                        pick(suffix[lo], prefix[hi])
+                    } else if lo.is_multiple_of(k) {
+                        prefix[hi]
+                    } else {
+                        suffix[lo]
+                    };
+                }
+            }
+        });
+    }
+    if sh == 1 {
+        return a;
+    }
+    const COL_BAND: usize = 64;
+    let bands = util::par_map(sw.div_ceil(COL_BAND), |b| {
+        let x0 = b * COL_BAND;
+        let bw = COL_BAND.min(sw - x0);
+        let mut prefix = vec![0.0f32; sh * bw];
+        let mut suffix = vec![0.0f32; sh * bw];
+        for blk in 0..sh.div_ceil(k) {
+            let s = blk * k;
+            let e = ((blk + 1) * k).min(sh);
+            for (o, &sv) in prefix[s * bw..(s + 1) * bw].iter_mut().zip(&a[s * sw + x0..s * sw + x0 + bw]) {
+                *o = pick(start, sv);
+            }
+            for y in (s + 1)..e {
+                let (prev, cur) = prefix.split_at_mut(y * bw);
+                let prev_row = &prev[(y - 1) * bw..y * bw];
+                let src_row = &a[y * sw + x0..y * sw + x0 + bw];
+                for ((o, &pv), &sv) in cur[..bw].iter_mut().zip(prev_row).zip(src_row) {
+                    *o = pick(pv, sv);
+                }
+            }
+            for (o, &sv) in suffix[(e - 1) * bw..e * bw].iter_mut().zip(&a[(e - 1) * sw + x0..(e - 1) * sw + x0 + bw]) {
+                *o = pick(start, sv);
+            }
+            for y in (s..(e - 1)).rev() {
+                let (head, tail) = suffix.split_at_mut((y + 1) * bw);
+                let next_row = &tail[..bw];
+                let src_row = &a[y * sw + x0..y * sw + x0 + bw];
+                for ((o, &sv), &nv) in head[y * bw..(y + 1) * bw].iter_mut().zip(src_row).zip(next_row) {
+                    *o = pick(sv, nv);
+                }
+            }
+        }
+        let mut out = vec![0.0f32; sh * bw];
+        let last_y = sh - 1;
+        for y in 0..sh {
+            let lo = y.saturating_sub(r);
+            let hi = (y + r).min(last_y);
+            let dst = &mut out[y * bw..(y + 1) * bw];
+            if lo / k < hi / k {
+                let suf = &suffix[lo * bw..(lo + 1) * bw];
+                let pre = &prefix[hi * bw..(hi + 1) * bw];
+                for ((o, &sv), &pv) in dst.iter_mut().zip(suf).zip(pre) {
+                    *o = pick(sv, pv);
+                }
+            } else if lo.is_multiple_of(k) {
+                dst.copy_from_slice(&prefix[hi * bw..(hi + 1) * bw]);
+            } else {
+                dst.copy_from_slice(&suffix[lo * bw..(lo + 1) * bw]);
+            }
+        }
+        out
+    });
+    let mut b = vec![0.0f32; sw * sh];
+    for (bi, band) in bands.iter().enumerate() {
+        let x0 = bi * COL_BAND;
+        let bw = COL_BAND.min(sw - x0);
+        for y in 0..sh {
+            b[y * sw + x0..y * sw + x0 + bw].copy_from_slice(&band[y * bw..(y + 1) * bw]);
+        }
+    }
+    b
+}
+
+/// Brightest dark-channel cells for the atmospheric-light estimate, with ties in raster order.
+fn atmospheric_light_cells(dark: &[f32], top: usize) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..dark.len()).collect();
+    let cmp = |&a: &usize, &b: &usize| dark[b].total_cmp(&dark[a]).then_with(|| a.cmp(&b));
+    if top > 0 && top < indices.len() {
+        indices.select_nth_unstable_by(top - 1, cmp);
+    }
+    indices.truncate(top);
+    indices.sort_unstable_by(cmp);
+    indices
 }
 
 fn measure_dehaze(px: &[[f32; 4]], w: usize, h: usize, d: &Dehaze, map: impl Fn([f32; 4]) -> [f32; 4] + Sync) -> DehazeFrame {
     // Transmission on a ≤ DEHAZE_SIDE px proxy, upsampled.
     let ([sw, sh], r) = (d.size, d.radius);
     let small = haze_cells(px, w, h, d, map);
-    // The minimum (or, with `f32::max`, maximum) over each (2r + 1)² window.
-    let rank_filter = |v: &[f32], start: f32, pick: fn(f32, f32) -> f32| -> Vec<f32> {
-        let mut a = vec![0.0f32; sw * sh];
-        for y in 0..sh {
-            for x in 0..sw {
-                let (x0, x1) = (x.saturating_sub(r), (x + r).min(sw - 1));
-                a[y * sw + x] = (x0..=x1).map(|xx| v[y * sw + xx]).fold(start, pick);
-            }
-        }
-        let mut b = vec![0.0f32; sw * sh];
-        for y in 0..sh {
-            for x in 0..sw {
-                let (y0, y1) = (y.saturating_sub(r), (y + r).min(sh - 1));
-                b[y * sw + x] = (y0..=y1).map(|yy| a[yy * sw + x]).fold(start, pick);
-            }
-        }
-        b
-    };
-    let min_filter = |v: &[f32]| rank_filter(v, f32::MAX, f32::min);
+    let min_filter = |v: &[f32]| rank_filter_2d(v, sw, sh, r, f32::MAX, f32::min);
     let dark = min_filter(&small.iter().map(|c| c[0].min(c[1]).min(c[2])).collect::<Vec<_>>());
     // Atmospheric light: mean colour of the brightest 0.1 % of the dark channel (ties in the
     // order of the cells).
-    let mut idx: Vec<usize> = (0..sw * sh).collect();
-    idx.sort_by(|&a, &b| dark[b].total_cmp(&dark[a]));
-    let top = d.top;
+    let cells = atmospheric_light_cells(&dark, d.top);
+    let denom = cells.len().max(1) as f32;
     let mut air = [0.0f32; 3];
-    for &i in &idx[..top] {
+    for &i in &cells {
         for c in 0..3 {
-            air[c] += small[i][c] / top as f32;
+            air[c] += small[i][c] / denom;
         }
     }
     let air = air.map(|v| v.max(spatial::DEHAZE_AIR_FLOOR));
@@ -1418,7 +1759,7 @@ fn measure_dehaze(px: &[[f32; 4]], w: usize, h: usize, d: &Dehaze, map: impl Fn(
     // haze-free and kept a bright halo (#9273). Opening shrinks dark regions back to their
     // outline and is still a lower bound of the dark channel over the window. It raises the dark
     // channel on average, so the ω weight is scaled to keep the slider's overall strength.
-    let opened = rank_filter(&norm_dark, f32::MIN, f32::max);
+    let opened = rank_filter_2d(&norm_dark, sw, sh, r, f32::MIN, f32::max);
     // Summed in f64: an f32 running sum over the copy's few hundred thousand cells drifts by about
     // 1e-5, which the low transmission beside haze multiplies up to a visible fraction of a level.
     let mean = |v: &[f32]| (v.iter().map(|x| f64::from(*x)).sum::<f64>() / v.len().max(1) as f64) as f32;
@@ -1440,51 +1781,104 @@ fn sharpening_detail(detail: f32) -> f32 {
 
 fn detail(px: &mut [[f32; 4]], region: DevelopRegion, d: &Detail) {
     let [w, h] = region.size;
+    let n_px = w * h;
+    if n_px == 0 {
+        return;
+    }
     let origin = Some(region.origin);
-    // Work in Y + chroma (BT.709 luma, B−Y, R−Y).
-    let mut y: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
+    // Work in Y + chroma (BT.709 luma, B−Y, R−Y). Chroma planes are only materialised when
+    // colour noise reduction blurs them; otherwise `px` keeps `B − Y₀` and `R − Y₀` implicitly.
+    let mut y = vec![0.0f32; n_px];
+    par_rows(&mut y, w, 1, |ry, y_row| {
+        for (yl, q) in y_row.iter_mut().zip(&px[ry * w..(ry + 1) * w]) {
+            *yl = luma([q[0], q[1], q[2]]);
+        }
+    });
     // Run the guided filter before allocating chroma. Both chroma planes still use the original luminance.
     let luminance = d.luminance.as_ref().map(|n| (guided_on_grid(&y, &y, w, h, n.radius, n.eps, origin), n.keep));
-    let mut cb: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[2] - l).collect();
-    let mut cr: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[0] - l).collect();
+    let chroma = d.color.as_ref().map(|_| {
+        let (mut cb, mut cr) = (vec![0.0f32; n_px], vec![0.0f32; n_px]);
+        util::par_rows2(&mut cb, &mut cr, w, |ry, cb_row, cr_row| {
+            let (px_row, y_row) = (&px[ry * w..(ry + 1) * w], &y[ry * w..(ry + 1) * w]);
+            for k in 0..cb_row.len() {
+                let l = y_row[k];
+                cb_row[k] = px_row[k][2] - l;
+                cr_row[k] = px_row[k][0] - l;
+            }
+        });
+        (cb, cr)
+    });
     if let Some((smooth, keep)) = luminance {
-        for i in 0..w * h {
-            y[i] = smooth[i] + (y[i] - smooth[i]) * keep;
-        }
+        par_rows(&mut y, w, 1, |ry, y_row| {
+            for (yv, &sv) in y_row.iter_mut().zip(&smooth[ry * w..(ry + 1) * w]) {
+                *yv = sv + (*yv - sv) * keep;
+            }
+        });
     }
-    if let Some(c) = &d.color {
+    let chroma = chroma.zip(d.color.as_ref()).map(|((mut cb, mut cr), c)| {
         let (bcb, bcr) = (box_means_on_grid(&cb, w, h, &c.radii, origin), box_means_on_grid(&cr, w, h, &c.radii, origin));
-        for i in 0..w * h {
-            cb[i] = bcb[i] + (cb[i] - bcb[i]) * c.keep;
-            cr[i] = bcr[i] + (cr[i] - bcr[i]) * c.keep;
-        }
-    }
+        let keep = c.keep;
+        util::par_rows2(&mut cb, &mut cr, w, |ry, cb_row, cr_row| {
+            let (bcb_row, bcr_row) = (&bcb[ry * w..(ry + 1) * w], &bcr[ry * w..(ry + 1) * w]);
+            for k in 0..cb_row.len() {
+                cb_row[k] = bcb_row[k] + (cb_row[k] - bcb_row[k]) * keep;
+                cr_row[k] = bcr_row[k] + (cr_row[k] - bcr_row[k]) * keep;
+            }
+        });
+        (cb, cr)
+    });
     if let Some(s) = &d.sharpen {
         let blur = box_means_on_grid(&y, w, h, &s.radii, origin);
         // Masking: an edge mask from the gradient of a smoothed luminance.
-        let mask: Option<Vec<f32>> = s.mask.as_ref().map(|(radii, [e0, e1])| {
-            let s = box_means_on_grid(&y, w, h, radii, origin);
-            util::par_map(w * h, |i| {
-                let (x, yy) = (i % w, i / w);
-                let gx = s[yy * w + (x + 1).min(w - 1)] - s[yy * w + x.saturating_sub(1)];
-                let gy = s[(yy + 1).min(h - 1) * w + x] - s[yy.saturating_sub(1) * w + x];
-                smoothstep(*e0, *e1, gx.hypot(gy))
-            })
+        let mask_smooth: Option<(Vec<f32>, [f32; 2])> = s.mask.as_ref().map(|(radii, edges)| (box_means_on_grid(&y, w, h, radii, origin), *edges));
+        let (limit, scale, amount) = (s.limit, s.scale, s.amount);
+        par_rows(&mut y, w, 1, |yy, y_row| {
+            let blur_row = &blur[yy * w..(yy + 1) * w];
+            if let Some((smooth, [e0, e1])) = &mask_smooth {
+                let s_cur = &smooth[yy * w..(yy + 1) * w];
+                let s_prev = &smooth[yy.saturating_sub(1) * w..(yy.saturating_sub(1) + 1) * w];
+                let s_next = &smooth[(yy + 1).min(h - 1) * w..((yy + 1).min(h - 1) + 1) * w];
+                for (x, (yv, &bv)) in y_row.iter_mut().zip(blur_row).enumerate() {
+                    let gx = s_cur[(x + 1).min(w - 1)] - s_cur[x.saturating_sub(1)];
+                    let gy = s_next[x] - s_prev[x];
+                    let m = smoothstep(*e0, *e1, gx.hypot(gy));
+                    // Low Detail damps large (halo-producing) differences.
+                    let hp = (*yv - bv).clamp(-limit, limit) * scale;
+                    *yv += amount * hp * m;
+                }
+            } else {
+                for (yv, &bv) in y_row.iter_mut().zip(blur_row) {
+                    let hp = (*yv - bv).clamp(-limit, limit) * scale;
+                    *yv += amount * hp;
+                }
+            }
         });
-        for i in 0..w * h {
-            // Low Detail damps large (halo-producing) differences.
-            let hp = (y[i] - blur[i]).clamp(-s.limit, s.limit) * s.scale;
-            let m = mask.as_ref().map_or(1.0, |m| m[i]);
-            y[i] += s.amount * hp * m;
-        }
     }
-    for i in 0..w * h {
-        let (l, b, r) = (y[i], cb[i], cr[i]);
-        let (rr, bb) = (r + l, b + l);
-        let g = (l - 0.2126 * rr - 0.0722 * bb) / 0.7152;
-        px[i][0] = rr;
-        px[i][1] = g;
-        px[i][2] = bb;
+    if let Some((cb, cr)) = &chroma {
+        par_rows(px, w, 1, |ry, row| {
+            let (y_row, cb_row, cr_row) = (&y[ry * w..(ry + 1) * w], &cb[ry * w..(ry + 1) * w], &cr[ry * w..(ry + 1) * w]);
+            for (k, q) in row.iter_mut().enumerate() {
+                let (l, b, r) = (y_row[k], cb_row[k], cr_row[k]);
+                let (rr, bb) = (r + l, b + l);
+                let g = (l - 0.2126 * rr - 0.0722 * bb) / 0.7152;
+                q[0] = rr;
+                q[1] = g;
+                q[2] = bb;
+            }
+        });
+    } else {
+        par_rows(px, w, 1, |ry, row| {
+            let y_row = &y[ry * w..(ry + 1) * w];
+            for (q, &l) in row.iter_mut().zip(y_row) {
+                let y0 = luma([q[0], q[1], q[2]]);
+                let (b, r) = (q[2] - y0, q[0] - y0);
+                let (rr, bb) = (r + l, b + l);
+                let g = (l - 0.2126 * rr - 0.0722 * bb) / 0.7152;
+                q[0] = rr;
+                q[1] = g;
+                q[2] = bb;
+            }
+        });
     }
 }
 
@@ -2311,5 +2705,201 @@ mod tests {
         super::develop(&mut plain, w, h, &base, &scaled, false);
         super::develop(&mut textured, w, h, &cr! { base => texture: 80.0}, &scaled, false);
         assert_eq!(plain, textured);
+    }
+
+    #[test]
+    fn luminance_noise_reduction_preserves_hdr_highlights() {
+        let w = 128;
+        let levels = [0.9, 4.0008, 4.0004];
+        let mut px: Vec<_> = levels.into_iter().flat_map(|v| std::iter::repeat_n([v, v, v, 1.0], w)).collect();
+        let p = cr! { noise_luminance: 1.587_580_8 };
+        develop(&mut px, w, levels.len(), &p, true);
+
+        // The last row's f32 variance rounds to -eps; guided_slope uses zero slope instead of a
+        // negative slope. A direct f64 calculation of the radius-one guided filter and the default
+        // 25% detail blend gives these row values.
+        for (row, expected) in px.chunks_exact(w).zip([0.900_000_9, 4.000_734, 4.000_465]) {
+            for pixel in row {
+                for &channel in &pixel[..3] {
+                    assert!((channel - expected).abs() < 1e-5, "expected {expected}, got {channel}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rank_filter_2d_matches_sliding_window_bit_for_bit() {
+        let naive = |v: &[f32], sw: usize, sh: usize, r: usize, start: f32, pick: fn(f32, f32) -> f32| -> Vec<f32> {
+            let mut a = vec![0.0f32; sw * sh];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let (x0, x1) = (x.saturating_sub(r), (x + r).min(sw - 1));
+                    a[y * sw + x] = (x0..=x1).map(|xx| v[y * sw + xx]).fold(start, pick);
+                }
+            }
+            let mut b = vec![0.0f32; sw * sh];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let (y0, y1) = (y.saturating_sub(r), (y + r).min(sh - 1));
+                    b[y * sw + x] = (y0..=y1).map(|yy| a[yy * sw + x]).fold(start, pick);
+                }
+            }
+            b
+        };
+        for &(sw, sh) in &[(1, 1), (1, 9), (9, 1), (2, 3), (5, 7), (14, 15), (15, 16), (23, 25), (25, 23), (33, 47), (70, 65)] {
+            let v: Vec<f32> = (0..sw * sh).map(|i| hash01((i % sw) as i64, (i / sw) as i64, 91)).collect();
+            for r in [0, 1, 2, 7, 15] {
+                let got_min = rank_filter_2d(&v, sw, sh, r, f32::MAX, f32::min);
+                let want_min = naive(&v, sw, sh, r, f32::MAX, f32::min);
+                for (k, (&g, &w)) in got_min.iter().zip(&want_min).enumerate() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "min mismatch at {sw}x{sh} r={r} idx={k}");
+                }
+                let got_max = rank_filter_2d(&v, sw, sh, r, f32::MIN, f32::max);
+                let want_max = naive(&v, sw, sh, r, f32::MIN, f32::max);
+                for (k, (&g, &w)) in got_max.iter().zip(&want_max).enumerate() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "max mismatch at {sw}x{sh} r={r} idx={k}");
+                }
+            }
+        }
+
+        // Partial-NaN and all-NaN windows match `.fold(start, pick)` (`f32::MAX` / `f32::MIN`
+        // rather than `NaN`), keeping global Dehaze transmission finite for finite regions.
+        let (sw, sh) = (35usize, 29usize);
+        let mut nan_plane: Vec<f32> = (0..sw * sh).map(|i| hash01((i % sw) as i64, (i / sw) as i64, 13)).collect();
+        for y in 2..14 {
+            for x in 3..15 {
+                nan_plane[y * sw + x] = f32::NAN;
+            }
+        }
+        nan_plane[0] = f32::NAN;
+        nan_plane[sw * sh - 1] = f32::NAN;
+        for r in [0, 1, 2, 4, 7] {
+            let got_min = rank_filter_2d(&nan_plane, sw, sh, r, f32::MAX, f32::min);
+            let want_min = naive(&nan_plane, sw, sh, r, f32::MAX, f32::min);
+            assert!(got_min.iter().all(|x| !x.is_nan()), "min filter must not emit NaN at r={r}");
+            for (k, (&g, &w)) in got_min.iter().zip(&want_min).enumerate() {
+                assert_eq!(g.to_bits(), w.to_bits(), "NaN min mismatch at r={r} idx={k}");
+            }
+            let got_max = rank_filter_2d(&nan_plane, sw, sh, r, f32::MIN, f32::max);
+            let want_max = naive(&nan_plane, sw, sh, r, f32::MIN, f32::max);
+            assert!(got_max.iter().all(|x| !x.is_nan()), "max filter must not emit NaN at r={r}");
+            for (k, (&g, &w)) in got_max.iter().zip(&want_max).enumerate() {
+                assert_eq!(g.to_bits(), w.to_bits(), "NaN max mismatch at r={r} idx={k}");
+            }
+        }
+        assert_eq!(rank_filter_2d(&nan_plane, sw, sh, 2, f32::MAX, f32::min)[8 * sw + 9], f32::MAX);
+        assert_eq!(rank_filter_2d(&nan_plane, sw, sh, 2, f32::MIN, f32::max)[8 * sw + 9], f32::MIN);
+
+        let (dw, dh) = (320usize, 240usize);
+        let mut float_px = img(dw, dh);
+        for y in 0..24 {
+            for x in 0..24 {
+                float_px[y * dw + x] = [f32::NAN, f32::NAN, f32::NAN, 1.0];
+            }
+        }
+        develop(&mut float_px, dw, dh, &cr! { dehaze: 60.0 }, true);
+        for y in 160..dh {
+            for x in 200..dw {
+                assert!(float_px[y * dw + x][..3].iter().all(|v| v.is_finite()), "finite pixel poisoned at ({x}, {y}): {:?}", float_px[y * dw + x]);
+            }
+        }
+    }
+
+    #[test]
+    fn box_means_and_self_guided_filter_match_reference() {
+        let ref_box_mean = |v: &[f32], w: usize, h: usize, r: usize| -> Vec<f32> {
+            if r == 0 || w == 0 || h == 0 {
+                return v.to_vec();
+            }
+            let n = (2 * r + 1) as f64;
+            let mut tmp = vec![0.0f32; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let s: f64 = (-(r as i64)..=r as i64).map(|dx| f64::from(v[y * w + (x as i64 + dx).clamp(0, w as i64 - 1) as usize])).sum();
+                    tmp[y * w + x] = (s / n) as f32;
+                }
+            }
+            let mut out = vec![0.0f32; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let s: f64 = (-(r as i64)..=r as i64).map(|dy| f64::from(tmp[(y as i64 + dy).clamp(0, h as i64 - 1) as usize * w + x])).sum();
+                    out[y * w + x] = (s / n) as f32;
+                }
+            }
+            out
+        };
+
+        for &(w, h, r) in &[(1, 1, 2), (1, 130, 3), (130, 1, 3), (9, 7, 3), (257, 65, 1), (260, 131, 9)] {
+            let v: Vec<f32> = (0..w * h).map(|i| hash01((i % w) as i64, (i / w) as i64, 17)).collect();
+            let want = ref_box_mean(&v, w, h, r);
+            for origin in [None, Some([0, 0]), Some([17, 29])] {
+                let got = box_mean_on_grid(&v, w, h, r, origin);
+                for (k, (&g, &e)) in got.iter().zip(&want).enumerate() {
+                    assert!((g - e).abs() <= 1e-6, "box_mean {w}x{h} r={r} origin={origin:?} idx={k}: {g} vs {e}");
+                }
+            }
+            // Self-guided fast path (`ptr::eq`) is bit-identical to distinct-slice guided filter.
+            let v_copy = v.clone();
+            let self_g = guided(&v, &v, w, h, r, 1e-3);
+            let pair_g = guided(&v, &v_copy, w, h, r, 1e-3);
+            for (k, (&g, &e)) in self_g.iter().zip(&pair_g).enumerate() {
+                assert_eq!(g.to_bits(), e.to_bits(), "self-guided mismatch at {w}x{h} r={r} idx={k}");
+            }
+        }
+
+        // Self-guided ClarityGuide matches distinct-slice ClarityGuide bit for bit.
+        let (cw, ch) = (131usize, 97usize);
+        let cv: Vec<f32> = (0..cw * ch).map(|i| hash01((i % cw) as i64, (i / cw) as i64, 71)).collect();
+        let cv_copy = cv.clone();
+        let region = DevelopRegion { frame_size: [cw, ch], origin: [0, 0], size: [cw, ch] };
+        let self_fast = guided_fast(&cv, &cv, region, 16, spatial::CLARITY_EPS, ClarityGuideSource::Local);
+        let pair_fast = guided_fast(&cv, &cv_copy, region, 16, spatial::CLARITY_EPS, ClarityGuideSource::Local);
+        for (k, (&g, &e)) in self_fast.iter().zip(&pair_fast).enumerate() {
+            assert_eq!(g.to_bits(), e.to_bits(), "self-guided fast mismatch at idx={k}");
+        }
+
+        let (w, h) = (96usize, 70usize);
+        let v: Vec<f32> = (0..w * h).map(|i| hash01((i % w) as i64, (i / w) as i64, 53)).collect();
+        let chained = box_mean(&box_mean(&box_mean(&v, w, h, 1), w, h, 2), w, h, 3);
+        let ping_pong = box_means(&v, w, h, &[1, 2, 3]);
+        for (&g, &e) in ping_pong.iter().zip(&chained) {
+            assert_eq!(g.to_bits(), e.to_bits());
+        }
+    }
+
+    #[test]
+    fn detail_without_color_nr_matches_explicit_chroma_planes() {
+        let (w, h) = (9, 7);
+        let mut px = img(w, h);
+        let y: Vec<_> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
+        let (cb, cr): (Vec<_>, Vec<_>) = px.iter().zip(&y).map(|(q, &l)| (q[2] - l, q[0] - l)).unzip();
+
+        // At full luminance NR and zero detail, Y is the radius-four guided mean.
+        // Reconstruct RGB from this Y and the two chroma planes saved from the input.
+        let filtered = guided_on_grid(&y, &y, w, h, 4, 0.06_f32.powi(2) + 1e-6, Some([0, 0]));
+        let expected: Vec<_> = filtered
+            .iter()
+            .enumerate()
+            .map(|(i, &l)| {
+                let (r, b) = (cr[i] + l, cb[i] + l);
+                [r, (l - 0.2126 * r - 0.0722 * b) / 0.7152, b, px[i][3]]
+            })
+            .collect();
+
+        let p = cr! { noise_luminance: 100.0, noise_luminance_detail: 0.0 };
+        develop(&mut px, w, h, &p, true);
+        assert_eq!(px, expected);
+    }
+
+    #[test]
+    fn dehaze_breaks_atmospheric_light_ties_in_raster_order() {
+        let (w, h) = (96, 70);
+        let d = Dehaze::new(&cr! { dehaze: 40.0 }, w, h).unwrap();
+        let mut dark = vec![0.6; w * h];
+        assert_eq!(atmospheric_light_cells(&dark, d.top), [0, 1, 2, 3, 4, 5]);
+
+        dark[100] = 0.8;
+        dark[200] = 0.9;
+        assert_eq!(atmospheric_light_cells(&dark, d.top), [200, 100, 0, 1, 2, 3]);
     }
 }
