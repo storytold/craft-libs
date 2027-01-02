@@ -636,7 +636,7 @@ fn recipient_data_stored_twice_in_a_flat_file_refuses_the_save() {
     {
         let second = part(again, payload);
         let flat = format!(r#"<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">{parts}{second}</pkg:package>"#);
-        let doc = craft_docx::read(flat.as_bytes()).unwrap();
+        let doc = craft_docx::read_xml(flat.as_bytes()).unwrap();
         let saved = craft_docx::write(&doc);
         if refused {
             assert!(matches!(saved, Err(craft_docx::DocxError::MailMerge(_))), "{again}");
