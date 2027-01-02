@@ -560,3 +560,22 @@ fn a_lost_inline_image_with_no_area_is_silent() {
     let content = "q 4 0 0 2 0 0 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q";
     assert_reported(&file(IMAGE_RES, content, "", ""), FAILURE, 0);
 }
+
+#[test]
+fn a_lost_inline_image_off_the_canvas_is_silent_on_a_culling_device() {
+    let content = "q 4 0 0 2 100 100 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q";
+    let bytes = file(IMAGE_RES, content, "", "");
+    for (i, run) in draw_on(&bytes, 2, true).iter().enumerate() {
+        assert!(run.warnings.is_empty(), "draw {i}: {:?}", run.warnings);
+    }
+    // A device that keeps every image is given this one, so the loss is reported.
+    assert_reported(&bytes, FAILURE, 0);
+}
+
+#[test]
+fn a_lost_inline_image_on_the_canvas_is_reported_on_a_culling_device() {
+    let content = "q 4 0 0 2 0 0 cm BI /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q";
+    for (i, run) in draw_on(&file(IMAGE_RES, content, "", ""), 2, true).iter().enumerate() {
+        assert!(has(run, FAILURE), "draw {i}: {:?}", run.warnings);
+    }
+}

@@ -1117,7 +1117,8 @@ impl Env {
     /// The root env of a frame: the app's values with the pixels per point read back from egui.
     pub(crate) fn from_root(ctx: &Context, root: &RootEnv, host: Option<Arc<Host>>, pixels_per_point: f32) -> Env {
         let resolved = root.resolved(ctx);
-        // An id that is not a valid `AppId` names no theme pins, so it resolves as no app.
+
+        // Invalid app ids select no theme pins
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
         let mut inputs = TokenInputs::of(root, resolved, app);
         inputs.own_icons.app = crate::style::Frozen::own_icons(ctx);
@@ -1132,13 +1133,17 @@ impl Env {
         let shell = Arc::new(windows::shell_of(ctx, viewport));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the focus of the input (`WindowHost::focused`), the safe rect, the layout and the caret blink
-        // are tracked inputs: a view that read them runs when they change.
+
+        // Track focus separately from the active window reported by the shell
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
         let focused = crate::runtime::egui::viewports::input_focused(ctx, viewport);
-        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe, focused));
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), focused));
+
+        // Inset controls use the full viewport even when the monitor clips it
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::SafeRect, (safe, ctx.viewport_rect()));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
+
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
