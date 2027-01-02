@@ -1,7 +1,7 @@
 use craft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
 
 fn n(pitch: u8, start: i64, length: i64) -> Note {
-    Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length }
+    Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length, muted: false }
 }
 
 fn starts(notes: &[Note]) -> Vec<i64> {

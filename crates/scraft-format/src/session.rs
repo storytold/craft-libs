@@ -521,7 +521,7 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = Self::OWN_PARAMS_FORMAT_VERSION;
+    pub const FORMAT_VERSION: u32 = Self::MUTED_NOTES_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -547,6 +547,10 @@ impl Session {
 
     /// A reader through v5 drops the user's pre-automation plugin parameter values on save.
     const OWN_PARAMS_FORMAT_VERSION: u32 = 6;
+
+    /// Version declared by a session with a muted MIDI note. An older reader ignores the flag: it
+    /// would play the note, and drop the mute on its next save.
+    const MUTED_NOTES_FORMAT_VERSION: u32 = 7;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -916,6 +920,7 @@ impl Session {
     /// A session with group default attributes or a group that follows them declares v5: an
     /// older reader would drop the relationship when it saves.
     /// Plugin-owned parameter values declare v6, since older builds would lose the user's settings.
+    /// A muted MIDI note declares v7: an older reader would play it and lose the mute on save.
     /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
         let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
@@ -925,6 +930,7 @@ impl Session {
             .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
             .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
             .max(needs(Self::OWN_PARAMS_FORMAT_VERSION, self.uses_own_params()))
+            .max(needs(Self::MUTED_NOTES_FORMAT_VERSION, self.uses_muted_notes()))
     }
 
     fn uses_own_params(&self) -> bool {
@@ -935,6 +941,15 @@ impl Session {
 
     fn uses_group_attribute_defaults(&self) -> bool {
         self.group_attribute_defaults.is_some() || self.groups.iter().any(|g| g.use_defaults)
+    }
+
+    /// Any muted MIDI note, in a clip or an original performance.
+    fn uses_muted_notes(&self) -> bool {
+        let clips = self.tracks.iter().flat_map(|t| &t.playlists).flat_map(|p| &p.clips).filter_map(|c| match &c.content {
+            crate::ClipContent::Midi { sequence } => Some(sequence),
+            _ => None,
+        });
+        clips.chain(self.midi_originals.values()).any(|s| s.notes.iter().any(|n| n.muted))
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1651,14 +1666,33 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_6_and_refuses_7() {
+    fn this_build_reads_up_to_version_7_and_refuses_8() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for ver in [5, 6] {
+        for ver in [5, 6, 7] {
             v["format_version"] = serde_json::json!(ver);
             assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(ver));
         }
-        v["format_version"] = serde_json::json!(7);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(7)));
+        v["format_version"] = serde_json::json!(8);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(8)));
+    }
+
+    #[test]
+    fn a_session_with_a_muted_note_declares_the_version_that_keeps_it() {
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let note = craft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 10, muted: true };
+        let sequence = craft_midi::Sequence { notes: vec![note], ..Default::default() };
+        let clip = Clip::midi(s.new_clip_id(), "Keys", 0, 48_000, sequence);
+        s.track_mut(track).unwrap().playlists[0].clips.push(clip);
+        let declared = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap()["format_version"].clone();
+        let current = serde_json::json!(Session::FORMAT_VERSION);
+        assert_eq!(declared(s.to_json().unwrap()), current);
+        assert_eq!(declared(crate::write_session(&s, u64::MAX).unwrap()), current);
+        // The mute may live only in the performance kept from before an edit.
+        let clip = s.track_mut(track).unwrap().playlists[0].clips.pop().unwrap();
+        let crate::ClipContent::Midi { sequence } = clip.content else { panic!("not MIDI") };
+        s.midi_originals.insert(clip.id.0, sequence);
+        assert_eq!(declared(s.to_json().unwrap()), current);
     }
 
     #[test]
@@ -1733,7 +1767,7 @@ mod tests {
         assert!(twice("name").starts_with("duplicate field `name` at line 1 column "), "{}", twice("name"));
         assert!(twice("format_version").starts_with("duplicate field `format_version` at line 1 column "), "{}", twice("format_version"));
         // A newer version is refused even when the rest would not parse.
-        assert_eq!(Session::from_json(r#"{"format_version":7,"tracks":5}"#), Err(SessionError::Version(7)));
+        assert_eq!(Session::from_json(r#"{"format_version":8,"tracks":5}"#), Err(SessionError::Version(8)));
         // An older or the current version loads as it did.
         for ver in 0..=Session::FORMAT_VERSION {
             v["format_version"] = serde_json::json!(ver);
