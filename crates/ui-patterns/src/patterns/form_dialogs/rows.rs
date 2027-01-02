@@ -2570,6 +2570,8 @@ impl<'p> Pass<'p> {
     }
 
     fn grid(&mut self, ui: &mut Ui, line: &Line<'_>, count: usize) {
+        let option = line.param.option();
+        let codec = option.empty_value().map(|empty| NumberCodec::new(self.units.reader(None), WHOLE as usize).empty_as(empty as f64));
         let side = ParamKind::grid_side(count);
         let cells = match self.work.grid(line.key) {
             Some(cells) if cells.len() == count => cells.to_vec(),
@@ -2587,7 +2589,18 @@ impl<'p> Pass<'p> {
                                 ("row", (row + 1).to_string().as_str()),
                                 ("column", (column + 1).to_string().as_str()),
                             ]);
-                            let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
+                            let cell = bound_field(
+                                self.units,
+                                Label::from(name),
+                                Bind::given(Some(cells[at] as f64)),
+                                WHOLE,
+                                None,
+                                codec.as_ref(),
+                                Written::Trimmed,
+                            )
+                            .numeric_only(option.numeric_only())
+                            .refuse_letters(option.refuse_letters())
+                            .id_salt(at);
                             let shown = number_after_undo(ui, cell).show(ui);
                             self.unparsed |= shown.edit.unparsed;
                             if let Some(v) = shown.edit.value().cloned().flatten() {

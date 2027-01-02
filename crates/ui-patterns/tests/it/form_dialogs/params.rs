@@ -3316,6 +3316,50 @@ fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
     }
 }
 
+#[trial]
+fn grid_cells_opt_into_numeric_typing_and_an_empty_value() {
+    use craft_host::{AppInfo, Host};
+    use std::sync::Arc;
+
+    for (text, key, expected, opt_in) in [
+        ("x", Key::Tab, 9, true),
+        ("x7", Key::Tab, 7, true),
+        ("2.6", Key::Tab, 26, true),
+        ("", Key::Tab, 0, true),
+        ("", Key::Enter, 0, true),
+        ("", Key::Tab, 9, false),
+    ] {
+        let mut fields = DialogFields::new();
+        let mut cells = vec![4; 25];
+        cells[0] = 9;
+        fields.set("kernel", FieldValue::Grid(cells.clone()));
+        let values = Rc::new(RefCell::new(fields));
+        let mut row = Param::new("kernel", "Kernel", ParamKind::grid(25, 0));
+        if opt_in {
+            row = row.numeric_only().refuse_letters().empty_value(0);
+        }
+        let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), String::new(), "@id\ttrial.save\tSpeichern\n".to_owned())], &["de"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", std::slice::from_ref(&row), Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build()));
+        fixture.settle();
+        let first = fixture.by_label("Kernel 1, 1").expect("the first cell");
+        fixture.click(&first).key(Key::A, Modifiers::COMMAND);
+        if text.is_empty() {
+            fixture.key(Key::Backspace, Modifiers::NONE);
+        } else {
+            fixture.type_text(text);
+        }
+        fixture.key(key, Modifiers::NONE).settle();
+        cells[0] = expected;
+        assert_eq!(values.borrow().get("kernel"), Some(&FieldValue::Grid(cells)), "{text:?} {key:?} opt-in={opt_in}");
+    }
+}
+
 /// A letter-refusing number row keeps typed arithmetic and drops letters; a plain row keeps every character.
 #[trial]
 fn number_row_refuse_letters_keeps_arithmetic_operators() {
