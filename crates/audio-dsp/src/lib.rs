@@ -503,6 +503,36 @@ pub(crate) mod testutil {
         out
     }
 
+    /// `periods` bursts of tones from 12 to 20.1 kHz, 300 Hz apart, that all crest together 3/8 of
+    /// a sample after one: the true peak is 1.0, and no sample reaches it. The rate must be a
+    /// multiple of 300 Hz.
+    pub fn bright_crests(sr: f64, periods: usize) -> Vec<f32> {
+        let period = (sr / 300.0) as usize;
+        let crest = (period / 2) as f64 + 0.375;
+        let tones = (40..=67).map(|k| f64::from(k) * 300.0);
+        let count = tones.clone().count() as f64;
+        let at = |i: usize| tones.clone().map(|f| (2.0 * std::f64::consts::PI * f * (i as f64 - crest) / sr).cos()).sum::<f64>();
+        (0..periods * period).map(|i| (at(i) / count) as f32).collect()
+    }
+
+    /// The true peak in dB, read at 8 points a sample through a windowed sinc of 128 taps. It shares
+    /// nothing with the crate's own interpolator, which has 24. Silence is assumed around `x`.
+    pub fn long_sinc_true_peak_db(x: &[f32]) -> f64 {
+        const HALF: usize = 64;
+        let mut padded = vec![0.0f64; HALF];
+        padded.extend(x.iter().map(|&v| f64::from(v)));
+        padded.extend([0.0; HALF]);
+        let tap = |j: usize, phase: usize| {
+            let t = std::f64::consts::PI * (j as f64 - (HALF - 1) as f64 - phase as f64 / 8.0);
+            let sinc = if t.abs() < 1e-9 { 1.0 } else { t.sin() / t };
+            sinc * (t / (2 * HALF + 2) as f64).cos().powi(2)
+        };
+        let phases: Vec<Vec<f64>> = (0..8).map(|p| (0..2 * HALF).map(|j| tap(j, p)).collect()).collect();
+        let at = |w: &[f64], p: &[f64]| p.iter().zip(w).map(|(c, v)| c * v).sum::<f64>().abs();
+        let peak = padded.windows(2 * HALF).flat_map(|w| phases.iter().map(move |p| at(w, p))).fold(0.0, f64::max);
+        20.0 * peak.log10()
+    }
+
     pub fn sine(freq: f64, amp: f64, sr: f64, n: usize, phase: f64) -> Vec<f32> {
         (0..n).map(|i| (amp * (2.0 * std::f64::consts::PI * freq * i as f64 / sr + phase).sin()) as f32).collect()
     }

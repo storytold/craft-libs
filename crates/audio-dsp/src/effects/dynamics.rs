@@ -753,6 +753,27 @@ mod tests {
         }
     }
 
+    /// Bright material with a true peak of 0 dBTP is turned down by the whole way to the ceiling,
+    /// and its crests leave when the gain is at its lowest. At 44.1 kHz the detector reads this
+    /// material 0.09 dB low, so the output may end that much over.
+    #[test]
+    fn limiter_holds_the_true_peak_of_bright_material() {
+        for (sr, tolerance) in [(48_000.0, 0.05), (44_100.0, 0.15)] {
+            let mut lim = Limiter::new(sr, 1);
+            lim.set_param("ceiling", -6.0);
+            let mut x = bright_crests(f64::from(sr), 40);
+            assert!(long_sinc_true_peak_db(&x).abs() < 0.001, "the input peaks at 0 dBTP");
+            x.resize(x.len() + lim.latency(), 0.0);
+            lim.process(&mut [&mut x]);
+            let reduction = f64::from(lim.gain_reduction_db());
+            assert!(6.0 - reduction < tolerance, "{sr} Hz: turned down by {reduction} dB only");
+            let out = long_sinc_true_peak_db(&x);
+            assert!(out + 6.0 < tolerance, "{sr} Hz: the output peaks at {out} dBTP");
+            // A delay line 4 samples too short for the detector lets a crest out 0.01 dB louder.
+            assert!((out + reduction).abs() < 0.005, "{sr} Hz: {out} dBTP out after {reduction} dB of reduction");
+        }
+    }
+
     #[test]
     fn limiter_is_transparent_below_ceiling_with_reported_latency() {
         let mut lim = Limiter::new(SR, 1);

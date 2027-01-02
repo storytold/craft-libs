@@ -814,6 +814,17 @@ mod tests {
         assert!((-0.4..=0.2).contains(&m.true_peak_dbtp()), "{}", m.true_peak_dbtp());
     }
 
+    /// The peak of bright material lies between its samples, and the meter finds it there.
+    #[test]
+    fn true_peak_of_bright_material() {
+        for (sr, tolerance) in [(48_000.0, 0.05), (44_100.0, 0.15)] {
+            let m = stereo_measure(&bright_crests(sr, 40), sr);
+            let tp = m.true_peak_dbtp();
+            assert!(20.0 * m.sample_peak().log10() < -1.0, "the samples miss the crest");
+            assert!(tp.abs() < tolerance, "{sr} Hz: {tp} dBTP");
+        }
+    }
+
     /// EBU Tech 3341 true-peak cases 15 to 18, generated here: -6 dBFS sines at 48 kHz at fs/4
     /// with 0 and 45 degrees of phase, fs/6 with 60 degrees and fs/8 with 67.5 degrees. Each reads
     /// -6.0 dBTP within the tolerance of +0.2 / -0.4 dB, while the sample peaks sit lower. The

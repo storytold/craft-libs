@@ -2118,6 +2118,13 @@ Each is off, or as before, unless the app sets it.
 - In a word that ends in a capital sigma, an I with a mark below finds the same exception word with and without a dot
   above. An exception word that keeps the dot comes first, for `İ` too.
 
+### craft-audio-dsp: the true peak of bright material no longer reads low
+
+- The loudness meter and the true-peak limiter find the peaks of bright material between its samples. Before, their
+  interpolator fell off below 20 kHz: at 48 kHz it read a 20 kHz tone up to 1 dB low, and a limited bright mix could end
+  a few tenths of a dB over its ceiling.
+- The limiter's latency is 4 samples longer. `Limiter::latency` reports it.
+
 ### craft-keymap, craft-menu: menu names of the user's own are not translated in the Keyboard Shortcuts dialog
 
 - `CommandDef::with_named_path` adds a menu path and says which of its parts are names of the user's own, such as a
