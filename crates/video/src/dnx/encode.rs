@@ -280,10 +280,21 @@ impl Encoder {
         let mut qs = vec![q; nmb];
         if q > 1 {
             // refine: one finer step per macroblock while the budget allows
-            let mut row_bits: Vec<u64> = (0..prep.ns).map(|s| (0..prep.nw).map(|m| mb_bits(s * prep.nw + m, q) as u64).sum()).collect();
+            let all_mb_bits = |q: u32| -> Vec<u32> {
+                #[cfg(feature = "threads")]
+                {
+                    use rayon::prelude::*;
+                    (0..nmb).into_par_iter().map(|mb| mb_bits(mb, q)).collect()
+                }
+                #[cfg(not(feature = "threads"))]
+                {
+                    (0..nmb).map(|mb| mb_bits(mb, q)).collect()
+                }
+            };
+            let cur = all_mb_bits(q);
+            let finer = all_mb_bits(q - 1);
+            let mut row_bits: Vec<u64> = cur.chunks(prep.nw).map(|row| row.iter().map(|&b| u64::from(b)).sum()).collect();
             let mut total: u64 = row_bits.iter().map(|&b| row_bytes(b) * 8).sum();
-            let cur: Vec<u32> = (0..nmb).map(|mb| mb_bits(mb, q)).collect();
-            let finer: Vec<u32> = (0..nmb).map(|mb| mb_bits(mb, q - 1)).collect();
             // spread the refinement evenly over the frame: visit macroblocks in a strided order
             let stride = if nmb.is_multiple_of(7919) { 1 } else { 7919 };
             let mut idx = 0usize;
