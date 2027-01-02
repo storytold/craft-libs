@@ -372,6 +372,8 @@ pub struct LayersPanel<'a, T: LayerTree> {
     look: LayerRowLook,
     hover_tint: Option<craft_ui::style::DataColor>,
     selected_tint: Option<craft_ui::style::DataColor>,
+    selected_edge: Option<craft_ui::style::DataColor>,
+    eye_fill: Option<craft_ui::style::DataColor>,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: LayersFooter<'a>,
     deletable: bool,
@@ -497,6 +499,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look: LayerRowLook::default(),
             hover_tint: None,
             selected_tint: None,
+            selected_edge: None,
+            eye_fill: None,
             drops: None,
             footer: LayersFooter::default(),
             deletable: false,
@@ -688,6 +692,23 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// fill. The host picks the rows by what it selects: PhotoCraft sets it only while one layer is selected.
     pub fn selected_tint(mut self, color: craft_ui::style::DataColor) -> Self {
         self.selected_tint = Some(color);
+        self
+    }
+
+    /// Marks each selected layer row with a bar in `color` down its start edge (TextureCraft's accent edge), so the
+    /// selection reads by more than its fill. A [`LayerRowLook::ColorBar`] row keeps its own stripe. Without it the rows
+    /// show no edge.
+    pub fn selected_edge(mut self, color: craft_ui::style::DataColor) -> Self {
+        self.selected_edge = Some(color);
+        self
+    }
+
+    /// Fills the eye cell of each visible layer with `color` (TextureCraft's accent chip behind a shown layer's eye), so a
+    /// shown and a hidden layer differ by more than the glyph. Soloed eyes keep their warning ink without the host fill.
+    /// A layer's label colour fills its eye instead, and a
+    /// [`LayerRowLook::ColorBar`] row's eye has no fill. Without it the eyes have no fill.
+    pub fn eye_fill(mut self, color: craft_ui::style::DataColor) -> Self {
+        self.eye_fill = Some(color);
         self
     }
 
@@ -984,6 +1005,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look,
             hover_tint,
             selected_tint,
+            selected_edge,
+            eye_fill,
             drops,
             mut footer,
             deletable,
@@ -1037,6 +1060,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look,
             hover_tint,
             selected_tint,
+            selected_edge,
+            eye_fill,
             deletable,
             focus_rows_on_press,
             reselect_on_click,
