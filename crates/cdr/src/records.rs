@@ -22,7 +22,7 @@ const MAX_OUTLINE_RECORDS: usize = 16;
 pub(crate) const MAX_NAME: usize = 256;
 
 /// A header field: u16 in short files, u32 otherwise.
-fn word(r: &mut Rd, p: &Profile) -> Option<usize> {
+pub(crate) fn word(r: &mut Rd, p: &Profile) -> Option<usize> {
     if p.short { r.u16().map(usize::from) } else { r.u32().map(|v| v as usize) }
 }
 

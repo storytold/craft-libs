@@ -559,7 +559,7 @@ impl BlendSteps {
     }
 }
 
-/// A drawing and the blend chains and drop shadows found in its object lists.
+/// A drawing and the blend chains, live drop shadows and live extrusions found in its object lists.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Blended {
@@ -567,6 +567,8 @@ pub struct Blended {
     pub blends: Vec<BlendChain>,
     /// The live drop shadows, which only [`crate::read_with_effects`] gives.
     pub shadows: Vec<DropShadow>,
+    /// The live extrusions, which only [`crate::read_with_effects`] gives.
+    pub extrusions: Vec<Extrusion>,
 }
 
 /// A live drop shadow of one object (R116). The file stores no picture of it, only these settings.
@@ -597,6 +599,40 @@ impl DropShadow {
     /// The object that casts the shadow, or `None` if the layer, a parent or the object is
     /// missing.
     pub fn caster<'a>(&self, drawing: &'a Drawing) -> Option<&'a Object> {
+        objects_in(drawing, self.layer, &self.parents)?.get(self.object)
+    }
+}
+
+/// A live extrusion of one object (R120). The file stores no faces, only these settings.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Extrusion {
+    pub layer: BlendLayer,
+    /// The indexes of the groups or clips that contain the object's list, starting at the layer.
+    pub parents: Vec<usize>,
+    /// The index of the extruded object, whose outline is the near face, in its list.
+    pub object: usize,
+    /// Where the faces converge, in the object's own space before the matrix that places it.
+    pub vanishing: Pt,
+    /// How far the far face lies from the object towards `vanishing`, from 0 to 1: each point of
+    /// the near face moves this share of the way to the vanishing point (0.2 when the far face is
+    /// 80 % of the near one).
+    pub depth: f64,
+    /// The colour of the faces when they take one colour; `None` when they are shaded or the
+    /// record holds no colour. A colour in a model the reader does not know is shown black, with
+    /// [`Warning::UnknownColors`].
+    pub color: Option<Color>,
+    /// The two colours the faces shade from, at the object and at the far face; `None` when they
+    /// take one colour. A colour in a model the reader does not know is shown black, with
+    /// [`Warning::UnknownColors`].
+    pub shade: Option<[Color; 2]>,
+    /// Whether the extrusion is hidden or locked.
+    pub flags: Flags,
+}
+
+impl Extrusion {
+    /// The object that is extruded, or `None` if the layer, a parent or the object is missing.
+    pub fn extruded<'a>(&self, drawing: &'a Drawing) -> Option<&'a Object> {
         objects_in(drawing, self.layer, &self.parents)?.get(self.object)
     }
 }
@@ -639,7 +675,7 @@ fn objects_in<'a>(drawing: &'a Drawing, layer: BlendLayer, parents: &[usize]) ->
     Some(objects)
 }
 
-/// The layer that holds a blend chain or the object of a drop shadow.
+/// The layer that holds a blend chain or the object of a drop shadow or extrusion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlendLayer {
     /// A layer on a drawing page, by index within that page.

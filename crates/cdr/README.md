@@ -22,6 +22,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Linked groups that hold objects (`LIST lnkg`: the steps of a contour, the strokes of a brush), with the matrix that places them | groups of those objects; the link to the contoured object or the brushed path is not read |
 | Blends from version 9 (a `LIST lnkg` of type 7 without objects, and the link table `lnkt` that names what it links) | with `read_with_blends`, chains that identify neighboring objects in the drawing and give the step count, the path the steps follow, and from version 23 the rotation, accelerations and color settings. Blends that share an object form one chain |
 | Live drop shadows from version 13 (a `LIST lnkg` of type 23 without objects) | with `read_with_effects`, the object that casts each shadow, the shadow's offset, opacity, feather, color and blend mode, and from version 23 the edge, turn and reach of one that falls away from its object |
+| Live extrusions from version 16 (a `LIST lnkg` of type 8 without objects, and an entry of type 4 in the extruded object's `trfd`) | with `read_with_effects`, the extruded object, the vanishing point in its own space, how far the far face lies towards it, and the colour of the faces or the two colours they shade from and to |
 | Clipping containers and the groups of `LIST clpt` they clip | the container with the objects it clips |
 | Curves (point lists of moves, lines and cubic curves) and paths (object type 0x25, version 10 on) | paths |
 | Rectangles (one corner radius, four from version 9) | rectangles with each corner's radius |
@@ -129,10 +130,11 @@ versions 9 to 22, unknown flags, and spacing or turning along a path. A missing 
 a blend inside a linked group also gives this warning. A blend whose steps are read is excluded
 from the linked group count. Both writers take the drawing and write its objects.
 
-`read_with_effects` gives what `read_with_blends` does, the live drop shadows, and the pictures that
-grade the transparency of shapes. These pictures count toward `Limits::tile_bytes`, as fills do.
-The other two functions count each shadow in `left_out.linked_groups` with the unsupported-objects
-warning, and return a shape whose transparency a picture grades opaque with the lenses warning.
+`read_with_effects` gives what `read_with_blends` does, the live drop shadows, the live extrusions,
+and the pictures that grade the transparency of shapes. These pictures count toward
+`Limits::tile_bytes`, as fills do. The other two functions count each shadow and extrusion in
+`left_out.linked_groups` with the unsupported-objects warning, and return a shape whose
+transparency a picture grades opaque with the lenses warning.
 Use `DropShadow::caster` to find the object of a shadow in the drawing. A shadow is still left out,
 counted and with the warning when its kind, layout or opacity is not one the reader knows, when its
 object was left out or its matrix can't be read, when the link table names another object than the
@@ -140,8 +142,20 @@ one before it, and in a linked group with a matrix. So is one that the table doe
 of the table, or an object of the list, can't be read. How a shadow that falls away fades, and a merge mode without a blend mode, give the same warning. The feather is the number the file
 stores, whose unit the file does not name.
 
+An extrusion is read from the shape or text object's own `trfd` and the linked group of type 8 after
+it, which the link table names as kind 0x30. Its vanishing point is in the object's own space before
+its matrix (for paragraph text, the matrix after the scale moves into its frame); each point of the
+near face moves `Extrusion::depth` of the way towards it for the far face. The faces take one colour, or shade from two when the record's flags say so. Use
+`Extrusion::extruded` to find the object in the drawing. An extrusion is left out, counted and with
+the unsupported-objects warning when its record is not laid out as read, when its entry or record is
+cut short or its matrices flatten the object, when it is before version 16 or on an object that is
+not a shape or text, or when it is in a linked group with a matrix. The extrusion linked group's own matrix repeats the matrices after the entry in both files seen; the reader applies those from the object's `trfd` and does not apply the group's matrix again. The other fields of the record
+(the turn in space, lights and bevel) are not read, and the layout is assumed from two version 27
+files (R120).
+
 Text before version 7, bitmaps before version 6 and in other color models,
-linked groups that hold no objects (extrusions, and drop shadows before version 13), B-spline curves, fountain
+linked groups that hold no objects (extrusions before version 16, and the blends, drop shadows and
+extrusions that a read leaves out), B-spline curves, fountain
 fills before version 13, PostScript fills, pattern and texture fills before version 6, lenses,
 transparency other than uniform transparency of version 7 and later, the linear graded
 transparency of versions 13 to 15 and the pictures above, merge modes without a
@@ -370,6 +384,6 @@ Each other redirected record is compared with earlier records that took their by
 package member without sharing them. If it shares any byte with those records, its full length
 counts toward `Limits::shared_bytes`.
 Records past the limit are left out with a warning. Bytes inflated from package members needed only
-for blends and live drop shadows count separately toward `Limits::blend_bytes`. Stored members
+for blends, live drop shadows and live extrusions count separately toward `Limits::blend_bytes`. Stored members
 count nothing toward this limit. A lower `Limits::inflated` applies to those inflated bytes too.
 `Limits::input` holds for the file, and the RIFF stream inside a package is held to the member limit.

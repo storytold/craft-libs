@@ -245,6 +245,70 @@ impl V {
         out
     }
 
+    /// A `trfd` of `before` matrices, an extrusion entry (R120) holding `record` and `after`
+    /// matrices, in that file order. `record` starts at the u32 1300 of the record, as
+    /// [`ExtrudeSettings::record`] gives it.
+    pub fn trfd_extrusion(self, before: &[[f64; 6]], record: &[u8], after: &[[f64; 6]]) -> Vec<u8> {
+        let matrix = |m: &[f64; 6]| -> Vec<u8> {
+            let mut out = Vec::new();
+            if self.0 >= 1300 {
+                out.extend([0; 8]);
+            }
+            out.extend(8u16.to_le_bytes());
+            if !self.short() {
+                out.extend([0; 6]);
+            }
+            if self.0 < 500 {
+                out.extend(fixed_matrix(m));
+            } else {
+                let unit = if self.short() { 1000.0 / 72.0 } else { 254_000.0 / 72.0 };
+                let [a, b, c, d, e, f] = *m;
+                for v in [a, c, e * unit, b, d, f * unit] {
+                    out.extend(v.to_le_bytes());
+                }
+            }
+            out
+        };
+        let effect = |record: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            if self.0 >= 1300 {
+                out.extend([0; 8]);
+            }
+            out.extend(4u16.to_le_bytes());
+            if !self.short() {
+                out.extend([0; 6]);
+            }
+            out.extend(record);
+            out
+        };
+        let w = if self.short() { 2 } else { 4 };
+        let table = 3 * w;
+        let count = before.len() + 1 + after.len();
+        let first = table + (count + 1) * w;
+        let mut entries = Vec::new();
+        let mut offsets = Vec::new();
+        for m in before {
+            offsets.push(first + entries.len());
+            entries.extend(matrix(m));
+        }
+        offsets.push(first + entries.len());
+        entries.extend(effect(record));
+        for m in after {
+            offsets.push(first + entries.len());
+            entries.extend(matrix(m));
+        }
+        offsets.push(first + entries.len());
+        let mut out = Vec::new();
+        for f in [first + entries.len(), count, table] {
+            out.extend(self.word(f));
+        }
+        for o in offsets {
+            out.extend(self.word(o));
+        }
+        out.extend(entries);
+        out
+    }
+
     /// A curve's point list (R16).
     pub fn points(self, pts: &[(f64, f64, u8)]) -> Vec<u8> {
         let mut out = (pts.len() as u32).to_le_bytes().to_vec();
@@ -599,9 +663,15 @@ pub fn object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64; 6]>
         args.extend(matrix.map(|m| (100, transforms3(&[m]))));
         return list(b"obj ", vec![chunk(b"flgs", vec![0, 0, 0, 0x08]), chunk(b"lobj", v.loda(kind, &args))]);
     }
+    object_with_trfd(v, kind, args, matrix.map(|m| v.trfd(&[m])))
+}
+
+/// An object list of version 4 on with `loda` of `kind` and `args`, and `trfd` when given, in its
+/// `lgob` list (R22).
+pub fn object_with_trfd(v: V, kind: u32, args: &[(u32, Vec<u8>)], trfd: Option<Vec<u8>>) -> Node {
     let mut own = vec![chunk(b"loda", v.loda(kind, args))];
-    if let Some(m) = matrix {
-        own.push(list(b"trfl", vec![chunk(b"trfd", v.trfd(&[m]))]));
+    if let Some(trfd) = trfd {
+        own.push(list(b"trfl", vec![chunk(b"trfd", trfd)]));
     }
     list(b"obj ", vec![chunk(b"flgs", vec![0, 0, 0, 0x08]), list(b"lgob", own)])
 }
@@ -657,6 +727,12 @@ pub fn blend(v: V, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
     linked_effect(v, 7, number, args)
 }
 
+/// The linked group of an extrusion (R120), numbered `number`: type 8 without objects, with its
+/// argument 100 (R95, R120).
+pub fn extrusion(v: V, number: u32) -> Node {
+    linked_effect(v, 8, number, &[(100, 0u32.to_le_bytes().to_vec())])
+}
+
 /// A linked group of type `kind` without objects (R95), numbered `number`, whose `loda` holds
 /// `args`.
 fn linked_effect(v: V, kind: u32, number: u32, args: &[(u32, Vec<u8>)]) -> Node {
@@ -679,6 +755,53 @@ pub struct ShadowSettings {
     pub falls: (u32, f64, f64),
     pub color: [u8; 12],
     pub merge: u32,
+}
+
+/// The settings of a synthetic extrusion record (R120).
+#[derive(Clone, Copy, Debug)]
+pub struct ExtrudeSettings {
+    /// In points, from the page centre, y up, in the space the matrices before the entry make.
+    pub vanishing: [f64; 2],
+    /// The far face's size in percent of the near one, 1 to 99.
+    pub far: u16,
+    /// The colours of the faces: the first when they have one; with the shaded flags, the second
+    /// at the object and the third at the far face.
+    pub colors: [[u8; 12]; 3],
+    /// The flag byte: with 0x04 set and 0x02 clear the faces shade from the second colour to the
+    /// third; otherwise they take the first colour.
+    pub flags: u8,
+}
+
+impl ExtrudeSettings {
+    /// Faces of one colour `color`, the far face 80 % of the near one.
+    pub fn single(vanishing: [f64; 2], color: [u8; 12]) -> ExtrudeSettings {
+        ExtrudeSettings { vanishing, far: 80, colors: [color; 3], flags: 0x83 }
+    }
+
+    /// Faces shaded from `near` at the object to `far` at the far face, the far face 80 % of the
+    /// near one.
+    pub fn shaded(vanishing: [f64; 2], near: [u8; 12], far: [u8; 12]) -> ExtrudeSettings {
+        ExtrudeSettings { vanishing, far: 80, colors: [near, near, far], flags: 0x85 }
+    }
+
+    /// The record from its tag on: a u32 1300, a u32 length of 291, then the fields at their
+    /// offsets (R120).
+    pub fn record(self) -> Vec<u8> {
+        let v = V(1300);
+        let mut out = vec![0; 307];
+        out[..4].copy_from_slice(&1300u32.to_le_bytes());
+        out[4..8].copy_from_slice(&291u32.to_le_bytes());
+        out[68..72].copy_from_slice(&v.coord(self.vanishing[0]));
+        out[72..76].copy_from_slice(&v.coord(self.vanishing[1]));
+        out[80..82].copy_from_slice(&self.far.to_le_bytes());
+        for (k, at) in [89usize, 132, 175].into_iter().enumerate() {
+            out[at] = 1;
+            out[at + 1..at + 5].copy_from_slice(&12u32.to_le_bytes());
+            out[at + 5..at + 17].copy_from_slice(&self.colors[k]);
+        }
+        out[218] = self.flags;
+        out
+    }
 }
 
 impl ShadowSettings {

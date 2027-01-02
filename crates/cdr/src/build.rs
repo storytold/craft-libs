@@ -16,9 +16,9 @@ use crate::limits::Budget;
 use crate::linked::{Bounds, Linked, settle_paths, unstretch};
 use crate::links::Links;
 use crate::model::{
-    Align, Arrowhead, Arrowheads, Blend, BlendChain, BlendLayer, BlendPath, BlendSteps, Blended, Color, Drawing, DropShadow, Flags, FountainKind,
-    Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, OpacityMask, OpacityPicture, Outline, Page, Paragraph, Path, Pixels,
-    Pt, Raster, Run, Segment, Shape, Text, TextPath, Tiles, VectorTiles,
+    Align, Arrowhead, Arrowheads, Blend, BlendChain, BlendLayer, BlendPath, BlendSteps, Blended, Color, Drawing, DropShadow, Extrusion, Flags,
+    FountainKind, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, OpacityMask, OpacityPicture, Outline, Page, Paragraph,
+    Path, Pixels, Pt, Raster, Run, Segment, Shape, Text, TextPath, Tiles, VectorTiles,
 };
 use crate::package::Reads;
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
@@ -26,7 +26,7 @@ use crate::riff::{Chunk, Index, push};
 use crate::script::{self, Script};
 use crate::styles::{ScriptFonts, Styles};
 use crate::{Error, Warning};
-use crate::{blends, cmx, crop, links, prefs, shadows, text, text16, tiles};
+use crate::{blends, cmx, crop, extrusions, links, prefs, shadows, text, text16, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -164,7 +164,8 @@ struct Ctx<'a, 'b> {
 pub(crate) enum Extent {
     Drawing,
     Blends,
-    /// Blends, live drop shadows (R116) and transparency that a picture grades (R117).
+    /// Blends, live drop shadows (R116), transparency that a picture grades (R117) and live
+    /// extrusions (R120).
     Effects,
 }
 
@@ -178,10 +179,12 @@ struct BlendRead {
     settings: HashMap<*const Chunk, Option<LinkedSettings>>,
     /// The matrices of shadow casters, by object chunk.
     caster_matrices: HashMap<*const Chunk, Option<Matrix>>,
+    /// The settings of extrusions, by the object chunk they extrude, including failed reads.
+    extrusions: HashMap<*const Chunk, Option<extrusions::Settings>>,
     /// Path points and blend metadata lookups in clips, counted apart from the drawing.
     path_budget: Budget,
-    /// Shadow lookups in clips after reading the settings, and the numbers they found: a blend looks
-    /// up its own, so that it costs the same in a read without the shadows.
+    /// Shadow and extrusion lookups in clips after reading the settings, and the numbers they
+    /// found: a blend looks up its own, so that it costs the same in a read without the effects.
     shadow_budget: Budget,
     shadow_numbers: HashMap<*const Chunk, Option<u32>>,
 }
@@ -190,6 +193,7 @@ struct BlendRead {
 enum LinkedSettings {
     Blend { steps: BlendSteps, whole: bool },
     Shadow(shadows::Settings),
+    Extrusion,
 }
 
 impl BlendRead {
@@ -201,13 +205,14 @@ impl BlendRead {
             numbers: HashMap::new(),
             settings: HashMap::new(),
             caster_matrices: HashMap::new(),
+            extrusions: HashMap::new(),
             path_budget: Budget::new(limits),
             shadow_budget: Budget::new(limits),
             shadow_numbers: HashMap::new(),
         }
     }
 
-    /// Makes the lookups that follow count for the shadows, or for the blends again.
+    /// Makes the lookups that follow count for the shadows and extrusions, or for the blends again.
     fn swap_shadow_lookups(&mut self) {
         std::mem::swap(&mut self.path_budget, &mut self.shadow_budget);
         std::mem::swap(&mut self.numbers, &mut self.shadow_numbers);
@@ -513,6 +518,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
     let mut blends = Vec::new();
     let mut paths = Vec::new();
     let mut shadows: Vec<DropShadow> = Vec::new();
+    let mut extrusions: Vec<Extrusion> = Vec::new();
     for page in &found.pages {
         ix.check_source()?;
         let is_master = flags(ix, page).is_some_and(|f| f[2] != 0);
@@ -525,8 +531,12 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
                 guides.append(&mut layer.guides);
                 if layer.objects.is_empty() || layer.kind == LayerKind::Grid {
                     cx.links.discard_paragraph_frames(paragraph_checkpoint);
-                    // The blends and drop shadows go with the layer.
-                    for _ in 0..chains.iter().map(|chain| chain.steps.len() + usize::from(chain.shadow.is_some())).sum::<usize>() {
+                    // The blends, drop shadows and extrusions go with the layer.
+                    for _ in 0..chains
+                        .iter()
+                        .map(|chain| chain.steps.len() + usize::from(chain.shadow.is_some()) + usize::from(chain.extrusion.is_some()))
+                        .sum::<usize>()
+                    {
                         cx.leave_out_linked();
                     }
                     continue;
@@ -544,12 +554,15 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
                 location
             };
             for chain in chains {
-                if let Some(s) = chain.shadow {
-                    shadows.push(DropShadow { layer: location, parents: chain.parents, object: chain.first, ..*s });
-                    continue;
+                let LocalChain { parents, first, steps, paths: chain_paths, shadow, extrusion } = chain;
+                if let Some(s) = shadow {
+                    shadows.push(DropShadow { layer: location, parents, object: first, ..*s });
+                } else if let Some(x) = extrusion {
+                    extrusions.push(Extrusion { layer: location, parents, object: first, ..*x });
+                } else {
+                    blends.push(BlendChain { layer: location, parents, first, steps });
+                    paths.push(chain_paths);
                 }
-                blends.push(BlendChain { layer: location, parents: chain.parents, first: chain.first, steps: chain.steps });
-                paths.push(chain.paths);
             }
         }
         if !is_master {
@@ -567,7 +580,9 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
     // A file of only a master page keeps it as its page.
     if pages.is_empty() && !master.is_empty() {
         pages.push(Page { size: None, layers: std::mem::take(&mut master) });
-        for place in blends.iter_mut().map(|b| &mut b.layer).chain(shadows.iter_mut().map(|s| &mut s.layer)) {
+        for place in
+            blends.iter_mut().map(|b| &mut b.layer).chain(shadows.iter_mut().map(|s| &mut s.layer)).chain(extrusions.iter_mut().map(|x| &mut x.layer))
+        {
             if let BlendLayer::Master(layer) = *place {
                 *place = BlendLayer::Page { page: 0, layer };
             }
@@ -582,7 +597,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
     cx.warn_shaped_paragraph_frames();
     let warnings = std::mem::take(cx.warn);
     let drawing = Drawing { version, page_size, open_curves_filled, pages, master, guides, warnings, left_out: cx.left_out };
-    Ok(Blended { drawing, blends, shadows })
+    Ok(Blended { drawing, blends, shadows, extrusions })
 }
 
 #[derive(Default)]
@@ -883,6 +898,9 @@ struct LocalChain {
     /// The drop shadow of the object at `first`, which has no steps. Its place in the drawing is
     /// filled in once it is in its layer.
     shadow: Option<Box<DropShadow>>,
+    /// The live extrusion of the object at `first`, which has no steps. Its place in the drawing
+    /// is filled in once it is in its layer.
+    extrusion: Option<Box<Extrusion>>,
 }
 
 impl LocalChain {
@@ -902,7 +920,13 @@ impl LocalChain {
     /// Adds the flags of a group whose objects are added directly to another list.
     fn inherit(&mut self, flags: Flags) {
         if self.parents.is_empty() {
-            for own in self.steps.iter_mut().map(|s| &mut s.flags).chain(self.shadow.iter_mut().map(|s| &mut s.flags)) {
+            for own in self
+                .steps
+                .iter_mut()
+                .map(|s| &mut s.flags)
+                .chain(self.shadow.iter_mut().map(|s| &mut s.flags))
+                .chain(self.extrusion.iter_mut().map(|x| &mut x.flags))
+            {
                 own.hidden |= flags.hidden;
                 own.locked |= flags.locked;
             }
@@ -1138,18 +1162,20 @@ impl<'a, 'b> Ctx<'a, 'b> {
             parent.partial |= done.partial;
             return;
         }
-        // Whether the list is a blend or a shadow, which hides no object from the ones around it.
+        // Whether the list is a blend, a shadow or an extrusion, which hides no object from the
+        // ones around it.
         let mut known = false;
         if let Some(linked) = &done.linked {
             if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
                 let whole = self.blends.enabled && !done.lost;
                 known = whole && self.blends.effects && self.shadow(parent, done.flags, linked.matrix).is_some();
+                known = known || whole && self.blends.effects && self.open_extrusion(parent, done.flags).is_some();
                 known = known || whole && self.open_blend(parent, done.flags).is_some();
                 if !known {
                     self.leave_out_linked();
-                    // A shadow that is left out held no object, so the blends beside it join the
-                    // same objects in every read.
-                    known = whole && self.is_shadow(parent);
+                    // A shadow or extrusion that is left out held no object, so the blends beside it
+                    // join the same objects in every read.
+                    known = whole && (self.is_shadow(parent) || self.is_extrusion(parent));
                 }
                 // The steps and other linked effects have no objects the placement can measure.
                 done.partial = true;
@@ -1248,8 +1274,89 @@ impl<'a, 'b> Ctx<'a, 'b> {
             perspective: s.perspective,
             flags,
         };
-        frame.chains.push(LocalChain { parents: Vec::new(), first: object, steps: Vec::new(), paths: Vec::new(), shadow: Some(Box::new(shadow)) });
+        frame.chains.push(LocalChain {
+            parents: Vec::new(),
+            first: object,
+            steps: Vec::new(),
+            paths: Vec::new(),
+            shadow: Some(Box::new(shadow)),
+            extrusion: None,
+        });
         Some(())
+    }
+
+    /// Adds the live extrusion that the linked group just read describes to the last object in
+    /// `frame` (R120). `None` for another group, for an extrusion whose record is not read, for
+    /// an object that is not the last one or is not a shape or text, and for one that linked groups
+    /// with a matrix place.
+    fn open_extrusion(&mut self, frame: &mut Frame<'b>, flags: Flags) -> Option<()> {
+        let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
+        let caster = frame.last?;
+        let object = frame.objects.len().checked_sub(1)?;
+        // Only shapes and text have the object's own space that the vanishing point is read in.
+        let matrix = match frame.objects.get(object) {
+            Some(Object::Shape(s)) => s.matrix,
+            Some(Object::Text(t)) => t.matrix,
+            _ => return None,
+        };
+        self.extrusion_settings(list)?;
+        if frame.around.has_matrix || !frame.around.read {
+            return None;
+        }
+        self.blends.swap_shadow_lookups();
+        let settings = self.extrusion_source(frame, list, caster);
+        self.blends.swap_shadow_lookups();
+        let s = settings?;
+        // Paragraph text moves the scale of its matrix into its frame after reading its
+        // `trfd`, so the point is taken into the space of the final matrix.
+        let vanishing = extrusions::local_vanishing(&matrix, s.vanishing)?;
+        let extrusion = Extrusion {
+            layer: BlendLayer::Master(0),
+            parents: Vec::new(),
+            object: 0,
+            vanishing,
+            depth: s.depth,
+            color: s.color,
+            shade: s.shade,
+            flags,
+        };
+        frame.chains.push(LocalChain {
+            parents: Vec::new(),
+            first: object,
+            steps: Vec::new(),
+            paths: Vec::new(),
+            shadow: None,
+            extrusion: Some(Box::new(extrusion)),
+        });
+        Some(())
+    }
+
+    /// The extrusion that the `trfd` of `caster` holds, once the link table agrees with `list`
+    /// that it is the object just before it.
+    fn extrusion_source(&mut self, frame: &Frame<'b>, list: &'b Chunk, caster: &'b Chunk) -> Option<extrusions::Settings> {
+        let number = self.number(list)?;
+        let links = self.links(Reads::Blends)?;
+        let whole = links.extrusions_whole();
+        match number.and_then(|n| links.extrusions.get(&n).copied()) {
+            Some(Some(n)) if self.number(caster)? == Some(n) => {}
+            Some(_) => return None,
+            // The part of the table that was not read, or an object that was lost, may be the one
+            // that is extruded. Without a link, the object is the one just before the group.
+            None if frame.skipped || frame.gaps || !whole || frame.blend.is_some() => return None,
+            None => {}
+        }
+        let key = std::ptr::from_ref(caster);
+        if let Some(settings) = self.blends.extrusions.get(&key) {
+            return settings.clone();
+        }
+        let Some(c) = self.blend_chunk(caster, Own::Trfd.ids(), true)? else {
+            self.blends.extrusions.insert(key, None);
+            return None;
+        };
+        let ix = self.ix;
+        let settings = extrusions::settings(ix.data_for(Reads::Blends, c), &self.p, self.warn);
+        self.blends.extrusions.insert(key, settings.clone());
+        settings
     }
 
     /// The matrix `caster` keeps for itself, once it is known to cast the shadow of linked group
@@ -1289,10 +1396,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
         list.is_some_and(|list| self.shadow_settings(list).is_some())
     }
 
+    /// Whether the linked group just read in `frame` is an extrusion after an object, whatever its
+    /// record holds. Before the first object there is no blend to keep, and its settings are not
+    /// looked up.
+    fn is_extrusion(&mut self, frame: &Frame<'b>) -> bool {
+        let list = frame.last.and(frame.next.checked_sub(1)).and_then(|i| frame.chunks.get(i));
+        list.is_some_and(|list| self.extrusion_settings(list).is_some())
+    }
+
     fn shadow_settings(&mut self, list: &'b Chunk) -> Option<shadows::Settings> {
         match self.linked_settings(list)? {
             LinkedSettings::Shadow(settings) => Some(settings),
-            LinkedSettings::Blend { .. } => None,
+            LinkedSettings::Blend { .. } | LinkedSettings::Extrusion => None,
+        }
+    }
+
+    fn extrusion_settings(&mut self, list: &'b Chunk) -> Option<()> {
+        match self.linked_settings(list)? {
+            LinkedSettings::Extrusion => Some(()),
+            _ => None,
         }
     }
 
@@ -1337,7 +1459,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     fn blend_settings(&mut self, list: &'b Chunk) -> Option<(BlendSteps, bool)> {
         match self.linked_settings(list)? {
             LinkedSettings::Blend { steps, whole } => Some((steps, whole)),
-            LinkedSettings::Shadow(_) => None,
+            LinkedSettings::Shadow(_) | LinkedSettings::Extrusion => None,
         }
     }
 
@@ -1352,7 +1474,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         settings
     }
 
-    /// The settings of a blend (R113) or drop shadow (R116).
+    /// The settings of a blend (R113), drop shadow (R116) or extrusion (R120).
     fn decode_linked_settings(&mut self, list: &'b Chunk) -> Option<LinkedSettings> {
         let (ix, version) = (self.ix, self.ix.version());
         if version < blends::FIRST && !self.blends.effects {
@@ -1376,6 +1498,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let warn = if self.blends.effects { &mut *self.warn } else { &mut unused };
                 shadows::settings(loda.arg(ARG_EFFECT)?, &self.p, warn).map(LinkedSettings::Shadow)
             }
+            // The settings of an extrusion are in the `trfd` of the object it extrudes (R120).
+            extrusions::KIND if version >= extrusions::FIRST => Some(LinkedSettings::Extrusion),
             _ => None,
         }
     }
@@ -1582,7 +1706,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     chain.paths.push(path);
                 } else {
                     frame.last_chain = Some(frame.chains.len());
-                    frame.chains.push(LocalChain { parents: Vec::new(), first: index - 1, steps: vec![steps], paths: vec![path], shadow: None });
+                    frame.chains.push(LocalChain {
+                        parents: Vec::new(),
+                        first: index - 1,
+                        steps: vec![steps],
+                        paths: vec![path],
+                        shadow: None,
+                        extrusion: None,
+                    });
                 }
             }
             for chain in &mut chains {
