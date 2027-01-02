@@ -878,6 +878,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The crate does not turn on `serde_json`'s feature `raw_value`, with which other crates of the same build read some
   objects of a file as another value.
 
+### craft-image-codecs: `embedded_icc` refuses a PNG profile that inflates past 255 × 65,519 bytes before it decodes
+
+- A PNG's `iCCP` chunk inflated up to the decode's allocation limit (8 GiB) while the decoder was built.
+  `embedded_icc` now inflates the profile into a sink first and gives `CodecError::LimitExceeded` past
+  255 × 65,519 bytes (about 15.9 MiB, the most a JPEG's APP2 segments can hold). Profiles of real size are returned as
+  before.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of
