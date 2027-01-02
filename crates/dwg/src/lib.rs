@@ -4896,6 +4896,57 @@ pub use native::{
     dxf_to_dwg_noted, dxf_to_dwg_noted_options, dxf_to_dwg_noted_with,
 };
 
+/// Entity types a DWG keeps that have no typed model in `craft_dxf`, wherever they are written.
+const RAW_ENTITIES: &[&str] = &[
+    "3DSOLID",
+    "REGION",
+    "BODY",
+    "MESH",
+    "OLEFRAME",
+    "OLE2FRAME",
+    "ARCALIGNEDTEXT",
+    "RTEXT",
+    "SHAPE",
+    "MPOLYGON",
+    "ARC_DIMENSION",
+    "LARGE_RADIAL_DIMENSION",
+    "PDFUNDERLAY",
+    "DWFUNDERLAY",
+    "DGNUNDERLAY",
+    "CAMERA",
+    "SECTIONOBJECT",
+    "SECTIONLINE",
+    "DRAWINGVIEW",
+    "ACDBVIEWREPBLOCKREFERENCE",
+    "POSITIONMARKER",
+    "GEOPOSITIONMARKER",
+    "COORDINATION_MODEL",
+    "NAVISWORKSMODEL",
+    "ACDBPOINTCLOUD",
+    "POINTCLOUD",
+    "ACDBPOINTCLOUDEX",
+    "POINTCLOUDEX",
+];
+
+/// Further ones, kept from the ENTITIES section only: a block loses them, and so does any layout
+/// but the one written there.
+const RAW_SPACE_ENTITIES: &[&str] =
+    &["SURFACE", "PLANESURFACE", "EXTRUDEDSURFACE", "LOFTEDSURFACE", "REVOLVEDSURFACE", "SWEPTSURFACE", "NURBSURFACE", "LIGHT"];
+
+/// Whether a DWG of `version` (`AC1015` to `AC1032`) keeps an entity of the DXF type `kind` that has
+/// no typed model in `craft_dxf`, such as a `3DSOLID`, written in the BLOCKS section (`in_blocks`)
+/// or in ENTITIES. A save leaves the other types out of the file ([`Unwritten`] counts those it can
+/// name) but not out of the groups and dictionaries that list them, so an application asks first.
+/// `kind` is compared as the file spells it, in upper case; only a proxy's name matches in any case.
+///
+/// It is `false` for the types `craft_dxf` models (a LINE, an INSERT).
+pub fn keeps_raw_entity(kind: &str, in_blocks: bool, version: &str) -> bool {
+    // A proxy is carried from 2013 on; the version codes sort by year.
+    RAW_ENTITIES.contains(&kind)
+        || (!in_blocks && RAW_SPACE_ENTITIES.contains(&kind))
+        || (version >= "AC1027" && kind.eq_ignore_ascii_case("ACAD_PROXY_ENTITY"))
+}
+
 /// What saving as DWG left out: how many records of each DXF type (upper case) the DWG writer
 /// can't write.
 pub type Unwritten = std::collections::BTreeMap<String, usize>;
@@ -6726,6 +6777,44 @@ mod tests {
         }
         let (_, unwritten) = dxf_to_dwg_noted(dxf(line).as_bytes(), "AC1032").unwrap();
         assert!(unwritten.is_empty(), "{unwritten:?}");
+    }
+
+    /// [`super::keeps_raw_entity`] says what a save does: each type is written in ENTITIES and in a
+    /// block, and is in the DWG exactly where the answer is yes.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn the_raw_entities_a_dwg_keeps_are_the_listed_ones() {
+        use super::{RAW_ENTITIES, RAW_SPACE_ENTITIES, keeps_raw_entity};
+        let others = ["ACAD_PROXY_ENTITY", "mesh", "ACME_WIDGET"];
+        let kinds: Vec<&str> = RAW_ENTITIES.iter().chain(RAW_SPACE_ENTITIES).chain(&others).copied().collect();
+        let record = |kind: &str, handle: usize| {
+            let proxy = "100\nAcDbProxyEntity\n90\n498\n91\n500\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n";
+            let own = if kind == "ACAD_PROXY_ENTITY" { proxy } else { "" };
+            format!("0\n{kind}\n5\n{handle:X}\n100\nAcDbEntity\n8\n0\n{own}")
+        };
+        let section = |first: usize| -> String { kinds.iter().enumerate().map(|(i, kind)| record(kind, first + i)).collect() };
+        for version in ["AC1015", "AC1018", "AC1021", "AC1024", "AC1027", "AC1032"] {
+            let dxf = format!(
+                "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\n{version}\n0\nENDSEC\n\
+                 0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nCUSTOM\n2\nCustom\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n1\n0\nENDSEC\n\
+                 0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n5\n80\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n{}0\nENDBLK\n5\n81\n8\n0\n0\nENDSEC\n\
+                 0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+                section(0x200),
+                section(0x100)
+            );
+            let (dwg, _) = dxf_to_dwg_noted(dxf.as_bytes(), version).unwrap();
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+            let held: std::collections::HashSet<u64> = back.entities().map(|e| e.common().handle.value()).collect();
+            for (in_blocks, first) in [(false, 0x100), (true, 0x200)] {
+                for (i, kind) in kinds.iter().enumerate() {
+                    assert_eq!(
+                        held.contains(&(first + i as u64)),
+                        keeps_raw_entity(kind, in_blocks, version),
+                        "{version} {kind} in_blocks={in_blocks}"
+                    );
+                }
+            }
+        }
     }
 
     /// Proxies keep the classes the DXF numbers them by in a 2018 DWG, two classes with one name
