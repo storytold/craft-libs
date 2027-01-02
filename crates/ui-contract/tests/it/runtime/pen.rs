@@ -294,16 +294,21 @@ fn a_known_pen_with_no_barrel_rotation_keeps_zero_and_a_lift_retains_the_legacy_
         });
     });
     assert_eq!(seen.take(), [(Some(PointerKind::Pen), Some(0.0))]);
-    pen.set(Some(PointerSample::new(1.0)));
-    pen.set(None);
-    frames.frame(vec![pointer::press(at), pointer::release(at)], |ui| {
-        with_pass_pointer(ui.ctx(), |pass| {
-            let frame = pass.frame.as_ref().unwrap();
-            assert_eq!(frame.kind, PointerKind::Pen, "the legacy lifted-tap routing is unchanged");
-            assert_eq!(frame.verified_kind, None, "a clear is not a positively identified device event");
-            assert_eq!(frame.sample.unwrap().rotation, 0.0);
+    for unknown in [false, true] {
+        pen.set(Some(PointerSample::new(1.0)));
+        if unknown {
+            pen.set_with_verified_kind(None, None);
+        }
+        pen.set(None);
+        frames.frame(vec![pointer::press(at), pointer::release(at)], |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                assert_eq!(frame.kind, PointerKind::Pen, "the legacy lifted-tap routing is unchanged");
+                assert_eq!(frame.verified_kind, (!unknown).then_some(PointerKind::Pen), "only an explicit unknown origin obscures the tap");
+                assert_eq!(frame.sample.unwrap().rotation, 0.0);
+            });
         });
-    });
+    }
 }
 
 #[trial]
