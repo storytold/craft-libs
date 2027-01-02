@@ -172,6 +172,16 @@ use narrow::deep::*;
 pub fn narrowed(tag: Tag, axis: Axis, map: Charmap) {}
 
 // Code outside a block can not name what the block declares, and a type of the block hides an import of its name.
+fn with_items() {
+    pub fn inside(font: &skrifa::FontRef) {}
+
+    struct Inside;
+
+    impl Inside {
+        pub fn read(font: &skrifa::FontRef) {}
+    }
+}
+
 const _: () = {
     pub fn local(font: &skrifa::FontRef) {}
 

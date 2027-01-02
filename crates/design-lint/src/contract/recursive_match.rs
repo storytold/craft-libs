@@ -333,6 +333,25 @@ impl Place<'_, '_> {
         })
     }
 
+    /// Whether `path` leads to the module around the code being read. `crate` is known in the root file of a library or a
+    /// program alone, and in test code only `self` is.
+    fn is_own_module(&self, path: &[String]) -> bool {
+        let functions = self.functions;
+        let here = self.scopes.iter().rev().find_map(|scope| scope.module.as_ref()).filter(|_| !functions.in_test);
+        let Some(here) = here else { return *path == ["self"] };
+        let mut at = here.clone();
+        for name in path {
+            match name.as_str() {
+                "self" => {}
+                "super" if !at.is_empty() => drop(at.pop()),
+                "crate" if ["src/lib.rs", "src/main.rs"].iter().any(|root| functions.cx.path.ends_with(root)) => at.clear(),
+                "super" | "crate" => return false,
+                _ => at.push(name.clone()),
+            }
+        }
+        at == *here
+    }
+
     /// Whether `path` leads to the type of the `impl`.
     fn is_owner(&self, path: &[String]) -> bool {
         let Some(owner) = &self.functions.owner else { return false };
@@ -732,6 +751,24 @@ impl<'a> Calls<'a, '_> {
         }
     }
 
+    /// Whether a method of `self` that gets `args` reads a new value of the enum and nothing else that the code shows. `self`
+    /// can hold the matched value too, so new values of other types alone do not tell.
+    fn on_new_row(&self, args: &Punctuated<Expr, Token![,]>) -> bool {
+        let is_row = |arg: &Expr| {
+            let path = match bare(arg) {
+                Expr::Path(variant) => &variant.path,
+                Expr::Struct(variant) => &variant.path,
+                Expr::Call(call) => match bare(&call.func) {
+                    Expr::Path(variant) => &variant.path,
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            variant_of(path).and_then(|(of, _)| self.place.type_at(&of)).is_some_and(|found| found.home == self.of.home)
+        };
+        args.iter().all(|arg| self.is_new(arg)) && args.iter().any(is_row)
+    }
+
     /// Whether `path` names a constant, a variant or a struct. Their names start with a capital letter.
     fn is_constant(&self, path: &syn::Path) -> bool {
         path.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase))
@@ -784,7 +821,7 @@ impl<'ast> Visit<'ast> for Calls<'_, '_> {
         self.found |= match path.split_last() {
             Some((name, of)) if *self.name == *name => match (of, &self.place.functions.owner) {
                 ([], None) => self.local(self.name).is_none(),
-                ([module], None) => module == "self",
+                ([_, ..], None) => self.place.is_own_module(of),
                 ([_, ..], Some(_)) => self.place.is_owner(of),
                 _ => false,
             },
@@ -806,7 +843,8 @@ impl<'ast> Visit<'ast> for Calls<'_, '_> {
         let held = self.held(&e.receiver);
         if e.method == *self.name {
             let on_self = matches!(bare(&e.receiver), Expr::Path(receiver) if receiver.path.is_ident("self"));
-            self.found |= self.place.functions.owner.is_some() && on_self || self.in_impl && held == Some(Held::One);
+            let on_self = on_self && self.place.functions.owner.is_some() && !self.on_new_row(&e.args);
+            self.found |= on_self || self.in_impl && held == Some(Held::One);
         }
         self.visit_expr(&e.receiver);
         if let Some(args) = &e.turbofish {

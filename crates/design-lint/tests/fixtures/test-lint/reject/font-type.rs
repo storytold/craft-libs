@@ -203,6 +203,41 @@ const _: () = {
     }
 };
 
+struct Inner;
+
+impl Inner {
+    fn holds_an_impl(&self) {
+        impl Face<'_> {
+            pub fn in_a_method(font: &FontRef) {} // reported
+        }
+    }
+}
+
+impl Clone for Inner {
+    fn clone(&self) -> Self {
+        impl Face<'_> {
+            pub fn in_a_method_of_a_trait(font: &FontRef) {} // reported
+        }
+        Self
+    }
+}
+
+impl<T> Holder<T> {
+    fn holds_another_impl() {
+        impl Face<'_> {
+            pub fn beside_the_holder(font: &FontRef) {} // reported
+        }
+    }
+
+    pub fn after_the_other_impl(&self, font: &FontRef, kept: T) {} // reported
+}
+
+fn holds_an_impl() {
+    impl Face<'_> {
+        pub fn in_a_function(font: &FontRef) {} // reported
+    }
+}
+
 // Both imports lead through the other name of the module, and one of them to a font crate.
 mod origin {
     pub use skrifa::FontRef as Font;

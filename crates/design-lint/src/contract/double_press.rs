@@ -13,7 +13,7 @@
 //!
 //! `double_pressed` on a parameter of the type `Cx` is the one that counts the presses on the target. The type is known by
 //! its own name, so `Cx` and `PressState` are not followed through an import that renames them. A name without a written type
-//! is taken for a `Cx` when it is `cx`.
+//! is taken for a `Cx` when it is `cx`, and so is a field.
 //!
 //! The functions that may read the count are a list in the scope, under the key `contract/double-press:` and the function's
 //! name, with its type in front (`Rulers::update`).
@@ -55,9 +55,13 @@ struct Reads<'a, 'c> {
 }
 
 impl Reads<'_, '_> {
-    /// Whether `receiver` is a `Cx`. The name decides where the type is not known.
+    /// Whether `receiver` is a `Cx`. The name of the local or the field decides where the type is not known.
     fn is_cx(&self, receiver: &Expr) -> bool {
-        self.known_cx(receiver).unwrap_or_else(|| matches!(bare(receiver), Expr::Path(local) if local.path.is_ident("cx")))
+        self.known_cx(receiver).unwrap_or_else(|| match bare(receiver) {
+            Expr::Path(local) => local.path.is_ident("cx"),
+            Expr::Field(field) => matches!(&field.member, Member::Named(name) if name == "cx"),
+            _ => false,
+        })
     }
 
     /// Whether the type of `expr` is `Cx`; `None` when it is not known.

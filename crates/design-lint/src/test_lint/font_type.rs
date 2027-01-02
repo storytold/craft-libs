@@ -58,7 +58,7 @@ pub(super) fn check(tree: &syn::File, path: &Path, crate_root: bool) -> Vec<Find
         return Vec::new();
     }
     let tree = Tree::of(&tree.items, crate_root);
-    let mut functions = Functions { tree: &tree, at: 0, blocks: Vec::new(), owner: None, generics: Vec::new(), found: Vec::new() };
+    let mut functions = Functions { tree: &tree, at: 0, blocks: Vec::new(), owner: Owner::default(), found: Vec::new() };
     for (at, module) in tree.modules.iter().enumerate() {
         functions.at = at;
         module.items.iter().for_each(|item| functions.visit_item(item));
@@ -563,36 +563,38 @@ struct Functions<'a> {
     /// The types, traits and modules that each block around the code declares. Each hides one of its name in the module, and
     /// code outside the block can not name it.
     blocks: Vec<Vec<String>>,
-    /// The modules and the name of the type or the trait whose functions are read.
-    owner: Option<Vec<String>>,
-    /// The generic parameters of the `impl` or the trait whose functions are read.
-    generics: Vec<String>,
+    owner: Owner,
     found: Vec<Found>,
 }
 
+/// The `impl` or the trait whose functions are read.
+#[derive(Default)]
+struct Owner {
+    /// The modules and the name of the type or the trait; `None` for a type without a path.
+    path: Option<Vec<String>>,
+    /// The signatures count as no public ones: code outside the file can not name the type, or they are those of a trait.
+    hidden: bool,
+    generics: Vec<String>,
+}
+
 impl Functions<'_> {
-    /// Reads the functions of the type or the trait at `owner`, unless code outside the file can not name it. A type without a
-    /// path has no owner.
-    fn in_type(&mut self, owner: Option<&[String]>, generics: &Generics, walk: impl FnOnce(&mut Self)) {
-        if owner.and_then(<[String]>::first).is_some_and(|first| self.blocks.iter().flatten().any(|name| name == first)) {
-            return;
-        }
-        let shown = owner.map(|path| self.tree.shown_type(self.at, path));
-        if !matches!(shown, Some(None)) {
-            self.owner = shown.flatten();
-            self.generics = generic_names(generics).collect();
-            walk(self);
-            self.owner = None;
-            self.generics.clear();
-        }
+    /// Reads the functions of the type or the trait at `path`. An `impl` in one of them has an owner of its own.
+    fn in_type(&mut self, path: Option<&[String]>, hidden: bool, generics: &Generics, walk: impl FnOnce(&mut Self)) {
+        let in_block = path.and_then(<[String]>::first).is_some_and(|first| self.blocks.iter().flatten().any(|name| name == first));
+        let shown = path.map(|path| self.tree.shown_type(self.at, path));
+        let hidden = hidden || in_block || matches!(shown, Some(None));
+        let owner = Owner { path: shown.flatten(), hidden, generics: generic_names(generics).collect() };
+        let around = std::mem::replace(&mut self.owner, owner);
+        walk(self);
+        self.owner = around;
     }
 
     fn signature(&mut self, sig: &Signature) {
-        let hiding = self.blocks.iter().flatten().chain(&self.generics).cloned().chain(generic_names(&sig.generics)).collect();
+        let hiding = self.blocks.iter().flatten().chain(&self.owner.generics).cloned().chain(generic_names(&sig.generics)).collect();
         let mut types = Types { tree: self.tree, at: self.at, hiding, font: None };
         types.visit_signature(sig);
         if let Some(font) = types.font {
-            let around = self.owner.as_ref().unwrap_or(&self.tree.modules[self.at].path);
+            let around = self.owner.path.as_ref().unwrap_or(&self.tree.modules[self.at].path);
             let name = [around.as_slice(), &[sig.ident.to_string()]].concat().join("::");
             self.found.push(Found { name, span: sig.ident.span(), font });
         }
@@ -619,31 +621,38 @@ impl<'ast> Visit<'ast> for Functions<'_> {
         if self.blocks.is_empty() && is_public(&function.vis) && self.tree.shows(self.at, Space::Value, &function.sig.ident.to_string()) {
             self.signature(&function.sig);
         }
+        self.visit_block(&function.block);
     }
 
     // The signatures of a trait's functions are the trait's, which may be one of the font crate.
     fn visit_item_impl(&mut self, block: &'ast ItemImpl) {
-        if block.trait_.is_none() {
-            self.in_type(type_path(&block.self_ty).as_deref(), &block.generics, |walk| visit::visit_item_impl(walk, block));
-        }
+        let path = type_path(&block.self_ty);
+        self.in_type(path.as_deref(), block.trait_.is_some(), &block.generics, |walk| visit::visit_item_impl(walk, block));
     }
 
     fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
-        if is_public(&item.vis) {
-            self.in_type(Some(&[item.ident.to_string()]), &item.generics, |walk| visit::visit_item_trait(walk, item));
-        }
+        let path = [item.ident.to_string()];
+        self.in_type(Some(&path), !is_public(&item.vis), &item.generics, |walk| visit::visit_item_trait(walk, item));
     }
 
     fn visit_impl_item_fn(&mut self, method: &'ast ImplItemFn) {
-        if is_public(&method.vis) && !for_tests(&method.attrs) {
+        if for_tests(&method.attrs) {
+            return;
+        }
+        if is_public(&method.vis) && !self.owner.hidden {
             self.signature(&method.sig);
         }
+        self.visit_block(&method.block);
     }
 
     fn visit_trait_item_fn(&mut self, method: &'ast TraitItemFn) {
-        if !for_tests(&method.attrs) {
+        if for_tests(&method.attrs) {
+            return;
+        }
+        if !self.owner.hidden {
             self.signature(&method.sig);
         }
+        method.default.iter().for_each(|block| self.visit_block(block));
     }
 }
 

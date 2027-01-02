@@ -473,6 +473,10 @@ fn inferred() -> bool {
     let cx = context;
     cx.double_pressed()
 }
+
+fn by_a_field(view: &View) -> bool {
+    view.cx.double_pressed() || view.press.double_pressed() // reported
+}
 "#;
     let found = found_by("contract/double-press", src, &scope(), false);
     assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
@@ -791,6 +795,45 @@ fn a_call_on_new_values_alone_is_no_recursion_into_a_row() {
              fn count(row: &Row, depth: i32) -> usize {{ match row {{ Row::Group(children) => {call}, _ => 0 }} }}\n"
         );
         assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{call}");
+    }
+
+    // `self` can hold the matched row, so a method has to get a new row in its place.
+    for (owner, call, reported) in [
+        ("Walker", "self.count(&Row::Leaf, 1)", 0),
+        ("Walker", "self.count(&Row::Keyed(Box::new(Row::Leaf)), 1)", 0),
+        ("Walker", "self.count(&children[0], 1)", 1),
+        ("Walker", "self.count(NEXT, 1)", 1),
+        ("Walker", "self.count(&Mode::Deep, 1)", 1),
+        ("Row", "self.count(&Row::Leaf, 1)", 0),
+        ("Row", "children[0].count(&Row::Leaf, 1)", 1),
+    ] {
+        let src = format!(
+            "enum Mode {{ Deep }}\nstruct Walker;\nenum Row {{ Leaf, Group(Vec<Row>), Keyed(Box<Row>) }}\n\
+             impl {owner} {{ fn count(&self, row: &Row, depth: i32) -> usize {{ match row {{ Row::Group(children) => {call}, _ => 0 }} }} }}\n"
+        );
+        assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{owner}: {call}");
+    }
+}
+
+/// A path through the modules around a function can lead back to it, and `crate` is known in the root of the crate alone.
+#[test]
+fn a_path_to_the_function_itself_is_a_recursive_call() {
+    for (file, path, reported) in [
+        ("crates/x/src/lib.rs", "crate::rows::count", 1),
+        ("crates/x/src/lib.rs", "super::rows::count", 1),
+        ("crates/x/src/lib.rs", "self::count", 1),
+        ("crates/x/src/lib.rs", "crate::count", 0),
+        ("crates/x/src/lib.rs", "super::count", 0),
+        ("crates/x/src/lib.rs", "super::super::count", 0),
+        ("crates/x/src/menu.rs", "crate::rows::count", 0),
+        ("crates/x/src/menu.rs", "super::rows::count", 1),
+    ] {
+        let src = format!(
+            "mod rows {{\nenum Row {{ Leaf, Group(Vec<Row>), Keyed(Box<Row>) }}\n\
+             fn count(row: &Row) -> usize {{ match row {{ Row::Group(rows) => rows.iter().map({path}).sum(), _ => 0 }} }}\n}}\n"
+        );
+        let found = analyze_contract(&src, Path::new(file), &scope(), false);
+        assert_eq!(found.iter().filter(|f| f.rule == "contract/recursive-match").count(), reported, "{file}: {path}");
     }
 }
 
