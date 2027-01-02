@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use craft_behavior::EditEvents;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, EditResponse, Entry, NoValue, Outcome, Pattern, Props, SaveKey, Show as _, ShowContainer as _, clicked};
-use craft_ui::form::SliderField;
+use craft_ui::form::{FieldDecimals, SliderField};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
@@ -42,7 +42,8 @@ impl Outcome for RawDevelopPanelOutput {
     }
 }
 
-/// One plain slider row: its label word, the settings field it edits, its range, step and optional track colours.
+/// One plain slider row: its label word, the settings field it edits, its range, step, optional track colours and the
+/// decimals its number field shows.
 /// One table of these drives every plain row of the column, and the scope's tone zones find their field here by key.
 #[derive(Clone, Copy)]
 pub(super) struct Slider {
@@ -55,6 +56,19 @@ pub(super) struct Slider {
     pub(super) max: f64,
     pub(super) step: f64,
     stops: Option<fn() -> Vec<DataColor>>,
+    /// The decimals the number field shows: its own look, which drops the zeros at the end, unless the row asks for
+    /// a fixed count.
+    decimals: FieldDecimals,
+}
+
+impl Slider {
+    /// The row with a number field that always shows `decimals` decimals, zeros included ("0.50"). Typed values still
+    /// snap to the row's step, and the arrow keys still move by it. Alt with an arrow key moves by a tenth of the step
+    /// only where these decimals show a tenth of it, and by the whole step elsewhere, as every number field does.
+    const fn decimals(mut self, decimals: usize) -> Self {
+        self.decimals = FieldDecimals::Fixed(decimals);
+        self
+    }
 }
 
 /// A slider row over the settings field `$field`; its label is the word of the same name, or `$word` when given
@@ -82,13 +96,15 @@ macro_rules! slider {
             max: $max,
             step: $step,
             stops: $stops,
+            decimals: FieldDecimals::Look,
         }
     };
 }
 
-/// The Light section's rows below Auto.
+/// The Light section's rows below Auto. Exposure moves by fractions of a stop, and its field always shows two
+/// decimals; the other rows move by whole numbers.
 pub(super) const LIGHT: &[Slider] = &[
-    slider!(exposure, -5.0, 5.0, 0.05),
+    slider!(exposure, -5.0, 5.0, 0.05).decimals(2),
     slider!(contrast, -100.0, 100.0),
     slider!(highlights, -100.0, 100.0),
     slider!(shadows, -100.0, 100.0),
@@ -195,6 +211,22 @@ pub(super) fn lift<T>(events: EditEvents<T>, base: &RawDevelopSettings, set: &im
     })
 }
 
+/// A row's slider with a number field over `value`: it resets to `default`, and `stops`, when given, colour its track.
+fn slider_field<'s>(
+    label: &Label,
+    value: f32,
+    default: f32,
+    range: RangeInclusive<f64>,
+    step: f64,
+    stops: Option<&'s [DataColor]>,
+) -> SliderField<'s> {
+    let field = SliderField::new(label.clone(), Bind::given(f64::from(value)).reset(f64::from(default)), range).step(step);
+    match stops {
+        Some(stops) => field.track_face(TrackFace::new(ToneRamp::new(stops))),
+        None => field,
+    }
+}
+
 /// What the rows of one pass add up to.
 #[derive(Default)]
 struct Pass {
@@ -228,19 +260,23 @@ impl<'p> Rows<'p> {
         stops: Option<Vec<DataColor>>,
         set: impl Fn(&mut RawDevelopSettings, f32),
     ) {
-        let mut field = SliderField::new(label.clone(), Bind::given(f64::from(value)).reset(f64::from(default)), range).step(step);
-        if let Some(stops) = &stops {
-            field = field.track_face(TrackFace::new(ToneRamp::new(stops)));
-        }
+        let field = slider_field(label, value, default, range, step, stops.as_deref());
+        self.show_slider(ui, field, set);
+    }
+
+    /// Shows a row's slider `field`; `set` writes an edit into the settings, and the edit is the pass's.
+    fn show_slider(&mut self, ui: &mut Ui, field: SliderField<'_>, set: impl Fn(&mut RawDevelopSettings, f32)) {
         let events = field.show(ui).edit.events;
         self.pass.edit.extend(lift(events, self.base, &|settings: &mut RawDevelopSettings, v: f64| set(settings, v as f32)));
     }
 
-    /// One slider row for each entry of `table`.
+    /// One slider row for each entry of `table`, its number field showing the decimals the row asks for.
     pub(super) fn table(&mut self, ui: &mut Ui, words: &RawDevelopWords, table: &[Slider]) {
         for row in table {
             let stops = row.stops.map(|stops| stops());
-            self.slider(ui, (row.word)(words), (row.get)(self.base), (row.get)(self.defaults), row.min..=row.max, row.step, stops, row.set);
+            let (value, default) = ((row.get)(self.base), (row.get)(self.defaults));
+            let field = slider_field((row.word)(words), value, default, row.min..=row.max, row.step, stops.as_deref());
+            self.show_slider(ui, field.field_decimals(row.decimals), row.set);
         }
     }
 
