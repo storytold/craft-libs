@@ -27,7 +27,7 @@ use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
 use crate::style::TypeRole;
 use crate::text::TextField;
-use craft_behavior::dock::{WorkspaceDeletes, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+use craft_behavior::dock::{NamedWorkspace, WorkspaceDeletes, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
@@ -211,10 +211,10 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 
 /// Window › Workspace › Delete Workspace…: one of the saved workspaces.
 ///
-/// - The list holds the saved workspaces. Under the set's default [`WorkspaceDeletes::NotCurrent`] the current one
-///   shows disabled with its reason, since `WorkspaceSet::delete` refuses it, and the pick starts on the first saved
-///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
-///   the first saved workspace.
+/// - The list holds the saved workspaces by name, ignoring case, and the current one's row says it is active. Under the
+///   set's default [`WorkspaceDeletes::NotCurrent`] the current one shows disabled with its reason, since
+///   `WorkspaceSet::delete` refuses it, and the pick starts on the first listed workspace that is not current; under
+///   [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on the first listed workspace.
 /// - The accepting button reads Delete and is refused while nothing deletable is picked. Enter presses it and Escape
 ///   cancels.
 /// - It opens with the list focused: the arrow keys, Home and End change the pick without opening the list, Space opens
@@ -248,11 +248,11 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
     pub fn show(self, ui: &mut Ui) -> DeleteWorkspaceDialogOutput {
         let DeleteWorkspaceDialog { set, open, bound } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
-        let entries: Vec<Entry<String>> = set
-            .saved
-            .iter()
+        let entries: Vec<Entry<String>> = by_name(set)
+            .into_iter()
             .map(|w| {
-                let entry = Entry::new(w.id.clone(), w.name.clone());
+                let name = if w.id == set.current { words.active.fill(&[("name", w.name.as_str())]) } else { w.name.clone() };
+                let entry = Entry::new(w.id.clone(), name);
                 if can_delete(set, &w.id) { entry } else { entry.enabled(false).disabled_reason(words.current.clone()) }
             })
             .collect();
@@ -328,9 +328,16 @@ pub struct HostedNewWorkspace<P> {
     select_name: bool,
 }
 
-/// The id of the first deletable workspace: where Delete Workspace starts.
+/// The saved workspaces as Delete Workspace lists them: by name, ignoring case.
+fn by_name<P>(set: &WorkspaceSet<P>) -> Vec<&NamedWorkspace<P>> {
+    let mut saved: Vec<&NamedWorkspace<P>> = set.saved.iter().collect();
+    saved.sort_by_cached_key(|w| w.name.to_lowercase());
+    saved
+}
+
+/// The id of the first listed workspace that can be deleted: where Delete Workspace starts.
 fn first_deletable<P>(set: &WorkspaceSet<P>) -> Option<&String> {
-    set.saved.iter().map(|w| &w.id).find(|id| can_delete(set, id))
+    by_name(set).into_iter().map(|w| &w.id).find(|id| can_delete(set, id))
 }
 
 /// Whether `id` names a saved workspace the set lets go: the current one only under [`WorkspaceDeletes::Current`]. What
