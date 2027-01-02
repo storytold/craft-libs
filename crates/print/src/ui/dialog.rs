@@ -9,7 +9,7 @@ use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, LabelScheme, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _, clicked,
+    Pointer as _, Politeness, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _, clicked,
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, whole_number};
 use craft_ui::display::{Shade, Text};
@@ -803,6 +803,8 @@ struct Own {
     sheet: usize,
     name: String,
     picker: PresetState<String>,
+    /// Why the host refused the last new name from the open preset list.
+    name_refused: Option<Label>,
 }
 
 /// The value `bind` holds this pass; `None` while it holds none (a kept or mixed binding).
@@ -880,25 +882,52 @@ fn step_row(ui: &mut Ui, words: &PrintDialogWords, count: usize, index: &mut Bin
     }
 }
 
-/// The preset row: the picker over the host's presets, `[Custom]` while the settings match none, and the row's events.
+/// The preset row: the picker over the host's presets, `[Custom]` while the settings match none, and the row's events. The
+/// open list refuses a listed name as it is typed. A new name from the list that the host's `check` refuses is no event,
+/// and `refused` has the reason, shown under the row until the row's next event.
 fn preset_row(
     ui: &mut Ui,
     words: &PrintDialogWords,
     presets: &PrintPresets<'_>,
     check: Option<&NameRefuses<'_>>,
     picker: &mut PresetState<String>,
+    refused: &mut Option<Label>,
     events: &mut Vec<NamedPresetEvent<String>>,
 ) {
-    let source = PresetSource::listed(presets.rows);
+    let preset_words = Env::of(ui).words::<PresetWords>();
+    let items = || presets.rows.iter().filter(|row| !row.is_group());
+    let names: Vec<&str> = items().map(|row| row.label.as_str()).chain(presets.built_in.iter().map(String::as_str)).collect();
+    let taken = |names: &Vec<&str>, typed: &str| {
+        let typed = typed.to_lowercase();
+        names.iter().any(|name| name.trim().to_lowercase() == typed).then_some(PresetError::NameTaken)
+    };
+    // A built-in name is the key of its preset item, else the name that the item shows.
+    let row_of = |name: &String| items().find(|row| row.key == *name).or_else(|| items().find(|row| row.label == *name));
+    let built_in: Vec<String> = presets.built_in.iter().filter_map(row_of).map(|row| row.key.clone()).collect();
+    let source = PresetSource::named(presets.rows, &built_in, names, taken, &preset_words);
     let mut pick = PresetPicker::new(words.preset.clone(), Bind::given(presets.held.clone()), &source, Bind::bound(picker)).field(PickerField::Name);
     if presets.held.is_none() {
         pick = pick.placeholder(words.custom.clone());
     }
-    let mut row = NamedPresetRow::new(words.preset.clone(), pick).built_in(|key: &String| presets.built_in.contains(key));
+    let mut row = NamedPresetRow::new(words.preset.clone(), pick).built_in(|key: &String| built_in.contains(key));
     if let Some(check) = check {
         row = row.check_name(NameCheck::of_host(check));
     }
-    events.extend(row.show(ui).events);
+    let host = check.map(NameCheck::of_host);
+    for event in row.show(ui).into_events(|key| built_in.contains(key)) {
+        *refused = match &event {
+            NamedPresetEvent::Rename { key, text, .. } => {
+                Naming::new(host.as_ref(), &preset_words.name_taken, &preset_words.name_invalid).renaming(presets.rows, key).problem(text)
+            }
+            _ => None,
+        };
+        if refused.is_none() {
+            events.push(event);
+        }
+    }
+    if let Some(reason) = refused {
+        Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+    }
 }
 
 /// The preset editor's name field with the host's refusal under it. Returns whether the name can be saved.
@@ -1218,7 +1247,7 @@ impl<'a> PrintDialog<'a> {
             }
             let mut own = form.memory::<Own>().clone();
             let accepted = {
-                let Own { section: own_section, sheet: own_sheet, name: own_name, picker } = &mut own;
+                let Own { section: own_section, sheet: own_sheet, name: own_name, picker, name_refused } = &mut own;
                 let mut section_bind = bound_or(&mut section, own_section);
                 let mut index_bind = bound_or(&mut sheet_index, own_sheet);
                 let mut name_bind = bound_or(&mut preset_name, own_name);
@@ -1386,7 +1415,7 @@ impl<'a> PrintDialog<'a> {
                             Stack::new().show(ui, |ui, _| {
                                 FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                                     if let Some(presets) = &presets {
-                                        preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
+                                        preset_row(ui, &words, presets, check_name.as_deref(), picker, name_refused, &mut preset_events);
                                     }
                                     let panel = PrintPanel::new(settings.reborrowed(), printers)
                                         .layout(PrintPanelLayout::PrinterOnly)

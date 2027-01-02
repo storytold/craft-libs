@@ -3,6 +3,7 @@
 //! labels and shown states, reopening under the same key, the
 //! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
+use super::preset_list::{delete, open_list, open_row_menu, rename};
 use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
@@ -13,12 +14,13 @@ use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
     ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState, PreviewView, ResetFooter, ResetPick, set_param_field,
 };
-use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource};
+use craft_ui::patterns::presets::{NamedPresetEvent, PresetFns, PresetRow, PresetSource, PresetWords};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::PathKind;
 use craft_ui::sections::{DialogFooterLook, DialogRole, FooterButton};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::value_drag::SliderScale;
@@ -1870,6 +1872,34 @@ fn alt_reset_restores_the_opening_values_with_the_reset_to_values_over_them() {
     assert!(fixture.by_label("Blur").is_some(), "Reset keeps the dialog open");
 }
 
+/// Alt's Reset is enabled while the values differ from the ones it sets, which need not be the opening values: when the
+/// dialog opens off them, after an edit back to the opening values, and no more once Reset ran or an edit set them.
+#[trial]
+fn alts_reset_is_enabled_while_it_would_change_the_values() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::bound(&mut *shown.borrow_mut()))
+            .reset_to(DialogFields::from_pairs([("radius", 50.0)]))
+            .show(ui);
+    });
+    fixture.settle().hold(Modifiers::ALT).idle(2);
+    let enabled = |fixture: &Fixture| {
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        !fixture.tree().is_disabled_key(reset.node)
+    };
+    assert_eq!((values.borrow().number("radius"), enabled(&fixture)), (Some(10.0), true), "opened off the reset value");
+    for (radius, expected) in [(50.0, false), (20.0, true), (10.0, true)] {
+        values.borrow_mut().set("radius", radius);
+        fixture.idle(2);
+        assert_eq!(enabled(&fixture), expected, "{radius}");
+    }
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    assert_eq!((values.borrow().number("radius"), enabled(&fixture)), (Some(50.0), false), "once Reset ran");
+}
+
 /// Editable parameter dialogs can opt into Reset and apply its reported values. Read-only and Close-only dialogs
 /// keep their closing buttons when Reset is requested.
 #[trial]
@@ -2113,6 +2143,68 @@ fn a_reset_reports_the_value_the_check_accepts() {
             assert_eq!(reports.borrow().as_slice(), expected, "alt {alt}, given {given}: the report of a reset to {target}");
             assert_eq!(value.get(), left, "alt {alt}, given {given}: the value after a reset to {target}");
         }
+    }
+}
+
+/// Alt's Reset requires an accepted target and a change to the bound value or the body's own state.
+#[trial]
+fn alts_reset_is_disabled_while_the_check_keeps_the_value() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (value, target, kept, enabled) in [
+        (1_i32, 20, false, true),
+        (20, 20, false, false),
+        (1, 50, false, true),
+        (40, 50, false, false),
+        (1, 7, false, false),
+        (20, 20, true, true),
+        (40, 50, true, true),
+        (1, 7, true, false),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut number = value;
+            let bind = Bind::bound(&mut number).check(|value| match *value {
+                7 => Validity::Refuse(Message::new("Not seven")),
+                over if over > 40 => Validity::Fix(40),
+                _ => Validity::Ok,
+            });
+            FormDialog::new("Checked", bind).kept_edited(|_| kept).reset_with(|_, _, _| target).show(ui, |_, _, _| true);
+        });
+        fixture.settle().hold(Modifiers::ALT).idle(2);
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        assert_eq!(!fixture.tree().is_disabled_key(reset.node), enabled, "{value} with a Reset to {target}, kept edits: {kept}");
+    }
+}
+
+/// The explicit Reset runs the body's hook once for each accepted or replaced target.
+#[trial]
+fn explicit_reset_runs_the_hook_only_for_an_accepted_target() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+
+    for (target, expected) in [(20_i32, 1), (50, 1), (7, 0)] {
+        let calls = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&calls);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut number = 1;
+            let bind = Bind::bound(&mut number).check(|value| match *value {
+                7 => Validity::Refuse(Message::new("Not seven")),
+                over if over > 40 => Validity::Fix(40),
+                _ => Validity::Ok,
+            });
+            FormDialog::new("Checked", bind)
+                .reset_button(true)
+                .reset_with(|_, _, _| target)
+                .on_reset(|_| counted.set(counted.get() + 1))
+                .show(ui, |_, _, _| true);
+        });
+        fixture.settle();
+        let reset = fixture.by_label("Reset").expect("the explicit Reset button");
+        assert!(!fixture.tree().is_disabled_key(reset.node));
+        assert_eq!(calls.get(), 0, "the hook waits for a press");
+        fixture.click(&reset).settle();
+        assert_eq!(calls.get(), expected, "the hook count for a Reset to {target}");
     }
 }
 
@@ -3432,6 +3524,96 @@ fn a_preset_row_fills_the_values_and_names_new_presets() {
     assert!(on_dialog(&host, HostedParamDialog::take_preset_events).is_some_and(|events| events.is_empty()), "a pick reports no edit of the presets");
 }
 
+// Rename… and Delete in the menu of a row of the open preset list report that preset by its key, and a listed name is
+// refused. Both are grayed for a group.
+#[trial]
+fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
+    let run = |act: fn(&mut Fixture)| {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), blur));
+        let rows = vec![
+            PresetRow::item("soft".to_owned(), "Soft", 0),
+            PresetRow::item("hard".to_owned(), "Hard", 0),
+            PresetRow::group("group-1".to_owned(), "Nature", 0),
+        ];
+        on_dialog(&host, |dialog| dialog.set_presets(rows, Vec::new(), vec!["soft".to_owned()]));
+        fixture.idle(6);
+        open_list(&mut fixture, "Preset");
+        act(&mut fixture);
+        on_dialog(&host, HostedParamDialog::take_preset_events).expect("the dialog is open")
+    };
+    let renamed = run(|fixture| rename(fixture, "Hard", "Rough"));
+    assert!(matches!(renamed.as_slice(), [NamedPresetEvent::Rename { key, text, .. }] if key == "hard" && text == "Rough"), "{renamed:?}");
+    let taken = run(|fixture| rename(fixture, "Hard", "SOFT"));
+    assert!(taken.is_empty(), "{taken:?}");
+    let deleted = run(|fixture| delete(fixture, "Hard"));
+    assert!(matches!(deleted.as_slice(), [NamedPresetEvent::Delete(key)] if key == "hard"), "{deleted:?}");
+    let of_group = run(|fixture| {
+        open_row_menu(fixture, "Nature");
+        for name in ["Rename Group…", "Delete Group"] {
+            let item = fixture.by_label(name).expect("the item of the group's menu");
+            assert!(fixture.tree().is_disabled_key(item.node), "{name}");
+        }
+    });
+    assert!(of_group.is_empty(), "{of_group:?}");
+}
+
+// The heading of a group in the preset list is no preset's name: a preset takes it from the open list, from the Rename
+// prompt and from New…. The name of another preset is refused in all three.
+#[trial]
+fn a_preset_can_take_the_name_of_a_group_in_the_list() {
+    let taken_reason = PresetWords::default().name_taken;
+    for way in ["open list", "rename prompt", "new prompt"] {
+        for (preset, typed, filed) in [("Proof", "PROOF", true), ("Hard", "Nature", true), ("Hard", "Proof", false)] {
+            // A new preset named PROOF has the name of the preset Proof, not only that of the group.
+            let filed = filed && (way, typed) != ("new prompt", "PROOF");
+            let case = format!("{way}: {preset} to {typed}");
+            let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+            let mut fixture = host_fixture(&host, &twice);
+            let ctx = fixture.ctx().clone();
+            let of = |name: &str| DialogFields::from_pairs([("radius", if name == "Proof" { 2.0 } else { 60.0 })]);
+            host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", of(preset), blur));
+            let rows = vec![
+                PresetRow::item("Proof".to_owned(), "Proof", 0),
+                PresetRow::item("Hard".to_owned(), "Hard", 0),
+                PresetRow::group("group-1".to_owned(), "PROOF", 0),
+                PresetRow::group("group-2".to_owned(), "Nature", 0),
+            ];
+            let values = ["Proof", "Hard"].map(|name| (name.to_owned(), of(name))).to_vec();
+            on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+            fixture.idle(6);
+            if way == "open list" {
+                open_list(&mut fixture, "Preset");
+                rename(&mut fixture, preset, typed);
+            } else {
+                if way == "rename prompt" {
+                    let picker = fixture.by_label("Preset").expect("the preset field");
+                    fixture.access(AccessActionKind::Focus, &picker).settle();
+                    fixture.key(Key::F2, Modifiers::NONE).settle();
+                } else {
+                    let new = fixture.by_label("New…").expect("the button after the preset list");
+                    fixture.click(&new).settle();
+                }
+                fixture.type_text(typed).settle();
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+            }
+
+            let refused = fixture.texts().iter().any(|run| run.text == taken_reason.as_str());
+            assert_eq!(refused, !filed, "{case}");
+            let events = on_dialog(&host, HostedParamDialog::take_preset_events).expect("the dialog is open");
+            let name = match events.as_slice() {
+                [NamedPresetEvent::Rename { key, text, .. }] if way != "new prompt" && key == preset => Some(text.as_str()),
+                [NamedPresetEvent::Create { name, .. }] if way == "new prompt" => Some(name.as_str()),
+                [] => None,
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(name, filed.then_some(typed), "{case}");
+        }
+    }
+}
+
 // A preset saved before its rows took fewer decimals applies as the rows show it, from the picker or by automation,
 // and the values still count as that preset's.
 #[trial]
@@ -3641,7 +3823,8 @@ fn a_run_only_remember_reopens_with_its_values_and_stores_nothing() {
 }
 
 // A host's reset restores the opening values with `reset_to` over them, keeps the dialog open and answers false for an
-// unknown id. Whether it can reset compares with that target: values that opened off it can be reset, and none at it.
+// unknown id. Whether it can reset compares with that target: values that opened off it can be reset, and none at it. A
+// reset of values that are at the target answers true and changes nothing.
 #[trial]
 fn a_hosted_dialogs_reset_through_the_host_restores_the_opening_values() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
@@ -3659,7 +3842,34 @@ fn a_hosted_dialogs_reset_through_the_host_restores_the_opening_values() {
     let fields = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog stays open");
     assert_eq!((fields.number("radius"), fields.bool("smooth")), (Some(10.0), Some(true)), "the opening values with reset_to over them");
     assert!(!host.borrow().can_reset_by_id(id), "at the reset target there is nothing to reset");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset there too");
+    fixture.idle(4);
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(fields), "which changes no value");
     assert!(!host.borrow_mut().reset_by_id(&ctx, dialog_id("unknown")), "an unknown id answers false");
+}
+
+// A host's reset of a dialog whose footer never shows Reset answers false and changes no value: a read-only dialog, and
+// one whose Cancel stays Cancel while Alt is held. With a Reset button, such a dialog has a Reset.
+#[trial]
+fn a_dialog_without_a_reset_keeps_its_values_when_the_host_resets_it() {
+    for (read_only, alt_resets, button, resets) in
+        [(true, true, true, false), (false, false, false, false), (false, false, true, true), (false, true, false, true)]
+    {
+        let case = format!("read-only: {read_only}, Alt: {alt_resets}, button: {button}");
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), move |fields| {
+            let dialog = blur(fields).reset_to(DialogFields::from_pairs([("smooth", true)]));
+            dialog.read_only(read_only).alt_resets(alt_resets).reset_button(button)
+        }));
+        fixture.idle(6);
+        assert_eq!(host.borrow().can_reset_by_id(id), resets, "{case}: Smooth opened off its reset target");
+        assert_eq!(host.borrow_mut().reset_by_id(&ctx, id), resets, "{case}");
+        fixture.idle(4);
+        let smooth = on_dialog(&host, |dialog| dialog.fields().bool("smooth")).expect("the dialog stays open");
+        assert_eq!(smooth, Some(resets), "{case}: Smooth opens off");
+    }
 }
 
 /// Escape with the focus in a form's text field, plain or masked (a password), cancels the dialog at once, typed text or

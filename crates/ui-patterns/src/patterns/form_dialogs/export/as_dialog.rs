@@ -13,7 +13,8 @@ use crate::contract::overlay::SizeLimits;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::presets::{
-    GroupPath, NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetFns, PresetLibrary, PresetPicker, PresetRow, PresetSource, PresetState,
+    GroupPath, NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetLibrary, PresetPicker, PresetRow, PresetSource,
+    PresetState, PresetWords, same_name,
 };
 use crate::runtime::requests::{HostAnswer, PathFilter, PathKind, PathRequest};
 use crate::text::TextField;
@@ -1586,7 +1587,10 @@ impl Pass<'_> {
         let shown = {
             let presets = library.borrow();
             let names: Vec<String> = presets.items().iter().map(|item| item.name.clone()).collect();
-            let rows = PresetSource::new(names.as_slice(), PresetFns::new(name_rows));
+            let listed: Vec<PresetRow<String>> = names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect();
+            let preset_words = Env::of(ui).words::<PresetWords>();
+            let taken = |names: &&[String], typed: &str| names.iter().any(|name| same_name(name, typed)).then_some(PresetError::NameTaken);
+            let rows = PresetSource::named(&listed, &[], names.as_slice(), taken, &preset_words);
             let current = presets.items().iter().find(|item| item.value == *options).map(|item| item.name.clone());
             let picker = PresetPicker::new(words.preset.clone(), Bind::given(current), &rows, Bind::bound(&mut held.picker)).field(PickerField::Name);
             NamedPresetRow::new(words.preset.clone(), picker)
@@ -1594,7 +1598,7 @@ impl Pass<'_> {
                 .check_name(NameCheck::new(presets.names(), |names, typed| names.name_error(typed)))
                 .show(ui)
         };
-        for event in shown.events {
+        for event in shown.into_events(|_| false) {
             let mut presets = library.borrow_mut();
             let id_of =
                 |presets: &PresetLibrary<ExportOptions>, name: &str| presets.items().iter().find(|item| item.name == name).map(|item| item.id);
@@ -1931,9 +1935,4 @@ fn choose<T: craft_behavior::Value>(ui: &mut Ui, name: &Label, salt: &str, entri
             *value = picked;
         }
     });
-}
-
-/// One preset row per name, keyed by it.
-fn name_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
-    names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect()
 }

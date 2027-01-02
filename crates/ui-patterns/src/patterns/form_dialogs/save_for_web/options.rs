@@ -20,7 +20,7 @@ use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource, PresetWords,
+    NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetPicker, PresetRow, PresetSource, PresetWords, same_name,
 };
 use crate::pickers::{Select, UnitSelect};
 
@@ -385,9 +385,9 @@ pub(super) fn switch_format(options: &mut SaveForWebOptions, presets: &[WebPrese
     }
 }
 
-/// One preset row per name, keyed by the name.
-fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
-    names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect()
+/// Why a preset cannot have the name `typed`: one of `names` has it in any letter case, accented letters included.
+fn name_error(names: &&[String], typed: &str) -> Option<PresetError> {
+    names.iter().any(|name| same_name(name, typed)).then_some(PresetError::NameTaken)
 }
 
 /// Prefer the selected preset when more than one preset has the current settings.
@@ -404,7 +404,10 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
     let Kit { words, presets, .. } = *kit;
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
     live.follow_pick(&names);
-    let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
+    let listed: Vec<PresetRow<String>> = names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect();
+    let built_in: Vec<String> = presets.iter().filter(|preset| preset.built_in).map(|preset| preset.name.clone()).collect();
+    let preset_words = Env::of(ui).words::<PresetWords>();
+    let rows = PresetSource::named(&listed, &built_in, names.as_slice(), name_error, &preset_words);
     let held = held_preset(kit, options, live.picked_preset.as_deref()).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
@@ -412,12 +415,10 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
         .unmatched_row(words.unnamed.clone());
     let named = NamedPresetRow::new(words.preset.clone(), picker)
         .suggest_name(words.new_preset_name.as_str().to_owned())
-        .check_name(NameCheck::new(names.as_slice(), |names, typed| {
-            names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
-        }))
-        .built_in(|key| presets.iter().any(|preset| preset.built_in && preset.name == *key))
+        .check_name(NameCheck::new(names.as_slice(), name_error))
+        .built_in(|key| built_in.contains(key))
         .show(ui);
-    for event in named.events {
+    for event in named.into_events(|key| built_in.contains(key)) {
         match event {
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
@@ -495,8 +496,8 @@ fn save_settings_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, l
     let menu_words = env.words::<PresetMenuWords>();
     let preset_words = env.words::<PresetWords>();
     let Some(mut draft) = live.save_settings.clone() else { return };
-    let names: Vec<&str> = kit.presets.iter().map(|preset| preset.name.as_str()).collect();
-    let check = NameCheck::new(names, |names, typed| names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken));
+    let names: Vec<String> = kit.presets.iter().map(|preset| preset.name.clone()).collect();
+    let check = NameCheck::new(names.as_slice(), name_error);
     let naming = Naming::new(Some(&check), &preset_words.name_taken, &preset_words.name_invalid);
     let (mut submitted, mut escaped) = (false, false);
     row(ui, &menu_words.settings_name, "settings-name", |ui| {

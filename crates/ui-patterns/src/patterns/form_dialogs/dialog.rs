@@ -3,8 +3,7 @@
 
 use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource,
-    PresetWords,
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource, PresetWords,
 };
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
@@ -1263,28 +1262,28 @@ fn show_presets(
         built_in: &'a [String],
         name_taken: Label,
     }
-    let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
-    let rename_problem = |listed: &Listed<'_>, key: &String, name: &str| {
-        let name = name.trim().to_lowercase();
-        let used = listed.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
-            || listed.rows.iter().any(|row| row.key != *key && row.label.trim().to_lowercase() == name);
-        used.then(|| listed.name_taken.clone())
-    };
+    let editable =
+        |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key) && listed.rows.iter().any(|row| !row.is_group() && row.key == *key);
+    let rename_problem =
+        |listed: &Listed<'_>, key: &String, name: &str| name_used(listed.rows, listed.built_in, key, name).then(|| listed.name_taken.clone());
     let source = PresetSource::new(
         Listed { rows: presets.rows, built_in: presets.built_in, name_taken: Env::of(ui).words::<PresetWords>().name_taken.clone() },
         PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
     );
     let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
-    let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
+    let listed = presets.rows.iter().filter(|row| !row.is_group()).map(|row| row.label.as_str());
+    let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(listed).collect();
     let check = NameCheck::new(taken, |taken, name| {
         let name = name.to_lowercase();
         taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
     let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
-    if !shown.events.is_empty() {
-        *rename_clash = false;
-    }
-    for event in shown.events {
+    for event in shown.into_events(|key| presets.built_in.contains(key)) {
+        // A list whose presets changed while a name was typed can report one that is taken now.
+        *rename_clash = matches!(&event, NamedPresetEvent::Rename { key, text, .. } if name_used(presets.rows, presets.built_in, key, text));
+        if *rename_clash {
+            continue;
+        }
         match event {
             NamedPresetEvent::Apply(name) => {
                 if let Some((_, preset)) = presets.values.iter().find(|(preset, _)| *preset == name) {
@@ -1305,29 +1304,18 @@ fn show_presets(
             _ => {}
         }
     }
-    // Browser actions identify their row by name even when it cannot be applied.
-    for event in shown.picker {
-        match event {
-            PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
-                let name = text.to_lowercase();
-                let used = presets.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
-                    || presets.rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name);
-                *rename_clash = used;
-                if !used {
-                    events.push(NamedPresetEvent::Rename { key, text });
-                }
-            }
-            PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
-                *rename_clash = false;
-                events.push(NamedPresetEvent::Delete(key));
-            }
-            _ => {}
-        }
-    }
     if *rename_clash {
         let words = Env::of(ui).words::<PresetWords>();
         Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
     }
+}
+
+/// Whether a built-in preset, or a preset of `rows` other than `key`, has `name` in any letter case. The heading of a
+/// group is no preset's name.
+fn name_used(rows: &[PresetRow<String>], built_in: &[String], key: &str, name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+        || rows.iter().any(|row| !row.is_group() && row.key != key && row.label.trim().to_lowercase() == name)
 }
 
 /// The current preset of `values`. While they hold the `applied` one as it applies, it is that one, under a new name
@@ -1416,7 +1404,10 @@ pub(crate) fn apply_answers(params: &[Param], values: &mut DialogFields, answers
 /// What the footer of an installed Reset footer reads from the body.
 #[derive(Clone, Copy, Default)]
 struct Footing {
+    /// Whether the values differ from the opening ones.
     changed: bool,
+    /// Whether the Alt replacement for Cancel would change something.
+    resets: bool,
     ok: Option<bool>,
 }
 
@@ -1720,7 +1711,7 @@ impl ResetFooter {
             .buttons(self.buttons(accept, false).into_iter().chain(extra).chain(reset))
             .settle_buttons(move |cx, buttons| {
                 let footing = *cx.memory::<Footing>();
-                settle.settle(buttons, footing.changed);
+                settle.settle(buttons, footing.resets);
                 if let (Some(ok), Some(accept)) = (footing.ok, buttons.first_mut()) {
                     accept.set_enabled(ok);
                 }
@@ -1767,7 +1758,13 @@ impl ResetFooter {
     /// Reports the body's edit state and OK availability to the [installed](ResetFooter::install) footer in the
     /// same pass. The `changed` flag enables the Alt replacement for Cancel. The explicit Reset stays enabled.
     pub fn report(cx: &mut BodyCx<'_>, changed: bool, ok: bool) {
-        *cx.memory::<Footing>() = Footing { changed, ok: Some(ok) };
+        Self::report_reset(cx, changed, changed, ok);
+    }
+
+    /// [`report`](ResetFooter::report) for a Reset that does not set the opening values: `resets`, whether it would
+    /// change something, enables the Alt replacement for Cancel, and `changed` compares with the opening values.
+    pub(super) fn report_reset(cx: &mut BodyCx<'_>, changed: bool, resets: bool, ok: bool) {
+        *cx.memory::<Footing>() = Footing { changed, resets, ok: Some(ok) };
         Dialog::report_changed(cx, changed);
     }
 
@@ -2585,11 +2582,13 @@ impl HostedParamDialog {
         self.requests.take_help_link()
     }
 
-    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them.
-    fn reset_goal(&self) -> DialogFields {
+    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them. `None` in a dialog whose
+    /// footer never shows Reset: a read-only one, or one with neither `alt_resets` nor a Reset button.
+    fn reset_goal(&self) -> Option<DialogFields> {
         let mut fields = self.fields.clone();
-        let reset_to = (self.build)(&mut fields).reset_to;
-        reset_target(&self.opening, reset_to.as_ref())
+        let ParamDialog { read_only, alt_resets, reset_button, reset_to, .. } = (self.build)(&mut fields);
+        let resets = !read_only && (alt_resets || reset_button);
+        resets.then(|| reset_target(&self.opening, reset_to.as_ref()))
     }
 
     /// Reconciles model invalidations with the registered drafts before acceptance can read them.
@@ -3055,18 +3054,18 @@ impl StackDialog for HostedParamDialog {
         Ok(())
     }
 
-    /// Whether the Reset footer's restore would change the values.
+    /// Whether the dialog has a Reset that would change the values.
     fn can_reset(&self) -> bool {
-        self.fields != self.reset_goal()
+        self.reset_goal().is_some_and(|goal| self.fields != goal)
     }
 
-    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them.
+    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them. `true` also when the dialog
+    /// has these values already; `false`, with the dialog as it was, when its footer never shows Reset.
     fn reset(&mut self, ctx: &Context) -> bool {
+        let Some(goal) = self.reset_goal() else { return false };
         self.retire_drafts(ctx);
-        let target = self.reset_goal();
-        let changed = self.fields != target;
-        self.fields = target;
-        changed
+        self.fields = goal;
+        true
     }
 
     /// Answers OK as the button does: none while OK is disabled. The result keeps what a remembering dialog saves. A

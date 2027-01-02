@@ -213,13 +213,14 @@ pub trait StackDialog: Any + Send {
         Ok(())
     }
 
-    /// Whether the dialog has a Reset now. `false` by default.
+    /// Whether the dialog has a Reset to run now. `false` by default. A dialog may answer `false` too while its values are
+    /// the ones that its Reset sets.
     fn can_reset(&self) -> bool {
         false
     }
 
-    /// Puts the values back as the dialog's Reset does; the dialog stays open. `false` when it has no Reset (the
-    /// default).
+    /// Puts the values back as the dialog's Reset does; the dialog stays open. `true` when the dialog has a Reset, also
+    /// when no value changes, and `false` when it has none (the default).
     fn reset(&mut self, _ctx: &Context) -> bool {
         false
     }

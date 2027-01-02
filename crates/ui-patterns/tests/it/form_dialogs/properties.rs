@@ -81,6 +81,39 @@ fn reset_panel_puts_the_shown_tabs_keys_back_to_their_defaults() {
     assert_eq!(values.borrow().number("indent"), Some(0.0), "Alt-Reset puts the other tab's keys back to the opening values");
 }
 
+/// An app runs Reset Panel where the button is enabled: on a tab that resets, also while every value of it is at its
+/// default. On a tab that does not reset and in a read-only dialog it answers `false` and keeps the values.
+#[trial]
+fn an_app_runs_reset_panel_where_the_button_is_enabled() {
+    for (case, tab, read_only, resets) in
+        [("a tab that resets", 0, false, true), ("a tab that does not reset", 1, false, false), ("a read-only dialog", 0, true, false)]
+    {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(900.0, 700.0));
+        let fields = DialogFields::from_pairs([("size", 30.0), ("indent", 7.0)]);
+        let dialog = HostedPropertiesDialog::new("properties", fields, move |values| {
+            PropertiesDialog::new("properties", "Properties", tabs(), values).read_only(read_only)
+        });
+        let id = host.borrow_mut().open(dialog);
+        assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, "tab", json!(tab)), Ok(()), "{case}");
+        fixture.settle();
+        let enabled = fixture.by_label("Reset Panel").is_some_and(|button| !fixture.tree().is_disabled_key(button.node));
+        assert_eq!(enabled, resets, "{case}: the button");
+
+        let size = if resets { 12.0 } else { 30.0 };
+        // The first run puts the values of the tab at their defaults, and the second one finds them there.
+        for run in [1, 2] {
+            let mut host = host.borrow_mut();
+            let dialog = host.get_mut_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open");
+            assert_eq!((dialog.can_reset_tab(), dialog.reset_tab()), (resets, resets), "{case}, run {run}");
+            let kept = (dialog.fields().number("size"), dialog.fields().number("indent"));
+            assert_eq!(kept, (Some(size), Some(7.0)), "{case}, run {run}");
+        }
+    }
+}
+
 #[trial]
 fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
     // The footer's button order is the platform's.

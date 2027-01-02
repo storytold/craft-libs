@@ -48,7 +48,7 @@ use crate::runtime::access::{Access, Name};
 use crate::runtime::cursor::PointerExtent;
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::{self, sub};
 use crate::runtime::motion;
 use crate::runtime::pass_state;
@@ -371,8 +371,24 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
 }
 
 /// Shows `tooltip` for a raw egui response during the app migration: the same delay, grace and placement as a
-/// component's tooltip, none of its pipeline.
+/// component's tooltip, none of its pipeline. On the response of a component, it has a timer and a layer apart from those
+/// of the component's own tooltip, and text typed into the component does not hide it.
 pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
+    let wants_input = response.hovered() || response.has_focus();
+    attach_as(response, tooltip, wants_input, crate::runtime::egui::response::is_pressed(response));
+}
+
+/// Shows `reason`, why the value of the field of `response` is refused, at once and for as long as the caller attaches
+/// it, wherever the pointer is. A press on the field, as one that moves the caret, does not dismiss it. The caller
+/// attaches it only while the field has the keyboard: egui's focus is on the field's text widget, whose id is not that of
+/// `response`, so `response.has_focus()` is false.
+pub(crate) fn attach_reason(response: &egui::Response, reason: Label) {
+    attach_as(response, &TooltipSpec::new(reason).when(TooltipWhen::Now).into(), true, false);
+}
+
+/// [`attach`], with `wants_input` for whether the pointer or the keyboard is on the response, and `pressed` for whether a
+/// press on it dismisses the tooltip in this pass.
+fn attach_as(response: &egui::Response, tooltip: &Tooltip, wants_input: bool, pressed: bool) {
     let ctx = &response.ctx;
     let Some(env) = Env::root_of(ctx) else { return };
     memory::register_owner(ctx, response.id);
@@ -381,7 +397,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
     let call = TipCall {
         ctx,
         owner: response.id,
-        id: response.id,
+        id: sub(response.id, "attached tip"),
         env: &env,
         layer: response.layer_id,
         rect: response.rect,
@@ -390,9 +406,9 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         rich: None,
         spec: Some(spec),
         at_pointer: false,
-        wants_input: response.hovered() || response.has_focus(),
+        wants_input,
         pointer_on: response.hovered(),
-        pressed: crate::runtime::egui::response::is_pressed(response),
+        pressed,
         typing: false,
         validity: false,
         opened: false,
@@ -501,9 +517,9 @@ fn show_tip(call: TipCall<'_>) {
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
     // The hovered hint is the same text whether or not popups show, so it is written before the tooltips gate.
-    // A pointer tip's own id names no shape: the pointer is on its owner.
+    // The own id of a pointer tip or an attached tooltip names no shape: the pointer is on the node it describes.
     if pointer_on && let Some(hint) = text() {
-        note_hint(ctx, if at_pointer { owner } else { id }, hint);
+        note_hint(ctx, describes.unwrap_or(id), hint);
     }
     // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves, except
     // rich content the tooltip spec shows independently of them.

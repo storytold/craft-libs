@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use super::event::PresetEvent;
 use super::files::{PresetFileRequest, PresetFiles};
-use super::model::{PresetError, PresetRow};
+use super::model::{PresetError, PresetRow, same_name};
 use super::panel_menu::PresetCommands;
 use super::picker::PresetPicker;
 use super::words::PresetWords;
@@ -166,6 +166,7 @@ pub struct Naming<'n, 'c> {
     check_name: Option<&'n NameCheck<'c>>,
     fallback: Option<&'n str>,
     own: Option<&'n str>,
+    others: Vec<&'n str>,
     taken: &'n Label,
     invalid: &'n Label,
 }
@@ -173,20 +174,48 @@ pub struct Naming<'n, 'c> {
 impl<'n, 'c> Naming<'n, 'c> {
     /// A new name checked by `check_name`, refused with `taken` or `invalid`.
     pub fn new(check_name: Option<&'n NameCheck<'c>>, taken: &'n Label, invalid: &'n Label) -> Self {
-        Naming { check_name, fallback: None, own: None, taken, invalid }
+        Naming { check_name, fallback: None, own: None, others: Vec::new(), taken, invalid }
+    }
+
+    /// The same check for a new name of the preset `key` of `rows`. Its present name is not refused, and another case of
+    /// that name is no clash unless another preset of `rows` has it.
+    pub fn renaming<K: PartialEq>(mut self, rows: &'n [PresetRow<K>], key: &K) -> Self {
+        (self.own, self.others) = own_and_others(rows, key);
+        self
     }
 
     /// Why `name` cannot be used, as the field shows it; an empty name is not refused here.
     pub fn problem(&self, name: &str) -> Option<Label> {
-        let own = self.own.is_some_and(|label| label.to_lowercase() == name.to_lowercase());
-        if name.is_empty() || own {
-            return None;
+        name_refusal(self.own, &self.others, name, |name| self.check_name?.refuses(name), self.taken, self.invalid)
+    }
+}
+
+/// The name of the preset `key` of `rows`, and the names of the other presets.
+pub(super) fn own_and_others<'r, K: PartialEq>(rows: &'r [PresetRow<K>], key: &K) -> (Option<&'r str>, Vec<&'r str>) {
+    let presets = || rows.iter().filter(|row| !row.is_group());
+    let own = presets().find(|row| row.key == *key).map(|row| row.label.as_str());
+    (own, presets().filter(|row| row.key != *key).map(|row| row.label.as_str()).collect())
+}
+
+/// Why `check` refuses `name` for the preset named `own`: `taken` or `invalid`. An empty name and `own` itself are not
+/// refused. Another case of `own` is not `taken` unless one of `others` has it.
+pub(super) fn name_refusal(
+    own: Option<&str>,
+    others: &[&str],
+    name: &str,
+    check: impl FnOnce(&str) -> Option<PresetError>,
+    taken: &Label,
+    invalid: &Label,
+) -> Option<Label> {
+    if name.is_empty() || own == Some(name) {
+        return None;
+    }
+    match check(name)? {
+        PresetError::NameTaken => {
+            let clash = !own.is_some_and(|own| same_name(own, name)) || others.iter().any(|other| same_name(other.trim(), name));
+            clash.then(|| taken.clone())
         }
-        let error = self.check_name?.refuses(name)?;
-        Some(match error {
-            PresetError::NameTaken => self.taken.clone(),
-            _ => self.invalid.clone(),
-        })
+        _ => Some(invalid.clone()),
     }
 }
 
@@ -226,7 +255,22 @@ pub struct NamedPresetOutput<K> {
     /// What the host carries out, in order.
     pub events: Vec<NamedPresetEvent<K>>,
     /// What the picker's browser reported besides the pick: renames, deletes and the footer's buttons.
+    /// [`into_events`](Self::into_events) gives the renames and deletes together with `events`.
     pub picker: Vec<PresetEvent<K>>,
+}
+
+impl<K> NamedPresetOutput<K> {
+    /// The row's `events`, then each rename and delete from the picker's open list as the row's own event. Those of a
+    /// preset that passes `built_in` are left out.
+    pub fn into_events(self, built_in: impl Fn(&K) -> bool) -> Vec<NamedPresetEvent<K>> {
+        let mut events = self.events;
+        events.extend(self.picker.into_iter().filter_map(|event| match event {
+            PresetEvent::Rename { key, text } if !built_in(&key) => Some(NamedPresetEvent::Rename { key, text }),
+            PresetEvent::Delete(key) if !built_in(&key) => Some(NamedPresetEvent::Delete(key)),
+            _ => None,
+        }));
+        events
+    }
 }
 
 impl<K> Outcome for NamedPresetOutput<K> {
@@ -258,8 +302,8 @@ enum Ask {
 ///
 /// - **Picker.** The host builds the `PresetPicker` and its bindings; a pick comes back as `Apply`.
 /// - **Prompt.** New opens the name field, focused, with the suggestion; Rename opens it with the current name. The host's
-///   `check_name` refuses a name, and the message shows through the field. A name equal to the current name, ignoring
-///   case, is no clash with itself, and the same name changes nothing.
+///   `check_name` refuses a name, and the message shows through the field. Another case of the
+///   current name is no clash unless another preset has it, and the same name changes nothing.
 /// - **Built-in presets.** `built_in` presets cannot be renamed or deleted, and show "(built-in)" after their name
 ///   unless the scope's [`BuiltInMark`] is `Untagged`.
 /// - **Files.** `files` adds its Load, Replace and Save entries.
@@ -600,7 +644,11 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
         let words = self.words;
         let fallback = draft.target.is_none().then_some(self.suggestion);
         let target_label = draft.target.as_ref().and_then(|key| self.rows.iter().find(|row| row.key == *key)).map(|row| row.label.as_str());
-        let naming = Naming { check_name: self.check_name, fallback, own: target_label, taken: &words.name_taken, invalid: &words.name_invalid };
+        let naming = Naming { fallback, ..Naming::new(self.check_name, &words.name_taken, &words.name_invalid) };
+        let naming = match &draft.target {
+            Some(key) => naming.renaming(self.rows, key),
+            None => naming,
+        };
         let field = Field::new(words.name.clone()).id_salt("name");
         let field = if self.own_line { field.layout(FieldLayout::Inside) } else { field };
         let edit = field

@@ -1771,8 +1771,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 focus::request_now(ctx, focus::FocusTarget::Id(editor.response.id));
                 // The validation follows the editor's submitted value, so attach its immediate
                 // framework tooltip to the response that already exists.
-                let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
-                crate::contract::tooltip::attach(&editor.response, &tip);
+                crate::contract::tooltip::attach_reason(&editor.response, message);
                 // The field keeps the focus (requested above), so the hold goes on through the refused name.
                 if comp.items().rename_ignores_down && !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx) {
                     hold_down(ctx, id);
@@ -1789,8 +1788,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 && let Some(message) = comp.rename_problem(key, &self.renaming.draft)
             {
                 let message = Env::of(row_ui).view().resolve(&message);
-                let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
-                crate::contract::tooltip::attach(&editor.response, &tip);
+                crate::contract::tooltip::attach_reason(&editor.response, message);
             }
             // A pass that only measures keeps no focus, so it neither opens nor ends the hold.
             let real = !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx);
