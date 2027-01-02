@@ -1986,6 +1986,12 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-imaging: a Vanishing Point corner drag no longer leaves a concave plane
+
+- While a dragged corner would make the plane one the scene calls invalid, the corner is shown where the drag began. It
+  follows the pointer again at a valid place. A plane that was already invalid at the press follows the pointer as
+  before.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
