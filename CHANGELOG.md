@@ -1723,6 +1723,11 @@ Each is off, or as before, unless the app sets it.
 - In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
   the detail pane also wrote it after a command that has the shortcut in the same scope.
 
+### craft-video: widescreen camcorder DV is 16:9
+
+- `dv::header` reads display select mode 111 of a consumer DV frame as 16:9. Camcorders write it, and such recordings
+  came out as 4:3.
+
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
 - A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.

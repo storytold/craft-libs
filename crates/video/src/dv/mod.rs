@@ -178,10 +178,12 @@ pub fn header(frame: &[u8]) -> Result<Header> {
     };
     // The VAUX source control pack (Table 14): the display select mode, 010 is 16:9 full format (000 is 4:3, the
     // others reserved; Table 28 leaves the pack of an IEC 61834 frame, APT 000, to IEC 61834, which is not public, so
-    // those are read by Table 14 too); the interlace flag, 0 is noninterlaced; the first/second field flag, 1 when
-    // field 1 comes first (the lower line of each pair, Fig. 15).
+    // those are read by Table 14 too, and 111 is 16:9 as well: camcorders write it, see README.md); the interlace
+    // flag, 0 is noninterlaced; the first/second field flag, 1 when field 1 comes first (the lower line of each pair,
+    // Fig. 15).
     let control = vaux_pack(frame, system, 0x61);
-    let wide = control.is_some_and(|pack| pack[2] & 0x07 == 0b010);
+    let consumer = apt & 0x07 == 0;
+    let wide = control.is_some_and(|pack| matches!((pack[2] & 0x07, consumer), (0b010, _) | (0b111, true)));
     let field_order = match control.map(|pack| pack[3]) {
         Some(flags) if flags & 0x10 == 0 => FieldOrder::Progressive,
         Some(flags) if flags & 0x40 == 0 => FieldOrder::TopFieldFirst,
