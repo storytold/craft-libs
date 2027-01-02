@@ -264,6 +264,8 @@ pub(super) struct SaveView<'a> {
     /// The width and height of the first photo saved, in pixels, for the size Resize to Fit gives it; `None` when the
     /// app gave none.
     pub(super) pixels: Option<[u32; 2]>,
+    /// The app's writer finds the JPEG quality itself while Limit File Size is on.
+    pub(super) limit_finds_quality: bool,
     /// A save is running: Save waits until it has ended.
     pub(super) running: bool,
 }
@@ -540,8 +542,11 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
     check(ui, &words.remove_location, &mut draft.remove_location, false, "remove-location");
     Text::new(words.metadata_note.clone()).role(TypeRole::Caption).show(ui);
     Row::new().id_salt("quality").show(ui, |ui, _| {
+        // Where the app's writer finds the quality itself under a size limit, the quality is not the user's to set
+        // while the limit is on: both controls are disabled and keep their value.
+        let chosen = !(view.limit_finds_quality && draft.limit_size);
         let mut quality = u32::from(draft.quality);
-        whole(ui, &words.quality, &mut quality, 0.0..=f64::from(MAX_QUALITY), true, "quality");
+        whole(ui, &words.quality, &mut quality, 0.0..=f64::from(MAX_QUALITY), chosen, "quality");
         draft.quality = u8::try_from(quality.min(u32::from(MAX_QUALITY))).unwrap_or(MAX_QUALITY);
         let bands: Vec<Entry<QualityBand>> = QualityBand::ALL
             .iter()
@@ -555,9 +560,8 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
                 Entry::new(*band, label.clone())
             })
             .collect();
-        if let Some(band) =
-            Select::new(words.quality_band.clone(), Bind::given(QualityBand::of(draft.quality)), &bands).id_salt("band").show(ui).value()
-        {
+        let list = Select::new(words.quality_band.clone(), Bind::given(QualityBand::of(draft.quality)), &bands).id_salt("band").enabled(chosen);
+        if let Some(band) = list.show(ui).value() {
             draft.quality = band.quality();
         }
     });

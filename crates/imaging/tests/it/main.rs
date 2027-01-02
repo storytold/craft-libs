@@ -65,6 +65,7 @@ pub(crate) mod raw_develop_reset;
 pub(crate) mod raw_develop_save_images;
 pub(crate) mod raw_develop_selection;
 pub(crate) mod raw_develop_sync;
+pub(crate) mod raw_save_limit_quality;
 pub(crate) mod raw_save_resize_defaults;
 pub(crate) mod scopes;
 pub(crate) mod select;
