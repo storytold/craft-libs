@@ -895,3 +895,26 @@ fn the_ticket_asks_the_driver_for_no_scaling() {
         assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
     }
 }
+
+/// Without the PDF rewrites a grayscale job whose pages stay in colour is not refused when the
+/// driver keeps colour: it prints in colour and the receipt says so. With the rewrites the same
+/// job is refused, as before. Grey pages, a driver that prints grey and a job that does not ask
+/// for grayscale get no colour note.
+#[trial]
+fn without_the_rewrites_a_colour_job_is_noted_not_refused() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let offers_grey = capabilities_xml(true, COLOR, COLLATE);
+    let color = ticket_xml(&gray, false).replace("psk:Monochrome", "psk:Color");
+    assert_eq!(grey_note(&color, &offers_grey, &gray, false).unwrap(), GreyNote::ColorPages);
+    assert!(grey_note(&color, &offers_grey, &gray, true).is_err(), "with the rewrites it is refused");
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    assert_eq!(grey_note(&color, &offers_grey, &grey_pages, false).unwrap(), GreyNote::GreyPagesColorMode);
+    assert_eq!(grey_note(&ticket_xml(&gray, false), &offers_grey, &gray, false).unwrap(), GreyNote::Quiet, "the driver prints grey");
+    assert_eq!(grey_note(&color, &offers_grey, &Job::default(), false).unwrap(), GreyNote::Quiet, "colour asked");
+    // A job with no saved driver settings gets the same note: the colour check needs no chosen settings.
+    assert_eq!(unconverted_colour(&color, &gray, false).unwrap(), Some(GreyNote::ColorPages));
+    assert_eq!(unconverted_colour(&color, &gray, true).unwrap(), None);
+    // The receipt says the pages stayed in colour; a job with nothing to say adds nothing.
+    assert!(GreyNote::ColorPages.receipt().contains("in color"));
+    assert!(GreyNote::Quiet.receipt().is_empty());
+}

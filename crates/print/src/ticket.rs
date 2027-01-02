@@ -276,6 +276,47 @@ pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &
     }
 }
 
+/// What the driver's grayscale choice came to, for a job that asks for grayscale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GreyNote {
+    /// Nothing to say: the job does not ask for grayscale, or the driver prints grey.
+    Quiet,
+    /// The pages are grey already, and the driver kept its colour mode.
+    GreyPagesColorMode,
+    /// The pages stay in colour because this build does not convert them, and the driver kept
+    /// its colour mode too.
+    ColorPages,
+}
+
+impl GreyNote {
+    /// The text that ends the receipt of the job for this note.
+    pub(crate) fn receipt(self) -> &'static str {
+        match self {
+            GreyNote::Quiet => "",
+            GreyNote::GreyPagesColorMode => crate::windows_route::COLOR_MODE_KEPT,
+            GreyNote::ColorPages => crate::windows_route::PAGES_IN_COLOR,
+        }
+    }
+}
+
+/// The grayscale note of a driver's `validated` ticket for `job`. `rewrites` says whether this
+/// build converts the pages (the `pdf-rewrite` feature). Without it a job that asks for grayscale
+/// with pages in colour is printed in colour and noted, not refused: the driver's own monochrome
+/// request is all that is left.
+pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewrites: bool) -> Result<GreyNote, Error> {
+    if let Some(note) = unconverted_colour(validated, job, rewrites)? {
+        return Ok(note);
+    }
+    Ok(if verify_chosen_grey(validated, capabilities_xml, job)? { GreyNote::GreyPagesColorMode } else { GreyNote::Quiet })
+}
+
+/// The note for a job whose colour pages this build does not convert: a grayscale job, without
+/// grey pages, whose driver ticket is not grey. Needs no chosen driver settings, so a job that
+/// has none gets the note too. `None` when the build converts the pages (`rewrites`).
+pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool) -> Result<Option<GreyNote>, Error> {
+    Ok((!rewrites && job.grayscale && !job.grey_pages && !ticket_is_grey(validated)?).then_some(GreyNote::ColorPages))
+}
+
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
 /// one size twice, a plotter's "ARCH D" next to a custom 24 × 36 in entry; the named one is
 /// preferred (from storytold/pdfcraft#599).
@@ -751,7 +792,9 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
     // Pages the caller has already made grey print grey whatever the driver does with colour, so
     // grey on the driver is best-effort: a driver with no grey option (Microsoft Print to PDF), or
     // only a vendor's own (storytold/pdfcraft#5806), still prints.
-    if job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
+    // Without the `pdf-rewrite` feature the pages are not converted, so a driver that drops the
+    // request prints in colour, noted by `grey_note`, rather than refusing the job.
+    if cfg!(feature = "pdf-rewrite") && job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
         return Err(refused("grayscale"));
     }
     if job.output_color() == Some(OutputColor::Color) && !option("PageOutputColor").is_some_and(|n| named(n, "Color")) {

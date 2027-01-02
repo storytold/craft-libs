@@ -10,6 +10,8 @@ autotests = false
 
 [package.metadata.craft]
 reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf"]
+# The facade's `print` feature keeps the Windows PDF rewrites its consumers had before the feature existed.
+facade-enables = ["pdf-rewrite"]
 
 [lib]
 # The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
@@ -18,6 +20,11 @@ harness = false
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]
+# Off by default: the Windows print path does not rewrite the PDF (no grayscale copy, no font
+# renaming, no image tiling) and prints it as it is. Consumers that want those rewrites opt in
+# with this feature; the `craft` facade's `print` feature enables it. It pulls in craft-pdf
+# (content) and craft-jpeg, and only on Windows, where the rewrites run.
+pdf-rewrite = ["dep:craft-pdf", "dep:craft-jpeg"]
 default = []
 # The printer and job settings widgets (`craft_print::ui`).
 ui = ["dep:craft-behavior", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
@@ -54,9 +61,10 @@ log = "0.4"
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The print-only copy of embedded fonts needs PDF object editing.
-craft-pdf = { workspace = true, features = ["content"] }
-craft-jpeg = { workspace = true }
+# The PDF rewrites of the Windows path (`pdf-rewrite`): the grayscale copy, the print-only
+# renaming of embedded fonts and the image tiles, which need PDF object editing and JPEG decoding.
+craft-pdf = { workspace = true, features = ["content"], optional = true }
+craft-jpeg = { workspace = true, optional = true }
 # The printer's driver and raw jobs, for PostScript printers (src/postscript.rs).
 craft-win32 = { workspace = true }
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
@@ -110,6 +118,10 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["AddEventListenerOptions", "Blob", "BlobPropertyBag", "Url", "HtmlCollection", "HtmlDialogElement", "HtmlIFrameElement", "HtmlImageElement", "HtmlElement", "Element", "Node", "Document", "Window", "Navigator", "Location", "CssStyleDeclaration"] }
 
 [dev-dependencies]
+# The tests of the PDF rewrites run with the feature on, so `cargo test` needs it on too: a
+# dev-dependency on this crate with the feature (the repo's self dev-dependency convention).
+# Normal builds and `cargo check --lib` keep it off.
+craft-print = { path = ".", features = ["pdf-rewrite"] }
 craft-jpeg = { workspace = true }
 craft-pdf = { workspace = true, features = ["content"] }
 craft-testkit = { workspace = true, features = ["log"] }

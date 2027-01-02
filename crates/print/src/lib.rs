@@ -5,6 +5,11 @@
 //! with the options as a PrintTicket, all in this process (`windows.rs`): no PowerShell or other
 //! program is started, so printing works where scripts are locked down. Other platforms report
 //! that printing isn't available yet; the print-ready PDF can still be saved.
+//!
+//! On Windows, the grayscale copy, font renaming and image tiles are built only with the
+//! `pdf-rewrite` feature. Without it a job prints the PDF as it is, and the job's grayscale
+//! request goes to the driver alone. A direct consumer of this crate enables `pdf-rewrite` to keep
+//! those rewrites; the `craft` facade's `print` feature does so.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -16,11 +21,13 @@ pub mod browser;
 pub mod cups;
 /// Sheets drawn by the application, sent through GDI (Windows).
 mod drawn;
-#[cfg(any(test, windows))]
+// The PDF rewrites of the Windows path. Without the `pdf-rewrite` feature the job prints the
+// original PDF, and these modules (and craft-pdf) are not built.
+#[cfg(all(feature = "pdf-rewrite", any(test, windows)))]
 mod font_names;
-#[cfg(any(test, windows))]
+#[cfg(all(feature = "pdf-rewrite", any(test, windows)))]
 mod grayscale;
-#[cfg(any(test, windows))]
+#[cfg(all(feature = "pdf-rewrite", any(test, windows)))]
 mod image_tiles;
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 mod lookups;

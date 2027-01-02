@@ -62,6 +62,21 @@ fn on_every_target(m: &Member, dep: &str) -> bool {
     m.manifest.get("dependencies").and_then(|d| d.as_table()).is_some_and(|deps| deps.contains_key(&format!("craft-{dep}")))
 }
 
+/// The crate's own features that its facade feature turns on with it: `[package.metadata.craft]
+/// facade-enables`, for a crate whose facade feature must keep a behaviour its default lacks.
+fn facade_enables(m: &Member) -> Vec<String> {
+    m.manifest
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|md| md.get("craft"))
+        .and_then(|c| c.get("facade-enables"))
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn expected(members: &[Member]) -> String {
     let optional = |dir: &str| members.iter().any(|m| m.dir == dir && !m.always_on());
     let mut out = String::from("[features]\n");
@@ -104,6 +119,9 @@ fn expected(members: &[Member]) -> String {
         };
         if !m.always_on() && !is_ui {
             let mut items = vec![format!("dep:craft-{}", m.dir)];
+            for feature in facade_enables(m) {
+                items.push(format!("craft-{}/{feature}", m.dir));
+            }
             for entry in m.features.get("ui").into_iter().flatten() {
                 match common::crate_of(entry) {
                     Some(dep) if dep != m.dir && optional(dep) && dep != "ui" && on_every_target(m, dep) && !items.contains(&dep.to_owned()) => {
