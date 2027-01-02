@@ -89,6 +89,10 @@ pub struct Document {
     structure_only: Option<Arc<HashSet<u32>>>,
     /// Object numbers a scan of the file didn't find: the file doesn't change, so it never will.
     unfound: Arc<Mutex<HashSet<u32>>>,
+    /// Where each `num gen obj` header of the file starts, found on the first scan for an object
+    /// the cross-reference data could not locate: later lookups find the positions of the number
+    /// in it without reading the file again.
+    headers: Arc<std::sync::OnceLock<objects::HeaderIndex>>,
     /// Encryption was added, changed or removed since opening: only a full save can apply it.
     encryption_changed: bool,
     /// Set by edits that must not leave earlier revisions in the file (redaction).

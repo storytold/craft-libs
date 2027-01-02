@@ -218,9 +218,33 @@ pub(super) struct ObjStm {
     /// position: (object number, byte offset within `data`), or `None` for a member whose number
     /// or offset is unusable ([`objstm_member`]).
     pub(super) index: Vec<Option<(u32, usize)>>,
+    /// First retained offset per number for stale positions and dropped aliases.
+    pub(super) offsets: std::collections::HashMap<u32, usize>,
+    /// The distinct member starts, ascending. A member's object ends before the next start, so it
+    /// is read only up to there ([`Self::member_data`]).
+    pub(super) starts: Vec<usize>,
     pub(super) data: Arc<Vec<u8>>,
     /// What parsing it read: the stream itself and its `/Length`, `/DecodeParms` and so on.
     pub(super) reads: Reads,
+}
+
+impl ObjStm {
+    pub(super) fn cache_bytes(&self) -> usize {
+        self.data
+            .capacity()
+            .saturating_add(self.index.capacity().saturating_mul(std::mem::size_of::<Option<(u32, usize)>>()))
+            .saturating_add(self.offsets.capacity().saturating_mul(std::mem::size_of::<(u32, usize)>() + 1))
+            .saturating_add(self.starts.capacity().saturating_mul(std::mem::size_of::<usize>()))
+    }
+
+    /// The bytes a member starting at `start` may be read from: up to the next member's start, or
+    /// the end of the data. One large body that many members start inside is read once by the
+    /// member before them, not again by each, however near their starts are.
+    pub(super) fn member_data(&self, start: usize) -> &[u8] {
+        let next = self.starts.partition_point(|&s| s <= start);
+        let end = self.starts.get(next).copied().unwrap_or(self.data.len());
+        &self.data[..end.min(self.data.len())]
+    }
 }
 
 /// Where member `num` of an object stream starts: its `offset` past `/First` (`first`), when the
@@ -375,11 +399,7 @@ impl ObjectReader {
             // Only insertion changes this private cache between reads. Most neighboring
             // objects reuse a decoded stream: do not sum the whole store for every object.
             if streams.len() != self.decoded_count {
-                let bytes = streams.values().fold(0usize, |bytes, stream| {
-                    bytes
-                        .saturating_add(stream.data.capacity())
-                        .saturating_add(stream.index.capacity().saturating_mul(std::mem::size_of::<Option<(u32, usize)>>()))
-                });
+                let bytes = streams.values().fold(0usize, |bytes, stream| bytes.saturating_add(stream.cache_bytes()));
                 if bytes > Self::STREAM_BYTES || streams.len() >= Self::OBJECTS {
                     // Retain one oversized active stream so its next object does not require
                     // decoding it again. That stream still obeys the document's decode cap.

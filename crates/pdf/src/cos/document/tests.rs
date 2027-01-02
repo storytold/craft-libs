@@ -3676,3 +3676,84 @@ fn a_spaced_key_read_from_a_clone_edit_is_not_listed_for_the_source() {
     assert!(doc.repaired_objects().is_empty(), "{:?}", doc.repaired_objects());
     assert!(doc.get(ObjRef::new(3, 0)).as_dict().is_some_and(|d| d.get(b"Universal PDF").is_none()));
 }
+
+/// An object stream whose members list one body offset twice reads the body once: the second
+/// member is no member, so a small index cannot make the reader parse one large body per entry.
+#[test]
+fn object_stream_members_sharing_a_body_offset_are_read_once() {
+    let file = Arc::new(object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0));
+    let stream = |header: &str, body: &str| {
+        let mut dict = Dict::new();
+        dict.set(b"Type".to_vec(), Object::name("ObjStm"));
+        dict.set(b"N".to_vec(), Object::Int(3));
+        dict.set(b"First".to_vec(), Object::Int(header.len() as i64));
+        crate::cos::Stream::from_raw(dict, format!("{header}{body}").into_bytes())
+    };
+    let mut doc = Document::open(file).unwrap();
+    doc.set(ObjRef::new(4, 0), stream("3 0 5 0 6 4 ", "<< /A 1 >> << /B 2 >>"));
+    let members = doc.objstm(4).unwrap();
+    let kept: Vec<Option<u32>> = members.index.iter().map(|m| m.map(|(num, _)| num)).collect();
+    assert_eq!(kept, vec![Some(3), None, Some(6)], "5 repeats 3's offset; 6 starts elsewhere");
+}
+
+/// Members whose starts differ by a byte are not aliases, but each is read only up to the next
+/// start: the body they start inside is read once, not once per member.
+#[test]
+fn object_stream_members_are_read_only_up_to_the_next_start() {
+    let file = Arc::new(object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0));
+    let body = "(".repeat(40) + &")".repeat(40);
+    let header = "3 0 5 1 6 2 ";
+    let mut dict = Dict::new();
+    dict.set(b"Type".to_vec(), Object::name("ObjStm"));
+    dict.set(b"N".to_vec(), Object::Int(3));
+    dict.set(b"First".to_vec(), Object::Int(header.len() as i64));
+    let mut doc = Document::open(file).unwrap();
+    doc.set(ObjRef::new(4, 0), crate::cos::Stream::from_raw(dict, format!("{header}{body}").into_bytes()));
+    let members = doc.objstm(4).unwrap();
+    let starts: Vec<usize> = members.index.iter().flatten().map(|&(_, start)| start).collect();
+    assert_eq!(starts.len(), 3, "distinct starts are all kept");
+    assert_eq!(members.member_data(starts[0]).len(), starts[1]);
+    assert_eq!(members.member_data(starts[1]).len(), starts[2]);
+    assert_eq!(members.member_data(starts[2]).len(), members.data.len(), "the last member reads to the end");
+}
+
+#[test]
+fn wrong_offsets_recover_signed_and_comment_separated_headers() {
+    let base = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "<< /N 3 >>"], "/Root 1 0 R");
+    let mut table = vec!["0 4".to_string()];
+    table.extend(table_entries(&base));
+    table[4] = "0000000001 00000 n ".into();
+    let original = b"3 0 obj";
+    let offset = base.windows(original.len()).position(|w| w == original).unwrap();
+    for header in ["3 +0 obj", "3 %comment\n0 obj", "3 +0 %comment\nobj"] {
+        let bytes = [&base[..offset], header.as_bytes(), &base[offset + original.len()..]].concat();
+        let doc = Document::open(Arc::new(with_table(&bytes, &table, 4))).unwrap();
+        let object = doc.try_get(3).unwrap();
+        assert!(matches!(&*object, Object::Dict(d) if d.int(b"N") == Some(3)), "{header}: {object:?}");
+    }
+}
+
+/// Objects whose cross-reference offsets are wrong are found through one index of the file's
+/// headers, not by reading the whole file for each of them.
+#[test]
+fn many_wrong_offsets_cost_one_read_of_the_file() {
+    let bodies: Vec<String> = std::iter::once("<< /Type /Catalog /Pages 2 0 R >>".to_string())
+        .chain(std::iter::once("<< /Type /Pages /Kids [] /Count 0 >>".to_string()))
+        .chain((3..=60).map(|n| format!("<< /N {n} >>")))
+        .collect();
+    let refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    let mut file = build(&refs, "/Root 1 0 R");
+    // Point objects 3.. at a spot inside the header line, where no object starts.
+    let table = file.windows(4).position(|w| w == b"xref").unwrap();
+    for n in 3..=60usize {
+        let at = table + "xref\n0 61\n".len() + 20 * n;
+        file[at..at + 10].copy_from_slice(b"0000000001");
+    }
+    let doc = Document::open(Arc::new(file)).unwrap();
+    FILE_SCANS.with(|scans| scans.set(0));
+    for n in 3..=60u32 {
+        let o = doc.try_get(n).unwrap();
+        assert!(matches!(&*o, Object::Dict(d) if d.int(b"N") == Some(i64::from(n))), "{n}: {o:?}");
+    }
+    assert_eq!(FILE_SCANS.with(std::cell::Cell::get), 1, "one read of the file for all of them");
+}
