@@ -142,7 +142,7 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     }
     let mut out = String::new();
     let mut stack: Vec<Mark> = Vec::new();
-    let mut link: Option<Arc<str>> = None;
+    let mut link: Option<(Arc<str>, Option<Arc<str>>)> = None;
     let close_all = |out: &mut String, stack: &mut Vec<Mark>| {
         while let Some(m) = stack.pop() {
             out.push_str(marker(m));
@@ -150,11 +150,11 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     };
     for (text, f, raw) in pieces {
         // Links are the outermost construct; a script or other non-web target is plain text.
-        let f_link = f.link.clone().filter(|l| craft_wordmodel::link::is_safe_href(l));
+        let f_link = f.link.clone().filter(|l| craft_wordmodel::link::is_safe_href(l)).map(|l| (l, f.link_tooltip.clone()));
         if f_link != link || raw.is_some() {
             close_all(&mut out, &mut stack);
-            if let Some(l) = &link {
-                out.push_str(&format!("]({})", link_target(l)));
+            if let Some((l, title)) = &link {
+                out.push_str(&link_end(l, title.as_deref()));
             }
             link = None;
             if let Some(r) = raw {
@@ -207,10 +207,39 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         out.push_str(&body);
     }
     close_all(&mut out, &mut stack);
-    if let Some(l) = &link {
-        out.push_str(&format!("]({})", link_target(l)));
+    if let Some((l, title)) = &link {
+        out.push_str(&link_end(l, title.as_deref()));
     }
     out
+}
+
+/// What ends a link to `l` after its text: the destination and, when the link has one, its title.
+///
+/// The title is quoted with whichever of `"…"`, `'…'` and `(…)` it does not itself hold, so it
+/// needs no escaped quote. A title holding all three is left out: it is not written with an
+/// escaped quote yet, though one is read.
+fn link_end(l: &str, title: Option<&str>) -> String {
+    let target = link_target(l);
+    let quoted = title.filter(|t| !t.trim().is_empty()).and_then(|t| {
+        let (open, close) = [('"', '"'), ('\'', '\''), ('(', ')')].into_iter().find(|&(o, c)| !t.contains([o, c]))?;
+        let mut out = String::with_capacity(t.len() + 2);
+        out.push(open);
+        for (i, c) in t.char_indices() {
+            // What a reader would decode is escaped, as in a destination; a line break is a space.
+            // So is `|`, which in a table cell would end the cell.
+            if matches!(c, '\\' | '|') || (c == '&' && entity_like(t.get(i + 1..).unwrap_or(""))) {
+                out.push('\\');
+            }
+            out.push(if c.is_control() { ' ' } else { c });
+        }
+        out.push(close);
+        Some(out)
+    });
+    match quoted {
+        // A title cannot follow an empty destination unless that is written `<>`.
+        Some(q) => format!("]({} {q})", if target.is_empty() { "<>" } else { &target }),
+        None => format!("]({target})"),
+    }
 }
 
 /// `l` as a Markdown link destination that reads back as exactly `l`, the target

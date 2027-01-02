@@ -1,4 +1,4 @@
-use super::blocks::{MAX_NEST, Refs, ref_label};
+use super::blocks::{MAX_NEST, Refs, ref_label, title_key};
 use super::{Arc, Fmt, HashMap, Inline, decode_entity, make_img, model};
 
 // ---- inlines ----
@@ -139,7 +139,8 @@ struct LinkScan<'a> {
 }
 
 impl<'a> LinkScan<'a> {
-    fn parse_at(&mut self, open: usize) -> Option<(&'a str, Arc<str>, usize)> {
+    /// The link that opens at `open`: its text, destination, title and the index after it.
+    fn parse_at(&mut self, open: usize) -> Option<(&'a str, Arc<str>, Option<Arc<str>>, usize)> {
         let bytes = self.text.as_bytes();
         let close = match self.known.get(&open).copied() {
             Some(found) => found,
@@ -156,9 +157,9 @@ impl<'a> LinkScan<'a> {
         let label_text = self.text.get(open + 1..close)?;
         if bytes.get(close + 1) == Some(&b'(') {
             let destination = link_dest(self.text, close + 1);
-            self.budget = self.budget.saturating_sub(destination.as_ref().map_or(self.text.len(), |d| d.1).saturating_sub(close));
-            let (destination, end) = destination?;
-            return Some((label_text, Arc::from(destination), end));
+            self.budget = self.budget.saturating_sub(destination.as_ref().map_or(self.text.len(), |d| d.2).saturating_sub(close));
+            let (destination, title, end) = destination?;
+            return Some((label_text, Arc::from(destination), title, end));
         }
         // Full and shortcut reference links use definitions collected before inline parsing.
         if self.refs.is_empty() {
@@ -185,12 +186,63 @@ impl<'a> LinkScan<'a> {
         }
         self.budget -= label.len();
         work(label.len());
-        Some((label_text, self.refs.get(&ref_label(label))?.clone(), end))
+        let label = ref_label(label);
+        let destination = self.refs.get(&label)?.clone();
+        Some((label_text, destination, self.refs.get(&title_key(&label)).cloned(), end))
     }
 }
 
-/// Parse `(dest "title")` at byte `at` (which holds `(`): (destination, index after `)`).
-fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
+/// A link's title as it is meant, from the text between its quotes: backslash escapes and
+/// entity references are read in one pass, as in the text around the link, so an escaped `&`
+/// starts no reference. An empty one is no title, and a long one is cut
+/// ([`model::kept_link_title`]).
+pub(super) fn link_title(raw: &str) -> Option<Arc<str>> {
+    let mut title = String::with_capacity(raw.len());
+    let mut i = 0;
+    while let Some(c) = raw.get(i..).and_then(|rest| rest.chars().next()) {
+        let rest = raw.get(i..).unwrap_or("");
+        i += c.len_utf8();
+        match c {
+            '\\' => match raw.get(i..).and_then(|after| after.chars().next()).filter(char::is_ascii_punctuation) {
+                Some(n) => {
+                    title.push(n);
+                    i += n.len_utf8();
+                }
+                None => title.push(c),
+            },
+            '&' => match entity_at(rest) {
+                Some((text, k)) => {
+                    title.push_str(&text);
+                    i += k;
+                }
+                None => title.push(c),
+            },
+            _ => title.push(c),
+        }
+    }
+    model::kept_link_title(title)
+}
+
+/// The entity reference `rest` starts with, at its `&`: what it stands for, and the index of
+/// its `;`.
+fn entity_at(rest: &str) -> Option<(String, usize)> {
+    let k = within(rest, 33).find(';')?;
+    let name = rest.get(1..k)?;
+    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
+    if let Some(num) = name.strip_prefix('#') {
+        let (digits, max) = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 6),
+            None => (num, 7),
+        };
+        if digits.len() > max {
+            return None;
+        }
+    }
+    decode_entity(name).map(|ch| (ch, k))
+}
+
+/// Parse `(dest "title")` at byte `at` (which holds `(`): (destination, title, index after `)`).
+fn link_dest(s: &str, at: usize) -> Option<(String, Option<Arc<str>>, usize)> {
     let rest = s.get(at..)?.strip_prefix('(')?;
     let mut i = at + 1;
     let ws = rest.len() - rest.trim_start().len();
@@ -235,18 +287,30 @@ fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
         (r.get(..end)?.to_string(), end)
     };
     i += used;
+    let mut title = None;
     let r = s.get(i..)?;
     let ws = r.len() - r.trim_start().len();
     i += ws;
     let r = s.get(i..)?;
     if let Some(q) = r.chars().next().filter(|c| matches!(c, '"' | '\'' | '(')) {
-        let close = if q == '(' { ')' } else { q };
-        let end = r.get(1..)?.find(close)?;
+        // The first closing mark not escaped by a backslash ends the title.
+        let close = if q == '(' { b')' } else { q as u8 };
+        let b = r.as_bytes();
+        let mut k = 1;
+        let end = loop {
+            match *b.get(k)? {
+                b'\\' => k += 1,
+                c if c == close => break k - 1,
+                _ => {}
+            }
+            k += 1;
+        };
         i += end + 2;
+        title = r.get(1..=end).and_then(link_title);
         let r = s.get(i..)?;
         i += r.len() - r.trim_start().len();
     }
-    if s.get(i..)?.starts_with(')') { Some((unescape(&dest), i + 1)) } else { None }
+    if s.get(i..)?.starts_with(')') { Some((unescape(&dest), title, i + 1)) } else { None }
 }
 
 fn unescape(s: &str) -> String {
@@ -362,7 +426,7 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                 let open = if img { i + 1 } else { i };
                 let parsed = if b.get(open) == Some(&b'[') { links.parse_at(open) } else { None };
                 match parsed {
-                    Some((inner, dest, end)) if img => {
+                    Some((inner, dest, _, end)) if img => {
                         flush!();
                         let alt: String = parse_inlines(inner, &Fmt::default(), depth + 1, refs)
                             .iter()
@@ -375,11 +439,12 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                         i = end;
                         text_start = i;
                     }
-                    Some((inner, dest, end)) if base.link.is_none() => {
+                    Some((inner, dest, title, end)) if base.link.is_none() => {
                         flush!();
                         let mut f = base.clone();
                         // A destination too long to keep leaves its text unlinked.
                         f.link = (dest.len() <= model::MAX_LINK).then_some(dest);
+                        f.link_tooltip = title.filter(|_| f.link.is_some());
                         if f.link.is_none() {
                             model::dropped(model::Dropped::Link);
                         }
@@ -411,31 +476,15 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                     i += 1;
                 }
             }
-            b'&' => {
-                let rest = s.get(i..).unwrap_or("");
-                match within(rest, 33).find(';').and_then(|k| {
-                    let name = rest.get(1..k)?;
-                    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
-                    if let Some(num) = name.strip_prefix('#') {
-                        let (digits, max) = match num.strip_prefix(['x', 'X']) {
-                            Some(hex) => (hex, 6),
-                            None => (num, 7),
-                        };
-                        if digits.len() > max {
-                            return None;
-                        }
-                    }
-                    decode_entity(name).map(|ch| (ch, k))
-                }) {
-                    Some((ch, k)) => {
-                        flush!();
-                        push_text(&mut nodes, &ch, base);
-                        i += k + 1;
-                        text_start = i;
-                    }
-                    None => i += 1,
+            b'&' => match entity_at(s.get(i..).unwrap_or("")) {
+                Some((ch, k)) => {
+                    flush!();
+                    push_text(&mut nodes, &ch, base);
+                    i += k + 1;
+                    text_start = i;
                 }
-            }
+                None => i += 1,
+            },
             _ => i += 1,
         }
     }

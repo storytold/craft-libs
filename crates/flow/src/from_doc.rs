@@ -88,6 +88,7 @@ fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code:
         sup: e.vert_align == Some(VertAlign::Superscript),
         sub: e.vert_align == Some(VertAlign::Subscript),
         link: e.link.as_deref().map(Arc::from),
+        link_tooltip: e.link_tooltip.clone().filter(|_| e.link.is_some()).and_then(super::kept_link_title),
         color: match e.color {
             Some(TextColor::Rgb(c)) => Some(c),
             _ => None,
@@ -211,7 +212,7 @@ pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) ->
     // The style's monospaced font is code, unless the run has a font of its own.
     out.code |= base.code && out.font.is_none();
     if out.link.is_none() {
-        out.link = base.link;
+        (out.link, out.link_tooltip) = (base.link, base.link_tooltip);
     }
     // A direct automatic colour stands over the style's colour too.
     if out.color.is_none() && extra.is_none_or(|x| x.color != Some(TextColor::Auto)) {

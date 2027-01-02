@@ -2648,6 +2648,24 @@ Each is off, or as before, unless the app sets it.
   text, HTML, a bitmap or copied files then gives `ClipboardError::Unavailable`, and `ClipboardProbe` waits before it
   asks again, as after a failed connection.
 
+### craft-flow, craft-markdown, craft-html: a link keeps its title
+
+- `craft_flow::Fmt` has a new public field, `link_tooltip: Option<Arc<str>>`: the title of the span's link, `None` by
+  default. Code that builds an `Fmt` with every field named has to add it (`..Default::default()` already covers it);
+  no crate here did outside `craft-flow`. `to_doc` and `from_doc` carry it to and from
+  `CharProps::link_tooltip`, so a .docx file's link tooltip reaches the text formats.
+- Markdown reads the title of `[text](url "title")` and of a reference definition (`[label]: url "title"`) and writes it
+  back. Before, it was read and dropped. A title that holds `"`, `'` and a parenthesis together is not written.
+- Markdown reads a backslash-escaped quote in an inline link's title (`[text](url "a \" b")`) as part of the title, as
+  it does in a reference definition. Before, the title ended there, and the text was no link or was a link followed
+  by the rest of its title.
+- HTML reads and writes the `title` of `<a href>`.
+- A title is kept up to the new `craft_flow::MAX_LINK_TITLE` (4 KiB) and cut at a character past it, by the new
+  `craft_flow::kept_link_title`, which the Markdown and HTML readers and `to_doc` and `from_doc` use. A cut is reported
+  as the new variant `craft_flow::Dropped::LinkTitle`: code that matches on `Dropped` without a wildcard has to add it;
+  no crate here does outside `craft-flow`. Markdown reads a title's entity references as it reads them in text, and
+  writes a `|` in a title escaped, so it stays in its table cell.
+
 ### craft-artcraft-account, craft-artcraft-ui: a sign-in through the website or with Craft ID
 
 - `AccountConfig::sign_in` chooses between `SignInWay::Website`, which stays the default, and `SignInWay::CraftId`. The

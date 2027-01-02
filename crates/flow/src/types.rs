@@ -25,6 +25,10 @@ pub const MAX_FONT_NAME: usize = 256;
 /// kept (#3713).
 pub const MAX_LINK: usize = 8 << 10;
 
+/// Longest link title (tooltip) the importers keep, in bytes; a longer one is cut short at a
+/// character, and reported.
+pub const MAX_LINK_TITLE: usize = 4 << 10;
+
 /// Link and font bytes the document's runs may carry between them. A flow's spans share one
 /// copy of a name ([`Fmt`]), but every run of a document owns its own: past this budget, runs
 /// lose their link and font rather than multiply a small file into gigabytes (#3713).
@@ -50,6 +54,25 @@ pub fn kept_link(target: &str) -> Option<Arc<str>> {
     kept
 }
 
+/// `title` as a span's link title: `None` when it is blank, and cut at a character to
+/// [`MAX_LINK_TITLE`] when it is longer (then reported, see [`dropped`]). A title that fits is
+/// not copied when it is shared already.
+pub fn kept_link_title<T: AsRef<str> + Into<Arc<str>>>(title: T) -> Option<Arc<str>> {
+    let s = title.as_ref();
+    if s.trim().is_empty() {
+        return None;
+    }
+    if s.len() <= MAX_LINK_TITLE {
+        return Some(title.into());
+    }
+    dropped(Dropped::LinkTitle);
+    let mut end = MAX_LINK_TITLE;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).filter(|cut| !cut.trim().is_empty()).map(Arc::from)
+}
+
 /// What an importer leaves out to stay within a limit (review of #3873: no limit drops data
 /// without saying so).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +89,8 @@ pub enum Dropped {
     Spaces,
     /// Markdown table rows and columns past the table limits or the document's cell budget.
     TableCells,
+    /// A link title cut to [`MAX_LINK_TITLE`].
+    LinkTitle,
 }
 
 impl Dropped {
@@ -86,6 +111,7 @@ impl Dropped {
                 craft_wordmodel::table::MAX_ROWS,
                 MAX_TABLE_CELLS
             ),
+            Dropped::LinkTitle => format!("import: link titles longer than {MAX_LINK_TITLE} bytes are cut short"),
         }
     }
 
@@ -121,6 +147,9 @@ pub struct Fmt {
     pub sub: bool,
     /// Shared: every span of a link holds the same target.
     pub link: Option<Arc<str>>,
+    /// The link's title, which readers show as its tooltip (`[text](url "title")` in Markdown,
+    /// `title` in HTML, `w:tooltip` in a .docx file). Shared, as `link`; `None` without a link.
+    pub link_tooltip: Option<Arc<str>>,
     pub color: Option<Rgb>,
     /// Points.
     pub size: Option<f32>,

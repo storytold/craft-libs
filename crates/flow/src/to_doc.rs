@@ -25,6 +25,7 @@ pub fn char_props(f: &Fmt) -> CharProps {
             None
         },
         link: f.link.as_deref().filter(|l| !l.is_empty()).map(str::to_string),
+        link_tooltip: f.link_tooltip.clone().filter(|_| f.link.as_deref().is_some_and(|l| !l.is_empty())).and_then(super::kept_link_title),
         color: f.color.map(TextColor::Rgb),
         size: f.size.filter(|s| s.is_finite() && *s >= 1.0 && *s <= 1638.0),
         font: if f.code { Some(MONO_FONT.to_string()) } else { f.font.as_deref().filter(|s| !s.is_empty()).map(str::to_string) },
@@ -317,7 +318,7 @@ impl<'a> Builder<'a> {
                 if cp.link.is_some() || cp.font.is_some() {
                     dropped(Dropped::RunStrings);
                 }
-                (cp.link, cp.font) = (None, None);
+                (cp.link, cp.font, cp.link_tooltip) = (None, None, None);
             }
         }
         cp

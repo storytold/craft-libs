@@ -1212,6 +1212,7 @@ impl<'r> Builder<'r> {
             "a" => {
                 if let Some(href) = attr(attrs, "href").filter(|h| craft_wordmodel::link::is_safe_href(h)) {
                     fmt.link = model::kept_link(href.trim());
+                    fmt.link_tooltip = attr(attrs, "title").filter(|_| fmt.link.is_some()).and_then(model::kept_link_title);
                 }
             }
             _ => {}
