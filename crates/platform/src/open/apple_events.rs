@@ -40,7 +40,9 @@ struct Listening {
 /// discard the links of every scheme the app declares. An app with its own URL schemes needs a handler for its links.
 ///
 /// An open request that names more than 4096 items is refused with an error in its reply. A bookmark is silently
-/// refused if it cannot be resolved to the recorded file, including when the target is missing or a directory.
+/// refused if it fails craft-appkit's identity check or cannot be resolved, including when the target is missing or a
+/// directory. An explicit file identifier is matched strictly; a standard Finder bookmark is checked by its volume,
+/// creation date and stale-path rule, which is a bounded metadata heuristic and not strict identity.
 /// Plain file URLs pass their paths to the app even when the path is missing or names something other than a file.
 pub fn install(sender: IntakeSender) -> AppleEvents {
     let Some((events, inbox)) = DocumentEvents::install() else {

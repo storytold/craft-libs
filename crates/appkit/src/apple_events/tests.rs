@@ -219,8 +219,8 @@ fn a_moved_bookmark_never_opens_the_replacement_at_its_old_name() {
     std::fs::remove_dir_all(&directory).expect("clean up");
 }
 
-/// A bookmark that records neither a file resource identifier nor volume/creation-date identity cannot show that the
-/// resolved file is the recorded file, so it is refused even when Foundation still resolves it to the existing file.
+/// A bookmark that records neither a file resource identifier nor volume/creation-date metadata has nothing to check the
+/// resolved file against, so it is refused even when Foundation still resolves it to the existing file.
 #[test]
 fn a_bookmark_recording_no_identity_is_refused() {
     let directory = scratch("no-identity");

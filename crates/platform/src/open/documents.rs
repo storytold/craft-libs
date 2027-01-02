@@ -16,9 +16,11 @@ pub(crate) struct DocumentItem {
 ///
 /// A file URL opens at the path it names. A bookmark opens only at the path Foundation resolved it to, and only when
 /// that names an existing file: a bookmark Foundation could not resolve is refused, and so is one that resolved to no
-/// file now. `craft_appkit` has already refused a bookmark whose resolved file is not the file it recorded (by recorded
-/// file identity), so its path arrives here as `None`. Nothing is opened at a path the bookmark did not resolve to, so a
-/// file that now sits where the bookmark recorded its file is never opened for it.
+/// file now. `craft_appkit` has already refused a bookmark whose resolved file fails its identity check (for a standard
+/// bookmark, a metadata heuristic rather than strict identity), so its path arrives here as `None`. Nothing is opened
+/// at a path the bookmark did not resolve to. That is the only guarantee here: for a standard bookmark, a replacement
+/// at the recorded path can still be opened when it shares the recorded volume UUID and creation date and Foundation
+/// does not mark the bookmark stale, because the metadata heuristic cannot tell it from the recorded file.
 pub(crate) fn open_paths(items: &[DocumentItem]) -> Vec<PathBuf> {
     items
         .iter()
