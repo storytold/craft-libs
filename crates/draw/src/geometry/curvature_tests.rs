@@ -3,7 +3,7 @@
 use craft_ui::testing::trial;
 use kurbo::{CubicBez, ParamCurve, ParamCurveDeriv, Point};
 
-use super::curvature::{carried_handles, curvature_handles};
+use super::curvature::{carried_handles, curvature_handles, solved};
 
 fn p(x: f64, y: f64) -> Point {
     Point::new(x, y)
@@ -176,6 +176,83 @@ fn the_handles_do_not_depend_on_the_scale_of_the_coordinates() {
         for (i, (want, got)) in unit.iter().zip(curvature_handles(&scaled, &[], false)).enumerate() {
             let back = |h: Point| p(h.x / scale, h.y / scale);
             assert!(want.0.distance(back(got.0)) < 1e-3 && want.1.distance(back(got.1)) < 1e-3, "scale {scale}, anchor {i}: {want:?} {got:?}");
+        }
+    }
+}
+
+/// Anchors around a circle, each a little off it.
+fn bumpy_ring(count: u32) -> Vec<Point> {
+    let anchor = |i: u32| {
+        let (angle, radius) = (f64::from(i) / f64::from(count) * std::f64::consts::TAU, 500.0 + f64::from(i * 7 % 13) * 5.0);
+        p(radius * angle.cos(), radius * angle.sin())
+    };
+    (0..count).map(anchor).collect()
+}
+
+// A drag solves only the anchors at most two away from the dragged one (an open end: three) and the segments that touch
+// them (#12080).
+#[trial]
+fn a_moved_anchor_solves_only_what_is_near_it() {
+    for (closed, moved) in [(true, 150), (true, 0), (false, 150), (false, 0), (false, 3), (false, 299)] {
+        let mut anchors = bumpy_ring(300);
+        solved::forget();
+        solved::take_solves();
+        curvature_handles(&anchors, &[], closed);
+        let path = solved::take_solves();
+        assert!(path >= 2 * 299, "the first solve takes the whole path: {path}");
+        for step in 1..=10 {
+            anchors[moved].x += 1.5;
+            curvature_handles(&anchors, &[], closed);
+            let near = solved::take_solves();
+            assert!(near <= 6 + 6, "closed {closed}, anchor {moved}, move {step}: {near} solved again");
+        }
+    }
+}
+
+// A path carried on also solves its end as a short run, which must not drop the answers of a path longer than the
+// answers kept for short ones.
+#[trial]
+fn carrying_on_a_very_long_path_keeps_its_answers() {
+    let mut anchors = bumpy_ring(34_000);
+    let kept = curvature_handles(&anchors[..33_999], &[], false);
+    carried_handles(&anchors, &[], false, &kept);
+    for step in 1..=3 {
+        anchors[33_999].x += 1.5;
+        solved::take_solves();
+        carried_handles(&anchors, &[], false, &kept);
+        let near = solved::take_solves();
+        assert!(near <= 2 * (6 + 6), "move {step}: {near} solved again");
+    }
+}
+
+// What a path gives does not depend on what was solved before it: after moves, inserts, removals and corners the
+// handles are to the bit those of a path solved alone.
+#[trial]
+fn kept_answers_give_the_handles_of_a_path_solved_alone() {
+    for closed in [false, true] {
+        let mut anchors = bumpy_ring(12);
+        let mut corners = vec![false; 12];
+        let check = |anchors: &[Point], corners: &[bool], edit: &str| {
+            let bits = || curvature_handles(anchors, corners, closed).into_iter().flat_map(|(a, b)| [a.x, a.y, b.x, b.y].map(f64::to_bits));
+            let kept: Vec<u64> = bits().collect();
+            solved::forget();
+            assert_eq!(kept, bits().collect::<Vec<u64>>(), "closed {closed}: {edit}");
+        };
+        for i in 0..anchors.len() {
+            anchors[i].y += 20.0;
+            curvature_handles(&anchors, &corners, closed);
+            anchors[i].y -= 35.0;
+            check(&anchors, &corners, "a move");
+            corners[i] = !corners[i];
+            check(&anchors, &corners, "a corner");
+        }
+        anchors.insert(5, p(0.0, 0.0));
+        check(&anchors, &corners, "an insert");
+        anchors.insert(5, p(0.0, 0.0));
+        check(&anchors, &corners, "a double anchor");
+        while anchors.len() > 2 {
+            anchors.remove(anchors.len() / 2);
+            check(&anchors, &corners, "a removal");
         }
     }
 }

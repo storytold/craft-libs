@@ -26,7 +26,7 @@ pub fn carried_handles(anchors: &[Point], corners: &[bool], closed: bool, kept: 
     let extended = anchors.len() > kept.len();
     if extended && !closed && !kept.is_empty() {
         // As in Photoshop, a path carried on is a new Curvature run from its end.
-        let run = curvature_handles(anchors.get(last..).unwrap_or_default(), corners.get(last..).unwrap_or_default(), false);
+        let run = solve_handles(anchors.get(last..).unwrap_or_default(), corners.get(last..).unwrap_or_default(), false);
         for (slot, fresh) in handles.iter_mut().skip(last).zip(run) {
             *slot = fresh;
         }
@@ -85,6 +85,12 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 ///
 /// The result has one entry per anchor.
 pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> Vec<(Point, Point)> {
+    solved::make_room(anchors.len());
+    solve_handles(anchors, corners, closed)
+}
+
+/// [`curvature_handles`] without dropping any kept answer: a short run solved with a long path must not drop the path's.
+fn solve_handles(anchors: &[Point], corners: &[bool], closed: bool) -> Vec<(Point, Point)> {
     let n = anchors.len();
     let mut handles: Vec<(Point, Point)> = anchors.iter().map(|&a| (a, a)).collect();
     if n < 3 {
@@ -106,7 +112,7 @@ pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> V
             }
             continue;
         }
-        let (a, b) = segment_lengths(chord, frames[i], frames[j]);
+        let (a, b) = solved::segment_lengths(chord, frames[i], frames[j]);
         if !corner(i) {
             handles[i].1 = anchors[i] + frames[i].tangent * a;
         }
@@ -188,35 +194,138 @@ fn fold(a: Point, b: Point, c: Point) -> Option<Frame> {
 /// The curve's frame at every one of three or more `anchors`.
 fn frames(anchors: &[Point], closed: bool) -> Vec<Frame> {
     let n = anchors.len();
-    let at = |i: usize| anchors[i % n];
-    let inner = |i: usize| closed || (i > 0 && i + 1 < n);
-    let arcs: Vec<Option<Arc>> = (0..n).map(|i| inner(i).then(|| Arc::through(at(i + n - 1), at(i), at(i + 1))).flatten()).collect();
-    // The neighbours' circles must bend the same way about as much, else the anchor keeps the kappa-curve.
-    let share = |i: usize, arc: &Arc| {
-        let agree = |j: usize| match arcs[j % n] {
-            _ if !inner(j % n) => 1.0,
-            Some(other) => (other.curvature / arc.curvature).min(arc.curvature / other.curvature).max(0.0),
-            None => 0.0,
-        };
-        arc.share * agree(i + n - 1) * agree(i + 1)
-    };
-    // `i`: the inner anchor whose circle and kappa-curve give the frame at `k`, itself or the open end beside it.
-    let frame = |k: usize, i: usize| {
+    let frame = |k: usize| {
+        // The inner anchor whose circle and kappa-curve give the frame at `k`: itself or the one beside an open end.
+        let i = if closed { k } else { k.clamp(1, n - 2) };
         let first = if closed { i + n - 2 } else { i.saturating_sub(2) };
         let last = if closed { i + n + 2 } else { (i + 2).min(n - 1) };
-        let run: Vec<Point> = (first..=last).map(at).collect();
         let slot = if closed { 2 } else { k - first };
-        if k == i
-            && run.windows(3).all(|w| flat(w[0], w[1], w[2]))
-            && let Some(tip) = fold(at(i + n - 1), at(i), at(i + 1))
-        {
-            return tip;
-        }
-        let chord = || Frame::new(at(i + 1) - at(i + n - 1), 0.0).or_else(|| Frame::new(at(i + 1) - at(i), 0.0));
-        let base = kappa_frame(&run, slot).or_else(chord).unwrap_or(Frame { tangent: Vec2::ZERO, curvature: 0.0 });
-        arcs[i].map_or(base, |arc| arc.blend(base, at(k), share(i, &arc)))
+        let run: Vec<Point> = (first..=last).map(|i| anchors[i % n]).collect();
+        solved::frame(&run, slot)
     };
-    (0..n).map(|k| frame(k, if closed { k } else { k.clamp(1, n - 2) })).collect()
+    (0..n).map(frame).collect()
+}
+
+/// The frame at anchor `slot` of a `run`: the anchors at most two away from an inner anchor.
+fn frame(run: &[Point], slot: usize) -> Frame {
+    let end = run.len() - 1;
+    let i = slot.clamp(1, end - 1);
+    let arc = |j: usize| Arc::through(run[j - 1], run[j], run[j + 1]);
+    // The neighbours' circles must bend the same way about as much, else the anchor keeps the kappa-curve.
+    let share = |own: &Arc| {
+        let agree = |j: usize| match j {
+            j if j == 0 || j == end => 1.0,
+            j => arc(j).map_or(0.0, |other| (other.curvature / own.curvature).min(own.curvature / other.curvature).max(0.0)),
+        };
+        own.share * agree(i - 1) * agree(i + 1)
+    };
+    if slot == i
+        && run.windows(3).all(|w| flat(w[0], w[1], w[2]))
+        && let Some(tip) = fold(run[i - 1], run[i], run[i + 1])
+    {
+        return tip;
+    }
+    let chord = || Frame::new(run[i + 1] - run[i - 1], 0.0).or_else(|| Frame::new(run[i + 1] - run[i], 0.0));
+    let base = kappa_frame(run, slot).or_else(chord).unwrap_or(Frame { tangent: Vec2::ZERO, curvature: 0.0 });
+    arc(i).map_or(base, |own| own.blend(base, run[slot], share(&own)))
+}
+
+/// The frames and handle lengths solved on this thread, by the numbers they depend on: a drag, which asks for the whole
+/// path again on every move, solves only what is near the anchors that moved.
+pub(crate) mod solved {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use kurbo::{Point, Vec2};
+
+    use super::Frame;
+
+    /// The answers kept before they are all dropped, several long paths' worth (about 13 MB).
+    const MOST: usize = 1 << 16;
+    /// What a path has room for, for each of its anchors: its own two answers and as many for the moves of a drag.
+    const PER_ANCHOR: usize = 4;
+
+    /// The bits of a run's anchors, unused ones zero, its length and the slot.
+    type RunKey = ([[u64; 2]; 5], usize, usize);
+    /// The bits of a chord and of the frames at its ends.
+    type SegmentKey = [u64; 8];
+
+    #[derive(Default)]
+    struct Solved {
+        frames: HashMap<RunKey, Frame>,
+        lengths: HashMap<SegmentKey, (f64, f64)>,
+    }
+
+    impl Solved {
+        fn len(&self) -> usize {
+            self.frames.len() + self.lengths.len()
+        }
+    }
+
+    thread_local! {
+        static SOLVED: RefCell<Solved> = RefCell::default();
+    }
+
+    /// Makes room for the answers of a path of `anchors` anchors.
+    pub(super) fn make_room(anchors: usize) {
+        SOLVED.with_borrow_mut(|solved| {
+            if solved.len() > MOST.max(PER_ANCHOR * anchors) {
+                *solved = Solved::default();
+            }
+        });
+    }
+
+    /// [`super::frame`], solved once for each run.
+    pub(super) fn frame(run: &[Point], slot: usize) -> Frame {
+        let mut bits = [[0; 2]; 5];
+        for (bits, p) in bits.iter_mut().zip(run) {
+            *bits = [p.x.to_bits(), p.y.to_bits()];
+        }
+        let key = (bits, run.len(), slot);
+        SOLVED.with_borrow_mut(|solved| {
+            *solved.frames.entry(key).or_insert_with(|| {
+                #[cfg(test)]
+                count();
+                super::frame(run, slot)
+            })
+        })
+    }
+
+    /// [`super::segment_lengths`], solved once for each segment.
+    pub(super) fn segment_lengths(chord: Vec2, start: Frame, end: Frame) -> (f64, f64) {
+        let ends = [start, end].map(|f| [f.tangent.x, f.tangent.y, f.curvature]);
+        let [[a, b, c], [d, e, f]] = ends;
+        let key = [chord.x, chord.y, a, b, c, d, e, f].map(f64::to_bits);
+        SOLVED.with_borrow_mut(|solved| {
+            *solved.lengths.entry(key).or_insert_with(|| {
+                #[cfg(test)]
+                count();
+                super::segment_lengths(chord, start, end)
+            })
+        })
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static SOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    fn count() {
+        SOLVES.set(SOLVES.get() + 1);
+    }
+
+    /// How many answers were solved on this thread since the last call, kept ones not counted.
+    #[cfg(test)]
+    pub(crate) fn take_solves() -> usize {
+        SOLVES.take()
+    }
+
+    /// Drops this thread's answers.
+    #[cfg(test)]
+    pub(crate) fn forget() {
+        SOLVED.take();
+    }
 }
 
 /// The frame at anchor `slot` of the open kappa-curve through a `run` of three to five anchors: one quadratic

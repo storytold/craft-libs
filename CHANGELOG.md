@@ -5115,6 +5115,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `PresetBrowser::lead_version`: when a host gives another value, the browser starts its lead over, so no row stays
   marked after the host clears the selection. The list stays scrolled where it is and keeps the key focus.
 
+### craft-draw: dragging an anchor of a long Curvature path no longer lags
+
+- `curvature_handles` and `carried_handles` keep what they solved on the thread, so a move solves only the anchors near
+  the one that moved, and not the whole path again. The handles are the same to the bit. Apps change nothing.
+
 ### craft-draw: Space moves the anchor during a Convert Point drag
 
 - Holding Space while `BezierTool::Convert` or `DirectConvert` drags handles out of an anchor moves the anchor with its
