@@ -29,6 +29,9 @@ tokenizers = { version = "0.23", optional = true, default-features = false, feat
 
 [features]
 # Local GGUF inference on candle. Heavy dependency tree; apps opt in.
+# Downstream binaries enable GPU acceleration directly on `candle-core`/`candle-nn`/
+# `candle-transformers` (`cuda` or macOS `metal`), which Cargo unifies into this crate without
+# breaking `--workspace --all-features` on runners without CUDA or Apple SDKs.
 local = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]
 
 [dev-dependencies]

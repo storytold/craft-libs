@@ -18,12 +18,14 @@ pub enum Quality {
     Tiny,
     Small,
     Medium,
+    Large,
 }
 
 /// Which candle architecture loads the GGUF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
     Qwen2,
+    Qwen3,
     Llama,
 }
 
@@ -92,11 +94,11 @@ pub static MODELS: &[ModelEntry] = &[
     ModelEntry {
         id: "qwen2.5-1.5b-q4km",
         name: "Qwen2.5 1.5B Instruct (Q4_K_M)",
-        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
         file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        tokenizer_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/main/tokenizer.json",
-        sha256: None,
-        size_mb: 986,
+        tokenizer_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/989aa7980e4cf806f80c7fef2b1adb7bc71aa306/tokenizer.json",
+        sha256: Some("6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"),
+        size_mb: 1066,
         min_ram_gb: 4.0,
         rec_ram_gb: 8.0,
         license: "Apache-2.0",
@@ -104,14 +106,110 @@ pub static MODELS: &[ModelEntry] = &[
         arch: Arch::Qwen2,
         langs: "29+ languages incl. EN/ZH/FR/DE/ES/JA/KO/RU",
     },
+    ModelEntry {
+        id: "qwen3-4b-q4km",
+        name: "Qwen3 4B (Q4_K_M)",
+        url: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
+        file: "Qwen3-4B-Q4_K_M.gguf",
+        tokenizer_url: "https://huggingface.co/Qwen/Qwen3-4B/resolve/1cfa9a7208912126459214e8b04321603b3df60c/tokenizer.json",
+        sha256: Some("7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"),
+        size_mb: 2382,
+        min_ram_gb: 6.0,
+        rec_ram_gb: 12.0,
+        license: "Apache-2.0",
+        quality: Quality::Medium,
+        arch: Arch::Qwen3,
+        langs: "100+ languages incl. EN/ZH/FR/DE/ES/JA/KO/RU",
+    },
+    ModelEntry {
+        id: "qwen3-8b-q4km",
+        name: "Qwen3 8B (Q4_K_M)",
+        url: "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf",
+        file: "Qwen3-8B-Q4_K_M.gguf",
+        tokenizer_url: "https://huggingface.co/Qwen/Qwen3-8B/resolve/b968826d9c46dd6066d109eabc6255188de91218/tokenizer.json",
+        sha256: Some("d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"),
+        size_mb: 4795,
+        min_ram_gb: 12.0,
+        rec_ram_gb: 16.0,
+        license: "Apache-2.0",
+        quality: Quality::Large,
+        arch: Arch::Qwen3,
+        langs: "100+ languages incl. EN/ZH/FR/DE/ES/JA/KO/RU",
+    },
     // NOTE: Qwen2.5-3B was removed — its `qwen-research` license is
-    // non-commercial and breaks the permissive-only rule above. No
-    // permissively-licensed Medium-tier candidate is currently curated.
+    // non-commercial and breaks the permissive-only rule above.
+];
+
+/// One downloadable file for a multi-file safetensors embedding model.
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddingFile {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size_bytes: u64,
+}
+
+/// Curated local text-embedding model for semantic transcript search.
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddingModelEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub repo: &'static str,
+    pub revision: &'static str,
+    pub dim: usize,
+    pub size_mb: u64,
+    pub min_ram_gb: f32,
+    pub license: &'static str,
+    pub langs: &'static str,
+    pub files: &'static [EmbeddingFile],
+}
+
+/// Curated permissive local embedding models (MIT / Apache-2.0 only).
+pub static EMBEDDING_MODELS: &[EmbeddingModelEntry] = &[
+    EmbeddingModelEntry {
+        id: "bge-small-en-v1-5",
+        name: "BGE Small EN v1.5 (33M)",
+        repo: "BAAI/bge-small-en-v1.5",
+        revision: "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+        dim: 384,
+        size_mb: 128,
+        min_ram_gb: 1.0,
+        license: "MIT",
+        langs: "English",
+        files: &[
+            EmbeddingFile {
+                name: "config.json",
+                url: "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/config.json",
+                sha256: "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750",
+                size_bytes: 743,
+            },
+            EmbeddingFile {
+                name: "tokenizer.json",
+                url: "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/tokenizer.json",
+                sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+                size_bytes: 711396,
+            },
+            EmbeddingFile {
+                name: "model.safetensors",
+                url: "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/model.safetensors",
+                sha256: "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad",
+                size_bytes: 133466304,
+            },
+        ],
+    },
+    // NOTE: Snowflake Arctic Embed M v2.0 uses a GTE/RoPE architecture (`position_embedding_type:
+    // "rope"`), which Candle's BERT loader (`absolute` only) cannot execute; defer until a
+    // dedicated GTE/RoPE encoder is implemented.
 ];
 
 /// Look up a model by stable id.
 pub fn by_id(id: &str) -> Option<&'static ModelEntry> {
     MODELS.iter().find(|m| m.id == id)
+}
+
+/// Look up a curated embedding model by stable id.
+pub fn embedding_by_id(id: &str) -> Option<&'static EmbeddingModelEntry> {
+    EMBEDDING_MODELS.iter().find(|m| m.id == id)
 }
 
 /// Whether `entry` can run at all on this machine.
@@ -122,12 +220,14 @@ pub fn fits(caps: &MachineCaps, entry: &ModelEntry) -> bool {
 }
 
 /// The default suggestion for `caps`: best quality that fits, preferring
-/// 3B on roomy machines, 1.5B mid-range, 0.5B on small ones. Returns
-/// `None` when nothing fits — the UI then says so honestly instead of
-/// offering a download that can't run.
+/// 8B on high-VRAM workstations, 4B on mid-high machines, 1.5B mid-range,
+/// 0.5B on small ones. Returns `None` when nothing fits — the UI then says
+/// so honestly instead of offering a download that can't run.
 pub fn suggest(caps: &MachineCaps) -> Option<&'static ModelEntry> {
     let capable: Vec<&ModelEntry> = MODELS.iter().filter(|m| fits(caps, m)).collect();
-    let best_allowed = if caps.vram_gb.is_some_and(|v| v >= 6.0) || caps.ram_gb >= 16.0 {
+    let best_allowed = if caps.vram_gb.is_some_and(|v| v >= 10.0) || caps.ram_gb >= 32.0 {
+        Quality::Large
+    } else if caps.vram_gb.is_some_and(|v| v >= 6.0) || caps.ram_gb >= 16.0 {
         Quality::Medium
     } else if caps.ram_gb >= 8.0 {
         Quality::Small

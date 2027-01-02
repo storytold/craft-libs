@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod embed;
 mod error;
 mod provider;
 mod registry;
@@ -19,9 +20,10 @@ pub mod local;
 // the OS probe itself is native-only.
 pub mod probe;
 
+pub use embed::{Embedder, HashingEmbedder};
 pub use error::AiError;
+pub use provider::{GenOpts, Provider, ProviderInfo, is_loopback_url};
 #[cfg(not(target_arch = "wasm32"))]
-pub use provider::OpenAiCompat;
-pub use provider::{GenOpts, Provider, ProviderInfo};
-pub use registry::{Arch, MODELS, ModelEntry, Quality, by_id, fits, suggest};
+pub use provider::{LocalhostOpenAiCompat, OpenAiCompat};
+pub use registry::{Arch, EMBEDDING_MODELS, EmbeddingFile, EmbeddingModelEntry, MODELS, ModelEntry, Quality, by_id, embedding_by_id, fits, suggest};
 pub use translate::{PdfGrammar, Segment, TranslateGrammar, is_protected_token, segment, translate_segments};

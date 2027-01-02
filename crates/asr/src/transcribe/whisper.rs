@@ -62,6 +62,14 @@ fn merr(e: candle_core::Error) -> SpeechError {
     SpeechError::Model(e.to_string())
 }
 
+/// Maximum BPE prompt tokens prepended via `<|startofprev|>`.
+const MAX_PROMPT_TOKENS: usize = 180;
+/// Poll cancellation every N decoded tokens so Cancel responds well under 50 ms.
+const CANCEL_POLL_TOKENS: usize = 4;
+/// Disfluency-priming prompt that keeps Whisper in verbatim mode so spoken fillers survive
+/// decoding instead of being silently cleaned up.
+const DISFLUENCY_PROMPT: &str = "Umm, uh, ah, er, erm, hmm, like, you know, I mean.";
+
 pub struct Whisper {
     id: String,
     model: Mutex<Model>,
@@ -69,17 +77,25 @@ pub struct Whisper {
     alignment_heads: Vec<(usize, usize)>,
     suppress: Vec<u32>,
     begin_suppress: Vec<u32>,
+    filler_tokens: Vec<u32>,
+    compute_status: crate::ComputeStatus,
 }
 
 impl Whisper {
+    /// Load catalogue model `id` from its directory using automatic GPU/CPU selection.
+    pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
+        Self::load_on_device(dir, id, crate::ComputeDevice::Auto)
+    }
+
     /// Load catalogue model `id` from its directory (`config.json`, `generation_config.json`,
-    /// `tokenizer.json`, `model.safetensors`).
+    /// `tokenizer.json`, `model.safetensors`) onto `requested` compute device (falling back to CPU
+    /// automatically when GPU is unavailable).
     ///
     /// Each file is read once, its size and SHA-256 are checked against the catalogue entry, and
     /// those same bytes are parsed, so a file replaced after the check cannot be loaded unchecked.
     /// The dimensions in `config.json` are checked before they size the network, as the streaming
     /// engine checks them. A missing or mismatched file is [`SpeechError::NotInstalled`].
-    pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
+    pub fn load_on_device(dir: &Path, id: &str, requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
         let info = super::models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
         let mut files = crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;
         let mut read = |n: &str| crate::candle_backend::asset(&mut files, n).map_err(|e| SpeechError::Model(e.to_string()));
@@ -99,19 +115,43 @@ impl Whisper {
             .as_array()
             .map(|a| a.iter().filter_map(|x| x.as_u64().map(|v| v as u32)).collect())
             .unwrap_or_else(|| vec![220, tok.eot]);
-        let model = Model::load(cfg, weights).map_err(merr)?;
-        Ok(Self { id: id.to_string(), model: Mutex::new(model), tok, alignment_heads, suppress, begin_suppress })
+        let filler_tokens = tok.filler_token_ids();
+        let (device, mut compute_status) = crate::compute::resolve_device(requested);
+        let dtype = crate::compute::preferred_dtype(&device);
+        let tried_gpu = !device.is_cpu();
+        let model = match Model::load_on_device(cfg.clone(), weights, device, dtype) {
+            Ok(model) => model,
+            Err(gpu_err) if requested == crate::ComputeDevice::Auto && tried_gpu => {
+                // Re-read verified weights after partial GPU allocations are dropped, avoiding a
+                // second full-size RAM copy on the normal success path.
+                let mut retry_files =
+                    crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;
+                let retry_weights =
+                    crate::candle_backend::asset(&mut retry_files, "model.safetensors").map_err(|e| SpeechError::Model(e.to_string()))?;
+                compute_status.active = crate::ComputeBackend::Cpu;
+                compute_status.device_label = "CPU".into();
+                compute_status.fallback_reason = Some(format!("GPU model load failed: {gpu_err}"));
+                Model::load_on_device(cfg, retry_weights, candle_core::Device::Cpu, candle_core::DType::F32).map_err(merr)?
+            }
+            Err(err) => return Err(merr(err)),
+        };
+        Ok(Self { id: id.to_string(), model: Mutex::new(model), tok, alignment_heads, suppress, begin_suppress, filler_tokens, compute_status })
+    }
+
+    /// Which compute backend (CPU, CUDA GPU, Metal GPU) this loaded model is executing on.
+    pub fn compute_status(&self) -> &crate::ComputeStatus {
+        &self.compute_status
     }
 
     pub fn languages(&self) -> Vec<String> {
         self.tok.languages.iter().map(|l| l.0.clone()).collect()
     }
 
-    fn window(mel: &[f32], n_mels: usize, frames: usize, seek: usize) -> Vec<f32> {
-        let mut w = vec![0f32; n_mels * N_FRAMES];
-        for m in 0..n_mels {
-            let end = (seek + N_FRAMES).min(frames);
-            if seek < end {
+    fn window(mel: &[f32], n_mels: usize, frames: usize, seek: usize, range_end: usize, pad_value: f32) -> Vec<f32> {
+        let mut w = vec![pad_value; n_mels * N_FRAMES];
+        let end = (seek + N_FRAMES).min(range_end).min(frames);
+        if seek < end {
+            for m in 0..n_mels {
                 w[m * N_FRAMES..m * N_FRAMES + end - seek].copy_from_slice(&mel[m * frames + seek..m * frames + end]);
             }
         }
@@ -126,18 +166,48 @@ impl Whisper {
         Ok(best.unwrap_or_else(|| "en".into()))
     }
 
+    /// Build the decoder prompt tokens for a window, including optional `<|startofprev|>` custom
+    /// vocabulary / filler-preservation conditioning, and return `(prompt, sot_index)`.
+    fn build_prompt(&self, language: Option<&str>, opts: &Options) -> (Vec<u32>, usize) {
+        let mut prompt = Vec::new();
+        let text_prompt = compose_initial_prompt(opts.initial_prompt.as_deref(), opts.preserve_fillers);
+        if !text_prompt.is_empty()
+            && let Some(sop) = self.tok.start_of_prev
+        {
+            let encoded = self.tok.encode(&text_prompt, MAX_PROMPT_TOKENS);
+            if !encoded.is_empty() {
+                prompt.push(sop);
+                prompt.extend(encoded);
+            }
+        }
+        let sot_index = prompt.len();
+        prompt.push(self.tok.sot);
+        if self.tok.multilingual() {
+            let lang = language.unwrap_or("en");
+            prompt.push(self.tok.language_token(lang).unwrap_or(self.tok.sot + 1));
+            prompt.push(self.tok.transcribe);
+        }
+        (prompt, sot_index)
+    }
+
     /// Apply the timestamp rules and suppression to `logits` for the next token after `seq`
     /// (sampled tokens of this window, prompt excluded).
-    fn constrain(&self, logits: &mut [f32], seq: &[u32], max_ts: Option<u32>) {
+    fn constrain(&self, logits: &mut [f32], seq: &[u32], max_ts: Option<u32>, preserve_fillers: bool) {
         let tb = self.tok.timestamp_begin as usize;
         let ninf = f32::NEG_INFINITY;
         for &s in &self.suppress {
+            if preserve_fillers && self.filler_tokens.binary_search(&s).is_ok() {
+                continue;
+            }
             if let Some(v) = logits.get_mut(s as usize) {
                 *v = ninf;
             }
         }
         if seq.is_empty() {
             for &s in &self.begin_suppress {
+                if preserve_fillers && self.filler_tokens.binary_search(&s).is_ok() {
+                    continue;
+                }
                 if let Some(v) = logits.get_mut(s as usize) {
                     *v = ninf;
                 }
@@ -182,19 +252,35 @@ impl Whisper {
     }
 
     /// Greedy decode of one window. Returns sampled tokens (no prompt, no end-of-text), the mean
-    /// log-probability and the no-speech probability.
-    fn decode_window(&self, m: &mut Model, xa: &Tensor, prompt: &[u32]) -> Result<(Vec<u32>, f32, f32), SpeechError> {
+    /// log-probability and the no-speech probability. Polls `progress` every
+    /// [`CANCEL_POLL_TOKENS`] tokens so cancellation responds promptly.
+    fn decode_window(
+        &self,
+        m: &mut Model,
+        xa: &Tensor,
+        params: &DecodeWindowParams<'_>,
+        progress: ProgressFn,
+    ) -> Result<(Vec<u32>, f32, f32), SpeechError> {
         m.decoder.reset();
         let mut seq: Vec<u32> = Vec::new();
-        let (logits, _) = m.decoder.forward(prompt, xa, true, None).map_err(merr)?;
-        // no-speech probability from the start-of-transcript position
-        let first = logits.get(0).and_then(|l| l.get(0)).and_then(|l| l.to_vec1::<f32>()).map_err(merr)?;
+        let (logits, _) = m.decoder.forward(params.prompt, xa, true, None).map_err(merr)?;
+        // no-speech probability from the `<|startoftranscript|>` position
+        let first = logits
+            .get(0)
+            .and_then(|l| l.get(params.sot_index))
+            .and_then(|l| l.to_dtype(candle_core::DType::F32))
+            .and_then(|l| l.to_vec1::<f32>())
+            .map_err(merr)?;
         let no_speech = self.tok.no_speech.map(|ns| softmax_at(&first, ns as usize)).unwrap_or(0.0);
         let mut cur = Model::last_logits(&logits).map_err(merr)?;
         let mut sum_lp = 0f32;
-        for _ in 0..MAX_TOKENS.min(m.cfg.max_target_positions / 2) {
+        let max_steps = MAX_TOKENS.min(m.cfg.max_target_positions.saturating_sub(params.prompt.len()));
+        for step in 0..max_steps {
+            if step % CANCEL_POLL_TOKENS == 0 && !progress(params.frac, &format!("Transcribing {:.0}%", params.frac * 100.0)) {
+                return Err(SpeechError::Cancelled);
+            }
             let lp = log_softmax(&cur);
-            self.constrain(&mut cur, &seq, Some(50));
+            self.constrain(&mut cur, &seq, Some(50), params.preserve_fillers);
             let next = argmax(&cur);
             sum_lp += lp[next as usize];
             if next == self.tok.eot {
@@ -209,6 +295,24 @@ impl Whisper {
         }
         let avg = sum_lp / (seq.len() + 1) as f32;
         Ok((seq, avg, no_speech))
+    }
+}
+
+struct DecodeWindowParams<'a> {
+    prompt: &'a [u32],
+    sot_index: usize,
+    preserve_fillers: bool,
+    frac: f32,
+}
+
+/// Combine optional user custom-vocabulary/initial prompt with the disfluency-preservation hint.
+pub(crate) fn compose_initial_prompt(user_prompt: Option<&str>, preserve_fillers: bool) -> String {
+    let custom = user_prompt.map(str::trim).filter(|s| !s.is_empty());
+    match (preserve_fillers, custom) {
+        (true, Some(u)) => format!("{DISFLUENCY_PROMPT} {u}"),
+        (true, None) => DISFLUENCY_PROMPT.to_string(),
+        (false, Some(u)) => u.to_string(),
+        (false, None) => String::new(),
     }
 }
 
@@ -325,6 +429,152 @@ fn repeating(seq: &[u32], tb: u32) -> bool {
     false
 }
 
+struct SegmentDecodeCtx<'a> {
+    mel: &'a [f32],
+    pad_value: f32,
+    n_mels: usize,
+    total_frames: usize,
+    content_frames: usize,
+    opts: &'a Options,
+    trace: bool,
+    clock: std::time::Instant,
+}
+
+/// Merge adjacent Silero VAD frame ranges into contiguous Whisper decode chunks up to `max_frames`
+/// (29 s) whenever the silence gap between them is `<= max_gap_frames` (3 s). This avoids running
+/// Whisper's 30 s encoder separately on every 3-second utterance while still skipping long silences.
+fn pack_speech_ranges(ranges: Vec<std::ops::Range<usize>>, max_frames: usize, max_gap_frames: usize) -> Vec<std::ops::Range<usize>> {
+    let mut packed: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        if r.start >= r.end {
+            continue;
+        }
+        if let Some(last) = packed.last_mut() {
+            let gap = r.start.saturating_sub(last.end);
+            let combined_len = r.end.saturating_sub(last.start);
+            if gap <= max_gap_frames && combined_len <= max_frames {
+                last.end = last.end.max(r.end);
+                continue;
+            }
+        }
+        packed.push(r);
+    }
+    packed
+}
+
+impl Whisper {
+    fn decode_frame_range(
+        &self,
+        m: &mut Model,
+        ctx: &SegmentDecodeCtx<'_>,
+        range: std::ops::Range<usize>,
+        language: &mut Option<String>,
+        words: &mut Vec<Word>,
+        progress: ProgressFn,
+    ) -> Result<(), SpeechError> {
+        let mut seek = range.start;
+        while seek < range.end {
+            let frac = seek as f32 / ctx.content_frames.max(1) as f32;
+            if !progress(frac * 0.90, &format!("Transcribing {:.0}%", frac * 100.0)) {
+                return Err(SpeechError::Cancelled);
+            }
+            let seg_frames = N_FRAMES.min(range.end - seek);
+            let win = Self::window(ctx.mel, ctx.n_mels, ctx.total_frames, seek, range.end, ctx.pad_value);
+            let x = Tensor::from_vec(win, (1, ctx.n_mels, N_FRAMES), &m.device).map_err(merr)?;
+            let xa = m.encoder.forward(&x).map_err(merr)?;
+            if ctx.trace {
+                eprintln!("encode {:.3}s", ctx.clock.elapsed().as_secs_f64());
+            }
+            if self.tok.multilingual() && language.is_none() {
+                *language = Some(self.detect_language(m, &xa)?);
+            }
+            let (prompt, sot_index) = self.build_prompt(language.as_deref(), ctx.opts);
+            let params = DecodeWindowParams { prompt: &prompt, sot_index, preserve_fillers: ctx.opts.preserve_fillers, frac: frac * 0.90 };
+            let (toks, avg_lp, no_speech) = self.decode_window(m, &xa, &params, progress)?;
+            if ctx.trace {
+                eprintln!("decode {} tokens {:.3}s", toks.len(), ctx.clock.elapsed().as_secs_f64());
+            }
+            let skip = no_speech > 0.6 && avg_lp < -1.0;
+            let (advance, upto) = next_window(&self.tok, &toks, seg_frames, skip);
+            let text: Vec<u32> = toks.iter().copied().filter(|&t| t < self.tok.eot).collect();
+            if !skip && !text.is_empty() {
+                let text: Vec<u32> = toks[..upto].iter().copied().filter(|&t| t < self.tok.eot).collect();
+                // Alignment uses the `<|startoftranscript|> ... <|notimestamps|>` suffix (without `<|startofprev|>`).
+                let mut aprompt = prompt[sot_index..].to_vec();
+                aprompt.push(self.tok.no_timestamps);
+                let times = align::align(m, &xa, &aprompt, &text, self.tok.eot, &self.alignment_heads, seg_frames).map_err(merr)?;
+                let offset = seek * SAMPLES_PER_FRAME;
+                let limit = (seek + advance) * SAMPLES_PER_FRAME;
+                for (wtext, r) in tokenizer::group_words(&self.tok, &text) {
+                    let (s, e) = (times[r.start].0, times[r.end - 1].1);
+                    let a = (offset + s * SAMPLES_PER_FRAME).min(limit);
+                    let b = (offset + e * SAMPLES_PER_FRAME).min(limit).max(a);
+                    words.push(Word::new(wtext, sample_tick(a as i64), sample_tick(b as i64)));
+                }
+            }
+            if ctx.trace {
+                eprintln!("align {:.3}s", ctx.clock.elapsed().as_secs_f64());
+            }
+            seek += advance;
+        }
+        Ok(())
+    }
+}
+
+struct SpeechRanges {
+    ranges: Vec<std::ops::Range<usize>>,
+    vad_probs: Option<Vec<f32>>,
+}
+
+/// Optional neural VAD pre-segmentation: returns speech frame ranges and raw chunk probabilities
+/// when Silero VAD v5 is enabled and installed, or the full clip range otherwise.
+fn detect_speech_ranges(audio: &[f32], content_frames: usize, opts: &Options, progress: ProgressFn) -> Result<SpeechRanges, SpeechError> {
+    if opts.use_neural_vad
+        && let Some(dir) = opts.models_dir.as_deref()
+        && let Ok(vad) = super::vad_neural::SileroVad::load(dir, opts.device)
+    {
+        let probs = vad.probabilities(audio, progress)?;
+        let segs = super::vad_neural::collect_speech_segments(&probs, audio.len(), super::vad_neural::CHUNK_SAMPLES, &Default::default());
+        let ranges: Vec<std::ops::Range<usize>> = segs
+            .into_iter()
+            .filter_map(|s| {
+                let a = (s.start / SAMPLES_PER_FRAME).min(content_frames);
+                let b = s.end.div_ceil(SAMPLES_PER_FRAME).min(content_frames);
+                (b > a).then_some(a..b)
+            })
+            .collect();
+        let ranges = pack_speech_ranges(ranges, 2_900, 300);
+        return Ok(SpeechRanges { ranges, vad_probs: Some(probs) });
+    }
+    let mut ranges = Vec::new();
+    if content_frames > 0 {
+        ranges.push(0..content_frames);
+    }
+    Ok(SpeechRanges { ranges, vad_probs: None })
+}
+
+/// Tighten word bounds via optional neural VAD probabilities, classical energy VAD, and forced
+/// word alignment (Qwen3-ForcedAligner when installed + language-supported, else 5 ms acoustic
+/// onset + zero-crossing aligner).
+fn refine_word_bounds(audio: &[f32], vad_probs: Option<&[f32]>, t: &mut Transcript, opts: &Options, progress: ProgressFn) -> Result<(), SpeechError> {
+    if let Some(probs) = vad_probs {
+        super::vad_neural::tighten_words_with_probs(
+            probs,
+            super::vad_neural::CHUNK_SAMPLES,
+            super::vad_neural::VadParams::default().silence_threshold,
+            &mut t.words,
+        );
+    }
+    crate::transcribe::vad::tighten_words(audio, &mut t.words);
+    if opts.use_forced_aligner && !t.words.is_empty() {
+        use super::forced_align::{AcousticOnsetAligner, ForcedAligner};
+        // Neural Qwen3 alignment is not yet implemented; call the 5 ms acoustic onset aligner
+        // directly without touching the filesystem.
+        AcousticOnsetAligner::default().align(audio, &t.language, &mut t.words, progress)?;
+    }
+    Ok(())
+}
+
 impl Transcriber for Whisper {
     fn id(&self) -> String {
         self.id.clone()
@@ -334,13 +584,14 @@ impl Transcriber for Whisper {
         let mut m = self.model.lock().unwrap_or_else(|e| e.into_inner());
         let n_mels = m.cfg.num_mel_bins;
         let content_frames = audio.len() / SAMPLES_PER_FRAME;
+        if !progress(0.0, "Analysing audio") {
+            return Err(SpeechError::Cancelled);
+        }
+        let SpeechRanges { ranges, vad_probs } = detect_speech_ranges(audio, content_frames, opts, progress)?;
         let padding = N_FRAMES * SAMPLES_PER_FRAME;
         let mut padded = reserve_audio_buffer(audio.len(), padding)?;
         padded.extend_from_slice(audio);
         padded.extend(std::iter::repeat_n(0.0, padding));
-        if !progress(0.0, "Analysing audio") {
-            return Err(SpeechError::Cancelled);
-        }
         let trace = std::env::var_os("CRAFT_ASR_TRACE").is_some();
         let clock = std::time::Instant::now();
         let (frames, mel) = crate::transcribe::mel::log_mel(&padded, n_mels).map_err(SpeechError::Model)?;
@@ -353,63 +604,32 @@ impl Transcriber for Whisper {
             return Err(SpeechError::Model(format!("the model does not know the language `{}`", language.unwrap_or_default())));
         }
         let mut words: Vec<Word> = Vec::new();
-        let mut seek = 0usize;
-        while seek < content_frames {
-            let frac = seek as f32 / content_frames.max(1) as f32;
-            if !progress(frac * 0.95, &format!("Transcribing {:.0}%", frac * 100.0)) {
-                return Err(SpeechError::Cancelled);
-            }
-            let seg_frames = N_FRAMES.min(content_frames - seek);
-            let win = Self::window(&mel, n_mels, frames, seek);
-            let x = Tensor::from_vec(win, (1, n_mels, N_FRAMES), &m.device).map_err(merr)?;
-            let xa = m.encoder.forward(&x).map_err(merr)?;
-            if trace {
-                eprintln!("encode {:.3}s", clock.elapsed().as_secs_f64());
-            }
-            let mut prompt = vec![self.tok.sot];
-            if self.tok.multilingual() {
-                if language.is_none() {
-                    language = Some(self.detect_language(&mut m, &xa)?);
-                }
-                let lang = language.as_deref().unwrap_or("en");
-                prompt.push(self.tok.language_token(lang).unwrap_or(self.tok.sot + 1));
-                prompt.push(self.tok.transcribe);
-            }
-            let (toks, avg_lp, no_speech) = self.decode_window(&mut m, &xa, &prompt)?;
-            if trace {
-                eprintln!("decode {} tokens {:.3}s", toks.len(), clock.elapsed().as_secs_f64());
-            }
-            let skip = no_speech > 0.6 && avg_lp < -1.0;
-            let (advance, upto) = next_window(&self.tok, &toks, seg_frames, skip);
-            let text: Vec<u32> = toks.iter().copied().filter(|&t| t < self.tok.eot).collect();
-            if !skip && !text.is_empty() {
-                let text: Vec<u32> = toks[..upto].iter().copied().filter(|&t| t < self.tok.eot).collect();
-                let mut aprompt = prompt.clone();
-                aprompt.push(self.tok.no_timestamps);
-                let times = align::align(&mut m, &xa, &aprompt, &text, self.tok.eot, &self.alignment_heads, seg_frames).map_err(merr)?;
-                let offset = seek * SAMPLES_PER_FRAME;
-                let limit = (seek + advance) * SAMPLES_PER_FRAME;
-                for (wtext, r) in tokenizer::group_words(&self.tok, &text) {
-                    let (s, e) = (times[r.start].0, times[r.end - 1].1);
-                    let a = (offset + s * SAMPLES_PER_FRAME).min(limit);
-                    let b = (offset + e * SAMPLES_PER_FRAME).min(limit).max(a);
-                    words.push(Word::new(wtext, sample_tick(a as i64), sample_tick(b as i64)));
-                }
-            }
-            if trace {
-                eprintln!("align {:.3}s", clock.elapsed().as_secs_f64());
-            }
-            seek += advance;
+        let pad_value = mel.iter().copied().filter(|v| v.is_finite()).fold(f32::INFINITY, f32::min);
+        let pad_value = if pad_value.is_finite() { pad_value } else { -1.0 };
+        let ctx = SegmentDecodeCtx { mel: &mel, pad_value, n_mels, total_frames: frames, content_frames, opts, trace, clock };
+        for range in ranges {
+            self.decode_frame_range(&mut m, &ctx, range, &mut language, &mut words, progress)?;
         }
         let mut t = Transcript { language: language.unwrap_or_else(|| "en".into()), source: self.id.clone(), speakers: Vec::new(), words };
         t.normalize();
-        crate::transcribe::vad::tighten_words(audio, &mut t.words);
+        refine_word_bounds(audio, vad_probs.as_deref(), &mut t, opts, progress)?;
         if opts.diarize && !t.words.is_empty() {
             if !progress(0.96, "Labelling speakers") {
                 return Err(SpeechError::Cancelled);
             }
             let p = crate::transcribe::diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
-            crate::transcribe::diarize::diarize_cancellable(audio, &mut t, &p, progress)?;
+            let neural_done = if opts.use_neural_diarizer
+                && let Some(dir) = opts.models_dir.as_deref()
+                && let Ok(diarizer) = super::diarize_neural::EcapaDiarizer::load(dir, opts.device)
+            {
+                diarizer.diarize(audio, &mut t, &p, progress)?;
+                true
+            } else {
+                false
+            };
+            if !neural_done {
+                crate::transcribe::diarize::diarize_cancellable(audio, &mut t, &p, progress)?;
+            }
         }
         if !progress(1.0, "Done") {
             return Err(SpeechError::Cancelled);
@@ -512,5 +732,27 @@ mod tests {
         }
         assert!(repeating(&s, tb));
         assert!(!repeating(&[1, 2, 3, 4, 5, 6, 7], tb));
+    }
+
+    #[test]
+    fn window_clamps_to_range_end_and_fills_silence_floor() {
+        let n_mels = 2;
+        let frames = 10;
+        let mel: Vec<f32> = (0..n_mels * frames).map(|i| i as f32).collect();
+        let w = Whisper::window(&mel, n_mels, frames, 2, 5, -1.0);
+        assert_eq!(w.len(), n_mels * N_FRAMES);
+        assert_eq!(&w[0..3], &[2.0, 3.0, 4.0]);
+        assert_eq!(w[3], -1.0);
+        assert_eq!(w[N_FRAMES - 1], -1.0);
+        assert_eq!(&w[N_FRAMES..N_FRAMES + 3], &[12.0, 13.0, 14.0]);
+        assert_eq!(w[N_FRAMES + 3], -1.0);
+    }
+
+    #[test]
+    fn pack_speech_ranges_merges_short_pauses_and_keeps_long_gaps_split() {
+        let packed = pack_speech_ranges(vec![0..400, 450..900, 960..1400, 2000..2500, 2600..3100], 2_900, 300);
+        assert_eq!(packed, vec![0..1400, 2000..3100]);
+        let capped = pack_speech_ranges(vec![0..2000, 2050..3200], 2_900, 300);
+        assert_eq!(capped, vec![0..2000, 2050..3200]);
     }
 }

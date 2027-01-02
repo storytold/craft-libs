@@ -12,7 +12,10 @@ workspace = true
 
 [features]
 default = []
-# Whisper inference on candle (CPU). Heavy dependency tree; apps opt in.
+# Whisper, neural VAD, forced alignment and speaker embedding inference on candle (CPU by default).
+# Heavy dependency tree; apps opt in. Downstream binaries enable GPU acceleration directly on
+# `candle-core`/`candle-nn` (`cuda`, `cudnn`, or macOS `metal`), which Cargo unifies into this
+# crate without breaking `--workspace --all-features` on runners without CUDA or Apple SDKs.
 candle = ["dep:candle-core", "dep:candle-nn"]
 # The HTTPS transport for model downloads. The consent gate and the download loop work without
 # it, against a caller-supplied Transport, so tests never touch the network.

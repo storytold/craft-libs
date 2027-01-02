@@ -36,6 +36,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod audio;
+pub mod compute;
 pub mod consent;
 pub mod download;
 pub mod manifest;
@@ -50,6 +51,7 @@ pub use candle_backend::{WhisperEngine, WhisperRecognizer};
 pub use audio::{
     AudioBuffer, AudioError, Limits, MAX_AUDIO_BYTES, MAX_AUDIO_SECONDS, MAX_SAMPLE_RATE, MAX_SAMPLES, TARGET_RATE, downmix, resample_linear,
 };
+pub use compute::{ComputeBackend, ComputeDevice, ComputeStatus, cuda_compiled, gpu_compiled, metal_compiled};
 pub use consent::{Acceptance, Consent, Decision, Disclosure, FileDisclosure, fingerprint};
 #[cfg(all(feature = "download", not(target_arch = "wasm32")))]
 pub use download::HttpTransport;
