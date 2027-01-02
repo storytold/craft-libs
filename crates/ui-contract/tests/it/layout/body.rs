@@ -338,6 +338,40 @@ fn the_rows_of_a_content_sized_grid_are_measured_at_the_width_it_shows_at() {
     }
 }
 
+/// A striped grid keeps its cells clear of the ends of its bands, so its rows are measured less that room at every least
+/// width its container shows it at: a text that breaks there has the height of its two lines.
+#[trial]
+fn the_rows_of_a_striped_grid_are_measured_inside_its_bands() {
+    static HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    let mut lines = Vec::new();
+    // From halves too narrow for the text to halves that hold it.
+    for least in (0..=20).map(|step| (2.0 * TEXT) as u16 + 4 * step) {
+        let wrap = Rc::new(RefCell::new(Seen::default()));
+        let rest: Rc<[RefCell<Seen>; 5]> = Rc::new(Default::default());
+        let (shown_wrap, shown_rest) = (Rc::clone(&wrap), Rc::clone(&rest));
+        let mut fixture = Fixture::new(move |ui| {
+            let (measures, end) = (Measures::default(), RefCell::new(Seen::default()));
+            let props = ContainerProps::new().layout(BodyLayout::grid(&HALVES).striped(true)).least_width(LeastWidth::Points(least));
+            Ended { common: Common::new(), props, end: &end, header: Vec2::ZERO }.id_salt("grid").show(ui, |ui, _| {
+                Wrap::new(&shown_wrap, &measures).id_salt("wrap").show(ui);
+                for (at, seen) in shown_rest.iter().enumerate() {
+                    Probe::new(seen).size(Vec2::new(20.0, LINE)).id_salt(("cell", at)).show(ui);
+                }
+            });
+        });
+        fixture.room(Vec2::new(800.0, 400.0)).settle();
+        let wrap = wrap.borrow().rect;
+        // The probes of the second and third rows.
+        let [second, third] = [1, 3].map(|at| rest[at].borrow().rect);
+        let dump = format!("{least}: wrap {wrap:?}, rows {second:?} and {third:?}");
+        let taken = if wrap.width() < TEXT { 2.0 } else { 1.0 };
+        assert!((wrap.height() - taken * LINE).abs() < SLACK, "the text takes {taken} lines: {dump}");
+        assert!((second.top() - wrap.bottom() - (third.top() - second.bottom())).abs() < SLACK, "one gap under each row: {dump}");
+        lines.push(taken);
+    }
+    assert!(lines.contains(&1.0) && lines.contains(&2.0), "the text breaks at the narrow widths only: {lines:?}");
+}
+
 /// A cell discovers a wider shared column only at the final grid width. The preceding cell takes its height from
 /// that column too, so the next row starts below it.
 #[trial]
