@@ -155,12 +155,12 @@ fn repeated_style_ids_use_last() {
 
 #[test]
 fn paragraph_default_presence_survives_repeated_saves() {
-    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault).
-    // An explicitly empty container must therefore remain distinct from omission.
+    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault): Word's 8 pt
+    // after. An explicitly empty container must therefore remain distinct from omission.
     for (defaults, present, after) in [
-        ("", false, None),
-        ("<w:docDefaults/>", false, None),
-        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", false, None),
+        ("", false, Some(8.0)),
+        ("<w:docDefaults/>", false, Some(8.0)),
+        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", false, Some(8.0)),
         ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", true, None),
         ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", true, None),
         ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", true, Some(8.0)),
@@ -299,6 +299,33 @@ fn omitted_paragraph_defaults_can_be_edited() {
     assert_eq!(again.styles.default_para.space_after, Some(12.0));
     let new = Document::new();
     assert_eq!(craft_docx::read(&craft_docx::write(&new).unwrap()).unwrap().styles.default_para, new.styles.default_para);
+}
+
+/// Without `w:pPrDefault`, paragraphs take Word's own defaults (8 pt after, 278/240 lines),
+/// as Word lays such files out; an empty `w:pPrDefault` keeps none.
+#[test]
+fn omitted_paragraph_defaults_are_words_own() {
+    use craft_wordmodel::props::LineSpacing;
+    let read = |defaults: &str| {
+        let styles = format!(r#"<w:styles {W_NS}><w:docDefaults>{defaults}</w:docDefaults></w:styles>"#);
+        craft_docx::read(&docx("<w:p/>", &[("rId1", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap()
+    };
+    let omitted = read("");
+    let p = &omitted.styles.default_para;
+    assert_eq!(p.space_after, Some(8.0));
+    assert!(matches!(p.line_spacing, Some(LineSpacing::Multiple(m)) if m > 1.15 && m < 1.16), "{:?}", p.line_spacing);
+    // A file with no styles part has none either, and still has none once saved.
+    let bare = craft_docx::read(&docx("<w:p/>", &[], &[])).unwrap();
+    assert_eq!((&bare.styles.default_para, bare.styles.default_para_present), (p, false));
+    // Nor does a model without the defaults filled in, as an earlier reader left it.
+    let mut old = omitted.clone();
+    Arc::make_mut(&mut old.styles).default_para = Default::default();
+    for d in [&bare, &omitted, &old] {
+        let xml = text(&unzip(&craft_docx::write(d).unwrap()), "word/styles.xml");
+        assert!(!xml.contains("<w:pPrDefault>"), "still omitted: {xml}");
+    }
+    let empty = read("<w:pPrDefault><w:pPr/></w:pPrDefault>");
+    assert_eq!((empty.styles.default_para.space_after, empty.styles.default_para.line_spacing), (None, None));
 }
 
 fn paras(d: &Document) -> Vec<&Paragraph> {

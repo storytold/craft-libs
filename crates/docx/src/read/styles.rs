@@ -41,6 +41,16 @@ pub(crate) const LOWER_NAMES: &[(&str, &str)] = &[
 ];
 
 /// File style name → display name.
+/// The paragraph defaults Word uses for a file without `w:pPrDefault` (see where styles are read).
+/// The writer leaves the element out again while the defaults are still these.
+pub(crate) fn omitted_para_defaults() -> craft_wordmodel::props::ParaProps {
+    craft_wordmodel::props::ParaProps {
+        space_after: Some(8.0),
+        line_spacing: Some(craft_wordmodel::props::LineSpacing::Multiple(278.0 / 240.0)),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn ui_style_name(n: &str) -> String {
     if let Some((_, ui)) = LOWER_NAMES.iter().find(|(f, _)| *f == n) {
         return (*ui).to_string();
@@ -193,6 +203,15 @@ impl Reader<'_> {
         }
         if sheet.default_chr.size.is_none() {
             sheet.default_chr.size = Some(10.0);
+        }
+        // Without `w:pPrDefault` the paragraph defaults are left to the application, and Word
+        // fills in its own: 8 pt after and 278/240 lines (measured from Word for Mac's PDFs of
+        // public documents written without it, from PHPWord and others: their lines and paragraph
+        // gaps match these within the PDF's 0.24 pt grid; documents with a `w:pPrDefault` that
+        // sets no spacing keep single lines and no space after). `default_para_present` stays
+        // false: the file still had no element of its own.
+        if !sheet.default_para_present {
+            sheet.default_para = omitted_para_defaults();
         }
         // Built-in styles' behaviour (gallery, priority, visibility), written back as is.
         sheet.latent_styles = root.child("w:latentStyles").map(|l| l.to_xml()).filter(|x| x.len() <= MAX_LATENT_STYLES_XML);
