@@ -146,6 +146,23 @@ fn content_controls_are_saved_as_form_controls() {
     assert_eq!(controls(&parse(&saved).unwrap()), controls(&parse(&package(&doc_xml(), None)).unwrap()));
 }
 
+/// storytold/wordcraft#7800: a text area's line breaks survive a save. In the XML they are
+/// character references in the attribute; a literal line feed there would be read back as a
+/// space, joining every line into one.
+#[test]
+fn multiline_form_values_keep_their_line_breaks_on_save() {
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form form:name="Form"><form:textarea form:name="Notes" xml:id="notes" form:id="notes" form:current-value="First line&#10;  Indented line&#10;&#10;Last line"/></form:form></office:forms><text:p><draw:control text:anchor-type="as-char" svg:width="2in" svg:height="0.6in" draw:control="notes"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let want = "First line\n  Indented line\n\nLast line";
+    let doc = import(&package(&xml, None)).unwrap();
+    assert_eq!(controls(&parse(&package(&xml, None)).unwrap())[0].3, want);
+    let saved = export(&doc).unwrap();
+    let content = entry(&saved, "content.xml");
+    assert!(content.contains(r#"form:current-value="First line&#10;  Indented line&#10;&#10;Last line""#), "{content}");
+    assert_eq!(controls(&parse(&saved).unwrap())[0].3, want, "the saved value opens again with its lines apart");
+}
+
 #[test]
 fn hostile_forms_are_bounded() {
     let many: String = (0..20_000).map(|i| format!(r#"<form:text xml:id="c{i}" form:id="c{i}" form:current-value="v"/>"#)).collect();

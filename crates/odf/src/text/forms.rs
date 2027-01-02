@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use craft_wordmodel::control::{ContentControl, ControlKind, ListItem, RadioState};
 
-use super::writer::x;
+use super::writer::xa;
 use super::xml::{Attrs, get};
 
 /// Most controls read, list entries in one, and characters of a value.
@@ -119,7 +119,7 @@ fn declared(q: &str, a: &Attrs) -> bool {
 fn element_xml(q: &str, a: &Attrs) -> String {
     let mut s = format!("<{q}");
     for (k, v) in a.iter().filter(|(k, _)| k != "form:id" && k != "xml:id") {
-        s.push_str(&format!(" {k}=\"{}\"", x(v)));
+        s.push_str(&format!(" {k}=\"{}\"", xa(v)));
     }
     s.push('>');
     s
@@ -320,8 +320,8 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
         return Some(size((format!("{head} xml:id=\"{id}\" form:id=\"{id}\"{rest}"), 72.0, 20.0)));
     }
     let name = c.radio_state().map(|r| r.group.clone()).unwrap_or_else(|| if c.tag.is_empty() { format!("Control {n}") } else { c.tag.clone() });
-    let common = format!(" form:name=\"{}\" xml:id=\"{id}\" form:id=\"{id}\"", x(&name));
-    let label = if c.title.is_empty() { String::new() } else { format!(" form:label=\"{}\"", x(&c.title)) };
+    let common = format!(" form:name=\"{}\" xml:id=\"{id}\" form:id=\"{id}\"", xa(&name));
+    let label = if c.title.is_empty() { String::new() } else { format!(" form:label=\"{}\"", xa(&c.title)) };
     let v = value(c, text);
     // Wide enough for its text (at least a short word), one line high.
     let width = |s: &str| (s.chars().count().clamp(8, 60) as f32 * 6.0 + 16.0).min(432.0);
@@ -329,7 +329,7 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
     let impl_ = |_: &str| "";
     let out = match &c.kind {
         ControlKind::Text { multi_line: false } => {
-            (format!("<form:text{common}{}{} form:current-value=\"{}\"/>", impl_("TextField"), label, x(&v)), width(&v), 16.0)
+            (format!("<form:text{common}{}{} form:current-value=\"{}\"/>", impl_("TextField"), label, xa(&v)), width(&v), 16.0)
         }
         ControlKind::Text { multi_line: true } => {
             // Several lines (LibreOffice's `MultiLine` property): without it LibreOffice shows
@@ -339,7 +339,7 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
                     "<form:textarea{common}{}{} form:current-value=\"{}\"><form:properties><form:property form:property-name=\"MultiLine\" office:value-type=\"boolean\" office:boolean-value=\"true\"/></form:properties></form:textarea>",
                     impl_("TextField"),
                     label,
-                    x(&v)
+                    xa(&v)
                 ),
                 216.0,
                 48.0,
@@ -367,26 +367,26 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
             let options: String = items
                 .iter()
                 .map(|i| {
-                    let value = if i.value.is_empty() { String::new() } else { format!(" form:value=\"{}\"", x(&i.value)) };
+                    let value = if i.value.is_empty() { String::new() } else { format!(" form:value=\"{}\"", xa(&i.value)) };
                     let sel = if !chosen.is_empty() && (i.display == chosen || i.value() == chosen) {
                         " form:current-selected=\"true\" form:selected=\"true\""
                     } else {
                         ""
                     };
-                    format!("<form:option form:label=\"{}\"{value}{sel}/>", x(&i.display))
+                    format!("<form:option form:label=\"{}\"{value}{sel}/>", xa(&i.display))
                 })
                 .collect();
             let widest = items.iter().map(|i| i.display.as_str()).max_by_key(|s| s.chars().count()).unwrap_or("");
             (format!("<form:listbox{common}{} form:dropdown=\"true\">{options}</form:listbox>", impl_("ListBox")), width(widest) + 14.0, 16.0)
         }
         ControlKind::ComboBox { items, .. } => {
-            let entries: String = items.iter().map(|i| format!("<form:item form:label=\"{}\"/>", x(&i.display))).collect();
+            let entries: String = items.iter().map(|i| format!("<form:item form:label=\"{}\"/>", xa(&i.display))).collect();
             let widest = items.iter().map(|i| i.display.as_str()).chain([v.as_str()]).max_by_key(|s| s.chars().count()).unwrap_or("");
             (
                 format!(
                     "<form:combobox{common}{} form:dropdown=\"true\" form:current-value=\"{}\">{entries}</form:combobox>",
                     impl_("ComboBox"),
-                    x(&v)
+                    xa(&v)
                 ),
                 width(widest) + 14.0,
                 16.0,
