@@ -72,11 +72,8 @@ impl Writer<'_> {
         w.open("a:prstGeom", &[("prst", "rect")]);
         w.empty("a:avLst", &[]);
         w.close("a:prstGeom");
-        if let Some(radius) = fx.soft_edge_emu {
-            w.open("a:effectLst", &[]);
-            w.empty("a:softEdge", &[("rad", &n(i64::from(radius)))]);
-            w.close("a:effectLst");
-        }
+        // The shadow's angle as stored: `f32` degrees don't hold every 60000th.
+        effect_list(w, &fx.shape_effects(), fx.shadow.map(|s| i64::from(s.angle)));
         w.close("pic:spPr");
         w.close("pic:pic");
     }
@@ -203,7 +200,7 @@ impl Writer<'_> {
                 w.close("a:ln");
             }
         }
-        effect_list(w, effects);
+        effect_list(w, effects, None);
         w.close("wps:spPr");
         // Its text, within the same bounds layout shows boxes inside boxes with. A box linked
         // from another (Create Link) shows the rest of that box's text: it names the chain and
@@ -548,7 +545,9 @@ fn text_warp(w: &mut W, warp: &craft_wordmodel::wordart::TextWarp) {
     w.close("a:prstTxWarp");
 }
 
-fn effect_list(w: &mut W, effects: &ShapeEffects) {
+/// An `a:effectLst`; `dir` is the shadow's exact angle (60000ths of a degree) when the model
+/// keeps one, else it comes from the effects' degrees.
+fn effect_list(w: &mut W, effects: &ShapeEffects, dir: Option<i64>) {
     let fx = effects.sanitized();
     if fx.is_empty() {
         return;
@@ -566,7 +565,7 @@ fn effect_list(w: &mut W, effects: &ShapeEffects) {
         w.close("a:glow");
     }
     if let Some(s) = fx.shadow {
-        let dir = n((s.angle * 60_000.0).round() as i64);
+        let dir = n(dir.unwrap_or_else(|| (s.angle * 60_000.0).round() as i64));
         // Anchor scaling at the corner the shadow falls away from (no scaling is written, so
         // this only matters to editors that resize it).
         let (dx, dy) = s.offset();
