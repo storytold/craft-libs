@@ -62,16 +62,27 @@ fn a_typed_zoom_sets_the_preview_zoom_inside_its_range() {
 }
 
 /// A typed zoom that Escape cancels, or whose text is deleted, puts back the zoom from before the typing and whether the
-/// view followed the well. A fit that the app sets during the typing stays.
+/// view followed the well. A fit that the app sets during the typing stays, and the zoom is held to a range that the app
+/// narrows during it.
 #[trial]
 fn a_canceled_zoom_puts_the_fit_back() {
-    for (start_fit, app_fits, emptied, expected) in
-        [(true, false, false, (0.3, true)), (true, false, true, (0.3, true)), (false, false, false, (0.3, false)), (false, true, false, (2.0, true))]
-    {
-        let case = format!("fitted: {start_fit}, the app fits: {app_fits}, emptied: {emptied}");
+    /// A zoom and whether the view follows the well.
+    type Zoom = (f32, bool);
+    /// The zoom at the start, what the app does during the typing, whether the text is deleted, and the zoom at the end.
+    type Case = (Zoom, fn(&mut PreviewView), bool, Zoom);
+    let cases: [Case; 5] = [
+        ((0.3, true), |_| {}, false, (0.3, true)),
+        ((0.3, true), |_| {}, true, (0.3, true)),
+        ((0.3, false), |_| {}, false, (0.3, false)),
+        ((0.3, false), |view| view.fit = true, false, (2.0, true)),
+        ((4.0, false), |view| view.range = 0.5..=3.0, false, (3.0, false)),
+    ];
+    for (start, app, emptied, expected) in cases {
+        let case = format!("start: {start:?}, emptied: {emptied}, expected: {expected:?}");
+        let (scale, fit) = start;
         let mut start = PreviewView::fitting();
-        start.transform.scale = 0.3;
-        start.fit = start_fit;
+        start.transform.scale = scale;
+        start.fit = fit;
         let view = Rc::new(RefCell::new(start));
         let shown = view.clone();
         let mut fixture = Fixture::new(move |ui| {
@@ -86,10 +97,8 @@ fn a_canceled_zoom_puts_the_fit_back() {
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("200").settle();
         assert_eq!(zoom(), (2.0, false), "{case}: the typed zoom applies");
-        if app_fits {
-            view.borrow_mut().fit = true;
-            fixture.settle();
-        }
+        app(&mut view.borrow_mut());
+        fixture.settle();
         if emptied {
             fixture.key(Key::A, Modifiers::COMMAND);
             fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();

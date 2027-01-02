@@ -1710,7 +1710,10 @@ impl Pass<'_> {
                 let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
                 let field = field.show(ui);
                 let set = |quality: &mut u8, value: f64| *quality = value.round().clamp(*range.start(), *range.end()) as u8;
-                edits.quality.land_entry(&field.edit.events, &mut options.quality, newer_or_start, set);
+                if edits.quality.land_entry(&field.edit.events, &mut options.quality, newer_or_start, set) {
+                    // The app can change the format during the edit, so a restored quality is held to the steps too.
+                    options.quality = held_quality(format, options.quality);
+                }
             });
         }
         if !format.bits.is_empty() {

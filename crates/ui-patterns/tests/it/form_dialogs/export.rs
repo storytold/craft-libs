@@ -523,6 +523,28 @@ fn escape_in_the_quality_field_puts_the_quality_back() {
     assert_eq!(options.borrow().quality, 5);
 }
 
+/// The quality that Escape puts back is held to the steps of a format that the app sets during the typing.
+#[trial]
+fn escape_in_the_quality_field_holds_the_quality_to_the_steps_of_a_new_format() {
+    let options = Rc::new(RefCell::new(options("webp", 85)));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
+    fixture.click(&quality).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+    assert_eq!(options.borrow().quality, 5, "the typed quality shows at once");
+    options.borrow_mut().format = "jpg".to_owned();
+    fixture.settle();
+    assert_eq!(options.borrow().quality, 5, "JPG takes the typed quality");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(options.borrow().quality, 7, "JPG has 7 steps");
+}
+
 /// A format that names Quality steps captions the two ends of its row and holds an edit to them, and
 /// opens a quality outside them on the nearer end. A format that names none keeps the 1 to 100 row,
 /// captions and all.

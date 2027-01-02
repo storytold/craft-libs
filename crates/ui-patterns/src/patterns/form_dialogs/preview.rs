@@ -1036,7 +1036,7 @@ impl PreviewZoom {
                 .range(range.clone())
                 .enabled(!self.view.fixed)
                 .show(ui);
-            // The zoom and whether the view follows the well. The range is for a new number only.
+            // The zoom and whether the view follows the well. The zoom of a view that follows it can lie outside the range.
             let mut zoom = (self.view.transform.scale, self.view.fit);
             let set = |zoom: &mut (f32, bool), typed: f64| {
                 *zoom = (((typed / 100.0) as f32).clamp(*self.view.range.start(), *self.view.range.end()), false);
@@ -1044,7 +1044,8 @@ impl PreviewZoom {
             let edited = cx.memory::<EditedPart<(f32, bool)>>();
             if edited.land_whole(&field.edit.events, field.empty_draft, &mut zoom, set) {
                 let (scale, fit) = zoom;
-                let transform = PreviewPane::rescaled(self.view.transform, scale, &(scale..=scale), Vec2::ZERO);
+                let range = if fit { scale..=scale } else { self.view.range.clone() };
+                let transform = PreviewPane::rescaled(self.view.transform, scale, &range, Vec2::ZERO);
                 next = Some(PreviewView { transform, fit, ..self.view.clone() });
             }
             let into = IconButton::new(IconId::new("plus")).label(words.zoom_in.clone()).enabled(self.view.can_zoom_in()).show(ui);
