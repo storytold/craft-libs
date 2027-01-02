@@ -804,7 +804,9 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             None if editing => {
                                                 // On a scaled rail it keeps the scaled cell's size, as a slot without a flyout.
                                                 let response = if Env::of(ui).get::<RailDensity>().percent() == 100 {
-                                                    IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui).response
+                                                    let env = Env::of(ui);
+                                                    let side = env.get::<RailDensity>().button(&env.tokens);
+                                                    IconButton::new(icon).minimum_side(side).id_salt("edit-toolbar").label(label).show(ui).response
                                                 } else {
                                                     let more = FlyoutButton::<T>::new(&[], current).id_salt("edit-toolbar");
                                                     more.label(label).idle_icon(icon).show(ui).response
