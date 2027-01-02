@@ -1,4 +1,4 @@
-//! Stories of `AboutDialog`: the About tab (centred, listed and column), the Contributors tab with a PR-only
+//! Stories of `AboutDialog`: the About tab (centred, listed, branded and column), the Contributors tab with a PR-only
 //! contributor, the Licenses tab, and an app tab.
 
 use super::{
@@ -13,22 +13,22 @@ use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Color32, ColorImage, Ui};
 use std::sync::{Arc, LazyLock};
 
-/// A diagonal gradient standing for the app's mark.
-fn mark() -> Arc<ColorImage> {
+/// A diagonal gradient standing for the app's icon.
+fn icon() -> Arc<ColorImage> {
     const SIDE: usize = 32;
     let pixels = (0..SIDE * SIDE).map(|at| Color32::from_rgb((at % SIDE * 255 / SIDE) as u8, (at / SIDE * 255 / SIDE) as u8, 160)).collect();
     Arc::new(ColorImage::new([SIDE, SIDE], pixels))
 }
 
-fn info(community: bool, with_mark: bool) -> AboutInfo {
+fn info(community: bool, with_icon: bool) -> AboutInfo {
     let mut info = AboutInfo::new("PhotoCraft", "An open-source, native image editor written in Rust.", "0.42.1 (a1b2c3d, 2026-10-30)")
         .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
         .built_with("egui · wgpu");
     if community {
         info = info.community(AboutLink::new("Join us on Discord", "https://discord.example/join"));
     }
-    if with_mark {
-        info = info.icon(mark());
+    if with_icon {
+        info = info.icon(icon());
     }
     info
 }
@@ -56,15 +56,26 @@ static CREDITS: LazyLock<Credits> = LazyLock::new(|| {
 fn about_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tab = *data.choice("tab", AboutTab::About, &TABS);
     let community = *data.value("community_button", true);
-    let mark = *data.value("mark", true);
-    hosted(ui, data, (tab, community, mark), || HostedAbout::new(info(community, mark), CREDITS.clone()).tab(tab))
+    let icon = *data.value("icon", true);
+    hosted(ui, data, (tab, community, icon), || HostedAbout::new(info(community, icon), CREDITS.clone()).tab(tab))
 }
 
-/// The About tab in the listed layout: name, version, blurb and links one to a line, and Close.
+/// The About tab in the listed layout: the icon beside the name and version, then the blurb and links one to a line, and
+/// Close.
 #[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
 fn about_dialog_listed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let community = *data.value("community_link", true);
-    hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).layout(AboutLayout::Listed))
+    let icon = *data.value("icon", true);
+    hosted(ui, data, (community, icon), || HostedAbout::new(info(community, icon), CREDITS.clone()).layout(AboutLayout::Listed))
+}
+
+/// The About tab in the branded layout: the icon beside the name and version, the blurb and the built-with line, the
+/// links as buttons in a row, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_branded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    let icon = *data.value("icon", true);
+    hosted(ui, data, (community, icon), || HostedAbout::new(info(community, icon), CREDITS.clone()).layout(AboutLayout::Branded))
 }
 
 /// The About tab in the column layout: the mark, name and version, the blurb's lines, the links one to a line and the
@@ -79,14 +90,14 @@ fn about_dialog_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
-/// The About tab in the column layout from the start edge ([`AboutColumn::Start`]): the mark, name, version and blurb,
+/// The About tab in the column layout from the start edge ([`AboutColumn::Start`]): the icon, name, version and blurb,
 /// the community button across the body, the links one to a line with their icons, and Close.
 #[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
 fn about_dialog_column_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let community = *data.value("community_button", true);
-    let mark = *data.value("mark", true);
-    hosted(ui, data, (community, mark), || {
-        HostedAbout::new(info(community, mark), CREDITS.clone()).layout(AboutLayout::Column).column(AboutColumn::Start)
+    let icon = *data.value("icon", true);
+    hosted(ui, data, (community, icon), || {
+        HostedAbout::new(info(community, icon), CREDITS.clone()).layout(AboutLayout::Column).column(AboutColumn::Start)
     })
 }
 

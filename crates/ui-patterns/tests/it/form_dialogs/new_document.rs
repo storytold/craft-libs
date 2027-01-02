@@ -817,7 +817,7 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
 
 /// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
 /// Icons share atlas pages, so each image is the region of its page that the mesh's UVs cover, after every upload to that page.
-fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
+pub(crate) fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
     fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
         for shape in shapes {
             match shape {

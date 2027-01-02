@@ -20,9 +20,9 @@ use crate::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, F
 use crate::display::{Divider, Picture, PictureSize, Shade, Text};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
-use crate::list::{ListRow, ThumbSize};
+use crate::list::{ListRow, ThumbAspect, ThumbSize};
 use crate::pickers::Select;
-use crate::primitives::HAlign;
+use crate::primitives::{HAlign, Revision};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
@@ -34,11 +34,12 @@ use crate::text::SelectableText;
 use contributors::{Writer, sorted_indices};
 use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, SelectionChange, keyed};
 use craft_theme::{Mode, Variant};
-use egui::{Response, Ui};
+use credits::Identity;
+use egui::{ColorImage, Response, Ui};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 craft_ui::words! {
     /// The words of the About dialog. `{app}` is the application's name. The counted words give "1 PR" and "3 PRs".
@@ -125,7 +126,8 @@ pub enum AboutTab {
     App(u8),
 }
 
-/// How the About tab lays out the app's [`AboutInfo`], and the dialog's footer button.
+/// How the About tab lays out the app's [`AboutInfo`], and the dialog's footer button. Where a layout shows the mark, it
+/// shows the app's [`icon`](AboutInfo::icon()) when there is no mark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AboutLayout {
@@ -135,7 +137,8 @@ pub enum AboutLayout {
     Centred,
     /// From the start edge, one item to a line: the app's name as a heading, the version, the blurb, the community
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
-    /// the lines above and below them by the item gap; Close closes.
+    /// the lines above and below them by the item gap; Close closes. The mark, when there is one, stands beside the
+    /// name and the version, fitted into a square.
     Listed,
     /// A wide dialog from the start edge: the mark beside the app's name as a heading and the muted version, the blurb
     /// with the built-with line as a caption under it, "Part of" with the suite's logo when it has one, then the
@@ -211,6 +214,34 @@ struct View {
     table: bool,
     /// The position of the license the Licenses tab shows.
     license: usize,
+    /// The app's icon the About tab showed last.
+    icon: Option<KeptIcon>,
+}
+
+impl View {
+    /// The revision of `image`'s texture, computed from its pixels when `image` is not the icon shown last.
+    fn icon_revision(&mut self, image: &Arc<ColorImage>) -> Revision {
+        if let Some(kept) = self.icon.as_ref().filter(|kept| std::ptr::eq(kept.image.as_ptr(), Arc::as_ptr(image))) {
+            return kept.revision;
+        }
+        let revision = Revision::of(&(image.size, &image.pixels));
+        self.icon = Some(KeptIcon { image: Arc::downgrade(image), revision });
+        revision
+    }
+}
+
+/// The app's icon with the revision of its texture. The weak reference keeps the image's address from being used for
+/// another one and does not keep its pixels.
+#[derive(Clone, Debug)]
+struct KeptIcon {
+    image: Weak<ColorImage>,
+    revision: Revision,
+}
+
+impl PartialEq for KeptIcon {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+    }
 }
 
 /// The Models table's columns, the first of which holds the row label.
@@ -294,11 +325,11 @@ impl Outcome for AboutOutput {
 ///
 /// - **About.** The app's mark when it has one, the blurb, the version, the community button and the link row
 ///   centred, then "Part of" with the suite's logo when it has one, the built-with line faint; or, with
-///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK; or, with
-///   [`AboutLayout::Column`], the mark, name, version and blurb, the community button and the links one to a line,
+///   [`AboutLayout::Listed`], the mark beside the name and version, then the blurb and the links one to a line, and
+///   Close for OK; or, with [`AboutLayout::Column`], the mark, name, version and blurb, the community button and the links one to a line,
 ///   and Close; or, with [`AboutLayout::Branded`], the mark beside the name and version, the blurb and the built-with
 ///   line, "Part of" with the suite's logo, and the community button and the links as buttons in a wrapping row,
-///   and Close.
+///   and Close. An app without a mark has its [`icon`](AboutInfo::icon()) in that place.
 /// - **Contributors.** Show (Username, Display name, Real name), Sort (the list, with a button to reverse) and View
 ///   (Grab bag or Table). The grab bag flows the names as links to contributor profiles, when available, and the
 ///   link's tooltip is the summary. The table has every figure; a
@@ -451,7 +482,7 @@ impl<'a> AboutDialog<'a> {
                         Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| (app.body)(ui));
                     }
                     // An app tab past the given ones, and Licenses without licenses, show About.
-                    _ => shown.about(ui),
+                    _ => shown.about(ui, &view),
                 }
             });
             let picked = view.borrow().tab;
@@ -549,16 +580,45 @@ impl Shown<'_> {
         SelectableText::new(line.clone(), &line).multiline().shade(shade).id_salt("version").show(ui);
     }
 
+    /// The picture that stands for the app, at the thumbnail step `step`. An icon is named by the app's name. In the
+    /// listed layout a mark is fitted into a square, so that a wide one leaves room for the name and the version.
+    fn identity(&self, ui: &mut Ui, identity: Identity<'_>, step: ThumbSize, view: &RefCell<View>) {
+        let picture = match identity {
+            Identity::Mark(mark) => {
+                let picture = Picture::svg(mark.label.clone(), mark.source(Env::of(ui).view().mode() == Mode::Dark));
+                if self.layout == AboutLayout::Listed { picture.aspect(ThumbAspect::SQUARE) } else { picture }
+            }
+            Identity::Icon(image) => {
+                let revision = view.borrow_mut().icon_revision(image);
+                Picture::new(self.info.app_name.clone(), 0, move || ColorImage::clone(image)).revision(revision)
+            }
+        };
+        picture.extent(PictureSize::Thumb(step)).show(ui);
+    }
+
+    /// The app's name as a heading over the version in `shade`.
+    fn name_and_version(&self, ui: &mut Ui, shade: Shade) {
+        Text::new(self.info.app_name.clone()).role(TypeRole::Heading).show(ui);
+        self.version(ui, shade);
+    }
+
     /// The About tab, laid out as [`AboutLayout`] says.
-    fn about(&self, ui: &mut Ui) {
+    fn about(&self, ui: &mut Ui, view: &RefCell<View>) {
         let (words, info) = (self.words, self.info);
+        let identity = info.identity();
         if self.layout == AboutLayout::Listed {
             // Three blocks set apart by the item gap, as WordCraft's About spaced them: the name, version and blurb; the
             // links; the built-with line.
             Stack::new().gap(Gap::Item).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
-                    Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
-                    self.version(ui, Shade::Normal);
+                    if let Some(identity) = identity {
+                        Row::new().show(ui, |ui, _| {
+                            self.identity(ui, identity, ThumbSize::Medium, view);
+                            Stack::new().show(ui, |ui, _| self.name_and_version(ui, Shade::Normal));
+                        });
+                    } else {
+                        self.name_and_version(ui, Shade::Normal);
+                    }
                     Text::new(info.blurb.clone()).show(ui);
                 });
                 Stack::new().show(ui, |ui, _| {
@@ -574,13 +634,13 @@ impl Shown<'_> {
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
         if self.layout == AboutLayout::Branded {
-            self.branded(ui, dark);
+            self.branded(ui, dark, view);
             return;
         }
         if self.layout == AboutLayout::Column {
             match self.column {
-                AboutColumn::Centred => self.column(ui, dark),
-                AboutColumn::Start => self.column_start(ui, dark),
+                AboutColumn::Centred => self.column(ui, view),
+                AboutColumn::Start => self.column_start(ui, view),
             }
             return;
         }
@@ -588,9 +648,9 @@ impl Shown<'_> {
         // the link row each centred across the body, the built-with line at the start edge. The app's mark, when it has
         // one, is centred above them, and "Part of" with the suite's logo, when it has one, follows the link row.
         Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
-            if let Some(mark) = &info.mark {
+            if let Some(identity) = identity {
                 Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                    Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
+                    self.identity(ui, identity, ThumbSize::Small, view);
                 });
             }
             Stack::new().show(ui, |ui, _| {
@@ -633,17 +693,15 @@ impl Shown<'_> {
     }
 
     /// The About tab in [`AboutLayout::Column`]: every line centred, the blocks set apart by the item gap.
-    fn column(&self, ui: &mut Ui, dark: bool) {
+    fn column(&self, ui: &mut Ui, view: &RefCell<View>) {
         let info = self.info;
         let centred = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| add(ui));
         };
         Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
             Stack::new().fill_width().show(ui, |ui, _| {
-                if let Some(mark) = &info.mark {
-                    centred(ui, &mut |ui| {
-                        Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
-                    });
+                if let Some(identity) = info.identity() {
+                    centred(ui, &mut |ui| self.identity(ui, identity, ThumbSize::Large, view));
                 }
                 centred(ui, &mut |ui| {
                     Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
@@ -677,15 +735,14 @@ impl Shown<'_> {
 
     /// The About tab in [`AboutLayout::Column`] with [`AboutColumn::Start`]: blocks from the start edge set apart by the
     /// item gap: the mark; the name, version and blurb; the community button; the links; the built-with line.
-    fn column_start(&self, ui: &mut Ui, dark: bool) {
+    fn column_start(&self, ui: &mut Ui, view: &RefCell<View>) {
         let info = self.info;
         Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
-            if let Some(mark) = &info.mark {
-                Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
+            if let Some(identity) = info.identity() {
+                self.identity(ui, identity, ThumbSize::Small, view);
             }
             Stack::new().show(ui, |ui, _| {
-                Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
-                self.version(ui, Shade::Normal);
+                self.name_and_version(ui, Shade::Normal);
                 Text::new(info.blurb.clone()).show(ui);
             });
             if let Some(community) = &info.community {
@@ -717,17 +774,14 @@ impl Shown<'_> {
     /// The About tab in [`AboutLayout::Branded`]: blocks from the start edge set apart by the section gap: the mark
     /// beside the name and version; the blurb and the built-with line; "Part of" with the suite's logo; the community
     /// button and the links as buttons in a row that wraps.
-    fn branded(&self, ui: &mut Ui, dark: bool) {
+    fn branded(&self, ui: &mut Ui, dark: bool, view: &RefCell<View>) {
         let info = self.info;
         Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                if let Some(mark) = &info.mark {
-                    Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+                if let Some(identity) = info.identity() {
+                    self.identity(ui, identity, ThumbSize::Large, view);
                 }
-                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
-                    self.version(ui, Shade::Muted);
-                });
+                Stack::new().gap(Gap::Tight).show(ui, |ui, _| self.name_and_version(ui, Shade::Muted));
             });
             Stack::new().fill_width().show(ui, |ui, _| {
                 Text::new(info.blurb.clone()).show(ui);
