@@ -5,12 +5,14 @@
 //! tables as `SEQ`, a chapter field as `STYLEREF` to its heading style, references to
 //! bookmarks, reference marks and sequences as `REF`/`PAGEREF`. A fixed date or time
 //! (`text:fixed="true"`) is plain text, as is a field with no Word equivalent (variables, a
-//! reference to a caption's text…), so nothing it shows is lost. Written: a field whose code
-//! has an ODF element is that element around its result; any other field (or one with a code
-//! ODF can't hold) is its result as text.
+//! reference to a caption's text…), so nothing it shows is lost. Hidden text stays the
+//! paragraph's text, between the field's bounds. Written: a field whose code has an ODF element
+//! is that element around its result; any other field (or one with a code ODF can't hold) is its
+//! result as text.
 
 use super::writer::x;
 use super::xml::{Attrs, get};
+use super::{Fmt, Inline, Para};
 
 /// Longest bookmark name a reference field keeps; a longer one leaves the field as text.
 const MAX_REF_NAME: usize = 1024;
@@ -114,6 +116,15 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
             .filter(|n| !n.is_empty() && n.len() <= MAX_REF_NAME && !n.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\'))
     };
     match local {
+        // ODF 1.3 §§7.7.4, 7.7.11, 19.821. As for SENDER, use a WordCraft field code:
+        // keep the condition opaque and its saved state separate from the field's result.
+        // Without a saved state we still read the element's text, not a guessed result.
+        "hidden-text" | "hidden-paragraph" => {
+            let code = if local == "hidden-text" { "ODFHIDDENTEXT" } else { "ODFHIDDENPARAGRAPH" };
+            let hidden = get(a, "text:is-hidden")?.trim().parse::<bool>().ok()?;
+            let condition = get(a, "text:condition")?;
+            Some(format!("{code} {hidden} {condition}"))
+        }
         "expression" => {
             // Preserve plain numeric expressions as Word formula fields with their visible cache.
             // A styled or nonnumeric expression still comes through as its shown text.
@@ -207,9 +218,59 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
     }
 }
 
-/// The ODF field element for Word field code `instr` around `result` (already escaped), or
+/// A saved visibility field: its ODF element, last evaluation and unevaluated condition.
+pub(super) fn hidden_field(instr: &str) -> Option<(&'static str, bool, &str)> {
+    let (code, rest) = instr.split_once(' ')?;
+    let local = match code {
+        "ODFHIDDENTEXT" => "hidden-text",
+        "ODFHIDDENPARAGRAPH" => "hidden-paragraph",
+        _ => return None,
+    };
+    let (hidden, condition) = rest.split_once(' ')?;
+    Some((local, hidden.parse().ok()?, condition))
+}
+
+/// Inline formatting to which a paragraph marker can apply.
+pub(super) fn fmt_mut(i: &mut Inline) -> Option<&mut Fmt> {
+    match i {
+        Inline::Text(_, f)
+        | Inline::Control { fmt: f, .. }
+        | Inline::Ruby { fmt: f, .. }
+        | Inline::Field { fmt: f, .. }
+        | Inline::Note { fmt: f, .. } => Some(f),
+        _ => None,
+    }
+}
+
+/// Whether the markers in `p` hide it: one of them saying shown is enough to show it (§7.7.11).
+pub(super) fn hides_para(p: &Para) -> bool {
+    let mut states = p.inlines.iter().filter_map(|i| match i {
+        Inline::Field { instr, .. } => hidden_field(instr).filter(|f| f.0 == "hidden-paragraph").map(|f| f.1),
+        Inline::FieldStart(instr) => super::ruby::paragraph_state(instr),
+        _ => None,
+    });
+    states.next() == Some(true) && states.all(|hidden| hidden)
+}
+
+/// A paragraph marker must not hide content that an edit brought into sight.
+pub(super) fn show_paragraph(instr: &mut String) {
+    if let Some(("hidden-paragraph", true, condition)) = hidden_field(instr) {
+        *instr = format!("ODFHIDDENPARAGRAPH false {condition}");
+    }
+}
+
+/// The ODF field element for Word field code `instr` around its unescaped result, or
 /// `None` when ODF has none for it.
-pub(super) fn element(instr: &str, result: &str, data_style: Option<&str>) -> Option<String> {
+pub(super) fn element(instr: &str, raw_result: &str, data_style: Option<&str>) -> Option<String> {
+    if let Some((local, hidden, condition)) = hidden_field(instr) {
+        let result = craft_xml::esc(raw_result);
+        let of = if condition.starts_with("of:") { r#" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2""# } else { "" };
+        // Literal tabs and line breaks in XML attributes would be read back as spaces.
+        let condition = craft_xml::esc_attr(condition);
+        let value = if local == "hidden-text" { format!(r#" text:string-value="{}""#, craft_xml::esc_attr(raw_result)) } else { String::new() };
+        return Some(format!(r#"<text:{local}{of} text:condition="{condition}" text:is-hidden="{hidden}"{value}>{result}</text:{local}>"#));
+    }
+    let result = x(raw_result);
     if let Some(expr) = instr.trim_start().strip_prefix('=') {
         let expr = super::cell_formula::numeric_expression(expr)?;
         let value = result.trim();

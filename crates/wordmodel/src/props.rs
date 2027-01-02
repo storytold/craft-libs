@@ -251,6 +251,25 @@ mod tests {
     }
 
     #[test]
+    fn positional_char_props_keep_web_hiding_and_the_fields_after_it() {
+        use serde_json::{Value, json};
+
+        // Before hiddenWithoutField, webHidden was at 21 and fmtChange was last, at 54.
+        let read = |fields| serde_json::from_value::<CharProps>(Value::Array(fields)).unwrap();
+        let mut fields = vec![Value::Null; 21];
+        fields.push(json!(true));
+        assert_eq!(read(fields), CharProps { web_hidden: Some(true), ..Default::default() });
+
+        let mut fields = vec![Value::Null; 55];
+        fields[22] = json!(false);
+        fields[23] = json!(1.5);
+        fields[54] = json!({"rev": 1, "old": {"webHidden": false}});
+        let props = read(fields);
+        assert_eq!((props.web_hidden, props.snap_to_grid, props.spacing), (None, Some(false), Some(1.5)));
+        assert_eq!(props.fmt_change.unwrap().old.web_hidden, Some(false));
+    }
+
+    #[test]
     fn props_serde_skip_none() {
         let p = CharProps { bold: Some(true), ..Default::default() };
         let s = serde_json::to_string(&p).unwrap();

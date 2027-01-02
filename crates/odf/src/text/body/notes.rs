@@ -207,6 +207,11 @@ impl Body<'_> {
             self.start_para(None, None);
         }
         if let Some(p) = &mut self.para {
+            if inline.stands_in_para() {
+                use model::ObjectVisibility;
+                let hidden = self.fmt.last().and_then(|f| f.extra.as_deref()).is_some_and(|x| x.hidden == Some(true));
+                p.object_visibility.push(if hidden { ObjectVisibility::HiddenWithoutField } else { ObjectVisibility::Visible });
+            }
             p.inlines.push(inline);
         }
     }
@@ -342,7 +347,21 @@ impl Body<'_> {
 
     /// Put the field read so far into the paragraph.
     pub(in crate::text) fn end_field(&mut self) {
-        let Some(OpenField { instr, result, mut fmt, anchor, fixed, .. }) = self.field.take() else { return };
+        let Some(OpenField { instr, name, result, mut fmt, anchor, fixed, .. }) = self.field.take() else { return };
+        if matches!(name.as_str(), "text:hidden-text" | "text:hidden-paragraph")
+            && let (Some(r), Some(p)) = (&mut self.ruby, &mut self.para)
+        {
+            r.flush(p);
+        }
+        if name == "text:hidden-text" {
+            // Ordinary paragraph text between field bounds can wrap and be edited (§7.7.4).
+            // Keep even an empty run: it gives the bounds their formatting and revision.
+            self.push_inline(Inline::FieldStart(instr));
+            self.push_inline(Inline::Text(result, self.tracked_fmt(fmt)));
+            self.push_inline(Inline::FieldEnd);
+            self.xml_space_end = false;
+            return;
+        }
         fmt.ins = self.open_insertion();
         if self.para.is_none() {
             self.start_para(None, None);
@@ -357,7 +376,12 @@ impl Body<'_> {
                 p.inlines.insert(at, Inline::Anchor(name.clone()));
             }
             // A fixed field keeps what it shows (§19.807 `text:fixed`): a locked field.
-            p.inlines.push(Inline::Field { instr, result: result.trim().to_string(), fmt, locked: fixed && !result.trim().is_empty() });
+            p.inlines.push(Inline::Field {
+                instr,
+                result: result.trim().to_string(),
+                fmt,
+                locked: fixed && (name == "text:hidden-paragraph" || !result.trim().is_empty()),
+            });
             if let Some(name) = anchor {
                 p.inlines.push(Inline::AnchorEnd(name));
             }

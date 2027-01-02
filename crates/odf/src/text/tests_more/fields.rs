@@ -2,9 +2,10 @@
 //! bookmark references open as WordCraft fields and are written back as ODF fields.
 
 use crate::text::tests::{NS_T, package};
-use crate::text::{export, import};
+use crate::text::{export, export_flat, import, import_flat};
 use craft_wordmodel::para::InlineObject;
-use craft_wordmodel::{Document, Paragraph, para_block};
+use craft_wordmodel::props::CharProps;
+use craft_wordmodel::{Document, Paragraph, Path, Pos, StoryRef, para_block};
 
 /// Every field in the body: (code, cached result).
 pub(super) fn fields(d: &Document) -> Vec<(String, String)> {
@@ -26,6 +27,678 @@ fn body(xml: &str) -> Vec<u8> {
         &format!(r#"<office:document-content {NS_T}><office:body><office:text>{xml}</office:text></office:body></office:document-content>"#),
         None,
     )
+}
+
+#[test]
+fn hidden_text_uses_the_saved_state_only_for_its_own_result() {
+    // Original ODF 1.3 §7.7.4 sample. Deliberately contradict the expressions: §19.821 is
+    // the saved state until a consumer evaluates them. §19.877.3 gives the text to display.
+    let d = import(&body(r#"<text:p xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">A<text:hidden-text text:condition="of:1=2" text:is-hidden="true">B</text:hidden-text>C<text:hidden-text text:condition="of:1=1" text:is-hidden="false" text:string-value="D"/>E<text:hidden-text text:condition="of:1=1">F</text:hidden-text></text:p>"#)).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert_eq!(p.plain_text(), "ABCDEF");
+    let hidden: String = p.text.char_indices().filter(|(i, _)| p.props_of_char(*i).hidden == Some(true)).map(|(_, c)| c).collect();
+    assert_eq!(hidden, "B");
+    assert_ne!(p.mark.hidden, Some(true));
+}
+
+/// Each hidden text in the body: its field code, and the text between the field's bounds.
+fn hidden_texts(d: &Document) -> Vec<(String, String)> {
+    let ranges = d.field_ranges(StoryRef::Body).into_iter();
+    ranges.filter(|r| r.locked).map(|r| (r.instr.clone(), d.copy_range(&r.start, &r.end).plain_text())).collect()
+}
+
+/// Save from the model alone, without reusing any of the file's markup.
+fn rebuilt(d: &Document) -> String {
+    let mut d = d.clone();
+    d.kept.clear();
+    String::from_utf8(export_flat(&d).unwrap()).unwrap()
+}
+
+fn saved_states(xml: &str) -> Vec<bool> {
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    root.descendants()
+        .filter(|e| matches!(e.name.as_str(), "text:hidden-text" | "text:hidden-paragraph"))
+        .map(|e| e.attr("text:is-hidden").unwrap().parse().unwrap())
+        .collect()
+}
+
+/// Reopen after another program found every condition false.
+fn shown(xml: &str) -> Document {
+    import_flat(xml.replace(r#"text:is-hidden="true""#, r#"text:is-hidden="false""#).as_bytes()).unwrap()
+}
+
+fn resaved(d: &Document) -> Document {
+    import_flat(rebuilt(d).as_bytes()).unwrap()
+}
+
+/// The text (`T`), pictures (`P`), equations (`E`) and fields (`F`) of each paragraph in the
+/// body, those not hidden.
+fn in_sight(d: &Document) -> Vec<String> {
+    let kind = |p: &Paragraph, (i, c): (usize, char)| match p.object_at(i) {
+        Some(InlineObject::Image { .. }) => Some('P'),
+        Some(InlineObject::Equation { .. }) => Some('E'),
+        Some(InlineObject::Field { .. }) => Some('F'),
+        Some(_) => None,
+        None => (!c.is_whitespace()).then_some('T'),
+    };
+    let paras = d.body.iter().filter_map(|b| b.as_para());
+    paras
+        .map(|p| {
+            let mut s: Vec<char> =
+                p.text.char_indices().filter(|(i, _)| p.props_of_char(*i).hidden != Some(true)).filter_map(|c| kind(p, c)).collect();
+            s.dedup();
+            s.into_iter().collect()
+        })
+        .collect()
+}
+
+#[test]
+fn hidden_text_keeps_spaces_next_to_other_words() {
+    let d = import(&body(r#"<text:p>A<text:hidden-text text:condition="x" text:is-hidden="false"> B </text:hidden-text>C</text:p>"#)).unwrap();
+    for d in [&d, &resaved(&d)] {
+        assert_eq!(d.plain_text(StoryRef::Body), "A B C");
+    }
+}
+
+#[test]
+fn formatting_keeps_referenced_whitespace_in_values_and_conditions() {
+    // A literal tab, LF or CR in an attribute would be normalised to a space on reopen.
+    let field =
+        |attr: &str, t: &str| format!(r#"<text:hidden-text text:condition="x&#9;=&#13;1" text:is-hidden="false"{attr}>{t}</text:hidden-text>"#);
+    let mut d = import(&body(&format!(
+        r#"<text:p>A{}B{}C<text:hidden-paragraph text:condition="y&#10;=&#13;2" text:is-hidden="false"/></text:p>"#,
+        field(r#" text:string-value=" A&#9;B&#10;C&#13; &amp; &quot;D&quot; ""#, "fallback"),
+        field("", " A&#9;B&#10;C&#13; &amp; &quot;D&quot; "),
+    )))
+    .unwrap();
+    let value = " A\tB\nC\r & \"D\" ";
+    for italic in [true, false] {
+        let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+        p.format(0, p.text.len(), &|c| c.italic = Some(italic)).unwrap();
+        let bytes = export(&d).unwrap();
+        let xml = crate::text::tests::content_of(&bytes);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        let saved: Vec<_> = root.find_all("text:hidden-text").collect();
+        assert_eq!(saved.len(), 2);
+        for e in saved {
+            assert_eq!(e.attr("text:string-value"), Some(value));
+            assert_eq!(e.text(), value);
+        }
+        d = import(&bytes).unwrap();
+        assert_eq!(hidden_texts(&d), vec![("ODFHIDDENTEXT false x\t=\r1".into(), value.into()); 2]);
+        assert_eq!(fields(&d), [("ODFHIDDENPARAGRAPH false y\n=\r2".into(), String::new())]);
+    }
+}
+
+#[test]
+fn hidden_text_is_the_paragraphs_own_text_in_a_fields_bounds() {
+    // Neither form collapses white space (§§6.1.2, 19.877.3) or cuts the text at the
+    // limit for a cached field result. Ordinary fields still trim their display text.
+    let long = "word ".repeat(20_000);
+    let field = |attr: &str, t: &str| format!(r#"<text:hidden-text text:condition="x" text:is-hidden="false"{attr}>{t}</text:hidden-text>"#);
+    let mut d = import(&body(&format!(
+        "<text:p>A{}B{}C{}D{}<text:page-number> 7 </text:page-number></text:p>",
+        field("", " Bring  a\n\tcard "),
+        field("", ""),
+        field("", &long),
+        field(&format!(r#" text:string-value="{long}""#), "fallback"),
+    )))
+    .unwrap();
+    let texts = [" Bring  a\n\tcard ", "", &long, &long];
+    let check = |d: &Document| {
+        let ranges = hidden_texts(d);
+        assert!(ranges.iter().map(|(_, t)| t.as_str()).eq(texts));
+        assert!(ranges.iter().all(|(code, _)| code == "ODFHIDDENTEXT false x"));
+        assert_eq!(fields(d), [("PAGE".to_string(), "7".to_string())]);
+    };
+    check(&d);
+    for _ in 0..2 {
+        let xml = rebuilt(&d);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        let saved = root.find_all("text:hidden-text").map(|e| {
+            let value = e.attr("text:string-value").unwrap();
+            assert_eq!(e.text(), value);
+            value
+        });
+        assert!(saved.eq(texts));
+        d = import_flat(xml.as_bytes()).unwrap();
+        check(&d);
+    }
+}
+
+#[test]
+fn hidden_text_in_a_ruby_base_keeps_its_place_and_the_reading() {
+    // ODF 1.3 §§6.4.2, 7.7.4. The fallback is part of neither the base nor the reading
+    // when the field has a string value.
+    let ruby = |value: &str, content: &str| {
+        format!(
+            r#"<text:p>Left<text:ruby><text:ruby-base>A<text:hidden-text text:condition="x" text:is-hidden="true"{value}>{content}</text:hidden-text>C<text:hidden-paragraph text:condition="y" text:is-hidden="false"/></text:ruby-base><text:ruby-text>guide</text:ruby-text></text:ruby>Right</text:p>"#
+        )
+    };
+    let mut d = import(&body(&(ruby("", "B") + &ruby(r#" text:string-value="B""#, "fallback")))).unwrap();
+    for _ in 0..2 {
+        // A guide is one object over the displayed base, not one on the first run.
+        assert_eq!(d.plain_text(StoryRef::Body), "LeftACRight\nLeftACRight");
+        for b in d.body.iter() {
+            let p = b.as_para().unwrap();
+            assert!(p.objects.iter().any(|o| matches!(o, InlineObject::Ruby { base, ruby, .. } if base == "AC" && ruby == "guide")));
+        }
+        let xml = rebuilt(&d);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        // Reopen the contents of each saved base as ordinary paragraph content as well:
+        // the hidden letter still has its own position, range and condition there.
+        let mut paragraphs = String::new();
+        for b in root.find_all("text:ruby-base") {
+            assert_eq!(b.find("text:hidden-paragraph").unwrap().attr("text:condition"), Some("y"));
+            assert_eq!(b.find("text:hidden-text").unwrap().text(), "B");
+            let mut para = b.clone();
+            para.name = "text:p".into();
+            paragraphs.push_str(&para.to_xml());
+        }
+        let bases = import(&body(&paragraphs)).unwrap();
+        assert_eq!(bases.plain_text(StoryRef::Body), "ABC\nABC");
+        assert_eq!(hidden_texts(&bases), vec![("ODFHIDDENTEXT true x".to_string(), "B".to_string()); 2]);
+        assert_eq!(text_in_sight(&bases), ["AC", "AC"]);
+        assert_eq!(shown(&xml).plain_text(StoryRef::Body), "LeftABCRight\nLeftABCRight");
+        d = import_flat(xml.as_bytes()).unwrap();
+    }
+}
+
+#[test]
+fn a_field_that_is_the_whole_ruby_base_keeps_its_guide() {
+    let d = import(&body(r#"<text:p><text:ruby><text:ruby-base><text:hidden-text text:is-hidden="false" text:condition="x">East</text:hidden-text></text:ruby-base><text:ruby-text>guide</text:ruby-text></text:ruby></text:p>"#)).unwrap();
+    for d in [&d, &resaved(&d)] {
+        let p = d.body[0].as_para().unwrap();
+        assert!(p.objects.iter().any(|o| matches!(o, InlineObject::Ruby { base, ruby, .. } if base == "East" && ruby == "guide")));
+        let xml = rebuilt(d);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        let f = root.find("text:ruby-base").unwrap().find("text:hidden-text").unwrap();
+        assert_eq!((f.attr("text:condition"), f.attr("text:is-hidden"), f.text().as_ref()), (Some("x"), Some("false"), "East"));
+        let hidden = import_flat(xml.replace(r#"text:is-hidden="false""#, r#"text:is-hidden="true""#).as_bytes()).unwrap();
+        let p = hidden.body[0].as_para().unwrap();
+        assert!(p.objects_with_offsets().any(|(i, o)| matches!(o, InlineObject::Ruby { .. }) && p.props_of_char(i).hidden == Some(true)));
+    }
+}
+
+#[test]
+fn accepting_or_rejecting_a_format_change_keeps_the_field_and_its_hiding() {
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties text:display="none" fo:font-weight="bold"/></style:style></office:automatic-styles>
+        <office:body><office:text><text:tracked-changes><text:changed-region text:id="c1"><text:format-change><office:change-info><dc:creator>Ada</dc:creator><dc:date>2026-01-02T03:04:05</dc:date></office:change-info></text:format-change></text:changed-region></text:tracked-changes>
+        <text:p>A<text:change-start text:change-id="c1"/><text:hidden-text text:condition="x" text:is-hidden="true">B</text:hidden-text><text:span text:style-name="T1"><text:hidden-text text:condition="y" text:is-hidden="true">C</text:hidden-text></text:span><text:change-end text:change-id="c1"/>D</text:p></office:text></office:body></office:document-content>"#
+    );
+    let original = import(&package(&content, None)).unwrap();
+    for (mut d, reject) in [(original.clone(), true), (original.clone(), false), (resaved(&original), true)] {
+        let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+        for letter in ['B', 'C'] {
+            assert!(p.props_of_char(p.text.find(letter).unwrap()).fmt_change.is_some());
+        }
+        // Reject restores the previous formatting. ODF §5.5.7 has no separate old look.
+        p.format(0, p.text.len(), &|c| {
+            if let Some(change) = c.fmt_change.take()
+                && reject
+            {
+                *c = change.old.formatting();
+            }
+        })
+        .unwrap();
+        assert_eq!(text_in_sight(&d), ["AD"]);
+        let xml = rebuilt(&d);
+        let back = import_flat(xml.as_bytes()).unwrap();
+        assert_eq!(hidden_texts(&back), [("ODFHIDDENTEXT true x".into(), "B".into()), ("ODFHIDDENTEXT true y".into(), "C".into())]);
+        assert_eq!(text_in_sight(&back), ["AD"]);
+        let p = back.body[0].as_para().unwrap();
+        assert!(p.runs.iter().all(|r| r.props.fmt_change.is_none()));
+        assert_eq!(p.props_of_char(p.text.find('C').unwrap()).bold, Some(true));
+        assert_eq!(text_in_sight(&shown(&xml)), ["ABD"]);
+    }
+}
+
+#[test]
+fn hidden_text_edited_in_part_stays_hidden_text() {
+    // A word made bold and the text parted in two: each piece an element with the condition.
+    let mut d = import(&body(r#"<text:p>A<text:a xlink:href="https://example.org/" xmlns:xlink="http://www.w3.org/1999/xlink"><text:hidden-text text:condition="x" text:is-hidden="true" text:string-value="one two three"/></text:a>Z</text:p>"#)).unwrap();
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    let two = p.text.find("two").unwrap();
+    p.format(two, two + 3, &|c| c.bold = Some(true)).unwrap();
+    d.split_paragraph(&Pos::body(0, two + 4)).unwrap();
+    let back = resaved(&d);
+    let texts = ["one ", "two", " ", "three"].map(|t| ("ODFHIDDENTEXT true x".to_string(), t.to_string()));
+    assert_eq!(hidden_texts(&back), texts);
+    assert_eq!(in_sight(&back), ["T", "T"]);
+    let p = back.body[0].as_para().unwrap();
+    let two = p.props_of_char(p.text.find("two").unwrap());
+    assert_eq!((two.bold, two.link.as_deref()), (Some(true), Some("https://example.org/")));
+}
+
+/// The text of each paragraph in the body, that not hidden.
+fn text_in_sight(d: &Document) -> Vec<String> {
+    let shown = |p: &Paragraph, i: usize| p.object_at(i).is_none() && p.props_of_char(i).hidden != Some(true);
+    let paras = d.body.iter().filter_map(|b| b.as_para());
+    paras.map(|p| p.text.char_indices().filter(|(i, _)| shown(p, *i)).map(|(_, c)| c).collect()).collect()
+}
+
+#[test]
+fn hidden_text_is_one_with_the_text_and_the_change_around_it() {
+    // An insertion over text shown and hidden by fields, and over one without any: words typed
+    // beside a field's bounds are in the text's look and in sight, and the insertion stays one.
+    let field = |hidden: bool, t: &str| format!(r#"<text:hidden-text text:condition="x" text:is-hidden="{hidden}" text:string-value="{t}"/>"#);
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:dc="http://purl.org/dc/elements/1.1/"><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties fo:font-size="16pt"/></style:style></office:automatic-styles><office:body><office:text><text:tracked-changes><text:changed-region text:id="c1"><text:insertion><office:change-info><dc:creator>Ada</dc:creator><dc:date>2026-01-02T03:04:05</dc:date></office:change-info></text:insertion></text:changed-region></text:tracked-changes><text:p><text:change-start text:change-id="c1"/><text:span text:style-name="T1">{}one{} two{}</text:span><text:change-end text:change-id="c1"/></text:p></office:text></office:body></office:document-content>"#,
+        field(false, "shown "),
+        field(false, ""),
+        field(true, "hidden"),
+    );
+    let d = import(&package(&content, None)).unwrap();
+    for d in [&d, &resaved(&d)] {
+        let p = d.body[0].as_para().unwrap();
+        let look = &p.runs[0].props;
+        assert!(look.size == Some(16.0) && look.ins.is_some());
+        assert!(p.runs.iter().all(|r| CharProps { hidden: None, ..r.props.clone() } == *look));
+        assert_eq!(text_in_sight(d), ["shown one two"]);
+        assert!(p.object_offsets().iter().all(|i| p.props_of_char(*i).hidden.is_none()));
+    }
+}
+
+#[test]
+fn an_empty_hidden_text_belongs_to_its_own_insertion_not_the_one_before_it() {
+    // Rejecting the insertion must remove the first field but leave the second one alone.
+    let empty = r#"<text:hidden-text text:condition="x" text:is-hidden="false" text:string-value=""/>"#;
+    let d = import(&body(&format!(
+        r#"<text:tracked-changes xmlns:dc="http://purl.org/dc/elements/1.1/"><text:changed-region text:id="c1"><text:insertion><office:change-info><dc:creator>Ada</dc:creator><dc:date>2026-01-02T03:04:05</dc:date></office:change-info></text:insertion></text:changed-region></text:tracked-changes><text:p>A<text:change-start text:change-id="c1"/>{empty}B<text:change-end text:change-id="c1"/>{empty}C</text:p>"#
+    )))
+    .unwrap();
+    for d in [&d, &resaved(&d)] {
+        let p = d.body[0].as_para().unwrap();
+        let inserted = p.props_of_char(p.text.find('B').unwrap()).ins;
+        assert!(inserted.is_some());
+        let changes = p.object_offsets().into_iter().map(|i| p.props_of_char(i).ins);
+        assert_eq!(changes.collect::<Vec<_>>(), [inserted, inserted, None, None]);
+    }
+}
+
+#[test]
+fn a_paragraph_with_only_an_empty_hidden_text_keeps_its_height_and_its_hiding() {
+    // A paragraph without text: its mark says how high its line is, and that a section hides it.
+    let empty = r#"<text:hidden-text text:condition="x" text:is-hidden="true" text:string-value=""/>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph"><style:text-properties fo:font-size="40pt"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">{empty}</text:p><text:section text:name="s" text:display="none"><text:p>{empty}</text:p></text:section></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, None)).unwrap();
+    for d in [&d, &resaved(&d)] {
+        let marks = d.body.iter().map(|b| &b.as_para().unwrap().mark);
+        assert_eq!(marks.map(|m| (m.size, m.hidden)).collect::<Vec<_>>(), [(Some(40.0), None), (None, Some(true))]);
+        assert_eq!(hidden_texts(d).len(), 2);
+    }
+}
+
+#[test]
+fn what_is_typed_or_shown_by_hand_in_hidden_text_is_not_saved_as_hidden() {
+    // A word shown by hand, and words typed behind the first bound.
+    let mut d =
+        import(&body(r#"<text:p>A <text:hidden-text text:condition="x" text:is-hidden="true" text:string-value="one two"/></text:p>"#)).unwrap();
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    let one = p.text.find("one").unwrap();
+    p.format(one + 4, one + 7, &|c| c.hidden = None).unwrap();
+    let look = p.props_at(one).clone();
+    p.insert_text(one, "typed ", &look).unwrap();
+    let back = resaved(&d);
+    for d in [&d, &back] {
+        assert_eq!(text_in_sight(d), ["A typed two"]);
+    }
+    assert_eq!(hidden_texts(&back), [("ODFHIDDENTEXT true x".to_string(), "one ".to_string())]);
+}
+
+#[test]
+fn a_hidden_paragraph_joined_to_one_in_sight_does_not_hide_it() {
+    let mut d =
+        import(&body(r#"<text:p>Gate</text:p><text:p>Draft<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>"#)).unwrap();
+    d.delete_range(&Pos::body(0, 4), &Pos::body(1, 0)).unwrap();
+    let back = resaved(&d);
+    for d in [&d, &back] {
+        assert_eq!(text_in_sight(d), ["Gate"]);
+    }
+    // What the marker hid is hidden still, and the condition is kept.
+    assert_eq!(back.plain_text(StoryRef::Body), "GateDraft");
+    assert_eq!(fields(&back), [("ODFHIDDENPARAGRAPH false x".to_string(), String::new())]);
+}
+
+#[test]
+fn a_long_condition_over_many_runs_does_not_multiply_the_file() {
+    let (condition, runs) = ("x".repeat(20_000), 100);
+    let mut d = import(&body(&format!(
+        r#"<text:p><text:hidden-text text:condition="{condition}" text:is-hidden="true" text:string-value="{}"/></text:p>"#,
+        "ab".repeat(runs / 2)
+    )))
+    .unwrap();
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    let start = p.text.find('a').unwrap();
+    for i in (start..start + runs).step_by(2) {
+        p.format(i, i + 1, &|c| c.bold = Some(true)).unwrap();
+    }
+    for _ in 0..2 {
+        let xml = rebuilt(&d);
+        // The original and three copies fit. The runs without it are hidden by their formatting.
+        assert_eq!(saved_states(&xml), [true; 4]);
+        d = import_flat(xml.as_bytes()).unwrap();
+        assert_eq!((d.plain_text(StoryRef::Body), in_sight(&d)), ("ab".repeat(runs / 2), vec![String::new()]));
+        assert_eq!(text_in_sight(&shown(&xml)), ["abab"]);
+    }
+}
+
+#[test]
+fn runs_written_as_plain_text_leave_the_condition_for_the_hidden_text() {
+    let condition = "x".repeat(40_000);
+    let mut d =
+        import(&body(&format!(r#"<text:p><text:hidden-text text:condition="{condition}" text:is-hidden="true" text:string-value="ABC"/></text:p>"#)))
+            .unwrap();
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    let a = p.text.find('A').unwrap();
+    p.format(a, a + 2, &|c| c.hidden = None).unwrap();
+    p.format(a + 1, a + 2, &|c| c.bold = Some(true)).unwrap();
+    assert_eq!(text_in_sight(&d), ["AB"]);
+    let expected = [(format!("ODFHIDDENTEXT true {condition}"), "C".to_string())];
+    for _ in 0..2 {
+        let xml = rebuilt(&d);
+        assert_eq!(saved_states(&xml), [true]);
+        d = import_flat(xml.as_bytes()).unwrap();
+        assert!(hidden_texts(&d) == expected);
+        assert_eq!(text_in_sight(&d), ["AB"]);
+        assert_eq!(text_in_sight(&shown(&xml)), ["ABC"]);
+    }
+    // If all the letters are shown by hand, don't write an empty field after them.
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    p.format(0, p.text.len(), &|c| c.hidden = None).unwrap();
+    let back = resaved(&d);
+    assert_eq!(text_in_sight(&back), ["ABC"]);
+    assert!(hidden_texts(&back).is_empty());
+}
+
+#[test]
+fn an_object_in_place_of_the_last_letter_leaves_an_empty_field() {
+    let mut d = import(&body(r#"<text:p><text:hidden-text text:condition="x" text:is-hidden="false">A</text:hidden-text></text:p>"#)).unwrap();
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    let a = p.text.find('A').unwrap();
+    p.delete(a, a + 1).unwrap();
+    let equation = InlineObject::Equation { linear: "n".into(), display: false, math: Default::default() };
+    p.insert_object(a, equation, &CharProps::default()).unwrap();
+    for _ in 0..2 {
+        d = resaved(&d);
+        assert_eq!(in_sight(&d), ["E"]);
+        assert_eq!(hidden_texts(&d), [("ODFHIDDENTEXT false x".to_string(), String::new())]);
+    }
+}
+
+#[test]
+fn a_bound_whose_other_end_was_deleted_takes_no_text_into_hidden_text() {
+    let mut d = import(&body(
+        r#"<text:p>A<text:hidden-text text:condition="x" text:is-hidden="false" text:string-value="BC"/>DE</text:p><text:p>F</text:p>"#,
+    ))
+    .unwrap();
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    p.delete(p.text.find('C').unwrap(), p.text.find('E').unwrap()).unwrap();
+    let back = resaved(&d);
+    assert_eq!(back.plain_text(StoryRef::Body), "ABE\nF");
+    assert!(hidden_texts(&back).is_empty());
+}
+
+#[test]
+fn a_tracked_deletion_keeps_the_hidden_text_in_it() {
+    let d = import(&body(r#"<text:tracked-changes xmlns:dc="http://purl.org/dc/elements/1.1/"><text:changed-region text:id="c1"><text:deletion><office:change-info><dc:creator>Ada</dc:creator><dc:date>2026-01-02T03:04:05</dc:date></office:change-info><text:p>one <text:hidden-text text:condition="x" text:is-hidden="false" text:string-value="two"/></text:p></text:deletion></text:changed-region></text:tracked-changes><text:p>A<text:change text:change-id="c1"/>B</text:p>"#)).unwrap();
+    assert_eq!(d.body[0].as_para().unwrap().plain_text(), "Aone twoB");
+}
+
+/// An original ODT holding `text`, with a picture and a formula for its frames.
+fn with_media(text: &str) -> Document {
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text>{text}</office:text></office:body></office:document-content>"#
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(1, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    import(&crate::text::tests::zip_of(&[
+        ("content.xml", content.as_bytes()),
+        ("Pictures/p.png", png.get_ref()),
+        ("Formula/content.xml", br#"<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi></math>"#),
+    ]))
+    .unwrap()
+}
+
+/// A frame anchored as `anchor` says, holding a picture described as `alt`.
+fn picture(anchor: &str, alt: &str) -> String {
+    format!(r#"<draw:frame text:anchor-type={anchor}><draw:image xlink:href="Pictures/p.png"/><svg:desc>{alt}</svg:desc></draw:frame>"#)
+}
+
+const FORMULA: &str = r#"<draw:frame text:anchor-type="as-char"><draw:object xlink:href="./Formula"/></draw:frame>"#;
+
+#[test]
+fn a_picture_or_equation_joined_to_a_hidden_paragraph_stays_in_sight() {
+    let draft = r#"<text:p>Draft<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>"#;
+    let image = picture(r#""as-char""#, "Map");
+    let mut d = with_media(&format!("<text:p>{image}</text:p>{draft}<text:p>{FORMULA}</text:p>{draft}"));
+    for i in [2, 0] {
+        let end = d.body[i].as_para().unwrap().text.len();
+        d.delete_range(&Pos::body(i, end), &Pos::body(i + 1, 0)).unwrap();
+    }
+    assert_eq!(in_sight(&d), ["P", "E"]);
+    let text = d.plain_text(StoryRef::Body);
+    assert_eq!(text.lines().filter(|s| s.ends_with("Draft")).count(), 2);
+    for _ in 0..2 {
+        let xml = rebuilt(&d);
+        d = import_flat(xml.as_bytes()).unwrap();
+        assert_eq!(in_sight(&d), ["P", "E"]);
+        assert_eq!(d.plain_text(StoryRef::Body), text);
+        assert_eq!(saved_states(&xml), [false, false]);
+        assert_eq!(fields(&d), vec![("ODFHIDDENPARAGRAPH false x".to_string(), String::new()); 2]);
+    }
+}
+
+#[test]
+fn joining_paragraphs_keeps_each_pictures_and_equations_visibility() {
+    let image = picture(r#""as-char""#, "Map");
+    let mut d = with_media(&format!(
+        r#"<text:p>Gate{image}{FORMULA}</text:p><text:p>Draft{image}{FORMULA}<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>"#
+    ));
+    let end = d.body[0].as_para().unwrap().text.len();
+    d.delete_range(&Pos::body(0, end), &Pos::body(1, 0)).unwrap();
+    let check = |d: &Document| {
+        assert_eq!(text_in_sight(d), ["Gate"]);
+        let p = d.body[0].as_para().unwrap();
+        let objects = p.object_offsets().into_iter().filter_map(|i| match p.object_at(i)? {
+            InlineObject::Image { .. } => Some(('P', p.props_of_char(i).hidden == Some(true))),
+            InlineObject::Equation { .. } => Some(('E', p.props_of_char(i).hidden == Some(true))),
+            _ => None,
+        });
+        assert_eq!(objects.collect::<Vec<_>>(), [('P', false), ('E', false), ('P', true), ('E', true)]);
+    };
+    check(&d);
+    for _ in 0..2 {
+        d.kept.clear();
+        let odt = export(&d).unwrap();
+        assert_eq!(saved_states(&crate::text::tests::content_of(&odt)), [false]);
+        d = import(&odt).unwrap();
+        check(&d);
+    }
+    check(&resaved(&d));
+}
+
+#[test]
+fn a_hidden_paragraph_hides_all_it_holds_until_its_condition_fails() {
+    // Words, a picture in line with them, a hidden text, the marker, a formula and a floating picture.
+    let para = |hidden: bool| {
+        format!(
+            r#"<text:p><text:bookmark text:name="route"/>Draft {}<text:hidden-text text:condition="y" text:is-hidden="false" text:string-value="route"/><text:hidden-paragraph text:condition="x" text:is-hidden="{hidden}"/>{FORMULA}{}</text:p>"#,
+            picture(r#""as-char""#, "In line"),
+            picture(r#""char""#, "Beside"),
+        )
+    };
+    let d = with_media(&(para(true) + &para(false)));
+    let mut edited = d.clone();
+    let p = edited.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    p.format(0, p.text.len(), &|c| c.italic = Some(true)).unwrap();
+    for d in [&d, &import(&export(&edited).unwrap()).unwrap(), &resaved(&d)] {
+        assert_eq!(in_sight(d), ["", "TPTFEP"]);
+        // Nothing left in sight, a field's bound neither, so it has no line.
+        let p = d.body[0].as_para().unwrap();
+        assert!(p.runs.iter().all(|r| r.props.hidden == Some(true)) && p.mark.hidden == Some(true));
+    }
+    let shown = shown(&rebuilt(&d));
+    assert_eq!(in_sight(&shown), ["TPTFEP"; 2]);
+    assert_ne!(shown.body[0].as_para().unwrap().mark.hidden, Some(true));
+}
+
+#[test]
+fn a_picture_on_a_page_by_number_stays_in_sight_before_a_hidden_paragraph() {
+    // §19.759: such a frame stands outside the paragraphs. The reader keeps it in the next one,
+    // hidden here by a marker in it or by its section. It takes no line there.
+    let (page, inside) = (picture(r#""page" text:anchor-page-number="1""#, "Page"), picture(r#""as-char""#, "Inside"));
+    for next in [
+        format!(r#"<text:p>{inside}<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>"#),
+        format!(r#"<text:section text:name="s" text:display="none"><text:p>{inside}</text:p></text:section>"#),
+        r#"<text:section text:name="s" text:display="none"><text:p>Words</text:p></text:section>"#.into(),
+    ] {
+        let d = with_media(&format!("{page}{next}"));
+        for d in [&d, &resaved(&d)] {
+            let p = d.body[0].as_para().unwrap();
+            let visible = craft_flow::flow_paras(d, p);
+            let images: Vec<_> = visible
+                .iter()
+                .flat_map(|p| &p.inlines)
+                .filter_map(|i| match i {
+                    craft_flow::Inline::Image(img) => Some(img.alt.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(images, ["Page"]);
+            let html = craft_html::doc::export(d);
+            assert!(html.contains(r#"alt="Page""#) && !html.contains(r#"alt="Inside""#));
+            assert_eq!(p.mark.hidden, Some(true));
+        }
+    }
+    // A visible object outside the paragraph isn't a reason to show the paragraph on save.
+    let d = with_media(&format!(r#"{page}<text:p>Draft{inside}<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>"#));
+    let xml = rebuilt(&d);
+    assert_eq!(saved_states(&xml), [true]);
+    assert_eq!(in_sight(&import_flat(xml.as_bytes()).unwrap()), ["P"]);
+}
+
+#[test]
+fn a_picture_in_a_hidden_section_looks_the_same_once_it_is_saved() {
+    // A section hidden unconditionally (§19.802.6) hides its objects and their lines, even
+    // when a field in it would show them.
+    let picture = picture(r#""as-char""#, "Map");
+    let marker = r#"<text:hidden-paragraph text:condition="x" text:is-hidden="true"/>"#;
+    let d = with_media(&format!(
+        r#"<text:section text:name="s" text:display="none"><text:p>Words {picture}</text:p><text:p>{picture}</text:p><text:p>Words {picture}{FORMULA}{marker}</text:p></text:section>"#
+    ));
+    let xml = rebuilt(&d);
+    assert_eq!(saved_states(&xml), [true]);
+    for d in [&d, &import_flat(xml.as_bytes()).unwrap(), &shown(&xml)] {
+        let lines: Vec<_> = d.body.iter().map(|b| b.as_para().unwrap().mark.hidden != Some(true)).collect();
+        assert_eq!((in_sight(d), lines), (vec![String::new(); 3], vec![false; 3]));
+        assert_eq!(
+            d.body
+                .iter()
+                .flat_map(|b| &b.as_para().unwrap().objects)
+                .filter(|o| matches!(o, InlineObject::Image { .. } | InlineObject::Equation { .. }))
+                .count(),
+            4
+        );
+    }
+}
+
+#[test]
+fn text_that_more_than_a_field_hides_stays_hidden_when_the_field_shows_it() {
+    // By its section, with the section gone, and by its own formatting.
+    let field = r#"<text:hidden-text text:condition="x" text:is-hidden="true" text:string-value="field"/>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties text:display="none"/></style:style></office:automatic-styles><office:body><office:text><text:p><text:span text:style-name="T1">Own {field}</text:span></text:p><text:section text:name="s" text:display="none"><text:p>Words {field}</text:p><text:p>Words<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p></text:section></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, None)).unwrap();
+    let check = |d: &Document| {
+        assert_eq!(in_sight(d), ["", "", ""]);
+        assert_eq!(d.plain_text(StoryRef::Body), "Own field\nWords field\nWords");
+    };
+    check(&d);
+    for _ in 0..2 {
+        let xml = rebuilt(&d);
+        assert_eq!(saved_states(&xml), [true; 3]);
+        d = import_flat(xml.as_bytes()).unwrap();
+        check(&d);
+        let off = shown(&xml);
+        check(&off);
+        assert_eq!(saved_states(&rebuilt(&off)), [false; 3]);
+        // Conversely, removing the formatting alone still leaves the fields in force.
+        let bare = xml.replace(r#" text:display="none""#, "");
+        assert_eq!(text_in_sight(&import_flat(bare.as_bytes()).unwrap()), ["Own ", "Words ", ""]);
+    }
+}
+
+#[test]
+fn a_hidden_paragraph_keeps_the_hiding_of_just_one_span() {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties text:display="none"/></style:style></office:automatic-styles><office:body><office:text><text:p>A<text:span text:style-name="T1">B</text:span><text:hidden-text text:condition="x" text:is-hidden="true">C</text:hidden-text><text:hidden-paragraph text:condition="y" text:is-hidden="true"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, None)).unwrap();
+    let xml = rebuilt(&resaved(&d));
+    assert_eq!(saved_states(&xml), [true, true]);
+    let off = shown(&xml);
+    assert_eq!(off.plain_text(StoryRef::Body), "ABC");
+    assert_eq!(text_in_sight(&off), ["AC"]);
+}
+
+#[test]
+fn a_hidden_paragraph_includes_its_mark_unless_another_field_says_show() {
+    // ODF 1.3 §7.7.11: a false condition wins even if it precedes the true one.
+    let d = import(&body(r#"<text:p>Before<text:span><text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:span>After</text:p>
+        <text:p><text:hidden-paragraph text:condition="y" text:is-hidden="false"/>Shown<text:hidden-paragraph text:condition="x" text:is-hidden="true"/></text:p>
+        <text:p>Next</text:p>"#)).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert_eq!(p.plain_text(), "BeforeAfter");
+    assert!(p.runs.iter().all(|r| r.props.hidden == Some(true)));
+    assert_eq!(p.mark.hidden, Some(true));
+    // Locked: Word would put an error in place of a field that it doesn't know.
+    assert!(p.objects.iter().all(|o| matches!(o, InlineObject::Field { locked: true, .. })));
+    for (i, text) in [(1, "Shown"), (2, "Next")] {
+        let p = d.body[i].as_para().unwrap();
+        assert_eq!(p.plain_text(), text);
+        assert_ne!(p.mark.hidden, Some(true));
+        assert_ne!(p.props_of_char(p.text.find(text).unwrap()).hidden, Some(true));
+    }
+}
+
+#[test]
+fn formatting_a_paragraph_keeps_its_hidden_fields_and_conditions() {
+    use crate::text::tests::content_of;
+
+    let d = import(&body(r#"<text:p xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">A<text:hidden-text text:condition="of:3 &lt; 4" text:is-hidden="true" text:string-value="B">B</text:hidden-text>C</text:p>
+        <text:p><text:hidden-paragraph text:condition="x" text:is-hidden="true"/>D</text:p>"#)).unwrap();
+    let check_fields = |d: &Document| {
+        let bytes = export(d).unwrap();
+        let xml = content_of(&bytes);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        let text = root.find("text:hidden-text").unwrap();
+        assert_eq!(text.attr("text:condition"), Some("of:3 < 4"));
+        assert_eq!(text.attr("text:is-hidden"), Some("true"));
+        assert_eq!(root.find("text:hidden-paragraph").unwrap().attr("text:condition"), Some("x"));
+        let of = Some("urn:oasis:names:tc:opendocument:xmlns:of:1.2");
+        assert!(root.attr("xmlns:of") == of || root.descendants().any(|e| e.attr("xmlns:of") == of));
+        import(&bytes).unwrap()
+    };
+    let mut d = check_fields(&d);
+    for i in 0..2 {
+        let p = d.para_mut(StoryRef::Body, &Path::top(i)).unwrap();
+        p.format(0, p.text.len(), &|c| c.italic = Some(true)).unwrap();
+    }
+    let back = check_fields(&d);
+    let p = back.body[0].as_para().unwrap();
+    let q = back.body[1].as_para().unwrap();
+    assert_eq!(p.plain_text(), "ABC");
+    assert_eq!(q.plain_text(), "D");
+    let b = p.props_of_char(p.text.find('B').unwrap());
+    assert_eq!((b.hidden, b.italic), (Some(true), Some(true)));
+    assert_eq!(q.mark.hidden, Some(true));
+    assert_eq!(q.props_of_char(q.text.find('D').unwrap()).italic, Some(true));
 }
 
 #[test]

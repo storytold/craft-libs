@@ -1,5 +1,8 @@
 use super::{Align, Arc, Highlight, InlineObject, OBJ, REPORTED, Rgb, RubyAlign, VAlign, ruby_raise};
 
+/// Prefix of craft-odf's field code for hidden text, whose runs are the paragraph's own.
+pub(super) const ODF_HIDDEN_TEXT: &str = "ODFHIDDENTEXT ";
+
 /// Font used for code spans and code blocks.
 pub const MONO_FONT: &str = "Courier New";
 
@@ -300,8 +303,8 @@ pub enum Inline {
         link: Option<String>,
     },
     /// The start of a field whose result is the content after it, up to the matching
-    /// [`Inline::FieldEnd`] (a table of contents around its entries); its field code. Only flows
-    /// asked for fields ([`FlowOpts::fields`]) hold them.
+    /// [`Inline::FieldEnd`] (a table of contents around its entries, ODF's hidden text); its field
+    /// code. Only flows asked for fields ([`FlowOpts::fields`]) hold them.
     FieldStart(String),
     /// The end of the innermost [`Inline::FieldStart`].
     FieldEnd,
@@ -316,6 +319,29 @@ pub enum Inline {
         /// The group's own target; members retain their separate targets.
         link: Option<String>,
     },
+}
+
+/// Visibility of an object's run. Where a paragraph field hides it, a save needs to know
+/// whether its formatting would hide it even without the field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectVisibility {
+    Visible,
+    Hidden,
+    HiddenWithoutField,
+}
+
+impl Inline {
+    /// A drawing or equation in the paragraph. A drawing placed on a page by number only
+    /// waits here (ODF 1.3 §19.759).
+    pub fn stands_in_para(&self) -> bool {
+        match self {
+            Self::Equation { .. } => true,
+            Self::Image(Img { float, .. }) | Self::Chart(Chart { float, .. }) | Self::Shape { float, .. } | Self::Group { float, .. } => {
+                float.as_ref().is_none_or(|f| f.page == 0)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A member of an [`Inline::Group`]: a shape, text box or picture (its placement in the group is
@@ -732,9 +758,13 @@ pub struct Para {
     /// The paragraph mark's direct formatting (its size sets an empty paragraph's height), for
     /// formats that keep it (ODT): only flows asked for paragraph formatting
     /// ([`FlowOpts::paras`]) hold it, and only for paragraphs without text ([`Para::textless`]),
-    /// whose drawings' runs take it too. A reader whose source gives it sets it too (HTML's
-    /// `<p>&nbsp;</p>`).
+    /// whose drawings' runs take it too. A reader can also hide the mark of a paragraph with
+    /// text (ODF's hidden paragraphs), which hides its drawings, except one placed on a page by
+    /// number, and equations as well, or set an empty paragraph's size (HTML's `<p>&nbsp;</p>`).
     pub mark: Option<Box<craft_wordmodel::props::CharProps>>,
+    /// Run visibility of drawings and equations, in [`Inline::stands_in_para`] order. They have
+    /// no `Fmt` of their own. A missing entry leaves the choice to the paragraph mark.
+    pub object_visibility: Vec<ObjectVisibility>,
     /// The paragraph's markup in the file it came from, while it still is what was read
     /// ([`craft_wordmodel::kept`]): a format that keeps it (ODT) writes it as it was.
     pub kept: Option<std::sync::Arc<str>>,
@@ -792,22 +822,37 @@ impl Para {
     /// It holds no text of its own: nothing, or only drawings, bookmarks and field bounds. Its
     /// [`Para::mark`] formatting is then its own (its height, its drawings' runs).
     pub fn textless(&self) -> bool {
-        self.inlines.iter().all(|i| {
-            matches!(
-                i,
-                Inline::Image(_)
-                    | Inline::Chart(_)
-                    | Inline::Shape { .. }
-                    | Inline::Group { .. }
-                    | Inline::Figure(_)
-                    | Inline::Anchor(_)
-                    | Inline::AnchorEnd(_)
-                    | Inline::CommentEnd(_)
-                    | Inline::FieldStart(_)
-                    | Inline::FieldEnd
-            )
+        self.inlines.iter().enumerate().all(|(k, i)| match i {
+            // An empty hidden text, both as a run between bounds and as the field written for it.
+            Inline::Text(t, _) => t.is_empty() && matches!(self.inlines[..k].last(), Some(Inline::FieldStart(s)) if s.starts_with(ODF_HIDDEN_TEXT)),
+            Inline::Field { instr, result, .. } => result.is_empty() && instr.starts_with(ODF_HIDDEN_TEXT),
+            Inline::Image(_)
+            | Inline::Chart(_)
+            | Inline::Shape { .. }
+            | Inline::Group { .. }
+            | Inline::Figure(_)
+            | Inline::Anchor(_)
+            | Inline::AnchorEnd(_)
+            | Inline::CommentEnd(_)
+            | Inline::FieldStart(_)
+            | Inline::FieldEnd => true,
+            _ => false,
         })
     }
+    /// Whether every run with content is hidden in a flow keeping character formatting.
+    /// Marks and drawings anchored to numbered pages aren't content of this paragraph.
+    pub fn content_hidden(&self) -> bool {
+        !self.object_visibility.contains(&ObjectVisibility::Visible)
+            && self.inlines.iter().all(|i| match i {
+                Inline::Text(_, f)
+                | Inline::Control { fmt: f, .. }
+                | Inline::Ruby { fmt: f, .. }
+                | Inline::Field { fmt: f, .. }
+                | Inline::Note { fmt: f, .. } => f.extra.as_ref().is_some_and(|x| x.hidden == Some(true)),
+                _ => true,
+            })
+    }
+
     /// Append text, merging with the previous span when the formatting matches.
     pub fn push_text(&mut self, s: &str, f: &Fmt) {
         if s.is_empty() {
@@ -1189,7 +1234,16 @@ pub fn ruby_as_text(inlines: &[Inline]) -> std::borrow::Cow<'_, [Inline]> {
 
 /// Text with characters the model reserves (U+FFFC) and stray controls removed.
 pub fn clean_text(s: &str) -> String {
-    s.chars().filter(|c| *c != OBJ && (!c.is_control() || matches!(c, '\t' | '\n' | '\u{000C}' | '\u{000E}'))).collect()
+    s.chars().filter(text_char).collect()
+}
+
+fn text_char(c: &char) -> bool {
+    *c != OBJ && (!c.is_control() || matches!(c, '\t' | '\n' | '\u{000C}' | '\u{000E}'))
+}
+
+/// In a saved ODF condition or value a character reference can stand for a carriage return.
+pub(super) fn hidden_field_text(s: &str) -> String {
+    s.chars().filter(|c| *c == '\r' || text_char(c)).collect()
 }
 
 /// Whether the paragraph at `i` in `blocks` is a list item's further paragraph, and the level of

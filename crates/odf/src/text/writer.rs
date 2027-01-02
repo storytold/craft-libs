@@ -4,6 +4,7 @@ use craft_wordmodel::props::{Border, BorderStyle, Borders, LineSpacing};
 
 mod charts;
 mod drawing;
+mod hidden;
 mod indexes;
 mod notes;
 mod props;
@@ -452,8 +453,8 @@ impl Writer {
             props.push('\u{1}');
             props.push_str(&children);
         }
-        // A paragraph without text: its mark formatting, its size giving its height.
-        let mark = p.mark.as_deref().filter(|_| p.textless()).map(super::writer::props::props_text).unwrap_or_default();
+        // An empty paragraph's height, or the hiding of a whole paragraph in a hidden section.
+        let mark = p.mark.as_deref().filter(|m| m.hidden_without_field || p.textless()).map(props_text).unwrap_or_default();
         let hyphenate = p.extra.as_ref().and_then(|x| x.suppress_hyphens) == Some(false);
         if hyphenate || !mark.is_empty() {
             props.push('\u{2}');
@@ -475,10 +476,93 @@ impl Writer {
         n
     }
 
+    /// `body`, the markup of a run formatted as `f`: in its text style, its link and the marks of
+    /// its tracked formatting change.
+    fn styled(&mut self, f: &Fmt, body: &str, out: &mut String) {
+        // A script, `file:`, UNC or other non-web target is written as plain text, as
+        // the HTML and Markdown exporters do (LibreOffice follows `file:`/UNC hrefs).
+        let link = f.link.as_deref().filter(|l| craft_wordmodel::link::is_safe_href(l));
+        // A tracked formatting change (§5.5.7): the text between its marks.
+        let change = f.fmt_change.as_ref().map(|c| self.region("format-change", &c.mark, ""));
+        if let Some(ct) = &change {
+            out.push_str(&format!("<text:change-start text:change-id=\"{ct}\"/>"));
+        }
+        if let Some(l) = link {
+            // An index entry's link looks like the entry, not like a web link.
+            let look = if self.in_index { " text:style-name=\"Index_20_Link\" text:visited-style-name=\"Index_20_Link\"" } else { "" };
+            out.push_str(&format!("<text:a xlink:type=\"simple\" xlink:href=\"{}\"{look}>", x(l)));
+        }
+        let fs = Fmt { link: None, ..f.clone() };
+        match self.text_style(&fs) {
+            Some(n) => out.push_str(&format!("<text:span text:style-name=\"{n}\">{body}</text:span>")),
+            None => out.push_str(body),
+        }
+        if link.is_some() {
+            out.push_str("</text:a>");
+        }
+        if let Some(ct) = change {
+            out.push_str(&format!("<text:change-end text:change-id=\"{ct}\"/>"));
+        }
+    }
+
+    /// A field in its run's style, or just its text. Return whether the next space needs `text:s`.
+    fn write_field(&mut self, instr: &str, result: &str, fmt: &Fmt, locked: bool, out: &mut String) -> bool {
+        let element = self
+            .field_element(instr, result)
+            .and_then(|el| if locked { super::fields::locked(&el, instr, result) } else { Some(super::fields::unfixed(&el)) });
+        let Some(el) = element else {
+            self.plain_inlines(&[Inline::Text(result.to_string(), fmt.clone())], out);
+            return result.ends_with(' ');
+        };
+        // Hidden text keeps its link and tracked formatting, as ordinary text does.
+        if matches!(super::fields::hidden_field(instr), Some(("hidden-text", ..))) {
+            self.styled(fmt, &el, out);
+        } else {
+            self.styled(&Fmt { link: None, fmt_change: None, ..fmt.clone() }, &el, out);
+        }
+        false
+    }
+
+    pub(super) fn hidden_style(&mut self) -> Option<String> {
+        let mut fmt = Fmt::default();
+        fmt.extra.get_or_insert_with(Default::default).hidden = Some(true);
+        self.text_style(&fmt)
+    }
+
+    fn ruby_base(&mut self, inl: &[Inline], idx: usize, base: &str, fmt: &Fmt) -> String {
+        let mut style = Fmt { link: None, ..fmt.clone() };
+        let mut body = x(base);
+        if let Some(Inline::FieldStart(instr)) = inl[..idx].last()
+            && matches!(inl.get(idx + 1), Some(Inline::FieldEnd))
+            && let Some((xml, hidden)) = super::ruby::element(self, instr, base)
+        {
+            body = xml;
+            if hidden
+                && let Some(x) = &mut style.extra
+                && !x.hidden_without_field
+            {
+                x.hidden = None;
+            }
+        }
+        match self.text_style(&style) {
+            Some(n) => format!(r#"<text:span text:style-name="{n}">{body}</text:span>"#),
+            None => body,
+        }
+    }
+
     fn plain_inlines(&mut self, inl: &[Inline], out: &mut String) {
+        self.write_inlines(inl, &mut std::iter::empty(), out);
+    }
+
+    fn write_inlines(&mut self, inl: &[Inline], objects: &mut dyn Iterator<Item = bool>, out: &mut String) {
         let mut prev_space = true;
         let last = inl.len().saturating_sub(1);
         for (idx, i) in inl.iter().enumerate() {
+            // When the marker no longer covers a frame, keep its run's hiding on a span.
+            let span = if i.stands_in_para() && objects.next() == Some(true) { self.hidden_style() } else { None };
+            if let Some(name) = &span {
+                out.push_str(&format!(r#"<text:span text:style-name="{name}">"#));
+            }
             match i {
                 Inline::Text(t, f) => {
                     let mut body = String::new();
@@ -523,30 +607,7 @@ impl Writer {
                         flush(&mut body, &mut spaces, prev_space || idx == last);
                         prev_space = true;
                     }
-                    // A script, `file:`, UNC or other non-web target is written as plain text, as
-                    // the HTML and Markdown exporters do (LibreOffice follows `file:`/UNC hrefs).
-                    let link = f.link.as_deref().filter(|l| craft_wordmodel::link::is_safe_href(l));
-                    // A tracked formatting change (§5.5.7): the text between its marks.
-                    let change = f.fmt_change.as_ref().map(|c| self.region("format-change", &c.mark, ""));
-                    if let Some(ct) = &change {
-                        out.push_str(&format!("<text:change-start text:change-id=\"{ct}\"/>"));
-                    }
-                    if let Some(l) = link {
-                        // An index entry's link looks like the entry, not like a web link.
-                        let look = if self.in_index { " text:style-name=\"Index_20_Link\" text:visited-style-name=\"Index_20_Link\"" } else { "" };
-                        out.push_str(&format!("<text:a xlink:type=\"simple\" xlink:href=\"{}\"{look}>", x(l)));
-                    }
-                    let fs = Fmt { link: None, ..f.clone() };
-                    match self.text_style(&fs) {
-                        Some(n) => out.push_str(&format!("<text:span text:style-name=\"{n}\">{body}</text:span>")),
-                        None => out.push_str(&body),
-                    }
-                    if link.is_some() {
-                        out.push_str("</text:a>");
-                    }
-                    if let Some(ct) = change {
-                        out.push_str(&format!("<text:change-end text:change-id=\"{ct}\"/>"));
-                    }
+                    self.styled(f, &body, out);
                 }
                 Inline::Image(img) => {
                     self.image(img, Place::Text(img.float.as_deref()), out);
@@ -581,28 +642,11 @@ impl Writer {
                     self.drawing_shape(*kind, (*w, *h), Place::Text(float.as_deref()), (look, path.as_deref()), blocks, out);
                     prev_space = false;
                 }
-                // A field around content: an index's is its element (see `index_at`).
+                // A field around content: an index's is its element (see `index_at`), a hidden
+                // text's is written for each of its runs (see `hidden::by_element`).
                 Inline::FieldStart(_) | Inline::FieldEnd => {}
                 Inline::CommentEnd(id) => out.push_str(&format!("<office:annotation-end office:name=\"{}\"/>", annotation_name(self.prefix, *id))),
-                Inline::Field { instr, result, fmt, locked } => {
-                    match self
-                        .field_element(instr, result)
-                        .and_then(|el| if *locked { super::fields::locked(&el, instr, result) } else { Some(super::fields::unfixed(&el)) })
-                    {
-                        Some(el) => {
-                            match self.text_style(&Fmt { link: None, ..fmt.clone() }) {
-                                Some(n) => out.push_str(&format!("<text:span text:style-name=\"{n}\">{el}</text:span>")),
-                                None => out.push_str(&el),
-                            }
-                            prev_space = false;
-                        }
-                        // No ODF field for it: what it shows, as text.
-                        None => {
-                            self.plain_inlines(&[Inline::Text(result.clone(), fmt.clone())], out);
-                            prev_space = result.ends_with(' ');
-                        }
-                    }
-                }
+                Inline::Field { instr, result, fmt, locked } => prev_space = self.write_field(instr, result, fmt, *locked, out),
                 // Inside a tracked change: its base text, which the text path marks as changed.
                 Inline::Ruby { base, fmt, .. } if fmt.ins.is_some() || fmt.del.is_some() => {
                     self.plain_inlines(&[Inline::Text(base.clone(), fmt.clone())], out);
@@ -611,10 +655,7 @@ impl Writer {
                 // Ruby (§6.4): the base text in its formatting, the ruby text over it.
                 Inline::Ruby { base, ruby, fmt } => {
                     self.ruby_used = true;
-                    let base_xml = match self.text_style(&Fmt { link: None, ..fmt.clone() }) {
-                        Some(n) => format!("<text:span text:style-name=\"{n}\">{}</text:span>", x(base)),
-                        None => x(base),
-                    };
+                    let base_xml = self.ruby_base(inl, idx, base, fmt);
                     out.push_str(&format!(
                         "<text:ruby text:style-name=\"{}Ru1\"><text:ruby-base>{base_xml}</text:ruby-base><text:ruby-text>{}</text:ruby-text></text:ruby>",
                         self.prefix,
@@ -683,6 +724,9 @@ impl Writer {
                         }
                     }
                 }
+            }
+            if span.is_some() {
+                out.push_str("</text:span>");
             }
         }
     }
@@ -793,6 +837,7 @@ impl Writer {
                 "</text:p>"
             }
         };
+        let mut objects = paras.iter().flat_map(|p| &p.object_visibility).map(|v| *v != model::ObjectVisibility::Visible);
         let tracked = paras.len() > 1
             || p.inlines.iter().any(|i| matches!(i, Inline::Text(_, f) | Inline::Ruby { fmt: f, .. } | Inline::Field { fmt: f, .. } if f.ins.is_some() || f.del.is_some()));
         if tracked {
@@ -803,10 +848,10 @@ impl Writer {
                     items.push(Item::Mark(q));
                 }
             }
-            self.items(&items, out);
+            self.items(&items, &mut objects, out);
         } else {
             self.close_ins(out);
-            self.plain_inlines(&p.inlines, out);
+            self.write_inlines(&p.inlines, &mut objects, out);
         }
         // An inserted paragraph mark: the insertion runs on past the paragraph's end.
         match paras.last().and_then(|q| q.mark_ins.as_deref()) {
@@ -949,6 +994,8 @@ impl Writer {
     }
 
     pub(super) fn blocks(&mut self, blocks: &[FBlock], out: &mut String, depth: usize) {
+        let by_element = hidden::by_element(blocks);
+        let blocks = by_element.as_deref().unwrap_or(blocks);
         let joined = join_deleted_marks(blocks);
         let (blocks, chains) = match &joined {
             Some((b, c)) => (b.as_slice(), Some(c)),
@@ -1092,7 +1139,7 @@ impl Writer {
         if let Some(seq) = super::fields::sequence_name(instr) {
             self.sequences.insert(seq.to_string());
         }
-        super::fields::element(instr, &x(result), ds.as_deref())
+        super::fields::element(instr, result, ds.as_deref())
     }
 
     /// The date or time style for field code `instr`'s `\@` picture (one per picture).

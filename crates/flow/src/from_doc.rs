@@ -246,6 +246,7 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         caps: e.caps,
         small_caps: e.small_caps,
         hidden: set(e.hidden),
+        hidden_without_field: e.hidden_without_field,
         spacing: e.spacing.filter(|v| *v != 0.0 && v.is_finite()),
         scale: e.scale.filter(|v| *v != 100.0 && v.is_finite()),
         emphasis: e.emphasis.filter(|m| *m != craft_wordmodel::props::EmphasisMark::None),
@@ -433,6 +434,19 @@ fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &
             || doc.styles.get(id).is_some_and(|s| ["footnote reference", "endnote reference"].iter().any(|n| s.name.eq_ignore_ascii_case(n)))
     });
     reference_style && p.text.get(..run.len) == Some(custom)
+}
+
+/// Flush the preceding text before appending an object's inlines. In an empty field
+/// only its bounds carry its formatting and tracked change; give the writer that run.
+fn append_rich(p: &mut Para, buf: &mut String, f: &Fmt, items: Vec<Inline>) {
+    if !buf.is_empty() {
+        p.push_text(&std::mem::take(buf), f);
+    } else if matches!(items.as_slice(), [Inline::FieldEnd])
+        && matches!(p.inlines.last(), Some(Inline::FieldStart(s)) if s.starts_with(super::types::ODF_HIDDEN_TEXT))
+    {
+        p.inlines.push(Inline::Text(String::new(), f.clone()));
+    }
+    p.inlines.extend(items);
 }
 
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
@@ -729,6 +743,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         fmt_change: None,
         extra: None,
         mark: None,
+        object_visibility: Vec::new(),
         kept: None,
         wrap: None,
         index: None,
@@ -760,7 +775,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                     // Hidden is carried in extra for the run itself; the old formatting needs it
                     // too, or a hidden run changed while hidden reports its old state as visible.
                     if effective(&doc.styles, &c.old).hidden == Some(true) {
-                        old.extra.get_or_insert_with(Default::default).hidden = Some(true);
+                        let x = old.extra.get_or_insert_with(Default::default);
+                        x.hidden = Some(true);
+                        x.hidden_without_field = c.old.hidden_without_field;
                     }
                 }
                 Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
@@ -793,6 +810,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                         fmt_change: None,
                         extra,
                         mark: None,
+                        object_visibility: Vec::new(),
                         kept: None,
                         wrap: None,
                         index: None,
@@ -824,11 +842,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             }
             let from = out.inlines.len();
             if let Some(items) = obj.and_then(|o| rich_inlines(doc, o, &f, opts, links)) {
-                if !buf.is_empty() {
-                    out.push_text(&std::mem::take(&mut buf), &f);
-                }
-                out.inlines.extend(items);
-                raise_drawings(&mut out.inlines, from, props.position.filter(|_| opts.paras));
+                append_rich(&mut out, &mut buf, &f, items);
+                object_run(&mut out, from, &f, props.position, opts);
                 continue;
             }
             match obj {
@@ -888,7 +903,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 Some(o) => buf.push_str(shown_text(o)),
                 None => {}
             }
-            raise_drawings(&mut out.inlines, from, props.position.filter(|_| opts.paras));
+            object_run(&mut out, from, &f, props.position, opts);
         }
         if !hidden_text {
             control.run_end(&buf, &mut out, &f);
@@ -1079,19 +1094,32 @@ fn graphic_group(
     Some(Inline::Group { w, h, float: kept_float(float), members: all, link: None })
 }
 
-/// The mark formatting of `out`, the last piece of `p`, when it holds no text (its height, its
-/// drawings' formatting), for
-/// formats that keep it (flows asked for paragraph formatting).
+/// Keep the mark of a paragraph without text, or the independent hiding of a whole section.
 fn empty_mark(out: &Para, p: &Paragraph, opts: FlowOpts) -> Option<Box<CharProps>> {
-    let m = CharProps { ins: None, del: None, fmt_change: None, ..p.mark.clone() };
-    (opts.paras && out.textless() && !m.is_empty()).then(|| Box::new(m))
+    if !opts.paras {
+        return None;
+    }
+    if out.textless() {
+        let m = CharProps { ins: None, del: None, fmt_change: None, ..p.mark.clone() };
+        return (!m.is_empty()).then(|| Box::new(m));
+    }
+    (p.mark.hidden == Some(true) && p.mark.hidden_without_field && out.content_hidden())
+        .then(|| Box::new(CharProps { hidden: Some(true), hidden_without_field: true, ..Default::default() }))
 }
 
-/// The drawings from `from` on (just added) raised by their run's position `raise` (points): a
-/// drawing in line keeps it as its float's `y` (see [`crate::Img::float`]).
-fn raise_drawings(inlines: &mut [Inline], from: usize, raise: Option<f32>) {
-    let Some(r) = raise.filter(|r| r.is_finite() && *r != 0.0) else { return };
-    for i in inlines.iter_mut().skip(from) {
+/// Drawings and equations have no `Fmt`: keep their run's visibility, and a drawing's
+/// position in points as its float's `y` (see [`crate::Img::float`]).
+fn object_run(p: &mut Para, from: usize, f: &Fmt, raise: Option<f32>, opts: FlowOpts) {
+    use super::types::ObjectVisibility;
+    for i in p.inlines.iter_mut().skip(from) {
+        if opts.chars && i.stands_in_para() {
+            p.object_visibility.push(match f.extra.as_deref() {
+                Some(x) if x.hidden == Some(true) && x.hidden_without_field => ObjectVisibility::HiddenWithoutField,
+                Some(x) if x.hidden == Some(true) => ObjectVisibility::Hidden,
+                _ => ObjectVisibility::Visible,
+            });
+        }
+        let Some(r) = raise.filter(|r| opts.paras && r.is_finite() && *r != 0.0) else { continue };
         let float = match i {
             Inline::Image(img) => &mut img.float,
             Inline::Chart(c) => &mut c.float,

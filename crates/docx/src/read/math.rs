@@ -19,9 +19,34 @@ fn to_craft(e: &El) -> craft_xml::El {
     out
 }
 
-/// An `m:oMath` element as an equation (structure plus its source XML).
-pub fn read_omath(e: &El, jc: MathJc) -> Math {
-    craft_math::omml::read_omath(&to_craft(e), jc)
+/// An `m:oMath` element as an equation and the visibility of its placeholder run.
+/// Only lift hiding shared by all runs: a hidden paragraph mark alone says nothing
+/// about the equation (e.g. after joining a draft to a visible paragraph).
+pub fn read_omath(e: &El, jc: MathJc) -> (Math, bool) {
+    let mut source = to_craft(e);
+    let hidden = {
+        let mut runs = source.descendants().filter(|e| matches!(e.name.as_str(), "m:r" | "w:r" | "m:ctrlPr")).peekable();
+        runs.peek().is_some()
+            && runs.all(|r| {
+                let Some(v) = r.path(&["w:rPr", "w:vanish"]) else { return false };
+                !v.attr_or_plain("w:val").is_some_and(crate::units::is_off_val)
+            })
+    };
+    if hidden {
+        // Clearing Hidden on the equation must also work when the writer reuses its source.
+        remove_hiding(&mut source);
+    }
+    (craft_math::omml::read_omath(&source, jc), hidden)
+}
+
+fn remove_hiding(e: &mut craft_xml::El) {
+    if matches!(e.name.as_str(), "m:r" | "w:r" | "m:ctrlPr") {
+        if let Some(p) = e.child_mut("w:rPr") {
+            p.children.retain(|n| !matches!(n, craft_xml::Node::El(v) if v.name == "w:vanish"));
+        }
+    } else {
+        e.elements_mut().for_each(remove_hiding);
+    }
 }
 
 /// The colour every run of `math` shares, taken off the runs (the run around the equation

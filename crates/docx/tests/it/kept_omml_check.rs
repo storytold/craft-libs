@@ -50,6 +50,30 @@ fn well_formed_kept_omml_is_written_back_unchanged() {
 }
 
 #[test]
+fn only_uniform_run_hiding_applies_to_the_whole_equation() {
+    for (last, hidden) in [("", false), (r#"<w:vanish w:val="0"/>"#, false), ("<w:vanish/>", true)] {
+        let kept = format!("<m:oMath><m:r><w:rPr><w:vanish/></w:rPr><m:t>x</m:t></m:r><m:r><w:rPr>{last}</w:rPr><m:t>y</m:t></m:r></m:oMath>");
+        let (_, doc) = save(&kept, false);
+        let p = doc.body[0].as_para().unwrap();
+        assert_eq!(p.props_of_char(0).hidden == Some(true), hidden);
+        assert_eq!(texts(&doc), ["xy"]);
+    }
+}
+
+#[test]
+fn hiding_a_kept_equation_preserves_its_math_and_normal_text() {
+    let (_, mut doc) = save(
+        r#"<m:oMath><m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>x</m:t></m:r><w:r><w:rPr><w:vanish w:val="off"/></w:rPr><w:t> km</w:t></w:r></m:oMath>"#,
+        false,
+    );
+    let p = doc.para_mut(craft_wordmodel::StoryRef::Body, &craft_wordmodel::Path::top(0)).unwrap();
+    p.format(0, p.len(), &|c| c.hidden = Some(true)).unwrap();
+    let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    assert_eq!(back.body[0].as_para().unwrap().props_of_char(0).hidden, Some(true));
+    assert_eq!(texts(&back), texts(&doc));
+}
+
+#[test]
 fn xml_whitespace_after_the_element_name_is_kept() {
     // XML allows any of space, tab, carriage return and line feed between a name and `>`.
     for ws in [" ", "\t", "\r", "\n", "\r\n "] {

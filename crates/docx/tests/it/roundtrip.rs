@@ -90,6 +90,7 @@ fn every_char_prop_round_trips() {
         caps: Some(true),
         small_caps: Some(false),
         hidden: Some(true),
+        hidden_without_field: false, // Direct formatting, not an OpenDocument field.
         web_hidden: Some(true),
         snap_to_grid: Some(false),
         spacing: Some(1.5),

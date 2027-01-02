@@ -251,6 +251,50 @@ fn fmt_cost(fmt: &Fmt) -> CopyCost {
 type Frame =
     (Option<f32>, Option<f32>, Option<Vec<u8>>, String, Option<(String, bool)>, Option<craft_wordmodel::chart::ChartSpec>, Option<model::OdfObject>);
 
+/// Accumulate a phonetic guide in reading order, including fields in its base.
+#[derive(Default)]
+struct OpenRuby {
+    base: String,
+    reading: String,
+    in_reading: Option<bool>,
+    fmt: Fmt,
+    start: Option<usize>,
+    flushed: usize,
+}
+
+impl OpenRuby {
+    fn flush(&mut self, p: &mut Para) {
+        self.start.get_or_insert(p.inlines.len());
+        if !self.base.is_empty() {
+            self.flushed += self.base.len();
+            p.inlines.push(Inline::Text(std::mem::take(&mut self.base), self.fmt.clone()));
+        }
+    }
+
+    fn finish(mut self, p: &mut Para) {
+        let ruby = self.reading.trim().to_string();
+        let Some(start) = self.start else {
+            let base = self.base.trim().to_string();
+            match (base.is_empty(), ruby.is_empty()) {
+                (false, false) => p.inlines.push(Inline::Ruby { base, ruby, fmt: self.fmt }),
+                (false, true) | (true, false) => p.inlines.push(Inline::Text(if base.is_empty() { ruby } else { base }, self.fmt)),
+                (true, true) => {}
+            }
+            return;
+        };
+        self.flush(p);
+        if ruby.is_empty() {
+            return;
+        }
+        if let Some((instr, base)) = super::ruby::field(p.inlines.get(start..).unwrap_or_default()) {
+            p.inlines.truncate(start);
+            p.inlines.push(Inline::FieldStart(instr));
+            p.inlines.push(Inline::Ruby { base, ruby, fmt: self.fmt });
+            p.inlines.push(Inline::FieldEnd);
+        }
+    }
+}
+
 pub(super) struct Body<'a> {
     styles: &'a Styles,
     zip: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>,
@@ -273,9 +317,7 @@ pub(super) struct Body<'a> {
     /// Index entries over text whose end hasn't come (in the paragraph being read): their id,
     /// keys and where they start: an inline, and a byte offset in it when it is text.
     index_marks: Vec<(String, (Option<String>, Option<String>), (usize, usize))>,
-    /// A ruby being read: its base text, ruby text, which of them the text goes to (`true`:
-    /// the ruby), and the base's formatting.
-    ruby: Option<(String, String, Option<bool>, Fmt)>,
+    ruby: Option<OpenRuby>,
     /// A placeholder being read (§7.7.2 `text:placeholder`): its text, its run's formatting.
     placeholder: Option<(String, Fmt, &'static str, String)>,
     /// The form controls of `office:forms`, placed where a `draw:control` names them.
@@ -919,27 +961,21 @@ impl<'a> Body<'a> {
             Ev::End(q) if q == "draw:control" => {}
             // Ruby (ODF 1.3 §6.4): its base and ruby text, read on their own.
             Ev::Start(q, _) if q == "text:ruby" && self.para.is_some() && self.field.is_none() => {
-                self.ruby = Some((String::new(), String::new(), None, self.cur_fmt()));
+                self.ruby = Some(OpenRuby { fmt: self.cur_fmt(), ..Default::default() });
             }
             Ev::Start(q, _) if self.ruby.is_some() && matches!(q.as_str(), "text:ruby-base" | "text:ruby-text") => {
                 if let Some(r) = &mut self.ruby {
-                    r.2 = Some(q == "text:ruby-text");
+                    r.in_reading = Some(q == "text:ruby-text");
                 }
             }
             Ev::End(q) if self.ruby.is_some() && matches!(q.as_str(), "text:ruby-base" | "text:ruby-text") => {
                 if let Some(r) = &mut self.ruby {
-                    r.2 = None;
+                    r.in_reading = None;
                 }
             }
             Ev::End(q) if q == "text:ruby" && self.ruby.is_some() => {
-                if let Some((base, ruby, _, fmt)) = self.ruby.take() {
-                    let (base, ruby) = (base.trim().to_string(), ruby.trim().to_string());
-                    match (base.is_empty(), ruby.is_empty()) {
-                        (false, false) => self.push_inline(Inline::Ruby { base, ruby, fmt }),
-                        // A guide over nothing, or reading nothing: its text.
-                        (false, true) | (true, false) => self.push_inline(Inline::Text(if base.is_empty() { ruby } else { base }, fmt)),
-                        (true, true) => {}
-                    }
+                if let (Some(r), Some(p)) = (self.ruby.take(), &mut self.para) {
+                    r.finish(p);
                 }
             }
             // A placeholder (§7.7.2): a plain text content control showing its text until
@@ -968,10 +1004,14 @@ impl<'a> Body<'a> {
                     self.push_inline(Inline::Control { control: Box::new(control), text: shown, fmt });
                 }
             }
-            Ev::Text(t) if self.ruby.is_some() => {
-                if let Some((base, ruby, Some(in_ruby), _)) = &mut self.ruby {
-                    let s = if *in_ruby { ruby } else { base };
-                    let room = MAX_FIELD_RESULT.saturating_sub(s.len());
+            Ev::Text(t)
+                if self.ruby.is_some()
+                    && self.skip == 0
+                    && self.field.as_ref().is_none_or(|f| !matches!(f.name.as_str(), "text:hidden-text" | "text:hidden-paragraph")) =>
+            {
+                if let Some(OpenRuby { base, reading, in_reading: Some(in_reading), flushed, .. }) = &mut self.ruby {
+                    let (s, used) = if *in_reading { (reading, 0) } else { (base, *flushed) };
+                    let room = MAX_FIELD_RESULT.saturating_sub(used + s.len());
                     s.extend(t.chars().take(room));
                 }
             }
@@ -1231,6 +1271,7 @@ impl Body<'_> {
         // a text box's, a note's or a cell's).
         if !self.loose.is_empty() && self.at_body_level() {
             let mut loose = std::mem::take(&mut self.loose);
+            p.object_visibility.extend(loose.iter().filter(|i| i.stands_in_para()).map(|_| model::ObjectVisibility::Visible));
             loose.append(&mut p.inlines);
             p.inlines = loose;
             self.loose_raw.clear();
@@ -1247,11 +1288,15 @@ impl Body<'_> {
         self.para_size = self.para_sizes.pop().and_then(|(size, stated)| size.filter(|_| stated));
         // A paragraph without text has its own text formatting as its mark's: its size is its
         // height, and its drawings' runs have it.
-        if let Some(base) = self.fmt.pop()
-            && p.textless()
-            && base != model::Fmt::default()
-        {
-            p.mark = Some(Box::new(craft_flow::char_props(&base)));
+        if let Some(base) = self.fmt.pop() {
+            if p.textless() && base != model::Fmt::default() {
+                p.mark = Some(Box::new(craft_flow::char_props(&base)));
+            } else if base.extra.as_deref().is_some_and(|x| x.hidden == Some(true)) {
+                // A hidden section is written as paragraph formatting, including its mark.
+                let mark = p.mark.get_or_insert_with(Default::default);
+                mark.hidden = Some(true);
+                mark.hidden_without_field = true;
+            }
         }
         // A paragraph ending inside an open insertion has an inserted mark. (Paragraphs that
         // `place_deletion` splits off keep only the marks read inside their region.)
@@ -1310,6 +1355,7 @@ impl Body<'_> {
                 }
             }
         }
+        apply_hiding(&mut p, false);
         self.paras_done += 1;
         if std::mem::take(&mut self.para_cont) {
             unnumbered(&mut p);
@@ -1322,14 +1368,18 @@ impl Body<'_> {
         self.container().push(FBlock::Para(p));
     }
 
-    fn push_text(&mut self, t: &str) {
-        let mut f = self.cur_fmt();
+    fn tracked_fmt(&self, mut f: Fmt) -> Fmt {
         f.ins = self.open_insertion();
         // In a format change: a formatting revision whose old formatting is the text's own.
         if let Some((_, mark)) = self.active_fmt.last().filter(|_| self.del.is_none()) {
             let old = Fmt { ins: None, del: None, fmt_change: None, ..f.clone() };
             f.fmt_change = Some(Box::new(model::FmtChange { mark: mark.clone(), old }));
         }
+        f
+    }
+
+    fn push_text(&mut self, t: &str) {
+        let f = self.tracked_fmt(self.cur_fmt());
         if self.para.is_none() {
             if t.trim().is_empty() {
                 return;
@@ -1375,7 +1425,12 @@ impl Body<'_> {
             s.extend(t.chars().take(room));
             return;
         }
-        if let Some(OpenField { result, .. }) = &mut self.field {
+        if let Some(OpenField { name, result, .. }) = &mut self.field {
+            if name == "text:hidden-text" {
+                // Character data, not a display cache (§§6.1.2, 19.877.3).
+                result.push_str(t);
+                return;
+            }
             // A field's shown text, its XML whitespace collapsed; bounded like any one text run.
             for c in t.chars() {
                 if result.len() >= MAX_FIELD_RESULT {
@@ -1893,8 +1948,16 @@ impl Body<'_> {
             let anchor = (local(q) == "sequence")
                 .then(|| get(a, "text:ref-name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 1024).map(String::from))
                 .flatten();
-            let fixed = get(a, "text:fixed").is_some_and(|v| v.trim() == "true");
-            self.field = Some(OpenField { instr, result: String::new(), name: q.to_string(), depth: self.depth, fmt: self.cur_fmt(), anchor, fixed });
+            let fmt = self.cur_fmt();
+            // §19.877.3: the element content is the fallback, not a second copy.
+            let value = get(a, "text:string-value").filter(|_| q == "text:hidden-text");
+            let fixed = super::fields::hidden_field(&instr).is_some() || get(a, "text:fixed").is_some_and(|v| v.trim() == "true");
+            let result = value.unwrap_or_default().to_owned();
+            self.field = Some(OpenField { instr, result, name: q.to_string(), depth: self.depth, fmt, anchor, fixed });
+            if value.is_some() {
+                self.end_field();
+                self.skip = 1;
+            }
             return true;
         }
         match local(q) {
@@ -2486,25 +2549,51 @@ fn keepable(q: &str) -> bool {
         || (q.ends_with("-start") || q.ends_with("-end")) && !q.starts_with("text:bookmark-"))
 }
 
+/// A marker anywhere governs the whole paragraph. Apply it together with inline hiding
+/// so that neither field is taken for an independent reason to hide a run.
+fn apply_hiding(p: &mut Para, section: bool) {
+    let paragraph = super::fields::hides_para(p);
+    let mut text = false;
+    for i in &mut p.inlines {
+        match i {
+            Inline::FieldStart(instr) => {
+                text = instr.starts_with("ODFRUBY true ") || matches!(super::fields::hidden_field(instr), Some(("hidden-text", true, _)));
+            }
+            Inline::FieldEnd => text = false,
+            _ if paragraph || text || section => {
+                if let Some(f) = super::fields::fmt_mut(i) {
+                    let x = f.extra.get_or_insert_with(Default::default);
+                    x.hidden_without_field = section || x.hidden == Some(true);
+                    x.hidden = Some(true);
+                    // ODF records no previous look. Reject restores this same visibility.
+                    if let Some(change) = &mut f.fmt_change {
+                        change.old.extra.clone_from(&f.extra);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if paragraph || section {
+        for visibility in &mut p.object_visibility {
+            if section {
+                *visibility = model::ObjectVisibility::HiddenWithoutField;
+            } else if *visibility == model::ObjectVisibility::Visible {
+                *visibility = model::ObjectVisibility::Hidden;
+            }
+        }
+        let mark = p.mark.get_or_insert_with(Default::default);
+        mark.hidden_without_field |= section;
+        mark.hidden = Some(true);
+    }
+}
+
 /// `blocks` hidden: their text and paragraph marks, and those in their tables' cells.
 fn hide(blocks: &mut [FBlock], depth: usize) {
-    let hidden = |f: &mut Fmt| f.extra.get_or_insert_with(Default::default).hidden = Some(true);
     for b in blocks {
         match b {
             FBlock::Para(p) => {
-                for i in &mut p.inlines {
-                    match i {
-                        Inline::Text(_, f)
-                        | Inline::Control { fmt: f, .. }
-                        | Inline::Ruby { fmt: f, .. }
-                        | Inline::Field { fmt: f, .. }
-                        | Inline::Note { fmt: f, .. } => {
-                            hidden(f);
-                        }
-                        _ => {}
-                    }
-                }
-                p.mark.get_or_insert_with(Default::default).hidden = Some(true);
+                apply_hiding(p, true);
                 (p.kept, p.index) = (None, None);
             }
             FBlock::Table(t) if depth < model::MAX_DEPTH => {

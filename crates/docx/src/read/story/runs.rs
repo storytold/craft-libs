@@ -438,8 +438,11 @@ impl Reader<'_> {
 
     /// Read an `m:oMath` element and emit its [`InlineObject::Equation`].
     fn emit_omath(&mut self, sc: &mut StoryCtx, pb: &mut PB, m: &El, jc: MathJc, display: bool, props: &CharProps) {
-        let mut math = crate::read::math::read_omath(m, jc);
+        let (mut math, hidden) = crate::read::math::read_omath(m, jc);
         let mut props = props.clone();
+        if hidden {
+            props.hidden = Some(true);
+        }
         if let Some(color) = crate::read::math::lift_color(&mut math) {
             props.color = Some(TextColor::Rgb(color));
         }

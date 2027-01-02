@@ -1,7 +1,7 @@
 use super::from_doc::uses_kind;
 use super::types::{
-    CODE_STYLE, Cell, Dropped, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, MAX_DEPTH, MAX_GROUP_DEPTH, MAX_RUN_STRINGS, MONO_FONT, Para,
-    RUBY_BASE_SIZE, RevMark, TableExtra, clean_text, dropped, ruby_object,
+    CODE_STYLE, Cell, Dropped, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, MAX_DEPTH, MAX_GROUP_DEPTH, MAX_RUN_STRINGS, MONO_FONT,
+    ODF_HIDDEN_TEXT, ObjectVisibility, Para, RUBY_BASE_SIZE, RevMark, TableExtra, clean_text, dropped, hidden_field_text, ruby_object,
 };
 use super::{
     AbstractNum, Arc, Block, Blocks, Border, BorderStyle, Borders, CellProps, CharProps, Document, InlineObject, Level, ListKind, Num, NumRef, OBJ,
@@ -73,6 +73,7 @@ impl WithExtra for CharProps {
         self.caps = x.caps;
         self.small_caps = x.small_caps;
         self.hidden = x.hidden;
+        self.hidden_without_field = x.hidden_without_field;
         self.spacing = finite(x.spacing, -1584.0, 1584.0);
         self.scale = finite(x.scale, 1.0, 600.0);
         self.kern = finite(x.kern, 0.0, 1638.0);
@@ -114,6 +115,16 @@ fn code_style() -> Style {
 
 fn rule_borders() -> Borders {
     Borders { bottom: Some(Border { style: BorderStyle::Single, width: 0.75, color: Some(Rgb(0xA0, 0xA0, 0xA0)), space: 1.0 }), ..Default::default() }
+}
+
+/// Only a textless paragraph gives drawings its full mark formatting. A hidden
+/// paragraph also hides equations and zero-width marks, or it still takes a line.
+fn mark_props(p: &Para, textless: bool) -> CharProps {
+    match p.mark.as_deref() {
+        Some(m) if textless => CharProps { ins: None, del: None, fmt_change: None, ..m.clone() },
+        Some(m) if m.hidden == Some(true) => CharProps { hidden: m.hidden, hidden_without_field: m.hidden_without_field, ..Default::default() },
+        _ => CharProps::default(),
+    }
 }
 
 /// Append text (without object characters) or one inline object to the end of `p`.
@@ -295,8 +306,6 @@ impl<'a> Builder<'a> {
         i
     }
 
-    /// `cp` as a run may keep it: without its link and font once the runs' copies of them are
-    /// over budget.
     /// A run's properties with its tracked insertion, deletion and formatting change.
     fn tracked_props(&mut self, f: &Fmt) -> CharProps {
         let mut cp = self.budget(char_props(f));
@@ -309,6 +318,24 @@ impl<'a> Builder<'a> {
         cp
     }
 
+    /// ODF hidden text contains only characters. Lock its range and give both bounds its
+    /// formatting and revision. Typing beside it must not inherit the condition's hiding.
+    fn field_bounds(&mut self, instr: &str, next: Option<&Inline>, bound: &CharProps) -> CharProps {
+        let mut cp = match next {
+            Some(Inline::Text(_, f) | Inline::Ruby { fmt: f, .. }) => self.tracked_props(f),
+            _ => bound.clone(),
+        };
+        if !cp.hidden_without_field && (instr.starts_with("ODFHIDDENTEXT true ") || instr.starts_with("ODFRUBY true ")) {
+            cp.hidden = bound.hidden;
+        }
+        if let Some(c) = &mut cp.fmt_change {
+            c.old.hidden = cp.hidden;
+        }
+        cp
+    }
+
+    /// `cp` as a run may keep it: without its link and font once the runs' copies of them are
+    /// over budget.
     fn budget(&mut self, mut cp: CharProps) -> CharProps {
         let n = cp.link.as_ref().map_or(0, String::len).saturating_add(cp.font.as_ref().map_or(0, String::len));
         match self.run_strings.checked_add(n).filter(|&t| t <= MAX_RUN_STRINGS) {
@@ -578,8 +605,25 @@ impl<'a> Builder<'a> {
             out.props.keep_next = Some(true);
         }
         out.section.clone_from(&p.section);
+        let textless = p.textless();
+        let mark = mark_props(p, textless);
+        let bound = CharProps { hidden: mark.hidden, ..Default::default() };
+        let mut objects = p.object_visibility.iter();
+        let mut object_props = |i: &Inline| {
+            let mut cp = mark.clone();
+            if !i.stands_in_para() {
+                // A drawing placed on a numbered page only waits here.
+                cp.hidden = None;
+                cp.hidden_without_field = false;
+            } else if let Some(v) = objects.next() {
+                cp.hidden = (*v != ObjectVisibility::Visible).then_some(true);
+                cp.hidden_without_field = *v == ObjectVisibility::HiddenWithoutField;
+            }
+            cp
+        };
+        let mut field = None;
         // A legacy paragraph-mark target belongs to its sole drawing, not to an unlinked neighbor.
-        let single_drawing = p.textless()
+        let single_drawing = textless
             && p.inlines
                 .iter()
                 .filter(|i| matches!(i, Inline::Image(_) | Inline::Chart(_) | Inline::Shape { .. } | Inline::Group { .. } | Inline::Figure(_)))
@@ -588,10 +632,10 @@ impl<'a> Builder<'a> {
                 == 1;
         // Inlines are appended in order, so build the runs directly: inserting each one through
         // `Paragraph::insert_text` rescans every earlier run and is quadratic in their number.
-        for i in &p.inlines {
+        for (k, i) in p.inlines.iter().enumerate() {
             match i {
                 Inline::Text(t, f) => {
-                    let t = clean_text(t);
+                    let t = if field.is_some() { hidden_field_text(t) } else { clean_text(t) };
                     let mut cp = self.tracked_props(f);
                     if p.kind == Kind::Code {
                         // Code's font comes from its style, before a change as after it.
@@ -607,20 +651,16 @@ impl<'a> Builder<'a> {
                     append(&mut out, &t, &cp, None);
                 }
                 Inline::FieldStart(instr) => {
-                    let obj = InlineObject::FieldStart { instr: clean_text(instr), locked: false, dirty: false, form: String::new() };
-                    append(&mut out, "", &CharProps::default(), Some(obj));
+                    let locked = instr.starts_with(ODF_HIDDEN_TEXT) || instr.starts_with("ODFRUBY ");
+                    field = locked.then(|| self.field_bounds(instr, p.inlines.get(k + 1), &bound));
+                    let instr = if locked { hidden_field_text(instr) } else { clean_text(instr) };
+                    let obj = InlineObject::FieldStart { instr, locked, dirty: false, form: String::new() };
+                    append(&mut out, "", field.as_ref().unwrap_or(&bound), Some(obj));
                 }
-                Inline::FieldEnd => append(&mut out, "", &CharProps::default(), Some(InlineObject::FieldEnd)),
+                Inline::FieldEnd => append(&mut out, "", field.take().as_ref().unwrap_or(&bound), Some(InlineObject::FieldEnd)),
                 Inline::Image(_) | Inline::Chart(_) | Inline::Shape { .. } | Inline::Group { .. } => {
+                    let mut cp = object_props(i);
                     if let Some(mut obj) = self.drawing(i, 0) {
-                        // In line, raised or lowered: its run's position (as Word keeps it). In
-                        // a paragraph of its own, its run has the paragraph's formatting.
-                        let mut cp = p
-                            .mark
-                            .as_deref()
-                            .filter(|_| p.textless())
-                            .map(|m| CharProps { ins: None, del: None, fmt_change: None, ..m.clone() })
-                            .unwrap_or_default();
                         if !matches!(i, Inline::Chart(_)) {
                             let link = drawing_link(i);
                             if link.is_some() || !single_drawing {
@@ -642,15 +682,15 @@ impl<'a> Builder<'a> {
                 }
                 // A bookmark once (the first of a name): a point, or the start of the text it covers.
                 Inline::Anchor(name) if self.started.insert(name.clone()) => {
-                    append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkStart { name: name.clone() }));
+                    append(&mut out, "", &bound, Some(InlineObject::BookmarkStart { name: name.clone() }));
                     if !self.ranged.contains(name) {
-                        append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkEnd { name: name.clone() }));
+                        append(&mut out, "", &bound, Some(InlineObject::BookmarkEnd { name: name.clone() }));
                     }
                 }
                 Inline::Anchor(_) => {}
                 Inline::AnchorEnd(name) => {
                     if self.ranged.contains(name) && self.started.contains(name) && self.ended.insert(name.clone()) {
-                        append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkEnd { name: name.clone() }));
+                        append(&mut out, "", &bound, Some(InlineObject::BookmarkEnd { name: name.clone() }));
                     }
                 }
                 Inline::Figure(_) => {}
@@ -659,12 +699,12 @@ impl<'a> Builder<'a> {
                     if let Some(doc_id) = self.comment(*id, comment)
                         && comment.parent.is_none()
                     {
-                        append(&mut out, "", &CharProps::default(), Some(InlineObject::CommentStart { id: doc_id }));
+                        append(&mut out, "", &bound, Some(InlineObject::CommentStart { id: doc_id }));
                     }
                 }
                 Inline::CommentEnd(id) => {
                     if let Some(doc_id) = self.comments.get(id) {
-                        append(&mut out, "", &CharProps::default(), Some(InlineObject::CommentEnd { id: *doc_id }));
+                        append(&mut out, "", &bound, Some(InlineObject::CommentEnd { id: *doc_id }));
                     }
                 }
                 Inline::Note { endnote, custom, blocks, fmt } => {
@@ -677,7 +717,8 @@ impl<'a> Builder<'a> {
                 Inline::Field { instr, result, fmt, locked } => {
                     // A field inserted or deleted with tracked changes keeps them (RTF `\chpgn`).
                     let cp = self.tracked_props(fmt);
-                    let (instr, result) = (clean_text(instr), clean_text(result));
+                    let instr = if instr.starts_with("ODFHIDDENPARAGRAPH ") { hidden_field_text(instr) } else { clean_text(instr) };
+                    let result = clean_text(result);
                     if instr.trim().is_empty() {
                         append(&mut out, &result, &cp, None);
                     } else {
@@ -695,15 +736,17 @@ impl<'a> Builder<'a> {
                     append(&mut out, "", &cp, Some(InlineObject::ControlEnd));
                 }
                 Inline::Equation { linear, display } => {
+                    let cp = object_props(i);
                     let linear = clean_text(linear);
                     if !linear.is_empty() {
                         let obj = InlineObject::Equation { linear, display: *display, math: Default::default() };
-                        append(&mut out, "", &CharProps::default(), Some(obj));
+                        append(&mut out, "", &cp, Some(obj));
                     }
                 }
                 Inline::Ruby { base, ruby, fmt } => {
-                    let (base, ruby) = (clean_text(base), clean_text(ruby));
-                    let cp = self.budget(char_props(fmt));
+                    let base = if field.is_some() { hidden_field_text(base) } else { clean_text(base) };
+                    let ruby = clean_text(ruby);
+                    let cp = self.tracked_props(fmt);
                     // A source without a base or without a reading (malformed markup) is just its
                     // text: a guide that annotates nothing is no guide.
                     if base.is_empty() || ruby.is_empty() {
@@ -717,9 +760,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if let Some(m) = p.mark.as_deref().filter(|_| p.textless()) {
-            out.mark = self.budget(CharProps { ins: None, del: None, fmt_change: None, ..m.clone() });
-        }
+        out.mark = self.budget(mark);
         out.mark.ins = p.mark_ins.as_deref().map(|m| self.revision(RevisionKind::Insert, m));
         out.mark.del = p.mark_del.as_deref().map(|m| self.revision(RevisionKind::Delete, m));
         out.normalize();
