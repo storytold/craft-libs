@@ -1,0 +1,18 @@
+[package]
+name = "craft-udf"
+description = "Optical disc images: UDF 1.02 + ISO 9660 bridge (DVD-Video, DVD-ROM) and UDF 2.50 with a metadata partition (Blu-ray), written from a tree of files and listed back. Clean room, from DiscCraft."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The descriptors' timestamps go through chrono (no hand-rolled calendar code).
+chrono = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
