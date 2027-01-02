@@ -246,6 +246,34 @@ fn a_group_drag_moves_every_row_snaps_to_another_rows_key_and_not_beyond_the_cla
     drop((fixture, fixture_snap, fixture_far, fixture_clamped));
 }
 
+/// A key that already lies outside its row's range (a trim left it there) is not pulled in by a drag: it stays, or
+/// moves back toward the range. It does not push the keys dragged with it either.
+#[trial]
+fn a_key_outside_its_rows_range_stays_or_moves_in() {
+    let dragged = |keys: &[(u64, f64)], grabbed: usize, by: f32| {
+        let mut row = spec(1, "Scale", keys);
+        row.bounds = Some((2.0, 8.0));
+        let selected: Vec<u64> = keys.iter().map(|(id, _)| *id).collect();
+        let (mut fixture, seen) = rows_in(vec![row], &selected, 0.0);
+        let from = seen.borrow().key_at(1, keys[grabbed].1);
+        fixture.drag_at(from, vec2(by, 0.0));
+        committed(&seen)
+    };
+    let (after, before) = ([(11, 9.0)], [(11, 1.0)]);
+    assert_eq!(dragged(&after, 0, 25.0), Tick::ZERO, "past the end: never further out");
+    let back = dragged(&after, 0, -25.0);
+    assert!(back < Tick::ZERO && back > -seconds(1.0), "past the end: only as far back as the pointer went, got {back:?}");
+    assert_eq!(dragged(&before, 0, -25.0), Tick::ZERO, "before the start: never further out");
+    let forth = dragged(&before, 0, 25.0);
+    assert!(forth > Tick::ZERO && forth < seconds(1.0), "before the start: only as far as the pointer went, got {forth:?}");
+
+    let group = [(11, 1.0), (12, 5.0)];
+    assert_eq!(dragged(&group, 1, -50.0), Tick::ZERO, "the key before the start holds the group from going further out");
+    let forth = dragged(&group, 1, 25.0);
+    assert!(forth > Tick::ZERO && forth < seconds(1.0), "and does not push it in, got {forth:?}");
+    assert_eq!(dragged(&group, 1, 200.0), seconds(3.0), "the key inside still stops at the end");
+}
+
 /// Escape in the middle of a drag cancels it: the proposed delta goes back to zero and the next drag runs.
 #[trial]
 fn a_cancelled_group_drag_leaves_no_preview_and_the_next_drag_runs() {

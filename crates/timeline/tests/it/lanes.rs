@@ -372,6 +372,32 @@ fn dragging_keys_snaps_to_frames_and_with_shift_to_the_playhead() {
     assert_eq!(seen.borrow().deltas.last().copied(), Some(frames(18)), "12 points away: only the frame grid");
 }
 
+/// Shift with an arrow moves the selected key a frame, or as far as its range leaves less than one. At an end of the
+/// range, or past it, the arrow outward does nothing and the arrow back toward it moves a frame.
+#[trial]
+fn a_nudge_goes_as_far_as_the_range_leaves() {
+    let frame = FrameRate::FPS_24.tick_of(1);
+    let half = Tick(frame.0 / 2);
+    // The nudges of the key at 3 s, in a range from `start` to `end`.
+    let nudged = |start: Tick, end: Tick, key: Key| {
+        let (mut fixture, seen) = lane_in(Some(TimeRange::from_bounds(start, end)), Some(Tick::ZERO));
+        let at = key_at(&fixture, 3.0);
+        fixture.click(&at);
+        assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(2)], "premise: the click selects the key");
+        fixture.key(key, Modifiers::SHIFT);
+        seen.borrow().deltas.clone()
+    };
+    let (at, far) = (seconds(3.0), seconds(1.0));
+    assert_eq!(nudged(Tick::ZERO, at + frame + frame, Key::ArrowRight), vec![frame], "a whole frame where there is room");
+    assert_eq!(nudged(Tick::ZERO, at + half, Key::ArrowRight), vec![half], "the rest of the way to the end");
+    assert_eq!(nudged(at - half, at + far, Key::ArrowLeft), vec![-half], "the rest of the way to the start");
+    assert_eq!(nudged(Tick::ZERO, at, Key::ArrowRight), Vec::new(), "at the end: no step");
+    assert_eq!(nudged(Tick::ZERO, at - far, Key::ArrowRight), Vec::new(), "past the end: not further out");
+    assert_eq!(nudged(Tick::ZERO, at - far, Key::ArrowLeft), vec![-frame], "past the end: a frame back toward it");
+    assert_eq!(nudged(at + far, at + far + far, Key::ArrowLeft), Vec::new(), "before the start: not further out");
+    assert_eq!(nudged(at + far, at + far + far, Key::ArrowRight), vec![frame], "before the start: a frame toward it");
+}
+
 /// A click selects and reports a key, while a drag moves it without reporting a click.
 #[trial]
 fn a_click_on_a_key_reports_it_and_a_drag_does_not() {

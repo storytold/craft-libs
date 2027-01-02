@@ -5871,6 +5871,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   edge of the body.
 - A `BarGrip` outside the options bar's slot no longer moves the shell's options bar: its drag goes to the host's targets.
 
+### craft-timeline: a nudged keyframe goes the rest of the way to its bound
+
+- Shift with an arrow in a `KeyframeLane` moves the selected keys a frame, or as far as their bounds leave when that is
+  less. It did nothing there.
+- A key already outside its bounds, as a trim can leave it, stays or moves toward them, by drag or arrow. A drag no
+  longer pulls it into them, and an arrow toward them now moves it even from more than a frame away. `KeyGroup::limits`
+  always includes zero.
+
 ### craft-ui-shell: floating the options bar in a right-to-left window
 
 - With `AppShell`'s fixed floating options bar, a docked bar dragged out to float in a right-to-left window lands with
