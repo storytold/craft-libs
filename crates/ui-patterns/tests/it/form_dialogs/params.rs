@@ -1938,6 +1938,35 @@ fn a_mixed_key_shows_mixed_stays_out_of_the_answer_and_a_custom_row_sees_it_unti
     assert!(!values.borrow().changed(), "every mark of the snapshot is back");
 }
 
+/// A whole number is the same value as an integer and as a number, in a comparison of two dialogs' values and for Reset.
+#[trial]
+fn a_whole_number_is_equal_as_an_integer_and_as_a_number() {
+    let integer = DialogFields::from_pairs([("weight", FieldValue::Int(1))]);
+    let mut mixed = integer.clone();
+    mixed.set_mixed("other");
+    for (other, equal) in [
+        (DialogFields::from_pairs([("weight", FieldValue::Number(1.0))]), true),
+        (DialogFields::from_pairs([("weight", FieldValue::Number(1.5))]), false),
+        (DialogFields::from_pairs([("weight", FieldValue::Text("1".into()))]), false),
+        (DialogFields::from_pairs([("width", FieldValue::Number(1.0))]), false),
+        (DialogFields::from_pairs([("weight", FieldValue::Number(1.0)), ("width", FieldValue::Number(1.0))]), false),
+        (DialogFields::new(), false),
+        (mixed, false),
+    ] {
+        assert_eq!(integer == other, equal, "{integer:?} and {other:?}");
+        assert_eq!(other == integer, equal, "{other:?} and {integer:?}");
+    }
+
+    let mut values = integer;
+    values.snapshot();
+    for (number, differs) in [(1.0, false), (1.5, true)] {
+        values.set("weight", number);
+        assert_eq!(values.changed(), differs, "{number} against the opening integer 1");
+        assert_eq!(values.reset(), differs, "a Reset changes the value only where it differs: {number}");
+        assert_eq!(values.number("weight"), Some(1.0), "the value after the Reset of {number}");
+    }
+}
+
 /// A custom row that only marks its key mixed, or only takes that mark away, edits the values: they keep the change, and
 /// the output names the row as edited.
 #[trial]

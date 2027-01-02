@@ -10,7 +10,7 @@ use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, List
 
 use super::form::{FormDialog, FormDialogWords};
 use super::host_requests::HostRequests;
-use super::param::{Param, ParamKind, edited_rows, fill_defaults, open_fields, set_color_field};
+use super::param::{Param, ParamKind, edited_rows, fill_defaults, open_added_rows, open_fields, set_color_field};
 use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 
 use super::rows::{AccessLink, AccessRelay, AccessShare, ParamRows, ParamRowsOutput, RadioLayout};
@@ -2603,6 +2603,16 @@ impl HostedParamDialog {
         resets.then(|| reset_target(&self.opening, reset_to.as_ref()))
     }
 
+    /// Gives the rows that `build` added since the dialog opened their defaults, in the values and in the ones Reset
+    /// restores. It reads the rows over the opening values: a row that `build` adds for an edited value is a part of that
+    /// edit.
+    fn open_added_rows(&mut self) {
+        let mut values = self.opening.clone();
+        let ParamDialog { params, tabs, .. } = (self.build)(&mut values);
+        let rows = every_param(params, &tabs).into_owned();
+        open_added_rows(&rows, &mut self.opening, &mut self.fields);
+    }
+
     /// Reconciles model invalidations with the registered drafts before acceptance can read them.
     fn reconcile_drafts(&mut self, ctx: &Context) {
         if self.retire_rows.is_empty() {
@@ -2869,6 +2879,7 @@ impl StackDialog for HostedParamDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        self.open_added_rows();
         let was_waiting = self.held.is_waiting();
         let finishing = self.held.is_accepted();
         let measuring = crate::runtime::measure::active(ui.ctx());

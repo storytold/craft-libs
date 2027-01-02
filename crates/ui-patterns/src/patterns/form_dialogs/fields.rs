@@ -124,10 +124,12 @@ pub struct DialogFields {
 }
 
 /// Equal when the values and the mixed marks are; the opening snapshot and the marks of the reset buttons are bookkeeping,
-/// not content.
+/// not content. A whole number stored as a [`FieldValue::Int`] equals the same [`FieldValue::Number`].
 impl PartialEq for DialogFields {
     fn eq(&self, other: &Self) -> bool {
-        self.values == other.values && self.mixed == other.mixed
+        self.mixed == other.mixed
+            && self.values.len() == other.values.len()
+            && self.values.iter().zip(&other.values).all(|((key, value), (other_key, other))| key == other_key && value.same_as(other))
     }
 }
 
@@ -324,7 +326,7 @@ impl DialogFields {
     pub fn reset(&mut self) -> bool {
         let mut changed = false;
         for (key, value) in &self.opening {
-            if self.values.get(key) != Some(value) {
+            if self.values.get(key).is_none_or(|held| !held.same_as(value)) {
                 self.values.insert(key.clone(), value.clone());
                 self.mixed.remove(key);
                 changed = true;
@@ -343,7 +345,8 @@ impl DialogFields {
     /// Whether any value or mixed mark of the snapshot differs (Reset is enabled only then).
     // new.
     pub fn changed(&self) -> bool {
-        self.opening.iter().any(|(key, value)| self.values.get(key) != Some(value)) || !self.opening_mixed.is_subset(&self.mixed)
+        self.opening.iter().any(|(key, value)| self.values.get(key).is_none_or(|held| !held.same_as(value)))
+            || !self.opening_mixed.is_subset(&self.mixed)
     }
 
     /// Keeps only the keys `allowed` names whose value passes `fits`: what a remembered map goes

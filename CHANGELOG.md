@@ -191,10 +191,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The mixed marks of `DialogFields` count in `==` and in `DialogFields::changed`. Reset Panel takes the mark from a mixed
   row, and a row without a default then has no value: Reset, by the host or in the footer, marks it again. Before, Reset
   was disabled there. A custom row that changes only the mark of its key now edits the values. Before, that change was
-  lost.
+  lost. A whole number is equal there as a `FieldValue::Int` and as a `FieldValue::Number`. Before, setting the same
+  number in the other form enabled Reset.
 - The hosted export and save for web dialogs start from the settings they remember also when automation sets a field,
   resets or confirms them before their first pass. Before, that pass replaced the field, and OK answered with the app's
-  settings. `HostedImageSize::new` opens with the first listed resample method when the list leaves out the given one.
+  settings. A hosted save for web dialog without the preview color list opens with the default preview color, also when a
+  dialog with the list remembered another one. `HostedImageSize::new` opens with the first listed resample method when
+  the list leaves out the given one.
 - The export and save for web dialogs have no Reset while they ask for a file name: holding Alt leaves Cancel in the
   footer. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
   `preset` from automation too. Before, the file name could have the extension of one format and the result another
@@ -223,9 +226,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and Print answers with them. The rows that `HostedPrint::set_sections` adds to an open dialog have them at once. Before,
   a row got its default when its section was shown first, which enabled Reset with nothing edited. A dialog type of an
   app that adds rows to its `DialogFields` while it is open calls the new `FormReset::open_rows`.
+- A row that the app adds to an open `HostedParamDialog` or `HostedPropertiesDialog` has its default from the next pass
+  on, also in a tab that is not shown, and Reset restores that default. Before, the new row enabled Reset with nothing
+  edited, and Reset removed its value.
 - Reset in the hosted Layer Style dialog restores the draft given to `HostedLayerStyle::new`, also when the app changed
   the draft with `draft_mut` before the first pass. Before, Reset restored the changed draft. An app that fills the draft
-  before the dialog shows passes the filled draft to `new`.
+  before the dialog shows passes the filled draft to `new`. `HostedLayerStyle::name` changes only the name of the draft
+  that Reset restores.
 - `craft_ui::testing::check_host_reset` and `check_reset_drops_answer` are new. A test gives the first one a hosted
   dialog and values for its fields, and it checks that a Reset of the host restores every listed field and keeps the
   dialog open. The second one takes an answer of the app and checks that a Reset right after it drops it.

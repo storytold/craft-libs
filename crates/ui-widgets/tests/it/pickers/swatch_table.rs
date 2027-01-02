@@ -454,6 +454,7 @@ fn a_table_that_is_given_no_width_builds_each_cell_once() {
     assert!(given >= 40, "every cell is shown: {given}");
     for host in [Host::SizedByItsContent, Host::Label] {
         let built = most_built(host);
+        assert!(built >= 40, "{host:?}: every cell is shown: {built}");
         assert!(built < 2 * given, "{host:?}: a pass built {built} cells, and {given} where the host gives the width");
     }
 }

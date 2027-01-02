@@ -2980,3 +2980,20 @@ pub(crate) fn fill_defaults(params: &[Param], fields: &mut DialogFields) {
         }
     }
 }
+
+/// Opens the rows of `params` that a hosted dialog has added since it opened: each key that `opening` has no value or
+/// mixed mark for gets its row's default there, and in `fields` too unless `fields` has one of its own. So an added row
+/// is nothing to reset, and Reset restores its default.
+pub(crate) fn open_added_rows(params: &[Param], opening: &mut DialogFields, fields: &mut DialogFields) {
+    let mut opened = opening.clone();
+    fill_defaults(params, &mut opened);
+    if opened.len() == opening.len() {
+        return;
+    }
+    for (key, value) in opened.iter() {
+        if !opening.contains(key) && !fields.contains(key) && !fields.is_mixed(key) {
+            fields.set(key, value.clone());
+        }
+    }
+    *opening = opened;
+}

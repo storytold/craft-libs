@@ -3,7 +3,7 @@
 
 use super::dialog::{FooterToggles, ResetFooter, ResetPick, apply_answers, footer_toggle, set_param_field};
 use super::form::{read_bind, write_bind};
-use super::param::fill_defaults;
+use super::param::{fill_defaults, open_added_rows};
 use super::{
     DialogFields, FormButtons, FormDialog, HostRequests, Param, ParamDialog, ParamRows, ParamRowsOutput, ParamTab, SectionList, SharedRows,
     open_fields,
@@ -645,7 +645,8 @@ pub struct HostedPropertiesDialog {
     id: DialogId,
     key: String,
     fields: DialogFields,
-    /// The values the dialog opened with, every row's default filled: what Reset restores.
+    /// The values the dialog opened with, every row's default filled, also of the rows `build` added since: what Reset
+    /// restores.
     opening: DialogFields,
     build: Box<Build>,
     /// The colour requests the rows made, and the host's answers to them.
@@ -846,6 +847,9 @@ impl StackDialog for HostedPropertiesDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<DialogFields>> {
+        // The rows over the opening values: a row that `build` adds for an edited value is a part of that edit.
+        let rows = every_row(&(self.build)(Bind::given(self.opening.clone())));
+        open_added_rows(&rows, &mut self.opening, &mut self.fields);
         self.end_stale_refusals();
         let measuring = crate::runtime::measure::active(ui.ctx());
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };

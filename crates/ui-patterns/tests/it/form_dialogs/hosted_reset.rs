@@ -341,6 +341,65 @@ fn a_reset_of_the_host_runs_on_a_parameter_dialog_that_shows_a_reset() {
     }
 }
 
+/// The Columns row, and the Added row once `more` is set.
+fn growing_rows(more: &AtomicBool) -> (Param, Option<Param>) {
+    let added = more.load(Ordering::Relaxed).then(|| Param::number("added", "Added", 7.0, 1.0, 0));
+    (Param::number("columns", "Columns", 2.0, 1.0, 0), added)
+}
+
+/// Opens a parameter dialog with the rows of [`growing_rows`].
+fn open_growing_params(host: &RefCell<DialogHost>, ctx: &Context, more: Arc<AtomicBool>) -> DialogId {
+    host.borrow_mut().open(HostedParamDialog::new(ctx, "grid", DialogFields::new(), move |fields| {
+        let (columns, added) = growing_rows(&more);
+        let rows: Vec<Param> = std::iter::once(columns).chain(added).collect();
+        ParamDialog::new("grid", "Grid", rows).values(Bind::bound(fields))
+    }))
+}
+
+/// Opens a properties dialog with the rows of [`growing_rows`]; the Added row is in a tab that is not shown.
+fn open_growing_properties(host: &RefCell<DialogHost>, _: &Context, more: Arc<AtomicBool>) -> DialogId {
+    host.borrow_mut().open(HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+        let (columns, added) = growing_rows(&more);
+        let tabs = vec![
+            PropertiesTab::new("Grid", vec![PropertyRow::field(columns)]),
+            PropertiesTab::new("More", added.into_iter().map(PropertyRow::field).collect()),
+        ];
+        PropertiesDialog::new("properties", "Properties", tabs, values)
+    }))
+}
+
+/// A row that the app adds to an open dialog opens with its default: it is nothing to reset, and a Reset restores the
+/// default, also when another value was edited before the row came.
+#[trial]
+fn a_row_added_to_an_open_dialog_is_nothing_to_reset() {
+    for (properties, passes, edited) in [(false, 0, false), (false, 6, true), (true, 0, true), (true, 6, false)] {
+        let case = format!("properties {properties}, after {passes} passes, edited {edited}");
+        let open = if properties { open_growing_properties } else { open_growing_params };
+        let more = Arc::new(AtomicBool::new(false));
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let ctx = fixture.ctx().clone();
+        let id = open(&host, &ctx, Arc::clone(&more));
+        fixture.idle(passes);
+        let set = |key: &str, value: f64| host.borrow_mut().set_json_field(&ctx, id, key, json!(value));
+        if edited {
+            assert_eq!(set("columns", 3.0), Ok(()), "{case}: the columns are taken");
+        }
+        more.store(true, Ordering::Relaxed);
+        fixture.idle(4);
+        assert_eq!(listed(&host, id)["added"], json!(7.0), "{case}: the new row has its default");
+        assert_eq!(host.borrow().can_reset_by_id(id), edited, "{case}: only the edit can be reset");
+
+        assert_eq!(set("added", 9.0), Ok(()), "{case}: the new row is taken");
+        assert!(host.borrow().can_reset_by_id(id), "{case}: the new row can be reset");
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the dialog has a Reset");
+        fixture.idle(4);
+        let restored = listed(&host, id);
+        assert_eq!((&restored["columns"], &restored["added"]), (&json!(2.0), &json!(7.0)), "{case}: both rows have their defaults");
+        assert!(!host.borrow().can_reset_by_id(id), "{case}: nothing is left to reset");
+    }
+}
+
 /// A form on the host that edits a text. Its body keeps a count in its own memory beside it.
 struct Counting {
     open: bool,

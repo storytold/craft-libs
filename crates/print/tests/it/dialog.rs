@@ -271,6 +271,32 @@ fn setting_a_print_row_to_its_default_before_the_first_pass_is_nothing_to_reset(
     assert!(!host.borrow().can_reset_by_id(id), "the next passes keep the opening value");
 }
 
+/// A section value that the app gives as an integer and automation sets to the same number is unchanged: there is nothing
+/// to reset, and before the first pass the app can still fill in the value that Reset restores.
+#[trial]
+fn setting_a_whole_print_value_to_the_same_number_is_nothing_to_reset() {
+    for (passes, opening) in [(0, 1.5), (6, 1.0)] {
+        let marks = PrintSection::new("Marks", vec![Param::number("markWeight", "Mark weight", 0.25, 0.25, 2)]);
+        let fields = DialogFields::from_pairs([("markWeight", 1_i64)]);
+        let (mut fixture, host) = unshown_print(HostedPrint::new(State::default(), fields, vec![marks]).layout(PrintLayout::Sections));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow().get::<HostedPrint>().expect("the dialog is open").id();
+        let set = |value: f64| assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "markWeight", serde_json::json!(value)), Ok(()));
+        fixture.idle(passes);
+        set(1.0);
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the number is the same");
+        if passes == 0 {
+            host.borrow_mut().get_mut::<HostedPrint>().expect("the dialog is open").fields_mut().set("markWeight", opening);
+        }
+        fixture.idle(6);
+        assert!(!host.borrow().can_reset_by_id(id), "after {passes} passes: the next ones leave nothing to reset");
+        set(2.0);
+        assert!(host.borrow_mut().reset_by_id(&ctx, id), "after {passes} passes: the weight is reset");
+        let held = host.borrow().get::<HostedPrint>().and_then(|dialog| dialog.fields().number("markWeight"));
+        assert_eq!(held, Some(opening), "after {passes} passes: the weight is back");
+    }
+}
+
 fn with_ink_color() -> HostedPrint {
     let marks = PrintSection::new("Marks", vec![Param::new("ink", "Ink", ParamKind::color(Some([0.0; 3])))]);
     HostedPrint::new(State::default(), DialogFields::new(), vec![marks]).layout(PrintLayout::Sections)

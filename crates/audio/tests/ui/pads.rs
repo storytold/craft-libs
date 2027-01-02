@@ -235,6 +235,7 @@ fn a_pad_grid_that_is_given_no_width_builds_each_pad_once() {
     assert!(given as usize >= PADS, "every pad is shown: {given}");
     for host in [Host::SizedByItsContent, Host::Label] {
         let built = most_built(host);
+        assert!(built as usize >= PADS, "{host:?}: every pad is shown: {built}");
         assert!(built < 2 * given, "{host:?}: a pass built {built} pads, and {given} where the host gives the width");
     }
 }

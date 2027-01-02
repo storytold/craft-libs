@@ -82,6 +82,30 @@ fn a_reset_takes_back_what_the_app_changed_in_the_layer_style_before_the_first_p
     assert_eq!(held(), (Some("Sky".to_owned()), 0, false), "the name and the style are the given ones");
 }
 
+/// The name that the app gives after it changed the draft is the only part of the draft that it adds to what Reset restores.
+#[trial]
+fn a_name_given_after_a_change_of_the_draft_leaves_the_change_an_edit() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let mut dialog = layer_style();
+    let opening_preview = dialog.draft().preview;
+    let shadow = EffectInstance { id: EffectId(1), kind: EffectKind::DropShadow, on: true, params: StyleParams::default() };
+    dialog.draft_mut().style.effects.push(shadow);
+    dialog.draft_mut().preview = !opening_preview;
+    let id = host.borrow_mut().open(dialog.name("Sky"));
+    let held = || {
+        let host = host.borrow();
+        let draft = host.get_by_id::<HostedLayerStyle>(id).expect("the dialog is open").draft();
+        (draft.name.clone(), draft.style.effects.len(), draft.preview, host.can_reset_by_id(id))
+    };
+    fixture.idle(6);
+    assert_eq!(held(), (Some("Sky".to_owned()), 1, !opening_preview, true), "the changes are edits");
+    assert!(host.borrow_mut().reset_by_id(&ctx, id), "the dialog has a Reset");
+    fixture.idle(4);
+    assert_eq!(held(), (Some("Sky".to_owned()), 0, opening_preview, false), "the draft is the given one, with the name");
+}
+
 /// A refused list leaves the style without the effect one of its pages added, and asks the app for nothing.
 #[trial]
 fn a_refused_list_leaves_the_layer_style_and_asks_nothing() {

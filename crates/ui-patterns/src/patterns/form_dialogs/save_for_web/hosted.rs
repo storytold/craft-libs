@@ -510,7 +510,7 @@ impl HostedSaveForWeb {
         }
         if let Some(last) = self.remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<Last>>(ctx, key)) {
             self.view = last.view;
-            self.options = last.options.remembered();
+            self.options = last.options.recalled(self.preview_color);
             self.options.settle_matte(self.foreground, self.background);
         }
         self.reset = FormReset::new(self.options.clone());

@@ -398,11 +398,15 @@ impl HostedLayerStyle {
     }
 
     /// Shows the Name field above the effect list on every page, holding `name` (the layer's): the draft's
-    /// [`name`](LayerStyleDraft::name). The text at OK comes back in [`LayerStyleAnswer::name`].
+    /// [`name`](LayerStyleDraft::name). The text at OK comes back in [`LayerStyleAnswer::name`]. Reset restores this text
+    /// and leaves the rest of the draft it restores as it is.
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
-        self.draft.name = Some(name.into());
-        self.reset = FormReset::new(self.draft.clone());
+        let name = name.into();
+        let mut opening = self.reset.opening().unwrap_or(&self.draft).clone();
+        opening.name = Some(name.clone());
+        self.reset = FormReset::new(opening);
+        self.draft.name = Some(name);
         self
     }
 

@@ -746,6 +746,39 @@ fn a_reset_of_the_host_restores_the_remembered_settings() {
     }
 }
 
+/// A dialog without the preview color list opens with the colors of the display, whatever a dialog with the list
+/// remembered, and a Reset restores those. A dialog with the list opens with the remembered choice.
+#[trial]
+fn a_remembered_preview_color_is_left_out_of_a_dialog_without_its_list() {
+    let opened = |lists: bool| {
+        let dialog = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).remember(SaveKey::new("test.web.previewColor"));
+        if lists { dialog.preview_color() } else { dialog }
+    };
+    let mut macintosh = gif(16);
+    macintosh.preview_color = WebPreviewColor::LegacyMacintosh;
+    for (lists, color) in [(true, WebPreviewColor::LegacyMacintosh), (false, WebPreviewColor::MonitorColor)] {
+        for passes in [0, 4] {
+            let case = format!("the list shows {lists}, after {passes} passes");
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let mut fixture = super::hosted::fixture(&host);
+            let ctx = fixture.ctx().clone();
+            let id = host.borrow_mut().open(opened(true).options(macintosh.clone()));
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "choice", "done".into()), Ok(()), "{case}: Done is taken");
+            assert!(host.borrow_mut().confirm::<HostedSaveForWeb>(&ctx), "{case}: Done answers at once");
+            host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the settings").remember(&ctx);
+
+            let id = host.borrow_mut().open(opened(lists));
+            fixture.idle(passes);
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "colors", 4.into()), Ok(()), "{case}: the number of colors is taken");
+            assert_eq!(current(&host).preview_color, color, "{case}: the choice the dialog opened with");
+            assert!(host.borrow_mut().reset_by_id(&ctx, id), "{case}: the number of colors is reset");
+            fixture.idle(4);
+            assert_eq!(current(&host).preview_color, color, "{case}: the choice after the Reset");
+            assert!(!host.borrow().can_reset_by_id(id), "{case}: nothing is left to reset");
+        }
+    }
+}
+
 /// A remembered Foreground Color matte stands for the foreground color of the app that opens the dialog next. Done before
 /// the first pass answers with that color, and a Reset restores it also when a field was set before the first pass.
 #[trial]

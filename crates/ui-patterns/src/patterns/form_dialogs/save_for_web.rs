@@ -1042,11 +1042,7 @@ impl<'a> SaveForWebDialog<'a> {
                 let saved = remember.as_ref().and_then(|key| cx.saved::<Option<Last>>(key).clone());
                 live = Live::open(size, saved.as_ref());
                 if let Some(last) = saved.as_ref().filter(|_| !recalled) {
-                    *options = last.options.remembered();
-                    // A dialog without the list cannot show or reset a colour an opted-in build remembered.
-                    if !preview_color {
-                        options.preview_color = WebPreviewColor::default();
-                    }
+                    *options = last.options.recalled(preview_color);
                     restored = true;
                 }
             }
