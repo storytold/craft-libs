@@ -122,8 +122,10 @@ fn create_requires_the_requested_windows_leaf_to_be_new() {
 #[test]
 fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     const ATTEMPTS: usize = 200;
-    // Each attempt needs the junction put back once, which takes two swaps, so this leaves room for every attempt.
-    const MAX_SWAPS: usize = 1000;
+    // Each attempt needs one new junction, so this is more than every attempt uses.
+    const MAX_SWAPS: usize = 400;
+    // Bounds the loop itself. Failed swaps use up this bound, not MAX_SWAPS, so a swapper that keeps failing stops here.
+    const MAX_STEPS: usize = 10_000;
 
     let layout = Layout::new();
     let sub = layout.write.join("sub");
@@ -142,8 +144,8 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
             let _done = Done { race: &race, moved: &moved, set: |r| r.swapper_done = true };
             start.wait();
             let mut junction = false;
-            for _ in 0..MAX_SWAPS {
-                if stop.load(Ordering::SeqCst) {
+            for _ in 0..MAX_STEPS {
+                if stop.load(Ordering::SeqCst) || junctions.load(Ordering::SeqCst) >= MAX_SWAPS {
                     break;
                 }
                 if junction {
@@ -164,7 +166,10 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                             let _ = fs::remove_file(entry.path());
                         }
                     }
-                    if fs::remove_dir(&sub).is_ok() {
+                    if fs::remove_dir(&sub).is_err() {
+                        // The folder is missing or still has entries, so put a real folder back for the next try.
+                        make_real_folder(&sub);
+                    } else {
                         let line = format!("/d /c mklink /J \"{}\" \"{}\"", sub.display(), layout.outside.display());
                         if Command::new("cmd").raw_arg(line).output().is_ok_and(|out| out.status.success()) {
                             junction = true;
