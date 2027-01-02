@@ -1,7 +1,7 @@
 //! `Text`: static text in a type role, a shade and optionally a tone.
 
 use crate::contract::{Common, Component, Cx, InBar, MeasureCx, PaintUi, Props as _, Role, Styled as _};
-use crate::primitives::{DocRun, DocText, Span, TextLayout, TextRun, Wrap};
+use crate::primitives::{DocRun, DocText, HAlign, Span, TextLayout, TextRun, Wrap};
 use crate::runtime::access::{Access, Numeric};
 use crate::runtime::env::Label;
 
@@ -86,7 +86,8 @@ pub struct TextStyle {
 }
 
 /// Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone. It wraps at the room's width unless
-/// `elide` keeps it on one line; a line that is cut shows whole in a tooltip. It takes no focus and cannot be
+/// `elide` keeps it on one line; a line that is cut shows whole in a tooltip. Its lines start at the start edge unless
+/// `align` centres them or puts them at the end edge. It takes no focus and cannot be
 /// selected; `SelectableText` is the focusable form, and `DetailText` the Tab-stop readout whose tooltip holds details.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Text {
@@ -111,6 +112,10 @@ pub struct Text {
     /// Where text that does not fit is cut.
     #[prop]
     elide: Elide,
+    /// Where the lines sit in the text's width: the shorter lines of a wrapped text, and a line in a rect wider than
+    /// it. At the start edge unless set; a style that sets `TextLook::align` places them instead.
+    #[prop]
+    align: HAlign,
     /// The styled spans that replace the label's text; empty for plain text.
     spans: Vec<DocRun<'static>>,
     /// The interface spans that replace the label's text, in the type role, shade and tone of the text; empty for plain text.
@@ -189,6 +194,7 @@ impl Text {
             hue: None,
             role: TypeRole::Body,
             elide: Elide::Off,
+            align: HAlign::Start,
             spans: Vec::new(),
             styled: Vec::new(),
             sample: None,
@@ -226,7 +232,7 @@ impl Text {
     }
 
     fn doc(&self) -> DocText<'_> {
-        let doc = DocText::new(&self.spans);
+        let doc = DocText { align: self.align, ..DocText::new(&self.spans) };
         if self.elide == Elide::Off { doc } else { doc.elide() }
     }
 
@@ -242,7 +248,7 @@ impl Text {
     /// The run of the whole text in `look`.
     fn run<'a>(&self, look: &TextLook, label: &'a str) -> TextRun<'a> {
         let run = if self.styled.is_empty() && !self.italic { TextRun::new(label) } else { TextRun::spans(self.spans_of(label)) };
-        run.look(look).wrap(self.elide.wrap())
+        run.align(self.align).look(look).wrap(self.elide.wrap())
     }
 
     /// `look` in the largest role `room` holds up to `largest` (`grown_look`), as `layout` lays a run out at a width.
