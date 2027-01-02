@@ -812,7 +812,9 @@ impl KeyMap {
     /// keys must be at level 1. Other groups must not type a different key a chord names at the
     /// level selected by the registered modifiers. Letters are compared without case. Digits match
     /// either level in the other group. A missing shifted keysym repeats the group's first keysym,
-    /// uppercased for ASCII Latin letters, before the groups are compared.
+    /// uppercased for ASCII Latin letters, before the groups are compared. When the other group's
+    /// keysym at that level names no key (`:` with Shift), the keymap writes the press as Shift
+    /// plus that group's first keysym, so that keysym is compared instead.
     fn grab(&self, hotkey: HotKey, chord: Chord) -> Result<(HotKey, u64), GlobalError> {
         let keysym = x11_keysym(hotkey.key).ok_or(GlobalError::Unbindable(chord))?;
         let (keycode, keysyms) = self.first_key(keysym).ok_or(GlobalError::Unbindable(chord))?;
@@ -844,15 +846,20 @@ impl KeyMap {
             if selected == 1 && k == 0 { latin_uppercase(keysyms.get(group * 2).copied().unwrap_or(0)) } else { k }
         };
         if keysyms.chunks(2).take(2).enumerate().any(|(other, pair)| {
-            let k = at_level(other);
+            let shifted = at_level(other);
+            // A shifted symbol (`:` or `<`) names no key. The keymap writes the press as Shift plus
+            // the base key, so the other group's base keysym (`;`, `,`) is the key it types.
+            let k = if names_a_key(shifted) { shifted } else { pair.first().copied().unwrap_or(0) };
             other != group
                 && names_a_key(k)
                 && if chord.key.is_letter() {
                     latin_uppercase(k) != latin_uppercase(keysym)
                 } else if chord.key.is_digit() {
                     !pair.contains(&keysym)
-                } else {
+                } else if k == shifted {
                     at_level(group) != k
+                } else {
+                    keysym != k
                 }
         }) {
             return Err(GlobalError::Unbindable(chord));
@@ -2720,6 +2727,23 @@ mod tests {
         assert!(slot(&same, "Ctrl+.").is_ok());
         let empty = key_map(&[(59, [0x3b, 0, 0, 0, 0, 0])]);
         assert!(slot(&empty, "Ctrl+Shift+;").is_ok());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_refuses_a_shift_chord_whose_other_group_shifted_symbol_names_no_key() {
+        // US Z next to Dvorak `;` and `:`: Ctrl+Shift+; in group 2 would run Ctrl+Shift+Z.
+        let us_dvorak = key_map(&[(52, [0x7a, 0x5a, 0x3b, 0x3a, 0, 0])]);
+        assert_eq!(slot(&us_dvorak, "Ctrl+Shift+Z"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+Z"))));
+        // The same key with the same letter in both groups stays bindable.
+        let same = key_map(&[(52, [0x7a, 0x5a, 0x7a, 0x5a, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+Z").is_ok());
+        // US W next to Dvorak `,` and `<`: Ctrl+Shift+, in group 2 would run Ctrl+Shift+W.
+        let us_dvorak_w = key_map(&[(25, [0x77, 0x57, 0x2c, 0x3c, 0, 0])]);
+        assert_eq!(slot(&us_dvorak_w, "Ctrl+Shift+W"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+W"))));
+        // French `-` and `6` next to US `6` and `^`: US Ctrl+Shift+6 would run Ctrl+Shift+-.
+        let fr_us = key_map(&[(12, [0x2d, 0x36, 0x36, 0x5e, 0, 0])]);
+        assert_eq!(slot(&fr_us, "Ctrl+Shift+-"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+-"))));
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
