@@ -8,7 +8,7 @@ pub const ETX: u8 = 3;
 const ESC: u8 = 0x1b;
 
 /// The most digits of a number that count: longer ones are read as their first digits.
-const MAX_DIGITS: usize = 18;
+pub(super) const MAX_DIGITS: usize = 18;
 
 /// The bytes of a PJL line that can name a language.
 const PJL_COMMAND: usize = 256;
@@ -48,6 +48,42 @@ enum Open {
 pub struct State {
     mode: Mode,
     open: Open,
+}
+
+impl State {
+    /// Whether no PJL line or escape sequence is open.
+    pub(super) fn at_rest(self) -> bool {
+        self.open == Open::Nothing
+    }
+
+    /// Whether a PJL line is open.
+    pub(super) fn in_line(self) -> bool {
+        self.open == Open::Line
+    }
+
+    /// Whether HP-GL instructions follow.
+    pub(super) fn in_hpgl(self) -> bool {
+        self.mode == Mode::Hpgl
+    }
+
+    /// Whether PJL lines follow.
+    pub(super) fn in_pjl(self) -> bool {
+        self.mode == Mode::Pjl
+    }
+
+    /// Passes up to `most` bytes of the open data of an escape sequence → how many it passed.
+    pub(super) fn take_data(&mut self, most: u64) -> u64 {
+        let Open::Data { sequence, left, last } = self.open else { return 0 };
+        let taken = left.min(most);
+        self.open = if taken < left {
+            Open::Data { sequence, left: left - taken, last }
+        } else if last {
+            Open::Nothing
+        } else {
+            Open::Values(sequence)
+        };
+        taken
+    }
 }
 
 /// What [`Lexer::step`] read.
@@ -99,8 +135,14 @@ pub struct Lexer<'a> {
 }
 
 /// Is `c` a byte that separates numeric parameters (or white space between instructions)?
-fn separator(c: u8) -> bool {
+pub(super) fn separator(c: u8) -> bool {
     matches!(c, b' ' | b',' | b'\t' | b'\r' | b'\n' | 0)
+}
+
+/// Is `raw` a byte that encoded data ignores: a space, a delete, a control character, or one of the
+/// bytes 128 to 160 and 255?
+pub(super) fn pe_filler(raw: u8) -> bool {
+    raw <= 32 || raw == 127 || (128..=160).contains(&raw) || raw == 255
 }
 
 impl<'a> Lexer<'a> {
@@ -505,8 +547,7 @@ impl<'a> Lexer<'a> {
         loop {
             let raw = self.peek()?;
             let c = raw & 0x7f;
-            // Spaces, deletes, control characters and bytes 128 to 160 and 255 are ignored.
-            if raw <= 32 || raw == 127 || (128..=160).contains(&raw) || raw == 255 {
+            if pe_filler(raw) {
                 self.at += 1;
                 continue;
             }
@@ -563,7 +604,7 @@ impl<'a> Lexer<'a> {
         loop {
             let raw = self.peek()?;
             let c = if st.seven_bit { raw & 0x7f } else { raw };
-            if raw <= 32 || raw == 127 || (128..=160).contains(&raw) || raw == 255 {
+            if pe_filler(raw) {
                 self.at += 1;
                 continue;
             }

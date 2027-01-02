@@ -42,6 +42,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   craft-platform use it in place of their own copies of the rules. An empty `KDE_FULL_SESSION` or
   `GNOME_DESKTOP_SESSION_ID` now counts as unset.
 
+### craft-plotter: an HP-GL plot that is cut off can be ended with the pen up
+
+- New `hpgl::ending::PlotFollower` reads an HP-GL or HP-GL/2 file in pieces while it is sent. Its `ending` says at any
+  byte how many more bytes of the file finish the open coordinate pair, curve or instruction, and which bytes end the
+  plot after them.
+- It ends an open label with the terminator in force, leaves polygon mode without drawing, lifts the pen and puts it
+  away. A file that switches the printer language also gets the Universal Exit Language.
+- `Ending::complete` is `false` when an instruction was still open after 1,024 bytes or the file ends inside one.
+- Nothing calls it yet, and existing functions are unchanged.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
