@@ -254,8 +254,9 @@ pub struct CaptionButton {
     /// Whether the caption is the close button, which the families colour apart.
     #[style_key]
     close: bool,
-    /// The surface of the bar the button stands on, whose colour Breeze's lit glyphs take.
+    /// The surface of the bar the button stands on, whose colour Breeze's lit glyphs take. The menu bar's by default.
     #[style_key]
+    #[prop(vis = "pub(super)")]
     ground: SurfaceKind,
     /// Whether the window is maximized: Maximize then shows the restore glyph and the restore name.
     #[prop]
@@ -281,12 +282,6 @@ impl CaptionButton {
             outermost: None,
             icons: None,
         }
-    }
-
-    /// The button on a bar of `surface`, in place of the menu bar's.
-    pub(super) fn on(mut self, surface: SurfaceKind) -> Self {
-        self.ground = surface;
-        self
     }
 
     fn word<'w>(&self, labels: &'w ShellWords) -> Option<&'w Label> {
