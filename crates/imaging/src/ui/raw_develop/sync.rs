@@ -65,8 +65,10 @@ pub fn group_fields(group: SettingsGroup) -> &'static [&'static str] {
             "sharpenMasking",
             "noiseLuminance",
             "noiseLuminanceDetail",
+            "noiseLuminanceContrast",
             "noiseColor",
             "noiseColorDetail",
+            "noiseColorSmoothness",
         ],
         SettingsGroup::Calibration => &["shadowTint", "calibrationHue", "calibrationSat"],
         SettingsGroup::Profile

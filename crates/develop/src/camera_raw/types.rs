@@ -77,6 +77,12 @@ pub struct RawDevelopSettings {
     pub noise_luminance_detail: f32,
     pub noise_color: f32,
     pub noise_color_detail: f32,
+    /// Luminance noise reduction's contrast: how much of the mid-sized contrast the smoothing takes away comes back
+    /// (0 … 100, 0 none).
+    pub noise_luminance_contrast: f32,
+    /// Colour noise reduction's smoothness: above the middle (50) larger colour blotches are evened out too, below it
+    /// more of the colour's own variation stays (0 … 100).
+    pub noise_color_smoothness: f32,
     pub grain_amount: f32,
     pub grain_size: f32,
     pub grain_roughness: f32,
@@ -133,6 +139,8 @@ impl Default for RawDevelopSettings {
             noise_luminance_detail: 50.0,
             noise_color: 0.0,
             noise_color_detail: 50.0,
+            noise_luminance_contrast: 0.0,
+            noise_color_smoothness: 50.0,
             grain_amount: 0.0,
             grain_size: 25.0,
             grain_roughness: 50.0,
