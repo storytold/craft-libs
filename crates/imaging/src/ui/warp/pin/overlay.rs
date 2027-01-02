@@ -147,13 +147,16 @@ pub struct PinWarp<'a> {
     /// Whether the mesh lines draw.
     #[prop]
     show_mesh: bool,
+    /// Whether to draw the pin markers and rotation rings. The mesh, input and accessibility stay active.
+    #[prop]
+    show_pins: bool,
     report: Report,
 }
 
 impl<'a> PinWarp<'a> {
     /// The pins named `label` over `pins`, on the solver's `mesh` of this pass.
     pub fn new(label: impl Into<Label>, pins: Bind<'a, Vec<Pin>>, mesh: PinMeshView<'a>) -> Self {
-        PinWarp { common: Common::new(), pins, mesh, selected_pins: None, show_mesh: false, report: Report::default() }.label(label)
+        PinWarp { common: Common::new(), pins, mesh, selected_pins: None, show_mesh: false, show_pins: true, report: Report::default() }.label(label)
     }
 
     fn selection(&self) -> &'a [usize] {
@@ -544,6 +547,9 @@ impl Component for PinWarp<'_> {
             let at = |i: u32| self.mesh.deformed.get(i as usize).copied();
             let edges: Vec<[Point; 2]> = self.mesh.edges().into_iter().filter_map(|[a, b]| Some([at(a)?, at(b)?])).collect();
             paint_mesh_lines(&draw, &space.view, &edges, style.mesh);
+        }
+        if !self.show_pins {
+            return;
         }
         let selected = self.selection();
         let mut order: Vec<usize> = (0..pins.len()).collect();
