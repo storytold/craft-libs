@@ -912,6 +912,10 @@ impl CommandRow<'_> {
 /// the shortcuts page both draw it; in the page's report mode the state reports each edit instead of making it.
 pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
+    // A command picked in the key list beside the table, after the table drew, is revealed the next time it draws.
+    if std::mem::take(&mut state.reveal_next) {
+        state.reveal = true;
+    }
     // A selection made from outside ("Edit Shortcut…", Go To) opens the menus over it in a tree, once: the request
     // lasts a frame, so a menu closed afterwards stays closed.
     if state.reveal

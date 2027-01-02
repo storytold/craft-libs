@@ -108,6 +108,8 @@ craft_ui::words! {
         ctrl: "keyboardShortcuts.ctrl" = "Ctrl";
         alt: "keyboardShortcuts.alt" = "Alt";
         caps_lock: "keyboardShortcuts.capsLock" = "Caps Lock";
+        num_lock: "keyboardShortcuts.numLock" = "Num Lock";
+        keypad_key: template "keyboardShortcuts.keypadKey" = "Keypad {key}";
         win: "keyboardShortcuts.win" = "Win";
         super_key: "keyboardShortcuts.super" = "Super";
         panel_or_context: "keyboardShortcuts.panelOrContext" = "Panel or context";

@@ -99,16 +99,23 @@ fn column(ui: &mut Ui, cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: 
 }
 
 /// The table beside the detail pane, with the keyboard pane under both, or over them with
-/// [`KeyboardPlace::Above`], while it is on.
+/// [`KeyboardPlace::Above`] and [`KeyboardPlace::Across`], while it is on. With `Across` the clicked key's shortcuts
+/// head the detail pane's column.
 fn middle(ui: &mut Ui, cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let keys = env.options.keyboard && !state.keyboard.hidden;
-    let above = env.options.keyboard_place == KeyboardPlace::Above;
+    let above = env.options.keyboard_place != KeyboardPlace::Below;
+    let across = keys && env.options.keyboard_place == KeyboardPlace::Across;
     if keys && above {
         keyboard::show(ui, cx, env, state);
     }
     Grid::new(&PANES).fill().show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, _| table::show(ui, now, env, state));
-        Stack::new().fill().show(ui, |ui, cx| detail::show(ui, cx, now, env, state));
+        Stack::new().fill().show(ui, |ui, cx| {
+            if across {
+                keyboard::key_section(ui, env, state);
+            }
+            detail::show(ui, cx, now, env, state)
+        });
     });
     if keys && !above {
         keyboard::show(ui, cx, env, state);

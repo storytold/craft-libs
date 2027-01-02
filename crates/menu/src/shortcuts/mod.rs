@@ -436,6 +436,9 @@ pub enum KeyboardPlace {
     Below,
     /// Over the table and the detail pane, across the dialog: the keyboard first, then the commands.
     Above,
+    /// Over the table and the detail pane like [`Above`](Self::Above), with the keys across the dialog's whole width.
+    /// The clicked key's shortcuts head the detail pane's column, beside the table, instead of standing beside the keys.
+    Across,
 }
 
 /// How a key of the keyboard pane ([`Options::keyboard`]) writes the name of the command it runs.
@@ -448,6 +451,18 @@ pub enum CapNames {
     /// Over the lines above the legend, which keeps the cap's last line: up to three lines, so a long name still says
     /// which command the key runs, and only a longer one ends in an ellipsis.
     Wrapped,
+}
+
+/// How a held key of the keyboard pane ([`Options::keyboard`]) and the legend's words are filled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CapFill {
+    /// The solid fill of the key's tone, with the ink that reads on it.
+    #[default]
+    Solid,
+    /// Two fills only: application keys in the accent, panel or context keys in a second tone, and a key held both
+    /// ways split corner to corner between the two, so a keyboard full of held keys shows no alarm colour.
+    TwoTone,
 }
 
 /// How large the editable dialog opens when [`Options::size`] gives no size.
@@ -545,6 +560,8 @@ pub struct Options {
     pub fit: DialogFit,
     /// [`CapNames::Elided`]: how the keyboard pane's keys write their commands' names.
     pub cap_names: CapNames,
+    /// [`CapFill::Solid`]: how the keyboard pane fills its held keys and the legend's words.
+    pub cap_fill: CapFill,
     /// false: a reassignment's message offers its own Undo, also beside the footer's Undo and Redo (which an editable
     /// dialog has in the table layout). true: one Undo takes a reassignment back, the footer's where it has one, else
     /// the message's ([`Layout::CommandLists`], whose footer has no Undo or Redo). A read-only dialog offers no Undo.
@@ -618,6 +635,7 @@ impl Default for Options {
             keyboard_place: KeyboardPlace::Below,
             fit: DialogFit::Content,
             cap_names: CapNames::Elided,
+            cap_fill: CapFill::Solid,
             single_undo: false,
             match_case: false,
             fixed: Vec::new(),

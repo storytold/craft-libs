@@ -3,6 +3,7 @@
 //! after the chips of every row.
 
 use craft_keymap::{Binding, CommandDef, Keymap, Platform, Profiles, Scope, Scopes};
+use craft_menu::shortcuts::{CapFill, KeyboardPlace};
 use craft_ui::contract::Role;
 use craft_ui::testing::{Target, trial};
 use egui::Shape;
@@ -272,4 +273,199 @@ fn the_add_button_follows_the_chips_of_every_row() {
             .fold(f32::MIN, f32::max);
         assert!(add.rect.left() - before < 24.0, "the add button {:?} follows its chips ({before})", add.rect);
     }
+}
+
+/// Across the dialog, the keys take its whole width and the clicked key's shortcuts stand under them, beside the
+/// commands, instead of sharing the keys' row.
+#[trial]
+fn across_the_dialog_the_keys_take_the_width_and_the_key_list_stands_beside_the_commands() {
+    let placed = |place: KeyboardPlace| {
+        move |options: &mut craft_menu::shortcuts::Options| {
+            pane_like_an_app(options);
+            options.keyboard_place = place;
+        }
+    };
+    let above = Rig::tuned(Platform::Windows, placed(KeyboardPlace::Above));
+    let mut across = Rig::tuned(Platform::Windows, placed(KeyboardPlace::Across));
+    let (q_above, q_across) = (cap(&above, "Q").rect, cap(&across, "Q").rect);
+    assert!(q_across.width() > q_above.width(), "the keys get the key list's share too: {q_across:?} against {q_above:?}");
+    across.click("Q");
+    let dialog = across.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+    let space = cap(&across, "Space").rect;
+    let heading = across.fixture.texts().iter().find(|text| text.text == "Key: Q").expect("the clicked key's list").rect;
+    assert!(heading.top() > space.bottom(), "the key list stands under the keys: {heading:?} under {space:?}");
+    assert!(heading.left() > dialog.center().x, "the key list stands beside the commands, at the right: {heading:?} in {dialog:?}");
+}
+
+/// In two tones a panel key takes a fill apart from an application key's, the legend names two fills and no third
+/// word for keys held both ways, and a free key keeps its own fill.
+#[trial]
+fn two_tones_fill_panel_keys_apart_and_the_legend_drops_both() {
+    let rig = |fill: CapFill| {
+        Rig::tuned(Platform::Windows, |options| {
+            pane_like_an_app(options);
+            options.cap_fill = fill;
+        })
+    };
+    let fill_at = |rig: &mut Rig, rect: egui::Rect| {
+        filled(&rig.fixture.frame_shapes())
+            .into_iter()
+            .rev()
+            .find(|(shape, _)| shape.contains(rect.center()) && shape.width() <= rect.width() + 8.0)
+            .map(|(_, color)| color)
+    };
+    let described = |rig: &Rig, description: &str| {
+        let tree = rig.fixture.tree();
+        rig.fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|node| tree.description_of(node.node) == Some(description))
+            .unwrap_or_else(|| panic!("a key described {description:?}"))
+            .rect
+    };
+    let mut solid = rig(CapFill::Solid);
+    let mut two = rig(CapFill::TwoTone);
+    let (app, panel) = (described(&two, "Application"), described(&two, "Panel or context"));
+    let (two_app, two_panel) = (fill_at(&mut two, app), fill_at(&mut two, panel));
+    assert!(two_app.is_some() && two_panel.is_some(), "held keys are painted");
+    assert_ne!(two_app, two_panel, "a panel key stands apart from an application key");
+    let free = cap(&two, "Q").rect;
+    assert_eq!(fill_at(&mut two, free), fill_at(&mut solid, free), "a free key keeps its own fill");
+    assert!(solid.fixture.texts().iter().any(|text| text.text == "Both"), "solid fills name keys held both ways");
+    assert!(!two.fixture.texts().iter().any(|text| text.text == "Both"), "two tones show both ways on the key instead");
+}
+
+/// Across the dialog the keyboard is full size: its numeric keypad's keys are named apart from the main block's.
+#[trial]
+fn across_the_dialog_the_keyboard_has_a_numeric_keypad() {
+    let rig = Rig::tuned(Platform::Windows, |options| {
+        pane_like_an_app(options);
+        options.keyboard_place = KeyboardPlace::Across;
+    });
+    let tree = rig.fixture.tree();
+    let names: Vec<String> = rig.fixture.by_role(Role::BUTTON).into_iter().filter_map(|node| tree.name_of(node.node).map(str::to_owned)).collect();
+    let seven = cap(&rig, "7").rect;
+    let pad = rig
+        .fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|node| tree.name_of(node.node).is_some_and(|name| name.starts_with("Keypad 7")))
+        .unwrap_or_else(|| panic!("a keypad 7 among {names:?}"))
+        .rect;
+    assert!(pad.left() > seven.right() && pad.top() > seven.top(), "the keypad stands right of the main block, its 7 below the digit row");
+}
+
+/// In two tones a key held both ways is split between the application and the panel fill, and its name crosses both:
+/// in a light theme and a dark one, the name's ink meets the text contrast minimum on each half.
+#[trial]
+fn a_split_key_s_name_reads_on_both_halves_in_light_and_dark_themes() {
+    use craft_theme::{Contrast, Mode};
+    let rgba = |c: egui::Color32| craft_theme::Rgba(c.to_srgba_unmultiplied());
+    for mode in [Mode::Light, Mode::Dark] {
+        // J is held by the application and in Text, K by the application only, L in Text only.
+        let command = |id: &str, key: &str| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(key).expect("a key"));
+        let catalog = vec![command("app.j", "J"), command("text.j", "Text: J"), command("app.k", "K"), command("text.l", "Text: L")];
+        let mut options = fixture::options();
+        pane_like_an_app(&mut options);
+        options.cap_fill = CapFill::TwoTone;
+        let mut rig = Rig::new(Keymap::new(catalog, Scopes::new().with_context("Text"), Platform::Windows), options, None);
+        rig.fixture.theme(mode, Contrast::Standard).settle();
+        let tree = rig.fixture.tree();
+        let key = |description: &str| {
+            rig.fixture
+                .by_role(Role::BUTTON)
+                .into_iter()
+                .find(|node| tree.description_of(node.node) == Some(description))
+                .unwrap_or_else(|| panic!("a key described {description:?}"))
+                .rect
+        };
+        let (both, app, panel) = (key("Both"), key("Application"), key("Panel or context"));
+        let shapes = rig.fixture.frame_shapes();
+        let fill_of = |rect: egui::Rect| {
+            filled(&shapes).into_iter().rev().find(|(shape, _)| shape.contains(rect.center()) && shape.width() <= rect.width() + 8.0).map(|(_, c)| c)
+        };
+        let (app_fill, panel_fill) = (fill_of(app).expect("an application key's fill"), fill_of(panel).expect("a panel key's fill"));
+        let inks: Vec<egui::Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if both.contains(text.pos) && !text.galley.is_empty() => {
+                    text.galley.job.sections.first().map(|section| text.override_text_color.unwrap_or(section.format.color))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!inks.is_empty(), "{mode:?}: the split key has a name");
+        for ink in inks {
+            for (half, fill) in [("application", app_fill), ("panel", panel_fill)] {
+                let ratio = craft_theme::contrast_ratio(rgba(ink), rgba(fill));
+                assert!(
+                    ratio >= craft_theme::text_contrast_min(Contrast::Standard),
+                    "{mode:?}: the name's ink {ink:?} reads on the {half} half {fill:?}: {ratio:.2}"
+                );
+            }
+        }
+    }
+}
+
+/// A dialog across the pane, with `extra` unbound commands first and then 24 commands on J, with every modifier and
+/// in three scopes, `height` points tall, with J clicked.
+fn crowded_j(extra: usize, height: f32) -> Rig {
+    let mods = ["", "Ctrl+", "Shift+", "Alt+", "Ctrl+Shift+", "Ctrl+Alt+", "Alt+Shift+", "Ctrl+Alt+Shift+"];
+    let scopes = ["", "Text: ", "Timeline: "];
+    let leak = |s: String| -> &'static str { s.leak() };
+    let unbound = (0..extra).map(|i| CommandDef::new(leak(format!("action.n{i:02}")), leak(format!("Action {i:02}")), Scope::app()));
+    let on_j = scopes.iter().flat_map(|scope| mods.iter().map(move |m| format!("{scope}{m}J"))).enumerate().map(|(i, key)| {
+        CommandDef::new(leak(format!("cmd.n{i}")), leak(format!("Command {i}")), Scope::app()).with_default(Binding::parse(&key).expect("a chord"))
+    });
+    let mut options = fixture::options();
+    pane_like_an_app(&mut options);
+    options.size = Some(egui::vec2(900.0, height));
+    options.keyboard_place = KeyboardPlace::Across;
+    let catalog = unbound.chain(on_j).collect();
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new().with_context("Text").with_context("Timeline"), Platform::Windows), options, None);
+    let j = {
+        let tree = rig.fixture.tree();
+        rig.fixture.by_role(Role::BUTTON).into_iter().find(|n| tree.name_of(n.node).is_some_and(|name| name.starts_with("J:"))).expect("the J key")
+    };
+    rig.fixture.click(&j);
+    rig.fixture.settle();
+    rig
+}
+
+/// Whether a painted run at `rect` lies inside the `clip` it was painted under, so it shows.
+fn shows(rect: egui::Rect, clip: egui::Rect) -> bool {
+    clip.contains_rect(rect.shrink(1.0))
+}
+
+/// Across the dialog, a key many commands hold keeps its list within a share of the column and scrolls past it, so
+/// the detail pane under it stays in view.
+#[trial]
+fn across_a_crowded_key_list_scrolls_and_the_detail_pane_stays_in_view() {
+    let rig = crowded_j(0, 620.0);
+    let heading = rig.fixture.texts().iter().find(|t| t.text == "Key: J").expect("the key list").rect;
+    let listed: Vec<_> = rig.fixture.texts().iter().filter(|t| t.rect.left() >= heading.left() && t.text.starts_with("Command ")).collect();
+    assert!(listed.iter().any(|t| !shows(t.rect, t.clip)), "the list of 24 scrolls: some of its rows are out of view");
+    let detail = rig
+        .fixture
+        .texts()
+        .iter()
+        .find(|t| t.text == "Select a command to see and change its shortcuts")
+        .expect("the detail pane under the key list");
+    assert!(shows(detail.rect, detail.clip) && detail.rect.top() > heading.bottom(), "the detail pane shows under the key list: {:?}", detail.rect);
+}
+
+/// Across the dialog, a command picked in the key list scrolls into view in the table, though the table drew before
+/// the list in that frame.
+#[trial]
+fn across_a_command_picked_in_the_key_list_scrolls_into_view() {
+    let mut rig = crowded_j(60, 900.0);
+    let in_table = |rig: &Rig| {
+        let heading = rig.fixture.texts().iter().find(|t| t.text == "Key: J").expect("the key list").rect;
+        rig.fixture.texts().iter().any(|t| t.text == "Command 16" && t.rect.right() < heading.left() && shows(t.rect, t.clip))
+    };
+    assert!(!in_table(&rig), "Command 16 starts below the 60 unbound commands, out of view");
+    let link = rig.named("Command 16 (Timeline)", Role::LINK);
+    rig.fixture.click(&link);
+    rig.fixture.settle();
+    assert!(in_table(&rig), "picking Command 16 in the key list scrolls its row into view");
 }
