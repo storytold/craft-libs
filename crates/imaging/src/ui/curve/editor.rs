@@ -4,6 +4,7 @@
 use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, PointHandles, outputs};
 use super::model::{Curve, CurveRules};
 use super::words::CurveWords;
+use crate::ui::held::Held;
 use crate::ui::histogram::HistogramData;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_ui::choice::Checkbox;
@@ -455,6 +456,7 @@ impl FieldsRow<'_> {
             }
         });
         let mut lifted = EditEvents::new();
+        let mut held = Held::new(self.now.clone());
         for (axis, report) in reports {
             let make = |base: &Curve, i: usize, value: f64| {
                 let mut to = *base.points()?.get(i)?;
@@ -462,8 +464,8 @@ impl FieldsRow<'_> {
                 self.rules.moved(base, i, to)
             };
             for event in &report.events {
-                if let Some(event) = lift(event, self.now, root.memory::<Memory>(), self.at, make) {
-                    curve.reborrow().write(root, &event);
+                if let Some(event) = lift(event, held.value(), root.memory::<Memory>(), self.at, make) {
+                    held.write(root, curve, &event);
                     lifted.push(event);
                 }
             }
@@ -473,10 +475,10 @@ impl FieldsRow<'_> {
             let check = Checkbox::new(Bind::bound(&mut on)).label(self.words.corner.clone()).enabled(self.at.is_some()).show(ui);
             for event in &check.events {
                 if let (EditEvent::Set { label, doc_key, .. }, Some(i)) = (event, self.at)
-                    && let Some(after) = CurveRules::cornered(self.now, i, on)
+                    && let Some(after) = CurveRules::cornered(held.value(), i, on)
                 {
-                    let event = EditEvent::set(Mixed::Same(self.now.clone()), after, label.clone(), *doc_key);
-                    curve.reborrow().write(root, &event);
+                    let event = EditEvent::set(Mixed::Same(held.value().clone()), after, label.clone(), *doc_key);
+                    held.write(root, curve, &event);
                     lifted.push(event);
                 }
             }
@@ -486,7 +488,8 @@ impl FieldsRow<'_> {
 }
 
 /// A field's event as the curve's: the same gesture, with the value `make` builds of the point `i` from the curve the
-/// gesture began with. `None` when the event has no curve to carry (an empty field).
+/// gesture began with. `now` is the curve the pass's earlier edits left. `None` when the event has no curve to carry (an
+/// empty field).
 fn lift(
     event: &EditEvent<Option<f64>>,
     now: &Curve,
@@ -509,8 +512,9 @@ fn lift(
             let after = event.value().and_then(|value| make(&base, i, (*value)?)).unwrap_or_else(|| base.clone());
             Some(EditEvent::commit(*id, Mixed::Same(base), after))
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let began = memory.field.take().map(|(base, _)| Mixed::Same(base));
+        // A cancel that restores nothing, after an undo or a change by the host, keeps the host's curve.
+        EditEvent::Cancel { id, reason, before, .. } => {
+            let began = memory.field.take().filter(|_| before.is_some()).map(|(base, _)| Mixed::Same(base));
             Some(EditEvent::cancel(*id, *reason, began))
         }
         EditEvent::Set { label, doc_key, .. } => {

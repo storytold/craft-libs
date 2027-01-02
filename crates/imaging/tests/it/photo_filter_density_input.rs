@@ -7,22 +7,24 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::{EditEvent, Mixed};
 use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{AdjustContext, PhotoFilter, PhotoFilterEditor};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, Target, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Key, Modifiers, Rect, vec2};
+use egui::{Event, Key, Modifiers, Rect, vec2};
 
 struct Shown {
     value: PhotoFilter,
     alerts: Vec<RangeAlert>,
+    events: Vec<EditEvent<PhotoFilter>>,
 }
 
 /// The editor over a filter of `density`: the Properties panel's, or the dialog's with `dialog`.
 fn photo_filter(density: f64, dialog: bool) -> (Fixture, Rc<RefCell<Shown>>) {
     let value = PhotoFilter { density, ..PhotoFilter::default() };
-    let shown = Rc::new(RefCell::new(Shown { value, alerts: Vec::new() }));
+    let shown = Rc::new(RefCell::new(Shown { value, alerts: Vec::new(), events: Vec::new() }));
     let held = Rc::clone(&shown);
     let mut fixture = Fixture::new(move |ui| {
         let context = if dialog { AdjustContext::dialog(true) } else { AdjustContext::properties(true) };
@@ -31,6 +33,7 @@ fn photo_filter(density: f64, dialog: bool) -> (Fixture, Rc<RefCell<Shown>>) {
         let out = PhotoFilterEditor::new("Photo Filter adjustment", Bind::bound(&mut value)).context(context).show(ui);
         held.value = value;
         held.alerts.extend(out.out_of_range);
+        held.events.extend(out.edit.events.iter().cloned());
     });
     fixture.room(vec2(420.0, 320.0)).settle();
     (fixture, shown)
@@ -94,6 +97,32 @@ fn a_cancelled_density_drag_leaves_the_stored_density() {
         fixture.key(Key::Escape, Modifiers::NONE);
         fixture.release_at(from + vec2(30.0, 0.0)).settle();
         assert_eq!(density(&shown), stored, "Escape goes back to the stored Density");
+    }
+}
+
+/// Enter on a typed Density with Up in the same frame: the first edit undoes to what the layer stored, also a value its
+/// row shows as another one, and the second to the typed number.
+#[trial]
+fn a_step_in_the_frame_of_a_typed_density_starts_from_the_typed_one() {
+    for stored in [0.0, 12.5, 25.0] {
+        let (mut fixture, shown) = photo_filter(stored, false);
+        let target = field(&fixture);
+        fixture.click(&target).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("40").settle();
+        let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        fixture.frame(vec![press(Key::Enter), press(Key::ArrowUp)]).settle();
+        let changes: Vec<_> = shown.borrow().events.iter().filter_map(finished_change).collect();
+        assert_eq!(changes, [(stored, 40.0), (40.0, 41.0)], "from {stored}");
+    }
+}
+
+/// The Density a finished edit took the layer from, and to.
+fn finished_change(event: &EditEvent<PhotoFilter>) -> Option<(f64, f64)> {
+    match event {
+        EditEvent::Set { before: Mixed::Same(before), after, .. } | EditEvent::Commit { before: Mixed::Same(before), after, .. } => {
+            Some((before.density, after.density))
+        }
+        _ => None,
     }
 }
 

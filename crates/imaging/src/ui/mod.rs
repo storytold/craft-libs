@@ -34,6 +34,7 @@ pub mod color_range;
 pub mod curve;
 pub mod fill;
 pub mod filter_gallery;
+pub(crate) mod held;
 pub mod histogram;
 pub mod layer_style;
 pub mod liquify;

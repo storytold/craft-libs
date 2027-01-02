@@ -22,6 +22,7 @@ use egui::{Response, Ui};
 
 use super::{AdjustContext, AdjustWords};
 use crate::ui::curve::ToneRamp;
+use crate::ui::held::Held;
 
 /// A slider row's track.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -533,7 +534,9 @@ pub(super) struct Run<'b, 'a, V: Value> {
     bind: &'b mut Bind<'a, V>,
     context: AdjustContext,
     now: V,
-    /// The value the binding holds, when the editor works from another one ([`Run::stored`]).
+    /// What the binding holds.
+    held: Held<V>,
+    /// The value the binding started the pass with, when the editor works from another one ([`Run::stored`]).
     stored: Option<V>,
     began: Option<V>,
     events: EditEvents<V>,
@@ -551,6 +554,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         Run {
             bind,
             context,
+            held: Held::new(now.clone()),
             now,
             stored: None,
             began,
@@ -568,13 +572,14 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// only a finished edit changes what is stored. A one-step edit's value is built from the pass's value; a gesture's
     /// from the value it began with, so a gesture's part has to be the one the editor's value differs in.
     pub(super) fn stored(mut self, stored: V) -> Self {
+        self.held = Held::new(stored.clone());
         self.stored = Some(stored);
         self
     }
 
-    /// The value an edit that starts in this pass names as the one before it.
+    /// The value an edit that starts now names as the one before it: the binding's, after the pass's writes so far.
     fn before(&self) -> V {
-        self.stored.as_ref().unwrap_or(&self.now).clone()
+        self.held.value().clone()
     }
 
     /// The value a gesture that runs on began with, for the editor's memory.
@@ -595,8 +600,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         self.unparsed |= edit.unparsed;
         for event in &edit.events {
             if let Some(event) = self.lift(event, &make) {
-                let _ = self.bind.reborrow().write(cx, &event);
-                self.events.push(event);
+                self.write(cx, event);
             }
         }
         if self.scaffold.is_none() {
@@ -605,10 +609,16 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         }
     }
 
-    /// The value the binding holds after this pass's writes so far: a part's commit earlier in the pass, or the value
-    /// the pass started with.
+    /// Writes `event` to the binding and reports it.
+    fn write(&mut self, cx: &mut BodyCx<'_>, event: EditEvent<V>) {
+        self.held.write(cx, self.bind, &event);
+        self.events.push(event);
+    }
+
+    /// The value the editor works from after this pass's writes so far: the binding's, or the pass's own while the
+    /// binding still holds the [`stored`](Self::stored) one.
     pub(super) fn landed(&self) -> V {
-        self.events.landed().cloned().unwrap_or_else(|| self.now.clone())
+        if self.stored.as_ref() == Some(self.held.value()) { self.now.clone() } else { self.held.value().clone() }
     }
 
     /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`, from the
@@ -617,13 +627,13 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         if after == self.landed() {
             return;
         }
-        let before = self.events.landed().cloned().unwrap_or_else(|| self.before());
-        let event = EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None);
-        let _ = self.bind.reborrow().write(cx, &event);
-        self.events.push(event);
+        let event = EditEvent::set(Mixed::Same(self.before()), after, Arc::from(label.as_str()), None);
+        self.write(cx, event);
     }
 
+    /// `event` as one of the editor's value. An edit starts from the value earlier writes in the pass left.
     fn lift<T>(&mut self, event: &EditEvent<T>, make: &impl Fn(&V, &T) -> V) -> Option<EditEvent<V>> {
+        let landed = self.landed();
         match event {
             EditEvent::Begin { id, label, doc_key, .. } => {
                 let before = self.before();
@@ -631,7 +641,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
                 Some(EditEvent::begin(*id, Mixed::Same(before), label.clone(), *doc_key))
             }
             EditEvent::Update { id, value, .. } => {
-                let base = self.began.as_ref().unwrap_or(&self.now);
+                let base = self.began.as_ref().unwrap_or(&landed);
                 Some(EditEvent::update(*id, make(base, value)))
             }
             EditEvent::Commit { id, after, .. } => {
@@ -639,9 +649,14 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
                 let after = make(&base, after);
                 Some(EditEvent::commit(*id, Mixed::Same(base), after))
             }
-            EditEvent::Cancel { id, reason, .. } => Some(EditEvent::cancel(*id, *reason, self.began.take().map(Mixed::Same))),
+            // A cancel that restores nothing, after an undo or a change by the host, keeps the host's value.
+            EditEvent::Cancel { id, reason, before, .. } => {
+                let began = self.began.take().filter(|_| before.is_some());
+                Some(EditEvent::cancel(*id, *reason, began.map(Mixed::Same)))
+            }
             EditEvent::Set { after, label, doc_key, .. } => {
-                Some(EditEvent::set(Mixed::Same(self.before()), make(&self.now, after), label.clone(), *doc_key))
+                let after = make(&landed, after);
+                Some(EditEvent::set(Mixed::Same(self.before()), after, label.clone(), *doc_key))
             }
             _ => None,
         }

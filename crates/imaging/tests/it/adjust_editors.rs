@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::Mixed;
+use craft_behavior::{EditEvent, Mixed};
 use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{
     AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HueRangeValue,
@@ -15,8 +15,8 @@ use craft_imaging::ui::adjust::{
 };
 use craft_theme::Srgba;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Role};
-use craft_ui::runtime::env::Env;
+use craft_ui::contract::{Bind, Role, Validity};
+use craft_ui::runtime::env::{Env, Message};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Event, Key, Modifiers, Pos2, vec2};
 
@@ -142,6 +142,101 @@ fn contrast_slider(fixture: &Fixture) -> craft_ui::testing::Target {
     let tree = fixture.tree();
     let key = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::SLIDER) && tree.name_of(*key) == Some("Contrast"));
     key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("no Contrast slider"))
+}
+
+fn press(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
+/// Where each finished edit took Brightness from, and where to.
+fn brightness_changes(events: &[EditEvent<BrightnessContrast>]) -> Vec<(f64, f64)> {
+    let change = |event: &EditEvent<BrightnessContrast>| match event {
+        EditEvent::Set { before: Mixed::Same(before), after, .. } | EditEvent::Commit { before: Mixed::Same(before), after, .. } => {
+            Some((before.brightness, after.brightness))
+        }
+        _ => None,
+    };
+    events.iter().filter_map(change).collect()
+}
+
+/// Enter that commits a typed number, with a wheel line or an arrow key in the same frame: each edit starts from the
+/// value the one before it left, so that undoing the second returns to the typed number.
+#[trial]
+fn an_edit_after_a_typed_one_in_the_same_frame_starts_from_the_typed_number() {
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    };
+    let cases = [("wheel", wheel, 41.0), ("Up", press(Key::ArrowUp), 41.0), ("Down", press(Key::ArrowDown), 39.0)];
+    for (name, then, last) in cases {
+        let start = BrightnessContrast::new(0.0, 25.0, false);
+        let state = Rc::new(RefCell::new((start, Vec::new())));
+        let held = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (value, events) = &mut *held.borrow_mut();
+            let edit = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(value)).show(ui);
+            events.extend(edit.events.iter().cloned());
+        });
+        fixture.settle();
+        let field = control(&fixture, Role::SPIN_BUTTON, "Brightness");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("40").settle();
+        fixture.frame(vec![press(Key::Enter), then]).settle().advance(3.0).settle();
+
+        let (value, events) = &*state.borrow();
+        assert_eq!(brightness_changes(events), [(0.0, 40.0), (40.0, last)], "{name}: {events:?}");
+        let began = events.iter().find_map(|event| if let EditEvent::Begin { before, .. } = event { Some(*before) } else { None });
+        assert!(began.is_none_or(|before| before == Mixed::Same(BrightnessContrast { brightness: 40.0, ..start })), "{name}: {began:?}");
+        assert_eq!(*value, BrightnessContrast { brightness: last, ..start }, "{name}");
+    }
+}
+
+/// The binding's check refuses the typed 40 or takes 35 for it: the next edit starts from what the binding holds then,
+/// also when the app holds the value and writes it itself.
+#[trial]
+fn an_edit_after_a_checked_number_starts_from_the_held_one() {
+    type Check = fn(&BrightnessContrast) -> Validity<BrightnessContrast>;
+    let refuse: Check = |value| if value.brightness == 40.0 { Validity::Refuse(Message::new("Not this one")) } else { Validity::Ok };
+    let fix: Check = |value| if value.brightness == 40.0 { Validity::Fix(BrightnessContrast { brightness: 35.0, ..*value }) } else { Validity::Ok };
+    for (name, check, given, held) in
+        [("refused", refuse, false, 0.0), ("refused, given", refuse, true, 0.0), ("fixed", fix, false, 35.0), ("fixed, given", fix, true, 35.0)]
+    {
+        let state = Rc::new(RefCell::new((BrightnessContrast::default(), Vec::new())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (value, events) = &mut *shown.borrow_mut();
+            let bind = if given { Bind::given(*value) } else { Bind::bound(value) };
+            let edit = BrightnessContrastEditor::new("Brightness/Contrast", bind.check(check)).show(ui);
+            events.extend(edit.events.iter().cloned());
+        });
+        fixture.settle();
+        let field = control(&fixture, Role::SPIN_BUTTON, "Brightness");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("40").settle();
+        fixture.frame(vec![press(Key::Enter), press(Key::ArrowUp)]).settle();
+
+        let (value, events) = &*state.borrow();
+        assert_eq!(brightness_changes(events), [(0.0, 40.0), (held, 41.0)], "{name}: {events:?}");
+        assert_eq!(value.brightness, if given { 0.0 } else { 41.0 }, "{name}");
+    }
+}
+
+/// The host changes the value while a slider is dragged, as an undo does: the drag ends and the host's value stays.
+#[trial]
+fn a_host_change_during_a_drag_is_not_taken_back() {
+    let (mut fixture, value) = brightness_contrast(BrightnessContrast::default(), false);
+    let slider = contrast_slider(&fixture);
+    let at = slider.rect.center() + vec2(40.0, 0.0);
+    let pressed = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+    fixture.frame(vec![Event::PointerMoved(at)]).frame(vec![pressed]).frame(vec![Event::PointerMoved(at + vec2(20.0, 0.0))]);
+    assert!(value.borrow().contrast > 0.0, "the drag runs");
+    let host = BrightnessContrast::new(7.0, -9.0, false);
+    *value.borrow_mut() = host;
+    fixture.frame(vec![]).frame(vec![]);
+    assert_eq!(*value.borrow(), host);
 }
 
 /// Centering the thumb changes only the track projection; it is opt-in and keeps the established default mapping.

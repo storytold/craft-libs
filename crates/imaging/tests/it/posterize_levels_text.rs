@@ -10,8 +10,9 @@ use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{AdjustContext, AdjustField, AdjustSliders, AdjustWords};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::pointer::wheel_lines;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, vec2};
+use egui::{Event, Key, Modifiers, vec2};
 
 /// A host whose numbers read as the region `tag` writes them, so no trial depends on the machine's own region.
 fn host(tag: &str) -> Arc<Host> {
@@ -92,6 +93,16 @@ fn a_lone_minus_shows_invalid_and_commits_as_the_lowest_level_from_any_value() {
         let lowest = value.borrow()[0];
         assert!(now < 9.0 && now == lowest, "{key:?} over \"-\" commits the lowest level ({lowest}), not the 9 held before: {now}");
     }
+}
+
+/// The wheel edit ends when the lowest level is written under it, and must not bring back the level from before.
+#[trial]
+fn a_wheel_line_in_the_frame_of_enter_keeps_the_lowest_level() {
+    let (mut fixture, value) = posterize(true, 9.0);
+    type_over(&mut fixture, "-");
+    let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![enter, wheel_lines(1.0)]).settle();
+    assert_eq!(value.borrow()[0], 2.0);
 }
 
 #[trial]
