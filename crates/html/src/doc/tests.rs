@@ -2808,3 +2808,401 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// A PNG `w` by `h` pixels: the signature and header are all that sizing and sniffing read.
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(w.to_be_bytes());
+    png.extend(h.to_be_bytes());
+    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    png
+}
+
+/// A document of one paragraph holding a 120 by 60 pt inline picture with this crop.
+fn picture_doc(crop: [f32; 4]) -> Document {
+    let mut d = Document::new();
+    let media = d.add_media(png_header(320, 160), "png");
+    let image = craft_wordmodel::para::InlineObject::Image {
+        media,
+        w: 120.0,
+        h: 60.0,
+        alt: "bands".into(),
+        float: Default::default(),
+        crop,
+        fx: Default::default(),
+        ole: None,
+    };
+    let mut p = craft_wordmodel::Paragraph::with_text("", Default::default());
+    p.insert_object(0, image, &Default::default()).unwrap();
+    d.body = vec![craft_wordmodel::para_block(p)];
+    d
+}
+
+/// The number after `key` in `html`, up to `px` or a closing quote.
+fn px_after(html: &str, key: &str) -> f32 {
+    let rest = html.split_once(key).unwrap_or_else(|| panic!("no {key} in {html}")).1;
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(rest.len());
+    rest[..end].parse().unwrap_or_else(|_| panic!("no number after {key} in {html}"))
+}
+
+/// A cropped picture shows only the part its crop leaves, at the picture's display size: the
+/// whole picture is larger than the box that clips it and moved up and left by what is cut off
+/// there, so what sticks out right and below is what the crop cuts off those sides. A picture
+/// without a crop is written as it always was. In a document, a fragment and a code block.
+#[test]
+fn a_cropped_picture_shows_only_its_visible_part() {
+    let tag = |html: &str| {
+        let from = html.find("<img").unwrap_or_else(|| panic!("no picture in {html}"));
+        let from = html[..from].rfind("<span").filter(|s| !html[*s..from].contains("</span>")).unwrap_or(from);
+        let rest = &html[from..];
+        let end = if rest.starts_with("<span") { rest.find("</span>").unwrap() + 7 } else { rest.find('>').unwrap() + 1 };
+        rest[..end].to_string()
+    };
+    let plain = tag(&export(&picture_doc([0.0; 4])));
+    assert_eq!(
+        plain,
+        format!("<img src=\"data:image/png;base64,{}\" alt=\"bands\" width=\"160\" height=\"80\">", base64_encode(&png_header(320, 160)))
+    );
+    // Values that are no crop (as `to_doc` reads them) leave the picture whole too.
+    for none in [[f32::NAN; 4], [-0.5, 0.0, 0.0, -1.0], [0.5, 0.0, 0.5, 0.0], [0.0, 0.7, 0.0, 0.7]] {
+        let img = model::Img { crop: none, ..model::make_img(png_header(320, 160), Some(120.0), Some(60.0), "bands").unwrap() };
+        assert_eq!(inlines_html(&[Inline::Image(img)]), plain, "{none:?}");
+    }
+
+    let [l, t, r, b] = [0.125, 0.05, 0.25, 0.1];
+    let doc = picture_doc([l, t, r, b]);
+    let cropped = tag(&export(&doc));
+    assert_ne!(cropped, plain);
+    let code = Para {
+        kind: Kind::Code,
+        inlines: model::from_doc_with(&doc, model::FlowOpts { paras: true, ..Default::default() })
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                FBlock::Para(p) => Some(p.inlines.clone()),
+                _ => None,
+            })
+            .unwrap(),
+        ..Default::default()
+    };
+    let in_code = export_flow(&Flow { blocks: vec![FBlock::Para(code)], meta: Meta::default() }, "en");
+    assert!(in_code.contains("<pre><code>"), "{in_code}");
+    for html in [cropped.clone(), tag(&export_fragment(&doc)), tag(&in_code)] {
+        assert_eq!(html, cropped, "every path writes the same picture");
+        let (clip, picture) = html.split_once("<img").unwrap();
+        assert!(clip.contains("overflow:hidden"), "{html}");
+        // The box is the picture's display size, the uncropped picture's too.
+        let (box_w, box_h) = (px_after(clip, "width:"), px_after(clip, "height:"));
+        assert_eq!((box_w, box_h), (160.0, 80.0), "{html}");
+        let (w, h) = (px_after(picture, ";width:"), px_after(picture, ";height:"));
+        let margin = picture.split_once("margin:").unwrap().1;
+        let (up, left) = (px_after(margin, ""), px_after(margin, " 0 0 "));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        assert!(near(-left, l * w) && near(-up, t * h), "left and top: {html}");
+        assert!(near(w + left - box_w, r * w) && near(h + up - box_h, b * h), "right and bottom: {html}");
+        // Without CSS the attributes show the whole picture at that size, not squeezed.
+        assert!((px_after(picture, "width=\"") - w).abs() <= 0.5 && (px_after(picture, "height=\"") - h).abs() <= 0.5, "{html}");
+        assert!(picture.contains(&base64_encode(&png_header(320, 160))), "the bytes are the picture's own");
+    }
+}
+
+/// The pictures of `html` read as a pasted fragment.
+fn pictures(html: &str) -> Vec<model::Img> {
+    let mut found = Vec::new();
+    for block in parse(html).blocks {
+        if let FBlock::Para(p) = block {
+            found.extend(p.inlines.into_iter().filter_map(|i| if let Inline::Image(img) = i { Some(img) } else { None }));
+        }
+    }
+    found
+}
+
+/// A cropped picture saved as HTML and read back is the size it was and cropped as it was, not
+/// the whole picture at the larger size the clipped `img` has. From a document and a fragment.
+#[test]
+fn a_cropped_picture_keeps_its_size_and_crop_through_html() {
+    let crop = [0.125, 0.05, 0.25, 0.1];
+    let doc = picture_doc(crop);
+    let plain = pictures(&export(&picture_doc([0.0; 4])));
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].crop, [0.0; 4]);
+    for html in [export(&doc), export_fragment(&doc)] {
+        let back = pictures(&html);
+        assert_eq!(back.len(), 1, "{html}");
+        assert!((back[0].w - plain[0].w).abs() < 0.5 && (back[0].h - plain[0].h).abs() < 0.5, "{} by {}: {html}", back[0].w, back[0].h);
+        for (side, (got, want)) in back[0].crop.iter().zip(crop).enumerate() {
+            assert!((got - want).abs() < 0.01, "side {side}: {got} for {want}: {html}");
+        }
+    }
+    // The crop reaches the document, whose picture is the size it was.
+    let again = model::from_doc_with(&import(&export(&doc)), model::FlowOpts { paras: true, ..Default::default() });
+    let img = again.blocks.iter().find_map(|b| match b {
+        FBlock::Para(p) => p.inlines.iter().find_map(|i| if let Inline::Image(img) = i { Some(img.clone()) } else { None }),
+        _ => None,
+    });
+    let img = img.expect("the picture");
+    assert!((img.w - 120.0).abs() < 0.5 && (img.h - 60.0).abs() < 0.5 && img.crop[2] > img.crop[0] && img.crop[0] > 0.0, "{img:?}");
+    // A box that hides nothing of its picture, or is no box (a span without a size of its own),
+    // is no crop: the picture keeps its own size.
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(320, 160)));
+    for open in
+        ["<span style=\"display:inline-block;overflow:hidden;width:400px;height:200px\">", "<span style=\"overflow:hidden;width:80px;height:40px\">"]
+    {
+        let whole = pictures(&format!("<p>{open}<img src=\"{src}\" style=\"width:160px;height:80px\"></span></p>"));
+        assert_eq!((whole[0].w, whole[0].h, whole[0].crop), (plain[0].w, plain[0].h, [0.0; 4]), "{open}");
+    }
+}
+
+/// A box that shows something beside its picture is not that picture's crop, however little:
+/// a box a pixel wider than the picture, and shorter, left the picture stretched to the box.
+#[test]
+fn a_box_wider_than_its_picture_is_no_crop() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 200)));
+    let img = format!("<img src=\"{src}\" style=\"width:200px;height:200px\">");
+    let whole = pictures(&format!("<p>{img}</p>"));
+    let boxed =
+        |w: u32, h: u32| pictures(&format!("<p><span style=\"display:inline-block;overflow:hidden;width:{w}px;height:{h}px\">{img}</span></p>"));
+    let wider = boxed(201, 180);
+    assert_eq!((wider[0].w, wider[0].h, wider[0].crop), (whole[0].w, whole[0].h, [0.0; 4]));
+    // A box no wider than the picture still crops it.
+    let cut = boxed(200, 180);
+    assert!(cut[0].crop[3] > 0.0 && cut[0].h < whole[0].h && cut[0].w == whole[0].w, "{:?}", (cut[0].w, cut[0].h, cut[0].crop));
+}
+
+/// The crop of a 200 by 100 pixel picture whose `img` has `margin` in its style, in a clipping
+/// box of `w` by `h` pixels.
+fn clipped_crop(w: u32, h: u32, margin: &str) -> [f32; 4] {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 100)));
+    let html = format!(
+        "<p><span style=\"display:inline-block;overflow:hidden;width:{w}px;height:{h}px\"><img src=\"{src}\" \
+         style=\"width:200px;height:100px;{margin}\"></span></p>"
+    );
+    pictures(&html)[0].crop
+}
+
+/// A clipped picture's percentage margin is of the width of the box it is in, the top margin's
+/// too: it was read as a percentage of the font size, which cut the picture somewhere else.
+#[test]
+fn a_clipped_pictures_percentage_margin_is_of_its_box() {
+    let px = clipped_crop(100, 100, "margin-left:-50px");
+    assert!(px[0] > 0.0 && px[2] > 0.0 && (px[0] - px[2]).abs() < 0.01, "{px:?}");
+    assert_ne!(clipped_crop(100, 100, "margin-left:-25px"), px);
+    for margin in ["margin-left:-50%", "margin:0 0 0 -50%"] {
+        assert_eq!(clipped_crop(100, 100, margin), px, "{margin}");
+    }
+    assert!(clipped_crop(200, 50, "margin-top:-20px")[1] > 0.0);
+    assert_eq!(clipped_crop(200, 50, "margin-top:-10%"), clipped_crop(200, 50, "margin-top:-20px"));
+}
+
+/// A clipping box or a clipped picture sized or moved in the font's size (`em`) crops nothing:
+/// lengths are read with a 12 point font, so in text of another size the box was taken for a
+/// smaller one and the picture lost more than the page hides. The picture comes whole instead.
+#[test]
+fn a_clipping_box_sized_in_the_fonts_size_crops_nothing() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(400, 200)));
+    let boxed = |style: &str, img: &str| {
+        let html = format!(
+            "<p><span style=\"display:inline-block;overflow:hidden;{style}\"><img src=\"{src}\" style=\"width:400px;height:200px;{img}\"></span></p>"
+        );
+        let picture = &pictures(&html)[0];
+        (picture.crop, picture.w, picture.h)
+    };
+    let (crop, w, h) = boxed("width:200px;height:100px", "");
+    assert!(crop[2] > 0.0 && crop[3] > 0.0, "{crop:?}");
+    let whole = boxed("", "");
+    assert!(whole.0.iter().all(|c| *c == 0.0) && whole.1 > w && whole.2 > h, "{whole:?}");
+    for (style, img) in [
+        ("font-size:20px;width:10em;height:5em", ""),
+        ("font-size:20px;width:200px;height:5em", ""),
+        ("font-size:20px;width:10rem;height:100px", ""),
+        ("font-size:20px;width:200px;height:100px", "margin-left:-2em"),
+        ("font-size:20px;width:200px;height:100px", "margin:-1em 0 0 0"),
+        ("font-size:20px;width:200px;height:100px", "width:20em"),
+        ("font-size:20px;width:200px;height:100px", "margin-left:-2ex"),
+        ("font-size:20px;width:1e1em;height:5e0em", ""),
+        ("font-size:20px;width:200px;height:100px", "width:2e1em"),
+        ("font-size:20px;width:200px;height:100px", "margin-left:-2e0em"),
+    ] {
+        let got = boxed(style, img);
+        assert!(got.0.iter().all(|c| *c == 0.0) && got.1 > w, "{style} {img}: {got:?}");
+    }
+    // No margin is no margin in any font.
+    for img in ["margin:0em", "margin-left:0em", "margin-top:0rem", "margin:0ex 0 0 0.0em"] {
+        assert_eq!(boxed("font-size:20px;width:200px;height:100px", img), (crop, w, h), "{img}");
+    }
+    // A size the box's CSS states that a browser drops leaves the one before it.
+    assert_eq!(boxed("width:200px;width:banana;height:100px;height:", ""), (crop, w, h));
+    assert_eq!(boxed("width:+200px;height:1e2px", ""), (crop, w, h));
+    // A later size in pixels is the one that counts.
+    assert_eq!(boxed("width:10em;width:200px;height:100px", "width:20em;width:400px"), (crop, w, h));
+}
+
+/// What the style of a clipped picture states is one of three things. A value CSS takes that is
+/// not worked out here (`calc()`, `inherit`, a size of `auto` or in per cent, a least or most
+/// that gives the picture another size) crops nothing: it was taken for no margin or passed over
+/// for the attribute's size, which cut the picture somewhere else. A declaration a browser drops
+/// changes nothing. Everything else is known and crops as the same length in pixels does. And an
+/// `!important` declaration wins over a later one without it, as on the page.
+#[test]
+fn a_clipped_pictures_margin_or_size_that_is_not_known_crops_nothing() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(400, 200)));
+    let boxed = |img: &str| {
+        let html = format!(
+            "<p><span style=\"display:inline-block;overflow:hidden;width:200px;height:100px\"><img src=\"{src}\" width=\"400\" height=\"200\" \
+             style=\"{img}\"></span></p>"
+        );
+        let picture = &pictures(&html)[0];
+        (picture.crop, picture.w, picture.h)
+    };
+    let unmoved = boxed("");
+    let moved = boxed("margin-left:-50px");
+    assert!(unmoved.0[2] > 0.0 && moved.0[0] > 0.0 && moved.0[2] < unmoved.0[2], "{unmoved:?} {moved:?}");
+    // Not known, where it sizes or moves the picture: no crop.
+    for img in [
+        "margin-left:calc(-50px)",
+        "margin:calc(-50px + 1px) 0",
+        "margin-top:inherit",
+        "margin-left:inherit",
+        "margin-left:-2e0em",
+        "margin-left:-3pc",
+        "width:calc(400px)",
+        "height:auto",
+        "width:50%",
+        "width:2e1em",
+        "max-width:100%",
+        "max-width:300px",
+        "max-height:50%",
+        "max-height:calc(200px)",
+        "min-width:500px",
+        "min-width:50%",
+        "min-height:20em",
+        "object-fit:contain",
+        "object-fit:cover",
+    ] {
+        let got = boxed(img);
+        assert!(got.0.iter().all(|c| *c == 0.0) && got.1 != unmoved.1, "{img}: {got:?}");
+    }
+    // Known, or dropped by CSS, or not known on a side that does not move the picture: the crop
+    // of the picture with nothing more stated.
+    for img in [
+        "margin-left:auto",
+        "margin-left:initial",
+        "margin-left:unset",
+        "margin-left:revert",
+        "margin:0",
+        "margin:0 auto",
+        "margin-left:0px",
+        "margin:0 calc(1px) 0 0",
+        "margin:0 0 2em",
+        "margin-right:calc(1px);margin-bottom:inherit",
+        "width:+400px",
+        "width:4e2px",
+        "width:400px !important;width:800px",
+        "width:banana",
+        "width:",
+        "width:-400px",
+        "margin:",
+        "margin:0 0 0 0 0",
+        "margin-left:banana",
+        "margin:0 banana 0 -50px",
+        "max-width:none",
+        "max-width:400px",
+        "max-width:banana",
+        "max-width:auto",
+        "max-height:auto",
+        "min-width:none",
+        "max-height:initial",
+        "min-width:100px",
+        "min-width:auto",
+        "object-fit:fill",
+        "object-fit:banana",
+    ] {
+        assert_eq!(boxed(img), unmoved, "{img}");
+    }
+    // The same for a picture that a margin moves: what is stated before a dropped declaration
+    // still holds.
+    for img in [
+        "margin-left:-50px !important;margin-left:0",
+        "margin:0 0 0 -50px !important;margin-left:0;margin:0",
+        "margin:0 calc(1px) 0 -50px",
+        "margin:0 inherit 0 -50px",
+        "margin:0 0 calc(1px) -50px",
+        "margin:0 2em 5% -50px",
+        "margin-left:-50px;margin:",
+        "margin-left:-50px;margin-left:banana",
+        "margin-left:-50px;margin-left:",
+        "margin-left:-5e1px",
+        "margin-left:-50px;width:banana;max-width:400px",
+    ] {
+        assert_eq!(boxed(img), moved, "{img}");
+    }
+}
+
+/// `!important` changes nothing of a clipped picture's margin: it made the margin none, or
+/// another side's in `margin`.
+#[test]
+fn an_important_margin_still_moves_a_clipped_picture() {
+    let px = clipped_crop(100, 100, "margin-left:-50px");
+    assert!(px[0] > 0.0, "{px:?}");
+    for margin in ["margin-left:-50px !important", "margin:0 0 0 -50px !important", "margin-left:-50px!IMPORTANT"] {
+        assert_eq!(clipped_crop(100, 100, margin), px, "{margin}");
+    }
+}
+
+/// A cropped picture's left edge is cut where the crop says whichever way the text around it
+/// reads: the box that clips it reads left to right itself, so a right-to-left page does not
+/// place the wider picture from the box's right edge and show other columns of it.
+#[test]
+fn a_cropped_pictures_box_reads_left_to_right() {
+    let doc = picture_doc([0.125, 0.0, 0.25, 0.0]);
+    for html in [export(&doc), export_fragment(&doc)] {
+        let clip = &html[html.find("overflow:hidden").unwrap_or_else(|| panic!("no box in {html}"))..];
+        let clip = &clip[..clip.find('>').unwrap()];
+        assert!(clip.contains("direction:ltr"), "{html}");
+    }
+    assert!(!export(&picture_doc([0.0; 4])).contains("direction:"), "a whole picture needs none");
+}
+
+/// A box crops its picture only when it hides what sticks out both across and down: a later
+/// `overflow-x` or `overflow-y` that shows it again leaves the picture whole, and the two
+/// longhands hide as the shorthand does.
+#[test]
+fn a_box_whose_overflow_shows_again_is_no_crop() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 100)));
+    let img = format!("<img src=\"{src}\" style=\"width:200px;height:100px\">");
+    let whole = pictures(&format!("<p>{img}</p>"));
+    let boxed = |overflow: &str| {
+        let found = pictures(&format!("<p><span style=\"display:inline-block;{overflow};width:100px;height:100px\">{img}</span></p>"));
+        (found[0].w, found[0].h, found[0].crop)
+    };
+    let cut = boxed("overflow:hidden");
+    assert!(cut.2[2] > 0.0 && cut.0 < whole[0].w, "{cut:?}");
+    for shown in ["overflow:hidden;overflow-x:visible;overflow-y:visible", "overflow:hidden;overflow-x:visible", "overflow-y:hidden"] {
+        assert_eq!(boxed(shown), (whole[0].w, whole[0].h, [0.0; 4]), "{shown}");
+    }
+    assert_eq!(boxed("overflow-x:hidden;overflow-y:hidden"), cut);
+}
+
+/// A clipping box that reads right to left shows another part of a picture wider than itself, so
+/// its picture is not read as cropped from the left; the box this crate writes states
+/// `direction:ltr` and is still read inside right-to-left text.
+#[test]
+fn a_right_to_left_box_is_not_read_as_a_crop() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 100)));
+    let img = format!("<img src=\"{src}\" style=\"display:block;margin:0;width:200px;height:100px\">");
+    let whole = pictures(&format!("<p>{img}</p>"));
+    let boxed = |outer: &str, attr: &str, css: &str| {
+        let html = format!(
+            "<div {outer}><p><span {attr} style=\"display:inline-block;overflow:hidden;{css}width:100px;height:100px\">{img}</span></p></div>"
+        );
+        let found = pictures(&html);
+        (found[0].w, found[0].h, found[0].crop)
+    };
+    let cut = boxed("", "", "");
+    assert!(cut.2[2] > 0.0, "{cut:?}");
+    for (outer, attr, css) in [("", "", "direction:rtl;"), ("", "dir=\"rtl\"", ""), ("dir=\"rtl\"", "", ""), ("style=\"direction:rtl\"", "", "")] {
+        assert_eq!(boxed(outer, attr, css), (whole[0].w, whole[0].h, [0.0; 4]), "{outer} {attr} {css}");
+    }
+    assert_eq!(boxed("dir=\"rtl\"", "", "direction:ltr;"), cut);
+    assert_eq!(boxed("dir=\"rtl\"", "dir=\"ltr\"", ""), cut);
+}

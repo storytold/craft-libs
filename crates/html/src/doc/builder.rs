@@ -48,6 +48,177 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// The width and height (points) of a box that hides what sticks out of it
+    /// (`overflow:hidden` with a stated size): a picture right inside it shows only that much.
+    clip: Option<(f32, f32)>,
+    /// The element reads right to left (`dir` or `direction`, its own or the one it is in).
+    rtl: bool,
+}
+
+/// What a declaration's value says to the reading of a clipped picture's crop.
+#[derive(Clone, Copy, PartialEq)]
+enum Stated {
+    /// A length this reads, in points.
+    Known(f32),
+    /// A value CSS takes that this cannot work out: `calc()` and other functions, `inherit`, a
+    /// length counted in the font's size (lengths are read with a 12 point font, so in text of
+    /// another size it is not the one the page shows), a unit this does not read. A crop that
+    /// hangs on it is not worked out: no crop, not a wrong one.
+    Unknown,
+    /// No value, or one CSS does not take: a browser drops the declaration, and what was stated
+    /// before it still holds.
+    Dropped,
+}
+
+/// The number a CSS value starts with and what follows it (its unit): a sign, digits with a
+/// fraction, and an exponent when digits follow the `e` (`1e1em` is 10 `em`, `2em` is 2 `em`).
+fn number_and_unit(v: &str) -> Option<(f32, &str)> {
+    let b = v.as_bytes();
+    let digits = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    let start = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let mut end = digits(start);
+    let mut any = end > start;
+    if b.get(end) == Some(&b'.') && digits(end + 1) > end + 1 {
+        end = digits(end + 1);
+        any = true;
+    }
+    if !any {
+        return None;
+    }
+    if matches!(b.get(end), Some(b'e' | b'E')) {
+        let exponent = end + 1 + usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
+        if digits(exponent) > exponent {
+            end = digits(exponent);
+        }
+    }
+    let number = v.get(..end)?.parse::<f32>().ok().filter(|n| n.is_finite())?;
+    Some((number, v.get(end..)?))
+}
+
+/// What a length `v` (trimmed, in lower case) says. A keyword is [`Stated::Dropped`] here: the
+/// property it is for knows its keywords. Zero is the same length in any unit; a percentage is
+/// not known here, since what it is of depends on the property.
+fn stated_length(v: &str) -> Stated {
+    if v.contains('(') {
+        return Stated::Unknown;
+    }
+    let Some((number, unit)) = number_and_unit(v) else { return Stated::Dropped };
+    let names_a_unit = !unit.is_empty() && unit.bytes().all(|c| c.is_ascii_alphabetic());
+    if !(unit.is_empty() || unit == "%" || names_a_unit) {
+        return Stated::Dropped;
+    }
+    if number == 0.0 {
+        return Stated::Known(0.0);
+    }
+    // `rem` and its like count in the page's font size, which is not known either.
+    if unit == "%" || matches!(unit.strip_prefix('r').unwrap_or(unit), "em" | "ex" | "ch" | "cap" | "ic" | "lh") {
+        return Stated::Unknown;
+    }
+    // A unit CSS has and this does not read (`pc`, `vw`) is not known; so is one CSS has not.
+    css_len_pt(v).map_or(if names_a_unit { Stated::Unknown } else { Stated::Dropped }, Stated::Known)
+}
+
+/// The keywords every property takes that set it to what it is with nothing stated.
+fn resets(v: &str) -> bool {
+    matches!(v, "initial" | "unset" | "revert" | "revert-layer")
+}
+
+/// What `width`, `height`, or a least or most of them (`limit`: `min-width`, `max-height`) says.
+/// With nothing stated a least is 0 and a most is none (infinite here). `auto` on a width or
+/// height, and a percentage, are deliberately not known: `auto` puts the `width` attribute out
+/// of force for the picture's own size, which is not read here, and a percentage is of a box
+/// whose size this does not always have.
+fn stated_size(v: &str, limit: Option<f32>) -> Stated {
+    let v = v.trim().to_ascii_lowercase();
+    match (v.as_str(), limit) {
+        ("none", Some(most)) if most.is_infinite() => Stated::Known(most),
+        ("auto", Some(least)) if least == 0.0 => Stated::Known(least),
+        // A most is never `auto` (nor a least `none`, which is no length below).
+        ("auto", Some(_)) => Stated::Dropped,
+        (v, Some(nothing)) if resets(v) => Stated::Known(nothing),
+        ("auto", None) | ("inherit" | "min-content" | "max-content" | "fit-content" | "stretch", _) => Stated::Unknown,
+        (v, None) if resets(v) => Stated::Unknown,
+        // A size is not negative.
+        (v, _) => match stated_length(v) {
+            Stated::Known(x) if x < 0.0 => Stated::Dropped,
+            stated => stated,
+        },
+    }
+}
+
+/// What one side of a margin says. `auto` and the resetting keywords are no margin; a
+/// percentage, the top one too, is of the width (`of`) of the box the picture is in.
+fn stated_margin(v: &str, of: Option<f32>) -> Stated {
+    let v = v.trim().to_ascii_lowercase();
+    match number_and_unit(&v) {
+        _ if v == "auto" || resets(&v) => Stated::Known(0.0),
+        _ if v == "inherit" => Stated::Unknown,
+        Some((pct, "%")) => Stated::Known(of.map_or(0.0, |of| pct / 100.0 * of)),
+        _ => stated_length(&v),
+    }
+}
+
+/// The values of a `margin` shorthand: split at the spaces that are not inside a function.
+fn margin_sides(v: &str) -> Vec<&str> {
+    let (mut sides, mut depth, mut start) = (Vec::new(), 0usize, None);
+    for (i, c) in v.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if c.is_whitespace() && depth == 0 {
+            sides.extend(start.take().and_then(|s| v.get(s..i)));
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    sides.extend(start.and_then(|s| v.get(s..)));
+    sides
+}
+
+/// The size (points) of the box `css` makes of an element that hides what sticks out of it:
+/// `overflow:hidden` both across and down with a width and a height, on an element that takes a
+/// size (a block, or `display:inline-block` or `block`). A width or height that is not known
+/// ([`Stated::Unknown`]) makes no such box, so it crops nothing.
+fn clip_box(css: &str, kind: ElKind) -> Option<(f32, f32)> {
+    let (mut across, mut down, mut sized, mut w, mut h) = (false, false, kind != ElKind::Inline, None, None);
+    let hides = |v: &str| v.trim().eq_ignore_ascii_case("hidden");
+    let len = |v: &str, was: Option<f32>| match stated_size(v, None) {
+        Stated::Known(x) => Some(x).filter(|x| *x > 0.0),
+        Stated::Unknown => None,
+        Stated::Dropped => was,
+    };
+    for (k, v) in decls(css) {
+        match k.as_str() {
+            "overflow" => (across, down) = (hides(v), hides(v)),
+            "overflow-x" => across = hides(v),
+            "overflow-y" => down = hides(v),
+            "display" => sized = matches!(v.trim().to_ascii_lowercase().as_str(), "inline-block" | "block"),
+            "width" => w = len(v, w),
+            "height" => h = len(v, h),
+            _ => {}
+        }
+    }
+    if across && down && sized { w.zip(h) } else { None }
+}
+
+/// The crop (fractions of the whole picture cut off its left, top, right and bottom) that shows
+/// a picture of `size` (points), moved by its left and top `margin`, through a `clip` box: what
+/// [`super::export`] writes for a cropped picture. `None` when the box shows all of the picture
+/// or none of it, or shows something beside it.
+fn clip_crop(clip: (f32, f32), size: (f32, f32), margin: (f32, f32)) -> Option<[f32; 4]> {
+    // A hundredth of a pixel is how finely the writer states sizes: two of them, in points.
+    let side = |cut: f32, whole: f32| (cut >= -0.015).then(|| (cut / whole).max(0.0));
+    let (l, t) = (side(-margin.0, size.0)?, side(-margin.1, size.1)?);
+    let (r, b) = (side(size.0 + margin.0 - clip.0, size.0)?, side(size.1 + margin.1 - clip.1, size.1)?);
+    let crop = [l, t, r, b];
+    (crop.iter().all(|c| c.is_finite()) && crop.iter().sum::<f32>() > 0.001 && l + r < 0.99 && t + b < 0.99).then_some(crop)
 }
 
 struct TableB {
@@ -1160,20 +1331,82 @@ impl<'r> Builder<'r> {
                 let dim = |key: &str| attr(attrs, key).and_then(|v| v.trim().trim_end_matches("px").trim().parse::<f32>().ok()).map(|p| p * 0.75);
                 let mut width = dim("width");
                 let mut height = dim("height");
-                if let Some(style) = attr(attrs, "style") {
-                    for decl in style.split(';') {
-                        if let Some((key, value)) = decl.split_once(':') {
-                            match key.trim().to_ascii_lowercase().as_str() {
-                                "width" => width = css_len_pt(value).or(width),
-                                "height" => height = css_len_pt(value).or(height),
-                                _ => {}
+                // What the style states of the picture's size and of its left and top margins, from
+                // where a clipping box shows it ([`Stated`]): one of them not known, and no crop
+                // is worked out; a declaration CSS drops changes nothing. The right and bottom
+                // margins do not move the picture, so what they state is not asked.
+                let (mut left, mut top) = (Some(0.0), Some(0.0));
+                let (mut known_width, mut known_height) = (true, true);
+                // The least and most the picture may be, which a browser sizes it by, and whether
+                // it fills its box (`object-fit`) and is not drawn in it at another size.
+                let (mut least, mut most) = ((Some(0.0), Some(0.0)), (Some(f32::INFINITY), Some(f32::INFINITY)));
+                let mut fills = true;
+                let clip = self.stack.last().and_then(|e| e.clip);
+                let known = |stated: Stated, was: Option<f32>| match stated {
+                    Stated::Known(x) => Some(x),
+                    Stated::Unknown => None,
+                    Stated::Dropped => was,
+                };
+                // The `!important` declarations win over the others, whichever comes last.
+                if let Some(style) = attr(attrs, "style").map(important_last) {
+                    for (key, value) in decls(&style) {
+                        let margin = |v: &str| stated_margin(v, clip.map(|clip| clip.0));
+                        match key.as_str() {
+                            "width" | "height" => {
+                                let (size, is_known) = if key == "width" { (&mut width, &mut known_width) } else { (&mut height, &mut known_height) };
+                                match stated_size(value, None) {
+                                    Stated::Known(x) => (*size, *is_known) = (Some(x), true),
+                                    // The size the picture gets with no crop is read as before.
+                                    Stated::Unknown => (*size, *is_known) = (css_len_pt(value).or(*size), false),
+                                    Stated::Dropped => {}
+                                }
                             }
+                            "min-width" => least.0 = known(stated_size(value, Some(0.0)), least.0),
+                            "min-height" => least.1 = known(stated_size(value, Some(0.0)), least.1),
+                            "max-width" => most.0 = known(stated_size(value, Some(f32::INFINITY)), most.0),
+                            "max-height" => most.1 = known(stated_size(value, Some(f32::INFINITY)), most.1),
+                            "object-fit" => match value.trim().to_ascii_lowercase().as_str() {
+                                v if v == "fill" || resets(v) => fills = true,
+                                "contain" | "cover" | "none" | "scale-down" | "inherit" => fills = false,
+                                _ => {}
+                            },
+                            "margin" => {
+                                let sides: Vec<Stated> = margin_sides(value).into_iter().map(margin).collect();
+                                let moved = match sides.as_slice() {
+                                    [all] => Some((*all, *all)),
+                                    [top, left] | [top, left, _] | [top, _, _, left] => Some((*left, *top)),
+                                    _ => None,
+                                };
+                                // One side CSS does not take, and the whole declaration is dropped.
+                                if let Some((l, t)) = moved.filter(|_| !sides.contains(&Stated::Dropped)) {
+                                    (left, top) = (known(l, left), known(t, top));
+                                }
+                            }
+                            "margin-left" => left = known(margin(value), left),
+                            "margin-top" => top = known(margin(value), top),
+                            _ => {}
                         }
                     }
                 }
+                // A picture clipped by the box it is in is that box's size and cropped to it, so a
+                // cropped picture this crate wrote comes back the size it was, not the whole
+                // picture's size.
+                let size = width.zip(height).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0);
+                // A least or most that is not known, or that the size is not within, gives the
+                // picture another size than stated (two hundredths of a pixel apart is the same).
+                let within = |x: f32, least: Option<f32>, most: Option<f32>| {
+                    least.zip(most).is_some_and(|(least, most)| x >= least - 0.015 && x <= most + 0.015)
+                };
+                let size = size.filter(|(w, h)| known_width && known_height && fills && within(*w, least.0, most.0) && within(*h, least.1, most.1));
+                let clipped =
+                    clip.zip(size).zip(left.zip(top)).and_then(|((clip, size), margin)| clip_crop(clip, size, margin).map(|crop| (clip, crop)));
+                if let Some((clip, _)) = clipped {
+                    (width, height) = (Some(clip.0), Some(clip.1));
+                }
                 let image = attr(attrs, "src")
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
-                    .and_then(|data| make_img(data, width, height, &alt));
+                    .and_then(|data| make_img(data, width, height, &alt))
+                    .map(|image| model::Img { crop: clipped.map_or(image.crop, |(_, crop)| crop), ..image });
                 let fmt = self.fmt();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
@@ -1424,6 +1657,16 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let mut rtl = match attr(attrs, "dir").map(|d| d.trim().to_ascii_lowercase()).as_deref() {
+            Some("rtl") => true,
+            Some("ltr") => false,
+            _ => self.stack.last().is_some_and(|e| e.rtl),
+        };
+        for (k, v) in decls(&css) {
+            if k == "direction" {
+                rtl = v.trim().eq_ignore_ascii_case("rtl");
+            }
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1436,6 +1679,10 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            // A box that reads right to left places a picture wider than itself from its right
+            // edge, whatever the left margin says: which part shows is not worked out, so no crop.
+            clip: if rtl { None } else { clip_box(&css, kind) },
+            rtl,
         });
     }
 
