@@ -78,6 +78,10 @@ Letter page at 900 dpi makes 19 bands. Across the page the renderer's side limit
 (`craft_pdf::raster::MAX_SIDE`, 8192 pixels) still applies, about 960 dpi on Letter or A4; down
 the page it doesn't.
 
+A viewer that also draws the page in color passes its `InterpreterSettings` to `plates_with` or
+`plates_in_bands_with`. The plates then use its installed fonts, layer states and comment
+visibility, its warning sinks hear each distinct warning once, and its `cancelled` flag stops the work.
+
 The plates are the PDF as printed, so a preview built on them shows what the writer produced,
 not what the document model intended.
 

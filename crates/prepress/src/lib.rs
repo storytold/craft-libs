@@ -24,7 +24,8 @@ pub use ink::{Alternate, Ink, InkColor, InkId, InkSet, Overprint, Process, Spot,
 pub use marks::{MarkOptions, Marks, MarksError};
 pub use output::{Output, OutputError};
 pub use plates::{
-    Band, Conversion, Error, Fallback, MAX_BANDED_PIXELS, MAX_PLATE_PIXELS, MAX_SPOT_INKS, Options, Plates, plates, plates_in_bands, press_profile,
+    Band, Conversion, Error, Fallback, MAX_BANDED_PIXELS, MAX_PLATE_PIXELS, MAX_SPOT_INKS, Options, Plates, plates, plates_in_bands,
+    plates_in_bands_with, plates_with, press_profile,
 };
 
 #[cfg(test)]
