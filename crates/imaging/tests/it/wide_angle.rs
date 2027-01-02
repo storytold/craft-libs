@@ -11,14 +11,15 @@ use craft_behavior::kurbo::Point;
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_imaging::ui::wide_angle::{
     ConstraintOrientation, PreviewDone, WideAngleConstraint, WideAngleConstraintEdit, WideAngleEvent, WideAngleGeometry, WideAngleOpen,
-    WideAngleSession, WideAngleSource, WideAngleWorkspace,
+    WideAnglePanel, WideAngleSession, WideAngleSource, WideAngleWorkspace,
 };
 use craft_ui::canvas::{PixelRect, RasterSource};
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::pending::Job;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, ColorImage, Event, Modifiers, PointerButton, Pos2, Vec2};
+use egui::{Color32, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 
 const IMAGE: [u32; 2] = [400, 200];
 
@@ -170,6 +171,37 @@ fn a_refused_list_leaves_the_constraints_and_the_history() {
     assert_eq!(set(&[("orient", turned), ("remove", serde_json::json!(0.0))]), Ok(()));
     assert_eq!(constraints(&app).iter().map(|constraint| constraint.orientation).collect::<Vec<_>>(), [ConstraintOrientation::Vertical]);
     assert!(set(&[("remove", serde_json::json!(0.5))]).is_err());
+}
+
+/// Escape in the Orientation list puts back the orientation of the constraint. After the app put another constraint with the
+/// previewed orientation in its place, it leaves that constraint alone.
+#[trial]
+fn escape_in_the_orientation_list_leaves_a_constraint_that_took_the_place() {
+    let constraint = |y: f64, orientation| WideAngleConstraint::new([10.0, y], [90.0, y], orientation);
+    let edited = constraint(20.0, ConstraintOrientation::Horizontal);
+    let other = constraint(60.0, ConstraintOrientation::Vertical);
+    for (replacement, expected) in [(None, &edited), (Some(other.clone()), &other)] {
+        let session = Rc::new(RefCell::new(WideAngleSession::default().with_constraints(vec![edited.clone()])));
+        let shown = Rc::clone(&session);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = WideAnglePanel::new(&shown.borrow(), Bind::given(true)).show(ui);
+            if let Some(edit) = out.constraint {
+                shown.borrow_mut().apply(edit);
+            }
+        });
+        fixture.room(along(400.0, 900.0)).settle();
+        let lists = fixture.by_role(Role::COMBO_BOX);
+        let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Orientation")));
+        fixture.click(&list.expect("the Orientation list")).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(session.borrow().constraints, [constraint(20.0, ConstraintOrientation::Vertical)], "the arrow key applies Vertical");
+        if let Some(new) = &replacement {
+            session.borrow_mut().constraints[0] = new.clone();
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(session.borrow().constraints, std::slice::from_ref(expected), "the app puts {replacement:?} in the place");
+    }
 }
 
 #[trial]

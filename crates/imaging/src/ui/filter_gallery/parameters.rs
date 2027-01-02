@@ -41,7 +41,8 @@ struct HeldEffect {
     fields: DialogFields,
     /// Whether the list has applied a filter.
     applied: bool,
-    /// The settings that the held filter starts with, when the list applied it again last.
+    /// The settings that the layer had last, when the list applied the held filter again: its defaults and the changes of
+    /// something else to them.
     left: Option<DialogFields>,
 }
 
@@ -50,15 +51,24 @@ impl HeldEffect {
         Self { layer: effect.id, filter: effect.filter.clone(), fields: effect.fields.clone(), applied: false, left: None }
     }
 
-    /// Takes in settings that something else gave the layer while it has the held filter, so Escape keeps them.
+    /// Takes in each setting that something else gave the layer while it has the held filter, so Escape keeps it. A setting
+    /// that only the list changed stays the one from before.
     fn take_in(&mut self, effect: &EffectLayer) {
-        if effect.filter != self.filter {
+        if effect.filter != self.filter || *self.left.as_ref().unwrap_or(&self.fields) == effect.fields {
             return;
         }
-        if *self.left.as_ref().unwrap_or(&self.fields) != effect.fields {
-            self.fields.clone_from(&effect.fields);
-            (self.applied, self.left) = (false, None);
+        let left = self.left.take().unwrap_or_else(|| self.fields.clone());
+        for (key, _) in left.iter().chain(effect.fields.iter()) {
+            match effect.fields.get(key) {
+                now if now == left.get(key) => {}
+                Some(now) => self.fields.set(key, now.clone()),
+                None => {
+                    self.fields.remove(key);
+                }
+            }
         }
+        self.applied = self.fields != effect.fields;
+        self.left = self.applied.then(|| effect.fields.clone());
     }
 
     /// Notes that the list applied `filter`, whose settings start at `defaults`.
