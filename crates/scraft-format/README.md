@@ -34,6 +34,11 @@ on save. Sessions without the new values retain their previous required version;
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.
 
+A mixer with `master_insert_order` set to `post_fader` requires version 7.
+An older reader would otherwise silently process the inserts before the fader,
+changing the sound of a mix with nonlinear processors. An omitted setting means
+`pre_fader`. Saving that default omits the field and leaves the version unchanged.
+
 ## Range-backed source audio
 
 `SourcePool` holds each source either resident (`PoolAudio::Resident`) or as `PoolAudio::Paged`.

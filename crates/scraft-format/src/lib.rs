@@ -28,7 +28,8 @@ pub use clip::{Clip, ClipContent, Fade, FadeShape};
 pub use ids::{BusId, ClipId, GroupId, MarkerId, SourceId, TrackId};
 pub use markers::{Group, MarkerKind, MemoryLocation};
 pub use mixer::{
-    Bus, ChannelFormat, INSERT_SLOTS, Insert, Mixer, OutputPath, Route, SEND_SLOTS, SendSlot, Speaker, SurroundPan, fader_db_to_pos, fader_pos_to_db,
+    Bus, ChannelFormat, INSERT_SLOTS, Insert, MasterInsertOrder, Mixer, OutputPath, Route, SEND_SLOTS, SendSlot, Speaker, SurroundPan,
+    fader_db_to_pos, fader_pos_to_db,
 };
 pub use room_tone::RoomTone;
 pub use session::{

@@ -521,7 +521,10 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = Self::OWN_PARAMS_FORMAT_VERSION;
+    pub const FORMAT_VERSION: u32 = Self::MASTER_ORDER_VERSION;
+
+    /// Earlier readers would silently move a nonlinear insert across the fader.
+    const MASTER_ORDER_VERSION: u32 = 7;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -924,6 +927,7 @@ impl Session {
             .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
             .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
             .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
+            .max(needs(Self::MASTER_ORDER_VERSION, self.tracks.iter().any(|t| t.mixer.master_insert_order == crate::MasterInsertOrder::PostFader)))
             .max(needs(Self::OWN_PARAMS_FORMAT_VERSION, self.uses_own_params()))
     }
 
@@ -1651,14 +1655,43 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_6_and_refuses_7() {
+    fn this_build_reads_up_to_version_7_and_refuses_8() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for ver in [5, 6] {
+        for ver in [5, 6, 7] {
             v["format_version"] = serde_json::json!(ver);
             assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(ver));
         }
-        v["format_version"] = serde_json::json!(7);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(7)));
+        v["format_version"] = serde_json::json!(8);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(8)));
+    }
+
+    #[test]
+    fn only_explicit_post_fader_inserts_need_the_new_reader() {
+        use crate::MasterInsertOrder::{PostFader, PreFader};
+        let mut s = Session::default();
+        let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+        let old = s.to_json().unwrap();
+        assert!(!old.contains("master_insert_order"));
+        let mut opened = Session::from_json(&old).unwrap();
+        assert_eq!(opened.track(master).unwrap().mixer.master_insert_order, PreFader);
+        opened.track_mut(master).unwrap().mixer.master_insert_order = PostFader;
+        let updated = opened.to_json().unwrap();
+        assert!(updated.contains("post_fader"));
+        let mut restored = Session::from_json(&updated).unwrap();
+        assert_eq!(restored.format_version, 7);
+        assert_eq!(restored.track(master).unwrap().mixer.master_insert_order, PostFader);
+        let mut insert = crate::Insert::new("clap:x");
+        insert.own_params.insert("gain".into(), 0.25);
+        restored.track_mut(master).unwrap().mixer.inserts[0] = Some(insert);
+        let mut restored = Session::from_json(&restored.to_json().unwrap()).unwrap();
+        assert_eq!(restored.format_version, 7);
+        let mixer = &restored.track(master).unwrap().mixer;
+        assert_eq!(mixer.master_insert_order, PostFader);
+        assert_eq!(mixer.inserts[0].as_ref().unwrap().own_params["gain"], 0.25);
+        restored.track_mut(master).unwrap().mixer.master_insert_order = PreFader;
+        assert_eq!(Session::from_json(&restored.to_json().unwrap()).unwrap().format_version, 6);
+        restored.track_mut(master).unwrap().mixer.inserts[0] = None;
+        assert_eq!(restored.to_json().unwrap(), old);
     }
 
     #[test]
@@ -1733,7 +1766,7 @@ mod tests {
         assert!(twice("name").starts_with("duplicate field `name` at line 1 column "), "{}", twice("name"));
         assert!(twice("format_version").starts_with("duplicate field `format_version` at line 1 column "), "{}", twice("format_version"));
         // A newer version is refused even when the rest would not parse.
-        assert_eq!(Session::from_json(r#"{"format_version":7,"tracks":5}"#), Err(SessionError::Version(7)));
+        assert_eq!(Session::from_json(r#"{"format_version":8,"tracks":5}"#), Err(SessionError::Version(8)));
         // An older or the current version loads as it did.
         for ver in 0..=Session::FORMAT_VERSION {
             v["format_version"] = serde_json::json!(ver);
