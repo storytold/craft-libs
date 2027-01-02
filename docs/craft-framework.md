@@ -1606,6 +1606,7 @@ Raster image editing. New on the branch (step 1). Core at the root, widgets in `
 | `trace` | Mask outline tracing | exists |
 | `ui::adjust` | Levels editor and the colour adjustment editors | exists |
 | `ui::live_preview` | Live preview of an adjustment: keys, lanes, proxy plan |
+| `ui::blur_paths` | Blur paths on the canvas | exists |
 | `ui::blur_pins` | Blur pins on the canvas | exists |
 | `ui::channels` | Channels panel | exists |
 | `ui::fill` | Fill-from-surroundings workspace | exists |

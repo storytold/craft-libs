@@ -1,0 +1,5 @@
+`craft_imaging::ui::blur_paths` holds the paths a motion blur follows (Path Blur in an image editor's Blur Gallery), beside `blur_pins`.
+
+`BlurPaths` is the state: the filter's bounds, the paths (`BlurPath`: points as fractions of the bounds, a speed in pixels and a taper in percent) and the selected path and point. `BlurPathsOverlay` is a canvas control that draws each path as a line through its points with an arrowhead at its end. A drag on the canvas draws a straight path, a drag on a point bends its path, a press on the selected path's line adds a point, a press with Alt on a point removes it, and Delete removes the selected path. `BlurPathsPanel` shows the selected path's Speed and Taper and a hint; a host whose dialog has those rows leaves them out with `values(false)`. `BlurPathsCommand` (Add Path, Delete Path, Add Point, Delete Point) is the keyboard route to the same edits.
+
+The paths are joined by straight lines. At most 16 paths of 2 to 32 points are kept, and `BlurPaths::clean` drops what is not finite.
