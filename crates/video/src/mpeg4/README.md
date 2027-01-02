@@ -1,7 +1,7 @@
 # MPEG-4 Part 2 video encoder (`craft_video::mpeg4`, feature `mpeg4`)
 
 Clean-room MPEG-4 Visual (ISO/IEC 14496-2) encoder in pure Rust: the format Xvid and DivX write.
-It writes Simple profile streams. Depends on `craft-media` (`bitstream`, `CodecParams`) and
+It writes Simple and Advanced Simple profile streams. Depends on `craft-media` (`bitstream`, `CodecParams`) and
 `thiserror`. No `unsafe`, no panics. No Xvid, DivX, FFmpeg or other MPEG-4 implementation was
 read. ffmpeg and ffprobe are used only as external decoders in the tests.
 
@@ -31,33 +31,69 @@ for frame in frames {
 }
 ```
 
-- Input is 8-bit 4:2:0. Width and height are even, 2 to 8190.
-- One picture in, one VOP out, in order. There are no B-VOPs and no delay.
+- Input is 8-bit 4:2:0. Width and height are even, 2 to 8190, and the picture must fit the
+  profile (see "Picture size limits").
+- `Encoder::new` takes no `AspOptions`: one picture in, one VOP out, in order, with no delay.
 - `extradata()` holds `VisualObjectSequence` through `VideoObjectLayer`. That is the MP4 `esds`
   `DecoderSpecificInfo` and the Matroska `CodecPrivate`. With `headers_in_band` (the default),
   the extradata also starts every I-VOP packet. A raw `.m4v` stream or an AVI file needs this.
 - `reconstruction()` returns the picture a decoder reconstructs from the last packet.
 - `request_keyframe()` codes the next picture as an I-VOP.
 
+### Advanced Simple profile tools
+
+`Encoder::with_asp(cfg, options)` adds the tools of `AspOptions`. All are off by default, and
+`EncoderConfig` is unchanged, so existing callers of `Encoder::new` need no edit.
+
+```rust
+let mut asp = AspOptions::default();
+asp.b_frames = 2;
+asp.quarter_sample = true;
+let mut enc = Encoder::with_asp(cfg, asp)?;
+for frame in frames {
+    for packet in enc.encode_packets(&frame)? { /* decode order; packet.pts is display order */ }
+}
+for packet in enc.flush() { /* the delayed pictures */ }
+```
+
+| Option | Effect | Profile | Refused with `Error::InvalidConfig` |
+|---|---|---|---|
+| `ac_prediction` | adaptive intra AC prediction and alternate scans | Simple | |
+| `four_mv` | four vectors per macroblock in P-VOPs | Simple | |
+| `slice_mbs` | a resync marker every `n` macroblocks | Simple | `Some(0)` |
+| `mpeg_quant` | MPEG quantisation matrices | Advanced Simple | |
+| `intra_matrix`, `non_intra_matrix` | custom matrices | Advanced Simple | without `mpeg_quant`; a zero entry; an intra DC entry other than 8 |
+| `quarter_sample` | quarter-sample luma motion | Advanced Simple | |
+| `b_frames` | B-VOPs between anchors, up to 8 | Advanced Simple | more than 8; `encode()` (use `encode_packets` and `flush`) |
+| `packed_b_frames` | an anchor and its B-VOPs in one packet | Advanced Simple | without `b_frames` |
+
+### Picture size limits (migration)
+
+`Encoder::new` used to accept any even size up to 8190×8190 and signalled pictures over 3600
+macroblocks as Simple profile L6, which that level does not allow. It now returns
+`Error::InvalidDimensions` for them, 1920×1080 (8160 macroblocks) included. Scale such input to at
+most 3600 macroblocks (1280×720), or use another codec. Advanced Simple profile streams are limited
+to 1620 macroblocks (720×576).
+
 ## Coding
 
 - Headers:
   - Simple Object Type.
   - `profile_and_level_indication` is the smallest Simple profile level whose picture size holds
-    the picture (L3, L4a, L5, L6). Bitrate and VBV limits are not checked. Pictures over 3600
-    macroblocks are signalled as L6, which is larger than that level allows.
-  - Rectangular, progressive, 4:2:0, `low_delay`, H.263 quantisation (`quant_type` 0).
-  - No resync markers, no data partitioning.
+    the picture (L3, L4a, L5, L6; Advanced Simple L3 to L5). Bitrate and VBV limits are not checked.
+  - Rectangular, progressive, 4:2:0, `low_delay`, H.263 quantisation (`quant_type` 0) unless
+    `mpeg_quant` is on.
+  - Resync markers only with `slice_mbs`; no data partitioning.
   - Fixed VOP rate when the reduced frame rate allows it.
   - Pixel aspect ratio: a table code where one fits, otherwise the extended form.
   - Optional colour description.
 - Time code: `vop_time_increment_resolution` is the reduced frame rate numerator (16 bits at
   most). `modulo_time_base` counts the seconds between VOPs.
 - I-VOPs: every macroblock is intra. DC is predicted from the left or upper block (§7.4.3) and
-  coded with the DC size tables. AC prediction is off (`ac_pred_flag` 0), so the scan is always
-  zigzag.
+  coded with the DC size tables. Without `ac_prediction`, `ac_pred_flag` is 0 and the scan is
+  always zigzag.
 - P-VOPs:
-  - One half-sample vector per 16×16 macroblock (no 4MV), with `fcode` 1 or 2 per VOP.
+  - One half-sample vector per 16×16 macroblock (unless `four_mv` or `quarter_sample`), with `fcode` 1 or 2 per VOP.
   - The motion search tries the median predictor, the left and upper vectors and zero, then
     runs a diamond search in whole samples (cost: SAD plus quantiser × vector bits), then
     refines to the 8 half-sample positions around the best.
@@ -86,11 +122,10 @@ for frame in frames {
 
 ## Not supported
 
-- B-VOPs, quarter-sample motion, global motion compensation (Advanced Simple profile).
-- AC prediction, 4MV, `dquant` within a VOP.
-- MPEG quantisation matrices.
+- Global motion compensation (Advanced Simple profile).
+- `dquant` within a VOP.
 - Interlace, shapes, sprites, scalability.
-- Resync markers, data partitioning, reversible VLCs.
+- Data partitioning, reversible VLCs.
 
 ## Tests
 
