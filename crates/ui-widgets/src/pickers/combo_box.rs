@@ -359,8 +359,7 @@ impl Component for ComboBox<'_> {
             typing.keyed = None;
             typing.draft = draft;
             self.end_preview(cx);
-            cx.set(value.clone());
-            cx.set_draft_typed(false);
+            cx.set_picked(value.clone());
             popup.close(cx);
         } else if let Some(text) = keyed_to.and_then(|key| options.get(key)).and_then(Entry::value) {
             let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());

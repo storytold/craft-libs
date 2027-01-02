@@ -1894,6 +1894,7 @@ pub fn release_keyboard(ctx: &Context) {
     with(ctx, |state| {
         if state.in_pass {
             commit_focused_stop(state);
+            state.release_lender();
             state.release_at_end = focused;
         } else {
             state.commit_requested = true;
@@ -2180,6 +2181,9 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         }
         let release = std::mem::take(&mut state.release_requested);
         state.release_at_end = focused.filter(|_| release);
+        if release {
+            state.release_lender();
+        }
         (acts, announcements, host_focus)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
@@ -2312,7 +2316,8 @@ pub(crate) fn end(ctx: &Context) {
     }
     if let Some(widget) = with(ctx, |state| state.release_at_end.take()) {
         // A released keyboard goes to nothing, not back to a lender.
-        with(ctx, |state| state.loan = None);
+        let now = egui_focus::focused(ctx);
+        with(ctx, |state| state.end_release(widget, now));
         egui_focus::surrender(ctx, widget);
     }
     let app_widget = |id: Id| {

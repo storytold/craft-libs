@@ -4309,6 +4309,28 @@ fn a_pick_after_a_query_ends_the_loan() {
     assert_eq!((seen.borrow().family.as_str(), seen.borrow().picks.len()), ("Inter", 1), "one pick, and the letter went elsewhere");
 }
 
+/// A query typed over the family is none of its value after a pick that leaves the family as it is: of its own row, or of
+/// an action's row, which shows once the query is deleted again.
+#[trial]
+fn a_pick_that_leaves_the_family_drops_the_query() {
+    for action in [false, true] {
+        let (mut fx, seen) = plain_rig(catalog_of(&[INTER_REGULAR]), "Inter", &[], vec![Label::from("Add Font…")], None);
+        let id = seen.borrow().id.expect("the picker ran");
+        let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+        fx.click_at(arrow).settle();
+        fx.key(Key::A, Modifiers::COMMAND).type_text("Int").settle();
+        if action {
+            fx.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        }
+        let row = fx.by_label(if action { "Add Font…" } else { "Inter" }).expect("the row").center();
+        fx.click_at(row).settle();
+        assert_eq!(seen.borrow().actions.len(), usize::from(action), "action {action}: the row is taken");
+        assert_eq!((seen.borrow().family.as_str(), fx.focused_stop()), ("Inter", None), "action {action}");
+        fx.click_at(egui::pos2(620.0, 460.0)).settle();
+        assert_eq!(seen.borrow().family, "Inter", "action {action}: after a click elsewhere");
+    }
+}
+
 /// A click into the picker's name while its list is open by the arrow, or an app's request for the picker, makes the focus
 /// its own: it stays there once the list is closed.
 #[trial]

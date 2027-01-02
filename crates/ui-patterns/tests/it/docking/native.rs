@@ -4617,12 +4617,12 @@ fn a_list_opened_with_the_arrow_in_a_native_float_reports_no_focused_panel() {
     let at = Rc::new(Cell::new(Rect::NOTHING));
     let mut panels = Fonts { font: "Arial".to_owned(), at: at.clone() };
     let mut focused_after = |events: Vec<Event>| {
-        let mut focused = None;
+        let mut focused = Vec::new();
         for event in events.into_iter().map(Some).chain([None, None]) {
             windows.frame(vec![], event.into_iter().collect(), |ui| {
                 let config = DockConfig::default().native_windows(true);
-                focused =
-                    DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut panels, config).show(ui).focused;
+                let shown = DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut panels, config).show(ui);
+                focused.push(shown.focused);
             });
         }
         focused
@@ -4630,8 +4630,10 @@ fn a_list_opened_with_the_arrow_in_a_native_float_reports_no_focused_panel() {
     focused_after(vec![]);
     let field = at.get();
     let click = |at: Pos2| vec![moved(at), press(at), release(at)];
-    assert_eq!(focused_after(click(Pos2::new(field.right() - 8.0, field.center().y))), None, "with the list open");
-    assert_eq!(focused_after(click(Pos2::new(field.left() + 20.0, field.center().y))), Some(1), "after a click into the text");
+    let opening = focused_after(click(Pos2::new(field.right() - 8.0, field.center().y)));
+    assert!(opening.iter().all(Option::is_none), "in every pass while the list opens: {opening:?}");
+    let entered = focused_after(click(Pos2::new(field.left() + 20.0, field.center().y)));
+    assert_eq!(entered.last(), Some(&Some(1)), "after a click into the text");
 }
 
 /// A key pressed in a native float's own OS window that nothing there took reaches `DockAreaOutput::forwarded_events`, with the

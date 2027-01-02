@@ -3,7 +3,7 @@
 
 use super::combo_list::list_open;
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CanvasView, PartKey};
+use craft_behavior::{CanvasView, Mixed, PartKey};
 use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Overlay, Props as _, Show as _, ShowContainer as _, Tracked, bind_tracked};
@@ -14,7 +14,7 @@ use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, Commands as _, Dispatch, FirePhase, FireSource, ModalRule, Scope, fire,
 };
 use craft_ui::runtime::env::RootEnv;
-use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, resting, take_for_bar};
+use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, release_keyboard, request, resting, take_for_bar};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, key_release, pop_scope, push_scope};
 use craft_ui::testing::input::{key_press, key_repeat};
@@ -499,6 +499,170 @@ fn a_letter_right_behind_a_pick_stays_out_of_the_field() {
             assert!(!list_open(&mut scene.fixture), "{letter}, in the same frame {same_frame}: the list stays closed");
             scene.click(EMPTY);
             assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", None), "{letter}, in the same frame {same_frame}");
+        }
+    }
+}
+
+/// A letter in the frame of the key that picks a row is none of the field's: Enter and Tab both take the row.
+#[trial]
+fn a_letter_right_behind_a_key_that_picks_stays_out_of_the_field() {
+    for key in [Key::Enter, Key::Tab] {
+        let mut scene = Scene::new(false);
+        scene.click_arrow(FONT, "chevron");
+        scene.key(Key::ArrowUp);
+        let (picks, types) = ([key_press, key_release].map(|event| event(key, Modifiers::NONE)), key_press(Key::V, Modifiers::NONE));
+        let typed = [types, Event::Text("v".to_owned()), key_release(Key::V, Modifiers::NONE)];
+        scene.fixture.frame(picks.into_iter().chain(typed).collect()).settle();
+        assert!(!list_open(&mut scene.fixture), "{key:?}: the list stays closed");
+        scene.click(EMPTY);
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", None), "{key:?}");
+    }
+}
+
+/// A released keyboard goes to nothing: an arrow pressed in the same frame lends the focus to its field, and once the list
+/// is closed neither the field nor what had the focus before the release has it. The same with a loan running before.
+#[trial]
+fn a_field_that_borrows_a_released_focus_gives_it_back_to_none() {
+    for first in [None, Some(SIZE)] {
+        let mut scene = Scene::new(false);
+        scene.focus(Some(LENDER));
+        if let Some(first) = first {
+            scene.click_arrow(first, "presets");
+        }
+        assert_eq!(scene.focused(), first.or(Some(LENDER)), "{first:?}: what the release takes the focus from");
+        let arrow = scene.fixture.part_rect(scene.id(FONT), PartKey::new("chevron")).expect("the arrow").center();
+        scene.fixture.frame(vec![moved(arrow)]);
+        release_keyboard(scene.fixture.ctx());
+        scene.fixture.frame(vec![press(arrow)]).frame(vec![release(arrow)]).settle();
+        assert!(list_open(&mut scene.fixture), "{first:?}: the list is open");
+        assert_eq!(scene.focused(), Some(FONT), "{first:?}: the field has the focus while its list is open");
+        scene.key(Key::Escape);
+        assert_eq!(scene.focused(), None, "{first:?}");
+    }
+}
+
+/// How the number field of [`sized`] takes typed text, and how its host takes values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sizes {
+    Plain,
+    OnCommit,
+    CommitTyped,
+    /// A plain field whose host applies only what is committed.
+    HostCommits,
+}
+
+/// A number field with the presets 8, 12 and 24 over `value`, and its id.
+fn sized(value: &Rc<RefCell<Mixed<Option<f64>>>>, sizes: Sizes) -> (Fixture, Id) {
+    let (held, id) = (Rc::clone(value), Rc::new(Cell::new(Id::NULL)));
+    let shown = Rc::clone(&id);
+    let mut fixture = Fixture::new(move |ui| {
+        let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
+        let value = &mut *held.borrow_mut();
+        let bind = if sizes == Sizes::HostCommits { Bind::given(*value) } else { Bind::bound_mixed(value) };
+        let field = NumberField::new("Size", bind).presets(&presets);
+        let field = match sizes {
+            Sizes::Plain | Sizes::HostCommits => field,
+            Sizes::OnCommit => field.applies_on_commit(),
+            Sizes::CommitTyped => field.commit_typed(true),
+        };
+        let out = field.show(ui);
+        shown.set(out.response.id);
+        if let Some(size) = out.events.committed().filter(|_| sizes == Sizes::HostCommits) {
+            *value = Mixed::Same(*size);
+        }
+    });
+    fixture.settle();
+    let id = id.get();
+    (fixture, id)
+}
+
+/// A preset picked over typed text is the value, however much of the text applied as it was typed and also where the
+/// preset is the value the field has already: the text goes, and neither the focus that goes back nor a later Enter
+/// commits it.
+#[trial]
+fn a_preset_picked_over_typed_text_is_the_value() {
+    // A plain field applies a number as it is typed. A sum, and any number over a mixed value, waits for the commit, and
+    // text that is no number commits nothing.
+    let twelve = Mixed::Same(Some(12.0));
+    let cases = [
+        (twelve, "20", 12.0),
+        (twelve, "20", 24.0),
+        (twelve, "+8", 12.0),
+        (twelve, "6*3", 12.0),
+        (twelve, "", 12.0),
+        (twelve, "24", 24.0),
+        (twelve, "24--", 24.0),
+        (Mixed::Mixed, "20", 12.0),
+    ];
+    for sizes in [Sizes::Plain, Sizes::OnCommit, Sizes::CommitTyped, Sizes::HostCommits] {
+        for (before, typed, preset) in &cases {
+            for (focused_before, by_keys) in [(false, false), (false, true), (true, false)] {
+                // The keys pick the row of the value the field has. A list over a mixed value has no such row, and typed
+                // text that applied moves it.
+                if by_keys && (*preset != 12.0 || *before == Mixed::Mixed || sizes != Sizes::OnCommit) {
+                    continue;
+                }
+                let case = format!("{sizes:?}, {typed:?} over {before:?}, {preset} picked, by keys {by_keys}, focused before {focused_before}");
+                let value = Rc::new(RefCell::new(*before));
+                let (mut fixture, field) = sized(&value, sizes);
+                if focused_before {
+                    request(fixture.ctx(), FocusTarget::Id(field));
+                    fixture.settle();
+                }
+                let arrow = fixture.part_rect(field, PartKey::new("presets")).expect("the field's arrow").center();
+                fixture.click_at(arrow).settle();
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(typed).settle();
+                if by_keys {
+                    fixture.key(Key::Enter, Modifiers::NONE).settle();
+                } else {
+                    let row = fixture.by_label(&format!("{preset} pt")).expect("the preset's row").center();
+                    fixture.click_at(row).settle();
+                }
+                assert!(fixture.by_label("8 pt").is_none(), "{case}: the list is closed");
+                assert_eq!(*value.borrow(), Mixed::Same(Some(*preset)), "{case}");
+                assert_eq!(fixture.focused_stop().map(|(stop, _)| stop), focused_before.then_some(field), "{case}: the focus");
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+                fixture.click_at(EMPTY).settle();
+                assert_eq!(*value.borrow(), Mixed::Same(Some(*preset)), "{case}: after Enter and a click elsewhere");
+            }
+        }
+    }
+}
+
+/// The option picked over typed text is the text, also where the field had it before the typing and its host applies only
+/// what is committed.
+#[trial]
+fn an_option_picked_over_typed_text_is_the_text() {
+    for host_commits in [false, true] {
+        for typed in ["Ari", "arial", "Arial", "G"] {
+            let (held, id) = (Rc::new(RefCell::new("Arial".to_owned())), Rc::new(Cell::new(Id::NULL)));
+            let commits = Rc::new(Cell::new(0));
+            let (font, shown, counted) = (Rc::clone(&held), Rc::clone(&id), Rc::clone(&commits));
+            let mut fixture = Fixture::new(move |ui| {
+                let options = FAMILIES.map(|family| Entry::new(family.to_owned(), family));
+                let font = &mut *font.borrow_mut();
+                let bind = if host_commits { Bind::given(font.clone()) } else { Bind::bound(font) };
+                let out = ComboBox::new("Font", bind, &options).show(ui);
+                shown.set(out.edit.response.id);
+                if let Some(committed) = out.edit.events.committed() {
+                    counted.set(counted.get() + 1);
+                    if host_commits {
+                        font.clone_from(committed);
+                    }
+                }
+            });
+            fixture.settle();
+            let picked = if typed == "G" { "Georgia" } else { "Arial" };
+            let case = format!("{typed:?}, the host takes commits only: {host_commits}");
+            let arrow = fixture.part_rect(id.get(), PartKey::new("chevron")).expect("the field's arrow").center();
+            fixture.click_at(arrow).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            assert!(list_open(&mut fixture), "{case}: the list is open");
+            let row = fixture.by_label(picked).expect("the option's row").center();
+            fixture.click_at(row).settle();
+            assert_eq!((held.borrow().as_str(), fixture.focused_stop()), (picked, None), "{case}");
+            fixture.click_at(EMPTY).settle();
+            assert_eq!((held.borrow().as_str(), commits.get()), (picked, 1), "{case}: after a click elsewhere, with one commit");
         }
     }
 }

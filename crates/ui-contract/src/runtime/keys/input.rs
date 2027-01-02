@@ -951,8 +951,8 @@ impl Strip<'_> {
     }
 }
 
-/// Whether the event at `place` may close the list the focus is on loan for: a pointer button, Enter or Escape. The text an
-/// input method sent behind it then waits for the next frame, except the end of a composition that the event ends.
+/// Whether the event at `place` may close the list the focus is on loan for: a pointer button, Enter, Tab or Escape. The text
+/// an input method sent behind it then waits for the next frame, except the end of a composition that the event ends.
 fn may_close_list(
     ctx: &Context,
     viewport: ViewportId,
@@ -962,7 +962,8 @@ fn may_close_list(
 ) -> bool {
     use crate::runtime::ime;
 
-    let closes = matches!(event, egui::Event::PointerButton { .. }) || matches!(read, KeyEvent::Press { key: Key::Enter | Key::Escape, .. });
+    let closes =
+        matches!(event, egui::Event::PointerButton { .. }) || matches!(read, KeyEvent::Press { key: Key::Enter | Key::Tab | Key::Escape, .. });
     if closes && split.is_none() {
         let behind = ime::split_behind(ctx, viewport, place);
         *split = ime::queued_edits_behind(ctx, viewport, behind).then_some(behind);

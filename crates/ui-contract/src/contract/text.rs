@@ -1664,6 +1664,24 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::focus::set_draft_typed(&self.core.ctx, self.core.id, typed);
     }
 
+    /// Sets the value picked in the component's list, in place of what is typed in its text part. A pick over typed text is
+    /// the one commit of that typing: it takes the place of what applied as it was typed, and the draft goes without a commit
+    /// of its own, also where the pick is the value from before the typing. Without typed text this is [`Edit::set`](super::Edit::set).
+    pub fn set_picked(&mut self, value: ValueOf<C>) {
+        let drafting = self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.draft.is_some();
+        let applied = self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id)).is_running();
+        if drafting && applied {
+            self.propose(value);
+            self.commit();
+        } else {
+            self.set(value);
+        }
+        if drafting {
+            self.set_draft(None);
+        }
+        self.set_draft_typed(false);
+    }
+
     /// Whether the key focus is on loan for an open list (`PartBuilder::borrows_focus`). A focused component that it is
     /// true for got the focus from the arrow of its list, nobody has clicked into it or asked for it since, and it holds no
     /// typed text.

@@ -196,6 +196,26 @@ impl State {
         typed && drafts.contains(&loan.borrower)
     }
 
+    /// The keyboard is released from what has it now (`release_keyboard`): no lender gets it back.
+    pub(super) fn release_lender(&mut self) {
+        if let Some(loan) = &mut self.loan {
+            loan.held = None;
+        }
+    }
+
+    /// The end of the pass that released the keyboard from `widget`; `focused` is what has the focus now. Where `widget`
+    /// has it still, its loan is over. A field that borrowed the focus from `widget` in this pass gives it back to none.
+    pub(super) fn end_release(&mut self, widget: Id, focused: Option<Id>) {
+        if focused == Some(widget) {
+            self.loan = None;
+            return;
+        }
+        let released = |held: StopKey| self.find_stop(held).is_some_and(|rec| rec.stop.root == widget);
+        if self.loan.and_then(|loan| loan.held).is_some_and(released) {
+            self.release_lender();
+        }
+    }
+
     /// Where the layer around the lender closes in this pass, the lender is from now on the stop that layer gives the focus
     /// back to, as if the focus had still been in it.
     pub(super) fn hand_on_lender(&mut self) {
