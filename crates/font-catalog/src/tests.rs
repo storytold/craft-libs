@@ -441,6 +441,128 @@ fn the_stores_face_wins_over_its_copy_in_the_os_folder() {
     assert_eq!(cat.scanned_faces().iter().filter(|f| f.family == "Copied Sans").count(), 2);
 }
 
+/// A font the font service names in a folder of the store too deep for the walk is the store's, whether the service names
+/// the file or its folder. One beside the store is the system's.
+#[test]
+fn a_named_font_deep_in_the_store_is_the_stores() {
+    let root = temp("store-deep");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("home/.local/share/craft-fonts");
+    let deep = (0..14).fold(store.clone(), |dir, _| dir.join("d"));
+    let (file, folder, beside) = (deep.join("file/File.ttf"), deep.join("folder"), root.join("craft-fonts-beside/Beside.ttf"));
+    write(&file, font(&spec("Deep File", "Regular", 400)));
+    write(&folder.join("Folder.ttf"), font(&spec("Deep Folder", "Regular", 400)));
+    write(&beside, font(&spec("Beside", "Regular", 400)));
+    let in_store = [deep.join("file"), folder.clone()];
+    let outside = root.join("craft-fonts-beside");
+    let named = vec![file, folder, beside];
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || named.clone()));
+    cat.rescan();
+    // The folders that a check of the store alone compares.
+    let compared = cat.store_folders().all;
+    assert!(in_store.iter().all(|dir| compared.contains(dir)) && !compared.contains(&outside), "{compared:?}");
+    for (family, source) in [("Deep File", Source::Store), ("Deep Folder", Source::Store), ("Beside", Source::System)] {
+        assert_eq!(cat.styles(family).iter().map(|f| f.source).collect::<Vec<_>>(), [source], "{family}");
+    }
+}
+
+/// A lister can name a font deep in the store by a link outside it. The font is the store's, and a check of the store
+/// alone compares the folder that holds the font.
+#[cfg(unix)]
+#[test]
+fn a_deep_store_font_named_by_a_link_is_the_stores() {
+    let root = temp("store-deep-link");
+    let _remove = RemoveOnDrop(root.clone());
+    let deep = (0..14).fold(root.join("home/.local/share/craft-fonts"), |dir, _| dir.join("d"));
+    write(&deep.join("Linked.ttf"), font(&spec("Linked Sans", "Regular", 400)));
+    let link = root.join("links/Link.ttf");
+    std::fs::create_dir_all(root.join("links")).unwrap();
+    std::os::unix::fs::symlink(deep.join("Linked.ttf"), &link).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![link.clone()]));
+    cat.rescan();
+    assert_eq!(cat.styles("Linked Sans")[0].source, Source::Store);
+    let real = std::fs::canonicalize(&deep).unwrap();
+    for compared in [cat.store_folders().all, cat.watched_folders().all] {
+        assert!(compared.contains(&real), "{compared:?}");
+    }
+}
+
+/// A font of the store that the walk of a system or app folder finds first is the store's when a lister names the file or
+/// its folder. One that no lister names keeps the source of the folder.
+#[test]
+fn a_named_store_font_that_another_folders_walk_found_is_the_stores() {
+    let root = temp("store-walked");
+    let _remove = RemoveOnDrop(root.clone());
+    let in_system = root.join("home/.local/share/fonts/craft-fonts");
+    let beside_system = root.join("home/.local/share/craft-fonts");
+    let deep = (0..14).fold(beside_system.clone(), |dir, _| dir.join("d"));
+    for (store, folder, found_as) in [(&in_system, &in_system.join("made"), Source::System), (&beside_system, &deep, Source::App)] {
+        write(&folder.join("File.ttf"), font(&spec("Named File", "Regular", 400)));
+        write(&folder.join("folder/Folder.ttf"), font(&spec("Named Folder", "Regular", 400)));
+        write(&folder.join("Other.ttf"), font(&spec("Not Named", "Regular", 400)));
+        let env = || FontEnv { font_store: Some(store.clone()), ..linux_env(&root) };
+        let sources = |named: Vec<PathBuf>| {
+            let cat = Catalog::new(env()).with_font_service(false).with_lister(Arc::new(move || named.clone()));
+            cat.set_app_dirs(if found_as == Source::App { vec![folder.clone()] } else { vec![] });
+            cat.rescan();
+            ["Named File", "Named Folder", "Not Named"].map(|family| cat.styles(family).iter().map(|f| f.source).collect::<Vec<_>>())
+        };
+        assert_eq!(sources(vec![]), [[found_as], [found_as], [found_as]]);
+        let named = vec![folder.join("File.ttf"), folder.join("folder")];
+        assert_eq!(sources(named), [[Source::Store], [Source::Store], [found_as]]);
+        std::fs::remove_dir_all(store).unwrap();
+    }
+}
+
+/// The store's manifest also tells which build is listed when the fonts were found through a link to the store, or when
+/// the manifest names their folder by a link in the store. This holds on a system whose paths ignore case too.
+#[cfg(unix)]
+#[test]
+fn the_stores_manifest_lists_named_fonts_found_through_a_link() {
+    let root = temp("store-builds-link");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("store");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    let files = ["Made-1.ttf", "Made-2.ttf"].map(|name| store.join("Own-App").join(name));
+    for file in &files {
+        write(file, &bytes);
+    }
+    std::os::unix::fs::symlink(store.join("Own-App"), store.join("alias")).unwrap();
+    for os in [Os::Unix, Os::Windows] {
+        let env = FontEnv { os, font_store: Some(store.clone()), local_app_data: Some(root.join("local")), ..linux_env(&root) };
+        let fonts = if os == Os::Windows { root.join("local").join("Microsoft\\Windows\\Fonts") } else { root.join("home/.local/share/fonts") };
+        std::fs::create_dir_all(&fonts).unwrap();
+        std::os::unix::fs::symlink(&store, fonts.join("link")).unwrap();
+        let named = files.to_vec();
+        let cat = Catalog::new(env).with_font_service(false).with_lister(Arc::new(move || named.clone()));
+        for (dir, listed) in [("Own-App", "Made-2.ttf"), ("Own-App", "Made-1.ttf"), ("alias", "Made-2.ttf"), ("alias", "Made-1.ttf")] {
+            let manifest = format!(r#"{{"version":1,"families":[{{"dir":"{dir}","files":[{{"name":"{listed}"}}]}}]}}"#);
+            write(&store.join("manifest.json"), manifest);
+            cat.rescan();
+            let styles: Vec<_> = cat.styles("Made Sans").iter().map(|f| (f.path.clone(), f.source)).collect();
+            assert_eq!(styles, [(Some(fonts.join("link/Own-App").join(listed)), Source::Store)], "{os:?} {dir}");
+        }
+    }
+}
+
+/// An unchanged file that a rescan finds as another source's has the new source in the catalog.
+#[test]
+fn a_rescan_shows_the_new_source_of_an_unchanged_font() {
+    let root = temp("source-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let deep = (0..14).fold(root.join("home/.local/share/craft-fonts"), |dir, _| dir.join("d"));
+    let file = deep.join("Moved.ttf");
+    write(&file, font(&spec("Moved Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![deep]);
+    cat.rescan();
+    assert_eq!(cat.styles("Moved Sans")[0].source, Source::App);
+    cat.set_app_dirs(Vec::new());
+    let cat = cat.with_lister(Arc::new(move || vec![file.clone()]));
+    cat.rescan();
+    assert_eq!(cat.styles("Moved Sans")[0].source, Source::Store);
+}
+
 #[test]
 fn the_build_the_stores_manifest_lists_wins_over_one_left_beside_it() {
     let root = temp("store-builds");

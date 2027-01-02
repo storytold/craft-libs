@@ -1390,6 +1390,12 @@ impl Catalog {
         }
     }
 
+    /// The files that the last scan couldn't read whole, which the saved font list leaves out.
+    #[cfg(all(test, windows, feature = "system"))]
+    pub(crate) fn files_not_read_whole(&self) -> HashSet<PathBuf> {
+        lock(&self.scan).files.iter().filter(|(_, cached)| cached.unread).map(|(path, _)| path.clone()).collect()
+    }
+
     /// Writes the saved font list when the last scan found other fonts than it has. Called once the scan's fonts are
     /// published, so no lookup waits for the write. A list that can't be written is left out, and the next scan tries
     /// again.
@@ -2195,13 +2201,15 @@ impl Catalog {
 
         let mut files = HashMap::new();
         let mut read = false;
-        // A cached file whose faces became hidden or listed, by the platform or the store's manifest.
+        // A cached file whose faces became hidden or listed, by the platform or the store's manifest, or that is now found
+        // as another source's.
         let mut relisted = false;
         // A file that an earlier scan couldn't read whole and this one did, which the saved font list can take now.
         let mut mended = false;
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
+        let listed = listed.map(|files| walk.store_file_keys(&files, &walked));
         let list_dir = self.read_config().list_dir.clone();
         if let Some(dir) = &list_dir {
             // Faces from the list are new to the index, as ones read from the file are.
@@ -2223,9 +2231,9 @@ impl Catalog {
                 }
             }
             let Look { stamp, hidden, mut found } = look;
-            let WalkedFile { path, source, first, confined, .. } = file;
+            let WalkedFile { path, key, source, first, confined } = file;
             let confinement = walk.confinement.as_ref().filter(|_| confined);
-            let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
+            let unlisted = source == Source::Store && listed.as_ref().is_some_and(|keys| !keys.contains(&key));
             let unread = matches!(found, Faces::Failed { refused: false } | Faces::Read { whole: false, .. });
             // Not when the file changed while it was read: its faces can be another version's. Faces say so themselves; a
             // read that gave none is checked here.
@@ -2249,7 +2257,7 @@ impl Catalog {
             mended |= !unread && earlier.is_some();
             let mut faces = match (found, cached) {
                 (Faces::Unchanged, Some(c)) => {
-                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
+                    relisted |= c.faces.iter().any(|f| (f.info.source, f.info.hidden, f.unlisted) != (source, hidden, unlisted));
                     c.faces
                 }
                 (Faces::Read { faces, from, .. }, _) => {
@@ -2284,7 +2292,7 @@ impl Catalog {
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
-        // A rescan that read nothing new, lost no file and hid or listed none keeps the index and its generation, so the
+        // A rescan that read nothing new, lost no file and relisted none keeps the index and its generation, so the
         // caches keyed on the generation (the picker's family infos and samples) stay.
         let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
         if !unchanged {
@@ -2489,7 +2497,8 @@ pub(crate) struct Walk {
     seen_dirs: HashSet<PathBuf>,
     /// The keys of the folders in `store_dirs`.
     seen_store_dirs: HashSet<PathBuf>,
-    seen_files: HashSet<PathBuf>,
+    /// The place in `files` of each file by its key.
+    seen_files: HashMap<PathBuf, usize>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
     named_files: HashSet<PathBuf>,
@@ -2539,8 +2548,8 @@ impl Walk {
     /// Walks `dir` and its subfolders. With [`Found::named`] (a folder a lister or the font service named) every file
     /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
     /// folders already listed is listed again to mark its files. With [`Found::in_store`] the folder is recorded as one of
-    /// the store's. A folder inside the store that another walk listed first is listed again to record the folders in it;
-    /// one outside the store is not. Tells whether `dir` is a confined folder or in one.
+    /// the store's, and so is a named folder inside the store. A folder inside the store that another walk listed first is
+    /// listed again to record the folders in it; one outside the store is not. Tells whether `dir` is a confined folder or in one.
     pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) -> bool {
         let Found { named, in_store, .. } = found;
         // Another program can create the store during the walk.
@@ -2565,7 +2574,8 @@ impl Walk {
         let is_store = self.store_key.as_ref() == Some(&key);
         let new = self.seen_dirs.insert(key.clone());
         let inside_store = self.store_key.as_ref().is_some_and(|store| key.starts_with(store));
-        let newly_in_store = in_store && (new || inside_store) && self.seen_store_dirs.insert(key.clone());
+        let named_in_store = named && inside_store && !self.in_working_folder(&key);
+        let newly_in_store = (named_in_store || in_store && (new || inside_store)) && self.seen_store_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
         if !new && !newly_named && !newly_in_store {
             return confined;
@@ -2612,8 +2622,9 @@ impl Walk {
     }
 
     /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; [`Found::named`] is
-    /// one found in a folder a lister named. A file in one of the font store's working folders is left out, also one the
-    /// font service found through a link.
+    /// one found in a folder a lister named. Such a file inside the font store is the store's, also one in a folder too
+    /// deep for the walk and one that the walk of a system or app folder recorded before. A file in one of the font store's working folders is left out, also one the font service found
+    /// through a link.
     fn file(&mut self, path: PathBuf, source: Source, by_name: bool, found: Found) {
         let real = real_path(&path);
         let confined = self.confined(&real);
@@ -2625,15 +2636,51 @@ impl Walk {
             return;
         }
         let first = self.first.iter().any(|dir| key.starts_with(dir));
+        let mut source = source;
         if by_name || found.named {
             self.named_files.insert(key.clone());
+            if self.store_key.as_ref().is_some_and(|store| key.starts_with(store)) {
+                source = Source::Store;
+                if let Some(seen) = self.seen_files.get(&key).and_then(|at| self.files.get_mut(*at)) {
+                    seen.source = source;
+                }
+                // The folder of a file too deep for the store's own walk: for a link, the folder of the file it leads to.
+                if let (Some(named_dir), Some(real_dir), Some(dir_key)) = (path.parent(), real.parent(), key.parent())
+                    && !self.seen_store_dirs.contains(dir_key)
+                {
+                    self.seen_store_dirs.insert(dir_key.to_path_buf());
+                    let linked = self.key(named_dir) != dir_key;
+                    let dir = if linked { real_dir } else { named_dir };
+                    let stamp = (dir.to_path_buf(), modified(dir));
+                    if linked {
+                        self.dirs.push(stamp.clone());
+                    }
+                    self.store_dirs.push(stamp);
+                }
+            }
         }
         if by_name {
             self.explicitly_named_files.insert(key.clone());
         }
-        if self.seen_files.insert(key.clone()) {
+        if let Entry::Vacant(seen) = self.seen_files.entry(key.clone()) {
+            seen.insert(self.files.len());
             self.files.push(WalkedFile { path, key, source, first, confined });
         }
+    }
+
+    /// The keys of the files that the font store's manifest lists. Only a file that is not in `walked` by the path in the
+    /// manifest is looked up, as when a link led to it first. A path that leaves the store has no key.
+    fn store_file_keys(&self, listed: &HashSet<PathBuf>, walked: &[WalkedFile]) -> HashSet<PathBuf> {
+        let keys: HashMap<&Path, &PathBuf> = walked.iter().map(|file| (file.path.as_path(), &file.key)).collect();
+        let in_store = |file: &Path| {
+            let inside = self.store.as_ref().and_then(|store| file.strip_prefix(store).ok());
+            inside.is_some_and(|path| path.components().all(|part| matches!(part, std::path::Component::Normal(_))))
+        };
+        let key = |file: &PathBuf| match keys.get(file.as_path()) {
+            Some(key) => Some((*key).clone()),
+            None => in_store(file).then(|| self.key(file)),
+        };
+        listed.iter().filter_map(key).collect()
     }
 
     /// What is at `file`'s path now: its faces, read unless `cached` (what the last scan remembers of it) still holds.
