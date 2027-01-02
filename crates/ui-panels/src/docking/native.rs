@@ -13,7 +13,7 @@ use crate::runtime::frame::{PerViewport, Stored};
 use crate::runtime::windows::{WindowAction, WindowHost, WindowSpec, shell_of};
 use crate::runtime::{drag, memory, overlay, pointer};
 use craft_behavior::dock::{Action, Floating, NativeReceipt, NativeSource};
-use craft_behavior::placement::{Defaults, Placement, monitor_of, place_with_monitor};
+use craft_behavior::placement::{Defaults, Placement, place_with_monitor};
 use craft_behavior::{Buttons, GesturePhase, Monitor, MonitorKey};
 use craft_host::target::{Caps, Os, WindowKind, WindowState};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
@@ -112,15 +112,17 @@ pub fn bounds_for(ctx: &Context, bounds: Rect, scale: Option<f32>) -> Rect {
 
 /// The work area's height in the OS window's points at the interface zoom. The monitor is the one under the open
 /// window's corner, the one showing most of its reported rect if the corner is off-screen, or the one it opens on if
-/// the live geometry cannot locate it. An open window uses its reported scale or its monitor's scale. An invalid
-/// monitor scale counts as 1. This returns `None` when the platform lists no such monitor.
+/// the live geometry cannot locate it. An open window uses its reported scale or its monitor's scale; on macOS, where
+/// the points of every window are the desktop's, its monitor's scale comes first. An invalid monitor scale counts as 1.
+/// The height leaves room for the frame that the system draws around an open window. This returns `None` when the
+/// platform lists no such monitor.
 #[doc(hidden)]
 pub fn work_height<P>(ctx: &Context, window: &Floating<P>, group: egui::Id) -> Option<f32> {
     let host = WindowHost::of(ctx);
     let live = host.viewport_of(group).and_then(|viewport| {
         let showing = || {
             let facts = host.facts(viewport)?;
-            monitor_showing(ctx, &host.monitors(), facts.outer.unwrap_or(facts.inner), facts.scale?).cloned()
+            host.monitor_showing(&host.monitors(), facts.outer.unwrap_or(facts.inner), facts.scale?, facts.zoom).cloned()
         };
         Some((viewport, host.monitor_of(viewport).or_else(showing)?))
     });
@@ -128,29 +130,13 @@ pub fn work_height<P>(ctx: &Context, window: &Floating<P>, group: egui::Id) -> O
         let size = window.native.as_ref().map_or(window.rect.size(), |native| native.normal.size.into());
         return restored(ctx, window, Some(size), None, Some(group)).1;
     };
-    let scale = pixels_per_point(ctx, viewport).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or_else(|| {
-        let scale = if on.scale.is_finite() && on.scale > 0.0 { on.scale } else { 1.0 };
-        scale * ctx.zoom_factor()
-    });
-    Some(on.work_points_at(scale).height())
-}
-
-/// The monitor of `monitors` that shows most of a window at `rect`, in points at the interface zoom, or the nearest one
-/// where none shows it. `scale` is the window's. On macOS, where a window's points are the desktop's, each monitor is
-/// compared at its own scale, and the one that shows most of the window in points counts.
-fn monitor_showing<'m>(ctx: &Context, monitors: &'m [Monitor], rect: Rect, scale: f32) -> Option<&'m Monitor> {
-    let (mac, zoom) = (WindowHost::of(ctx).shell().os == Os::Mac, ctx.zoom_factor());
-    let pixels = |scale: f32| Rect::from_min_max(rect.min * scale * zoom, rect.max * scale * zoom);
-    let shown = |monitor: &Monitor| {
-        let own = if monitor.scale.is_finite() && monitor.scale > 0.0 { monitor.scale } else { scale };
-        let overlap = pixels(own).intersect(monitor.rect_px());
-        overlap.width().max(0.0) * overlap.height().max(0.0) / (own * own)
-    };
-    let in_points = || {
-        let areas = monitors.iter().map(|monitor| (monitor, shown(monitor)));
-        areas.filter(|(_, area)| *area > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(monitor, _)| monitor)
-    };
-    mac.then(in_points).flatten().or_else(|| monitor_of(monitors, pixels(scale)))
+    let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
+    let facts = host.facts(viewport);
+    let (own, listed) = (facts.and_then(|facts| facts.scale).and_then(positive), positive(on.scale));
+    let scale = if host.shell().os == Os::Mac { listed.or(own) } else { own.or(listed) }.unwrap_or(1.0);
+    let zoom = ctx.zoom_factor();
+    let frame = facts.and_then(|facts| Some((facts.outer?.height() - facts.inner.height()).max(0.0) * facts.zoom / zoom));
+    Some((on.work_points_at(scale * zoom).height() - frame.unwrap_or(0.0)).max(0.0))
 }
 
 /// How many points of a window at the scale `to` one at the scale `from` is. On macOS every window's points are the
@@ -185,7 +171,7 @@ fn restored<P>(
     let monitors = host.monitors();
     let main = host.facts(ViewportId::ROOT);
     let home = main
-        .and_then(|facts| monitor_showing(ctx, &monitors, facts.outer.unwrap_or(facts.inner), facts.scale?))
+        .and_then(|facts| host.monitor_showing(&monitors, facts.outer.unwrap_or(facts.inner), facts.scale?, facts.zoom))
         .and_then(|on| monitors.iter().position(|monitor| std::ptr::eq(monitor, on)));
     // The dock keeps the size of a window in points at the interface zoom, and its place as those points times its scale.
     // The placement takes the size in points at zoom 1 and the place in desktop pixels.
@@ -239,7 +225,7 @@ fn restored<P>(
     };
     // A window that wrapped after it opened at `chosen_at` is measured at that size, and keeps that monitor in later
     // passes and wraps, where it shows at the wrapped size, until it is at a recorded placement.
-    let most = || monitor_showing(ctx, &monitors, Rect::from_min_size(rect.min, chosen_at.unwrap_or(size)), main_scale);
+    let most = || host.monitor_showing(&monitors, Rect::from_min_size(rect.min, chosen_at.unwrap_or(size)), main_scale, zoom);
     // A saved place is on the monitor the placement chose, also where several are listed under its key.
     let placed_on = lands_on.filter(|_| saved_place);
     let kept_id = group.filter(|_| !saved_place).map(wrapped_on_id);

@@ -399,14 +399,25 @@ fn room_across(monitors: &[Monitor], pos: [i32; 2], size: [f32; 2], scale: f32, 
 /// the nearest. By area, not by a corner or the centre: on Windows a maximized window overhangs its monitor on every
 /// side. Monitors of no size are skipped. `None` only when there is no such monitor.
 pub fn monitor_of(monitors: &[Monitor], window_px: Rect) -> Option<&Monitor> {
+    nearest(monitors, window_px, Monitor::rect_px)
+}
+
+/// [`monitor_of`] for the window at `window` in desktop points that every window shares, as on macOS: each monitor is
+/// compared in points at its own scale, and an invalid scale counts as 1.
+pub fn monitor_of_points(monitors: &[Monitor], window: Rect) -> Option<&Monitor> {
+    nearest(monitors, window, |monitor| monitor.points_at(monitor.safe_scale()))
+}
+
+/// The monitor whose `area` shows most of `window` or, when none shows it, is nearest to it.
+fn nearest(monitors: &[Monitor], window: Rect, area: impl Fn(&Monitor) -> Rect) -> Option<&Monitor> {
     let shown = |monitor: &Monitor| {
-        let overlap = window_px.intersect(monitor.rect_px());
+        let overlap = window.intersect(area(monitor));
         overlap.width().max(0.0) * overlap.height().max(0.0)
     };
     let gap = |monitor: &Monitor| {
-        let m = monitor.rect_px();
-        let across = (m.min.x - window_px.max.x).max(window_px.min.x - m.max.x).max(0.0);
-        let down = (m.min.y - window_px.max.y).max(window_px.min.y - m.max.y).max(0.0);
+        let m = area(monitor);
+        let across = (m.min.x - window.max.x).max(window.min.x - m.max.x).max(0.0);
+        let down = (m.min.y - window.max.y).max(window.min.y - m.max.y).max(0.0);
         across * across + down * down
     };
     monitors
@@ -686,5 +697,18 @@ mod tests {
         assert_eq!(monitor_of(&desktop, rect(800.0, 1700.0, 400.0, 300.0)), Some(&below), "offset and smaller");
         assert_eq!(monitor_of(&desktop, rect(-100.0, 300.0, 1000.0, 500.0)), Some(&main), "across two, mostly on one");
         assert_eq!(monitor_of(std::slice::from_ref(&main), rect(3400.0, 100.0, 800.0, 600.0)), Some(&main), "past the right edge");
+    }
+
+    /// In shared points the first monitor is 0 to 1000 across and the second 1200 to 2200, whatever their pixels are.
+    #[test]
+    fn a_window_in_shared_points_is_on_the_monitor_showing_most_of_it_or_the_nearest() {
+        let dense = mon("dense", [0, 0], [2000, 1000], 2.0);
+        let plain = mon("plain", [1200, 0], [1000, 1000], 1.0);
+        let desktop = [dense.clone(), plain.clone()];
+        let on = |left: f32, width: f32| monitor_of_points(&desktop, Rect::from_min_size(pos2(left, 10.0), vec2(width, 50.0)));
+        assert_eq!(on(800.0, 100.0), Some(&dense), "inside the dense one");
+        assert_eq!(on(900.0, 500.0), Some(&plain), "across both, 100 points on the dense one and 200 on the other");
+        assert_eq!(on(1180.0, 10.0), Some(&plain), "in the gap, 10 points from the plain one");
+        assert_eq!(on(1010.0, 10.0), Some(&dense), "in the gap, 10 points from the dense one");
     }
 }
