@@ -479,13 +479,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                     out.range_alert = Some(alert);
                 }
                 let dial = if wide { dial } else { dial_from_stored(ui, dial, dial_binding, value) };
-                // The dial's edit follows the field's, so an angle from the dial stays when the typing ends in the same pass.
-                // A canceled drag gives no new angle, so the field's edit follows it.
-                let mut edits = [&number, &dial];
-                if matches!(dial.events.last(), Some(EditEvent::Cancel { .. })) {
-                    edits.swap(0, 1);
-                }
-                for edit in edits {
+                for edit in angle_edits(&dial, &number) {
                     push_edit(&mut out.edit, style_edit(edit, input.style, |v| param(StyleValue::Number(*v))));
                 }
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
@@ -728,6 +722,13 @@ fn half_turn(degrees: f64) -> f64 {
         return degrees;
     }
     (degrees + TURN / 2.0).rem_euclid(TURN) - TURN / 2.0
+}
+
+/// The edits of one pass from an angle's dial and from the field beside it, in the order in which they apply. The dial's
+/// edit follows the field's, so an angle from the dial stays when the typing ends in the same pass. A canceled drag gives
+/// no new angle, so the field's edit follows it.
+fn angle_edits<'a>(dial: &'a EditResponse<f64>, field: &'a EditResponse<f64>) -> [&'a EditResponse<f64>; 2] {
+    if matches!(dial.events.last(), Some(EditEvent::Cancel { .. })) { [dial, field] } else { [field, dial] }
 }
 
 /// The dial's edit with the stored value as the value it started from where the dial was given that value brought
