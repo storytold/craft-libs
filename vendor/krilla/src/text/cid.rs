@@ -239,7 +239,7 @@ impl CIDFont {
         let subsetted_data = subsetted.font_data().0;
 
         // Outlives the stream, which may borrow it.
-        let with_os2;
+        let completed;
         let font_stream = {
             let mut data = subsetted_data.as_ref().as_ref();
 
@@ -250,13 +250,27 @@ impl CIDFont {
 
             if let Some(cff) = subsetted_ref.data_for_tag(Cff::TAG) {
                 data = cff.as_bytes();
-            } else if let Some(os2) = self.font.font_ref().data_for_tag(OS2_TAG) {
+            } else {
+                let mut new_tables = Vec::new();
                 // The subsetter writes no `OS/2`, so the font's embedding permissions
                 // (`fsType`) would not reach the PDF: a Preview & Print or Restricted font
                 // would look unrestricted to what reads it later. Keep the source's table.
-                if let Some(font) = with_table(data, OS2_TAG.to_be_bytes(), os2.as_bytes()) {
-                    with_os2 = font;
-                    data = &with_os2;
+                if let Some(os2) = self.font.font_ref().data_for_tag(OS2_TAG) {
+                    new_tables.push((OS2_TAG.to_be_bytes(), os2.as_bytes().to_vec()));
+                }
+                // The subsetter keeps the PostScript name of the default instance.
+                let renamed = self.font.instance_name().and_then(|name| {
+                    let table = subsetted_ref.data_for_tag(NAME_TAG)?;
+                    with_postscript_name(table.as_bytes(), name)
+                });
+                if let Some(table) = renamed {
+                    new_tables.push((NAME_TAG.to_be_bytes(), table));
+                }
+                if !new_tables.is_empty() {
+                    if let Some(font) = with_tables(data, &new_tables) {
+                        completed = font;
+                        data = &completed;
+                    }
                 }
             }
 
@@ -334,14 +348,9 @@ impl CIDFont {
         }
 
         let mut flags = FontFlags::empty();
-        flags.set(
-            FontFlags::SERIF,
-            self.font
-                .postscript_name()
-                .is_some_and(|n| n.contains("Serif")),
-        );
+        flags.set(FontFlags::SERIF, self.font.is_serif());
         flags.set(FontFlags::FIXED_PITCH, self.font.is_monospaced());
-        flags.set(FontFlags::ITALIC, self.font.italic_angle() != 0.0);
+        flags.set(FontFlags::ITALIC, self.font.is_italic());
         flags.insert(FontFlags::SYMBOLIC);
         flags.insert(FontFlags::SMALL_CAP);
 
@@ -437,7 +446,7 @@ pub(crate) fn base_font_name<T: Hash>(font: &Font, data: &T) -> String {
 
     let postscript_name = font.postscript_name().unwrap_or("unknown");
     let max_len = 127 - REST_LEN;
-    let trimmed = &postscript_name[..postscript_name.len().min(max_len)];
+    let trimmed = &postscript_name[..postscript_name.floor_char_boundary(max_len)];
     let subset_tag = subset_tag(&data);
 
     format!("{subset_tag}+{trimmed}")
@@ -445,25 +454,80 @@ pub(crate) fn base_font_name<T: Hash>(font: &Font, data: &T) -> String {
 
 const OS2_TAG: skrifa::raw::types::Tag = skrifa::raw::types::Tag::new(b"OS/2");
 
-/// The sfnt `font` with `table` added under `tag`, or `None` when `font` can't be read as one or
-/// already has that table. The table directory is written in tag order with its binary-search
-/// fields, every table 4-byte aligned with its checksum, and `head.checkSumAdjustment`
-/// recomputed (OpenType, "Table directory" and "Calculating checksums").
-fn with_table(font: &[u8], tag: [u8; 4], table: &[u8]) -> Option<Vec<u8>> {
+const NAME_TAG: skrifa::raw::types::Tag = skrifa::raw::types::Tag::new(b"name");
+
+/// The `name` table `table` with the ASCII text `name` as the PostScript name (name ID 6), in each
+/// record that has one or else in a new record, or `None` when the table can't be read or becomes
+/// too long.
+fn with_postscript_name(table: &[u8], name: &str) -> Option<Vec<u8>> {
+    const POSTSCRIPT_NAME: u16 = 6;
+    const MACINTOSH: u16 = 1;
+    let be16 = |at: usize| Some(u16::from_be_bytes(table.get(at..at + 2)?.try_into().ok()?));
+    let (count, storage) = (usize::from(be16(2)?), usize::from(be16(4)?));
+    let records_end = 6 + 12 * count;
+    let mut records = table.get(6..records_end)?.to_vec();
+    let id_of = |record: &[u8]| u16::from_be_bytes([record[6], record[7]]);
+    if records
+        .chunks(12)
+        .all(|record| id_of(record) != POSTSCRIPT_NAME)
+    {
+        // A record for Windows, Unicode and American English, at its place in the sorted records.
+        let key = [3, 1, 0x409, POSTSCRIPT_NAME]
+            .map(u16::to_be_bytes)
+            .concat();
+        let before = records
+            .chunks(12)
+            .take_while(|record| record[..8] < key[..]);
+        let at = 12 * before.count();
+        records.splice(at..at, key.into_iter().chain([0; 4]));
+    }
+    // The new strings go behind the others: UTF-16 first, then single bytes for Macintosh records.
+    let wide_at = u16::try_from(table.len().checked_sub(storage)?).ok()?;
+    let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let wide_len = u16::try_from(wide.len()).ok()?;
+    let narrow_at = wide_at.checked_add(wide_len)?;
+    for record in records.chunks_mut(12) {
+        if id_of(record) != POSTSCRIPT_NAME {
+            continue;
+        }
+        let (length, offset) = if record[..2] == MACINTOSH.to_be_bytes() {
+            (wide_len / 2, narrow_at)
+        } else {
+            (wide_len, wide_at)
+        };
+        record[8..10].copy_from_slice(&length.to_be_bytes());
+        record[10..12].copy_from_slice(&offset.to_be_bytes());
+    }
+    // The strings move by the length of an added record.
+    let new_count = u16::try_from(records.len() / 12).ok()?;
+    let new_storage = u16::try_from(storage + records.len() - 12 * count).ok()?;
+    let mut out = table[..2].to_vec();
+    out.extend(new_count.to_be_bytes());
+    out.extend(new_storage.to_be_bytes());
+    out.extend(records);
+    out.extend(table.get(records_end..)?);
+    out.extend(wide);
+    out.extend(name.bytes());
+    Some(out)
+}
+
+/// The sfnt `font` with `new_tables` added, each in place of a table with the same tag, or `None`
+/// when `font` can't be read as one. The table directory is written in tag order with its
+/// binary-search fields, every table 4-byte aligned with its checksum, and
+/// `head.checkSumAdjustment` recomputed (OpenType, "Table directory" and "Calculating checksums").
+fn with_tables(font: &[u8], new_tables: &[([u8; 4], Vec<u8>)]) -> Option<Vec<u8>> {
     let be16 = |at: usize| Some(u16::from_be_bytes(font.get(at..at + 2)?.try_into().ok()?));
     let be32 = |at: usize| Some(u32::from_be_bytes(font.get(at..at + 4)?.try_into().ok()?));
     let count = usize::from(be16(4)?);
-    let mut tables: Vec<([u8; 4], &[u8])> = Vec::with_capacity(count + 1);
+    let mut tables: Vec<([u8; 4], &[u8])> = Vec::with_capacity(count + new_tables.len());
     for k in 0..count {
         let record = 12 + 16 * k;
         let t: [u8; 4] = font.get(record..record + 4)?.try_into().ok()?;
         let (offset, length) = (be32(record + 8)? as usize, be32(record + 12)? as usize);
         tables.push((t, font.get(offset..offset.checked_add(length)?)?));
     }
-    if tables.iter().any(|(t, _)| *t == tag) {
-        return None;
-    }
-    tables.push((tag, table));
+    tables.retain(|(t, _)| new_tables.iter().all(|(new, _)| new != t));
+    tables.extend(new_tables.iter().map(|(t, data)| (*t, data.as_slice())));
     tables.sort_by_key(|(t, _)| *t);
     let n = u16::try_from(tables.len()).ok()?;
     let entry_selector = 15 - n.leading_zeros() as u16;
@@ -476,7 +540,8 @@ fn with_table(font: &[u8], tag: [u8; 4], table: &[u8]) -> Option<Vec<u8>> {
             sum.wrapping_add(u32::from_be_bytes(word))
         })
     };
-    let mut out = Vec::with_capacity(font.len() + table.len() + 16 + 3);
+    let added: usize = new_tables.iter().map(|(_, data)| data.len() + 16 + 3).sum();
+    let mut out = Vec::with_capacity(font.len() + added);
     out.extend_from_slice(font.get(0..4)?);
     for v in [n, search_range, entry_selector, range_shift] {
         out.extend_from_slice(&v.to_be_bytes());

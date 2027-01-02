@@ -10,6 +10,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a code through its (1, 0) subtable before its Unicode one. Code 0x41 in Symbol draws Alpha where it could draw a Latin
   A, also when the font names WinAnsi or MacRoman as its encoding. Other fonts are read as before.
 
+### craft-pdf: a PDF names a variable font as the instance that its text uses
+
+- Text in the Bold instance of a variable font is in the PDF as `Family-Bold`. It had the name of the default instance,
+  such as `Family-Regular`. Values without a named instance are part of the name, as in `Family_650wght`.
+- An embedded TrueType font has the same PostScript name.
+- The weight, slant and width that the font descriptor states are those of the instance too, and an `ital` axis sets the
+  italic flag.
+- `draw_text` (feature `write-simple-text`) shows `≥`, `⊣` and 19 other signs mirrored in right-to-left text. It shapes
+  with harfrust instead of rustybuzz.
+- An app gets this with a new craft-libs revision and its `krilla` patch entry. Its code does not change.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

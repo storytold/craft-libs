@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::ops::DerefMut;
 
-use pdf_writer::types::{FontFlags, UnicodeCmap};
+use pdf_writer::types::{FontFlags, FontStretch, UnicodeCmap};
 use pdf_writer::writers::WMode;
 use pdf_writer::{Finish, Name, Ref, Str};
 use rustc_hash::FxHashMap;
@@ -225,14 +225,9 @@ impl Type3Font {
         let cmap_ref = sc.new_ref();
 
         let mut flags = FontFlags::empty();
-        flags.set(
-            FontFlags::SERIF,
-            self.font
-                .postscript_name()
-                .is_some_and(|n| n.contains("Serif")),
-        );
+        flags.set(FontFlags::SERIF, self.font.is_serif());
         flags.set(FontFlags::FIXED_PITCH, self.font.is_monospaced());
-        flags.set(FontFlags::ITALIC, self.font.italic_angle() != 0.0);
+        flags.set(FontFlags::ITALIC, self.font.is_italic());
         flags.insert(FontFlags::SYMBOLIC);
         flags.insert(FontFlags::SMALL_CAP);
 
@@ -264,39 +259,7 @@ impl Type3Font {
                 // Unfortunately we have no way of determining the actual family name, so we just
                 // take the next best thing
                 .family(Str(base_font.as_bytes()))
-                .stretch(
-                    match skrifa::attribute::Stretch::new(self.font().stretch()) {
-                        skrifa::attribute::Stretch::ULTRA_CONDENSED => {
-                            pdf_writer::types::FontStretch::UltraCondensed
-                        }
-                        skrifa::attribute::Stretch::EXTRA_CONDENSED => {
-                            pdf_writer::types::FontStretch::ExtraCondensed
-                        }
-                        skrifa::attribute::Stretch::CONDENSED => {
-                            pdf_writer::types::FontStretch::Condensed
-                        }
-                        skrifa::attribute::Stretch::SEMI_CONDENSED => {
-                            pdf_writer::types::FontStretch::SemiCondensed
-                        }
-                        skrifa::attribute::Stretch::NORMAL => {
-                            pdf_writer::types::FontStretch::Normal
-                        }
-                        skrifa::attribute::Stretch::SEMI_EXPANDED => {
-                            pdf_writer::types::FontStretch::SemiExpanded
-                        }
-                        skrifa::attribute::Stretch::EXPANDED => {
-                            pdf_writer::types::FontStretch::Expanded
-                        }
-                        skrifa::attribute::Stretch::EXTRA_EXPANDED => {
-                            pdf_writer::types::FontStretch::ExtraExpanded
-                        }
-                        skrifa::attribute::Stretch::ULTRA_EXPANDED => {
-                            pdf_writer::types::FontStretch::UltraExpanded
-                        }
-                        // Fallback
-                        _ => pdf_writer::types::FontStretch::Normal,
-                    },
-                )
+                .stretch(font_stretch(self.font.stretch()))
                 .weight(match self.font.weight() as i32 {
                     150..250 => 200,
                     250..350 => 300,
@@ -477,13 +440,32 @@ impl Type3FontMapper {
     }
 }
 
+/// The width class of the PDF that is nearest to `ratio`, where 1 is the normal width.
+fn font_stretch(ratio: f32) -> FontStretch {
+    // Each class with the middle between its width and the next one.
+    let classes = [
+        (0.5625, FontStretch::UltraCondensed),
+        (0.6875, FontStretch::ExtraCondensed),
+        (0.8125, FontStretch::Condensed),
+        (0.9375, FontStretch::SemiCondensed),
+        (1.0625, FontStretch::Normal),
+        (1.1875, FontStretch::SemiExpanded),
+        (1.375, FontStretch::Expanded),
+        (1.75, FontStretch::ExtraExpanded),
+    ];
+    classes
+        .into_iter()
+        .find(|(end, _)| ratio < *end)
+        .map_or(FontStretch::UltraExpanded, |(_, class)| class)
+}
+
 pub(crate) fn base_font_name(font: &Font) -> String {
     const REST_LEN: usize = 1 + 1 + IDENTITY_H.len();
     let postscript_name = font.postscript_name().unwrap_or("unknown");
 
     let max_len = 127 - REST_LEN;
 
-    let trimmed = &postscript_name[..postscript_name.len().min(max_len)];
+    let trimmed = &postscript_name[..postscript_name.floor_char_boundary(max_len)];
 
     trimmed.to_string()
 }

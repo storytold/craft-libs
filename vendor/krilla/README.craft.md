@@ -37,6 +37,8 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 | `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
 | `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
+| `patches/32-instance-names.patch` | Variable fonts named and described as their instance | `text/{cid,font,type3}.rs` |
+| `patches/33-harfrust.patch` | `draw_text` shapes with harfrust | `Cargo.toml`, `text/shape.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -659,3 +661,54 @@ Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_h
 `a_replacement_text_left_open_is_an_error`).
 
 Dropping the patch: remove it once Krilla can write one replacement text around several draws.
+
+## 32: names of variable font instances
+
+Upstream names every instance of a variable font with name ID 6, the PostScript name of the default
+instance, so text in the Bold instance of a font is in the PDF as `Family-Regular`.
+
+- `Font::new_variable` names an instance by Technical Note #5902, "Generating PostScript Names for
+  Fonts Using OpenType Font Variations". A named instance (`fvar`) has
+  its own PostScript name where that is a valid one, or the prefix of the font and the name of its style, as in `Family-Bold`.
+  Another instance has the prefix and each value that is not the default, as in
+  `Family_650wght_-12slnt`. A value has no zero before its point, as in `Family_.5FINE`. The prefix is
+  name ID 25, else name ID 16, else name ID 1, each with its ASCII letters and digits only.
+- A name of more than 109 characters becomes the prefix, a hyphen, a hash of the whole name and `...`.
+  The prefix is cut to 73 characters there.
+- At the default values, and in a font without a family name that gives a prefix, name ID 6 stays.
+- The name is in `/BaseFont`, `/FontName` and the `/Name` of a Type 3 font. In an embedded TrueType
+  subset it replaces name ID 6, or is added as one. `with_tables` takes the place of `with_table` of patch 18 and can
+  replace a table too. The other names in the subset are those of the default instance.
+- The font descriptor takes the weight, the slant and the width from the axes `wght`, `slnt` and
+  `wdth` where they are not at their default. Upstream writes those of the default instance. The
+  weight is in `/StemV`, and for a Type 3 font in `/FontWeight`. Only a Type 3 font has
+  `/FontStretch`, which is the class nearest to the width.
+- The italic flag is set for a slant and for an `ital` axis at 0.5 or more. An `ital` axis moved
+  below 0.5 takes away the slant of the default instance, except one that the `slnt` axis gives.
+- The serif flag comes from name ID 6 for every instance.
+- `Font::new_variable` returns `None` for a coordinate that is infinite or not a number.
+- A null character in name ID 6 is left out.
+- A name that is too long for a PDF name is cut between two characters. Upstream panics when the cut
+  is inside one.
+
+Tests: `crates/pdf/tests/font_tables.rs` (`a_variable_font_is_named_and_described_as_its_instance`,
+`the_name_of_an_instance_starts_with_the_prefix_of_the_font`,
+`a_name_with_too_many_axis_values_ends_with_their_hash`,
+`an_instance_of_a_serif_font_keeps_the_serif_flag`, `the_italic_axis_sets_the_italic_flag`,
+`a_small_step_on_a_short_axis_is_another_instance`,
+`the_value_in_a_name_has_no_zero_before_its_point`,
+`a_coordinate_that_is_not_finite_makes_no_font`,
+`a_type_3_font_is_named_and_described_as_its_instance`).
+
+Dropping the patch: remove it once Krilla names the instances of variable fonts.
+
+## 33: shaping with harfrust
+
+`Surface::draw_text` shapes with harfrust 0.16 instead of rustybuzz 0.20. In right-to-left text
+rustybuzz does not find the mirror image of the second sign of 21 pairs, such as `≥` (U+2265) and
+`⊣` (U+22A3), and draws the sign unmirrored. harfrust finds both signs of each pair. The feature
+`simple-text` has the same name and turns on harfrust.
+
+Test: `right_to_left_text_shows_both_signs_of_a_pair_mirrored` in `crates/pdf/tests/font_tables.rs`.
+
+Dropping the patch: remove it once Krilla shapes with harfrust.

@@ -7,7 +7,7 @@
     {
       "path": "Cargo.toml",
       "upstream_sha256": "edc07e480c43e421bf098371c01aba2ab66a2c97e0ec0bf03d513eabc074fa87",
-      "sha256": "edc07e480c43e421bf098371c01aba2ab66a2c97e0ec0bf03d513eabc074fa87"
+      "sha256": "f28065b859614f3669973b4659555e014770fd64e701f03ccca1425fd7c48ab5"
     },
     {
       "path": "README.md",
@@ -332,12 +332,12 @@
     {
       "path": "src/text/cid.rs",
       "upstream_sha256": "5332282160b75e2a24345b546ead219476768829bef881562f5658dd50ce97f2",
-      "sha256": "4bb482edddaf1cac916cb110e8139c90c53582f0c1c7afc6fa1cf6b037ccae5e"
+      "sha256": "88c755b272f84c0b96110276b682be6dd39cd7352351c38fa7836bcbe2655eef"
     },
     {
       "path": "src/text/font.rs",
       "upstream_sha256": "c58ca2cac24f6ca310b2a2ee6b359c10f299f6a5a6db461ee1aed6234b5a418b",
-      "sha256": "c58ca2cac24f6ca310b2a2ee6b359c10f299f6a5a6db461ee1aed6234b5a418b"
+      "sha256": "d847a3e8f3e080a2211f32ce11ccb172686bce09d261bef3bd6f86ddf25e85b9"
     },
     {
       "path": "src/text/glyph/bitmap.rs",
@@ -377,12 +377,12 @@
     {
       "path": "src/text/shape.rs",
       "upstream_sha256": "bf32f98ddfc792f35c4cb78a719c834cb04cedd9068f33e8340e9a50c17079f2",
-      "sha256": "bf32f98ddfc792f35c4cb78a719c834cb04cedd9068f33e8340e9a50c17079f2"
+      "sha256": "630041c70d9173112e7070396d8152624fe37d93143ced6f4322c548283acdb4"
     },
     {
       "path": "src/text/type3.rs",
       "upstream_sha256": "7ac9b8529369a55fa8e9eb2163909bac36212b057eec72710ea8b7a2455e9bd7",
-      "sha256": "a20fd0e84f78228de02235b3cc87c51aadc67a4d8a381ebdd650b59ec479ebf2"
+      "sha256": "60bd3344d6786730cb25e1a086e92ad24ebb3a1ba13b96f6c20da03ca5756bdd"
     },
     {
       "path": "src/util.rs",
