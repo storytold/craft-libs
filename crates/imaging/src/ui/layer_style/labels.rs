@@ -27,6 +27,8 @@ craft_ui::words! {
         pattern_overlay: "layerStyle.effectPatternOverlay" = "Pattern Overlay";
         outer_glow: "layerStyle.effectOuterGlow" = "Outer Glow";
         drop_shadow: "layerStyle.effectDropShadow" = "Drop Shadow";
+        /// The tooltip on an effect row; `{effect}` is the name without the instance number.
+        apply_effect: template "layerStyle.applyEffect" = "Apply {effect} Effect";
         /// The `+` button's accessible name; `{effect}` is the effect's name.
         add_instance: template "layerStyle.addInstance" = "Add another {effect}";
         /// The `−` button's accessible name.
