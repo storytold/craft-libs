@@ -195,10 +195,14 @@ fn apply_binding<V: Value>(
             gesture.proposal = Some(value);
         }
     }
-    // The owner's eviction while the gesture runs ends it as removed (7.2).
+    // A pass that leaves the component out while the gesture runs ends it as removed (7.2), and so does the end of the
+    // owner's shown life.
     if running.is_some() || watched {
         gesture.watched = running.is_some();
         let ctx = core.ctx.clone();
+        if !core.memory.is_peek() {
+            crate::runtime::edit::watch_shown(&ctx, slot, core.id, running.is_some());
+        }
         let watch = core.memory.shown::<crate::runtime::edit::RemovalWatch>(slot);
         match running {
             Some(id) => watch.arm(&ctx, id),

@@ -2415,12 +2415,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
         // The keys held for the tool a momentary one stands in for, and the claims of the pass before it started, are not
         // the momentary tool's: it gets none, and the Hand's glide does not stop for them.
         let own = self.momentary.is_none() || self.state.claims_from_momentary;
-        if own {
-            self.claimed_keys(ctx, canvas, self.state.claims);
-        }
-        if self.momentary.is_none() {
-            self.claimed_keys(ctx, canvas, self.state.kept_claims);
-        }
+        let held = |claims: ToolClaims, on: bool| if on { claims } else { ToolClaims::NONE };
+        self.claimed_keys(ctx, canvas, [held(self.state.claims, own), held(self.state.kept_claims, self.momentary.is_none())]);
         if own && self.state.claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
             let tap = ToolKey::AltTap;
             if self.key(&tap) {
@@ -2429,26 +2425,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
-    /// Hands the tool of the pass the chords of `claims`, held since the last pass, that were pressed.
-    fn claimed_keys(&mut self, ctx: &Context, canvas: Id, claims: ToolClaims) {
-        for chord in delete_chords(claims).filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
-            let delete = ToolKey::delete(chord.key == Key::Delete);
-            if self.key(&delete) {
-                self.response.took_key = Some(delete);
-            }
-        }
-        if claims.keyboard {
-            for chord in kept_chords().filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
-                let kept = ToolKey::Kept(chord);
-                if self.key(&kept) {
-                    self.response.took_key = Some(kept);
-                }
-            }
-        }
-        for chord in claims.keys.iter().copied().filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
-            let kept = ToolKey::Kept(chord);
-            if self.key(&kept) {
-                self.response.took_key = Some(kept);
+    /// Hands the tool of the pass every press of a chord of `claims`, held since the last pass, in the order the keys
+    /// were pressed. The first of `claims` that holds a chord says whether it arrives as a delete.
+    fn claimed_keys(&mut self, ctx: &Context, canvas: Id, claims: [ToolClaims; 2]) {
+        let chords: Vec<Chord> = claims.into_iter().flat_map(|claims| claimed_chords(claims, true)).collect();
+        while let Some(chord) = keys::take_first_claimed(ctx, canvas, &chords) {
+            let holder = claims.into_iter().find(|claims| claimed_chords(*claims, true).any(|held| held == chord));
+            let deletes = holder.is_some_and(|claims| delete_chords(claims).any(|held| held == chord));
+            let key = if deletes { ToolKey::delete(chord.key == Key::Delete) } else { ToolKey::Kept(chord) };
+            if self.key(&key) {
+                self.response.took_key = Some(key);
             }
         }
     }

@@ -282,10 +282,10 @@ pub(crate) struct Registry {
     slots: FastMap<(Id, u8, TypeId), SlotRecord>,
     /// Evicted slots, moved out inside the end hook; the first pipeline run of the next pass drops them.
     graveyard: Vec<Removed>,
-    /// Moves each time owners' shown lives end (`evict`, `end_shown`).
+    /// Moves each time owners' shown lives end (`evict`, `end_shown`) or their kept runs do (`end_kept_runs`).
     ended_generation: u64,
-    /// The generation at which each owner's shown life ended, until it registers again: a kept run that registered it
-    /// before then showed state that is gone (`ended_since`).
+    /// The generation at which each owner's shown life or kept runs ended, until it registers again: a kept run that
+    /// registered it before then showed state that is gone (`ended_since`).
     ended: FastMap<Id, u64>,
     /// The newest generation `ended` has dropped records of, 0 while it has dropped none.
     ended_floor: u64,
@@ -410,6 +410,15 @@ pub(crate) fn shown_last_pass(ctx: &Context, owner: Id) -> bool {
     })
 }
 
+/// The viewport that last registered `owner`, by a run or a replay, and the pass it did so in; `None` once the owner's
+/// shown life has ended.
+pub(crate) fn last_shown(ctx: &Context, owner: Id) -> Option<(ViewportId, u64)> {
+    pass_state::with::<Registry, _>(ctx, |reg| {
+        let stamp = owner_stamp(reg, reg.owners.get(&owner)?);
+        Some((stamp.viewport, stamp.pass))
+    })
+}
+
 /// The generation of ended shown lives now: a kept run stores it, and `ended_since` compares with it.
 pub(crate) fn ended_generation(ctx: &Context) -> u64 {
     pass_state::with::<Registry, _>(ctx, |reg| reg.ended_generation)
@@ -440,6 +449,12 @@ fn end_lives(reg: &mut Registry, owners: impl IntoIterator<Item = Id>) {
     let generation = reg.ended_generation;
     reg.ended.extend(owners.into_iter().map(|owner| (owner, generation)));
     drop_old_ends(reg);
+}
+
+/// Makes every kept run that showed `owner` run again instead of replaying, until `owner` registers again. The owner's
+/// shown memory stays.
+pub(crate) fn end_kept_runs(ctx: &Context, owner: Id) {
+    pass_state::with::<Registry, _>(ctx, |reg| end_lives(reg, [owner]));
 }
 
 /// How many ended owners the registry records at least before it drops the oldest records.
