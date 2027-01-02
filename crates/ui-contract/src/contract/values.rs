@@ -68,9 +68,14 @@ pub fn clicked(response: &Response) -> bool {
 /// The `Response` of the component `id` in the running pass: its root's egui widget, or the response its arena gives a
 /// member of one (a component in a collection's rows or in an arena body, which registers no egui widget). A
 /// memoized view's replay shows its components again, so a host reads the response of a component a replayed view
-/// showed. `None` for an id no component showed in this pass or the last.
+/// showed. `None` for an id no component showed in this pass or the last. In a measuring run the response has the
+/// place where the component was last shown and reports no click, press or drag: the real run of the pass reports them.
 pub fn response_of(ui: &Ui, id: Id) -> Option<Response> {
-    ui.ctx().read_response(id).or_else(|| crate::primitives::sensing::member_response(ui, id))
+    let mut response = ui.ctx().read_response(id).or_else(|| crate::primitives::sensing::member_response(ui, id))?;
+    if ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx()) {
+        crate::runtime::egui::response::clear_press(&mut response);
+    }
+    Some(response)
 }
 
 /// Whether a pointer press went down on `response`'s component and is still held.

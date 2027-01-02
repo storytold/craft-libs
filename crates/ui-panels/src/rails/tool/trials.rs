@@ -23,7 +23,7 @@ use crate::testing::pointer::secondary;
 use crate::testing::pointer::{moved, wheel};
 use crate::testing::relations::{above, equals_token, grows_with};
 use crate::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_key_bytes, trial};
-use craft_behavior::{DropOperation, IconId};
+use craft_behavior::{DropOperation, IconId, Proposal};
 use craft_theme::{ControlSize, Size};
 use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -199,25 +199,30 @@ fn a_scaled_rail_side_is_never_under_the_unscaled_one() {
     assert!(same(slight, 32.0), "a slightly scaled side rounds away from the unscaled one: {slight}");
 }
 
-/// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
-/// click on it is reported once.
+/// The Edit Toolbar button is as large as the tool buttons beside it, scaled or not, and stands where it stands while the
+/// toolbar is not edited. A click on it is reported once.
 #[trial]
-fn a_scaled_rails_edit_toolbar_button_keeps_its_size_while_edited() {
-    for base in [RailDensity::Regular, RailDensity::Dense] {
-        let clicks = Rc::new(Cell::new(0_usize));
-        let seen = Rc::clone(&clicks);
-        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
-        let mut fixture = Fixture::new(move |ui| {
-            let rail = ToolRail::new("Tools", &slots, &0, &last).density(base.scaled(150)).edit_toolbar("Edit Toolbar").editing();
-            let out = rail.show_rail(ui, |_, _| {});
-            seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+fn the_edit_toolbar_button_keeps_its_size_and_place_while_edited() {
+    for density in [RailDensity::Regular, RailDensity::Dense].into_iter().flat_map(|base| [base, base.scaled(150)]) {
+        let places = [false, true].map(|editing| {
+            let clicks = Rc::new(Cell::new(0_usize));
+            let seen = Rc::clone(&clicks);
+            let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+            let mut fixture = Fixture::new(move |ui| {
+                let rail = ToolRail::new("Tools", &slots, &0, &last).density(density).edit_toolbar("Edit Toolbar");
+                let rail = if editing { rail.editing() } else { rail };
+                let out = rail.show_rail(ui, |_, _| {});
+                seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+            });
+            fixture.room(Vec2::new(200.0, 800.0)).settle();
+            let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
+            let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
+            assert!(as_large, "{density:?}, editing {editing}: the edit button {edit:?} is as large as a tool's {tool:?}");
+            fixture.click_at(edit.center()).settle();
+            assert_eq!(clicks.get(), 1, "{density:?}, editing {editing}: the click is reported once");
+            edit
         });
-        fixture.room(Vec2::new(200.0, 800.0)).settle();
-        let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
-        let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
-        assert!(as_large, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
-        fixture.click_at(edit.center()).settle();
-        assert_eq!(clicks.get(), 1, "{base:?}: the click is reported once");
+        assert!(near(places[0].min.distance(places[1].min), 0.0), "{density:?}: the button stays in its place: {places:?}");
     }
 }
 
@@ -942,6 +947,63 @@ fn the_rail_reports_an_edit_button_activation_once() {
     let button = fixture.by_label("Edit Toolbar").expect("the edit button is present");
     fixture.access(crate::testing::focus::AccessActionKind::Click, &button).settle();
     assert_eq!(seen.borrow().edit_clicks, 1);
+}
+
+/// What the runs of a rail reported of its Edit Toolbar button.
+#[derive(Clone, Copy, Default)]
+struct EditReports {
+    runs: usize,
+    /// Runs with [`ToolRailOutput::edit_toolbar_clicked`](super::ToolRailOutput::edit_toolbar_clicked).
+    clicked: usize,
+    /// Runs whose button response reports a click.
+    responses: usize,
+    place: Option<Rect>,
+}
+
+/// In a parent that measures its content before it shows it, one click on the Edit Toolbar button, by pointer or by an
+/// accessibility action, is reported by the run that shows the rail alone. The measuring run still says where the
+/// button is.
+#[trial]
+fn a_measured_rail_reports_an_edit_button_click_once() {
+    for editing in [false, true] {
+        // The reports of the runs that show the rail, then those of the measuring runs.
+        let seen = Rc::new(RefCell::new([EditReports::default(); 2]));
+        let shared = Rc::clone(&seen);
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let run = |ui: &mut Ui| {
+                let rail = ToolRail::new("Tools", &slots, &0, &last).edit_toolbar("Edit Toolbar");
+                let rail = if editing { rail.editing() } else { rail };
+                let out = rail.show_rail(ui, |_, _| {});
+                let mut reports = shared.borrow_mut();
+                let report = &mut reports[usize::from(crate::runtime::measure::active(ui.ctx()))];
+                report.runs += 1;
+                report.clicked += usize::from(out.edit_toolbar_clicked);
+                report.responses += usize::from(out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
+                report.place = out.edit_toolbar.map(|response| response.rect);
+            };
+            let _ = Stack::new().id_salt("bar").measure_in(ui, Proposal::Width(200.0), |ui, _| run(ui));
+            Stack::new().id_salt("bar").show(ui, |ui, _| run(ui));
+        });
+        fixture.room(Vec2::new(200.0, 800.0)).settle();
+        for by_pointer in [true, false] {
+            let way = format!("editing {editing}, by pointer {by_pointer}");
+            let button = fixture.by_label("Edit Toolbar").expect("the edit button is present");
+            *seen.borrow_mut() = [EditReports::default(); 2];
+            if by_pointer {
+                fixture.click_at(button.rect.center());
+            } else {
+                fixture.access(crate::testing::focus::AccessActionKind::Click, &button);
+            }
+            fixture.settle();
+            let [shown, measured] = *seen.borrow();
+            assert_eq!(shown.clicked, 1, "{way}: the run that shows the rail reports the click once");
+            assert!(measured.runs > 0, "{way}: the parent measured the rail");
+            assert_eq!((measured.clicked, measured.responses), (0, 0), "{way}: a measuring run reports no click");
+            let place = measured.place.expect("a measuring run reports the button");
+            assert!(place.contains(button.rect.center()), "{way}: it reports the button where it is shown: {place:?}");
+        }
+    }
 }
 
 /// How the slot grid took part in the last frame: (ran, replayed).

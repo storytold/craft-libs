@@ -708,6 +708,8 @@ pub struct OpenDialog {
     pub key: Option<String>,
     /// [`StackDialog::json_fields`].
     pub fields: Option<Value>,
+    /// [`StackDialog::modeless`] when the list was made; a dialog may change it while open.
+    pub modeless: bool,
 }
 
 /// One open dialog's opening, without its fields ([`DialogHost::openings`]): tells apart dialogs that share an id.
@@ -1229,11 +1231,17 @@ impl DialogHost {
         true
     }
 
-    /// The open dialogs in opening order (the top one last), with their fields.
+    /// The open dialogs in opening order (the top one last), with their fields and whether each is modeless.
     pub fn open_dialogs(&self) -> Vec<OpenDialog> {
         self.open
             .iter()
-            .map(|dialog| OpenDialog { id: dialog.id(), parent: dialog.parent_id(), key: dialog.key(), fields: dialog.json_fields() })
+            .map(|dialog| OpenDialog {
+                id: dialog.id(),
+                parent: dialog.parent_id(),
+                key: dialog.key(),
+                fields: dialog.json_fields(),
+                modeless: dialog.modeless(),
+            })
             .collect()
     }
 
