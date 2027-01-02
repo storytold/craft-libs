@@ -136,7 +136,7 @@ testgen::{all_cases, merged_only, layered, small, sample_descriptor, pattern_pla
 | Area | Read | Write | Typed | Notes |
 |---|:-:|:-:|:-:|---|
 | Header, PSD v1 / PSB v2 | ✓ | ✓ | ✓ | depth 1/8/16/32; all 8 color modes plus `Unknown` |
-| Color mode data | ✓ | ✓ | raw | indexed palette is used by `composite_rgba8` |
+| Color mode data | ✓ | ✓ | raw | indexed palette is used by `composite_rgba8`; `hdr::view_settings` / `hdr::toning_data_with_view` read and write the view settings (method, Exposure, Gamma) in the record of a 32-bit file |
 | Image resources | ✓ | ✓ | partial | 1005, 1024, 1026, 1033/1036 (raw), 1037, 1039, 1049, 1057, 1058, 1060, 1069 |
 | Layer records | ✓ | ✓ | ✓ | flags, clipping, filler, blending ranges (raw + accessor) |
 | Layer masks | ✓ | ✓ | ✓ | 20 / 36-byte forms, mask parameters, real mask; unparseable masks stay raw |
