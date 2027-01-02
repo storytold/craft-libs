@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: embedded Symbol and Dingbats fonts draw their own glyphs
+
+- An embedded TrueType font with a Symbol or Zapf Dingbats name, marked symbolic and without a (3, 0) `cmap` subtable, reads
+  a code through its (1, 0) subtable before its Unicode one. Code 0x41 in Symbol draws Alpha where it could draw a Latin
+  A, also when the font names WinAnsi or MacRoman as its encoding. Other fonts are read as before.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
