@@ -1129,6 +1129,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
     let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
+    raw_input::strip_multitouch_primary(ctx, viewport, &mut events);
     let external_modal = external_modal_open(ctx);
     if external_modal {
         pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);

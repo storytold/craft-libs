@@ -876,18 +876,19 @@ impl<T: Copy> PressMachine<T> {
             open.abandoned = true;
             open.reported = true;
         }
+        if let Some((target, start, dragging)) = self.removed.take() {
+            cancelled = Some((target, start, PressCancel::Removed, false, dragging));
+            self.open = None;
+        } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
+            cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
+            self.open = None;
+        }
         if let Some(open) = self.open
             && let Some((at, click)) = open.released_at
             && !open.owes_phase()
         {
             released = Some((open.target, open.start, at, open.dragging, click, open.silent));
             final_move = open.moves_to(at);
-            self.open = None;
-        }
-        if let Some((target, start, dragging)) = self.removed.take() {
-            cancelled = Some((target, start, PressCancel::Removed, false, dragging));
-        } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
-            cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
             self.open = None;
         }
         // The press was held through to this pass: judged before its events, so a release in this pass after the hold
@@ -938,7 +939,10 @@ impl<T: Copy> PressMachine<T> {
                     // press is only a target's that senses `CONTEXT_CLICK`, which clicks and drags with it; a target that
                     // only drags (a transform box) leaves it to the context target under it.
                     let capture_only = button != PointerButton::Primary;
-                    if !matches!(button, PointerButton::Primary | PointerButton::Middle | PointerButton::Secondary) || self.open.is_some() {
+                    if input.cancel.is_some()
+                        || !matches!(button, PointerButton::Primary | PointerButton::Middle | PointerButton::Secondary)
+                        || self.open.is_some()
+                    {
                         continue;
                     }
                     self.open = pick(at, button)
@@ -1651,6 +1655,26 @@ mod tests {
         assert!(!end.dragging, "a click-only part never drags");
         assert_eq!(end.activated, None, "the abandoned click activates nothing");
         assert!(machine.target().is_none(), "the release ends the press");
+    }
+
+    #[test]
+    fn a_gesture_cancel_overrides_a_held_release_and_blocks_a_same_pass_press() {
+        let mut machine = PressMachine::new();
+        let down =
+            machine.step(PassInput::new(&[press(0.0, 1.0), up(0.0)], SLOP, pos2(0.0, 0.0), false), |_, _| Some(PressPick::new(1u8, Sense::CLICK)));
+        assert!(matches!(down.phase, Some(PressPhase::Down { .. })) && machine.release_held());
+        let cancelled = machine.step(PassInput::new(&[], SLOP, pos2(0.0, 0.0), false).cancel(Some(PressCancel::Gesture)), |_, _| {
+            Some(PressPick::new(1u8, Sense::CLICK))
+        });
+        assert!(matches!(cancelled.phase, Some(PressPhase::Cancel { reason: PressCancel::Gesture, .. })));
+        assert_eq!(cancelled.activated, None);
+
+        let same_pass = machine
+            .step(PassInput::new(&[press(0.0, 2.0), up(0.0)], SLOP, pos2(0.0, 0.0), false).cancel(Some(PressCancel::Gesture)), |_, _| {
+                Some(PressPick::new(1u8, Sense::CLICK))
+            });
+        assert_eq!((same_pass.target, same_pass.phase, same_pass.activated), (None, None, None));
+        assert!(!machine.release_held());
     }
 }
 

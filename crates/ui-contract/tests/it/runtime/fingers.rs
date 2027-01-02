@@ -189,3 +189,170 @@ fn a_second_finger_cancels_an_open_press_and_two_fingers_moving_together_give_th
     frames.idle(1, &mut show_taker);
     assert!(pans.borrow().iter().any(|pan| pan.x > 0.0), "two fingers moving right give the taker a rightward pan: {:?}", pans.borrow());
 }
+
+#[trial]
+fn a_two_finger_gesture_routes_at_the_touch_centre_even_when_the_pointer_hover_is_elsewhere() {
+    type ReceivedShares = Rc<RefCell<Vec<(Id, Option<Pos2>, f32, Vec2)>>>;
+    let left_id = Id::unique("left_field");
+    let right_id = Id::unique("right_canvas");
+    let received = ReceivedShares::default();
+    let sink = received.clone();
+    let mut show_takers = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        register(&ctx, WheelTaker::new(left_id, Rect::from_min_size(Pos2::ZERO, Vec2::splat(150.0))).vertical(true).field(true).gated(true));
+        register(
+            &ctx,
+            WheelTaker::new(right_id, Rect::from_min_size(Pos2::new(200.0, 0.0), Vec2::splat(300.0))).horizontal(true).vertical(true).zoom(true),
+        );
+        for id in [left_id, right_id] {
+            if let Some(wheel) = take_share(&ctx, id) {
+                sink.borrow_mut().push((id, wheel.at, wheel.touch_zoom, wheel.touch_pan));
+            }
+        }
+    };
+    let at_touch =
+        |id: u64, phase: TouchPhase, pos: Pos2| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_takers);
+    // Hover stays over `left_field` while two fingers pinch and pan over `right_canvas`.
+    frames.frame(vec![pointer::moved(Pos2::new(40.0, 40.0))], &mut show_takers);
+    frames.frame(
+        vec![at_touch(0, TouchPhase::Start, Pos2::new(260.0, 120.0)), at_touch(1, TouchPhase::Start, Pos2::new(340.0, 120.0))],
+        &mut show_takers,
+    );
+    frames.frame(
+        vec![at_touch(0, TouchPhase::Move, Pos2::new(250.0, 150.0)), at_touch(1, TouchPhase::Move, Pos2::new(410.0, 150.0))],
+        &mut show_takers,
+    );
+    let shares = received.borrow().clone();
+    assert_eq!(shares.len(), 1, "the touch gesture routes to the taker under the fingers' midpoint: {shares:?}");
+    let (owner, at, zoom, pan) = shares[0];
+    assert_eq!(owner, right_id);
+    assert!(at.is_some_and(|pos| pos.distance(Pos2::new(330.0, 150.0)) < 1.0), "anchored at touch.center: {at:?}");
+    assert!(zoom > 1.9 && (pan.y - 30.0).abs() < 1.0, "zoom={zoom}, pan={pan:?}");
+}
+
+#[trial]
+fn two_fingers_landing_with_an_emulated_primary_press_in_one_frame_never_click() {
+    let pad = vec![ProbeRoot::new("pad", Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 100.0)), Sense::CLICK)];
+    let clicks = Rc::new(Cell::new(0_usize));
+    let seen = clicks.clone();
+    let mut show_pad = move |ui: &mut Ui| {
+        let reports = show(ui, &pad);
+        if reports[0].root.activated {
+            seen.set(seen.get() + 1);
+        }
+    };
+    let at_touch =
+        |id: u64, phase: TouchPhase, pos: Pos2| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None };
+    let f0 = Pos2::new(140.0, 140.0);
+    let f1 = Pos2::new(220.0, 140.0);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_pad);
+    frames.frame(
+        vec![at_touch(0, TouchPhase::Start, f0), pointer::moved(f0), pointer::press(f0), at_touch(1, TouchPhase::Start, f1), pointer::release(f0)],
+        &mut show_pad,
+    );
+    frames.frame(vec![at_touch(0, TouchPhase::End, f0), at_touch(1, TouchPhase::End, f1), Event::PointerGone], &mut show_pad);
+    frames.idle(2, &mut show_pad);
+    assert_eq!(clicks.get(), 0, "aborted primary press from a two-finger touchdown must never click");
+}
+
+#[trial]
+fn pen_hover_move_after_lift_leaves_the_next_single_finger_tap_intact() {
+    let pad = vec![ProbeRoot::new("pad", Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 100.0)), Sense::CLICK)];
+    let clicks = Rc::new(Cell::new(0_usize));
+    let seen = clicks.clone();
+    let mut show_pad = move |ui: &mut Ui| {
+        let reports = show(ui, &pad);
+        if reports[0].root.activated {
+            seen.set(seen.get() + 1);
+        }
+    };
+    let at_touch =
+        |id: u64, phase: TouchPhase, pos: Pos2| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None };
+    let pen = Pos2::new(140.0, 140.0);
+    let finger = Pos2::new(180.0, 140.0);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_pad);
+    // A pen lifts (`End`) and immediately reports a hover `Move` with no preceding `Start`.
+    frames.frame(
+        vec![
+            at_touch(0, TouchPhase::Start, pen),
+            pointer::moved(pen),
+            pointer::press(pen),
+            at_touch(0, TouchPhase::End, pen),
+            pointer::release(pen),
+            at_touch(0, TouchPhase::Move, pen + Vec2::new(4.0, 0.0)),
+        ],
+        &mut show_pad,
+    );
+    frames.idle(2, &mut show_pad);
+    let after_pen = clicks.get();
+    assert_eq!(after_pen, 1, "the pen contact itself clicked once");
+
+    // A later single-finger tap must not treat the hovering pen as a second down contact.
+    frames.frame(
+        vec![
+            at_touch(1, TouchPhase::Start, finger),
+            pointer::moved(finger),
+            pointer::press(finger),
+            at_touch(1, TouchPhase::End, finger),
+            pointer::release(finger),
+            Event::PointerGone,
+        ],
+        &mut show_pad,
+    );
+    frames.idle(2, &mut show_pad);
+    assert_eq!(clicks.get(), 2, "a single-finger tap after pen hover still activates");
+}
+
+#[trial]
+fn a_new_single_finger_tap_after_two_fingers_lift_in_the_same_frame_still_clicks_and_keeps_injected_provenance() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+
+    let pad = vec![ProbeRoot::new("pad", Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 100.0)), Sense::CLICK)];
+    let clicks = Rc::new(Cell::new(0_usize));
+    let injected_passes = Rc::new(Cell::new(0_usize));
+    let (seen_clicks, seen_injected) = (clicks.clone(), injected_passes.clone());
+    let mut show_pad = move |ui: &mut Ui| {
+        if WindowHost::of(ui.ctx()).injected_pass() {
+            seen_injected.set(seen_injected.get() + 1);
+        }
+        let reports = show(ui, &pad);
+        if reports[0].root.activated {
+            seen_clicks.set(seen_clicks.get() + 1);
+        }
+    };
+    let at_touch =
+        |id: u64, phase: TouchPhase, pos: Pos2| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None };
+    let (f0, f1, f2) = (Pos2::new(130.0, 140.0), Pos2::new(210.0, 140.0), Pos2::new(170.0, 150.0));
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_pad);
+
+    // Queue an injected move right before a physical 2-finger touchdown whose aborted primary press/release is stripped:
+    // stripping the physical button events must leave the appended injected move's provenance and step ownership aligned.
+    WindowHost::of(&frames.ctx).inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(Pos2::new(160.0, 140.0), Mods::NONE, None));
+    frames
+        .frame(vec![at_touch(0, TouchPhase::Start, f0), pointer::press(f0), at_touch(1, TouchPhase::Start, f1), pointer::release(f0)], &mut show_pad);
+    assert!(injected_passes.get() > 0, "the appended injected move kept its injected-pass provenance");
+    assert_eq!(clicks.get(), 0, "the aborted multi-touch press did not click");
+
+    // In one batch, both existing contacts end and a fresh single-finger tap begins and ends.
+    frames.frame(
+        vec![
+            at_touch(0, TouchPhase::End, f0),
+            at_touch(1, TouchPhase::End, f1),
+            at_touch(2, TouchPhase::Start, f2),
+            pointer::moved(f2),
+            pointer::press(f2),
+            at_touch(2, TouchPhase::End, f2),
+            pointer::release(f2),
+            Event::PointerGone,
+        ],
+        &mut show_pad,
+    );
+    frames.idle(2, &mut show_pad);
+    assert_eq!(clicks.get(), 1, "the fresh single-finger tap after the two contacts ended still clicks");
+}

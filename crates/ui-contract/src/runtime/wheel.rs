@@ -1203,13 +1203,20 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     // A field its dialog focused on opening, which no press, key or request has moved since, was not the user's
     // choice: outside it the wheel goes by position, as with `pointer_scoped_field_wheel`.
     let field_by_pointer = pointer_scoped_field_wheel || (wheel_in.is_some() && focus::focus_came_with_open(ctx));
+    let touch = frame.as_ref().and_then(|frame| frame.multi_touch);
+    let touch_moves = touch.is_some_and(|touch| touch.zoom != 1.0 || touch.rotation != 0.0 || touch.translation != Vec2::ZERO);
     // A text field the app drew itself holds key focus: it reads its own wheel.
     let app_field = wheel_in.is_some() && focus::record(ctx, viewport).host_text;
-    let hover = pass_pointer.hover.or(frame.as_ref().and_then(|frame| frame.pos));
-    // A popup the pointer is over, opened above the focused field's layer, and the canvas a modal keeps open below it
-    // take the wheel by position.
-    let by_position =
-        wheel_in.is_some() && hover.is_some_and(|at| focus::popup_above_focus(ctx, at) || hole.as_ref().is_some_and(|hole| hole.answers(at)));
+    let hover = touch
+        .filter(|_| touch_moves)
+        .map(|touch| touch.center)
+        .or(pass_pointer.hover)
+        .or_else(|| frame.as_ref().and_then(|frame| frame.pos))
+        .or_else(|| touch.map(|touch| touch.center));
+    // Moving multi-touch fingers act at their midpoint; a popup above the focused field's layer and the canvas a modal
+    // keeps open below it also take the wheel by position.
+    let by_position = touch_moves
+        || (wheel_in.is_some() && hover.is_some_and(|at| focus::popup_above_focus(ctx, at) || hole.as_ref().is_some_and(|hole| hole.answers(at))));
     let last_press = pass_pointer.events.iter().rposition(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Primary, .. }));
     let pressed_on = last_press
         .and_then(|at| match pass_pointer.events[at] {

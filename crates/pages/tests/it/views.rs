@@ -827,8 +827,8 @@ fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
     let (plain_zoom, plain) = run(egui::Vec2::ZERO);
     let (mixed_zoom, mixed) = run(pan);
     assert!((plain_zoom - mixed_zoom).abs() < 1e-9, "the two samples have the same pinch");
-    assert!((plain.0 - mixed.0 - f64::from(pan.x)).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
-    assert!((plain.1 - mixed.1 - f64::from(pan.y)).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
+    assert!((plain.0 - mixed.0 - f64::from(pan.x) * mixed_zoom).abs() < 0.1, "horizontal pan scaled by zoom: {plain:?} vs {mixed:?}");
+    assert!((plain.1 - mixed.1 - f64::from(pan.y) * mixed_zoom).abs() < 0.1, "vertical pan scaled by zoom: {plain:?} vs {mixed:?}");
 }
 
 #[trial]
@@ -3550,4 +3550,102 @@ fn detail_textures_are_evicted_when_zoom_returns_to_normal() {
     state.borrow_mut().zoom = 1.0;
     fixture.settle();
     assert_eq!(resident.get(), 1, "returning to normal zoom evicts the unused detail texture");
+}
+
+#[trial]
+fn a_stationary_thumb_pinch_on_the_page_view_keeps_both_fingers_on_their_page_points() {
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 1.5;
+        s.continuous = true;
+    })));
+    let placed = Rc::new(RefCell::new(Vec::<PlacedPage>::new()));
+    let (kept, recorded) = (Rc::clone(&state), Rc::clone(&placed));
+    let pages = DemoPages::new(3);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = kept.borrow().clone();
+        let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show(ui, |_, _| ());
+        *recorded.borrow_mut() = out.pages;
+        *kept.borrow_mut() = now;
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    let page0 = placed.borrow().iter().find(|p| p.page == 0).expect("page 0 placed").clone();
+    let thumb = egui::pos2(380.0, 260.0);
+    let index_start = thumb + vec2(80.0, 60.0);
+    let index_end = thumb + vec2(140.0, 105.0);
+    let (thumb_pt, index_pt) = (page0.to_page(thumb), page0.to_page(index_start));
+    let touch = |id: u64, phase: egui::TouchPhase, pos: egui::Pos2| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    };
+
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Start, thumb), touch(1, egui::TouchPhase::Start, index_start)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Move, thumb), touch(1, egui::TouchPhase::Move, index_end)]);
+    let after = placed.borrow().iter().find(|p| p.page == 0).expect("page 0 placed").clone();
+    assert!(after.scale > page0.scale * 1.6, "page scale grew with the pinch: {} -> {}", page0.scale, after.scale);
+    assert!(after.to_screen(thumb_pt).distance(thumb) < 1.0, "thumb page point stayed under thumb: {:?}", after.to_screen(thumb_pt));
+    assert!(after.to_screen(index_pt).distance(index_end) < 1.0, "index page point followed index finger: {:?}", after.to_screen(index_pt));
+}
+
+#[trial]
+fn pinching_a_fitted_single_page_view_never_turns_to_the_next_page() {
+    let make = || {
+        rig_with(
+            DemoPages::new(4),
+            state_with(|s| {
+                s.continuous = false;
+                s.fit = Fit::Page;
+            }),
+            NavigationOptions::default(),
+            false,
+            |_, _| (),
+        )
+    };
+    let touch = |id: u64, phase: egui::TouchPhase, pos: egui::Pos2| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    };
+    let turn_scroll = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let thumb = egui::pos2(450.0, 460.0);
+    let index_start = egui::pos2(450.0, 360.0);
+
+    // Genuine two-finger touch pinch on a fitted single-page view.
+    let Rig { mut fixture, state, .. } = make();
+    let before_zoom = state.borrow().zoom;
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Start, thumb), touch(1, egui::TouchPhase::Start, index_start)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Move, thumb), touch(1, egui::TouchPhase::Move, egui::pos2(450.0, 240.0))]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Move, thumb - vec2(0.0, 50.0)), touch(1, egui::TouchPhase::Move, egui::pos2(450.0, 190.0))]);
+    assert_eq!(state.borrow().current, 0, "pinching a fitted single-page view stays on page 0");
+    assert!(state.borrow().zoom > before_zoom, "the pinch zoomed page 0");
+
+    // Control: the same downward scroll without a pinch turns the fitted single-page view to page 1.
+    let Rig { mut fixture, state, .. } = make();
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![turn_scroll.clone()]);
+    assert_eq!(state.borrow().current, 1, "control scroll turns the fitted single-page view when not pinching");
+
+    // Combined scroll + pinch-in (keeping the page fitted vertically so `edge_ahead` remains at the turn boundary)
+    // must zoom without turning to page 1.
+    let Rig { mut fixture, state, .. } = make();
+    let fitted_zoom = state.borrow().zoom;
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Start, thumb), touch(1, egui::TouchPhase::Start, egui::pos2(450.0, 260.0))]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Move, thumb), touch(1, egui::TouchPhase::Move, egui::pos2(450.0, 310.0)), turn_scroll]);
+    assert_eq!(state.borrow().current, 0, "scroll combined with a pinch on a fitted single-page view must not turn the page");
+    assert!(state.borrow().zoom < fitted_zoom, "the pinch-in still zoomed page 0");
 }
