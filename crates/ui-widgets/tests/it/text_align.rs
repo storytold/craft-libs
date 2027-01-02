@@ -58,6 +58,7 @@ fn a_wrapped_text_places_its_lines_by_its_align() {
         assert!(rows.iter().all(|row| (row.center() - rect.center().x).abs() <= SAME), "doc {doc}: every line is centred in {rect:?}: {rows:?}");
 
         let (rect, rows) = lines(Some(HAlign::End), doc);
+        assert!(rows.len() > 1, "doc {doc}: the end-aligned text wraps: {rows:?}");
         assert!(rows.iter().all(|row| (row.max - rect.right()).abs() <= SAME), "doc {doc}: every line ends at the end edge of {rect:?}: {rows:?}");
     }
 }

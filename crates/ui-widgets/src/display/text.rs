@@ -113,7 +113,8 @@ pub struct Text {
     #[prop]
     elide: Elide,
     /// Where the lines sit in the text's width: the shorter lines of a wrapped text, and a line in a rect wider than
-    /// it. At the start edge unless set; a style that sets `TextLook::align` places them instead.
+    /// it. At the start edge unless set. A style that sets `TextLook::align` places plain and styled text instead;
+    /// the document spans of [`Text::spans`] take no look, so the prop alone places them.
     #[prop]
     align: HAlign,
     /// The styled spans that replace the label's text; empty for plain text.
