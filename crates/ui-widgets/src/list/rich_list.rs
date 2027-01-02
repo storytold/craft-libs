@@ -64,6 +64,16 @@ pub trait RichRows<K>: DisplayOrder<K> {
     fn guess(&self, _at: usize, _width: f32) -> f32 {
         72.0
     }
+
+    /// Whether row `at` is being written, or goes on by itself: an answer until its last word, also while it pauses, a line that
+    /// says what runs, a tool that works. A list that follows its end goes on with what changes in such a row and comes beside
+    /// it, wherever the person presses meanwhile. What a press on it does change, as "Show more" in an answer, the app marks as
+    /// the person's with [`RichListState::hold`], before the change. Say `Some` for all rows, `Some(false)` for those that are
+    /// done: a conversation should. `None`, the default, has the list guess, and take a pause of two seconds for the end of an
+    /// answer.
+    fn is_live(&self, _at: usize) -> Option<bool> {
+        None
+    }
 }
 
 /// The places of the blocks of a row that was laid out.
@@ -231,8 +241,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
     /// ([`ListWindow::hold`]); false if there is no such row. The list does this by itself for the row that is pressed, or has
     /// the focus while a key is pressed, also where a control in it is, if it changes or rows come directly after it within
     /// a second ([`RowWindow::act_on`]), the last row ("Show more" on the newest message) too. So this is for a change that
-    /// comes from elsewhere, as from a menu or a command, for rows that come later, as from a server, and for a row that is
-    /// opened while it is being written: call it before the change.
+    /// comes from elsewhere, as from a menu or a command, and for rows that come later, as from a server. It is also how the app
+    /// says that a change is the person's in a row that is [live](RichRows::is_live), or directly beside one, which is otherwise
+    /// taken to come by itself: as the press on "Show more" in an answer arrives, or on the header of a group right before it,
+    /// call this and then change the rows. What was pressed then stays in place, while the answer goes on too. Call it before the
+    /// change.
     ///
     /// A list that follows its end stops that with it, if the row is in view, until the person scrolls to the end, closes what was
     /// opened so that nothing is left below the view, or the app calls [`follow_end`](Self::follow_end).
@@ -465,6 +478,10 @@ impl<K: Clone + Eq + Hash, S: RichRows<K> + ?Sized> ItemSource<K> for Source<'_,
 
     fn is_slow(&self, at: usize) -> bool {
         weight(&self.plan(at).blocks, HEAVY) >= HEAVY
+    }
+
+    fn is_live(&self, at: usize) -> Option<bool> {
+        self.rows.is_live(at)
     }
 
     fn measure_extent(&self, at: usize, key: &ExtentKey) -> Option<MeasuredExtent> {

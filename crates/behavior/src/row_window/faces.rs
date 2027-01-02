@@ -328,8 +328,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let (is_after, is_before) = (places().any(|seen| seen < at), places().any(|seen| seen > at));
         let was = |rows: &HashSet<K>| run.iter().any(|row| rows.contains(row));
         let frame = self.frame.as_ref();
-        // The person sees that something comes of a press.
-        let is_opened = at.checked_sub(1).and_then(|at| self.list.key_at(at)).is_some_and(|row| self.list.is_opening_after(row));
+        // The person sees that something comes of a press. What comes beside a live row does not.
+        let is_by_itself = || self.list.is_any_live(run.iter().chain(self.list.key_at(at + run.len())));
+        let is_opened = at.checked_sub(1).and_then(|at| self.list.key_at(at)).is_some_and(|row| self.list.is_opening_after(row)) && !is_by_itself();
         if is_opened || frame.is_some_and(|frame| was(&frame.covered)) {
             return Waits::Covered;
         }

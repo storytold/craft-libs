@@ -311,10 +311,11 @@ impl<K> SavedPosition<K> {
 const NOTHING_CAME: f64 = 1.0;
 /// The same in paints, for a list that is told no time.
 const PAINTS: u8 = 64;
-/// For this many seconds after it changed a row counts as one that is being written: an answer may pause between two words.
+/// Where the source does not say which rows are live: for this many seconds after it changed a row counts as one that is being
+/// written, as an answer may pause between two words.
 const WRITTEN: f64 = 2.0;
-/// Rows that come beside a row that is being written are by the person who pressed there if they come within this many seconds.
-/// Later ones are by whoever writes.
+/// Rows that come beside a row that is guessed to be written are by the person who pressed there if they come within this many
+/// seconds. Later ones are by whoever writes.
 const AT_ONCE: f64 = 0.1;
 
 /// The row that the person acts on ([`ListWindow::hold`], [`ListWindow::act_on`]).
@@ -325,7 +326,7 @@ struct Acting<K> {
     is_certain: bool,
     /// Whether the row is the last one of a list that follows its end, which goes on with what comes after it.
     follows: bool,
-    /// Whether the row was being written when the person acted on it: then it changes by itself.
+    /// Whether the row was live or being written when the person acted on it, or is since: then it changes by itself.
     is_written: bool,
     /// When the person acted on it.
     at: Option<f64>,
@@ -658,6 +659,8 @@ pub struct ListWindow<K> {
     clock: Option<f64>,
     /// The rows that changed on screen lately, not by what the person did to them, and when.
     written: Vec<(K, f64)>,
+    /// The rows near the view that the source says are live, `None` where it says of none whether it is.
+    live: Option<Vec<K>>,
     view: f64,
     /// What the view reserves at its start and end.
     insets: (f64, f64),
@@ -699,6 +702,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             off_end: None,
             clock: None,
             written: Vec::new(),
+            live: None,
             view: length(view),
             insets: (0.0, 0.0),
             overscan,
@@ -1038,9 +1042,46 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.written.extend(changed.into_iter().map(|key| (key, now)));
     }
 
-    /// Whether the row `key` is being written, by itself.
+    /// Whether the row `key` changes by itself: the source says so, or where it says nothing the row did lately.
     fn is_written(&self, key: &K) -> bool {
-        self.clock.is_some_and(|now| self.written.iter().any(|(row, at)| row == key && now <= at + WRITTEN))
+        match &self.live {
+            Some(live) => live.contains(key),
+            None => self.clock.is_some_and(|now| self.written.iter().any(|(row, at)| row == key && now <= at + WRITTEN)),
+        }
+    }
+
+    /// Whether the source says which rows are live.
+    pub(crate) fn knows_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Whether the source says that one of `rows` is live.
+    pub(crate) fn is_any_live<'a>(&self, mut rows: impl Iterator<Item = &'a K>) -> bool
+    where
+        K: 'a,
+    {
+        self.live.as_ref().is_some_and(|live| rows.any(|key| live.contains(key)))
+    }
+
+    /// The rows near the view that are live, as the source says in the pass that shows them.
+    pub(crate) fn set_live(&mut self, rows: Vec<K>) {
+        self.live = Some(rows);
+    }
+
+    /// The source says that the row `key` is live by now, before the list is brought in line with it. One that was in the last
+    /// pass still counts: its last change may come as it ends.
+    pub(crate) fn add_live(&mut self, key: K) {
+        if let Some(acting) = self.acting.as_mut().filter(|acting| acting.key == key) {
+            acting.is_written = true;
+        }
+        if let Some(live) = self.live.as_mut().filter(|live| !live.contains(&key)) {
+            live.push(key);
+        }
+    }
+
+    /// The row after the one that the person acts on.
+    pub(crate) fn after_acted_on(&self) -> Option<&K> {
+        self.key_at(self.index_of(self.held_row()?)? + 1)
     }
 
     /// Goes back to how the list was made, before anything was painted or moved: at its end if it is `end_anchored`, else at
@@ -1053,7 +1094,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         (self.origin, self.aim, self.sought, self.hold) = (None, None, None, None);
         (self.toward, self.was, self.backward, self.moved) = (None, None, false, true);
         (self.acting, self.off_end) = (None, None);
-        self.written.clear();
+        (self.live, self.written) = (None, Vec::new());
         self.shown.clear();
     }
 
@@ -1092,8 +1133,9 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
 
     /// The person did something to the row `key` at `now`, on the clock of [`pass_at`](Self::pass_at), which may change it or
     /// the rows after it, or nothing. Until it is known, a list that follows its end goes on. Where such a change comes within a
-    /// second the row stays where it was painted, as one that is held. What changes by itself is none: a row that was being
-    /// written before, one that goes away or gets another key after this one, and what comes after the last one.
+    /// second the row stays where it was painted, as one that is held. What changes by itself is none: a row that is live or was
+    /// being written before, what comes beside it, one that goes away or gets another key after this one, and what comes after the
+    /// last one.
     pub(crate) fn act_on(&mut self, key: &K, now: f64) {
         let Some(at) = self.index_of(key) else { return };
         self.clock = Some(now);
@@ -1185,7 +1227,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
 
     /// Whether the person may have opened the row `key`: what it shows then is for them.
     pub(crate) fn is_opening(&self, key: &K) -> bool {
-        self.acting.as_ref().is_some_and(|acting| acting.key == *key && !acting.is_written)
+        self.acting.as_ref().is_some_and(|acting| acting.key == *key && (acting.is_certain || !acting.is_written))
     }
 
     /// Whether the person may have opened a group of rows after the row `key`.
@@ -1217,9 +1259,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         }
     }
 
-    /// The same where another row comes right after the row acted on than `before`, which `was_last` or not.
-    fn change_after_acted_on(&mut self, before: &K, was_last: bool) {
-        let is_written = self.is_written(before) || self.acting.as_ref().is_some_and(|acting| acting.is_written);
+    /// The same where the row `after` comes right after the row acted on now and `before` did, which `was_last` or not.
+    fn change_after_acted_on(&mut self, before: &K, after: &K, was_last: bool) {
+        let is_written =
+            self.is_written(before) || self.is_any_live(std::iter::once(after)) || self.acting.as_ref().is_some_and(|acting| acting.is_written);
+        if is_written && self.knows_live() {
+            return;
+        }
         // A last row that is gone was replaced, or is there no more, without the person.
         let is_there = self.index_of(before).is_some();
         if is_there || !(was_last || is_written) {
@@ -1859,6 +1905,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             .chain(self.shown.iter_mut().map(|row| &mut row.key))
             .chain(self.acting.as_mut().map(|acting| &mut acting.key))
             .chain(self.written.iter_mut().map(|(key, _)| key))
+            .chain(self.live.iter_mut().flatten())
             .for_each(renamed);
         let is_own = self.held_row() == Some(&new);
         self.note_change(is_own, is_own);
@@ -1940,7 +1987,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             } else if let (Some(before), Some(after)) = (before, after)
                 && before != after
             {
-                self.change_after_acted_on(&before, was_last);
+                self.change_after_acted_on(&before, &after, was_last);
             }
         }
         self.land_far_gap();

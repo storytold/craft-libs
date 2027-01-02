@@ -235,6 +235,16 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         false
     }
 
+    /// Whether entry `at` is being written, or goes on by itself: an answer until its last word, also while it pauses, a line
+    /// that says what runs, a tool that works. What changes in such an entry, and what comes beside it, is then not taken for
+    /// something that the person opened by a press ([`RowWindow::act_on`](crate::RowWindow::act_on)), however long after the
+    /// last change it comes. It is asked of the entries near the view. Say `Some` for all entries or for none: `Some(false)`
+    /// for those that are done. `None`, the default, has the window guess by what changed in the last two seconds, and so take a
+    /// pause for the end.
+    fn is_live(&self, _at: usize) -> Option<bool> {
+        None
+    }
+
     /// Every row is auto-height, every key is unique, and `index_of` looks up a key without
     /// scanning the source. A span layout can restore measurements by their known keys when
     /// the source also reports its display order's `revision`.

@@ -313,9 +313,14 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// list goes on following its end.
     ///
     /// What comes without the person ends the following never: later changes, rows that come after the last one, a last row
-    /// that goes away or gets another key, and the changes of a row that was being written before, as an answer is. One counts
-    /// as being written for two seconds after it was painted with other [content](ItemSource::content). Rows that come beside
-    /// it are only then by the person if they come at once. So use `hold` for what is opened in such a row, or beside it later.
+    /// that goes away or gets another key, and the changes of a row that the source says is [live](ItemSource::is_live), as an
+    /// answer that is being written, with the rows that come directly before or after it. Where a press does change such a row, as
+    /// "Show more" in an answer, the app says that this change is the person's: it calls [`ListWindow::hold`] as the press
+    /// arrives, before it changes the row.
+    ///
+    /// A source that never says which rows are live has them guessed: one counts as being written for two seconds after it was
+    /// painted with other [content](ItemSource::content). So a press in a longer pause may end the following as the answer goes on.
+    /// Rows that come beside such a row are only then by the person if they come at once.
     pub fn act_on(&mut self, key: &K, now: f64) {
         self.list.act_on(key, now);
     }
@@ -484,6 +489,34 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
     /// forward. It changes nothing on screen by itself, and can be called again in a frame, after a scroll in it.
     pub fn arrange(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K> {
         self.list.pass_at(now);
+        self.look_for_live(source);
+        let arranged = self.arranged(source, key, view, now);
+        self.note_live(source, &arranged);
+        arranged
+    }
+
+    /// Asks the source whether the rows that a press may change are live now, before the list takes what changed.
+    fn look_for_live(&mut self, source: &(impl ItemSource<K> + ?Sized)) {
+        let Some(acted_on) = self.list.held_row().filter(|_| self.list.knows_live()) else { return };
+        let place = |key: &K| source.index_of(key).filter(|at| *at < source.len());
+        let at = place(acted_on);
+        let after = self.list.after_acted_on().and_then(place);
+        let near = [at, at.map(|at| at + 1).filter(|at| *at < source.len()), after];
+        let live: Vec<K> = near.into_iter().flatten().filter(|at| source.is_live(*at) == Some(true)).map(|at| source.key(at)).collect();
+        live.into_iter().for_each(|key| self.list.add_live(key));
+    }
+
+    /// Keeps which of the rows that `arranged` shows, or holds back, are live, for the next press.
+    fn note_live(&mut self, source: &(impl ItemSource<K> + ?Sized), arranged: &Arranged<K>) {
+        let waiting = self.held_back.keys().filter_map(|key| self.list.index_of(key));
+        let near = arranged.rows.iter().copied().chain(waiting).filter(|at| *at < source.len());
+        let said: Vec<(usize, bool)> = near.filter_map(|at| Some((at, source.is_live(at)?))).collect();
+        if !said.is_empty() || self.list.knows_live() {
+            self.list.set_live(said.into_iter().filter(|(_, is_live)| *is_live).map(|(at, _)| source.key(at)).collect());
+        }
+    }
+
+    fn arranged(&mut self, source: &(impl ItemSource<K> + ?Sized), key: ExtentKey, view: f32, now: f64) -> Arranged<K> {
         if self.key != Some(key) {
             match self.key {
                 Some(before) if same_but_faces(&before, &key) => self.take_faces(&before, &key),

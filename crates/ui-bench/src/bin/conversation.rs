@@ -149,6 +149,10 @@ impl RichRows<i64> for Messages {
     fn guess(&self, _: usize, _: f32) -> f32 {
         260.0
     }
+
+    fn is_live(&self, at: usize) -> Option<bool> {
+        Some(self.written.contains_key(&self.key(at)))
+    }
 }
 
 #[derive(Default)]

@@ -49,6 +49,8 @@ struct Messages {
     is_plain: bool,
     /// How high the line in each is.
     line: f32,
+    /// The message that is being written, where the app says which it is.
+    live: Option<u64>,
 }
 
 /// The fonts of the trials have every character of these.
@@ -80,7 +82,8 @@ fn message(key: u64, written: u32, is_plain: bool, line: f32) -> RowPlan {
 
 impl Messages {
     fn new(rows: u64) -> Self {
-        let mut messages = Messages { keys: (0..rows).collect(), plans: HashMap::new(), made: Arc::default(), is_plain: false, line: 2.0 };
+        let (keys, plans, made) = ((0..rows).collect(), HashMap::new(), Arc::default());
+        let mut messages = Messages { keys, plans, made, is_plain: false, line: 2.0, live: None };
         (0..rows).for_each(|key| messages.write(key, 0));
         messages
     }
@@ -133,6 +136,10 @@ impl RichRows<u64> for Messages {
             made.fetch_add(1, Ordering::Relaxed);
             plan
         }))
+    }
+
+    fn is_live(&self, at: usize) -> Option<bool> {
+        self.live.map(|live| self.keys[at] == live)
     }
 }
 
@@ -858,6 +865,44 @@ fn a_press_that_opens_nothing_lets_the_list_follow() {
                     assert!(!is_full || rig.below_view().abs() < 0.1, "{context}, step {step}: {}", rig.below_view());
                 }
                 assert_eq!(buttons.opened.get().is_some(), !is_selecting);
+            }
+        }
+    }
+}
+
+/// An answer that the app calls live pauses for longer than any guess lasts, and a press on it copies it or opens more of it.
+/// After the first the list follows it on; what the app holds as the person's stays where it is, and the answer goes on too.
+#[trial]
+fn a_press_on_a_live_answer_that_pauses_is_the_persons_only_where_the_app_says_so() {
+    for opens in [false, true] {
+        let jobs = jobs();
+        let mut rows = Messages { line: 32.0, live: Some(299), ..Messages::plain(300) };
+        (0..300).for_each(|key| rows.write(key, 0));
+        let mut rig = Rig::new(rows, RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+        let buttons = Rc::new(Buttons::default());
+        rig.buttons = Some(Rc::clone(&buttons));
+        rig.finish(&jobs);
+        rig.rows.write(299, 1);
+        (0..200).for_each(|_| rig.frame(Vec::new()));
+        let top = |rig: &Rig| rig.seen.iter().find(|row| row.0 == 299).map(|row| row.1);
+        let (was, at) = (top(&rig), buttons.at.borrow()[&299].0.center());
+        rig.frame(vec![pointer::moved(at), pointer::press(at)]);
+        rig.frame(vec![pointer::release(at)]);
+        assert_eq!(buttons.opened.get(), Some(299));
+        if opens {
+            assert!(rig.state.hold(&299));
+            rig.rows.write(299, 3);
+        }
+        for frame in 0..60 {
+            if frame % 20 == 10 {
+                rig.rows.write(299, 4 + frame / 20);
+            }
+            rig.frame(Vec::new());
+            assert_eq!(rig.state.follows_end(), !opens, "frame {frame}");
+            if opens {
+                assert_eq!(top(&rig), was, "frame {frame}");
+            } else {
+                assert!(rig.below_view().abs() < 0.1, "frame {frame}: {}", rig.below_view());
             }
         }
     }

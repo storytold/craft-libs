@@ -37,6 +37,8 @@ struct Rows {
     loading_other: Cell<bool>,
     /// Whether the source can paint a row as it was before it was written again.
     paints_earlier: bool,
+    /// The rows that the source says are live, if it says that of any.
+    live: Option<Vec<u64>>,
     places: HashMap<u64, usize>,
     /// The questions asked of the source.
     reads: Cell<usize>,
@@ -55,6 +57,7 @@ impl Rows {
             loading: Cell::new(false),
             loading_other: Cell::new(false),
             paints_earlier: false,
+            live: None,
             places: HashMap::new(),
             reads: Cell::new(0),
             measures: Cell::new(0),
@@ -145,6 +148,10 @@ impl ItemSource<u64> for Rows {
 
     fn has_painted(&self, _: usize, _: u64) -> bool {
         self.paints_earlier
+    }
+
+    fn is_live(&self, at: usize) -> Option<bool> {
+        self.live.as_ref().map(|live| live.contains(&self.keys[at]))
     }
 
     fn content(&self, at: usize) -> Option<ContentHash> {
@@ -1125,6 +1132,114 @@ fn an_answer_that_is_written_beside_a_press_is_followed_to_its_end() {
                     assert!(frames == 1 || now.is_some_and(|now| (now - top).abs() < 1e-3), "{context}: from {top} to {now:?}");
                 }
                 top = now.unwrap_or(f64::NAN);
+            }
+        }
+    }
+}
+
+/// Where the source says which rows are live, an answer that goes on after any pause is followed, wherever the person pressed
+/// just before: on "Copy" in it, or on the message above it. So is what ends the pause in another way. What the person opens
+/// above it stays in place, and so does what they open in the answer itself where the app holds that.
+#[test]
+fn a_live_answer_that_goes_on_after_a_pause_is_followed_whatever_was_pressed() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        /// The last row goes on, with more than what it had: an answer, or a "Thinking" that turns into one.
+        GoesOn,
+        /// It says its last words, and is done in the same frame.
+        Ends,
+        /// It was done, and goes on again.
+        StartsAgain,
+        /// A row comes between the answer and the state line after it.
+        RowBeforeStateLine,
+        /// Or between the message that was pressed and the answer after it.
+        RowBeforeAnswer,
+        RowBeforeAnswerWaitsForFace,
+        /// The row that comes is the live one, as a tool that works.
+        LiveRow,
+        LastingKey,
+        OpensMessage,
+        OpensAnswerHeld,
+    }
+    use Then::*;
+    for pause in [0.5, 3.0, 10.0] {
+        for after in [0.05, 0.33, 0.75] {
+            for then in [
+                GoesOn,
+                Ends,
+                StartsAgain,
+                RowBeforeStateLine,
+                RowBeforeAnswer,
+                RowBeforeAnswerWaitsForFace,
+                LiveRow,
+                LastingKey,
+                OpensMessage,
+                OpensAnswerHeld,
+            ] {
+                let context = format!("{then:?}, {after} s after a press in a pause of {pause} s");
+                let mut rows = Rows::new(500).in_frame();
+                let has_state_line = then == RowBeforeStateLine;
+                let answer = if has_state_line { 498 } else { 499 };
+                rows.live = Some(vec![answer, 499]);
+                let mut window = window();
+                window.list_mut().follow_end();
+                let mut now = 0.0;
+                for step in 0..30 {
+                    if step % 10 == 0 {
+                        rows.write(answer);
+                    }
+                    now += FRAME;
+                    painted_with(&mut window, &rows, 1, now);
+                }
+                now += pause;
+                if matches!(then, StartsAgain | LiveRow) {
+                    rows.live = Some(Vec::new());
+                }
+                let before = painted_with(&mut window, &rows, 1, now);
+                let is_above = matches!(then, RowBeforeAnswer | RowBeforeAnswerWaitsForFace | LiveRow | LastingKey | OpensMessage);
+                let pressed = if is_above { 498 } else { answer };
+                let top = |shown: &Arranged<u64>, rows: &Rows| seen(shown, rows).iter().find(|row| row.0 == pressed).map(|row| row.1);
+                let was = top(&before, &rows);
+                window.act_on(&pressed, now);
+                painted_with(&mut window, &rows, 1, now + FRAME);
+                match then {
+                    GoesOn => rows.write(answer),
+                    Ends => {
+                        rows.write(answer);
+                        rows.live = Some(Vec::new());
+                    }
+                    StartsAgain => {
+                        rows.write(answer);
+                        rows.live = Some(vec![answer]);
+                    }
+                    RowBeforeStateLine | RowBeforeAnswer => rows.keys.insert(499, 100_001),
+                    RowBeforeAnswerWaitsForFace => {
+                        rows.loading.set(true);
+                        rows.keys.insert(499, 100_000);
+                    }
+                    LiveRow => {
+                        rows.keys.insert(499, 100_001);
+                        rows.live = Some(vec![100_001]);
+                    }
+                    LastingKey => {
+                        rows.keys[499] = 100_001;
+                        rows.live = Some(vec![100_001]);
+                    }
+                    OpensMessage => rows.write(pressed),
+                    OpensAnswerHeld => {
+                        window.list_mut().hold(&pressed);
+                        rows.write(pressed);
+                    }
+                }
+                let shown = painted_with(&mut window, &rows, 1, now + after);
+                let opens = matches!(then, OpensMessage | OpensAnswerHeld);
+                assert_eq!(window.list().follows_end(), !opens, "{context}");
+                assert!(shown.opened.is_empty(), "{context}: nobody opened it");
+                if opens {
+                    assert_eq!(top(&shown, &rows), was, "{context}");
+                } else {
+                    assert!(window.list().at_end(), "{context}");
+                }
             }
         }
     }

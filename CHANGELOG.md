@@ -120,8 +120,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A list goes on following its end when the person presses something in a row, as a button that copies it. It stops where that
   row then changes or rows come right after it, within a second, so that what the person opens stays under the pointer
   (`RowWindow::act_on`), also for the last row, if that gets higher. An answer that was being written before the press, what
-  comes after it, and a last row that goes away or gets its lasting key do not stop it. The wheel, End, Page Down and the
-  thumb toward the end start the following again, also where the end is in view. So does closing what was opened, where
+  comes after it, and a last row that goes away or gets its lasting key do not stop it. The app says which rows are being
+  written (`RichRows::is_live`, `ItemSource::is_live`), so that an answer may pause for as long as it wants; without that the
+  list takes a row for one until two seconds after it changed. For a press that opens something in such a row or right beside
+  it the app calls `hold`. The wheel, End, Page Down and the thumb toward the end start the following again, also where the end is in view. So does closing what was opened, where
   nothing is left below the view then.
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be

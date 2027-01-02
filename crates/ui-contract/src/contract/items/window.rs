@@ -718,6 +718,10 @@ impl<K: Clone + Eq + Hash> ItemSource<K> for Listed<'_, K> {
         self.given.is_slow(at)
     }
 
+    fn is_live(&self, at: usize) -> Option<bool> {
+        self.given.is_live(at)
+    }
+
     fn indexed_auto_rows(&self) -> bool {
         self.given.indexed_auto_rows()
     }
