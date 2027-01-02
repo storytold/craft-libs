@@ -285,8 +285,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that is added later is checked without a new test.
 - `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
   with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
-  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
-  scene with its reported bounds, and a picture drawn in parts with the whole one.
+  when the write is canceled, and with each failure that the app can cause. It prints a `SKIPPED:` line for each destination
+  in a locked folder that it cannot check, because the user of the tests can write there all the same. `painting::check`
+  compares the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
 
 ### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
@@ -909,6 +910,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
   gives the mark that it has. Before, that mark stayed an empty box.
+
+### craft-design-lint: `test-lint` finds tests that end early and print nothing, and reads the tests in `proptest!`
+
+- `test/silent-skip` reports a test that returns for what the computer has or lacks, such as a program, a file, a variable
+  or the rights of root, and prints no line about it. The run then says only that the test passed. Print a line with the
+  word "skipped" first, as `craft_testkit::skip::skip(..)` does. A repository that moves to this version gets these
+  findings for its own tests: add the line to each, or count them with
+  `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
+- `test/lost-error` and `test/either-outcome` also read the functions and the closures in `proptest!`.
+- A marker above a function in `proptest!` covers that function for every rule for tests. Before, it did so only in a file
+  that draws random values.
+
+### craft-testkit, craft-media-testkit: `hostile::full_run` names a test that waits for the nightly run
+
+- `hostile::full_run("a table of 1,000,000 cells")` is true when `CRAFT_HOSTILE_DIVISOR` is 1 or not set. Otherwise it
+  prints a `SKIPPED:` line with that text and returns `false`. It is for a test, or a part of one, whose input cannot be
+  smaller.
 
 ### craft-design-lint: `test-lint` finds paths of the build computer, and assertions that hide an error or accept every outcome
 
