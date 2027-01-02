@@ -1797,6 +1797,11 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-imaging: the Properties Curves channel views show the composite curve
+
+- `CurvesPanel` in `AdjustContext::properties` draws a changed RGB composite point curve as a faded neutral line
+  behind the Red, Green or Blue curve (storytold/photocraft#28110). Dialogs are unchanged.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
