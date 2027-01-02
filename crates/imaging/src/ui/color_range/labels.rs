@@ -7,6 +7,14 @@ craft_ui::words! {
         name: "colorRange.name" = "Color Range";
         select: "colorRange.select" = "Select";
         localized: "colorRange.localized" = "Localized Color Clusters";
+        select_tip: "colorRange.selectTip" = "Sample colors from the image or choose a preset color range.";
+        fuzziness_tip: "colorRange.fuzzinessTip" = "Adjust how gradually the selection fades at its edges.";
+        range_tip: "colorRange.rangeTip" = "Set how far the selection extends from the sampled points.";
+        shadows_tip: "colorRange.shadowsTip" = "Set the lightest tone to include in the shadows.";
+        highlights_tip: "colorRange.highlightsTip" = "Set the darkest tone to include in the highlights.";
+        midtones_tip: "colorRange.midtonesTip" = "Set the limits of the midtones to select.";
+        selection_tip: "colorRange.selectionTip" = "Show the selection mask in the preview.";
+        preview_tip: "colorRange.previewTip" = "Choose how the selection appears on the canvas.";
         fuzziness: "colorRange.fuzziness" = "Fuzziness";
         range: "colorRange.range" = "Range";
         shadows_up_to: "colorRange.shadowsUpTo" = "Shadows up to";

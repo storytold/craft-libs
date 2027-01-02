@@ -129,8 +129,12 @@ impl Pass {
     }
 
     /// A whole-number slider row over `range`, enabled or not.
-    fn slider(&mut self, ui: &mut Ui, label: &Label, value: f64, scale: Scale, enabled: bool, set: fn(&mut ColorRangeValue, f64)) {
-        let mut field = SliderField::new(label.clone(), Bind::given(value), scale.range).step(1.0).enabled(enabled);
+    fn slider(&mut self, ui: &mut Ui, (label, tip): (&Label, &Label), value: f64, scale: Scale, enabled: bool, set: fn(&mut ColorRangeValue, f64)) {
+        let mut field = SliderField::new(label.clone(), Bind::given(value), scale.range)
+            .step(1.0)
+            .enabled(enabled)
+            .tooltip(tip.clone())
+            .controls_tooltip(tip.clone());
         if scale.percent {
             field = field.unit_kind(UnitKind::Percent);
         }
@@ -174,6 +178,14 @@ fn texture(ctx: &egui::Context, source: &dyn RasterSource, kind: &'static str) -
         image
     });
     SizedTexture::new(id, Vec2::new(width as f32, height as f32))
+}
+
+/// Keep the whole choice readable on hover even when the face elides its label.
+fn choice_tip<T: PartialEq>(entries: &[Entry<T>], current: &T, help: &Label) -> Label {
+    let Some(entry) = entries.iter().find(|entry| entry.value() == Some(current)) else {
+        return help.clone();
+    };
+    format!("{}\n{}", entry.label().as_str(), help.as_str()).into()
 }
 
 /// The Select's entries, in Photoshop's order.
@@ -250,30 +262,50 @@ impl<'a> ColorRangeDialog<'a> {
 
             Field::new(words.select.clone()).show(ui, |ui, _| {
                 let entries = select_entries(&words);
-                let events = Select::new(words.select.clone(), Bind::given(now.select), &entries).show(ui).events;
+                let events = Select::new(words.select.clone(), Bind::given(now.select), &entries)
+                    .tooltip(choice_tip(&entries, &now.select, &words.select_tip))
+                    .show(ui)
+                    .events;
                 pass.lift(events, |value, select| value.select = select);
             });
             let events = Checkbox::new(Bind::given(now.localized)).label(words.localized.clone()).enabled(c.sampling).show(ui).events;
             pass.lift(events, |value, on| value.localized = on);
             if c.tonal {
-                pass.slider(ui, &words.fuzziness, now.tone_fuzziness, Scale::percent(0.0..=100.0), c.fuzziness, |v, x| v.tone_fuzziness = x);
+                pass.slider(ui, (&words.fuzziness, &words.fuzziness_tip), now.tone_fuzziness, Scale::percent(0.0..=100.0), c.fuzziness, |v, x| {
+                    v.tone_fuzziness = x
+                });
             } else {
-                pass.slider(ui, &words.fuzziness, now.fuzziness, Scale::plain(0.0..=200.0), c.fuzziness, |v, x| v.fuzziness = x);
+                pass.slider(ui, (&words.fuzziness, &words.fuzziness_tip), now.fuzziness, Scale::plain(0.0..=200.0), c.fuzziness, |v, x| {
+                    v.fuzziness = x
+                });
             }
             if c.range {
-                pass.slider(ui, &words.range, now.range, Scale::percent(0.0..=100.0), true, |v, x| v.range = x);
+                pass.slider(ui, (&words.range, &words.range_tip), now.range, Scale::percent(0.0..=100.0), true, |v, x| v.range = x);
             }
             if c.tonal {
                 match now.select {
                     ColorRangeSelect::Shadows => {
-                        pass.slider(ui, &words.shadows_up_to, now.shadows_level, Scale::plain(0.0..=255.0), true, |v, x| v.shadows_level = x);
+                        pass.slider(ui, (&words.shadows_up_to, &words.shadows_tip), now.shadows_level, Scale::plain(0.0..=255.0), true, |v, x| {
+                            v.shadows_level = x
+                        });
                     }
                     ColorRangeSelect::Highlights => {
-                        pass.slider(ui, &words.highlights_from, now.highlights_level, Scale::plain(0.0..=255.0), true, |v, x| v.highlights_level = x);
+                        pass.slider(
+                            ui,
+                            (&words.highlights_from, &words.highlights_tip),
+                            now.highlights_level,
+                            Scale::plain(0.0..=255.0),
+                            true,
+                            |v, x| v.highlights_level = x,
+                        );
                     }
                     _ => {
-                        pass.slider(ui, &words.midtones_from, now.midtones_low, Scale::plain(0.0..=255.0), true, |v, x| v.midtones_low = x);
-                        pass.slider(ui, &words.midtones_to, now.midtones_high, Scale::plain(0.0..=255.0), true, |v, x| v.midtones_high = x);
+                        pass.slider(ui, (&words.midtones_from, &words.midtones_tip), now.midtones_low, Scale::plain(0.0..=255.0), true, |v, x| {
+                            v.midtones_low = x
+                        });
+                        pass.slider(ui, (&words.midtones_to, &words.midtones_tip), now.midtones_high, Scale::plain(0.0..=255.0), true, |v, x| {
+                            v.midtones_high = x
+                        });
                     }
                 }
             }
@@ -327,7 +359,7 @@ impl<'a> ColorRangeDialog<'a> {
                     Field::new(words.selection.clone()).layout(FieldLayout::Above).id_salt("view").show(ui, |ui, _| {
                         let group = RadioGroup::new(words.selection.clone(), Bind::given(show_image)).show(ui, |ui, _| {
                             Row::new().wrap(true).show(ui, |ui, _| {
-                                Radio::new(false).label(words.selection.clone()).show(ui);
+                                Radio::new(false).label(words.selection.clone()).tooltip(words.selection_tip.clone()).show(ui);
                                 Radio::new(true).label(words.image.clone()).show(ui);
                             });
                         });
@@ -341,7 +373,11 @@ impl<'a> ColorRangeDialog<'a> {
                             Entry::new(PreviewMode::WhiteMatte, preview_words.white_matte.clone()),
                             Entry::new(PreviewMode::QuickMask, preview_words.quick_mask.clone()),
                         ];
-                        picked_preview = Select::new(words.selection_preview.clone(), Bind::given(preview_mode), &modes).show(ui).value().copied();
+                        picked_preview = Select::new(words.selection_preview.clone(), Bind::given(preview_mode), &modes)
+                            .tooltip(choice_tip(&modes, &preview_mode, &words.preview_tip))
+                            .show(ui)
+                            .value()
+                            .copied();
                     });
                 });
             });
