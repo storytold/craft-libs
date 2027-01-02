@@ -79,6 +79,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         inline_controls: Vec::new(),
         used_media: Default::default(),
         boxes: craft_wordmodel::BoxBudget::default(),
+        source_run_bytes: 64 * 1024 * 1024,
         written_boxes: std::collections::HashSet::new(),
         embeds,
         txbx_links,

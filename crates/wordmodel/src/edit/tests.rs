@@ -434,6 +434,28 @@ fn pasted_box_copies_count_the_formatting_they_copy() {
 }
 
 #[test]
+fn pasted_box_copies_count_the_source_run_hints_they_copy() {
+    // A story holding a text box and source-run hints from a native document whose one id is
+    // 1 MiB (ids are checked when used, not when stored): each copy clones the hints too.
+    let mut p = Paragraph::with_text("ab", CharProps::default());
+    p.insert_object(0, box_shape(Some(999)), &CharProps::default()).unwrap();
+    let mut stored =
+        serde_json::to_value(crate::para::SourceRuns::new_with_revisions(&p.text, vec![p.text.len() - 1], Vec::new(), Vec::new()).unwrap()).unwrap();
+    stored["editingRevisions"] = serde_json::json!([[0, "0".repeat(1 << 20)]]);
+    p.source_runs = Some(Box::new(serde_json::from_value(stored).unwrap()));
+    let f = fan_out(vec![para_block(p)], 64);
+    let mut d = doc(&["x"]);
+    let before = d.parts.len();
+    d.insert_fragment(&Pos::body(0, 1), &f).unwrap();
+    let added = d.parts.len() - before;
+    let hints = |b: &Arc<Block>| if let Block::Para(p) = &**b { p.source_runs.as_deref().map_or(0, |s| s.heap_len()) } else { 0 };
+    let copied: usize = d.parts.values().flat_map(|p| p.blocks.iter()).map(hints).sum();
+    assert!((1..64).contains(&added), "{added}");
+    assert!(copied >= 1 << 20, "the copies keep their hints: {copied}");
+    assert!(copied <= MAX_PASTED_BOX_BYTES, "{copied}");
+}
+
+#[test]
 fn pasted_box_copies_count_the_objects_they_copy() {
     // #3614 review: a story holding a text box and a 1 MiB kept-for-round-trip object costs
     // the object's XML too, not only its slot: 64 copies used to copy 64 MiB of it.

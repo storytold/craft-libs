@@ -1,4 +1,4 @@
-use super::{CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx};
+use super::{BufferedRun, CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx, buffering, sink};
 use craft_wordmodel::link::hyperlink_target;
 
 /// Enclosed characters (`eq \o\ac(○,字)`), with their style from the code's font sizes: Word
@@ -44,6 +44,7 @@ impl Reader<'_> {
             phase: Phase::Instr,
             spilled: false,
             buf: Vec::new(),
+            sources: Vec::new(),
             props,
             locked,
             dirty,
@@ -114,13 +115,7 @@ impl Reader<'_> {
         // carrying the link, so a tab in it reaches its tab stop and the `PAGEREF` in a table of
         // contents entry (Word for the web writes them this way) stays a field of its own (#2174).
         if !nested_in_instr && let Some(target) = hyperlink_target(&f.instr) {
-            for (it, mut p) in f.buf {
-                p.link.get_or_insert_with(|| target.clone());
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
-            }
+            self.emit_buffered(sc, pb, f.buf, f.sources, Some(&target));
             return;
         }
         // A cached result holding a picture, chart or shape (`INCLUDEPICTURE`'s embedded
@@ -147,12 +142,7 @@ impl Reader<'_> {
                 InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
                 &f.props,
             );
-            for (it, p) in f.buf {
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
-            }
+            self.emit_buffered(sc, pb, f.buf, f.sources, None);
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
@@ -190,6 +180,36 @@ impl Reader<'_> {
         self.emit_obj(sc, pb, obj, &props);
     }
 
+    /// Emit a field's buffered result as ordinary content, each piece carrying `link` unless it
+    /// has a link of its own. It keeps the runs it was read with: in the paragraph, or in the
+    /// result of an enclosing field that buffers it again.
+    fn emit_buffered(&mut self, sc: &mut StoryCtx, pb: &mut PB, buf: Vec<(Item, CharProps)>, sources: Vec<BufferedRun>, link: Option<&String>) {
+        let direct = sink(sc).is_none();
+        // Where each piece goes: its offset in the paragraph, or its index in the enclosing
+        // result (which takes no more pieces once it is full, so a piece may not move it).
+        let here = |sc: &StoryCtx, pb: &PB| if direct { pb.text.len() } else { buffering(sc).map_or(0, |(_, len)| len) };
+        let mut at = Vec::with_capacity(buf.len() + 1);
+        for (it, mut p) in buf {
+            at.push(here(sc, pb));
+            if let Some(link) = link {
+                p.link.get_or_insert_with(|| link.clone());
+            }
+            match it {
+                Item::Text(t) => self.emit_text(sc, pb, &t, &p),
+                Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
+            }
+        }
+        at.push(here(sc, pb));
+        if direct {
+            pb.note_buffered_runs(&at, sources);
+        } else if let Some(outer) = sink(sc) {
+            outer.sources.extend(sources.into_iter().filter_map(|s| {
+                let (start, end) = (*at.get(s.items.start)?, *at.get(s.items.end)?);
+                (end > start).then_some(BufferedRun { items: start..end, formatting: s.formatting, editing: s.editing })
+            }));
+        }
+    }
+
     /// At a paragraph end, open fields can't keep buffering: emit them (empty result) and
     /// let the rest of their result flow as ordinary text.
     pub(super) fn spill_fields(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
@@ -203,12 +223,16 @@ impl Reader<'_> {
                 InlineObject::Field { instr: f.instr.trim().to_string(), result: String::new(), locked: f.locked, dirty: f.dirty, code: false, form },
                 &f.props,
             );
+            let mut at = Vec::with_capacity(f.buf.len() + 1);
             for (it, p) in f.buf.drain(..) {
+                at.push(pb.text.len());
                 match it {
                     Item::Text(t) => pb.push_text(&t, &p),
                     Item::Obj(o) => pb.push_obj(*o, &p),
                 }
             }
+            at.push(pb.text.len());
+            pb.note_buffered_runs(&at, std::mem::take(&mut f.sources));
         }
     }
 }

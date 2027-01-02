@@ -68,11 +68,21 @@ enum Item {
     Obj(Box<InlineObject>),
 }
 
+/// The pieces of a field's buffered result that one source run gave, with the run's `w:rsidRPr`
+/// (`formatting`) and `w:rsidR` (`editing`).
+struct BufferedRun {
+    items: std::ops::Range<usize>,
+    formatting: Option<String>,
+    editing: Option<String>,
+}
+
 struct FieldState {
     instr: String,
     phase: Phase,
     spilled: bool,
     buf: Vec<(Item, CharProps)>,
+    /// The source runs of `buf`, for a result that becomes ordinary text again.
+    sources: Vec<BufferedRun>,
     props: CharProps,
     locked: bool,
     /// `w:dirty` from the begin marker: the result is stale, Word refreshes it on open.
@@ -106,6 +116,12 @@ fn sink(sc: &mut StoryCtx) -> Option<&mut FieldState> {
     }
 }
 
+/// The field that buffers content now (its index) and how many pieces it holds.
+fn buffering(sc: &StoryCtx) -> Option<(usize, usize)> {
+    let at = sc.fields.iter().rposition(|f| !f.range)?;
+    sc.fields.get(at).filter(|f| !f.spilled).map(|f| (at, f.buf.len()))
+}
+
 /// Per-story parsing state (fields may span paragraphs; block-level markers wait for the next
 /// paragraph).
 #[derive(Default)]
@@ -127,9 +143,36 @@ struct PB {
     text: String,
     runs: Vec<Run>,
     objects: Vec<InlineObject>,
+    run_boundaries: Vec<usize>,
+    run_formatting_revisions: Vec<(usize, String)>,
+    run_editing_revisions: Vec<(usize, String)>,
+    /// The end of the last buffered field result put into `text`: the run that ends a field
+    /// gave none of the text before it.
+    flushed_to: usize,
 }
 
 impl PB {
+    /// A source run gave `start..end` of the text.
+    fn note_run(&mut self, start: usize, end: usize, formatting: Option<String>, editing: Option<String>) {
+        self.run_boundaries.push(start);
+        self.run_boundaries.push(end);
+        if end > start {
+            self.run_formatting_revisions.extend(formatting.map(|id| (start, id)));
+            self.run_editing_revisions.extend(editing.map(|id| (start, id)));
+        }
+    }
+
+    /// A buffered field result was put into the text, piece `i` at `at[i]` (and one more entry
+    /// for its end): its source runs are the paragraph's.
+    fn note_buffered_runs(&mut self, at: &[usize], sources: Vec<BufferedRun>) {
+        for s in sources {
+            if let (Some(&start), Some(&end)) = (at.get(s.items.start), at.get(s.items.end)) {
+                self.note_run(start, end, s.formatting, s.editing);
+            }
+        }
+        self.flushed_to = self.text.len();
+    }
+
     fn push_text(&mut self, s: &str, props: &CharProps) {
         if s.is_empty() {
             return;

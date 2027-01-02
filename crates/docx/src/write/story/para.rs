@@ -141,10 +141,15 @@ impl Writer<'_> {
         let styles = &self.doc.styles;
         let para_style = p.props.style.as_deref();
         let para_lang = crate::write::bidi::para_inherits_lang_bidi(styles, para_style);
-        let spans = crate::write::bidi::direction_spans(&p.text, rtl_para, p.run_ranges(), |c| {
+        let formatted = crate::write::bidi::direction_spans(&p.text, rtl_para, p.run_ranges(), |c| {
             para_lang || crate::write::bidi::char_style_has_lang_bidi(styles, c)
         });
+        // The model merges adjacent runs with equal formatting; an unedited paragraph is written
+        // with the runs the file had, since Word lays merged runs out differently (#3306).
+        let mut source = SourcePieces::within(p, &formatted, &self.doc.revisions, &mut self.source_run_bytes);
+        let spans = source.split(&formatted);
         for (range, props) in &spans {
+            source.note(range.start, pieces.len());
             let props: &CharProps = props;
             let range = range.clone();
             let base = range.start;
@@ -255,14 +260,14 @@ impl Writer<'_> {
             }
             match piece {
                 Piece::Obj(o, _) => {
-                    self.object(w, o, props, rels, depth);
+                    self.object(w, o, props, &source.run_attrs(i), rels, depth);
                     i += 1;
                 }
                 _ => {
                     // Gather simple pieces sharing these props into one run.
                     let mut j = i;
                     while let Some((pc, pr)) = pieces.get(j) {
-                        if matches!(pc, Piece::Obj(..)) || !(std::ptr::eq(*pr, props) || *pr == props) {
+                        if (j > i && source.starts_at(j)) || matches!(pc, Piece::Obj(..)) || !(std::ptr::eq(*pr, props) || *pr == props) {
                             break;
                         }
                         j += 1;
@@ -271,7 +276,7 @@ impl Writer<'_> {
                     let moves = self.moves_of(props);
                     self.move_ranges(w, &moves);
                     self.rev_open(w, props);
-                    w.open("w:r", &[]);
+                    w.open("w:r", &source.run_attrs(i));
                     self.rpr(w, props);
                     for (pc, _) in pieces.get(i..j).unwrap_or(&[]) {
                         match pc {
@@ -416,5 +421,161 @@ fn link_history_val(history: Option<craft_wordmodel::props::LinkHistory>) -> Opt
         None => Some("1"),
         Some(LinkHistory::Off) => Some("0"),
         Some(LinkHistory::Omitted) => None,
+    }
+}
+
+/// A paragraph's source text-run boundaries and their `w:rsidR`/`w:rsidRPr` ids (hints kept from
+/// the file read), mapped onto the pieces the writer emits, so runs keep their original splits.
+struct SourcePieces<'a> {
+    boundaries: &'a [usize],
+    revisions: &'a [(usize, String)],
+    edits: &'a [(usize, String)],
+    /// Index of the first piece of each formatted span, with that span's ids.
+    starts: Vec<(usize, Option<&'a str>, Option<&'a str>)>,
+}
+
+impl<'a> SourcePieces<'a> {
+    fn new(p: &'a Paragraph) -> Self {
+        let s = p.source_runs.as_deref();
+        SourcePieces {
+            boundaries: s.map_or(&[][..], |s| s.offsets_for(&p.text)),
+            revisions: s.map_or(&[][..], |s| s.formatting_revisions_for(&p.text)),
+            edits: s.map_or(&[][..], |s| s.editing_revisions_for(&p.text)),
+            starts: Vec::new(),
+        }
+    }
+
+    /// The paragraph's hints, while `left` pays for them. Each boundary kept inside a span
+    /// writes that span's formatting once more: a save spends a bounded number of bytes on
+    /// that, then paragraphs are written with the model's runs.
+    fn within<P: std::ops::Deref<Target = CharProps>>(
+        p: &'a Paragraph,
+        formatted: &[(std::ops::Range<usize>, P)],
+        revisions: &[craft_wordmodel::Revision],
+        left: &mut usize,
+    ) -> Self {
+        let source = SourcePieces::new(p);
+        match left.checked_sub(source.repeated_bytes(formatted, revisions)) {
+            Some(rest) => {
+                *left = rest;
+                source
+            }
+            None => SourcePieces { boundaries: &[], revisions: &[], edits: &[], starts: Vec::new() },
+        }
+    }
+
+    /// Roughly the bytes written only because of the boundaries inside the formatted spans: each
+    /// starts a run that repeats its span's formatting and tracked-change wrappers.
+    fn repeated_bytes<P: std::ops::Deref<Target = CharProps>>(
+        &self,
+        formatted: &[(std::ops::Range<usize>, P)],
+        revisions: &[craft_wordmodel::Revision],
+    ) -> usize {
+        /// A run's tags and ids, its text element and its property and change elements.
+        const RUN: usize = 256;
+        // A change's author and dates, each character escaped at its longest.
+        let change = |idx: Option<u32>| {
+            let r = idx.and_then(|i| revisions.get(i as usize));
+            r.map_or(0, |r| 6 * [r.author.len(), r.date.len(), r.date_utc.as_ref().map_or(0, String::len)].into_iter().fold(0, usize::saturating_add))
+        };
+        let mut bytes = 0usize;
+        for (range, props) in formatted {
+            let inside = self.boundaries.partition_point(|&i| i < range.end).saturating_sub(self.boundaries.partition_point(|&i| i <= range.start));
+            if inside == 0 {
+                continue;
+            }
+            let mut w = W { s: String::new() };
+            rpr_inner(&mut w, props);
+            let was = props.fmt_change.as_deref();
+            if let Some(was) = was {
+                rpr_inner(&mut w, &was.old);
+            }
+            let run = [RUN, w.s.len(), change(props.ins), change(props.del), change(was.map(|c| c.rev))].into_iter().fold(0, usize::saturating_add);
+            bytes = bytes.saturating_add(run.saturating_mul(inside));
+        }
+        bytes
+    }
+
+    fn active(&self) -> bool {
+        !self.boundaries.is_empty() || !self.revisions.is_empty() || !self.edits.is_empty()
+    }
+
+    /// Split the formatted spans at the source boundaries. The parts of a span share its
+    /// formatting: a span cut many times holds it once.
+    fn split<'p, P>(&self, formatted: &'p [(std::ops::Range<usize>, P)]) -> Vec<(std::ops::Range<usize>, &'p P)> {
+        let mut spans = Vec::new();
+        for (range, props) in formatted {
+            let first = self.boundaries.partition_point(|&i| i <= range.start);
+            let mut start = range.start;
+            for &end in self.boundaries.get(first..).unwrap_or(&[]).iter().take_while(|&&i| i < range.end) {
+                spans.push((start..end, props));
+                start = end;
+            }
+            spans.push((start..range.end, props));
+        }
+        spans
+    }
+
+    /// The span starting at text offset `at` begins at piece `piece`.
+    fn note(&mut self, at: usize, piece: usize) {
+        if !self.active() {
+            return;
+        }
+        let source_start = self.boundaries.get(self.boundaries.partition_point(|&i| i <= at).wrapping_sub(1)).copied().unwrap_or(0);
+        let find = |ids: &'a [(usize, String)]| ids.binary_search_by_key(&source_start, |r| r.0).ok().and_then(|i| ids.get(i)).map(|r| r.1.as_str());
+        self.starts.push((piece, find(self.revisions), find(self.edits)));
+    }
+
+    /// Does a source run start at piece `j`?
+    fn starts_at(&self, j: usize) -> bool {
+        self.starts.binary_search_by_key(&j, |s| s.0).is_ok()
+    }
+
+    /// The attributes of the run starting at piece `i`.
+    fn run_attrs(&self, i: usize) -> Vec<(&'a str, &'a str)> {
+        let k = self.starts.partition_point(|s| s.0 <= i).wrapping_sub(1);
+        let Some(&(_, revision, edit)) = self.starts.get(k) else { return Vec::new() };
+        let mut attrs = Vec::new();
+        if let Some(id) = edit {
+            attrs.push(("w:rsidR", id));
+        }
+        if let Some(id) = revision {
+            attrs.push(("w:rsidRPr", id));
+        }
+        attrs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_wordmodel::para::SourceRuns;
+
+    /// The cost of keeping a paragraph's source runs follows what they repeat: nothing where
+    /// the formatting changes anyway, more for each boundary inside a span and for longer
+    /// formatting.
+    #[test]
+    fn source_boundaries_cost_the_formatting_they_repeat() {
+        let cost = |offsets: Vec<usize>, font: &str| {
+            let mut p = Paragraph::new();
+            p.push_text("AVAT", &CharProps { font: Some(font.into()), ..Default::default() });
+            p.push_text("AR", &CharProps::default());
+            p.source_runs = SourceRuns::new_with_revisions(&p.text, offsets, Vec::new(), Vec::new()).map(Box::new);
+            let formatted: Vec<_> = p.run_ranges().collect();
+            SourcePieces::new(&p).repeated_bytes(&formatted, &[])
+        };
+        assert_eq!(cost(vec![4], "Serif"), 0, "a boundary where the formatting changes repeats nothing");
+        let (one, two) = (cost(vec![2, 4], "Serif"), cost(vec![1, 2, 4], "Serif"));
+        assert!(one > 0 && two > one, "{one} {two}");
+        assert!(cost(vec![2, 4], "A Longer Serif") > one);
+        // What a save has left pays for a paragraph's boundaries, or the paragraph has none.
+        let mut p = Paragraph::new();
+        p.push_text("AVATAR", &CharProps { font: Some("Serif".into()), ..Default::default() });
+        p.source_runs = SourceRuns::new_with_revisions(&p.text, vec![2, 4], Vec::new(), Vec::new()).map(Box::new);
+        let formatted: Vec<_> = p.run_ranges().collect();
+        let mut left = two;
+        assert_eq!(SourcePieces::within(&p, &formatted, &[], &mut left).split(&formatted).len(), 3);
+        assert!(left < two);
+        assert_eq!(SourcePieces::within(&p, &formatted, &[], &mut left).split(&formatted).len(), 1, "written merged once the save has spent it");
     }
 }
