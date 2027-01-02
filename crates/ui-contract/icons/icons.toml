@@ -51,7 +51,7 @@ stroke_drawings = [
     "lasso", "lasso-magnetic", "lasso-select", "layer-kind-adjustment", "layer-kind-shape", "layer-kind-smart-object", "layer-kind-smart-object-library", "layer-kind-smart-object-library-light", "layer-kind-smart-object-light", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
     "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
-    "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
+    "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "play-in-to-out", "previous-edit", "protractor",
     "proxy", "question-mark", "quick-selection", "rate-stretch", "razor", "remix", "ripple-edit", "rolling-edit",
     "route-curved", "route-elbow", "route-straight", "save-to-preset", "screen-focus", "screen-immersive", "screen-menu-bar",
     "sequence", "skew-horizontal",
