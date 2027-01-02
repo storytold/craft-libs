@@ -9,8 +9,9 @@
 //! The enum is one that the file defines or imports by name. A variant holds it when a field names it directly, as in
 //! `Box<Self>` or `Vec<Row>`. A field whose type is a struct that holds the enum is not followed. Neither are two functions
 //! that call each other, a variant that is imported without its enum, and a `match` inside a macro. An enum's name is
-//! looked up in the module around the function and in the modules around that one. Where none of them has it, it is the one
-//! enum of that name in the file, and a name that several enums of the file have is not known.
+//! looked up in the module that the pattern names, as in `rows::Row::Group`, or else in the module around the function and
+//! in the modules around that one. Where none of them has it, it is the one enum of that name in the file, and a name that
+//! several enums of the file have is not known.
 //!
 //! A local that has the name of the function hides the function.
 //!
@@ -152,6 +153,29 @@ impl Functions<'_, '_> {
         }
     }
 
+    /// The variants that hold the enum `name`, when `path` is a path to one of its variants.
+    fn holding_at(&self, path: &syn::Path, name: &str) -> &[Holding] {
+        let segments: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+        let modules = &segments[..segments.len().saturating_sub(2)];
+        if modules.is_empty() { self.holding(name) } else { self.holding_in(modules, name).unwrap_or_else(|| self.holding(name)) }
+    }
+
+    /// [`Self::holding`] of the enum `name` of the file in the module that the path `modules` leads to from the code being
+    /// read. A path from the crate is taken to start in this file. Paths in test code are not followed.
+    fn holding_in(&self, modules: &[String], name: &str) -> Option<&[Holding]> {
+        let mut at = self.scopes.iter().rev().filter(|_| !self.in_test).find_map(|scope| scope.module.clone())?;
+        for module in modules {
+            match module.as_str() {
+                "self" => {}
+                "super" => drop(at.pop()?),
+                "crate" => at.clear(),
+                _ => at.push(module.clone()),
+            }
+        }
+        let (module, holding) = self.enums.get(name)?.iter().find(|(module, _)| module.as_ref() == Some(&at))?;
+        Some(self.known(module, name).unwrap_or(holding))
+    }
+
     /// The variants of the enum `name` that hold the enum.
     fn holding(&self, name: &str) -> &[Holding] {
         for scope in self.scopes.iter().rev() {
@@ -179,9 +203,10 @@ impl Functions<'_, '_> {
         for arm in arms {
             let mut variants = Vec::new();
             alternatives(&arm.pat, &mut variants);
-            for (written, variant) in variants {
+            for path in variants {
+                let Some((written, variant)) = last_two(path) else { continue };
                 let Some(of) = enum_of(&written) else { continue };
-                let holding = self.holding(&of);
+                let holding = self.holding_at(path, &of);
                 if !holding.iter().any(|held| held.variant == variant) {
                     continue;
                 }
@@ -319,7 +344,7 @@ impl<'ast> Visit<'ast> for Named {
     fn visit_pat(&mut self, pat: &'ast Pat) {
         let mut variants = Vec::new();
         alternatives(pat, &mut variants);
-        self.0.extend(variants);
+        self.0.extend(variants.into_iter().filter_map(last_two));
         visit::visit_pat(self, pat);
     }
 
@@ -332,8 +357,8 @@ impl<'ast> Visit<'ast> for Named {
     }
 }
 
-/// Adds the variants that `pat` itself stands for, without those of the patterns in its fields.
-fn alternatives(pat: &Pat, out: &mut Vec<Variant>) {
+/// Adds the paths of the variants that `pat` itself stands for, without those of the patterns in its fields.
+fn alternatives<'p>(pat: &'p Pat, out: &mut Vec<&'p syn::Path>) {
     match pat {
         Pat::Or(any) => any.cases.iter().for_each(|case| alternatives(case, out)),
         Pat::Paren(inner) => alternatives(&inner.pat, out),
@@ -343,9 +368,9 @@ fn alternatives(pat: &Pat, out: &mut Vec<Variant>) {
                 alternatives(inner, out);
             }
         }
-        Pat::TupleStruct(variant) => out.extend(last_two(&variant.path)),
-        Pat::Struct(variant) => out.extend(last_two(&variant.path)),
-        Pat::Path(variant) => out.extend(last_two(&variant.path)),
+        Pat::TupleStruct(variant) => out.push(&variant.path),
+        Pat::Struct(variant) => out.push(&variant.path),
+        Pat::Path(variant) => out.push(&variant.path),
         _ => {}
     }
 }
@@ -366,16 +391,11 @@ fn takes_all(pat: &Pat) -> bool {
     }
 }
 
-/// Whether a closure takes a value out of what the method `method` is called on. The closure is the argument at `argument`,
-/// and the value is its parameter at `parameter`. The other parameters are the result so far, a state or an error.
-fn takes_inner(method: &Ident, argument: usize, parameter: usize) -> bool {
-    match method.to_string().as_str() {
-        "fold" | "rfold" | "try_fold" | "try_rfold" | "scan" => parameter == 1,
-        "map_err" | "or_else" | "unwrap_or_else" | "inspect_err" => false,
-        // The first closure takes the error.
-        "map_or_else" => argument == 1,
-        _ => true,
-    }
+/// Whether the parameter at `parameter` of a closure is a value out of what the method `method` is called on. The first
+/// parameter of a fold is the result so far, and the one of a scan is its state.
+fn takes_inner(method: &Ident, parameter: usize) -> bool {
+    let folds = ["fold", "rfold", "try_fold", "try_rfold", "scan"].iter().any(|fold| method == fold);
+    !folds || parameter == 1
 }
 
 /// Looks for a call of the function `name` in an arm.
@@ -468,11 +488,11 @@ impl Calls<'_> {
 }
 
 impl<'a> Calls<'a> {
-    /// Reads the closure that a method, called on `receiver`, takes as the argument at the place in `call`.
-    fn callback(&mut self, receiver: Option<Held>, call: (&Ident, usize), closure: &ExprClosure) {
+    /// Reads a closure that the method `method`, called on `receiver`, takes as an argument.
+    fn callback(&mut self, receiver: Option<Held>, method: &Ident, closure: &ExprClosure) {
         let around = self.held.len();
         for (at, input) in closure.inputs.iter().enumerate() {
-            let held = receiver.filter(|_| takes_inner(call.0, call.1, at));
+            let held = receiver.filter(|_| takes_inner(method, at));
             self.bind(input, held.map(Held::inside));
         }
         visit::visit_expr_closure(self, closure);
@@ -553,9 +573,9 @@ impl<'ast> Visit<'ast> for Calls<'_> {
         if let Some(args) = &e.turbofish {
             self.visit_angle_bracketed_generic_arguments(args);
         }
-        for (at, arg) in e.args.iter().enumerate() {
+        for arg in &e.args {
             if let Expr::Closure(closure) = arg {
-                self.callback(held, (&e.method, at), closure);
+                self.callback(held, &e.method, closure);
             } else {
                 self.visit_expr(arg);
             }

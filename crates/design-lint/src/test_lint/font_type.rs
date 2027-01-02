@@ -103,11 +103,14 @@ struct Module {
     reexports: Vec<(Option<String>, Vec<String>)>,
     /// The types and traits that are not `pub`.
     private: Vec<String>,
+    /// The modules in this one. A path that starts at one of them leads to no crate.
+    children: Vec<String>,
 }
 
 impl Module {
     fn of(items: &[Item], shown: Shown, crate_root: bool) -> Self {
-        let mut module = Self { crate_root, shown, imports: HashMap::new(), reexports: Vec::new(), private: Vec::new() };
+        let (reexports, private, children) = (Vec::new(), Vec::new(), Vec::new());
+        let mut module = Self { crate_root, shown, imports: HashMap::new(), reexports, private, children };
         for item in items {
             let (vis, name) = match item {
                 Item::Use(import) => {
@@ -126,6 +129,12 @@ impl Module {
                         if is_public(&import.vis) {
                             module.reexports.push((name, path));
                         }
+                    }
+                    continue;
+                }
+                Item::Mod(child) => {
+                    if !for_tests(&child.attrs) {
+                        module.children.push(child.ident.to_string());
                     }
                     continue;
                 }
@@ -154,7 +163,8 @@ impl Module {
     /// module leads to one that is not known to be private.
     fn shows_type(&self, path: &[String]) -> bool {
         let Some(name) = path.last() else { return true };
-        self.shows(name) && !(path.len() == 1 && self.private.contains(name))
+        let renamed = self.reexports.iter().any(|(bound, of)| of == path && bound.as_ref().is_some_and(|bound| self.shows(bound)));
+        renamed || self.shows(name) && !(path.len() == 1 && self.private.contains(name))
     }
 
     /// What code outside the file can name of the module `child` in this one.
@@ -201,7 +211,12 @@ fn ends<'m>(modules: &'m [Module], path: &[String], seen: &mut HashSet<(usize, S
 fn font_crate(modules: &[Module], path: &[String]) -> Option<&'static str> {
     let mut found = Vec::new();
     ends(modules, path, &mut HashSet::new(), &mut found);
-    found.iter().find_map(|(_, path)| FONT_CRATES.into_iter().find(|font| *font == path[0]))
+    found.iter().filter(|(module, path)| !module.children.contains(&path[0])).find_map(|(_, path)| named_font_crate(&path[0]))
+}
+
+/// The font crate with this name.
+fn named_font_crate(name: &str) -> Option<&'static str> {
+    FONT_CRATES.into_iter().find(|font| *font == name)
 }
 
 /// The path of a type, also behind a reference; `None` for a type without one.
@@ -213,13 +228,9 @@ fn type_path(ty: &Type) -> Option<Vec<String>> {
     }
 }
 
-/// The names of the types and constants among `generics`.
+/// The names of the types among `generics`. A constant hides no type of its name.
 fn generic_names(generics: &Generics) -> impl Iterator<Item = String> {
-    generics.params.iter().filter_map(|param| match param {
-        GenericParam::Type(param) => Some(param.ident.to_string()),
-        GenericParam::Const(param) => Some(param.ident.to_string()),
-        GenericParam::Lifetime(_) => None,
-    })
+    generics.params.iter().filter_map(|param| if let GenericParam::Type(param) = param { Some(param.ident.to_string()) } else { None })
 }
 
 fn is_public(vis: &Visibility) -> bool {
@@ -334,10 +345,12 @@ struct Types<'a> {
 impl<'ast> Visit<'ast> for Types<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-        let generic = path.leading_colon.is_none() && names.first().is_some_and(|first| self.generics.contains(first));
-        if !generic {
-            self.font = self.font.or_else(|| font_crate(self.modules, &names));
-        }
+        let font = match names.first() {
+            Some(first) if path.leading_colon.is_some() => named_font_crate(first),
+            Some(first) if self.generics.contains(first) => None,
+            _ => font_crate(self.modules, &names),
+        };
+        self.font = self.font.or(font);
         visit::visit_path(self, path);
     }
 

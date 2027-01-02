@@ -1555,6 +1555,10 @@ fn a_public_function_with_a_type_of_a_font_crate_is_found() {
     let src = "use skrifa::FontRef;\npub mod api {\n    pub fn read(font: &crate::FontRef) {}\n}\n";
     assert_eq!(hits_at("crates/x/src/lib.rs", src), [(FONT_TYPE, 3)]);
     assert_eq!(hits_at("crates/x/src/fonts.rs", src), []);
+
+    // A module of the crate hides the font crate of its name, except from a path that starts with `::`.
+    let src = "pub mod skrifa {\n    pub struct Font;\n}\npub fn own(a: skrifa::Font, b: crate::skrifa::Font) {}\npub fn other(font: ::skrifa::FontRef) {}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(FONT_TYPE, 5)]);
 }
 
 /// A listed function passes in its own file alone, and one that is gone has to leave the list.

@@ -559,6 +559,32 @@ mod cells {
             _ => 1,
         }
     }
+
+    fn beside(row: &super::rows::Row) -> usize {
+        match row {
+            super::rows::Row::Group(rows) => rows.iter().map(beside).sum(),
+            _ => 1, // reported
+        }
+    }
+}
+
+enum Row {
+    Leaf,
+    Group(Vec<Row>),
+}
+
+fn by_path(row: &rows::Row) -> usize {
+    match row {
+        rows::Row::Group(rows) => rows.iter().map(by_path).sum(),
+        _ => 1, // reported
+    }
+}
+
+fn of_the_root(row: &Row) -> usize {
+    match row {
+        self::Row::Group(rows) => rows.iter().map(of_the_root).sum(),
+        _ => 1,
+    }
 }
 "#;
     let dir = craft_testkit::TempDir::new("recursive-match-modules").unwrap();
@@ -642,7 +668,7 @@ enum Row {
     Leaf,
     Group(Vec<Row>),
     Keyed(Box<Row>),
-    Read(Result<Box<Row>, u32>),
+    Read(Result<u32, Box<Row>>),
 }
 
 impl Row {
@@ -660,16 +686,9 @@ impl Row {
         }
     }
 
-    fn leading_ones(&self) -> u32 {
-        match self {
-            Self::Read(row) => row.as_ref().map_or_else(|code| code.leading_ones(), |_| 0),
-            _ => 0,
-        }
-    }
-
     fn leading_zeros(&self) -> u32 {
         match self {
-            Self::Read(row) => row.as_ref().map_or_else(|_| 0, |row| row.leading_zeros()),
+            Self::Read(row) => row.as_ref().unwrap_or_else(|row| row.leading_zeros()),
             _ => 0, // reported
         }
     }

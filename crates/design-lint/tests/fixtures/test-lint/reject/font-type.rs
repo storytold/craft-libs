@@ -88,6 +88,24 @@ mod renamed {
 }
 pub use crate::renamed::Writer;
 
+// The type is public under its other name alone.
+mod exported {
+    pub struct Sink;
+    pub use self::Sink as Target;
+
+    impl Sink {
+        pub fn write(font: &skrifa::FontRef) {} // reported
+    }
+
+    impl Target {
+        pub fn close(font: &skrifa::FontRef) {} // reported
+    }
+}
+pub use exported::Target;
+
+// A constant hides no type.
+pub fn sized<const Glyph: usize>(glyph: Glyph) {} // reported
+
 // The parameter has a name that no import has, and its bound names the import.
 pub fn held<Glyphs: OutlinePen>(pen: Glyphs, glyph: Glyph) {} // reported
 
