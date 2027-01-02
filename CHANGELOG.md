@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-svg: the writer can write layers
+
+- `write::SvgWriter::layer` starts a group that Inkscape opens as a layer with the name given, and `write::INKSCAPE_NS`
+  is the namespace the document's root declares for it. Moved from CADCraft's SVG export, which keeps which layers
+  there are, their order and their ids.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
