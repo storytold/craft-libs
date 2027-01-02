@@ -424,6 +424,8 @@ pub enum ReplaceGuard {
 /// answer (the replace question).
 struct Pending {
     request: PickRequest,
+    /// Save is a sheet on macOS. Open and Folder capture the choice when queued for display.
+    sheet: bool,
     /// The owner dropped the ticket while its panel may still be on screen: the entry stays so the
     /// window stays held, and the panel's answer is dropped.
     forgotten: bool,
@@ -438,6 +440,13 @@ struct Pending {
     asked_name: Option<String>,
     /// The type selected when the Save panel reopened, used if the reply omits the filter and keeps the basename.
     asked_filter: Option<usize>,
+}
+
+impl Pending {
+    fn new(request: PickRequest, bytes: Option<Vec<u8>>) -> Self {
+        let sheet = cfg!(target_os = "macos") && request.kind == PickKind::Save;
+        Self { request, sheet, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: None, asked_filter: None }
+    }
 }
 
 /// A Save answer that collides with an existing file after the extension policy: the path the
@@ -681,6 +690,17 @@ impl FileService {
 }
 
 impl FilePanels {
+    /// On macOS, present Open and Folder picks submitted by the next pumps as sheets
+    /// on their parent window. See [`Dialogs::set_open_as_sheet`].
+    pub fn set_open_as_sheet(&mut self, sheet: bool) {
+        self.dialogs.set_open_as_sheet(sheet);
+    }
+
+    /// Bring the current Open or Folder panel forward when a repeated command is refused.
+    pub fn raise(&self) {
+        self.dialogs.raise();
+    }
+
     /// Sets how a Save answer without an extension is completed.
     pub fn extension_policy(mut self, policy: ExtensionPolicy) -> Self {
         self.extension_policy = policy;
@@ -858,6 +878,9 @@ impl FilePanels {
     fn stand_in(&self, id: PickId, why: String, given: Option<(PathBuf, Option<usize>)>) -> Result<AskedChooser, String> {
         let mut inner = lock(&self.inner);
         let Some(pending) = inner.pending.get_mut(&id).filter(|p| p.awaiting_replace.is_none() && !p.forgotten) else { return Err(why) };
+        if pending.request.kind != PickKind::Save {
+            pending.sheet = false; // The in-app chooser has no native sheet to close.
+        }
         let opened = given.is_some();
         let (name, file_type) = match given {
             Some((path, file_type)) => {
@@ -1075,7 +1098,15 @@ impl FilePanels {
 
     /// Queues the native panel of pick `id`.
     fn ask_panel(&mut self, id: PickId, request: &PickRequest) {
-        let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
+        let folder = {
+            let mut inner = lock(&self.inner);
+            if request.kind != PickKind::Save
+                && let Some(pending) = inner.pending.get_mut(&id)
+            {
+                pending.sheet = self.dialogs.open_as_sheet;
+            }
+            inner.last_folder.get(&request.purpose).cloned()
+        };
         let dialog = self.file_dialog(request, folder.as_deref());
         // In a sandbox the portal grants only the name its Save panel answers, so that panel shows the
         // whole name, extension included: a second panel opens only when the settled name differs from
@@ -1090,8 +1121,8 @@ impl FilePanels {
         self.dialogs.ask_save(dialog, hint, id);
     }
 
-    /// Closes the open panel of a pick that was forgotten (a closed document's portal Save).
-    /// An Open or Folder panel, which cannot be closed, is set aside instead, and its pick marked so
+    /// Closes a forgotten portal Save or macOS Open or Folder sheet.
+    /// A free-standing Open or Folder panel is set aside instead, and its pick marked so
     /// that `pending_pick` reports the pick shown after it.
     fn cancel_forgotten(&mut self) {
         let inner = &self.inner;
@@ -1290,15 +1321,7 @@ impl FilePanels {
                 }
                 if asks {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
-                    let pending = Pending {
-                        request,
-                        forgotten: false,
-                        set_aside: false,
-                        awaiting_replace: Some(question.clone()),
-                        bytes,
-                        asked_name: None,
-                        asked_filter: None,
-                    };
+                    let pending = Pending { awaiting_replace: Some(question.clone()), ..Pending::new(request, bytes) };
                     return lock(&self.inner).wait_again(id, pending).then_some(question);
                 }
                 left_unasked = unasked && bytes.is_none();
@@ -1318,15 +1341,7 @@ impl FilePanels {
                     let settled = Self::settled_save_path(self.request_extension_policy(&request), &path, &request, None);
                     if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                         let question = ReplaceQuestion { answered: path, settled, file_type: None };
-                        let pending = Pending {
-                            request,
-                            forgotten: false,
-                            set_aside: false,
-                            awaiting_replace: Some(question.clone()),
-                            bytes,
-                            asked_name: None,
-                            asked_filter: None,
-                        };
+                        let pending = Pending { awaiting_replace: Some(question.clone()), ..Pending::new(request, bytes) };
                         return lock(&self.inner).wait_again(id, pending).then_some(question);
                     }
                     Picked::Paths(vec![settled])
@@ -1356,7 +1371,7 @@ impl FilePanels {
         dialog.file_name = name.clone();
         let asked_filter = chosen_type(&request.filters, picked);
         let hint = SaveHint { keeps_extension: true, filter: asked_filter, picked_type: self.request_extension_policy(&request).picked_type };
-        let pending = Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name, asked_filter };
+        let pending = Pending { asked_name: name, asked_filter, ..Pending::new(request, bytes) };
         if lock(&self.inner).wait_again(id, pending) {
             self.dialogs.ask_save(dialog, hint, id);
         }
@@ -1412,15 +1427,7 @@ impl FileService {
             let mut inner = lock(&self.inner);
             inner.next += 1;
             let id = PickId(inner.next);
-            let pending = Pending {
-                request: request.clone(),
-                forgotten: false,
-                set_aside: false,
-                awaiting_replace: None,
-                bytes,
-                asked_name: None,
-                asked_filter: None,
-            };
+            let pending = Pending::new(request.clone(), bytes);
             inner.pending.insert(id, pending);
             id
         };
@@ -1471,7 +1478,7 @@ impl Files for FileService {
     fn pending_pick(&self) -> Option<PendingPick> {
         let inner = lock(&self.inner);
         let (_, pending) = inner.pending.iter().min_by_key(|(id, pending)| (pending.set_aside, **id))?;
-        Some(PendingPick { request: pending.request.clone(), sheet: cfg!(target_os = "macos") && pending.request.kind == PickKind::Save })
+        Some(PendingPick { request: pending.request.clone(), sheet: pending.sheet })
     }
 
     // pc: apps/photocraft/src/services.rs:359 write_atomic (read is plain `std::fs::read`)
@@ -2749,6 +2756,44 @@ pub(crate) mod service_tests {
         };
         assert_eq!(save(ExtensionPolicy::default()), Picked::Saved { path: PathBuf::from("/x/Photo.png"), file_type: Some(1) });
         assert_eq!(save(ExtensionPolicy::AS_TYPED), Picked::Saved { path: PathBuf::from("/x/Photo"), file_type: Some(1) });
+    }
+
+    #[cfg(feature = "ui")]
+    #[trial]
+    fn an_unavailable_open_sheet_hands_off_to_the_in_app_chooser() {
+        let (service, mut panels) = FileService::scripted(Wake::none(), [Answer::Unavailable("no owner".into())]);
+        panels.set_open_as_sheet(true);
+        service.pick(PickRequest::open("document"));
+        panels.pump_with(&mut craft_ui::dialog::DialogHost::new(), NONE);
+        assert!(!service.pending_pick().expect("the in-app chooser is pending").sheet);
+    }
+
+    #[trial]
+    fn the_close_gate_follows_each_queued_panels_presentation() {
+        let (service, mut panels) = FileService::new(Wake::none());
+        panels.backend_problem = || None;
+        let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+        let kept = replies.clone();
+        panels.dialogs.set_custom(move |_, reply| {
+            kept.borrow_mut().push(reply);
+            crate::native::Shown::default()
+        });
+
+        panels.set_open_as_sheet(true);
+        service.pick(PickRequest::open("document"));
+        service.pick(PickRequest::folder("export"));
+        panels.pump(NONE);
+        panels.set_open_as_sheet(false);
+        service.pick(PickRequest::open("other"));
+        panels.pump(NONE);
+        for (purpose, sheet) in [("document", true), ("export", true), ("other", false)] {
+            let pending = service.pending_pick().expect("a panel is pending");
+            assert_eq!(pending.request.purpose, purpose);
+            assert_eq!(pending.sheet, sheet && cfg!(target_os = "macos"), "{purpose}");
+            replies.borrow_mut().remove(0).send(Answer::Cancelled);
+            panels.pump(NONE);
+        }
+        assert!(service.pending_pick().is_none());
     }
 
     // The close gate reads `pending_pick`: the oldest ticket (a forgotten one while its panel may

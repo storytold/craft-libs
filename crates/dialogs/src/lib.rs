@@ -14,8 +14,8 @@
 //! app's own continuation (a command to re-run, a field to fill), so each app keeps its command
 //! model. One dialog shows at a time; later requests wait in order.
 //!
-//! On macOS, Open and Folder show as a free-standing panel that doesn't block the window, as
-//! native apps do; Save and message boxes show as a sheet on the parent window. Elsewhere every
+//! On macOS, Open and Folder default to free-standing panels. [`Dialogs::set_open_as_sheet`] lets
+//! them use sheets like Save and message boxes. Elsewhere every
 //! dialog is a modal owned by the parent window.
 #![warn(missing_docs)]
 
@@ -365,7 +365,8 @@ struct Open<T> {
 /// `T` is the app's continuation for an answer. It stays on the main thread: no `Send` bound.
 pub struct Dialogs<T> {
     wake: Wake,
-    queue: VecDeque<(Request, SaveHint, T)>,
+    queue: VecDeque<(Request, SaveHint, bool, T)>,
+    open_as_sheet: bool,
     open: Option<Open<T>>,
     /// Open or Folder dialogs still on screen that nobody waits for any more; their late answers
     /// still come back from [`Self::take_answers`], for the caller to drop.
@@ -384,6 +385,7 @@ impl<T> Dialogs<T> {
         Self {
             wake,
             queue: VecDeque::new(),
+            open_as_sheet: false,
             open: None,
             set_aside: Vec::new(),
             answers: Vec::new(),
@@ -397,6 +399,13 @@ impl<T> Dialogs<T> {
     /// Runs `hook` around every native dialog's blocking show.
     pub fn set_show_hook(&mut self, hook: ShowHook) {
         self.hook = Some(hook);
+    }
+
+    /// On macOS, show subsequent Open and Folder requests as sheets on the window passed
+    /// to [`Self::show_pending`]. The default is a free-standing panel. A sheet without a
+    /// parent answers [`Answer::Unavailable`]. Already queued requests keep their choice.
+    pub fn set_open_as_sheet(&mut self, sheet: bool) {
+        self.open_as_sheet = cfg!(target_os = "macos") && sheet;
     }
 
     /// Queues a file dialog. It shows at the next [`Self::show_pending`] once the dialogs asked
@@ -419,7 +428,7 @@ impl<T> Dialogs<T> {
         if self.open.is_some() {
             self.raise();
         }
-        self.queue.push_back((request, hint, then));
+        self.queue.push_back((request, hint, self.open_as_sheet, then));
         self.wake.wake();
     }
 
@@ -429,10 +438,10 @@ impl<T> Dialogs<T> {
     pub fn show_pending<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>) {
         self.poll();
         while self.open.is_none() {
-            let Some((request, hint, then)) = self.queue.pop_front() else { return };
+            let Some((request, hint, open_as_sheet, then)) = self.queue.pop_front() else { return };
             #[cfg(test)]
             self.hints_shown.push(hint);
-            let may_set_aside = matches!(&request, Request::File(d) if matches!(d.kind, Kind::Open { .. } | Kind::Folder));
+            let may_set_aside = !open_as_sheet && matches!(&request, Request::File(d) if matches!(d.kind, Kind::Open { .. } | Kind::Folder));
             let (tx, answer) = mpsc::channel();
             let reply = Reply { tx: Some(tx), wake: self.wake.clone() };
             // A panic while showing (rfd's own checks) must not unwind into winit's handler.
@@ -444,7 +453,7 @@ impl<T> Dialogs<T> {
                     let (mut asked, mut shown) = (Some((request, reply)), None);
                     let mut run = || {
                         if let Some((request, reply)) = asked.take() {
-                            shown = Some(native::show(request, hint, parent, reply));
+                            shown = Some(native::show(request, hint, open_as_sheet, parent, reply));
                         }
                     };
                     match &mut self.hook {
@@ -486,7 +495,7 @@ impl<T> Dialogs<T> {
         self.open.is_some()
     }
 
-    /// Brings the open free-standing panel (Open or Folder on macOS) to the front, for a command
+    /// Brings the open panel (Open or Folder on macOS) to the front, for a command
     /// that would show it again. Does nothing elsewhere, where dialogs are modal to the window.
     pub fn raise(&self) {
         #[cfg(target_os = "macos")]
@@ -508,7 +517,7 @@ impl<T> Dialogs<T> {
     }
 
     /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick was
-    /// forgotten): a portal Save closes. An Open or Folder dialog cannot be closed from outside, so
+    /// forgotten): a portal Save or a macOS Open or Folder sheet closes. A free-standing picker cannot be closed from outside, so
     /// it is set aside and the next request shows beside it; its answer still comes as usual and
     /// the caller drops it. Other dialogs stay open until they answer. Says whether the dialog was
     /// set aside.
@@ -517,6 +526,12 @@ impl<T> Dialogs<T> {
             && gone(&open.then)
         {
             open.shown.cancel_save();
+            #[cfg(target_os = "macos")]
+            if !open.may_set_aside
+                && let Some(panel) = &open.shown.panel
+            {
+                panel.end_sheet(objc2_app_kit::NSModalResponseCancel);
+            }
             if open.may_set_aside
                 && let Some(open) = self.open.take()
             {

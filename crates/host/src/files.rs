@@ -323,7 +323,7 @@ impl Picked {
 pub struct PendingPick {
     /// The request.
     pub request: PickRequest,
-    /// Whether the panel is attached to the app window (macOS Save), so the window must not close.
+    /// Whether the panel is attached to the app window, so the window must not close.
     pub sheet: bool,
 }
 

@@ -64,6 +64,35 @@ fn answered(dialogs: &mut Dialogs<Rc<str>>) -> Vec<(String, Answer)> {
     dialogs.take_answers().into_iter().map(|(then, answer)| (then.to_string(), answer)).collect()
 }
 
+#[cfg(target_os = "macos")]
+#[trial]
+fn the_queue_waits_for_a_simulated_sheet_but_sets_a_standalone_picker_aside() {
+    let mut dialogs = Dialogs::<Rc<str>>::new(Wake::none());
+    let shown: Shown = Rc::default();
+    let log = shown.clone();
+    let response = Rc::new(std::cell::Cell::new(None));
+    let recorded = response.clone();
+    dialogs.set_custom(move |request, reply| {
+        log.borrow_mut().push((request, reply));
+        crate::native::Shown { panel: Some(crate::macos::Panel::TestSheet(recorded.clone())) }
+    });
+    dialogs.set_open_as_sheet(true);
+    dialogs.ask(FileDialog::open(), "insert".into());
+    dialogs.set_open_as_sheet(false);
+    dialogs.ask(FileDialog::folder(), "browse".into());
+    dialogs.show_pending(NONE);
+    assert!(!dialogs.cancel_open_if(|_| false));
+    assert_eq!(response.get(), None, "a wanted panel stays open");
+    assert!(!dialogs.cancel_open_if(|_| true));
+    assert_eq!(response.take(), Some(objc2_app_kit::NSModalResponseCancel));
+    dialogs.show_pending(NONE);
+    assert_eq!(shown.borrow().len(), 1, "wait for the sheet to finish closing");
+    shown.borrow_mut().remove(0).1.send(Answer::Cancelled);
+    dialogs.show_pending(NONE);
+    assert!(dialogs.cancel_open_if(|_| true), "the following free-standing picker can still be set aside");
+    assert_eq!(response.get(), None, "a standalone panel is not ended as a sheet");
+}
+
 #[trial]
 fn the_public_queue_reports_the_raw_save_path() {
     let (mut dialogs, shown, _) = held();

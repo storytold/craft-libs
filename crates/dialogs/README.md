@@ -132,13 +132,18 @@ self.dialogs.show_pending(Some(frame));
 
 | Dialog | macOS | Windows, Linux, BSD |
 | --- | --- | --- |
-| Open, Folder | free-standing panel that doesn't block the window | modal owned by the parent |
+| Open, Folder | free-standing by default, optional sheet on the parent | modal owned by the parent |
 | Save | sheet on the parent window | modal owned by the parent |
 | Message | sheet on the parent window | modal owned by the parent |
 
-On macOS, Open and Folder follow native apps: `-[NSOpenPanel beginWithCompletionHandler:]`
-shows a panel the user can move away from the window, and the window keeps working. A sheet stays
-centred on its window when the window is resized, which feels wrong for Open. rfd 0.17.2 can't
+On macOS, Open and Folder default to a movable, free-standing panel. Call
+`Dialogs::set_open_as_sheet(true)` before asking, or `FilePanels::set_open_as_sheet(true)`
+before pumping a document-specific pick, to block just the requesting window. Pass that window
+as the parent. A missing or hidden parent yields `Unavailable`. Set the option back to
+`false` for standalone requests like opening a document with no window. Both paths are
+asynchronous. Save and message boxes keep their existing presentation.
+
+For the free-standing panel the crate uses `-[NSOpenPanel beginWithCompletionHandler:]`. rfd 0.17.2 can't
 show this panel: its async dialogs always begin a sheet, on the main or first window when no
 parent is given (`backend/macos/modal_future.rs:71-102`). The crate shows it with objc2-app-kit's
 safe bindings. A request made while the panel is open brings the panel to the front.
