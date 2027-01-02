@@ -162,3 +162,29 @@ fn a_meta_over_the_census_caps_is_never_parsed() {
     ranged(&valid, 1);
     assert!(opens() > before);
 }
+
+/// The census counts item metadata in every top-level box, however far into the file: a second
+/// `meta` past the caps makes the whole-file calls refuse the file, so a ranged read must not
+/// answer without it.
+#[test]
+fn item_metadata_after_the_first_meta_is_read_whole() {
+    let valid = build(&Spec { thumbnail: Some(&warm), ..Spec::new(768, 512, &grey) });
+    let ipma = [&[0u8, 0, 0, 0][..], &[0u8; 6 * 40_000]].concat();
+    let iprp = bx(b"iprp", &bx(b"ipma", &ipma));
+    for trailing in [bx(b"meta", &[&[0u8, 0, 0, 0][..], &iprp].concat()), iprp.clone(), bx(b"ipma", &ipma)] {
+        let file = [valid.as_slice(), &trailing].concat();
+        assert!(matches!(probe(&file), Err(crate::Error::Limit(_))));
+        let (r, _) = ranged(&file, 1);
+        assert!(matches!(r.thumbnail, Ranged::WholeFile(_)), "{:?}", r.thumbnail);
+    }
+    // any other box there changes nothing, and is not read
+    let file = [valid.as_slice(), &bx(b"free", &[0; 100_000])].concat();
+    let (r, _) = ranged(&file, 1);
+    let Ranged::Read { info, thumbnail } = r.thumbnail else { panic!("read whole: {:?}", r.thumbnail) };
+    assert_eq!((info, thumbnail), (probe(&file), decode_thumbnail(&file, 1, &Options::default())));
+    // more boxes than the reads allow
+    let file = [valid.as_slice(), &bx(b"free", &[0; 8192]).repeat(2 * crate::MAX_READS as usize)].concat();
+    let (r, _) = ranged(&file, 1);
+    assert!(matches!(r.thumbnail, Ranged::WholeFile(_)), "{:?}", r.thumbnail);
+    assert!(r.reads <= crate::MAX_READS);
+}
